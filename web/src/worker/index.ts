@@ -1,45 +1,108 @@
 // The outline and its sync run here, in a dedicated worker: OPFS gives SQLite synchronous file
 // access only in one, so the outline is kept across reloads. The page sends calls and gets
 // answers, and events when the outline changed from the server or sync's status did.
-import init, { Outline, install_opfs } from "../../pkg/flowie_wasm.js";
-import type { Calls, Op, Reply, Request } from "../core/protocol";
+import init, { Outline, install_opfs, markup, opfs_files, opfs_remove, opfs_export } from "../../pkg/flowie_wasm.js";
+import type { Calls, Op, Reply, Request, SyncTarget } from "../core/protocol";
 import { Sync } from "./sync";
 
 const scope = self as unknown as { postMessage(message: Reply): void; onmessage: ((event: MessageEvent<Request>) => void) | null };
 
 let outline: Outline;
-let sync: Sync;
+let sync: Sync | undefined;
 
-/** Run an edit, then send it. */
+/** Run an edit, push pending saves, and tell the page an edit happened. */
 function edit<T>(f: () => T): T {
   const result = f();
-  void sync.push();
+  scope.postMessage({ event: "edited" });
+  if (sync) void sync.push();
   return result;
+}
+
+function setSyncTarget(target: SyncTarget | null): void {
+  sync?.stop();
+  sync = undefined;
+  if (!target) {
+    outline.set_remote(null);
+    scope.postMessage({ event: "sync", view: { phase: "off" } });
+    return;
+  }
+  outline.set_remote(target.server);
+  sync = new Sync(outline, target, {
+    onChange: () => scope.postMessage({ event: "changed" }),
+    onStatus: (view) => scope.postMessage({ event: "sync", view }),
+  });
+  sync.start();
 }
 
 type Handlers = { [K in Op]: (args: Calls[K]["args"]) => Calls[K]["result"] | Promise<Calls[K]["result"]> };
 
 const handlers: Handlers = {
-  async start({ origin, token }) {
+  async start(_args) {
     await init();
     let persistent = true;
     try {
       await install_opfs();
     } catch (error) {
-      // No OPFS (an old browser, a private window): keep the outline in memory.
+      // No OPFS (old browser or private window): keep the outline in memory.
       persistent = false;
       console.warn("Flowie: OPFS unavailable, keeping the outline in memory:", error);
     }
-    outline = new Outline("flowie.sqlite", origin);
-    sync = new Sync(outline, {
-      base: origin,
-      token,
-      onChange: () => scope.postMessage({ event: "changed" }),
-      onStatus: (text) => scope.postMessage({ event: "status", text }),
-    });
-    sync.start();
+    outline = new Outline("flowie.sqlite", null);
     return { persistent };
   },
+
+  setSync({ sync: target }) {
+    setSyncTarget(target);
+  },
+
+  lost: () => JSON.parse(outline.lost()),
+
+  restoreLost: ({ index }) => {
+    outline.restore_lost(index);
+    if (sync) void sync.push();
+  },
+
+  dismissLost: ({ index }) => {
+    outline.dismiss_lost(index);
+  },
+
+  async startOver() {
+    sync?.stop();
+    sync = undefined;
+    try {
+      outline.snapshot(`flowie.sqlite.replaced-${Date.now()}`);
+    } catch {
+      // Snapshot slot already exists; skip the backup silently.
+    }
+    // After startOver the caller should call setSync again; the new remote will
+    // catch up from the server and replace what is in this outline.
+  },
+
+  backups: () => {
+    try {
+      const names: string[] = opfs_files?.() ?? [];
+      return names
+        .filter((name) => name !== "flowie.sqlite" && name.startsWith("flowie.sqlite."))
+        .map((name) => {
+          const kind = name.includes("before-sync") ? ("before-sync" as const) : ("replaced" as const);
+          const tsMatch = /(\d{10,})/.exec(name);
+          const at = tsMatch ? Number(tsMatch[1]) : 0;
+          return { name, kind, at };
+        });
+    } catch {
+      return [];
+    }
+  },
+
+  exportBackup: ({ name }) => {
+    const bytes = opfs_export?.(name) ?? new Uint8Array();
+    return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as unknown as ArrayBufferLike);
+  },
+
+  removeBackup: ({ name }) => {
+    opfs_remove?.(name);
+  },
+
   page: ({ root, query }) => JSON.parse(outline.page(root, query)),
   starred: () => JSON.parse(outline.starred()),
   setStarred: ({ id, starred }) => edit(() => outline.set_starred(id, starred)),
@@ -56,6 +119,7 @@ const handlers: Handlers = {
   setEditing: ({ id }) => outline.set_editing(id),
   undo: () => edit(() => outline.undo()),
   redo: () => edit(() => outline.redo()),
+  markup: ({ texts }) => JSON.parse(`[${texts.map((text) => markup(text)).join(",")}]`),
 };
 
 scope.onmessage = async ({ data: { id, op, args } }) => {

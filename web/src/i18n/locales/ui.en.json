@@ -3,5 +3,7 @@
   "crumbs": "Breadcrumbs",
   "starred": "Starred pages",
   "backlinks": "Backlinks",
-  "untitled": "Untitled"
+  "untitled": "Untitled",
+  "hide_completed": "Hide completed",
+  "show_completed": "Show completed"
 }

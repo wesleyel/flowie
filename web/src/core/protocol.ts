@@ -97,6 +97,12 @@ export interface Calls {
   getLinkMarkdown: { args: { id: string; untitled: string }; result: string };
   /** Move bullet `id` to be a child of `parent` (undefined = Home). JSON EditOutcome. */
   moveTo: { args: { id: string; parent?: string }; result: string };
+  /** The saved searches (desktop's saved search list), JSON string[]. */
+  savedSearches: { args: Record<string, never>; result: string[] };
+  /** Whether completed rows are hidden on this device. */
+  hideCompleted: { args: Record<string, never>; result: boolean };
+  /** Set whether completed rows are hidden. */
+  setHideCompleted: { args: { hide: boolean }; result: void };
 }
 
 /** One backlink from `backlinks`. */

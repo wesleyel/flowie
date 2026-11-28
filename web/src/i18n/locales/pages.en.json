@@ -1,0 +1,17 @@
+{
+  "calendar": {
+    "title": "Calendar",
+    "previous": "Previous month",
+    "next": "Next month",
+    "hint": "Click a day to open its journal. Option-click to search its bullets.",
+    "open_day": "Open journal day",
+    "new_day": "Create journal day"
+  },
+  "trash": {
+    "title": "Recently Deleted",
+    "retention": "Items are permanently deleted after 30 days.",
+    "empty": "Trash is empty.",
+    "restore": "Restore",
+    "count": "{count} bullets"
+  }
+}

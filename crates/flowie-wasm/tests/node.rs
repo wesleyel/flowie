@@ -21,8 +21,8 @@ fn round(outline: &mut Outline, server: &mut MemoryServer) {
 #[wasm_bindgen_test]
 fn two_browser_outlines_sync_and_keep_what_they_saved() {
     let mut server = MemoryServer::new();
-    let mut a = Outline::open("a.sqlite", "memory").unwrap();
-    let mut b = Outline::open("b.sqlite", "memory").unwrap();
+    let mut a = Outline::open("a.sqlite", Some("memory".into())).unwrap();
+    let mut b = Outline::open("b.sqlite", Some("memory".into())).unwrap();
     let x = a.create(None, 0, "from a browser").unwrap();
     a.set_text(&x, "from a browser, edited").unwrap();
     round(&mut a, &mut server);
@@ -48,7 +48,7 @@ fn two_browser_outlines_sync_and_keep_what_they_saved() {
 
 #[wasm_bindgen_test]
 fn structure_edits_and_breadcrumbs() {
-    let mut o = Outline::open("structure.sqlite", "memory").unwrap();
+    let mut o = Outline::open("structure.sqlite", Some("memory".into())).unwrap();
     let a = o.create(None, 0, "a").unwrap();
     let b = o.create_after(&a, "b").unwrap();
     assert!(o.indent(&b).unwrap(), "b goes under a");
@@ -66,7 +66,7 @@ fn structure_edits_and_breadcrumbs() {
 
 #[wasm_bindgen_test]
 fn search_stars_today_and_undo() {
-    let mut o = Outline::open("more.sqlite", "memory").unwrap();
+    let mut o = Outline::open("more.sqlite", Some("memory".into())).unwrap();
     let a = o.create(None, 0, "groceries").unwrap();
     o.create(Some(a.clone()), 0, "buy #milk").unwrap();
     o.create(None, 1, "work").unwrap();
@@ -97,7 +97,7 @@ fn texts(o: &mut Outline, root: Option<String>) -> Vec<String> {
 
 #[wasm_bindgen_test]
 fn return_and_backspace_split_and_merge_in_utf16() {
-    let mut o = Outline::open("keys.sqlite", "memory").unwrap();
+    let mut o = Outline::open("keys.sqlite", Some("memory".into())).unwrap();
     let a = o.create(None, 0, "日😀 world").unwrap();
     // After 日😀: three UTF-16 units, as JavaScript counts them.
     let out = value(&o.enter(&a, 3, 3, None).unwrap());
@@ -115,7 +115,7 @@ fn return_and_backspace_split_and_merge_in_utf16() {
 
 #[wasm_bindgen_test]
 fn the_first_clients_calls_also_leave_their_outcome() {
-    let mut o = Outline::open("outcome.sqlite", "memory").unwrap();
+    let mut o = Outline::open("outcome.sqlite", Some("memory".into())).unwrap();
     let a = o.create(None, 0, "a").unwrap();
     assert_eq!(value(&o.last_outcome())["focus"]["id"], a.as_str());
     let b = o.create_after(&a, "b").unwrap();
@@ -132,7 +132,7 @@ fn the_first_clients_calls_also_leave_their_outcome() {
 
 #[wasm_bindgen_test]
 fn moves_drops_and_folding_levels() {
-    let mut o = Outline::open("moves.sqlite", "memory").unwrap();
+    let mut o = Outline::open("moves.sqlite", Some("memory".into())).unwrap();
     let a = o.create(None, 0, "a").unwrap();
     let b = o.create(Some(a.clone()), 0, "b").unwrap();
     let c = o.create(None, 1, "c").unwrap();
@@ -164,7 +164,7 @@ fn markup_formats_search_links_journal_and_trash() {
     assert_eq!(formatted, serde_json::json!({ "text": "a **b**", "start": 4, "end": 5 }));
     assert!(flowie_wasm::toggle_format("a", 0, 1, "loud").is_err());
 
-    let mut o = Outline::open("lists.sqlite", "memory").unwrap();
+    let mut o = Outline::open("lists.sqlite", Some("memory".into())).unwrap();
     let a = o.create(None, 0, "**Errands**").unwrap();
     let milk = o.create(Some(a.clone()), 0, "buy milk #shop").unwrap();
     o.set_note(&milk, "oat").unwrap();
@@ -193,4 +193,34 @@ fn markup_formats_search_links_journal_and_trash() {
     assert_eq!((trash[0]["id"].as_str(), trash[0]["count"].as_u64()), (Some(milk.as_str()), Some(1)));
     assert_eq!(value(&o.restore(&milk).unwrap())["focus"]["id"], milk.as_str());
     assert!(!o.is_empty());
+}
+
+#[wasm_bindgen_test]
+fn a_local_outline_goes_to_the_server_when_sync_is_turned_on() {
+    let mut server = MemoryServer::new();
+    let mut a = Outline::open("local.sqlite", None).unwrap();
+    let x = a.create(None, 0, "written before sync").unwrap();
+    a.snapshot("local.sqlite.before-sync").unwrap();
+    assert!(a.snapshot("local.sqlite.before-sync").is_err(), "a copy is never overwritten");
+    let mut copy = Outline::open("local.sqlite.before-sync", None).unwrap();
+    assert!(copy.page(None, None).unwrap().contains("written before sync"));
+
+    assert!(a.set_remote(Some("memory".into())), "a backend it never synced with: everything goes");
+    round(&mut a, &mut server);
+    assert!(!a.has_unsent());
+    // Off, an edit waits; back on with the same server, it goes, and nothing else again.
+    assert!(!a.set_remote(None));
+    a.set_text(&x, "edited while sync was off").unwrap();
+    assert!(!a.set_remote(Some("memory".into())));
+    let body = a.next_saves(50).unwrap();
+    assert_eq!(serde_json::from_str::<ModifyRequest>(&body).unwrap().saves.len(), 1);
+    a.on_save_failed(&body, "offline").unwrap();
+    round(&mut a, &mut server);
+
+    let mut b = Outline::open("joining.sqlite", None).unwrap();
+    assert!(b.set_remote(Some("memory".into())));
+    round(&mut b, &mut server);
+    assert!(b.page(None, None).unwrap().contains("edited while sync was off"));
+    assert_eq!(b.lost(), "[]");
+    assert!(!b.dismiss_lost(0));
 }

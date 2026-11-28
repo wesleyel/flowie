@@ -776,3 +776,42 @@ fn results_serialize_as_the_browser_reads_them() {
     let page = serde_json::to_value(&outline.index_pages()[0]).unwrap();
     assert!(page["digest"].is_string(), "u64 as a decimal string");
 }
+
+#[test]
+fn conflict_copies_are_restored_as_bullets_or_dismissed() {
+    use flowie_sync::RecordStore;
+    let mut outline = Outline::in_memory();
+    let a = add(&mut outline, None, 0, "a");
+    let gone = add(&mut outline, None, 1, "gone");
+    let (a_id, gone_id) = (parse(&a).unwrap(), parse(&gone).unwrap());
+    outline.ws.keep_lost(a_id, "text", "a, from the\nother device".into());
+    outline.ws.keep_lost(a_id, "note", "a lost note".into());
+    outline.ws.keep_lost(gone_id, "text", "in a deleted bullet".into());
+    outline.delete(&gone).unwrap();
+    let copies = outline.lost_copies();
+    assert_eq!(
+        copies.iter().map(|c| (c.index, c.field.as_str(), c.bullet.as_deref())).collect::<Vec<_>>(),
+        [(0, "text", Some("a")), (1, "note", Some("a")), (2, "text", None)]
+    );
+
+    // Text goes after its bullet, on one line; the focus is at its end.
+    let out = outline.restore_lost(0);
+    assert_eq!(out.focus.as_ref().map(|f| f.start), Some("a, from the other device".len() as u32));
+    assert_eq!(texts(&mut outline), [("a".into(), 0), ("a, from the other device".into(), 0)]);
+    assert_eq!(outline.lost_copies().len(), 2);
+    // A copy from a deleted bullet goes to the end of Home; a note becomes an empty bullet's.
+    outline.restore_lost(1);
+    assert_eq!(texts(&mut outline).last(), Some(&("in a deleted bullet".to_string(), 0)));
+    let out = outline.restore_lost(0);
+    let note = out.focus.unwrap().id;
+    assert_eq!(outline.page(None).unwrap().iter().find(|r| r.id == note).map(|r| r.note.as_str()), Some("a lost note"));
+    assert!(outline.lost_copies().is_empty());
+    assert_eq!(outline.restore_lost(0), EditOutcome::default());
+
+    // Undo takes a restored bullet away again; dismissing just forgets.
+    assert!(outline.undo().structure_changed);
+    outline.ws.keep_lost(a_id, "text", "x".into());
+    assert!(outline.dismiss_lost(0));
+    assert!(!outline.dismiss_lost(0));
+    assert!(outline.lost_copies().is_empty());
+}

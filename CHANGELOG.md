@@ -12,10 +12,12 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Added
 
+- **Browser app**: the preview now supports local-first use, optional server sync, appearance and language settings, rich-text and math rendering, keyboard editing, saved searches, a calendar and journal navigation, Recently Deleted with restore, and installation with offline updates.
 - **iPhone and iPad settings**: Settings → About links to Support and the Terms of Use, and lists the licenses of Flowie’s open-source components under Open-Source Notices.
 
 ### Changed
 
+- **Browser app**: the outline now has a desktop-style responsive layout, configurable theme, accent and content width, localized controls, and persistent offline storage when the browser supports it.
 - **iPhone and iPad App Store listing**: updated the English and Simplified Chinese screenshots and descriptions to show the daily journal, tag search, quick capture and side-by-side pages on iPad.
 - **Mac App Store listing**: the description, release notes and review notes describe optional iCloud sync (macOS 14 or later) and sync through your own server.
 

@@ -24,7 +24,59 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub async fn install_opfs() -> Result<(), JsError> {
     use sqlite_wasm_vfs::sahpool::{install, OpfsSAHPoolCfg};
-    install::<sqlite_wasm_rs::WasmOsCallback>(&OpfsSAHPoolCfg::default(), true).await.map(drop).map_err(error)
+    let pool = install::<sqlite_wasm_rs::WasmOsCallback>(&OpfsSAHPoolCfg::default(), true).await.map_err(error)?;
+    opfs::POOL.with(|p| *p.borrow_mut() = Some(pool));
+    Ok(())
+}
+
+/// The files kept in the origin private file system (`install_opfs`): the outline's database,
+/// the copies taken of it (`Outline::snapshot`), and SQLite's journals while they exist.
+#[cfg(target_arch = "wasm32")]
+mod opfs {
+    use std::cell::RefCell;
+
+    use sqlite_wasm_rs::vfs::transfer::DbTransfer;
+    use sqlite_wasm_rs::vfs::VfsFilesManager;
+    use sqlite_wasm_vfs::sahpool::OpfsSAHPoolUtil;
+    use wasm_bindgen::prelude::*;
+
+    use super::error;
+
+    thread_local! {
+        pub(super) static POOL: RefCell<Option<OpfsSAHPoolUtil>> = const { RefCell::new(None) };
+    }
+
+    fn pool() -> Result<OpfsSAHPoolUtil, JsError> {
+        POOL.with(|p| p.borrow().clone()).ok_or_else(|| JsError::new("the outline isn't kept in this browser's storage"))
+    }
+
+    /// The names of the files kept, sorted.
+    #[wasm_bindgen]
+    pub fn opfs_files() -> Result<Vec<String>, JsError> {
+        let mut names = pool()?.names().map_err(error)?;
+        names.sort();
+        Ok(names)
+    }
+
+    /// Delete the file `name`, which must not be open (a database whose `Outline` was freed);
+    /// false when there was none.
+    #[wasm_bindgen]
+    pub fn opfs_remove(name: &str) -> Result<bool, JsError> {
+        pool()?.remove(name).map_err(error)
+    }
+
+    /// The bytes of the database file `name`, which must not be open: a copy to download.
+    #[wasm_bindgen]
+    pub fn opfs_export(name: &str) -> Result<Vec<u8>, JsError> {
+        pool()?.export_db(name).map_err(error)
+    }
+
+    /// Make room for at least `files` files, before adding one (each file holds a slot of the
+    /// pool, which starts with six).
+    #[wasm_bindgen]
+    pub async fn opfs_reserve(files: u32) -> Result<(), JsError> {
+        pool()?.ensure_capacity(files as usize).await.map_err(error)
+    }
 }
 
 /// One row of a page, as [`Outline::page`] and [`Outline::rows`] give it: `flowie_doc::api`'s
@@ -92,17 +144,64 @@ pub struct Outline {
     engine: Engine,
     /// What the last edit changed.
     last: EditOutcome,
+    /// The database's name in SQLite's file system.
+    db: String,
 }
 
 #[wasm_bindgen]
 impl Outline {
     /// Open (or create) the outline database `name` in SQLite's file system (in memory unless
-    /// the page installed a persistent one), syncing under `remote` (the server's address).
+    /// the page installed a persistent one), syncing under `remote` (the server's address) if
+    /// given. Without one it is a local outline until [`set_remote`](Self::set_remote).
     #[wasm_bindgen(constructor)]
-    pub fn open(name: &str, remote: &str) -> Result<Outline, JsError> {
+    pub fn open(name: &str, remote: Option<String>) -> Result<Outline, JsError> {
         let mut outline = api::Outline::open(Path::new(name)).map_err(error)?;
-        outline.ws.set_sync_remote(remote);
-        Ok(Outline { outline, engine: Engine::new(), last: EditOutcome::default() })
+        if let Some(remote) = remote {
+            outline.ws.set_sync_remote(&remote);
+        }
+        Ok(Outline { outline, engine: Engine::new(), last: EditOutcome::default(), db: name.to_string() })
+    }
+
+    /// Sync with the backend called `remote` (the server's address) from now on, or with none
+    /// (sync off: edits wait to be sent). Returns whether it is a fresh start: a backend this
+    /// outline didn't sync with last, which gets the whole outline and is fetched from its
+    /// beginning (`Workspace::use_remote`). Saves on their way to the backend before are
+    /// forgotten, to go again.
+    pub fn set_remote(&mut self, remote: Option<String>) -> bool {
+        self.engine = Engine::new();
+        match remote {
+            Some(remote) => self.outline.ws.use_remote(&remote),
+            None => {
+                self.outline.ws.set_sync_remote("");
+                false
+            }
+        }
+    }
+
+    /// Copy the database, as saved so far, to a new database `dest` in the same file system
+    /// (the desktop's copy before the first sync). Fails if `dest` exists.
+    pub fn snapshot(&mut self, dest: &str) -> Result<(), JsError> {
+        self.outline.flush().map_err(error)?;
+        flowie_core::store::snapshot(Path::new(&self.db), Path::new(dest)).map_err(error)
+    }
+
+    /// The conflict copies sync kept, oldest first, as JSON (`[{index, id, field, value,
+    /// bullet, at}]`, `bullet` the bullet's plain text or `null` when it was deleted since).
+    pub fn lost(&self) -> String {
+        json(&self.outline.lost_copies())
+    }
+
+    /// Put the conflict copy at `index` back as a bullet after the one it was in (at the end of
+    /// Home if that is gone). JSON `EditOutcome`.
+    pub fn restore_lost(&mut self, index: u32) -> String {
+        let out = self.outline.restore_lost(index);
+        self.last = out.clone();
+        json(&out)
+    }
+
+    /// Forget the conflict copy at `index`; false when there is none there.
+    pub fn dismiss_lost(&mut self, index: u32) -> bool {
+        self.outline.dismiss_lost(index)
     }
 
     /// The rows of the page at `root` (none: Home), as JSON (an array of `WebRow`); with a

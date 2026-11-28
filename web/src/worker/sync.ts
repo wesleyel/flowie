@@ -1,73 +1,124 @@
 // Sync for the browser: moves the bodies the Rust engine asks for to and from flowie-server
 // with fetch (per-node-sync.md §5.1). Saves go out as soon as there are any; one fetch waits
 // on the server for new records (long polling). A failed call is tried again after a wait
-// that doubles from a second up to a minute.
+// that doubles from a second up to a minute. With a server never synced with before, saves
+// wait until the first fetch has caught up, as on the desktop. `stop` ends it at once: what
+// answers after that is left alone, since the outline may sync elsewhere by then.
 import type { Outline } from "../../pkg/flowie_wasm.js";
+import type { SyncTarget, SyncView } from "../core/protocol";
 
 const LONG_POLL = 30;
+const ZONE = "outline";
 
 export interface SyncOptions {
-  base: string;
-  zone?: string;
-  token: string;
-  onChange?: () => void;
-  onStatus?: (text: string) => void;
+  onChange: () => void;
+  onStatus: (view: SyncView) => void;
+}
+
+/** A failed call, sorted for the status the page shows. */
+class CallError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "network" | "token" | "server",
+    readonly status?: number,
+  ) {
+    super(message);
+  }
 }
 
 export class Sync {
   private saving = false;
   private caughtUp = false;
   private failures = 0;
+  private error: CallError | undefined;
   private stopped = false;
+  /** Never synced with this server: saves wait for the first fetch. */
+  private holding: boolean;
+  private readonly abort = new AbortController();
   private readonly headers: Record<string, string>;
+  private last: SyncView | undefined;
 
   constructor(
     private readonly outline: Outline,
+    private readonly target: SyncTarget,
     private readonly options: SyncOptions,
   ) {
-    this.headers = { Authorization: `Bearer ${options.token}` };
+    this.headers = { Authorization: `Bearer ${target.token}` };
+    this.holding = outline.cursor() == null;
   }
 
   private url(path: string): string {
-    return `${this.options.base.replace(/\/$/, "")}/v1/zones/${this.options.zone ?? "outline"}/${path}`;
+    return `${this.target.server}/v1/zones/${ZONE}/${path}`;
   }
 
   start(): void {
+    this.report();
     void this.fetchLoop();
     void this.push();
   }
 
   stop(): void {
     this.stopped = true;
+    this.abort.abort();
+  }
+
+  /** A fetch to the server, its failures sorted. */
+  private async request(url: string, init: RequestInit = {}): Promise<string> {
+    let response: Response;
+    try {
+      response = await fetch(url, { ...init, headers: { ...this.headers, ...init.headers }, signal: this.abort.signal });
+    } catch (error) {
+      throw new CallError(error instanceof Error ? error.message : String(error), "network");
+    }
+    const body = await response.text();
+    if (!response.ok) {
+      const reason = response.status === 401 || response.status === 403 ? "token" : "server";
+      throw new CallError(`the server answered ${response.status}${body ? `: ${body}` : ""}`, reason, response.status);
+    }
+    return body;
   }
 
   private async backoff(): Promise<void> {
     const wait = Math.min(1000 * 2 ** Math.max(this.failures - 1, 0), 60000);
-    await new Promise((resolve) => setTimeout(resolve, this.failures ? wait : 0));
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, this.failures ? wait : 0);
+      this.abort.signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
   }
 
   private fail(error: unknown): void {
     this.failures += 1;
-    this.options.onStatus?.(`offline: ${error instanceof Error ? error.message : String(error)}`);
+    this.error = error instanceof CallError ? error : new CallError(String(error), "server");
+    this.report();
+  }
+
+  private succeed(): void {
+    this.failures = 0;
+    this.error = undefined;
   }
 
   /** Send what waits; call after each edit. */
   async push(): Promise<void> {
-    if (this.saving || this.stopped) return;
+    if (this.saving || this.stopped || this.holding) return;
     this.saving = true;
     try {
       let body: string | undefined;
-      while ((body = this.outline.next_saves(200))) {
+      while (!this.stopped && (body = this.outline.next_saves(200))) {
+        this.report();
         try {
-          const response = await fetch(this.url("modify"), {
+          const answer = await this.request(this.url("modify"), {
             method: "POST",
-            headers: { ...this.headers, "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json" },
             body,
           });
-          if (!response.ok) throw new Error(`the server answered ${response.status}: ${await response.text()}`);
-          this.outline.on_saved(await response.text());
-          this.failures = 0;
+          if (this.stopped) return;
+          this.outline.on_saved(answer);
+          this.succeed();
         } catch (error) {
+          if (this.stopped) return;
           this.outline.on_save_failed(body, String(error));
           this.fail(error);
           await this.backoff();
@@ -85,16 +136,17 @@ export class Sync {
       const cursor = this.outline.cursor();
       if (cursor) params.set("since", cursor);
       try {
-        const response = await fetch(`${this.url("changes")}?${params}`, { headers: this.headers });
-        if (!response.ok) throw new Error(`the server answered ${response.status}: ${await response.text()}`);
-        const body = await response.text();
+        const body = await this.request(`${this.url("changes")}?${params}`);
+        if (this.stopped) return;
         this.caughtUp = !(JSON.parse(body) as { more: boolean }).more;
-        if (this.outline.on_fetched(body)) this.options.onChange?.();
-        this.failures = 0;
+        if (this.outline.on_fetched(body)) this.options.onChange();
+        this.succeed();
+        if (this.caughtUp) this.holding = false;
         this.report();
         // A merged record may have something newer here to send back.
         void this.push();
       } catch (error) {
+        if (this.stopped) return;
         this.fail(error);
         await this.backoff();
       }
@@ -102,7 +154,14 @@ export class Sync {
   }
 
   private report(): void {
-    if (this.failures) return;
-    this.options.onStatus?.(this.caughtUp && !this.outline.has_unsent() ? "up to date" : "syncing…");
+    if (this.stopped) return;
+    let view: SyncView;
+    if (this.error) view = { phase: "offline", error: this.error.message, reason: this.error.reason, status: this.error.status };
+    else if (this.caughtUp && !this.holding && !this.saving && !this.outline.has_unsent()) view = { phase: "synced", at: Date.now() };
+    else view = { phase: "syncing" };
+    // Don't repeat a status, but do a new time of being in sync.
+    if (view.phase !== "synced" && JSON.stringify(this.last) === JSON.stringify(view)) return;
+    this.last = view;
+    this.options.onStatus(view);
   }
 }

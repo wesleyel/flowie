@@ -1,0 +1,17 @@
+{
+  "calendar": {
+    "title": "日历",
+    "previous": "上个月",
+    "next": "下个月",
+    "hint": "点击日期打开日记。按住 ⌥ 点击可搜索当天的 bullet。",
+    "open_day": "打开日记",
+    "new_day": "新建日记"
+  },
+  "trash": {
+    "title": "最近删除",
+    "retention": "项目将在 30 天后永久删除。",
+    "empty": "废纸篓为空。",
+    "restore": "恢复",
+    "count": "{count} 条 bullet"
+  }
+}

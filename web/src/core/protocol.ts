@@ -103,6 +103,23 @@ export interface Calls {
   hideCompleted: { args: Record<string, never>; result: boolean };
   /** Set whether completed rows are hidden. */
   setHideCompleted: { args: { hide: boolean }; result: void };
+  /** What is in the Trash, newest first. Reading it permanently removes entries older than 30 days. */
+  trashed: { args: Record<string, never>; result: TrashedItem[] };
+  /** Restore bullet `id` from Trash. JSON EditOutcome. */
+  restore: { args: { id: string }; result: string };
+  /** Open the journal page for `date` (YYYY-MM-DD), creating it if missing. Returns its id. */
+  openDay: { args: { date: string }; result: string };
+  /** The journal page for `date` (YYYY-MM-DD), or null. */
+  journalDay: { args: { date: string }; result: string | null };
+  /** The date (YYYY-MM-DD) bullet `id` is the journal page of, or null. */
+  journalDate: { args: { id: string }; result: string | null };
+}
+
+export interface TrashedItem {
+  id: string;
+  text: string;
+  count: number;
+  deleted_at: number;
 }
 
 /** One backlink from `backlinks`. */

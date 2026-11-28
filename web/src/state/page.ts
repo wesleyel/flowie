@@ -58,7 +58,25 @@ export function search(text: string): void {
   typing = setTimeout(() => void refresh(), 150);
 }
 
+/** Open the journal page for `date`, selecting its blank line or the current last line. */
+export async function openDay(date: string): Promise<void> {
+  const focus = await call("openDay", { date });
+  const id = await call("journalDay", { date });
+  if (!id) return;
+  if (zoomed() !== id) location.hash = id;
+  await refresh(JSON.parse(focus).focus?.id);
+}
+
 /** Open today's journal page. */
 export async function openToday(): Promise<void> {
-  location.hash = await call("today", {});
+  const now = new Date();
+  await openDay(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`);
+}
+
+/** Open the previous or next journal day relative to the page currently shown. */
+export async function shiftJournalDay(amount: number): Promise<void> {
+  const date = root.value ? await call("journalDate", { id: root.value }) : null;
+  const current = date ? new Date(`${date}T12:00:00`) : new Date();
+  current.setDate(current.getDate() + amount);
+  await openDay(`${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, "0")}-${String(current.getDate()).padStart(2, "0")}`);
 }

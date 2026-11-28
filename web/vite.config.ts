@@ -7,16 +7,21 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } fro
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import { writeIcons } from "./pwa-icons";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 
-/** The app icon, from the repository's assets, as public/icon.png (git-ignored). */
+/**
+ * The app icon, from the repository's assets, as public/icon.png, and the installed app's icons
+ * (pwa-icons.ts) in public/icons/ (all git-ignored).
+ */
 function icon(): Plugin {
   return {
     name: "flowie-icon",
     configResolved() {
       mkdirSync(join(here, "public"), { recursive: true });
       copyFileSync(join(here, "../assets/icon.png"), join(here, "public/icon.png"));
+      writeIcons(join(here, "public/icons"));
     },
   };
 }
@@ -28,7 +33,12 @@ function files(dir: string): string[] {
   });
 }
 
-/** sw.js, with the list of files the build wrote for it to keep, and a version from their contents. */
+/**
+ * sw.js, with the list of files the build wrote for it to keep ahead of time, and a version from
+ * the contents of all of them. Lazily loaded chunks are in the list; fonts in the older .woff and
+ * .ttf formats (KaTeX's fallbacks, which browsers that run Flowie never ask for) are left to be
+ * kept on first use.
+ */
 function serviceWorker(): Plugin {
   let outDir = "";
   return {
@@ -46,7 +56,8 @@ function serviceWorker(): Plugin {
           .sort();
         const hash = createHash("sha256");
         for (const path of written) hash.update(path).update("\0").update(readFileSync(join(outDir, path)));
-        const list = ["./", ...written.map((path) => `./${path}`)];
+        const precached = written.filter((path) => !/\.(woff|ttf)$/.test(path));
+        const list = ["./", ...precached.map((path) => `./${path}`)];
         const source = readFileSync(join(here, "sw.js"), "utf8")
           .replace("self.__FLOWIE_FILES__", JSON.stringify(list))
           .replace("self.__FLOWIE_VERSION__", JSON.stringify(hash.digest("hex").slice(0, 16)));

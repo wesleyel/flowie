@@ -598,6 +598,58 @@ impl Outline {
         Ok(self.tracked(false, |ws| Some(ws.journal_capture(date))))
     }
 
+    /// The conflict copies sync kept, oldest first (Settings → Sync lists them newest first).
+    pub fn lost_copies(&self) -> Vec<LostCopyView> {
+        let tree = &self.ws.tree;
+        self.ws
+            .sync
+            .lost()
+            .iter()
+            .enumerate()
+            .map(|(index, copy)| LostCopyView {
+                index: index as u32,
+                id: copy.id.to_string(),
+                field: copy.field.clone(),
+                value: copy.value.clone(),
+                bullet: tree.contains(copy.id).then(|| markup::plain_text(&tree.node(copy.id).text)),
+                at: copy.at,
+            })
+            .collect()
+    }
+
+    /// Put the conflict copy at `index` back as a bullet after the one it was in (at the end of
+    /// Home if that one is gone), as the desktop does: its text, or for a note, an empty bullet
+    /// with it as the note. The copy leaves the list. An undo step; the focus goes to the new
+    /// bullet. Nothing changes for an index past the list.
+    pub fn restore_lost(&mut self, index: u32) -> EditOutcome {
+        let Some(copy) = self.ws.sync.lost().get(index as usize).cloned() else { return EditOutcome::default() };
+        let outcome = self.tracked(false, |ws| {
+            let tree = &mut ws.tree;
+            let (parent, at) = if tree.contains(copy.id) {
+                (tree.parent(copy.id), tree.index_in_parent(copy.id) + 1)
+            } else {
+                (ROOT, tree.children(ROOT).len())
+            };
+            let (id, offset) = if copy.field == "note" {
+                let id = tree.create_at(parent, at, "");
+                tree.set_note(id, &copy.value);
+                (id, 0)
+            } else {
+                let text = copy.value.replace('\n', " ");
+                (tree.create_at(parent, at, &text), text.len())
+            };
+            ws.commit_with_imports(None, None, None);
+            Some(Caret { node: id, offset })
+        });
+        self.ws.dismiss_lost(index as usize);
+        outcome
+    }
+
+    /// Forget the conflict copy at `index`; false when there is none there.
+    pub fn dismiss_lost(&mut self, index: u32) -> bool {
+        self.ws.dismiss_lost(index as usize).is_some()
+    }
+
     /// The bullet whose text is being typed in (a mirror row's source is found from it): what
     /// another device changes in it waits until editing ends. None ends editing.
     pub fn set_editing(&mut self, id: Option<&str>) -> Result<(), Error> {

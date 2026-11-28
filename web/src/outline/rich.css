@@ -1,0 +1,23 @@
+/* Inline formatting for rendered markup::Run values. */
+.rich-line { position: relative; display: flex; min-width: 0; flex: 1; flex-direction: column; align-items: stretch; }
+.rich-line > .text { display: block; min-height: var(--line-height); }
+.rich-line .b { font-weight: 700; }
+.rich-line .i { font-style: italic; }
+.rich-line .s { text-decoration: line-through; }
+.rich-line .hl { background: var(--mark); }
+.rich-line .code { padding: 1px 4px; border-radius: var(--radius-sm); background: var(--code-bg); font: var(--code) / var(--code-line) var(--font-mono); }
+.rich-line .c-red { color: var(--color-red); }
+.rich-line .c-orange { color: var(--color-orange); }
+.rich-line .c-yellow { color: var(--color-yellow); }
+.rich-line .c-green { color: var(--color-green); }
+.rich-line .c-blue { color: var(--color-blue); }
+.rich-line .c-purple { color: var(--color-purple); }
+.rich-line .c-gray { color: var(--color-gray); }
+.rich-line .link { color: var(--link); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
+.rich-line .link.bullet { color: var(--accent); cursor: pointer; }
+.rich-line .tag { padding: 0 3px; border-radius: var(--radius-sm); background: var(--tag-bg); color: var(--tag); cursor: pointer; }
+.rich-line .date { color: var(--date); background: var(--date-bg); cursor: pointer; }
+.rich-line .math { display: inline-block; vertical-align: middle; }
+.rich-line .math.display { display: block; overflow-x: auto; padding: 4px 0; }
+.rich-line .math .katex { font-size: 1em; }
+.rich-line .math.display .katex { font-size: 1.05em; }

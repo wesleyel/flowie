@@ -80,6 +80,8 @@ export function Header() {
         <button id="today" onClick={() => void (ready() && openToday())}>
           {t("slash.today")}
         </button>
+        <button id="calendar" title={t("web.pages.calendar.title")} onClick={() => window.dispatchEvent(new CustomEvent("flowie:calendar"))}>▦</button>
+        <button id="trash" title={t("web.pages.trash.title")} onClick={() => window.dispatchEvent(new CustomEvent("flowie:trash"))}>♲</button>
         <button
           id="hide-completed"
           title={hideCompleted ? t("web.ui.show_completed") : t("web.ui.hide_completed")}

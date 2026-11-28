@@ -256,3 +256,22 @@ pub struct TrashView {
     /// When it was deleted, in milliseconds since 1970.
     pub deleted_at: i64,
 }
+
+/// A conflict copy: text this device and another changed at the same time, the version that
+/// lost (wiki: Per-Node-Sync §6), kept until it is restored or dismissed. Settings → Sync lists
+/// them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LostCopyView {
+    /// Its place in the list, which restoring and dismissing take; the list is oldest first.
+    pub index: u32,
+    /// The bullet it was in.
+    pub id: String,
+    /// `"text"` or `"note"`.
+    pub field: String,
+    /// The text that lost.
+    pub value: String,
+    /// The bullet's plain text now, or none when it was deleted since.
+    pub bullet: Option<String>,
+    /// When it was noticed, in milliseconds since 1970.
+    pub at: i64,
+}

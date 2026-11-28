@@ -1,7 +1,7 @@
 // The outline and its sync run here, in a dedicated worker: OPFS gives SQLite synchronous file
 // access only in one, so the outline is kept across reloads. The page sends calls and gets
 // answers, and events when the outline changed from the server or sync's status did.
-import init, { Outline, install_opfs, markup, opfs_files, opfs_remove, opfs_export } from "../../pkg/flowie_wasm.js";
+import init, { Outline, install_opfs, markup, toggle_format, opfs_files, opfs_remove, opfs_export } from "../../pkg/flowie_wasm.js";
 import type { Calls, Op, Reply, Request, SyncTarget } from "../core/protocol";
 import { Sync } from "./sync";
 
@@ -120,6 +120,8 @@ const handlers: Handlers = {
   undo: () => edit(() => outline.undo()),
   redo: () => edit(() => outline.redo()),
   markup: ({ texts }) => JSON.parse(`[${texts.map((text) => markup(text)).join(",")}]`),
+  toggleFormat: ({ text, start, end, format }) => JSON.parse(toggle_format(text, start, end, format)),
+  quickFind: ({ query, exclude, limit }) => JSON.parse(outline.quick_find(query, exclude, limit)),
 };
 
 scope.onmessage = async ({ data: { id, op, args } }) => {

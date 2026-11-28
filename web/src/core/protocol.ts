@@ -23,9 +23,42 @@ export interface Crumb {
   text: string;
 }
 
+/** One run of a bullet's text (flowie-wasm's `markup`): `start..end` in UTF-16 code units
+ * (JavaScript string indices), what it is, and its style. Marker runs (`**`, `[`, `](url)`…)
+ * are hidden when the text is shown formatted. */
+export interface MarkupRun {
+  start: number;
+  end: number;
+  kind:
+    | { type: "text" | "marker" | "code" | "tag" | "mention" | "date" }
+    | { type: "math"; display: boolean }
+    | { type: "link"; url: string; bullet: string | null };
+  bold: boolean;
+  italic: boolean;
+  strike: boolean;
+  highlight: boolean;
+  /** Index into red, orange, yellow, green, blue, purple, gray, or null. */
+  color: number | null;
+}
+
 /** The calls the worker answers, with their arguments and results. */
 export interface Calls {
-  start: { args: { origin: string; token: string }; result: { persistent: boolean } };
+  /** Open the outline (sync off until `setSync`); `persistent` is false when this browser keeps
+   * it in memory only. */
+  start: { args: Record<string, never>; result: { persistent: boolean } };
+  /** Turn sync on with a server, move it to another, or turn it off (null). */
+  setSync: { args: { sync: SyncTarget | null }; result: void };
+  /** Conflict copies, oldest first. */
+  lost: { args: Record<string, never>; result: LostCopy[] };
+  restoreLost: { args: { index: number }; result: void };
+  dismissLost: { args: { index: number }; result: void };
+  /** Replace this browser's outline with the server's (a copy of it kept as a backup). */
+  startOver: { args: Record<string, never>; result: void };
+  /** Copies of the outline kept in this browser, newest first. */
+  backups: { args: Record<string, never>; result: Backup[] };
+  /** A backup's database file. */
+  exportBackup: { args: { name: string }; result: Uint8Array };
+  removeBackup: { args: { name: string }; result: void };
   page: { args: { root?: string; query?: string }; result: Row[] };
   starred: { args: Record<string, never>; result: Crumb[] };
   setStarred: { args: { id: string; starred: boolean }; result: void };
@@ -42,6 +75,20 @@ export interface Calls {
   setEditing: { args: { id?: string }; result: void };
   undo: { args: Record<string, never>; result: boolean };
   redo: { args: Record<string, never>; result: boolean };
+  /** The markup runs of each text, in order. */
+  markup: { args: { texts: string[] }; result: MarkupRun[][] };
+  /** Toggle a format on a selection; returns updated text and new selection. */
+  toggleFormat: { args: { text: string; start: number; end: number; format: string }; result: { text: string; start: number; end: number } };
+  /** Bullets whose text matches `query`, excluding `exclude` ids. */
+  quickFind: { args: { query: string; exclude: string[]; limit: number }; result: QuickFindItem[] };
+}
+
+/** One result from `quickFind`. */
+export interface QuickFindItem {
+  id: string;
+  text: string;
+  plain: string;
+  path: Crumb[];
 }
 
 export type Op = keyof Calls;
@@ -52,7 +99,44 @@ export interface Request<K extends Op = Op> {
   args: Calls[K]["args"];
 }
 
-/** What the worker says on its own: the outline changed from the server, or sync's status did. */
-export type WorkerEvent = { event: "changed" } | { event: "status"; text: string };
+/** What the worker says on its own: the outline changed from the server, sync's status did, or
+ * the first edit since the page opened was made. */
+export type WorkerEvent = { event: "changed" } | { event: "sync"; view: SyncView } | { event: "edited" };
 
 export type Reply = { id: number; result: unknown } | { id: number; error: string } | WorkerEvent;
+
+/** Where to sync: a server's address (no slash at the end) and this device's token. */
+export interface SyncTarget {
+  server: string;
+  token: string;
+}
+
+/** Where sync stands, as the worker reports it (the desktop's `SyncPhase`). */
+export type SyncView =
+  | { phase: "off" }
+  | { phase: "syncing" }
+  /** Everything here is on the server and nothing newer waits there, as of `at` (ms). */
+  | { phase: "synced"; at: number }
+  /** The last call failed and is tried again: `network` when the server couldn't be reached,
+   * `token` when it refused the token, else `status` is its answer. */
+  | { phase: "offline"; error: string; reason: "network" | "token" | "server"; status?: number };
+
+/** Text that lost to another device's edit at the same time (flowie-wasm's `lost`). */
+export interface LostCopy {
+  index: number;
+  id: string;
+  field: "text" | "note";
+  value: string;
+  /** The bullet's plain text, or null when it was deleted since. */
+  bullet: string | null;
+  at: number;
+}
+
+/** A copy of the outline kept in this browser: before the first sync with a server, or before
+ * starting over from one. */
+export interface Backup {
+  name: string;
+  kind: "before-sync" | "replaced";
+  /** When it was taken (ms). */
+  at: number;
+}

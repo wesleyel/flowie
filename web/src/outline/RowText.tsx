@@ -13,7 +13,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Row } from "../core/protocol";
 import { rows } from "../state/page";
-import { follow, indent, newAfter, removeEmpty, saveText, setEditing } from "./actions";
+import { follow, indent, moveDown, moveUp, newAfter, removeEmpty, saveText, setEditing } from "./actions";
 import { focusRow, getOffsets, placeCaret } from "./caret";
 import { Completion, completionQuery } from "./Completion";
 import { FormatBar, handleFormatKey } from "./FormatBar";
@@ -199,6 +199,14 @@ export function RowText({ row, index }: { row: Row; index: number }) {
     } else if (event.key === "Backspace" && !current() && !row.has_children) {
       event.preventDefault();
       await removeEmpty(row, index);
+    } else if (event.key === "ArrowUp" && (event.metaKey || event.ctrlKey) && event.altKey) {
+      event.preventDefault();
+      await save();
+      await moveUp(row);
+    } else if (event.key === "ArrowDown" && (event.metaKey || event.ctrlKey) && event.altKey) {
+      event.preventDefault();
+      await save();
+      await moveDown(row);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       await move(rows.value[index - 1]);

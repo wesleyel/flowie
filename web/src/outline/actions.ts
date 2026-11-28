@@ -1,7 +1,8 @@
 // What the rows' buttons and keys do: a call to the worker, then the page drawn again.
 import { call } from "../core/rpc";
 import type { Row } from "../core/protocol";
-import { refresh, root, rows, textSaved } from "../state/page";
+import { refresh, root, rows, search, textSaved } from "../state/page";
+import { safeUrl, type Click } from "./markup/segments";
 
 export async function toggleCollapsed(row: Row): Promise<void> {
   await call("setCollapsed", { id: row.id, collapsed: !row.collapsed });
@@ -57,4 +58,41 @@ export async function removeEmpty(row: Row, index: number): Promise<void> {
 export async function addAtEnd(text: string): Promise<void> {
   await call("create", { parent: root.value, index: rows.value.filter((row) => row.depth === 0).length, text });
   await refresh();
+}
+
+/** Move bullet up one position (⌘⌥↑). */
+export async function moveUp(row: Row): Promise<void> {
+  await call("moveUp", { id: row.id });
+  await refresh(row.id);
+}
+
+/** Move bullet down one position (⌘⌥↓). */
+export async function moveDown(row: Row): Promise<void> {
+  await call("moveDown", { id: row.id });
+  await refresh(row.id);
+}
+
+/** Drop bullet `id` at `place` (JSON from dropPlace). */
+export async function dropBullet(id: string, place: string): Promise<void> {
+  await call("dropBullet", { id, place });
+  await refresh(id);
+}
+
+/** Follow what was clicked in a bullet's text: a web address opens in a new tab, a `flowie:`
+ * link opens its bullet as the page, a tag, mention or date searches for it (shown in the top
+ * bar's search field, as the desktop does). */
+export function follow(click: Click): void {
+  if (click.type === "url") {
+    const url = safeUrl(click.url);
+    if (url) open(url, "_blank", "noopener,noreferrer");
+  } else if (click.type === "bullet") {
+    location.hash = click.id;
+  } else {
+    const field = document.getElementById("search");
+    if (field instanceof HTMLInputElement) {
+      field.value = click.query;
+      field.focus();
+    }
+    search(click.query);
+  }
 }

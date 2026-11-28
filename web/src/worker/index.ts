@@ -122,6 +122,11 @@ const handlers: Handlers = {
   markup: ({ texts }) => JSON.parse(`[${texts.map((text) => markup(text)).join(",")}]`),
   toggleFormat: ({ text, start, end, format }) => JSON.parse(toggle_format(text, start, end, format)),
   quickFind: ({ query, exclude, limit }) => JSON.parse(outline.quick_find(query, exclude, limit)),
+  moveUp: ({ id, root }) => edit(() => outline.move_up(id, root)),
+  moveDown: ({ id, root }) => edit(() => outline.move_down(id, root)),
+  dropPlace: ({ root, dragged, above, aboveDepth, belowDepth, depth }) =>
+    outline.drop_place(root, dragged, above, aboveDepth, belowDepth, depth),
+  dropBullet: ({ id, place }) => edit(() => outline.drop_bullet(id, place)),
 };
 
 scope.onmessage = async ({ data: { id, op, args } }) => {

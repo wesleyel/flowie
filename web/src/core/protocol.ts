@@ -81,6 +81,14 @@ export interface Calls {
   toggleFormat: { args: { text: string; start: number; end: number; format: string }; result: { text: string; start: number; end: number } };
   /** Bullets whose text matches `query`, excluding `exclude` ids. */
   quickFind: { args: { query: string; exclude: string[]; limit: number }; result: QuickFindItem[] };
+  /** Move bullet up one step in its sibling order. JSON EditOutcome. */
+  moveUp: { args: { id: string; root?: string }; result: string };
+  /** Move bullet down one step in its sibling order. JSON EditOutcome. */
+  moveDown: { args: { id: string; root?: string }; result: string };
+  /** Compute a drop target from drag geometry; returns a JSON DropPlace. */
+  dropPlace: { args: { root?: string; dragged?: string; above?: string; aboveDepth: number; belowDepth?: number; depth: number }; result: string };
+  /** Drop bullet `id` at the previously computed `place` (JSON DropPlace). JSON EditOutcome. */
+  dropBullet: { args: { id: string; place: string }; result: string };
 }
 
 /** One result from `quickFind`. */

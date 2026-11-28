@@ -104,6 +104,13 @@ const handlers: Handlers = {
   },
 
   page: ({ root, query }) => JSON.parse(outline.page(root, query)),
+  importText: ({ content, parent }) => edit(() => outline.import_text(content, parent)),
+  exportText: ({ format, root }) => outline.export_text(format, root),
+  exportPackage: ({ root }) => outline.export_package(root),
+  packagePreview: ({ bytes }) => JSON.parse(outline.package_preview(bytes)),
+  packageRefreshPreview: () => JSON.parse(outline.package_refresh_preview()),
+  packageImport: ({ parent }) => edit(() => outline.package_import(parent)),
+  packageApplyUpdate: ({ takeTheirs }) => void edit(() => outline.package_apply_update(takeTheirs)),
   starred: () => JSON.parse(outline.starred()),
   setStarred: ({ id, starred }) => edit(() => outline.set_starred(id, starred)),
   today: () => edit(() => outline.today()),

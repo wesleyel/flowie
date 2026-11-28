@@ -5,6 +5,7 @@
 // first (leaving it saves), so it is part of what undo takes back.
 import { cycleContentWidth } from "../appearance";
 import { call } from "../core/rpc";
+import { chooseFiles } from "../pages/Files";
 import { openSettings, settingsTab } from "../settings/state";
 import { openToday, refresh, shiftJournalDay } from "../state/page";
 
@@ -62,6 +63,17 @@ export function installShortcuts(): void {
     if (event.shiftKey && !event.altKey && key === "c") {
       event.preventDefault();
       window.dispatchEvent(new CustomEvent("flowie:calendar"));
+      return;
+    }
+    if (event.shiftKey && !event.altKey && key === "i") {
+      // The picker opens right away, while the key press still counts as the user's.
+      event.preventDefault();
+      chooseFiles((files) => window.dispatchEvent(new CustomEvent("flowie:files", { detail: files })));
+      return;
+    }
+    if (event.shiftKey && !event.altKey && key === "e") {
+      event.preventDefault();
+      window.dispatchEvent(new CustomEvent("flowie:files"));
       return;
     }
     if (event.shiftKey && event.altKey && key === "t") {

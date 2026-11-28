@@ -1,0 +1,20 @@
+{
+  "title": "导入与导出",
+  "import_heading": "导入",
+  "import": "选择文件…",
+  "drop_hint": "也可以把 Markdown、纯文本、OPML（含 Workflowy 导出）或 .flowie 文件拖到这里，内容放在当前页面末尾。",
+  "export_heading": "导出「{page}」",
+  "home": "主页",
+  "plain_text": "纯文本",
+  "package": ".flowie 分享包",
+  "imported": {
+    "one": "已从 {name} 导入 {count} 条 bullet。",
+    "other": "已从 {name} 导入 {count} 条 bullet。"
+  },
+  "imported_package": {
+    "one": "已导入 {count} 条 bullet。",
+    "other": "已导入 {count} 条 bullet。"
+  },
+  "package_summary": "来自 {author} · {count} 条 bullet · {images} 张图片",
+  "updated": "已更新分享包。"
+}

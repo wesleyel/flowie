@@ -224,3 +224,40 @@ fn a_local_outline_goes_to_the_server_when_sync_is_turned_on() {
     assert_eq!(b.lost(), "[]");
     assert!(!b.dismiss_lost(0));
 }
+
+#[wasm_bindgen_test]
+fn import_export_and_packages() {
+    let page = |o: &mut Outline, root: Option<String>| -> serde_json::Value { serde_json::from_str(&o.page(root, None).unwrap()).unwrap() };
+    let mut a = Outline::open("files-a.sqlite", None).unwrap();
+    assert_eq!(a.import_text("- shared\n  - first\n- other\n", None).unwrap(), 3);
+    assert_eq!(a.import_text("", None).unwrap(), 0);
+    let rows = page(&mut a, None);
+    let shared = rows[0]["id"].as_str().unwrap().to_string();
+    assert!(a.export_text("markdown", Some(shared.clone())).unwrap().contains("first"));
+    assert!(!a.export_text("text", Some(shared.clone())).unwrap().contains("other"));
+    assert!(a.export_text("opml", None).unwrap().contains("<opml"));
+    assert!(a.export_text("pdf", None).is_err());
+
+    // The first import keeps the package's IDs, so a later version updates it.
+    let mut b = Outline::open("files-b.sqlite", None).unwrap();
+    let bytes = a.export_package(Some(shared.clone())).unwrap();
+    let preview: serde_json::Value = serde_json::from_str(&b.package_preview(bytes.clone()).unwrap()).unwrap();
+    assert_eq!((preview["title"].as_str(), preview["count"].as_u64()), (Some("shared"), Some(2)));
+    assert_eq!(preview["comparison"]["already"], false);
+    assert_eq!(b.package_import(None).unwrap(), 2);
+    let preview: serde_json::Value = serde_json::from_str(&b.package_preview(bytes).unwrap()).unwrap();
+    assert_eq!((preview["comparison"]["already"].as_bool(), preview["comparison"]["update"].is_null()), (Some(true), true));
+
+    let first = page(&mut a, Some(shared.clone()))[0]["id"].as_str().unwrap().to_string();
+    a.set_text(&first, "first, edited").unwrap();
+    let preview: serde_json::Value = serde_json::from_str(&b.package_preview(a.export_package(Some(shared)).unwrap()).unwrap()).unwrap();
+    assert_eq!(preview["comparison"]["update"]["changed"], 1);
+    // An edit after the preview asks for a fresh look before updating.
+    b.create(None, 0, "meanwhile").unwrap();
+    assert!(b.package_apply_update(vec![]).is_err());
+    b.package_apply_update(vec![]).unwrap();
+    let texts: Vec<_> = page(&mut b, None).as_array().unwrap().iter().map(|r| r["text"].as_str().unwrap().to_string()).collect();
+    assert!(texts.contains(&"first, edited".to_string()), "{texts:?}");
+
+    assert!(b.package_preview(b"not a zip".to_vec()).is_err());
+}

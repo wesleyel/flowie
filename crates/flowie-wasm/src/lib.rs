@@ -146,6 +146,12 @@ pub struct Outline {
     last: EditOutcome,
     /// The database's name in SQLite's file system.
     db: String,
+    /// The last `.flowie` package opened for preview.
+    package: Option<flowie_core::package::Package>,
+    /// The tree revision shown by the package preview.
+    package_revision: Option<u64>,
+    /// The comparison shown by the package preview.
+    package_comparison: Option<flowie_core::package::ImportComparison>,
 }
 
 #[wasm_bindgen]
@@ -159,7 +165,15 @@ impl Outline {
         if let Some(remote) = remote {
             outline.ws.set_sync_remote(&remote);
         }
-        Ok(Outline { outline, engine: Engine::new(), last: EditOutcome::default(), db: name.to_string() })
+        Ok(Outline {
+            outline,
+            engine: Engine::new(),
+            last: EditOutcome::default(),
+            db: name.to_string(),
+            package: None,
+            package_revision: None,
+            package_comparison: None,
+        })
     }
 
     /// Sync with the backend called `remote` (the server's address) from now on, or with none
@@ -183,6 +197,184 @@ impl Outline {
     pub fn snapshot(&mut self, dest: &str) -> Result<(), JsError> {
         self.outline.flush().map_err(error)?;
         flowie_core::store::snapshot(Path::new(&self.db), Path::new(dest)).map_err(error)
+    }
+
+    /// The bullet `id` names if it is in the outline, else Home.
+    fn parent_or_root(&self, id: Option<String>) -> flowie_core::NodeId {
+        id.and_then(|id| id.parse().ok()).filter(|&id| self.outline.ws.tree.contains(id)).unwrap_or(flowie_core::ROOT)
+    }
+
+    /// Import Markdown, plain text or OPML at the end of page `parent` (Home when `None`),
+    /// returning the number of bullets added.
+    pub fn import_text(&mut self, content: &str, parent: Option<String>) -> Result<u32, JsError> {
+        let items = flowie_core::io::parse_any(content);
+        let count = flowie_core::Item::count(&items) as u32;
+        self.last = EditOutcome::default();
+        if count > 0 {
+            let parent = self.parent_or_root(parent);
+            let index = self.outline.ws.tree.children(parent).len();
+            self.outline.ws.tree.insert_items(parent, index, &items);
+            self.outline.ws.tree.set_collapsed(parent, false);
+            self.outline.ws.commit_with_imports(None, None, None);
+            self.last.structure_changed = true;
+        }
+        Ok(count)
+    }
+
+    /// Export a page as Markdown, plain text or OPML.
+    pub fn export_text(&mut self, format: &str, root: Option<String>) -> Result<String, JsError> {
+        let parent = root.as_deref().and_then(|id| id.parse().ok()).unwrap_or(flowie_core::ROOT);
+        let roots = self.outline.ws.tree.children(parent).to_vec();
+        let items = self.outline.ws.tree.to_items(&roots);
+        match format {
+            "markdown" => Ok(flowie_core::io::to_markdown(&items)),
+            "text" => Ok(flowie_core::io::to_plain_text(&items)),
+            "opml" => Ok(flowie_core::io::to_opml("Flowie", &self.outline.ws.tree.to_opml_items(&roots))),
+            _ => Err(error(format!("unknown export format {format:?}"))),
+        }
+    }
+
+    /// Export page `root` as a `.flowie` package archive, or Home's bullets when `root` is
+    /// `None`; the package is titled after the page.
+    pub fn export_package(&self, root: Option<String>) -> Result<Vec<u8>, JsError> {
+        let tree = &self.outline.ws.tree;
+        let (roots, title) = match root.and_then(|id| id.parse().ok()).filter(|&id| tree.contains(id)) {
+            Some(id) => (vec![id], flowie_core::markup::plain_text(&tree.node(id).text)),
+            None => (tree.children(flowie_core::ROOT).to_vec(), String::new()),
+        };
+        if roots.is_empty() {
+            return Err(error("there is nothing to export"));
+        }
+        let title = if title.trim().is_empty() { "Flowie".to_string() } else { title };
+        let package = flowie_core::package::Package::export(
+            tree,
+            &roots,
+            flowie_core::package::ExportOptions::default(),
+            flowie_core::package::ExportMeta { title, app: "Flowie Web".into(), ..Default::default() },
+            self.outline.ws.image_dir.as_ref(),
+        );
+        Ok(package.to_bytes())
+    }
+
+    /// Open a `.flowie` package for preview: JSON `{title, author, count, images, preview,
+    /// comparison}` (see `PackagePreview` in web/src/core/protocol.ts).
+    pub fn package_preview(&mut self, bytes: Vec<u8>) -> Result<String, JsError> {
+        use flowie_core::package::PackageError;
+        // Errors are the desktop's `package.import.*` message keys, for the page to translate.
+        let package = flowie_core::package::Package::read(&bytes).map_err(|e| {
+            error(match e {
+                PackageError::NotAPackage => "not_a_package",
+                PackageError::Newer(_) => "newer",
+                PackageError::TooLarge => "too_large",
+                PackageError::Damaged(_) => "damaged",
+            })
+        })?;
+        let preview = package.preview_items(40, 2);
+        fn collect(items: &[flowie_core::Item], depth: usize, out: &mut Vec<serde_json::Value>) {
+            for item in items {
+                if out.len() >= 40 {
+                    return;
+                }
+                out.push(serde_json::json!({"depth": depth, "text": flowie_core::markup::plain_text(&item.text)}));
+                collect(&item.children, depth + 1, out);
+            }
+        }
+        let mut lines = Vec::new();
+        collect(&preview, 0, &mut lines);
+        let mut result = serde_json::json!({"title": package.manifest.title, "author": package.manifest.exported_by.name, "count": package.outline.nodes.len(), "images": package.images.len(), "preview": lines});
+        self.package = Some(package);
+        result["comparison"] = serde_json::from_str(&self.package_refresh_preview()?).map_err(error)?;
+        Ok(result.to_string())
+    }
+
+    /// Recompute the package's three-way update preview against the current outline.
+    pub fn package_refresh_preview(&mut self) -> Result<String, JsError> {
+        let package = self.package.as_ref().ok_or_else(|| error("no package preview is open"))?;
+        let comparison =
+            flowie_core::package::compare_package(package, &self.outline.ws.tree, &self.outline.ws.imports, Some(Path::new(&self.db)))
+                .map_err(error)?;
+        self.package_revision = Some(comparison.revision);
+        self.package_comparison = Some(comparison);
+        let comparison = self.package_comparison.as_ref().unwrap();
+        let tree = &self.outline.ws.tree;
+        let plain = flowie_core::markup::plain_text;
+        let update = comparison.update.as_ref().filter(|plan| !plan.is_empty());
+        Ok(serde_json::json!({
+            "already": comparison.already,
+            "update": update.map(|plan| serde_json::json!({
+                "changed": plan.changed.len(), "added": plan.added.len(), "removed": plan.removed.len(),
+                "deleted_here": plan.deleted_here,
+                "conflicts": plan.conflicts.iter().filter_map(|&id| Some(serde_json::json!({
+                    "id": id.to_string(),
+                    "mine": plain(&tree.get(id)?.text),
+                    "theirs": plain(&package.update_conflict(plan, id)?.text),
+                }))).collect::<Vec<_>>(),
+            })),
+        })
+        .to_string())
+    }
+
+    /// Import the previewed package at the end of page `parent` (Home when `None`), as the
+    /// desktop does: with its own IDs the first time, as a copy with new IDs when it was
+    /// imported before. Fails, refreshing the comparison, when the outline changed since.
+    pub fn package_import(&mut self, parent: Option<String>) -> Result<u32, JsError> {
+        self.confirm_package()?;
+        let package = self.package.take().ok_or_else(|| error("no package preview is open"))?;
+        let comparison = self.package_comparison.take().ok_or_else(|| error("no package comparison is ready"))?;
+        self.package_revision = None;
+        self.record_package_images(&package)?;
+        let parent = self.parent_or_root(parent);
+        let index = self.outline.ws.tree.children(parent).len();
+        let opts = flowie_core::package::ImportOptions { fresh_ids: comparison.already, keep_completion: true };
+        let (roots, id_map) = package.insert_into_mapped(&mut self.outline.ws.tree, parent, index, opts);
+        self.outline.ws.tree.set_collapsed(parent, false);
+        let before = if comparison.already { flowie_core::store::ImportState { roots, ..Default::default() } } else { comparison.before };
+        let after = flowie_core::package::package_import_state(&package, &id_map, flowie_core::tree::now_millis());
+        self.outline.ws.commit_with_imports(None, None, Some((before, after)));
+        self.last = EditOutcome { structure_changed: true, ..EditOutcome::default() };
+        Ok(package.outline.nodes.len() as u32)
+    }
+
+    /// Err when the outline changed since the package comparison was made, after refreshing it.
+    fn confirm_package(&mut self) -> Result<(), JsError> {
+        if self.package_revision != Some(self.outline.ws.tree.revision()) {
+            self.package_refresh_preview()?;
+            return Err(error("outline_changed"));
+        }
+        Ok(())
+    }
+
+    /// Write the package's images into the image folder, when there is one.
+    fn record_package_images(&mut self, package: &flowie_core::package::Package) -> Result<(), JsError> {
+        if let Some(dir) = &self.outline.ws.image_dir {
+            for blob in package.write_images(dir).map_err(error)? {
+                self.outline.ws.record_blob(blob);
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply the package's three-way update, taking package values for the listed conflict IDs.
+    pub fn package_apply_update(&mut self, take_theirs: Vec<String>) -> Result<String, JsError> {
+        self.confirm_package()?;
+        let package = self.package.take().ok_or_else(|| error("no package preview is open"))?;
+        let comparison = self.package_comparison.take().ok_or_else(|| error("no package comparison is ready"))?;
+        self.package_revision = None;
+        let plan = comparison.update.as_ref().ok_or_else(|| error("this package has no update to apply"))?;
+        self.record_package_images(&package)?;
+        let take_theirs: std::collections::HashSet<_> = take_theirs.into_iter().filter_map(|id| id.parse().ok()).collect();
+        let touched = package.apply_update(&mut self.outline.ws.tree, plan, &take_theirs);
+        for &id in &plan.removed {
+            self.outline.ws.tree.trash(id);
+        }
+        let after = flowie_core::package::package_import_state(&package, plan.id_map(), flowie_core::tree::now_millis());
+        self.outline.ws.commit_with_imports(None, None, Some((comparison.before.clone(), after)));
+        self.last = EditOutcome {
+            changed_ids: touched.iter().map(ToString::to_string).collect(),
+            structure_changed: true,
+            ..EditOutcome::default()
+        };
+        Ok(json(&self.last))
     }
 
     /// The conflict copies sync kept, oldest first, as JSON (`[{index, id, field, value,

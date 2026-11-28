@@ -103,6 +103,20 @@ export interface Calls {
   hideCompleted: { args: Record<string, never>; result: boolean };
   /** Set whether completed rows are hidden. */
   setHideCompleted: { args: { hide: boolean }; result: void };
+  /** Import Markdown, plain text or OPML at the end of page `parent` (Home when absent); the number of bullets added. */
+  importText: { args: { content: string; parent?: string }; result: number };
+  /** Page `root` (Home when absent) as Markdown, plain text or OPML. */
+  exportText: { args: { format: "markdown" | "text" | "opml"; root?: string }; result: string };
+  /** Page `root` (Home's bullets when absent) as a `.flowie` archive titled after the page. */
+  exportPackage: { args: { root?: string }; result: Uint8Array };
+  /** Open a `.flowie` archive for preview; throws when it isn't a valid package. */
+  packagePreview: { args: { bytes: Uint8Array }; result: PackagePreview };
+  /** Compare the previewed package with the outline again. */
+  packageRefreshPreview: { args: Record<string, never>; result: PackageComparison };
+  /** Import the previewed package at the end of page `parent`; the number of bullets added. Throws `outline_changed` (after refreshing the comparison) when the outline changed since. */
+  packageImport: { args: { parent?: string }; result: number };
+  /** Apply the previewed package's update, taking the package's version of conflicts `takeTheirs`. Throws `outline_changed` like `packageImport`. */
+  packageApplyUpdate: { args: { takeTheirs: string[] }; result: void };
   /** What is in the Trash, newest first. Reading it permanently removes entries older than 30 days. */
   trashed: { args: Record<string, never>; result: TrashedItem[] };
   /** Restore bullet `id` from Trash. JSON EditOutcome. */
@@ -188,4 +202,30 @@ export interface Backup {
   kind: "before-sync" | "replaced";
   /** When it was taken (ms). */
   at: number;
+}
+
+/** How a previewed `.flowie` package compares with the outline. */
+export interface PackageComparison {
+  /** It was imported before. */
+  already: boolean;
+  /** What updating the earlier import would change, or null when there is nothing to update. */
+  update: {
+    changed: number;
+    added: number;
+    removed: number;
+    deleted_here: number;
+    /** Bullets changed both here and in the package, with each side's plain text. */
+    conflicts: { id: string; mine: string; theirs: string }[];
+  } | null;
+}
+
+/** A `.flowie` package opened for preview. */
+export interface PackagePreview {
+  title: string;
+  author: string;
+  count: number;
+  images: number;
+  /** Its first lines, plain text. */
+  preview: { depth: number; text: string }[];
+  comparison: PackageComparison;
 }

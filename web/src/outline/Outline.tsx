@@ -1,9 +1,10 @@
 // The page's rows, keyed by bullet, and the form that adds a bullet at the end.
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { pendingFocus } from "../state/editing";
-import { rows } from "../state/page";
+import { root, rows } from "../state/page";
 import { addAtEnd } from "./actions";
 import { focusRow } from "./caret";
+import { Backlinks } from "./Backlinks";
 import { Row } from "./Row";
 
 export function Outline() {
@@ -23,6 +24,7 @@ export function Outline() {
         ))}
       </ul>
       <AddForm />
+      {root.value && <Backlinks id={root.value} />}
     </>
   );
 }

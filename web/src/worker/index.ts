@@ -122,6 +122,10 @@ const handlers: Handlers = {
   markup: ({ texts }) => JSON.parse(`[${texts.map((text) => markup(text)).join(",")}]`),
   toggleFormat: ({ text, start, end, format }) => JSON.parse(toggle_format(text, start, end, format)),
   quickFind: ({ query, exclude, limit }) => JSON.parse(outline.quick_find(query, exclude, limit)),
+  backlinks: ({ id }) => JSON.parse(outline.backlinks(id)),
+  getBullet: ({ id }) => JSON.parse(outline.bullet(id)),
+  getLinkMarkdown: ({ id, untitled }) => outline.link(id, untitled),
+  moveTo: ({ id, parent }) => edit(() => outline.move_to(id, parent)),
   moveUp: ({ id, root }) => edit(() => outline.move_up(id, root)),
   moveDown: ({ id, root }) => edit(() => outline.move_down(id, root)),
   dropPlace: ({ root, dragged, above, aboveDepth, belowDepth, depth }) =>

@@ -89,6 +89,24 @@ export interface Calls {
   dropPlace: { args: { root?: string; dragged?: string; above?: string; aboveDepth: number; belowDepth?: number; depth: number }; result: string };
   /** Drop bullet `id` at the previously computed `place` (JSON DropPlace). JSON EditOutcome. */
   dropBullet: { args: { id: string; place: string }; result: string };
+  /** Backlinks to `id`'s page: links and mirrors pointing at it. */
+  backlinks: { args: { id: string }; result: BacklinkItem[] };
+  /** A single bullet's summary (text, path, etc.). */
+  getBullet: { args: { id: string }; result: { id: string; text: string; completed: boolean; starred: boolean; has_children: boolean; path: Crumb[] } };
+  /** A Markdown link to bullet `id` (e.g. `[Title](flowie:ID)`). */
+  getLinkMarkdown: { args: { id: string; untitled: string }; result: string };
+  /** Move bullet `id` to be a child of `parent` (undefined = Home). JSON EditOutcome. */
+  moveTo: { args: { id: string; parent?: string }; result: string };
+}
+
+/** One backlink from `backlinks`. */
+export interface BacklinkItem {
+  id: string;
+  target: string;
+  text: string;
+  completed: boolean;
+  mirror: boolean;
+  path: Crumb[];
 }
 
 /** One result from `quickFind`. */

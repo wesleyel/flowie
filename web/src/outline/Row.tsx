@@ -5,8 +5,10 @@ import { memo } from "preact/compat";
 import { useRef, useState } from "preact/hooks";
 import { call } from "../core/rpc";
 import type { Row as RowData } from "../core/protocol";
+import { t } from "../i18n";
 import { root } from "../state/page";
 import { dropBullet, remove, setCompleted, toggleCollapsed, toggleStarred } from "./actions";
+import { MoveTo } from "./MoveTo";
 import { RowImage } from "./RowImage";
 import { RowText } from "./RowText";
 
@@ -18,6 +20,7 @@ interface Props {
 function RowView({ row, index }: Props) {
   const [dragging, setDragging] = useState(false);
   const [dropOver, setDropOver] = useState(false);
+  const [movingTo, setMovingTo] = useState(false);
   const liRef = useRef<HTMLLIElement>(null);
 
   const onDragStart = (event: DragEvent) => {
@@ -108,9 +111,19 @@ function RowView({ row, index }: Props) {
       <button class={row.starred ? "star on" : "star"} title={row.starred ? "Unstar" : "Star"} onClick={() => void toggleStarred(row)}>
         {row.starred ? "★" : "☆"}
       </button>
+      <button
+        class="move-to-btn"
+        title={t("slash.move")}
+        onClick={() => setMovingTo((v) => !v)}
+      >
+        →
+      </button>
       <button class="remove" title="Move to Trash" onClick={() => void remove(row)}>
         ×
       </button>
+      {movingTo && (
+        <MoveTo id={row.id} onDone={() => setMovingTo(false)} />
+      )}
     </li>
   );
 }

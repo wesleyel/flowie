@@ -25,7 +25,7 @@ Zoom into any bullet, link and mirror ideas, write math, and search your outline
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://wesleyel.github.io/flowie/">Website</a> · <a href="https://wesleyel.github.io/flowie/app/">Browser Preview</a> · <a href="website/images">Screenshots</a></p>
 
-<p align="center"><img src="website/images/01-outline-en-US.jpg" width="820" alt="A project page in Flowie with headings, to-dos, mentions and dates"></p>
+<p align="center"><img src="assets/demo.gif" width="820" alt="Flowie demo: slash commands, live LaTeX math, zoom in/out, and quick open"></p>
 
 ## Fast with big outlines
 
@@ -72,7 +72,7 @@ you scroll.
 **Keep and share your notes**
 - Flowie stores the outline in a local SQLite database. No account, no cloud service of its own, no tracking.
 - iCloud sync in the App Store versions keeps your Macs, iPhone and iPad in step through your own private iCloud database, with nothing to set up (macOS 14 or later on the Mac).
-- Sync your computers through a Flowie server you run yourself (`flowie-server`, see [docs/sync.md](docs/sync.md)): each bullet syncs on its own, offline edits included.
+- Sync your computers through a Flowie server you run yourself (`flowie-server` or `docker compose`, see [docs/sync.md](docs/sync.md)): each bullet syncs on its own, offline edits included.
 - Import OPML, Markdown and text (Workflowy exports work); export Markdown, OPML or text.
 - Flowie's OPML exports keep internal links and mirrors. To take images with you, use a `.flowie` package or keep the `images` folder with your Markdown export.
 - Share a branch as a `.flowie` file. The recipient can preview it, choose where to import it, and merge later updates while keeping their own edits. Use `is:new` to find unread imports.

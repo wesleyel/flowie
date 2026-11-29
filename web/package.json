@@ -1,14 +1,13 @@
 {
   "name": "flowie-web",
   "private": true,
-  "description": "Flowie in the browser: the page and its worker (Preact, built with Vite), over flowie-wasm (scripts/build-web.sh builds both).",
+  "description": "Flowie in the browser: GPUI Canvas shell (gpui_web + OPFS worker, built with Vite).",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "check": "tsc -p . && tsc -p tsconfig.node.json && node scripts/check-i18n.mjs && node scripts/check-keys.mjs",
-    "check:i18n": "node scripts/check-i18n.mjs",
+    "check": "tsc -p . && tsc -p tsconfig.node.json",
     "e2e": "playwright test"
   },
   "devDependencies": {
@@ -16,10 +15,5 @@
     "@types/node": "22.19.1",
     "typescript": "7.0.2",
     "vite": "8.3.8"
-  },
-  "dependencies": {
-    "@preact/signals": "2.11.4",
-    "katex": "0.19.1",
-    "preact": "11.2.0"
   }
 }

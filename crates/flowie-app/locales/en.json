@@ -6,7 +6,9 @@
     "home": "Home",
     "untitled": "Untitled",
     "search": "Search",
-    "back": "Back"
+    "back": "Back",
+    "website": "Website",
+    "github": "GitHub"
   },
   "outline": {
     "linked_from": "Linked from",

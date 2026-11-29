@@ -89,23 +89,15 @@ impl Default for Config {
 
 impl Config {
     pub fn path(db: Option<&PathBuf>) -> PathBuf {
-        match db.and_then(|p| p.parent()) {
-            Some(dir) => dir.join("settings.json"),
-            None => crate::data_path().with_file_name("settings.json"),
-        }
+        crate::app::host::storage::config_path(db.map(PathBuf::as_path))
     }
 
-    pub fn load(path: &PathBuf) -> Config {
-        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    pub fn load(path: &std::path::Path) -> Config {
+        crate::app::host::storage::load_config(path)
     }
 
-    pub fn save(&self, path: &PathBuf) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, s);
-        }
+    pub fn save(&self, path: &std::path::Path) {
+        crate::app::host::storage::save_config(path, self);
     }
 }
 
@@ -235,14 +227,15 @@ impl Outline {
         let ui = self.settings.as_ref()?;
         let theme = self.theme;
         let tab = ui.tab;
-        let tabs = [
+        let mut tabs = vec![
             (Tab::General, t!("settings.tab.general"), "user"),
             (Tab::Shortcuts, t!("settings.tab.shortcuts"), "keyboard"),
             (Tab::Appearance, t!("settings.tab.appearance"), "sun-moon"),
-            (Tab::Agent, t!("settings.tab.agent"), "bot"),
-            (Tab::Sync, t!("settings.tab.sync"), "cloud"),
-            (Tab::About, t!("settings.tab.about"), "info"),
         ];
+        if crate::app::platform::HAS_AGENT_SETTINGS {
+            tabs.push((Tab::Agent, t!("settings.tab.agent"), "bot"));
+        }
+        tabs.extend([(Tab::Sync, t!("settings.tab.sync"), "cloud"), (Tab::About, t!("settings.tab.about"), "info")]);
         let sidebar = div()
             .w(px(170.))
             .flex_none()

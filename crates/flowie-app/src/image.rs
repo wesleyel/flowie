@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use flowie_core::images::{self, BlobInfo};
 use flowie_core::{BlockKind, NodeId, ROOT};
-use gpui::{div, img, prelude::*, px, AnyElement, Context, MouseButton, ObjectFit, PathPromptOptions, StyledImage, Window};
+use gpui::{div, img, prelude::*, px, AnyElement, Context, ImageSource, MouseButton, ObjectFit, StyledImage, Window};
 
+use crate::app::host::{self, OpenSpec, PickedFile};
 use crate::app::i18n::t;
 use crate::outline::{BlockSel, Edit, InsertImage, Outline, Target};
 
@@ -31,11 +32,18 @@ pub(crate) fn image_error(error: images::ImageError) -> String {
 impl Outline {
     /// Store image bytes; the name a bullet refers to them by.
     pub fn store_image(&mut self, bytes: &[u8]) -> Result<String, String> {
-        let dir = self.ws.image_dir.as_ref().ok_or_else(|| t!("image.no_folder").to_string())?;
-        let info = dir.put(bytes).map_err(image_error)?;
+        let info = host::images::store(&self.ws, bytes).map_err(image_error)?;
         let name = info.name.clone();
         self.record_image(info);
         Ok(name)
+    }
+
+    pub(crate) fn has_image(&self, name: &str) -> bool {
+        host::images::has(&self.ws, name)
+    }
+
+    pub(crate) fn read_image_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        host::images::read(&self.ws, name)
     }
 
     pub(crate) fn record_image(&mut self, info: BlobInfo) {
@@ -136,17 +144,30 @@ impl Outline {
             let (p, i, reuse) = self.image_slot();
             reuse.is_none().then_some((p, i))
         });
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(t!("image.prompt").into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Some(paths) = crate::app::file_dialog::choice(rx, &this, cx).await else { return };
-            this.update(cx, |this, cx| this.insert_image_files(&paths, slot, cx)).ok();
-        })
-        .detach();
+        host::files::pick(
+            OpenSpec {
+                accept: "image/png,image/jpeg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp",
+                prompt: t!("image.prompt"),
+                multiple: true,
+            },
+            cx,
+            move |files, this, cx| {
+                let mut paths = Vec::new();
+                let mut raw = Vec::new();
+                for f in files {
+                    match f {
+                        PickedFile::Path(p) => paths.push(p),
+                        PickedFile::Bytes { bytes, .. } => raw.push(bytes),
+                    }
+                }
+                if !paths.is_empty() {
+                    this.insert_image_files(&paths, slot, cx);
+                }
+                if !raw.is_empty() {
+                    this.insert_images(raw, slot, cx);
+                }
+            },
+        );
     }
 
     /// Images on the clipboard (copied pixels, or image files copied in the
@@ -173,12 +194,13 @@ impl Outline {
     }
 
     /// The image a row shows, with its file's metadata.
-    pub fn row_image(&self, id: NodeId) -> Option<(PathBuf, Option<&BlobInfo>)> {
+    pub fn row_image(&self, id: NodeId) -> Option<(ImageSource, Option<&BlobInfo>)> {
         let n = self.ws.tree.node(self.ws.tree.source(id));
         if n.image.is_empty() || self.ws.tree.node(id).kind != BlockKind::Image {
             return None;
         }
-        Some((self.ws.image_dir.as_ref()?.path(&n.image)?, self.ws.blobs.get(&n.image)))
+        let info = self.ws.blobs.get(&n.image);
+        host::images::source(&self.ws, &n.image).map(|src| (src, info))
     }
 
     /// The size an image shows at in a row (points): its pixel size at 2×,
@@ -306,8 +328,10 @@ impl Outline {
         let ids = self.block_ids();
         let [id] = ids.as_slice() else { return false };
         let name = self.ws.tree.node(self.ws.tree.source(*id)).image.clone();
-        let (Some(dir), true) = (self.ws.image_dir.as_ref(), self.ws.tree.node(*id).kind == BlockKind::Image) else { return false };
-        let Ok(bytes) = dir.read(&name) else { return false };
+        if self.ws.tree.node(*id).kind != BlockKind::Image {
+            return false;
+        }
+        let Some(bytes) = self.read_image_bytes(&name) else { return false };
         let format = match images::mime_of(&name) {
             "image/jpeg" => gpui::ImageFormat::Jpeg,
             "image/gif" => gpui::ImageFormat::Gif,
@@ -325,7 +349,7 @@ impl Outline {
         for it in items.iter_mut() {
             if it.kind == BlockKind::Image && it.image.is_empty() {
                 it.kind = BlockKind::Bullet;
-            } else if it.kind == BlockKind::Image && !self.ws.image_dir.as_ref().is_some_and(|d| d.has(&it.image)) {
+            } else if it.kind == BlockKind::Image && !self.has_image(&it.image) {
                 let stored = base.and_then(|b| {
                     let path = b.join(it.image.trim_start_matches("./"));
                     let bytes = std::fs::read(&path).ok()?;
@@ -347,6 +371,7 @@ impl Outline {
 
 /// Standard base64 (with or without padding and line breaks), for agents
 /// sending image data.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn decode_base64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0);

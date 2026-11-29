@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    px, size, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, SharedString,
-    Style, TextRun, Window,
+    px, size, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, SharedString, Style, TextRun,
+    Window,
 };
 
 use crate::MathLayout;
@@ -34,13 +34,6 @@ impl MathElement {
 pub enum MathState {
     Ok(Arc<MathLayout>, Pixels),
     Err(gpui::ShapedLine),
-}
-
-impl IntoElement for MathElement {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for MathElement {

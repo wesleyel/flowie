@@ -208,6 +208,10 @@ impl EntityInputHandler for Outline {
         }
     }
 
+    fn paste(&mut self, item: gpui::ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard_item(&item, cx);
+    }
+
     fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.edit.as_ref() else { return };
         let range = range_utf16.as_ref().map(|r| self.range_from_utf16(r)).or(e.marked.clone()).unwrap_or(e.sel.clone());

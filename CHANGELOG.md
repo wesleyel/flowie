@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **Browser app**: now renders Flowie's full desktop GPUI interface 1:1 on an HTML `<canvas>` (`gpui_web` via WebGPU/WebGL2) instead of a separate Preact/DOM rewrite, keeping OPFS local persistence (`sqlite-wasm-rs` `memvfs`), bundled fonts and LaTeX math, server sync (`FetchHttpClient`), and offline PWA support.
+
 ## [1.1.0] - 2026-11-29
 
 ### Added

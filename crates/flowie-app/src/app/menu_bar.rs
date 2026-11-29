@@ -6,10 +6,15 @@
 
 use gpui::{anchored, deferred, div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, SharedString, Window};
 
+use crate::app::i18n::t;
 use crate::app::keymap::{self, AppMenuItem};
+use crate::app::platform::{self, Os};
 use crate::app::window_frame;
 use crate::outline::Outline;
 use crate::ui::theme::R_SM;
+
+const WEBSITE_URL: &str = "https://wesleyel.github.io/flowie/";
+const REPOSITORY_URL: &str = "https://github.com/wesleyel/flowie";
 
 const MENU_BAR_H: f32 = 28.0;
 
@@ -162,12 +167,44 @@ impl Outline {
             .text_color(theme.text);
         let left_buttons = window_frame::window_buttons(true, theme, window, cx);
         let right_buttons = window_frame::window_buttons(false, theme, window, cx);
-        let draws_buttons = left_buttons.is_some() || right_buttons.is_some();
+        let web_links = (platform::OS == Os::Web).then(|| {
+            let stars = crate::app::host::stars::github_stars_text();
+
+            let github_label = match stars {
+                Some(count) => format!("{} ★ {count}", t!("common.github")),
+                None => t!("common.github").to_string(),
+            };
+            let header_link = |id: &'static str, label: String, url: &'static str| {
+                div()
+                    .id(id)
+                    .h(px(22.))
+                    .px_2()
+                    .rounded(px(R_SM))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(theme.muted)
+                    .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                    .child(label)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.open_url(url);
+                    }))
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(header_link("header-website", t!("common.website").to_string(), WEBSITE_URL))
+                .child(header_link("header-github", github_label, REPOSITORY_URL))
+        });
+        let draws_buttons = left_buttons.is_some() || right_buttons.is_some() || web_links.is_some();
         Some(
             window_frame::title_bar_handlers(bar, window)
                 .children(left_buttons.map(|b| div().pr(px(8.)).child(b)))
                 .children(buttons)
                 .when(draws_buttons, |bar| bar.child(div().flex_1()))
+                .children(web_links)
                 .children(right_buttons)
                 .into_any_element(),
         )

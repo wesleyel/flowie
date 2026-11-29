@@ -2,7 +2,9 @@
 //! for another frame while any tween is running.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::app::platform::Instant;
 
 use flowie_core::NodeId;
 

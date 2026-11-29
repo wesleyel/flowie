@@ -239,11 +239,13 @@ fn backup(conn: &Connection, path: &Path, version: i64) -> Result<PathBuf, OpenE
         let target = backup.to_str().ok_or_else(|| rusqlite::Error::InvalidPath(backup.clone()))?;
         conn.execute("VACUUM INTO ?1", [target])?;
         // Opened for writing: Windows only flushes (FlushFileBuffers) a handle with write access.
+        #[cfg(not(target_family = "wasm"))]
         std::fs::OpenOptions::new()
             .write(true)
             .open(&backup)
             .and_then(|f| f.sync_all())
-            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        Ok(())
     })();
     match saved {
         Ok(()) => Ok(backup),

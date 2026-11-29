@@ -183,6 +183,13 @@ impl Binding {
         match os {
             Os::Mac => self.mac,
             Os::Windows | Os::Linux => self.other,
+            Os::Web => {
+                if platform::is_mac_like() {
+                    self.mac
+                } else {
+                    self.other
+                }
+            }
         }
     }
 
@@ -242,15 +249,17 @@ pub fn install(cx: &mut App, overrides: &HashMap<String, Vec<String>>) {
     }
     // Read-only selectable labels (About and Agent panels).
     let sel_ctx = Some(Rc::new(KeyBindingContextPredicate::parse("Selectable").expect("valid context")));
-    out.extend(KeyBinding::load("secondary-c", Box::new(Copy), sel_ctx.clone(), false, None, cx).ok());
-    out.extend(KeyBinding::load("secondary-a", Box::new(SelectAll), sel_ctx, false, None, cx).ok());
+    let (copy_key, all_key) = if platform::is_mac_like() { ("cmd-c", "cmd-a") } else { ("ctrl-c", "ctrl-a") };
+    out.extend(KeyBinding::load(copy_key, Box::new(Copy), sel_ctx.clone(), false, None, cx).ok());
+    out.extend(KeyBinding::load(all_key, Box::new(SelectAll), sel_ctx, false, None, cx).ok());
     cx.bind_keys(out);
     set_menus(cx);
 }
 
 /// One key binding; `None` (logged) when user-entered keys don't parse.
 fn bind(keys: &str, b: &Binding, cx: &App) -> Option<KeyBinding> {
-    let ctx = b.context.map(|c| Rc::new(KeyBindingContextPredicate::parse(c).expect("valid context")));
+    let ctx_str = platform::binding_context(b.id, b.context);
+    let ctx = ctx_str.map(|c| Rc::new(KeyBindingContextPredicate::parse(c).expect("valid context")));
     KeyBinding::load(keys, (b.action)(), ctx, false, None, cx)
         .map_err(|e| eprintln!("flowie: skipping shortcut {keys:?} for {}: {e}", b.id))
         .ok()
@@ -363,8 +372,10 @@ fn menus_for(os: Os) -> Vec<AppMenu> {
     if !app_menu {
         file_items.push(AppMenuItem::Separator);
         file_items.push(item::<OpenSettings>(t!("menu.app.settings"), Some("settings")));
-        file_items.push(AppMenuItem::Separator);
-        file_items.push(item::<Quit>(t!("menu.app.quit"), Some("quit")));
+        if os != Os::Web {
+            file_items.push(AppMenuItem::Separator);
+            file_items.push(item::<Quit>(t!("menu.app.quit"), Some("quit")));
+        }
     }
 
     let mut help_items = vec![

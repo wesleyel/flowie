@@ -6,6 +6,10 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+### 变更
+
+- **浏览器版**：改用 `gpui_web`（WebGPU / WebGL2）在 HTML `<canvas>` 上 1:1 渲染桌面端 GPUI 界面，取代独立的 Preact/DOM 重写，同时保留基于 OPFS 的本地持久化（`sqlite-wasm-rs` `memvfs`）、内置字体与 LaTeX 公式、自建服务器同步（`FetchHttpClient`）及 PWA 离线访问。
+
 ## [1.1.0] - 2026-11-29
 
 ### 新增

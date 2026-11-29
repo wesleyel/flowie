@@ -425,8 +425,11 @@ impl Outline {
     }
 }
 
+use crate::app::platform::Instant;
+
 /// The search box's width as an icon and fully open.
 pub(super) const SEARCH_CLOSED_W: f32 = 28.;
+
 pub(super) const SEARCH_OPEN_W: f32 = 240.;
 
 /// A mouse wheel scrolls in steps of whole lines; instead of jumping a step at once, the outline
@@ -435,7 +438,7 @@ pub(super) const SEARCH_OPEN_W: f32 = 240.;
 pub(super) struct WheelScroll {
     /// Distance still to scroll, positive = down.
     pending: Pixels,
-    last_frame: Option<std::time::Instant>,
+    last_frame: Option<Instant>,
 }
 
 impl WheelScroll {
@@ -457,7 +460,7 @@ impl WheelScroll {
             self.pending = Pixels::ZERO;
         }
         if !self.running() {
-            self.last_frame = Some(std::time::Instant::now());
+            self.last_frame = Some(Instant::now());
         }
         self.pending += distance;
     }
@@ -467,7 +470,7 @@ impl WheelScroll {
         if !self.running() {
             return;
         }
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         let dt = self.last_frame.map_or(1. / 60., |t| now.duration_since(t).as_secs_f32()).min(0.05);
         self.last_frame = Some(now);
         let mut step = self.pending * (1. - (-dt / Self::TAU).exp());

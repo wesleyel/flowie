@@ -254,6 +254,7 @@ pub struct Outline {
     /// Scroll position of the open popup list (palette or inline menu).
     pub popup_scroll: gpui::ScrollHandle,
     /// Short ids shown to agents, rebuilt when the tree changes.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub short_ids: std::cell::RefCell<flowie_core::ShortIds>,
     pub popover_scroll: gpui::ScrollHandle,
     pub menu_scroll: gpui::ScrollHandle,

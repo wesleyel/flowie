@@ -61,7 +61,7 @@ impl Outline {
     /// Insert the tutorial at `index` under Home; returns its top bullet.
     /// Not committed: the caller decides whether it is an undo step.
     pub fn insert_tutorial(&mut self, index: usize) -> NodeId {
-        let mcp_command = crate::agent::mcp::Setup::new(self.db_path.as_deref()).claude_command();
+        let mcp_command = crate::app::platform::mcp_command(self.db_path.as_deref());
         let text = render(source(), &self.config.keys, &mcp_command);
         // The pictures it shows, stored first. Without an image folder (or on a write error)
         // an image bullet stays a plain bullet.

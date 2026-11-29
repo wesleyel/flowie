@@ -90,7 +90,12 @@ impl Outline {
             author: Person { id: self.config.author.id.clone(), name: self.author_name(), device: self.device_id.clone() },
             app: format!("Flowie {}", crate::pages::whats_new::running_version()),
         };
-        Package::export(&self.ws.tree, roots, ExportOptions { include_completed }, meta, self.ws.image_dir.as_ref())
+        match &self.ws.image_dir {
+            Some(dir) => Package::export(&self.ws.tree, roots, ExportOptions { include_completed }, meta, Some(dir)),
+            None => {
+                Package::export_with(&self.ws.tree, roots, ExportOptions { include_completed }, meta, |name| self.read_image_bytes(name))
+            }
+        }
     }
 
     pub fn set_include_completed(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -127,21 +132,23 @@ impl Outline {
     fn finish_package_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((title, bytes)) = self.package_file() else { return };
         self.close_package_export(window, cx);
-        let dir = dirs::desktop_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-        let rx = cx.prompt_for_new_path(&dir, Some(&file_name(&title)));
-        cx.spawn(async move |this, cx| {
-            let Some(path) = crate::app::file_dialog::choice(rx, &this, cx).await else { return };
-            let msg = match std::fs::write(&path, bytes) {
-                Ok(()) => t!("toast.exported", path = path.display()),
-                Err(e) => t!("toast.export_failed", error = e),
-            };
-            this.update(cx, |this, cx| {
+        let name = file_name(&title);
+        crate::app::host::files::save(
+            crate::app::host::SaveSpec { file_name: name, mime: flowie_core::package::MIMETYPE },
+            bytes,
+            Vec::new(),
+            cx,
+            |outcome, this, cx| {
+                let msg = match outcome {
+                    Ok(path) => t!("toast.exported", path = path),
+                    Err(crate::app::host::SaveError::Write(e) | crate::app::host::SaveError::Assets(e)) => {
+                        t!("toast.export_failed", error = e)
+                    }
+                };
                 this.toast(msg);
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// Keys while the dialog is open (the outline's bindings are off).

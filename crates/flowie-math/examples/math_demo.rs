@@ -28,7 +28,7 @@ impl Render for Demo {
 }
 
 fn main() {
-    gpui::application().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         flowie_math::load_fonts(cx);
         let bounds = Bounds::centered(None, size(px(720.), px(620.)), cx);
         cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {

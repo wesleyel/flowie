@@ -1,8 +1,0 @@
-{
-  "website": "官网",
-  "notices": "开源声明",
-  "notices_hint": "Flowie 所含开源组件的许可证。",
-  "show": "显示",
-  "hide": "隐藏",
-  "no_notices": "此构建未包含开源声明，正式构建会包含。"
-}

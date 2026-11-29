@@ -70,7 +70,7 @@ impl Outline {
             return false;
         }
         let m = &ks.modifiers;
-        let mac = crate::app::platform::OS == crate::app::platform::Os::Mac;
+        let mac = crate::app::platform::is_mac_like();
         let word = if mac { m.alt } else { m.control };
         let primary = if mac { m.platform } else { m.control };
         match ks.key.as_str() {

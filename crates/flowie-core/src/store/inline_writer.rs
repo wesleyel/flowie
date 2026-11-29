@@ -19,6 +19,7 @@ pub struct Writer {
     conn: RefCell<Connection>,
     last_error: RefCell<Option<String>>,
     on_status: Box<dyn Fn(Option<String>)>,
+    on_commit: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 impl Writer {
@@ -31,15 +32,26 @@ impl Writer {
     where
         F: Fn(Option<String>) + Send + 'static,
     {
-        Writer { conn: RefCell::new(conn), last_error: RefCell::new(None), on_status: Box::new(on_status) }
+        Writer { conn: RefCell::new(conn), last_error: RefCell::new(None), on_status: Box::new(on_status), on_commit: RefCell::new(None) }
+    }
+
+    /// Run `hook` after every successful database write (used on the web to persist `memvfs` to OPFS).
+    pub fn set_commit_hook(&self, hook: impl Fn() + 'static) {
+        *self.on_commit.borrow_mut() = Some(Box::new(hook));
     }
 
     fn run(&self, f: impl FnOnce(&mut Connection) -> rusqlite::Result<()>) {
         let result = f(&mut self.conn.borrow_mut()).map_err(|e| e.to_string());
+        let ok = result.is_ok();
         let error = result.err();
         if *self.last_error.borrow() != error {
             (self.on_status)(error.clone());
             *self.last_error.borrow_mut() = error;
+        }
+        if ok {
+            if let Some(hook) = self.on_commit.borrow().as_ref() {
+                hook();
+            }
         }
     }
 

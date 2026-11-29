@@ -39,6 +39,7 @@ pub struct Tray {
 impl Tray {
     /// Start the system tray icon on Windows and Linux. Returns `None` on macOS
     /// or when the platform tray cannot be initialized.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub fn start(labels: TrayLabels, tx: futures::channel::mpsc::UnboundedSender<TrayEvent>) -> Option<Self> {
         imp::TrayImpl::start(labels, tx).map(|inner| Self { inner })
     }
@@ -97,6 +98,7 @@ mod imp {
     pub struct TrayImpl;
 
     impl TrayImpl {
+        #[cfg_attr(target_family = "wasm", allow(dead_code))]
         pub fn start(_labels: TrayLabels, _tx: futures::channel::mpsc::UnboundedSender<TrayEvent>) -> Option<Self> {
             None
         }

@@ -25,6 +25,7 @@ pub fn is_package(path: &Path) -> bool {
 }
 
 /// A path from a `file://` URL (what macOS hands over on a double-click).
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn path_from_url(url: &str) -> Option<std::path::PathBuf> {
     let rest = url.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
@@ -98,10 +99,19 @@ impl Outline {
                 return cx.notify();
             }
         };
-        match Package::read(&bytes) {
+        self.open_package_bytes(&bytes, &path.display().to_string(), cx);
+    }
+
+    /// Open a package from raw `.flowie` bytes.
+    pub fn open_package_bytes(&mut self, bytes: &[u8], label: &str, cx: &mut Context<Self>) {
+        if bytes.len() as u64 > MAX_FILE {
+            self.toast(t!("package.import.too_large"));
+            return cx.notify();
+        }
+        match Package::read(bytes) {
             Ok(package) => self.open_package_import(package, bytes.len(), cx),
             Err(e) => {
-                eprintln!("flowie: {}: {e}", path.display());
+                eprintln!("flowie: {label}: {e}");
                 self.toast(match e {
                     PackageError::NotAPackage => t!("package.import.not_a_package").to_string(),
                     PackageError::Newer(_) => t!("package.import.newer").to_string(),
@@ -214,7 +224,12 @@ impl Outline {
         let images = match &self.ws.image_dir {
             Some(dir) => dialog.package.write_images(dir).map_err(crate::image::image_error),
             None if dialog.package.images.is_empty() => Ok(Vec::new()),
-            None => Err(t!("image.no_folder").to_string()),
+            None => dialog
+                .package
+                .images
+                .values()
+                .map(|bytes| crate::app::host::images::store(&self.ws, bytes).map_err(crate::image::image_error))
+                .collect::<Result<Vec<_>, _>>(),
         };
         match images {
             Ok(blobs) => {

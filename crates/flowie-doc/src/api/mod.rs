@@ -29,6 +29,8 @@ pub struct Outline {
     pub ws: Workspace,
     /// Completed rows are left off pages (this device's setting, as on the desktop).
     hide_completed: bool,
+    /// The tutorial this device last added (`tutorial::TUTORIAL_META`).
+    tutorial: Option<NodeId>,
 }
 
 fn parse(id: &str) -> Result<NodeId, Error> {
@@ -69,12 +71,13 @@ impl Outline {
     pub fn open(db: &Path) -> Result<Outline, Error> {
         let (ws, meta) = Workspace::open(db, ImageDir::beside(db), |_| {})?;
         let hide_completed = meta.iter().any(|(k, v)| k == "hide_completed" && v == "1");
-        Ok(Outline { ws, hide_completed })
+        let tutorial = meta.iter().find(|(k, _)| k == crate::tutorial::TUTORIAL_META).and_then(|(_, v)| v.parse().ok());
+        Ok(Outline { ws, hide_completed, tutorial })
     }
 
     /// An outline kept only in memory (previews and tests).
     pub fn in_memory() -> Outline {
-        Outline { ws: Workspace::new(Tree::new()), hide_completed: false }
+        Outline { ws: Workspace::new(Tree::new()), hide_completed: false, tutorial: None }
     }
 
     fn view(&self, query: Option<Query>) -> ViewOptions {
@@ -456,6 +459,46 @@ impl Outline {
     pub fn starred(&self) -> Vec<BulletView> {
         let tree = &self.ws.tree;
         tree.starred().map(|id| rows::bullet_view(tree, id)).collect()
+    }
+
+    /// Add the tutorial (`text`, its placeholders filled; see [`crate::tutorial`]), its
+    /// `{{image icon}}` showing the stored file `icon` when given, and save the search its
+    /// lesson points at. `seed`: the first launch's, at the top of Home and not an undo step;
+    /// else Help's, at the end of Home, one undo step. Returns its top bullet.
+    pub fn insert_tutorial(&mut self, text: &str, icon: Option<&str>, seed: bool) -> String {
+        let index = if seed { 0 } else { self.ws.tree.children(ROOT).len() };
+        let root = crate::tutorial::insert(&mut self.ws, index, text, |name| (name == "icon").then(|| icon.map(String::from)).flatten());
+        let mut searches = self.saved_searches();
+        if !searches.iter().any(|q| q == crate::tutorial::SAVED_SEARCH) {
+            searches.push(crate::tutorial::SAVED_SEARCH.to_string());
+            self.ws.set_pref("saved_searches", &searches.join("\n"));
+        }
+        if seed {
+            self.ws.tree.take_journal();
+            self.ws.persist();
+        } else {
+            self.ws.commit_with_imports(None, None, None);
+        }
+        self.tutorial = Some(root);
+        root.to_string()
+    }
+
+    /// The tutorial this device added, if it is all the outline holds and untouched: a first
+    /// sync with a server that already has an outline leaves it out
+    /// ([`discard_tutorial`](Self::discard_tutorial)), as the desktop does.
+    pub fn untouched_tutorial(&self) -> Option<String> {
+        self.tutorial.filter(|&root| crate::tutorial::untouched_alone(&self.ws, root)).map(|root| root.to_string())
+    }
+
+    /// Delete the tutorial at `id` for good, without telling the server, if it is still
+    /// untouched; says whether it went. Not an undo step.
+    pub fn discard_tutorial(&mut self, id: &str) -> bool {
+        let Ok(root) = id.parse::<NodeId>() else { return false };
+        if !self.ws.tree.contains(root) || !crate::tutorial::untouched(&self.ws, root) {
+            return false;
+        }
+        self.ws.discard_unsent(root);
+        true
     }
 
     /// The saved searches (the `saved_searches` pref, which syncs), in their order: the iPad

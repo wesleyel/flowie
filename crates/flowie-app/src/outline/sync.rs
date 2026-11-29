@@ -18,8 +18,6 @@ use super::{Field, Outline, Target};
 
 /// The outline's name on the server. One outline per server for now.
 const ZONE: &str = "outline";
-/// A tutorial with no write later than this after it was added is untouched.
-const SEEDING: u64 = 10_000;
 /// How often sync looks in while nothing wakes it: to apply what was held for the row being
 /// edited once editing ends, and to send what an agent saved.
 const IDLE_PUMP: Duration = Duration::from_secs(2);
@@ -399,19 +397,14 @@ impl Outline {
     }
 
     /// The tutorial this device added, if it is all the outline holds and nobody has touched
-    /// it: no write to it later than `SEEDING` after it was added, and nothing in the Trash.
+    /// it (`flowie_doc::tutorial::untouched_alone`).
     fn untouched_tutorial(&self) -> Option<NodeId> {
         let root = self.sync.tutorial?;
-        (self.ws.tree.children(ROOT) == [root] && self.ws.tree.trashed().is_empty() && self.untouched(root)).then_some(root)
+        flowie_doc::tutorial::untouched_alone(&self.ws, root).then_some(root)
     }
 
-    /// Nothing in the subtree at `root` was written later than `SEEDING` after it was added.
     fn untouched(&self, root: NodeId) -> bool {
-        let tree = &self.ws.tree;
-        let Some(added) = tree.record(root).map(|n| n.sync.clocks.created.wall) else { return false };
-        let mut ids = tree.descendants(root);
-        ids.push(root);
-        ids.iter().all(|&id| tree.record(id).is_some_and(|n| n.sync.clocks.max().wall <= added + SEEDING))
+        flowie_doc::tutorial::untouched(&self.ws, root)
     }
 
     /// Put the conflict copy at `index` back as a bullet after the one it was in (at the end of

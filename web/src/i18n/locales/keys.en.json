@@ -1,0 +1,6 @@
+{
+  "previous_day": "Previous journal day",
+  "next_day": "Next journal day",
+  "reserved": "The browser keeps {keys} for itself. Choose other keys.",
+  "reset": "Back to the default keys"
+}

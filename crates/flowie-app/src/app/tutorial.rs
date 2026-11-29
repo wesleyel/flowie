@@ -1,14 +1,8 @@
 //! The tutorial outline: seeded on first launch and reopened from
 //! Help → Flowie Tutorial. Written as Markdown lists in `tutorial/<locale>.md`
-//! with a few directives in `{{…}}` at the end of a line:
-//!
-//! - `{{#name}}` names the bullet; `[label](flowie:@name)` links to it
-//! - `{{mirror name}}` (alone on a bullet) becomes a mirror of that bullet
-//! - `{{collapsed}}`, `{{text}}`, `{{code}}`, `{{star}}`
-//! - `{{image <name>}}` makes the bullet an image bullet showing `IMAGES[name]`,
-//!   with the bullet's text as its caption
-//!
-//! and a few placeholders anywhere, filled in before parsing:
+//! with a few directives in `{{…}}` at the end of a line (see `flowie_doc::tutorial`, which
+//! turns them into bullets; `{{image <name>}}` shows `IMAGES[name]`) and a few placeholders
+//! anywhere, filled in here before parsing:
 //!
 //! - `{{key:<shortcut id>}}`: that shortcut's current keys, as this platform writes them
 //! - `{{mod:<modifier>}}`: a modifier's name ("⌥" on macOS, "Alt" elsewhere)
@@ -17,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use flowie_core::{io::parse_text, BlockKind, NodeId, ROOT};
+use flowie_core::{NodeId, ROOT};
 use gpui::{Context, Window};
 
 use crate::outline::{OpenTutorial, Outline};
@@ -27,11 +21,8 @@ const TUTORIALS: &[(&str, &str)] = &[("en", include_str!("../../tutorial/en.md")
 /// Pictures the tutorial shows, by `{{image <name>}}` name.
 const IMAGES: &[(&str, &[u8])] = &[("icon", include_bytes!("../../../../assets/icon.png"))];
 
-/// The saved search the "Finding things" lesson points at.
-const SAVED_SEARCH: &str = "is:todo is:open";
-
-/// The meta key holding the id of the tutorial's top bullet on this device.
-pub const TUTORIAL_META: &str = "tutorial";
+use flowie_doc::tutorial::SAVED_SEARCH;
+pub use flowie_doc::tutorial::TUTORIAL_META;
 
 fn source() -> &'static str {
     let code = crate::app::i18n::active();
@@ -72,78 +63,18 @@ impl Outline {
     pub fn insert_tutorial(&mut self, index: usize) -> NodeId {
         let mcp_command = crate::agent::mcp::Setup::new(self.db_path.as_deref()).claude_command();
         let text = render(source(), &self.config.keys, &mcp_command);
-        let items = parse_text(&text);
-        let top = self.ws.tree.insert_items(ROOT, index, &items);
-        let mut all: Vec<NodeId> = Vec::new();
-        for &t in &top {
-            all.push(t);
-            all.extend(self.ws.tree.descendants(t));
-        }
-        // Pass 1: directives on each bullet.
-        let mut names: HashMap<String, NodeId> = HashMap::new();
-        let mut mirrors: Vec<(NodeId, String)> = Vec::new();
-        for &id in &all {
-            let mut node = self.ws.tree.node(id).clone();
-            let mut text = node.text.clone();
-            while let Some(start) = text.rfind("{{") {
-                let Some(len) = text[start..].find("}}") else { break };
-                let directive = text[start + 2..start + len].trim().to_string();
-                text.replace_range(start..start + len + 2, "");
-                match directive.as_str() {
-                    "collapsed" => node.collapsed = true,
-                    "text" => node.kind = BlockKind::Paragraph,
-                    "code" => node.kind = BlockKind::Code,
-                    "star" => {
-                        if node.star.is_empty() {
-                            let last = self.ws.tree.starred().last().map(|s| self.ws.tree.node(s).star.clone());
-                            node.star = flowie_core::rank::between(last.as_deref(), None);
-                        }
-                    }
-                    d => {
-                        if let Some(name) = d.strip_prefix('#') {
-                            names.insert(name.to_string(), id);
-                        } else if let Some(name) = d.strip_prefix("mirror ") {
-                            mirrors.push((id, name.trim().to_string()));
-                        } else if let Some(name) = d.strip_prefix("image ") {
-                            // Without an image folder (or on a write error) it stays a plain bullet.
-                            let bytes = IMAGES.iter().find(|(n, _)| *n == name.trim()).map(|(_, b)| *b);
-                            if let Some(stored) = bytes.and_then(|b| self.store_image(b).ok()) {
-                                node.kind = BlockKind::Image;
-                                node.image = stored;
-                            }
-                        }
-                    }
-                }
-            }
-            node.text = text.trim_end().to_string();
-            self.ws.tree.put(node);
-        }
-        // Pass 2: links and mirrors to named bullets.
-        for &id in &all {
-            let text = &self.ws.tree.node(id).text;
-            if text.contains("(flowie:@") {
-                let mut text = text.clone();
-                for (name, target) in &names {
-                    text = text.replace(&format!("(flowie:@{name})"), &format!("(flowie:{target})"));
-                }
-                self.ws.tree.set_text(id, &text);
-            }
-        }
-        for (id, name) in mirrors {
-            let Some(&src) = names.get(&name) else { continue };
-            let (parent, at) = (self.ws.tree.parent(id), self.ws.tree.index_in_parent(id));
-            self.ws.tree.delete(id);
-            self.ws.tree.create_mirror(src, parent, at);
-        }
+        // The pictures it shows, stored first. Without an image folder (or on a write error)
+        // an image bullet stays a plain bullet.
+        let stored: HashMap<&str, String> = IMAGES
+            .iter()
+            .filter(|(name, _)| text.contains(&format!("{{{{image {name}}}}}")))
+            .filter_map(|(name, bytes)| Some((*name, self.store_image(bytes).ok()?)))
+            .collect();
+        let root = flowie_doc::tutorial::insert(&mut self.ws, index, &text, |name| stored.get(name).cloned());
         if !self.saved_searches.iter().any(|s| s == SAVED_SEARCH) {
             self.saved_searches.push(SAVED_SEARCH.to_string());
             self.save_searches();
         }
-        let root = top.first().copied().unwrap_or(ROOT);
-        // The tutorial keeps random ids (its text depends on the language and the
-        // platform's shortcuts); this device remembers its latest copy by id, so a
-        // first sync can tell an untouched tutorial from the user's own outline.
-        self.set_meta(TUTORIAL_META, &root.to_string());
         self.sync.tutorial_added(root);
         root
     }

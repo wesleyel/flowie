@@ -1,93 +1,56 @@
-// Keys for the whole page, as on the desktop (app/keymap.rs). ⌘, (Ctrl+, elsewhere) opens
-// Settings and ⌃⌘W (Alt+W elsewhere, the desktop's choice off the Mac: browsers keep Ctrl+W)
-// steps through the content widths; both work from the moment the page loads, connected or not.
-// Undo and redo for the outline come with it (installShortcuts): typing in a bullet is saved
-// first (leaving it saves), so it is part of what undo takes back.
-import { cycleContentWidth } from "../appearance";
-import { call } from "../core/rpc";
-import { chooseFiles } from "../pages/Files";
-import { openSettings, settingsTab } from "../settings/state";
-import { openToday, refresh, shiftJournalDay } from "../state/page";
+// The page's shortcuts: each key press (and mouse side button) runs the command its keys
+// are bound to (app/keymap.ts, app/commands.ts). ⌘, and the content width work from the
+// moment the page loads, connected or not; the rest once the outline is open. Settings'
+// own fields keep the browser's undo, and the search field its own keys.
+import { settingsTab } from "../settings/state";
+import { COMMANDS, OUTSIDE_TEXT } from "./commands";
+import { BINDINGS, matches } from "./keymap";
 
-export const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+const ALWAYS = new Set(["settings", "content-width"]);
 
-type Shortcut = "settings" | "content-width";
-
-/** How a shortcut is written on this platform, for hints. */
-export function shortcutLabel(id: Shortcut): string {
-  switch (id) {
-    case "settings":
-      return isMac ? "⌘," : "Ctrl+,";
-    case "content-width":
-      return isMac ? "⌃⌘W" : "Alt+W";
-  }
-}
-
-function matches(id: Shortcut, event: KeyboardEvent): boolean {
-  const { metaKey: meta, ctrlKey: ctrl, altKey: alt, shiftKey: shift } = event;
-  switch (id) {
-    case "settings":
-      return event.key === "," && !alt && !shift && (isMac ? meta && !ctrl : ctrl && !meta);
-    case "content-width": {
-      // Option and AltGr change the key's character, so look at the key itself too.
-      const w = event.code === "KeyW" || event.key.toLowerCase() === "w";
-      return w && !shift && (isMac ? meta && ctrl && !alt : alt && !ctrl && !meta);
+/** Whether a key press or click is a shortcut here, and which. */
+function commandFor(event: KeyboardEvent | MouseEvent, ready: boolean): string | undefined {
+  const target = event.target instanceof HTMLElement ? event.target : undefined;
+  const inText = !!target?.isContentEditable;
+  const inField = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
+  for (const { id } of BINDINGS) {
+    if (!(id in COMMANDS) || !matches(id, event)) continue;
+    if (!ALWAYS.has(id)) {
+      if (!ready) continue;
+      if ((id === "undo" || id === "redo") && (settingsTab.value || inField)) continue;
+      if (inText && OUTSIDE_TEXT.has(id)) continue;
+      if (inField && id !== "find" && id !== "jump" && id !== "settings") continue;
     }
+    return id;
   }
+  return undefined;
 }
+
+let ready = false;
 
 addEventListener("keydown", (event) => {
-  if (matches("settings", event)) {
-    event.preventDefault();
-    openSettings();
-  } else if (matches("content-width", event)) {
-    event.preventDefault();
-    cycleContentWidth();
-  }
+  // Keys with no modifier belong to what has focus, except the side buttons below.
+  if (!(event.metaKey || event.ctrlKey || event.altKey)) return;
+  const id = commandFor(event, ready);
+  if (!id) return;
+  event.preventDefault();
+  void COMMANDS[id]();
 });
 
-export function installShortcuts(): void {
-  addEventListener("keydown", async (event) => {
-    if (!(event.metaKey || event.ctrlKey) || (event.target instanceof HTMLElement && event.target.id === "search")) return;
-    const key = event.key.toLowerCase();
-    if (event.shiftKey && !event.altKey && key === "d") {
-      event.preventDefault();
-      await openToday();
-      return;
-    }
-    if (event.shiftKey && !event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-      event.preventDefault();
-      await shiftJournalDay(event.key === "ArrowLeft" ? -1 : 1);
-      return;
-    }
-    if (event.shiftKey && !event.altKey && key === "c") {
-      event.preventDefault();
-      window.dispatchEvent(new CustomEvent("flowie:calendar"));
-      return;
-    }
-    if (event.shiftKey && !event.altKey && key === "i") {
-      // The picker opens right away, while the key press still counts as the user's.
-      event.preventDefault();
-      chooseFiles((files) => window.dispatchEvent(new CustomEvent("flowie:files", { detail: files })));
-      return;
-    }
-    if (event.shiftKey && !event.altKey && key === "e") {
-      event.preventDefault();
-      window.dispatchEvent(new CustomEvent("flowie:files"));
-      return;
-    }
-    if (event.shiftKey && event.altKey && key === "t") {
-      event.preventDefault();
-      window.dispatchEvent(new CustomEvent("flowie:trash"));
-      return;
-    }
-    // Settings' own fields keep the browser's undo.
-    if (settingsTab.value) return;
-    const redo = (key === "z" && event.shiftKey) || (key === "y" && event.ctrlKey);
-    if (key !== "z" && !redo) return;
-    event.preventDefault();
-    const active = document.activeElement;
-    if (active instanceof HTMLElement && active.isContentEditable) active.blur();
-    if (await call(redo ? "redo" : "undo", {})) await refresh();
+// Side buttons: the browser would go back or forward itself; the command does instead.
+for (const type of ["mousedown", "auxclick"] as const) {
+  addEventListener(type, (event) => {
+    if (commandFor(event, ready)) event.preventDefault();
   });
+}
+addEventListener("mouseup", (event) => {
+  const id = commandFor(event, ready);
+  if (!id) return;
+  event.preventDefault();
+  void COMMANDS[id]();
+});
+
+/** From now on the outline is open: every shortcut works. */
+export function installShortcuts(): void {
+  ready = true;
 }

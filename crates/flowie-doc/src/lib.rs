@@ -23,6 +23,7 @@ pub mod keys;
 pub mod native;
 mod outcome;
 mod sync;
+pub mod tutorial;
 pub mod utf16;
 
 /// An open outline and what saving it needs.

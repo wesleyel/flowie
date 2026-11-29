@@ -37,6 +37,8 @@ export class Sync {
   private stopped = false;
   /** Never synced with this server: saves wait for the first fetch. */
   private holding: boolean;
+  /** Records fetched so far. */
+  private received = 0;
   private readonly abort = new AbortController();
   private readonly headers: Record<string, string>;
   private last: SyncView | undefined;
@@ -48,7 +50,12 @@ export class Sync {
   ) {
     this.headers = { Authorization: `Bearer ${target.token}` };
     this.holding = outline.cursor() == null;
+    // A first sync: an untouched tutorial stays out of an outline the server already has.
+    if (this.holding) this.tutorial = outline.untouched_tutorial();
   }
+
+  /** The tutorial to leave out if the first fetch brings records. */
+  private tutorial: string | undefined;
 
   /** Image files known to be on the server. */
   private readonly uploaded = new Set<string>();
@@ -179,8 +186,15 @@ export class Sync {
       try {
         const body = await this.request(`${this.url("changes")}?${params}`);
         if (this.stopped) return;
-        this.caughtUp = !(JSON.parse(body) as { more: boolean }).more;
-        if (this.outline.on_fetched(body)) this.options.onChange();
+        const batch = JSON.parse(body) as { more: boolean; records: unknown[] };
+        this.caughtUp = !batch.more;
+        this.received += batch.records?.length ?? 0;
+        let changed = this.outline.on_fetched(body);
+        if (this.caughtUp && this.holding && this.tutorial) {
+          if (this.received > 0) changed = this.outline.discard_tutorial(this.tutorial) || changed;
+          this.tutorial = undefined;
+        }
+        if (changed) this.options.onChange();
         this.succeed();
         if (this.caughtUp) this.holding = false;
         this.report();

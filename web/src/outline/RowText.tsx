@@ -13,7 +13,8 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Row } from "../core/protocol";
 import { rows } from "../state/page";
-import { follow, indent, moveDown, moveUp, newAfter, removeEmpty, saveText, setEditing } from "./actions";
+import { follow, indent, moveDown, moveUp, newAfter, remove, removeEmpty, saveText, setCompleted, setEditing, toggleCollapsed } from "./actions";
+import { matches } from "../app/keymap";
 import { focusRow, getOffsets, placeCaret } from "./caret";
 import { Completion, completionQuery } from "./Completion";
 import { FormatBar, handleFormatKey } from "./FormatBar";
@@ -188,31 +189,47 @@ export function RowText({ row, index }: { row: Row; index: number }) {
       await save();
       focusRow(to.id);
     };
-    if (event.key === "Enter" && !event.shiftKey) {
+    const key = (id: string) => matches(id, event);
+    if (key("complete")) {
+      event.preventDefault();
+      await save();
+      await setCompleted(row, !row.completed);
+    } else if (key("newline") && !event.isComposing) {
       event.preventDefault();
       setSlashQuery(undefined);
       setCompletion(undefined);
       await save();
       await newAfter(row);
-    } else if (event.key === "Tab") {
+    } else if (key("indent") || key("outdent")) {
       event.preventDefault();
       await save();
-      await indent(row, event.shiftKey);
-    } else if (event.key === "Backspace" && !current() && !row.has_children) {
+      await indent(row, key("outdent"));
+    } else if (event.key === "Backspace" && !event.metaKey && !event.ctrlKey && !current() && !row.has_children) {
       event.preventDefault();
       await removeEmpty(row, index);
-    } else if (event.key === "ArrowUp" && (event.metaKey || event.ctrlKey) && event.altKey) {
+    } else if (key("delete-bullet")) {
+      event.preventDefault();
+      await save();
+      await remove(row);
+    } else if (key("move-up")) {
       event.preventDefault();
       await save();
       await moveUp(row);
-    } else if (event.key === "ArrowDown" && (event.metaKey || event.ctrlKey) && event.altKey) {
+    } else if (key("move-down")) {
       event.preventDefault();
       await save();
       await moveDown(row);
-    } else if (event.key === "ArrowUp") {
+    } else if (key("collapse") || key("expand")) {
+      event.preventDefault();
+      if (row.has_children && row.collapsed !== key("collapse")) {
+        await save();
+        await toggleCollapsed(row);
+        focusRow(row.id);
+      }
+    } else if (event.key === "ArrowUp" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       await move(rows.value[index - 1]);
-    } else if (event.key === "ArrowDown") {
+    } else if (event.key === "ArrowDown" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       await move(rows.value[index + 1]);
     }

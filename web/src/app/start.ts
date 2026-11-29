@@ -7,6 +7,7 @@ import { isEditing } from "../state/editing";
 import { refresh } from "../state/page";
 import { phase, status, statusTitle } from "../state/session";
 import { installShortcuts } from "./shortcuts";
+import { insertTutorial, seedTutorial } from "./tutorial";
 
 export async function start(): Promise<void> {
   on("sync", ({ view }) => {
@@ -33,6 +34,9 @@ export async function start(): Promise<void> {
   const { persistent } = await call("start", {});
   if (!persistent) statusTitle.value = "This browser can't keep the outline: it is fetched again from the server each time.";
 
+  // A new outline starts with the tutorial (before sync, so a first sync can leave it out).
+  await seedTutorial();
+
   // Apply sync config: turn it on if the user had it configured.
   const config = loadSyncConfig();
   const target = syncTarget(config);
@@ -45,6 +49,11 @@ export async function start(): Promise<void> {
 
   phase.value = "ready";
   addEventListener("hashchange", () => void refresh());
+  addEventListener("flowie:tutorial", () => {
+    void insertTutorial(false).then((id) => {
+      location.hash = id;
+    });
+  });
   installShortcuts();
   await refresh();
 }

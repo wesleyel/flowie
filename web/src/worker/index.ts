@@ -140,6 +140,18 @@ const handlers: Handlers = {
     await putImage(name, fetched);
     return fetched;
   },
+  async insertTutorial({ text, icon, seed }) {
+    let name: string | undefined;
+    if (icon) {
+      try {
+        name = outline.stage_image(icon);
+        await putImage(name, icon);
+      } catch {
+        name = undefined;
+      }
+    }
+    return seed ? outline.insert_tutorial(text, name, true) : edit(() => outline.insert_tutorial(text, name, false));
+  },
   async insertImages({ files, at, page }) {
     const errors: string[] = [];
     for (const bytes of files) {

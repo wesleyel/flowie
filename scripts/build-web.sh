@@ -15,5 +15,13 @@ host=$(rustc -vV | sed -n 's/^host: //p')
 AR_wasm32_unknown_unknown="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-ar" \
     cargo build -p flowie-wasm --target wasm32-unknown-unknown --release --locked
 "$tools/bin/wasm-bindgen" --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/flowie_wasm.wasm
-(cd web && npm ci --no-audit --no-fund && npm run check && npm run build)
+# Settings → About → Open-Source Notices: the Rust crates' licenses (cargo-about, when it is
+# installed), then the npm packages' (web/scripts/notices.mjs). Kept out of git.
+mkdir -p web/public
+rm -f web/public/notices.txt
+if command -v cargo-about >/dev/null 2>&1; then
+    cargo about generate -c appstore/macos/about.toml -m crates/flowie-wasm/Cargo.toml \
+        appstore/macos/about.hbs -o web/public/notices.txt 2>/dev/null || rm -f web/public/notices.txt
+fi
+(cd web && npm ci --no-audit --no-fund && node scripts/notices.mjs public/notices.txt && npm run check && npm run build)
 echo "built web/pkg and web/dist"

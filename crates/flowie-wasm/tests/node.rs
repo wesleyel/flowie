@@ -306,3 +306,32 @@ fn images_are_staged_inserted_synced_and_packaged() {
     other.package_import(None).unwrap();
     assert_eq!(page(&mut other, None)[0]["image"].as_str(), Some(name.as_str()));
 }
+
+#[wasm_bindgen_test]
+fn the_tutorial_seeds_and_stays_out_of_a_joined_outline() {
+    let page = |o: &mut Outline| -> serde_json::Value { serde_json::from_str(&o.page(None, None).unwrap()).unwrap() };
+    let mut o = Outline::open("tutorial.sqlite", None).unwrap();
+    let text = "- Start here {{#start}} {{star}}\n  - See [the start](flowie:@start)\n  - Folded {{collapsed}}\n    - inside\n  - Logo {{image icon}}\n";
+    let icon = o.stage_image(PNG).unwrap();
+    let root = o.insert_tutorial(text, Some(icon.clone()), true);
+    let rows = page(&mut o);
+    assert_eq!(rows[0]["id"].as_str(), Some(root.as_str()));
+    assert_eq!((rows[0]["text"].as_str(), rows[0]["starred"].as_bool()), (Some("Start here"), Some(true)));
+    let inside: serde_json::Value = serde_json::from_str(&o.page(Some(root.clone()), None).unwrap()).unwrap();
+    assert_eq!(inside[0]["text"].as_str(), Some(format!("See [the start](flowie:{root})").as_str()));
+    assert_eq!(inside[1]["collapsed"], true);
+    assert_eq!(inside[2]["image"].as_str(), Some(icon.as_str()));
+    assert!(o.saved_searches().contains("is:todo is:open"));
+    assert!(!o.undo(), "seeding isn't an undo step");
+
+    assert_eq!(o.untouched_tutorial().as_deref(), Some(root.as_str()));
+    assert!(o.discard_tutorial(&root));
+    assert_eq!(page(&mut o).as_array().unwrap().len(), 0);
+    assert!(o.untouched_tutorial().is_none());
+
+    // Help's copy goes at the end, as an undo step.
+    o.create(None, 0, "mine").unwrap();
+    let again = o.insert_tutorial(text, None, false);
+    assert_eq!(page(&mut o)[1]["id"].as_str(), Some(again.as_str()));
+    assert!(o.untouched_tutorial().is_none(), "not all the outline holds");
+}

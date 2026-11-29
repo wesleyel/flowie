@@ -1,5 +1,6 @@
 // The floating format bar: appears on a non-empty text selection, disappears on blur/collapse.
 // ⌘B/I/E/M/Shift-Y are mirrored here as buttons.
+import { matches } from "../app/keymap";
 import { call } from "../core/rpc";
 import { getOffsets, placeCaret } from "./caret";
 import { loadRuns } from "./markup/runs";
@@ -78,12 +79,9 @@ export function FormatBar({ element, onFormatted }: Props) {
   );
 }
 
-/** Install ⌘B/I/E/M/Shift-Y format shortcuts on a contenteditable `element`. */
+/** The format shortcuts (keymap `bold`, `italic`, `code`, `math`, `highlight`) on a contenteditable `element`. */
 export function handleFormatKey(event: KeyboardEvent, element: HTMLElement, onFormatted: (text: string) => void): boolean {
-  if (!(event.metaKey || event.ctrlKey)) return false;
-  const key = event.key.toLowerCase();
-  const formats: Record<string, string> = { b: "bold", i: "italic", e: "code", m: "math" };
-  const format = event.shiftKey && key === "y" ? "highlight" : formats[key];
+  const format = (["bold", "italic", "code", "math", "highlight"] as const).find((id) => matches(id, event));
   if (!format) return false;
   event.preventDefault();
   const offsets = getOffsets(element);

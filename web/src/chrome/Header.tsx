@@ -4,7 +4,9 @@ import { useEffect, useState } from "preact/hooks";
 import { call } from "../core/rpc";
 import { openToday, search } from "../state/page";
 import { t } from "../i18n";
-import { isMac, shortcutLabel } from "../app/shortcuts";
+import { hint } from "../app/keymap";
+import { CommandMenu } from "./CommandMenu";
+import { REPOSITORY, loadStars, starText, stars } from "../core/github";
 import { openSettings } from "../settings/state";
 import { InstallButton } from "../pwa";
 import { phase, status, statusTitle } from "../state/session";
@@ -23,17 +25,18 @@ export function Header() {
     void call("hideCompleted", {}).then(setHideCompleted);
   }, [phase.value]);
 
+  useEffect(loadStars, []);
+
   useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "p" && !event.shiftKey && !event.altKey) {
-        if (phase.value !== "ready") return;
-        event.preventDefault();
-        setJumpOpen((v) => !v);
-      }
+    const onJump = () => setJumpOpen((v) => !v);
+    const onHide = () => void toggleHideCompleted();
+    addEventListener("flowie:jump", onJump);
+    addEventListener("flowie:hide-completed", onHide);
+    return () => {
+      removeEventListener("flowie:jump", onJump);
+      removeEventListener("flowie:hide-completed", onHide);
     };
-    addEventListener("keydown", handler);
-    return () => removeEventListener("keydown", handler);
-  }, []);
+  });
 
   const toggleHideCompleted = async () => {
     const next = !hideCompleted;
@@ -50,7 +53,7 @@ export function Header() {
     setShowSaved(false);
   };
 
-  const jumpLabel = isMac ? "⌘P" : "Ctrl+P";
+  const jumpLabel = hint("jump");
 
   return (
     <>
@@ -104,7 +107,11 @@ export function Header() {
           {status.value}
         </span>
         <InstallButton />
-        <button id="settings" title={t("settings.heading") + " (" + shortcutLabel("settings") + ")"} aria-label={t("settings.heading")} onClick={() => openSettings()}>
+        <a id="github" href={REPOSITORY} target="_blank" rel="noopener" title="GitHub">
+          GitHub{stars.value !== undefined && <span> ★ {starText(stars.value)}</span>}
+        </a>
+        <CommandMenu />
+        <button id="settings" title={t("settings.heading") + " (" + hint("settings") + ")"} aria-label={t("settings.heading")} onClick={() => openSettings()}>
           ⚙
         </button>
       </header>

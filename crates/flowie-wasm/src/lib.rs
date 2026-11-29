@@ -462,6 +462,34 @@ impl Outline {
         Ok(serde_json::json!({ "ids": ids, "outcome": self.last }).to_string())
     }
 
+    /// Add the tutorial: `text` is `tutorial/<locale>.md` with its placeholders filled by the
+    /// page, `icon` the stored image file its `{{image icon}}` shows. `seed`: the first
+    /// launch's (top of Home, no undo step), else Help's (end of Home, one undo step).
+    /// Returns its top bullet.
+    pub fn insert_tutorial(&mut self, text: &str, icon: Option<String>, seed: bool) -> String {
+        if let Some(name) = &icon {
+            for info in std::mem::take(&mut self.staged) {
+                if &info.name == name {
+                    self.outline.ws.record_blob(info);
+                }
+            }
+        }
+        let root = self.outline.insert_tutorial(text, icon.as_deref(), seed);
+        self.last = EditOutcome { structure_changed: true, ..EditOutcome::default() };
+        root
+    }
+
+    /// The tutorial this device added, while it is all the outline holds and untouched.
+    pub fn untouched_tutorial(&self) -> Option<String> {
+        self.outline.untouched_tutorial()
+    }
+
+    /// After a first sync's first fetch brought records: drop the untouched tutorial `id`
+    /// rather than add it to an outline that has its own. Says whether it went.
+    pub fn discard_tutorial(&mut self, id: &str) -> bool {
+        self.outline.discard_tutorial(id)
+    }
+
     /// Note image file `name`, fetched from the server, if `bytes` are an image by that
     /// name; says whether they were (only then the page keeps them).
     pub fn keep_image(&mut self, name: &str, bytes: &[u8]) -> bool {

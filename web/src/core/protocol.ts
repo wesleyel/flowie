@@ -121,6 +121,8 @@ export interface Calls {
   image: { args: { name: string }; result: Uint8Array | null };
   /** Add images as bullets, one undo step: into bullet `at` when it is empty, else after it, else at the end of page `page`. `errors` are `unsupported` or `too_large`, one per file left out. */
   insertImages: { args: { files: Uint8Array[]; at?: string; page?: string }; result: { ids: string[]; errors: string[] } };
+  /** Add the tutorial (`text`: its source with placeholders filled; `icon`: the picture's bytes). `seed`: a new outline's (top of Home, no undo step), else at the end of Home. Its top bullet. */
+  insertTutorial: { args: { text: string; icon?: Uint8Array; seed: boolean }; result: string };
   /** What is in the Trash, newest first. Reading it permanently removes entries older than 30 days. */
   trashed: { args: Record<string, never>; result: TrashedItem[] };
   /** Restore bullet `id` from Trash. JSON EditOutcome. */

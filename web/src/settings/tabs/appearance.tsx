@@ -12,7 +12,7 @@ import {
   setThemeMode,
   themeMode,
 } from "../../appearance";
-import { shortcutLabel } from "../../app/shortcuts";
+import { hint } from "../../app/keymap";
 import { t } from "../../i18n";
 import { Field, PageTitle, Section, Segmented } from "../controls";
 import type { SettingsTab } from "../tabs";
@@ -83,7 +83,7 @@ function Appearance() {
       <Section>
         <Field
           label={t("settings.appearance.width.label")}
-          hint={t("settings.appearance.width.hint", { shortcut: shortcutLabel("content-width") })}
+          hint={t("settings.appearance.width.hint", { shortcut: hint("content-width") })}
         >
           <Segmented
             label={t("settings.appearance.width.label")}

@@ -67,6 +67,8 @@ pub(crate) struct WebWindowInner {
     pub(crate) last_physical_size: Cell<(u32, u32)>,
     pub(crate) notify_scale: Cell<bool>,
     pub(crate) is_composing: Cell<bool>,
+    /// Flowie patch: whether `compositionupdate` fired during the active composition.
+    pub(crate) saw_composition_update: Cell<bool>,
     /// Set while `show_virtual_keyboard` blur/focus-cycles the hidden input.
     /// The cycle is a keyboard-visibility hint, not a real activity change;
     /// letting the focus/blur listeners report it would re-enter GPUI
@@ -220,6 +222,7 @@ impl WebWindow {
             last_physical_size: Cell::new((0, 0)),
             notify_scale: Cell::new(false),
             is_composing: Cell::new(false),
+            saw_composition_update: Cell::new(false),
             suppress_focus_status_events: Cell::new(false),
             gesture_start_visual_viewport_height: Cell::new(0.0),
             touch_tap_candidate: Cell::new(None),
@@ -771,6 +774,7 @@ impl PlatformWindow for WebWindow {
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         self.inner.state.borrow_mut().input_handler = Some(input_handler);
+        ImeMirror::schedule_position_sync(&self.inner);
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -1024,7 +1028,11 @@ impl PlatformWindow for WebWindow {
         self.inner.state.borrow().renderer.gpu_specs()
     }
 
-    fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
+    fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+        self.inner
+            .ime_mirror
+            .update_position(bounds, &self.inner.canvas);
+    }
 
     fn request_decorations(&self, _decorations: WindowDecorations) {}
 

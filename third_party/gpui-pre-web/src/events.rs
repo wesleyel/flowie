@@ -721,6 +721,14 @@ impl WebWindowInner {
                 return;
             }
 
+            // Flowie patch: Do not dispatch or insert characters when an IME is
+            // composing or processing the key (`keyCode == 229`), and do not
+            // call `prevent_default()` so the browser/IME drives composition
+            // and commits natively on the hidden `<textarea>`.
+            if this.is_composing.get() || is_ime_key_event(&event) {
+                return;
+            }
+
             let is_held = event.repeat();
             let key_char = compute_key_char(&event, &key, &modifiers);
 
@@ -758,11 +766,6 @@ impl WebWindowInner {
                 }
             }
 
-            if this.is_composing.get() || event.is_composing() {
-                event.prevent_default();
-                return;
-            }
-
             if keystroke_inserts_text(&modifiers, this.is_mac)
                 && let Some(text) = key_char
             {
@@ -797,6 +800,10 @@ impl WebWindowInner {
             let key = dom_key_to_gpui_key(&event);
 
             if is_modifier_only_key(&key) {
+                return;
+            }
+
+            if this.is_composing.get() || is_ime_key_event(&event) {
                 return;
             }
 
@@ -1131,6 +1138,13 @@ impl WebWindowInner {
         let this = Rc::clone(self);
         self.listen_input("compositionstart", move |_event: JsValue| {
             this.is_composing.set(true);
+            this.saw_composition_update.set(false);
+            if let Some(bounds) = this
+                .with_input_handler(|handler| handler.ime_candidate_bounds())
+                .flatten()
+            {
+                this.ime_mirror.update_position(bounds, &this.canvas);
+            }
         })
     }
 
@@ -1140,6 +1154,7 @@ impl WebWindowInner {
             let event: web_sys::CompositionEvent = event.unchecked_into();
             let data = event.data().unwrap_or_default();
             this.is_composing.set(true);
+            this.saw_composition_update.set(true);
             this.with_input_handler(|handler| {
                 handler.replace_and_mark_text_in_range(None, &data, None);
             });
@@ -1152,13 +1167,16 @@ impl WebWindowInner {
             let event: web_sys::CompositionEvent = event.unchecked_into();
             let data = event.data().unwrap_or_default();
             this.is_composing.set(false);
+            let saw_update = this.saw_composition_update.replace(false);
             this.with_input_handler(|handler| {
                 // Only commit the final text when a marked range still
-                // exists. When a caret move ended the composition, the
-                // editor has already unmarked (keeping the composed text as
-                // committed content); inserting `data` at the selection
-                // would duplicate the word at the new caret position.
-                if handler.marked_text_range().is_some() {
+                // exists (or when composition ended without an update, e.g.
+                // dictation / single-step commit). When a caret move ended
+                // the composition, the editor has already unmarked (keeping
+                // the composed text as committed content); inserting `data`
+                // at the selection would duplicate the word at the new caret
+                // position.
+                if handler.marked_text_range().is_some() || (!saw_update && !data.is_empty()) {
                     handler.replace_text_in_range(None, &data);
                 }
                 handler.unmark_text();
@@ -1353,6 +1371,15 @@ fn keystroke_modifiers(key: &str, mut modifiers: Modifiers) -> Modifiers {
         modifiers.shift = false;
     }
     modifiers
+}
+
+/// Flowie patch: `keyCode == 229` (`VK_PROCESSKEY`) indicates the IME is
+/// processing this key event, including the first keystroke before
+/// `compositionstart` on macOS browsers where `event.key()` is still the
+/// Latin character and `event.is_composing()` is still `false`.
+#[allow(deprecated)]
+fn is_ime_key_event(event: &web_sys::KeyboardEvent) -> bool {
+    event.is_composing() || event.key_code() == 229
 }
 
 fn is_modifier_only_key(key: &str) -> bool {

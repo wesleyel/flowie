@@ -146,18 +146,52 @@ test("an input method's composition lands whole", async ({ page, browserName }) 
   await page.keyboard.type("ime");
   await expect.poll(async () => (await inspect(page)).editText).toBe("ime");
 
+  // The hidden IME <textarea> must follow the caret instead of staying at (0, 0).
+  const firstCaretBox = await page.evaluate(() => {
+    const ta = document.querySelector("textarea");
+    if (!ta) return null;
+    const r = ta.getBoundingClientRect();
+    return { left: r.left, top: r.top, height: r.height };
+  });
+  expect(firstCaretBox).not.toBeNull();
+  expect(firstCaretBox!.left).toBeGreaterThan(50);
+  expect(firstCaretBox!.top).toBeGreaterThan(20);
+
+  // macOS browsers fire keydown(key="t", keyCode=229, isComposing=false) before
+  // compositionstart; that keystroke must not insert an extra "t" before composition.
+  await page.evaluate(() => {
+    const ta = document.querySelector("textarea")!;
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", keyCode: 229, bubbles: true, cancelable: true }));
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    ta.dispatchEvent(new CompositionEvent("compositionupdate", { data: "test", bubbles: true }));
+    // Enter/Backspace during composition must not split bullets or delete text.
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, isComposing: true, bubbles: true, cancelable: true }));
+    ta.dispatchEvent(new CompositionEvent("compositionend", { data: "测试", bubbles: true }));
+  });
+  await expect.poll(async () => (await inspect(page)).editText).toBe("ime测试");
+
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Input.imeSetComposition", { text: "zhong", selectionStart: 5, selectionEnd: 5 });
   await cdp.send("Input.imeSetComposition", { text: "中文", selectionStart: 2, selectionEnd: 2 });
   await cdp.send("Input.insertText", { text: "中文" });
-  await expect.poll(async () => (await inspect(page)).rows.some((r) => r.text === "ime中文")).toBe(true);
+  await expect.poll(async () => (await inspect(page)).rows.some((r) => r.text === "ime测试中文")).toBe(true);
+
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const ta = document.querySelector("textarea");
+        return ta ? ta.getBoundingClientRect().top : 0;
+      }),
+    )
+    .toBeGreaterThan(firstCaretBox!.top + 10);
 
   // Wait for SQLite writer flush + OPFS worker flush before reload.
   await page.waitForTimeout(300);
   await flush(page);
   await page.reload();
   await waitForCanvasReady(page);
-  await expect.poll(async () => (await inspect(page)).rows.some((r) => r.text === "ime中文")).toBe(true);
+  await expect.poll(async () => (await inspect(page)).rows.some((r) => r.text === "ime测试中文")).toBe(true);
 });
 
 test("the outline is there after a reload, and offline", async ({ page, context, browserName }, testInfo) => {

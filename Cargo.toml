@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/flowie-core", "crates/flowie-doc", "crates/flowie-sync", "crates/flowie-server", "crates/flowie-ffi", "crates/flowie-cloudkit", "crates/flowie-wasm", "crates/flowie-math", "crates/flowie-app"]
-exclude = ["third_party/gpui-pre-macos"]
+exclude = ["third_party/gpui-pre-macos", "third_party/gpui-pre-web"]
 
 [workspace.package]
 version = "1.1.1"
@@ -46,3 +46,4 @@ opt-level = 2
 # See third_party/gpui-pre-macos/FLOWIE-PATCH.md.
 [patch.crates-io]
 gpui-pre-macos = { path = "third_party/gpui-pre-macos" }
+gpui-pre-web = { path = "third_party/gpui-pre-web" }

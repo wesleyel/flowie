@@ -17,7 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gpui::{Autocapitalize, TextInputAction, TextInputConfiguration};
+use gpui::{Autocapitalize, Bounds, Pixels, TextInputAction, TextInputConfiguration};
 use wasm_bindgen::JsCast;
 
 use crate::window::WebWindowInner;
@@ -81,6 +81,10 @@ pub(crate) struct ImeMirror {
     /// selection has moved; a rejected import means no import is coming,
     /// so the next sync must reassert the app's state instead of waiting.
     selection_import_rejected: Cell<bool>,
+    /// Flowie patch: whether a coalesced caret-position sync is scheduled.
+    position_sync_scheduled: Cell<bool>,
+    /// Flowie patch: last CSS pixel rect applied to the hidden `<textarea>`.
+    last_position: Cell<Option<(i32, i32, i32)>>,
 }
 
 impl ImeMirror {
@@ -103,11 +107,20 @@ impl ImeMirror {
         style.set_property("left", "0").ok();
         style.set_property("width", "1px").ok();
         style.set_property("height", "1px").ok();
+        style.set_property("padding", "0").ok();
+        style.set_property("border", "0").ok();
+        style.set_property("margin", "0").ok();
+        style.set_property("outline", "none").ok();
+        style.set_property("resize", "none").ok();
+        style.set_property("overflow", "hidden").ok();
+        style.set_property("white-space", "nowrap").ok();
+        style.set_property("pointer-events", "none").ok();
         style.set_property("opacity", "0").ok();
         // Android Chrome zooms the visual viewport onto a focused text input
         // whose font is smaller than 16px; with page zoom disabled the user
         // can never zoom back out, so keep the hidden IME input at 16px.
         style.set_property("font-size", "16px").ok();
+        element.set_attribute("wrap", "off").ok();
         body.append_child(&element)
             .map_err(|e| anyhow::anyhow!("Failed to append input to body: {e:?}"))?;
         Self::focus_element(&element);
@@ -129,6 +142,8 @@ impl ImeMirror {
             window_hint: Cell::new(0),
             sync_scheduled: Cell::new(false),
             selection_import_rejected: Cell::new(false),
+            position_sync_scheduled: Cell::new(false),
+            last_position: Cell::new(None),
         };
         // Until an input handler asks otherwise, the element is an IME
         // conduit, not a form field: browser-side text assistance would
@@ -265,6 +280,70 @@ impl ImeMirror {
             .flatten()
             .unwrap_or(selection_start);
         self.selection.set((selection_start, selection_end));
+    }
+
+    /// Flowie patch: Moves the hidden `<textarea>` to the caret / composition
+    /// anchor so OS IME candidate windows open next to the active line.
+    pub(crate) fn update_position(
+        &self,
+        bounds: Bounds<Pixels>,
+        canvas: &web_sys::HtmlCanvasElement,
+    ) {
+        let canvas_rect = canvas.get_bounding_client_rect();
+        let canvas_width = canvas_rect.width().max(1.0);
+        let canvas_height = canvas_rect.height().max(1.0);
+        let height = f64::from(f32::from(bounds.size.height)).clamp(1.0, canvas_height);
+        let left = (canvas_rect.left() + f64::from(f32::from(bounds.origin.x)))
+            .clamp(canvas_rect.left(), canvas_rect.left() + canvas_width - 1.0);
+        let top = (canvas_rect.top() + f64::from(f32::from(bounds.origin.y)))
+            .clamp(canvas_rect.top(), canvas_rect.top() + canvas_height - height);
+        let key = (left.round() as i32, top.round() as i32, height.round() as i32);
+        if self.last_position.get() == Some(key) {
+            return;
+        }
+        self.last_position.set(Some(key));
+        let style = self.element.style();
+        style.set_property("left", &format!("{}px", key.0)).ok();
+        style.set_property("top", &format!("{}px", key.1)).ok();
+        style.set_property("height", &format!("{}px", key.2)).ok();
+        style.set_property("line-height", &format!("{}px", key.2)).ok();
+    }
+
+    /// Flowie patch: Schedules a coalesced update of the hidden `<textarea>`
+    /// position after GPUI finishes painting the frame.
+    pub(crate) fn schedule_position_sync(window: &Rc<WebWindowInner>) {
+        if window.ime_mirror.position_sync_scheduled.replace(true) {
+            return;
+        }
+        let closure = wasm_bindgen::closure::Closure::once_into_js({
+            let window = Rc::clone(window);
+            move || {
+                window.ime_mirror.position_sync_scheduled.set(false);
+                if let Some(bounds) = window
+                    .with_input_handler(|handler| handler.ime_candidate_bounds())
+                    .flatten()
+                {
+                    window.ime_mirror.update_position(bounds, &window.canvas);
+                }
+            }
+        });
+        window
+            .browser_window
+            .set_timeout_with_callback(closure.unchecked_ref())
+            .ok();
+    }
+
+    /// Flowie patch: Aligns the mirror's scroll offsets with edge carets so
+    /// `compositionstart` reports the caret near `(left, top)` before input.
+    fn sync_scroll_for_selection(&self, selection_start: u32, selection_end: u32, utf16_len: usize) {
+        let el: &web_sys::Element = self.element.as_ref();
+        if selection_end as usize >= utf16_len {
+            el.set_scroll_left(el.scroll_width());
+            el.set_scroll_top(el.scroll_height());
+        } else if selection_start == 0 {
+            el.set_scroll_left(0);
+            el.set_scroll_top(0);
+        }
     }
 
     /// Records that an element selection move could not be imported, so
@@ -434,10 +513,11 @@ impl ImeMirror {
             // corrupt the next diff.
             let actual_start = mirror.element.selection_start().ok().flatten();
             let actual_end = mirror.element.selection_end().ok().flatten();
-            mirror.selection.set((
-                actual_start.unwrap_or(selection_start),
-                actual_end.unwrap_or(selection_end),
-            ));
+            let sel_start = actual_start.unwrap_or(selection_start);
+            let sel_end = actual_end.unwrap_or(selection_end);
+            mirror.selection.set((sel_start, sel_end));
+            let text_utf16_len = mirror.text.borrow().encode_utf16().count();
+            mirror.sync_scroll_for_selection(sel_start, sel_end, text_utf16_len);
         }
     }
 }
@@ -526,6 +606,7 @@ fn move_selection_within_window(
     mirror
         .selection
         .set((selection_start as u32, selection_end as u32));
+    mirror.sync_scroll_for_selection(selection_start as u32, selection_end as u32, stored_length);
     true
 }
 

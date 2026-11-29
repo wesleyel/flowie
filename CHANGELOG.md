@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Browser IME (Chinese / CJK input)**: fixed a duplicate first Latin character before composition (`keyCode === 229` on initial `keydown`) and moved the hidden `<textarea>` to follow the active caret so the IME candidate window appears beside the text instead of at the top-left corner.
+
 ## [1.1.1] - 2026-11-29
 
 ### Added

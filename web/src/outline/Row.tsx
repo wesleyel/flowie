@@ -1,12 +1,12 @@
 // One bullet: fold, drag handle, dot (open as a page), checkbox, text (and picture), star,
-// remove. Drag the handle to reorder rows; ⌘⌥↑/↓ in the text also moves a bullet. Memoized
+// remove. Drag the handle to reorder rows; ⌘⇧↑/↓ in the text also moves a bullet. Memoized
 // on the row's fields.
 import { memo } from "preact/compat";
 import { useRef, useState } from "preact/hooks";
 import { call } from "../core/rpc";
 import type { Row as RowData } from "../core/protocol";
 import { t } from "../i18n";
-import { root } from "../state/page";
+import { root, rows } from "../state/page";
 import { dropBullet, remove, setCompleted, toggleCollapsed, toggleStarred } from "./actions";
 import { MoveTo } from "./MoveTo";
 import { RowImage } from "./RowImage";
@@ -51,12 +51,10 @@ function RowView({ row, index }: Props) {
     if (!draggedId || draggedId === row.id) return;
 
     // Compute drop geometry: drop onto this row means "above".
-    const li = liRef.current;
     const depth = row.depth;
     const aboveDepth = depth;
-    const below = li?.nextElementSibling;
-    const belowDepthAttr = below instanceof HTMLElement ? below.style.getPropertyValue("--depth") : undefined;
-    const belowDepth = belowDepthAttr ? Number(belowDepthAttr) : undefined;
+    // The row below in the page (a long page may not draw it).
+    const belowDepth = rows.value[index + 1]?.depth;
 
     const place = await call("dropPlace", {
       root: root.value,

@@ -15,6 +15,9 @@ export interface Row {
   starred: boolean;
   /** The image file an image row shows, or empty. */
   image: string;
+  /** The image's size in pixels; 0 when not known (or not an image row). */
+  width: number;
+  height: number;
 }
 
 /** A page on the way down from Home, for breadcrumbs. */

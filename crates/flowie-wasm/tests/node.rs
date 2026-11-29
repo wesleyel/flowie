@@ -335,3 +335,14 @@ fn the_tutorial_seeds_and_stays_out_of_a_joined_outline() {
     assert_eq!(page(&mut o)[1]["id"].as_str(), Some(again.as_str()));
     assert!(o.untouched_tutorial().is_none(), "not all the outline holds");
 }
+
+/// A long page loads whole (the page draws only what is near the window). Kept small here:
+/// a debug build is slow; a release build reads 10,000 rows in well under a second.
+#[wasm_bindgen_test]
+fn a_long_page() {
+    let mut o = Outline::open("large.sqlite", None).unwrap();
+    let text: String = (0..2_000).map(|i| format!("- bullet {i}\n")).collect();
+    assert_eq!(o.import_text(&text, None).unwrap(), 2_000);
+    let page: serde_json::Value = serde_json::from_str(&o.page(None, None).unwrap()).unwrap();
+    assert_eq!(page.as_array().unwrap().len(), 2_000);
+}

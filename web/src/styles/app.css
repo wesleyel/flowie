@@ -509,3 +509,4 @@ header button:active { background: var(--pressed); }
 .about-links a:hover { text-decoration: underline; }
 .about-stars { color: var(--muted); }
 .about-notices { max-height: 320px; overflow: auto; margin: 0; padding: 8px; border-radius: var(--radius); background: var(--input-bg); font-size: 11px; line-height: 1.4; white-space: pre-wrap; }
+.rows-spacer { padding: 0; margin: 0; pointer-events: none; }

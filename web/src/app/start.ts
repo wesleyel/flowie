@@ -3,7 +3,6 @@
 // let you connect one later.
 import { call, on } from "../core/rpc";
 import { loadSyncConfig, syncTarget } from "../core/sync";
-import { isEditing } from "../state/editing";
 import { refresh } from "../state/page";
 import { phase, status, statusTitle } from "../state/session";
 import { installShortcuts } from "./shortcuts";
@@ -26,10 +25,9 @@ export async function start(): Promise<void> {
     }
   });
 
-  // Don't redraw while someone is typing.
-  on("changed", () => {
-    if (!isEditing()) void refresh();
-  });
+  // What sync brought: the row being typed in keeps its text (the worker holds what came for
+  // it until typing ends, and RowText leaves an edited row's text alone), the rest redraw.
+  on("changed", () => void refresh());
 
   const { persistent } = await call("start", {});
   if (!persistent) statusTitle.value = "This browser can't keep the outline: it is fetched again from the server each time.";

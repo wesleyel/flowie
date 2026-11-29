@@ -5,6 +5,7 @@ import { Starred } from "../chrome/Starred";
 import { Outline } from "../outline/Outline";
 import { Settings } from "../settings/Settings";
 import { UpdateToast } from "../pwa";
+import { Toast } from "../chrome/Toast";
 import { Calendar } from "../pages/Calendar";
 import { Trash } from "../pages/Trash";
 import { Files } from "../pages/Files";
@@ -41,6 +42,7 @@ export function App() {
       {files && <Files initial={files} onClose={() => setFiles(null)} />}
       <main id="main">{phase.value === "ready" && loaded.value ? <Outline /> : null}</main>
       <UpdateToast />
+      <Toast />
     </>
   );
 }

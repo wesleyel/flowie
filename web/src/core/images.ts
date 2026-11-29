@@ -1,14 +1,15 @@
-// Image files, by name, as object URLs: fetched from the server once, with the device token.
-import { token } from "./token";
+// Image files, by name, as object URLs: from this browser, or from the sync server (the worker
+// keeps what it fetches; worker/images.ts).
+import { call } from "./rpc";
 
 const images = new Map<string, Promise<string>>();
 
 export function imageUrl(name: string): Promise<string> {
   let url = images.get(name);
   if (!url) {
-    url = fetch(`/v1/blobs/${encodeURIComponent(name)}`, { headers: { Authorization: `Bearer ${token() ?? ""}` } }).then(async (response) => {
-      if (!response.ok) throw new Error(`image ${name}: ${response.status}`);
-      return URL.createObjectURL(await response.blob());
+    url = call("image", { name }).then((bytes) => {
+      if (!bytes) throw new Error(`image ${name} isn't here`);
+      return URL.createObjectURL(new Blob([bytes.slice().buffer as ArrayBuffer]));
     });
     url.catch(() => images.delete(name));
     images.set(name, url);

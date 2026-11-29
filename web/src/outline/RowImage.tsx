@@ -1,6 +1,7 @@
-// The picture of an image row, fetched from the server with the device token.
+// The picture of an image row: from this browser, or fetched from the sync server.
 import { useEffect, useState } from "preact/hooks";
 import { imageUrl } from "../core/images";
+import { t } from "../i18n";
 
 export function RowImage({ name, text }: { name: string; text: string }) {
   const [src, setSrc] = useState<string>();
@@ -16,5 +17,5 @@ export function RowImage({ name, text }: { name: string; text: string }) {
       live = false;
     };
   }, [name]);
-  return <img class="image" src={src} alt={missing ? `${text} (image not on the server)` : text} />;
+  return <img class="image" src={src} alt={missing ? `${text} (${t("image.missing")})` : text} />;
 }

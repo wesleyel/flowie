@@ -22,6 +22,8 @@ import { loadRuns, runsFor } from "./markup/runs";
 import { formulas as formulasOf, type Click } from "./markup/segments";
 import { MathPreview, type Formula } from "./MathPreview";
 import { SlashMenu, type SlashCommand } from "./SlashMenu";
+import { imageFiles, insertImages } from "./images";
+import { chooseFiles } from "../pages/Files";
 import "./rich.css";
 
 function sameFormulas(a: Formula[], b: Formula[]): boolean {
@@ -253,7 +255,24 @@ export function RowText({ row, index }: { row: Row; index: number }) {
         placeCaret(element, half);
       }
     }
+    if (cmd.type === "image") {
+      // The `/query` goes, so the now empty bullet takes the image.
+      element.textContent = "";
+      chooseFiles(async (files) => {
+        await save("");
+        await insertImages(imageFiles(files), row.id);
+      }, "image/png,image/jpeg,image/gif,image/webp");
+    }
     // Block kind changes: wasm set_kind not yet exposed; dismiss menu, text untouched.
+  };
+
+  /** Pasted image files become image bullets here (into this bullet when it is empty). */
+  const onPaste = async (event: ClipboardEvent) => {
+    const files = imageFiles(event.clipboardData?.files);
+    if (!files.length) return;
+    event.preventDefault();
+    await save();
+    await insertImages(files, row.id);
   };
 
   const onCompletionSelect = (label: string) => {
@@ -286,6 +305,7 @@ export function RowText({ row, index }: { row: Row; index: number }) {
         onClick={onClick}
         onInput={onInput}
         onKeyDown={onKeyDown}
+        onPaste={(event) => void onPaste(event)}
       />
       <MathPreview formulas={formulas} />
       {slashQuery !== undefined && (

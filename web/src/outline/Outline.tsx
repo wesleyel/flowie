@@ -6,6 +6,7 @@ import { addAtEnd } from "./actions";
 import { focusRow } from "./caret";
 import { Backlinks } from "./Backlinks";
 import { Row } from "./Row";
+import { imageFiles, insertImages } from "./images";
 
 export function Outline() {
   const list = rows.value;
@@ -18,7 +19,17 @@ export function Outline() {
   });
   return (
     <>
-      <ul class="rows">
+      <ul
+        class="rows"
+        // Image files dropped below the bullets go at the end of the page.
+        onDragOver={(event) => { if (event.dataTransfer?.types.includes("Files")) event.preventDefault(); }}
+        onDrop={(event) => {
+          const images = imageFiles(event.dataTransfer?.files);
+          if (!images.length) return;
+          event.preventDefault();
+          void insertImages(images);
+        }}
+      >
         {list.map((row, index) => (
           <Row key={row.id} row={row} index={index} />
         ))}

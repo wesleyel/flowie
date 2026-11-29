@@ -12,7 +12,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Added
 
-- **Browser app**: the preview now supports local-first use, optional server sync, appearance and language settings, rich-text and math rendering, keyboard editing, saved searches, a calendar and journal navigation, Recently Deleted with restore, import and export of Markdown, plain text, OPML and `.flowie` packages (⌘⇧I / ⌘⇧E), and installation with offline updates.
+- **Browser app**: the preview now supports local-first use, optional server sync, appearance and language settings, rich-text and math rendering, keyboard editing, saved searches, a calendar and journal navigation, Recently Deleted with restore, import and export of Markdown, plain text, OPML and `.flowie` packages (⌘⇧I / ⌘⇧E), images that you paste, drop or add with `/image`, kept in the browser and synced with their bullets, and installation with offline updates.
 - **iPhone and iPad settings**: Settings → About links to Support and the Terms of Use, and lists the licenses of Flowie’s open-source components under Open-Source Notices.
 
 ### Changed

@@ -152,6 +152,10 @@ pub struct Outline {
     package_revision: Option<u64>,
     /// The comparison shown by the package preview.
     package_comparison: Option<flowie_core::package::ImportComparison>,
+    /// Images handed over for the next `insert_images`, in order.
+    staged: Vec<flowie_core::images::BlobInfo>,
+    /// Image files handed over for the next `export_package`, by name.
+    export_images: std::collections::HashMap<String, Vec<u8>>,
 }
 
 #[wasm_bindgen]
@@ -173,6 +177,8 @@ impl Outline {
             package: None,
             package_revision: None,
             package_comparison: None,
+            staged: Vec::new(),
+            export_images: std::collections::HashMap::new(),
         })
     }
 
@@ -236,7 +242,9 @@ impl Outline {
 
     /// Export page `root` as a `.flowie` package archive, or Home's bullets when `root` is
     /// `None`; the package is titled after the page.
-    pub fn export_package(&self, root: Option<String>) -> Result<Vec<u8>, JsError> {
+    /// Image files go in when they were handed over with `stage_export_image` first (see
+    /// `export_image_names`); an image bullet without its file goes as its caption.
+    pub fn export_package(&mut self, root: Option<String>) -> Result<Vec<u8>, JsError> {
         let tree = &self.outline.ws.tree;
         let (roots, title) = match root.and_then(|id| id.parse().ok()).filter(|&id| tree.contains(id)) {
             Some(id) => (vec![id], flowie_core::markup::plain_text(&tree.node(id).text)),
@@ -246,12 +254,13 @@ impl Outline {
             return Err(error("there is nothing to export"));
         }
         let title = if title.trim().is_empty() { "Flowie".to_string() } else { title };
-        let package = flowie_core::package::Package::export(
+        let mut files = std::mem::take(&mut self.export_images);
+        let package = flowie_core::package::Package::export_with(
             tree,
             &roots,
             flowie_core::package::ExportOptions::default(),
             flowie_core::package::ExportMeta { title, app: "Flowie Web".into(), ..Default::default() },
-            self.outline.ws.image_dir.as_ref(),
+            |name| files.remove(name),
         );
         Ok(package.to_bytes())
     }
@@ -344,14 +353,135 @@ impl Outline {
         Ok(())
     }
 
-    /// Write the package's images into the image folder, when there is one.
+    /// Note the package's image files, which the page stored before (`package_image_names`).
     fn record_package_images(&mut self, package: &flowie_core::package::Package) -> Result<(), JsError> {
-        if let Some(dir) = &self.outline.ws.image_dir {
-            for blob in package.write_images(dir).map_err(error)? {
-                self.outline.ws.record_blob(blob);
+        for bytes in package.images.values() {
+            if let Ok(info) = flowie_core::images::info(bytes) {
+                self.outline.ws.record_blob(info);
             }
         }
         Ok(())
+    }
+
+    /// The image files in the previewed package, by name: the page stores each
+    /// (`package_image`) before importing.
+    pub fn package_image_names(&self) -> Vec<String> {
+        self.package.as_ref().map(|p| p.images.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The bytes of image file `name` in the previewed package.
+    pub fn package_image(&self, name: &str) -> Option<Vec<u8>> {
+        self.package.as_ref()?.images.get(name).cloned()
+    }
+
+    /// The image files page `root` (Home when `None`) shows, for `export_package`.
+    pub fn export_image_names(&self, root: Option<String>) -> Vec<String> {
+        let tree = &self.outline.ws.tree;
+        let root = root.and_then(|id| id.parse().ok()).filter(|&id| tree.contains(id)).unwrap_or(flowie_core::ROOT);
+        let mut names = std::collections::BTreeSet::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let node = tree.node(id);
+            let source = tree.node(tree.source(id));
+            if node.kind == flowie_core::BlockKind::Image && flowie_core::images::is_name(&source.image) {
+                names.insert(source.image.clone());
+            }
+            if node.mirror == flowie_core::ROOT {
+                stack.extend(tree.children(id).iter().copied());
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// Hand over image file `name` for the next `export_package`.
+    pub fn stage_export_image(&mut self, name: String, bytes: Vec<u8>) {
+        self.export_images.insert(name, bytes);
+    }
+
+    /// Check image bytes for the next `insert_images`: their file name (`<sha256>.<ext>`),
+    /// under which the page stores them. Errors `unsupported` (not PNG, JPEG, GIF or WebP)
+    /// or `too_large`.
+    pub fn stage_image(&mut self, bytes: &[u8]) -> Result<String, JsError> {
+        use flowie_core::images::ImageError;
+        let info = flowie_core::images::info(bytes).map_err(|e| {
+            error(match e {
+                ImageError::TooLarge => "too_large",
+                _ => "unsupported",
+            })
+        })?;
+        let name = info.name.clone();
+        self.staged.push(info);
+        Ok(name)
+    }
+
+    /// Add the staged images as image bullets, one undo step, as the desktop does: into
+    /// bullet `at` when it is empty, else after it, else at the end of page `page`. JSON
+    /// `{ids, outcome}`, `ids` the new image bullets.
+    pub fn insert_images(&mut self, at: Option<String>, page: Option<String>) -> Result<String, JsError> {
+        use flowie_core::BlockKind;
+        let staged = std::mem::take(&mut self.staged);
+        let tree = &self.outline.ws.tree;
+        let at = at.and_then(|id| id.parse().ok()).filter(|&id: &flowie_core::NodeId| tree.contains(id) && id != flowie_core::ROOT);
+        let (parent, mut index, mut reuse) = match at {
+            Some(id) => {
+                let n = tree.node(id);
+                let empty = n.text.is_empty() && n.kind != BlockKind::Image && !tree.has_children(id) && n.mirror == flowie_core::ROOT;
+                let index = tree.index_in_parent(id);
+                if empty {
+                    (tree.parent(id), index, Some(id))
+                } else {
+                    (tree.parent(id), index + 1, None)
+                }
+            }
+            None => {
+                let page = self.parent_or_root(page);
+                (page, self.outline.ws.tree.children(page).len(), None)
+            }
+        };
+        let mut ids = Vec::new();
+        for info in staged {
+            let name = info.name.clone();
+            self.outline.ws.record_blob(info);
+            let tree = &mut self.outline.ws.tree;
+            let id = reuse.take().unwrap_or_else(|| {
+                index += 1;
+                tree.create_at(parent, index - 1, "")
+            });
+            let mut node = tree.node(id).clone();
+            node.kind = BlockKind::Image;
+            node.image = name;
+            tree.put(node);
+            ids.push(id.to_string());
+        }
+        self.last = EditOutcome::default();
+        if !ids.is_empty() {
+            self.outline.ws.tree.set_collapsed(parent, false);
+            self.outline.ws.commit_with_imports(None, None, None);
+            self.last = EditOutcome { structure_changed: true, ..EditOutcome::default() };
+        }
+        Ok(serde_json::json!({ "ids": ids, "outcome": self.last }).to_string())
+    }
+
+    /// Note image file `name`, fetched from the server, if `bytes` are an image by that
+    /// name; says whether they were (only then the page keeps them).
+    pub fn keep_image(&mut self, name: &str, bytes: &[u8]) -> bool {
+        match flowie_core::images::info(bytes) {
+            Ok(info) if info.name == name => {
+                self.outline.ws.record_blob(info);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The image files the bullets in saves body `body` (from `next_saves`) show: to put on
+    /// the server before the body, so no device gets a bullet without its file.
+    pub fn save_images(&self, body: &str) -> Vec<String> {
+        let Ok(request) = serde_json::from_str::<ModifyRequest>(body) else { return Vec::new() };
+        let mut names: Vec<String> = request.saves.iter().filter_map(|e| e.image()).collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Apply the package's three-way update, taking package values for the listed conflict IDs.

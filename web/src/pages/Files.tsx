@@ -12,11 +12,11 @@ const ACCEPT = ".md,.markdown,.txt,.text,.opml,.xml,.flowie,text/*";
 
 /** Open the file picker; `onPick` gets what was chosen. Call it from a click or key handler:
  * browsers open pickers only in answer to one. */
-export function chooseFiles(onPick: (files: File[]) => void): void {
+export function chooseFiles(onPick: (files: File[]) => void, accept = ACCEPT): void {
   const input = document.createElement("input");
   input.type = "file";
   input.multiple = true;
-  input.accept = ACCEPT;
+  input.accept = accept;
   input.onchange = () => onPick(Array.from(input.files ?? []));
   input.click();
 }

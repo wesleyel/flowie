@@ -21,6 +21,18 @@ impl Package {
     /// Image files come from `images`; without it (or the file) an image
     /// bullet goes as its caption.
     pub fn export(tree: &Tree, roots: &[NodeId], opts: ExportOptions, meta: ExportMeta, images: Option<&ImageDir>) -> Package {
+        Package::export_with(tree, roots, opts, meta, |name| images.and_then(|d| d.read(name).ok()))
+    }
+
+    /// [`export`](Self::export), with image files from `read` (by name; `None` when it
+    /// isn't there): for a client without an [`ImageDir`], such as the browser.
+    pub fn export_with(
+        tree: &Tree,
+        roots: &[NodeId],
+        opts: ExportOptions,
+        meta: ExportMeta,
+        mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Package {
         let mut picked: Vec<NodeId> = Vec::new();
         for &r in roots {
             let r = tree.resolve(r);
@@ -105,7 +117,7 @@ impl Package {
             let Some(name) = n.image.clone() else { continue };
             match files.contains_key(&name) {
                 true => {}
-                false => match images.and_then(|d| d.read(&name).ok()) {
+                false => match read(&name) {
                     Some(bytes) => {
                         files.insert(name, bytes);
                     }

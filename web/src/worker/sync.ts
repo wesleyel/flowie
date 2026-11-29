@@ -2,10 +2,13 @@
 // with fetch (per-node-sync.md §5.1). Saves go out as soon as there are any; one fetch waits
 // on the server for new records (long polling). A failed call is tried again after a wait
 // that doubles from a second up to a minute. With a server never synced with before, saves
-// wait until the first fetch has caught up, as on the desktop. `stop` ends it at once: what
+// wait until the first fetch has caught up, as on the desktop. The image files saves show go
+// up first (unless the server has them), so no device gets a bullet before its file; offline,
+// they wait with the saves. `stop` ends it at once: what
 // answers after that is left alone, since the outline may sync elsewhere by then.
 import type { Outline } from "../../pkg/flowie_wasm.js";
 import type { SyncTarget, SyncView } from "../core/protocol";
+import { readImage } from "./images";
 
 const LONG_POLL = 30;
 const ZONE = "outline";
@@ -45,6 +48,43 @@ export class Sync {
   ) {
     this.headers = { Authorization: `Bearer ${target.token}` };
     this.holding = outline.cursor() == null;
+  }
+
+  /** Image files known to be on the server. */
+  private readonly uploaded = new Set<string>();
+
+  private blobUrl(name: string): string {
+    return `${this.target.server}/v1/blobs/${encodeURIComponent(name)}`;
+  }
+
+  /** Image file `name` from the server, or null when it doesn't have it or can't be reached. */
+  async fetchImage(name: string): Promise<Uint8Array | null> {
+    try {
+      const response = await fetch(this.blobUrl(name), { headers: this.headers, signal: this.abort.signal });
+      if (!response.ok) return null;
+      this.uploaded.add(name);
+      return new Uint8Array(await response.arrayBuffer());
+    } catch {
+      return null;
+    }
+  }
+
+  /** Put the image files `names` on the server unless it has them: before the saves that show them. */
+  private async upload(names: string[]): Promise<void> {
+    for (const name of names) {
+      if (this.uploaded.has(name)) continue;
+      const bytes = await readImage(name);
+      // Not in this browser (it came from elsewhere): the server has it or never will.
+      if (!bytes) continue;
+      let there = false;
+      try {
+        there = (await fetch(this.blobUrl(name), { method: "HEAD", headers: this.headers, signal: this.abort.signal })).ok;
+      } catch (error) {
+        throw new CallError(error instanceof Error ? error.message : String(error), "network");
+      }
+      if (!there) await this.request(this.blobUrl(name), { method: "PUT", body: bytes.slice().buffer as ArrayBuffer });
+      this.uploaded.add(name);
+    }
   }
 
   private url(path: string): string {
@@ -109,6 +149,7 @@ export class Sync {
       while (!this.stopped && (body = this.outline.next_saves(200))) {
         this.report();
         try {
+          await this.upload(this.outline.save_images(body));
           const answer = await this.request(this.url("modify"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },

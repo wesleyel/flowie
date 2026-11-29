@@ -261,3 +261,48 @@ fn import_export_and_packages() {
 
     assert!(b.package_preview(b"not a zip".to_vec()).is_err());
 }
+
+/// A 1×1 PNG.
+const PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73,
+    68, 65, 84, 120, 218, 99, 100, 248, 207, 80, 15, 0, 3, 134, 1, 128, 90, 52, 125, 107, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+#[wasm_bindgen_test]
+fn images_are_staged_inserted_synced_and_packaged() {
+    let page = |o: &mut Outline, root: Option<String>| -> serde_json::Value { serde_json::from_str(&o.page(root, None).unwrap()).unwrap() };
+    let mut o = Outline::open("images.sqlite", Some("memory".into())).unwrap();
+    let empty = o.create(None, 0, "").unwrap();
+    let name = o.stage_image(PNG).unwrap();
+    assert!(name.ends_with(".png"));
+    assert!(o.stage_image(b"not an image").is_err());
+    let added: serde_json::Value = serde_json::from_str(&o.insert_images(Some(empty.clone()), None).unwrap()).unwrap();
+    assert_eq!(added["ids"][0].as_str(), Some(empty.as_str()), "the empty bullet takes the image");
+    let rows = page(&mut o, None);
+    assert_eq!((rows[0]["image"].as_str(), rows[0]["width"].as_u64()), (Some(name.as_str()), Some(1)));
+
+    // A second image after a bullet with text goes after it, as a new bullet.
+    o.set_text(&empty, "caption").unwrap();
+    o.stage_image(PNG).unwrap();
+    let added: serde_json::Value = serde_json::from_str(&o.insert_images(Some(empty.clone()), None).unwrap()).unwrap();
+    assert_ne!(added["ids"][0].as_str(), Some(empty.as_str()));
+    assert_eq!(page(&mut o, None).as_array().unwrap().len(), 2);
+
+    // Saves name the files to upload first.
+    let body = o.next_saves(50).unwrap();
+    assert_eq!(o.save_images(&body), vec![name.clone()]);
+    assert!(o.keep_image(&name, PNG));
+    assert!(!o.keep_image("0000.png", PNG));
+
+    // Packages carry the files handed over, and give them back on import.
+    assert_eq!(o.export_image_names(None), vec![name.clone()]);
+    o.stage_export_image(name.clone(), PNG.to_vec());
+    let bytes = o.export_package(None).unwrap();
+    let mut other = Outline::open("images-b.sqlite", None).unwrap();
+    let preview: serde_json::Value = serde_json::from_str(&other.package_preview(bytes).unwrap()).unwrap();
+    assert_eq!(preview["images"], 1);
+    assert_eq!(other.package_image_names(), vec![name.clone()]);
+    assert_eq!(other.package_image(&name).as_deref(), Some(PNG));
+    other.package_import(None).unwrap();
+    assert_eq!(page(&mut other, None)[0]["image"].as_str(), Some(name.as_str()));
+}

@@ -117,6 +117,10 @@ export interface Calls {
   packageImport: { args: { parent?: string }; result: number };
   /** Apply the previewed package's update, taking the package's version of conflicts `takeTheirs`. Throws `outline_changed` like `packageImport`. */
   packageApplyUpdate: { args: { takeTheirs: string[] }; result: void };
+  /** Image file `name`: from this browser, else from the sync server (then kept here); null when neither has it. */
+  image: { args: { name: string }; result: Uint8Array | null };
+  /** Add images as bullets, one undo step: into bullet `at` when it is empty, else after it, else at the end of page `page`. `errors` are `unsupported` or `too_large`, one per file left out. */
+  insertImages: { args: { files: Uint8Array[]; at?: string; page?: string }; result: { ids: string[]; errors: string[] } };
   /** What is in the Trash, newest first. Reading it permanently removes entries older than 30 days. */
   trashed: { args: Record<string, never>; result: TrashedItem[] };
   /** Restore bullet `id` from Trash. JSON EditOutcome. */

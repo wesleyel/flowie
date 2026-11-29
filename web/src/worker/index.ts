@@ -4,6 +4,7 @@
 import init, { Outline, install_opfs, markup, toggle_format, opfs_files, opfs_remove, opfs_export } from "../../pkg/flowie_wasm.js";
 import type { Calls, Op, Reply, Request, SyncTarget } from "../core/protocol";
 import { Sync } from "./sync";
+import { putImage, readImage } from "./images";
 
 const scope = self as unknown as { postMessage(message: Reply): void; onmessage: ((event: MessageEvent<Request>) => void) | null };
 
@@ -32,6 +33,14 @@ function setSyncTarget(target: SyncTarget | null): void {
     onStatus: (view) => scope.postMessage({ event: "sync", view }),
   });
   sync.start();
+}
+
+/** Store the previewed package's image files before it is imported. */
+async function storePackageImages(): Promise<void> {
+  for (const name of outline.package_image_names()) {
+    const bytes = outline.package_image(name);
+    if (bytes) await putImage(name, bytes);
+  }
 }
 
 type Handlers = { [K in Op]: (args: Calls[K]["args"]) => Calls[K]["result"] | Promise<Calls[K]["result"]> };
@@ -106,11 +115,43 @@ const handlers: Handlers = {
   page: ({ root, query }) => JSON.parse(outline.page(root, query)),
   importText: ({ content, parent }) => edit(() => outline.import_text(content, parent)),
   exportText: ({ format, root }) => outline.export_text(format, root),
-  exportPackage: ({ root }) => outline.export_package(root),
+  async exportPackage({ root }) {
+    for (const name of outline.export_image_names(root)) {
+      const bytes = await readImage(name);
+      if (bytes) outline.stage_export_image(name, bytes);
+    }
+    return outline.export_package(root);
+  },
   packagePreview: ({ bytes }) => JSON.parse(outline.package_preview(bytes)),
   packageRefreshPreview: () => JSON.parse(outline.package_refresh_preview()),
-  packageImport: ({ parent }) => edit(() => outline.package_import(parent)),
-  packageApplyUpdate: ({ takeTheirs }) => void edit(() => outline.package_apply_update(takeTheirs)),
+  async packageImport({ parent }) {
+    await storePackageImages();
+    return edit(() => outline.package_import(parent));
+  },
+  async packageApplyUpdate({ takeTheirs }) {
+    await storePackageImages();
+    edit(() => outline.package_apply_update(takeTheirs));
+  },
+  async image({ name }) {
+    const here = await readImage(name);
+    if (here) return here;
+    const fetched = await sync?.fetchImage(name);
+    if (!fetched || !outline.keep_image(name, fetched)) return null;
+    await putImage(name, fetched);
+    return fetched;
+  },
+  async insertImages({ files, at, page }) {
+    const errors: string[] = [];
+    for (const bytes of files) {
+      try {
+        await putImage(outline.stage_image(bytes), bytes);
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+    const { ids } = JSON.parse(edit(() => outline.insert_images(at, page))) as { ids: string[] };
+    return { ids, errors };
+  },
   starred: () => JSON.parse(outline.starred()),
   setStarred: ({ id, starred }) => edit(() => outline.set_starred(id, starred)),
   today: () => edit(() => outline.today()),

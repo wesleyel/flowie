@@ -3,7 +3,8 @@
 // set_kind) and inline format insertions. The caller owns dismissal and selection.
 export type SlashCommand =
   | { type: "format"; format: string; label: string; icon: string }
-  | { type: "kind"; kind: string; label: string; icon: string };
+  | { type: "kind"; kind: string; label: string; icon: string }
+  | { type: "image"; label: string; icon: string };
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   // Block types
@@ -16,6 +17,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { type: "kind", kind: "numbered",  label: "Numbered",    icon: "1." },
   { type: "kind", kind: "quote",     label: "Quote",       icon: "❝" },
   { type: "kind", kind: "code",      label: "Code block",  icon: "</>" },
+  { type: "image",                   label: "Image",       icon: "▣" },
   // Inline formats
   { type: "format", format: "bold",      label: "Bold",          icon: "B" },
   { type: "format", format: "italic",    label: "Italic",        icon: "I" },

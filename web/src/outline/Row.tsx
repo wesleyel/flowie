@@ -10,6 +10,7 @@ import { root } from "../state/page";
 import { dropBullet, remove, setCompleted, toggleCollapsed, toggleStarred } from "./actions";
 import { MoveTo } from "./MoveTo";
 import { RowImage } from "./RowImage";
+import { imageFiles, insertImages } from "./images";
 import { RowText } from "./RowText";
 
 interface Props {
@@ -33,7 +34,7 @@ function RowView({ row, index }: Props) {
 
   const onDragOver = (event: DragEvent) => {
     event.preventDefault();
-    event.dataTransfer!.dropEffect = "move";
+    event.dataTransfer!.dropEffect = event.dataTransfer!.types.includes("Files") ? "copy" : "move";
     setDropOver(true);
   };
 
@@ -41,7 +42,11 @@ function RowView({ row, index }: Props) {
 
   const onDrop = async (event: DragEvent) => {
     event.preventDefault();
+    event.stopPropagation();
     setDropOver(false);
+    // Image files dropped on a bullet go after it.
+    const images = imageFiles(event.dataTransfer?.files);
+    if (images.length) return insertImages(images, row.id);
     const draggedId = event.dataTransfer?.getData("text/plain");
     if (!draggedId || draggedId === row.id) return;
 

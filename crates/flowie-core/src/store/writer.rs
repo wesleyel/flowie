@@ -206,6 +206,52 @@ where
         ops.push_back(PendingOp::Batch { dirty: pending.take(), meta: std::mem::take(meta) });
     };
 
+    let enqueue = |msg: Msg,
+                   pending_ops: &mut VecDeque<PendingOp>,
+                   pending: &mut Pending,
+                   pending_meta: &mut Vec<(String, String)>,
+                   waiters: &mut Vec<mpsc::Sender<Result<(), String>>>,
+                   deadline: &mut Option<Instant>,
+                   retrying: bool| {
+        match msg {
+            Msg::Write(dirty) => {
+                pending.add(dirty);
+                deadline.get_or_insert(Instant::now() + Duration::from_millis(200));
+            }
+            Msg::Meta(k, v) => {
+                pending_meta.retain(|(key, _)| *key != k);
+                pending_meta.push((k, v));
+                deadline.get_or_insert(Instant::now() + Duration::from_millis(200));
+            }
+            Msg::Retry => {
+                *deadline = Some(Instant::now());
+            }
+            Msg::Flush(ack) => {
+                waiters.push(ack);
+                *deadline = Some(Instant::now());
+            }
+            op_msg => {
+                let op = match op_msg {
+                    Msg::Pref(key, value, at) => PendingOp::Pref(key, value, at),
+                    Msg::ImportState(state) => PendingOp::ImportState(state),
+                    Msg::ImportBatch { dirty, state } => PendingOp::ImportBatch { dirty, state },
+                    Msg::Blob(b) => PendingOp::Blob(b),
+                    Msg::Seen { root, at } => PendingOp::Seen { root, at },
+                    Msg::Reclaim => PendingOp::Reclaim,
+                    Msg::Sync(write) => PendingOp::Sync(write),
+                    Msg::Write(_) | Msg::Meta(..) | Msg::Retry | Msg::Flush(_) => unreachable!(),
+                };
+                freeze_batch(pending_ops, pending, pending_meta);
+                pending_ops.push_back(op);
+                if !retrying {
+                    *deadline = Some(Instant::now());
+                } else {
+                    deadline.get_or_insert(Instant::now() + RETRY);
+                }
+            }
+        }
+    };
+
     loop {
         let msg = match deadline {
             Some(d) => match rx.recv_timeout(d.saturating_duration_since(Instant::now())) {
@@ -234,45 +280,13 @@ where
                 Err(_) => return,
             },
         };
-        match msg {
-            Some(Msg::Write(dirty)) => {
-                pending.add(dirty);
-                deadline.get_or_insert(Instant::now() + Duration::from_millis(200));
-            }
-            Some(Msg::Meta(k, v)) => {
-                pending_meta.retain(|(key, _)| *key != k);
-                pending_meta.push((k, v));
-                deadline.get_or_insert(Instant::now() + Duration::from_millis(200));
-            }
-            Some(Msg::Retry) => {
-                deadline = Some(Instant::now());
-            }
-            Some(Msg::Flush(ack)) => {
-                waiters.push(ack);
-                deadline = Some(Instant::now());
-            }
-            Some(op_msg) => {
-                let op = match op_msg {
-                    Msg::Pref(key, value, at) => PendingOp::Pref(key, value, at),
-                    Msg::ImportState(state) => PendingOp::ImportState(state),
-                    Msg::ImportBatch { dirty, state } => PendingOp::ImportBatch { dirty, state },
-                    Msg::Blob(b) => PendingOp::Blob(b),
-                    Msg::Seen { root, at } => PendingOp::Seen { root, at },
-                    Msg::Reclaim => PendingOp::Reclaim,
-                    Msg::Sync(write) => PendingOp::Sync(write),
-                    Msg::Write(_) | Msg::Meta(..) | Msg::Retry | Msg::Flush(_) => unreachable!(),
-                };
-                freeze_batch(&mut pending_ops, &mut pending, &mut pending_meta);
-                pending_ops.push_back(op);
-                if !retrying {
-                    deadline = Some(Instant::now());
-                } else {
-                    deadline.get_or_insert(Instant::now() + RETRY);
-                }
-            }
-            None => {}
+        if let Some(m) = msg {
+            enqueue(m, &mut pending_ops, &mut pending, &mut pending_meta, &mut waiters, &mut deadline, retrying);
         }
         if deadline.is_some_and(|d| Instant::now() >= d) {
+            while let Ok(m) = rx.try_recv() {
+                enqueue(m, &mut pending_ops, &mut pending, &mut pending_meta, &mut waiters, &mut deadline, retrying);
+            }
             // A failed operation or batch stays queued in order and is tried again shortly.
             let result = flush_all(&mut conn, &mut pending_ops, &mut pending, &mut pending_meta).map_err(|error| error.to_string());
             if let Err(error) = &result {
@@ -317,8 +331,22 @@ fn flush_all(
     meta: &mut Vec<(String, String)>,
 ) -> rusqlite::Result<()> {
     while let Some(op) = ops.front() {
-        run_op(conn, op)?;
-        ops.pop_front();
+        let sync_count = ops.iter().take_while(|op| matches!(op, PendingOp::Sync(_))).count();
+        if sync_count > 1 {
+            let tx = conn.transaction()?;
+            for op in ops.iter().take(sync_count) {
+                if let PendingOp::Sync(write) = op {
+                    write_sync(&tx, write)?;
+                }
+            }
+            tx.commit()?;
+            for _ in 0..sync_count {
+                ops.pop_front();
+            }
+        } else {
+            run_op(conn, op)?;
+            ops.pop_front();
+        }
     }
     if pending.is_empty() && meta.is_empty() {
         return Ok(());

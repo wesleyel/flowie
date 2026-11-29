@@ -71,7 +71,9 @@ jobs:
           source: ./website
           destination: ./_site
       - name: Add browser app at /app/
-        run: cp -R web/dist ./_site/app
+        run: |
+          sudo chown -R "$USER:$USER" ./_site
+          cp -R web/dist ./_site/app
       - name: Check links and images in the built site
         # Every href/src on this site must resolve to a file in _site: /flowie/... and
         # https://wesleyel.github.io/flowie/... map to _site/..., a trailing / to index.html,

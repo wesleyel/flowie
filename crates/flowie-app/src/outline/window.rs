@@ -60,11 +60,13 @@ impl WindowState {
         self.place = observed.or(self.place.take());
     }
 
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(crate) fn set_tray(&mut self, tray: Option<Rc<Tray>>) {
         self.tray = tray;
     }
 
     /// Drop the tray icon at once (on shutdown, so it doesn't linger).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(crate) fn remove_tray(&mut self) {
         self.tray = None;
     }
@@ -90,6 +92,7 @@ impl WindowState {
     }
 
     /// Open the dialog asking what closing does.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(crate) fn ask_how_to_close(&mut self) {
         self.close_dialog = Some(CloseDialog { remember: false });
     }

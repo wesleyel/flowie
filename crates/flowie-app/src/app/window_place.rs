@@ -51,6 +51,7 @@ impl Place {
     /// Where to open the window: this place, if its display is still attached, moved and shrunk
     /// as needed to lie wholly on that display. `None` (open at the default place) when the
     /// display is gone.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub fn open_at(&self, min: Size<Pixels>, cx: &App) -> Option<(DisplayId, WindowBounds)> {
         let display = cx.displays().into_iter().find(|d| d.uuid().is_ok_and(|u| u.to_string() == self.display))?;
         let area = display.bounds();

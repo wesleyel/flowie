@@ -25,6 +25,7 @@ pub fn is_package(path: &Path) -> bool {
 }
 
 /// A path from a `file://` URL (what macOS hands over on a double-click).
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn path_from_url(url: &str) -> Option<std::path::PathBuf> {
     let rest = url.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
@@ -223,19 +224,12 @@ impl Outline {
         let images = match &self.ws.image_dir {
             Some(dir) => dialog.package.write_images(dir).map_err(crate::image::image_error),
             None if dialog.package.images.is_empty() => Ok(Vec::new()),
-            None => {
-                #[cfg(target_family = "wasm")]
-                {
-                    dialog
-                        .package
-                        .images
-                        .values()
-                        .map(|bytes| crate::web::store_image(bytes).map_err(crate::image::image_error))
-                        .collect::<Result<Vec<_>, _>>()
-                }
-                #[cfg(not(target_family = "wasm"))]
-                Err(t!("image.no_folder").to_string())
-            }
+            None => dialog
+                .package
+                .images
+                .values()
+                .map(|bytes| crate::app::host::images::store(&self.ws, bytes).map_err(crate::image::image_error))
+                .collect::<Result<Vec<_>, _>>(),
         };
         match images {
             Ok(blobs) => {

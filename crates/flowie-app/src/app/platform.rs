@@ -2,7 +2,13 @@
 //! lives, how keys are written, fonts, the menu bar and the OS's own names.
 //! The rest of the app asks this module instead of testing `target_os`.
 
+#[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
+
+#[cfg(not(target_family = "wasm"))]
+pub use std::time::Instant;
+#[cfg(target_family = "wasm")]
+pub use web_time::Instant;
 
 use crate::app::i18n::t;
 
@@ -93,6 +99,34 @@ pub fn is_mac_like() -> bool {
 
 /// Windows, Linux, and Web have no global menu bar, so the window draws its own.
 pub const MENU_BAR_IN_WINDOW: bool = !matches!(OS, Os::Mac);
+
+/// Local MCP agent IPC is only available on desktop builds.
+pub const HAS_AGENT_SETTINGS: bool = !matches!(OS, Os::Web);
+
+/// The `claude mcp add` command shown in the tutorial.
+pub fn mcp_command(db_path: Option<&std::path::Path>) -> String {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        crate::agent::mcp::Setup::new(db_path).claude_command()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = db_path;
+        "claude mcp add flowie -- flowie mcp".to_string()
+    }
+}
+
+/// On the web, let Cmd/Ctrl+V in `editing` reach the browser's native `paste`
+/// event on `ImeMirror`, which delivers both text and pasted images synchronously
+/// without triggering an async clipboard permission prompt. Outside `editing`
+/// (block selection, etc.) `Paste` still runs and reads asynchronously.
+pub fn binding_context(id: &str, default_ctx: Option<&'static str>) -> Option<&'static str> {
+    if OS == Os::Web && id == "paste" && default_ctx == Some("Outline") {
+        Some("Outline && !editing")
+    } else {
+        default_ctx
+    }
+}
 
 /// Linux: the display server to run on. Wayland when the session has it, else X11;
 /// `FLOWIE_X11=1` runs on X11 (XWayland under a Wayland session) instead, where the window
@@ -220,7 +254,7 @@ pub fn sandbox_container() -> Option<PathBuf> {
     Some(PathBuf::from(real_home).join("Library/Containers").join(id).join("Data"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 pub fn sandbox_container() -> Option<PathBuf> {
     None
 }
@@ -229,21 +263,17 @@ pub fn sandbox_container() -> Option<PathBuf> {
 /// `~/Library/Application Support/Flowie` (inside the container on the
 /// App Store build), `%LOCALAPPDATA%\Flowie` (a database doesn't belong in
 /// the roaming profile), or `$XDG_DATA_HOME/flowie`.
+#[cfg(not(target_family = "wasm"))]
 pub fn data_dir() -> PathBuf {
-    #[cfg(target_family = "wasm")]
-    return PathBuf::from(".");
-    #[cfg(not(target_family = "wasm"))]
-    {
-        if let Some(container) = sandbox_container() {
-            return container.join("Library/Application Support/Flowie");
-        }
-        let dir = match OS {
-            Os::Mac => dirs::data_dir().map(|d| d.join("Flowie")),
-            Os::Windows => dirs::data_local_dir().map(|d| d.join("Flowie")),
-            Os::Linux | Os::Web => dirs::data_dir().map(|d| d.join("flowie")),
-        };
-        dir.unwrap_or_else(|| PathBuf::from("."))
+    if let Some(container) = sandbox_container() {
+        return container.join("Library/Application Support/Flowie");
     }
+    let dir = match OS {
+        Os::Mac => dirs::data_dir().map(|d| d.join("Flowie")),
+        Os::Windows => dirs::data_local_dir().map(|d| d.join("Flowie")),
+        Os::Linux | Os::Web => dirs::data_dir().map(|d| d.join("flowie")),
+    };
+    dir.unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// This program as another program should start it: the AppImage file when running from one

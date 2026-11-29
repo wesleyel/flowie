@@ -425,12 +425,10 @@ impl Outline {
     }
 }
 
+use crate::app::platform::Instant;
+
 /// The search box's width as an icon and fully open.
 pub(super) const SEARCH_CLOSED_W: f32 = 28.;
-#[cfg(not(target_family = "wasm"))]
-use std::time::Instant;
-#[cfg(target_family = "wasm")]
-use web_time::Instant;
 
 pub(super) const SEARCH_OPEN_W: f32 = 240.;
 

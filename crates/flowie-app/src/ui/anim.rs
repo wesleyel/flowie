@@ -3,10 +3,8 @@
 
 use std::collections::HashMap;
 use std::time::Duration;
-#[cfg(not(target_family = "wasm"))]
-use std::time::Instant;
-#[cfg(target_family = "wasm")]
-use web_time::Instant;
+
+use crate::app::platform::Instant;
 
 use flowie_core::NodeId;
 

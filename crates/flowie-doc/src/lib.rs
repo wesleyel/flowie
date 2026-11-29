@@ -5,13 +5,13 @@ use std::collections::HashMap;
 use std::path::Path;
 
 #[cfg(feature = "native")]
-pub use driver::{SyncDriver, SyncPhase};
+pub use driver::SyncDriver;
 use flowie_core::images::{BlobInfo, ImageDir};
 use flowie_core::store::{self, ImportRecord, ImportState, Writer};
 use flowie_core::{Caret, History, HistoryKind, NodeId, Tree};
 pub use native::{Fetched, FileTaken, NativeSaved, NativeSync, Wire, WireFile};
 pub use outcome::Outcome;
-pub use sync::{LostCopy, SyncState};
+pub use sync::{LostCopy, SyncPhase, SyncState};
 
 pub mod api;
 pub mod capture;

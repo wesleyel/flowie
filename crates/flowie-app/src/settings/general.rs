@@ -40,6 +40,7 @@ impl CloseAction {
 
 /// Outcome of pressing the window's close button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub enum CloseDecision {
     Ask,
     HideToTray,
@@ -48,6 +49,7 @@ pub enum CloseDecision {
 
 /// Decide what closing the window does on `os`, falling back to quitting when
 /// no system tray is available to bring Flowie back.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn decide_close(os: Os, action: CloseAction, tray_available: bool) -> CloseDecision {
     if os == Os::Mac || !tray_available {
         return CloseDecision::Quit;
@@ -161,21 +163,10 @@ impl Outline {
             .child(
                 crate::ui::button::button(theme, "author-id-paste", crate::ui::button::Variant::Link)
                     .child(t!("settings.general.author_id.paste"))
-                    .on_click(cx.listener(|#[cfg_attr(target_family = "wasm", allow(unused_variables))] this, _, _, cx| {
-                        #[cfg(not(target_family = "wasm"))]
-                        {
-                            let pasted = cx.read_from_clipboard().and_then(|c| c.text());
-                            this.apply_author_id_paste(pasted, cx);
-                        }
-                        #[cfg(target_family = "wasm")]
-                        {
-                            let task = cx.read_from_clipboard_async();
-                            cx.spawn(async move |this, cx| {
-                                let pasted = task.await.ok().flatten().and_then(|c| c.text());
-                                let _ = this.update(cx, |this, cx| this.apply_author_id_paste(pasted, cx));
-                            })
-                            .detach();
-                        }
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        crate::app::host::clipboard::read(this, cx, |item, this, cx| {
+                            this.apply_author_id_paste(item.and_then(|c| c.text()), cx);
+                        });
                     })),
             );
         let on = self.config.whats_new_after_updates;

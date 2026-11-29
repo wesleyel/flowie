@@ -6,10 +6,9 @@ use std::path::{Path, PathBuf};
 
 use flowie_core::images::{self, BlobInfo};
 use flowie_core::{BlockKind, NodeId, ROOT};
-#[cfg(not(target_family = "wasm"))]
-use gpui::PathPromptOptions;
 use gpui::{div, img, prelude::*, px, AnyElement, Context, ImageSource, MouseButton, ObjectFit, StyledImage, Window};
 
+use crate::app::host::{self, OpenSpec, PickedFile};
 use crate::app::i18n::t;
 use crate::outline::{BlockSel, Edit, InsertImage, Outline, Target};
 
@@ -33,46 +32,18 @@ pub(crate) fn image_error(error: images::ImageError) -> String {
 impl Outline {
     /// Store image bytes; the name a bullet refers to them by.
     pub fn store_image(&mut self, bytes: &[u8]) -> Result<String, String> {
-        let info = match &self.ws.image_dir {
-            Some(dir) => dir.put(bytes).map_err(image_error)?,
-            None => {
-                #[cfg(target_family = "wasm")]
-                {
-                    crate::web::store_image(bytes).map_err(image_error)?
-                }
-                #[cfg(not(target_family = "wasm"))]
-                {
-                    return Err(t!("image.no_folder").to_string());
-                }
-            }
-        };
+        let info = host::images::store(&self.ws, bytes).map_err(image_error)?;
         let name = info.name.clone();
         self.record_image(info);
         Ok(name)
     }
 
     pub(crate) fn has_image(&self, name: &str) -> bool {
-        if self.ws.image_dir.as_ref().is_some_and(|d| d.has(name)) {
-            return true;
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            return crate::web::has_image(name);
-        }
-        #[cfg(not(target_family = "wasm"))]
-        false
+        host::images::has(&self.ws, name)
     }
 
     pub(crate) fn read_image_bytes(&self, name: &str) -> Option<Vec<u8>> {
-        if let Some(dir) = &self.ws.image_dir {
-            return dir.read(name).ok();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            return crate::web::read_image(name);
-        }
-        #[cfg(not(target_family = "wasm"))]
-        None
+        host::images::read(&self.ws, name)
     }
 
     pub(crate) fn record_image(&mut self, info: BlobInfo) {
@@ -173,36 +144,30 @@ impl Outline {
             let (p, i, reuse) = self.image_slot();
             reuse.is_none().then_some((p, i))
         });
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let rx = cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
+        host::files::pick(
+            OpenSpec {
+                accept: "image/png,image/jpeg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp",
+                prompt: t!("image.prompt"),
                 multiple: true,
-                prompt: Some(t!("image.prompt").into()),
-            });
-            cx.spawn(async move |this, cx| {
-                let Some(paths) = crate::app::file_dialog::choice(rx, &this, cx).await else { return };
-                this.update(cx, |this, cx| this.insert_image_files(&paths, slot, cx)).ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            crate::web::pick_files(
-                "image/png,image/jpeg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp",
-                true,
-                cx,
-                move |files, this, cx| {
-                    let bytes: Vec<Vec<u8>> = files.into_iter().map(|(_, b)| b).collect();
-                    if !bytes.is_empty() {
-                        let _ = this.update(cx, |this, cx| {
-                            this.insert_images(bytes, slot, cx);
-                        });
+            },
+            cx,
+            move |files, this, cx| {
+                let mut paths = Vec::new();
+                let mut raw = Vec::new();
+                for f in files {
+                    match f {
+                        PickedFile::Path(p) => paths.push(p),
+                        PickedFile::Bytes { bytes, .. } => raw.push(bytes),
                     }
-                },
-            );
-        }
+                }
+                if !paths.is_empty() {
+                    this.insert_image_files(&paths, slot, cx);
+                }
+                if !raw.is_empty() {
+                    this.insert_images(raw, slot, cx);
+                }
+            },
+        );
     }
 
     /// Images on the clipboard (copied pixels, or image files copied in the
@@ -235,21 +200,7 @@ impl Outline {
             return None;
         }
         let info = self.ws.blobs.get(&n.image);
-        if let Some(dir) = &self.ws.image_dir {
-            return Some((ImageSource::from(dir.path(&n.image)?), info));
-        }
-        #[cfg(target_family = "wasm")]
-        if crate::web::has_image(&n.image) {
-            if let Some(img) = crate::web::gpui_image(&n.image) {
-                return Some((ImageSource::Image(img), info));
-            }
-        }
-        #[cfg(target_family = "wasm")]
-        if images::is_name(&n.image) {
-            // Let `img(...).with_fallback(...)` render the missing-image placeholder.
-            return Some((ImageSource::from(PathBuf::from(format!("missing:{}", n.image))), info));
-        }
-        None
+        host::images::source(&self.ws, &n.image).map(|src| (src, info))
     }
 
     /// The size an image shows at in a row (points): its pixel size at 2×,
@@ -420,6 +371,7 @@ impl Outline {
 
 /// Standard base64 (with or without padding and line breaks), for agents
 /// sending image data.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn decode_base64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0);

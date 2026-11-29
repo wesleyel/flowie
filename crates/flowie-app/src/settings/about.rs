@@ -34,16 +34,8 @@ impl Outline {
         let version = env!("CARGO_PKG_VERSION");
         let commit = option_env!("FLOWIE_COMMIT").unwrap_or("dev");
         let db = self.db_path.clone();
-        let db_label = match (crate::app::platform::OS, db.as_ref()) {
-            (crate::app::platform::Os::Web, Some(_)) => "OPFS (flowie.sqlite)".to_string(),
-            (_, Some(p)) => p.display().to_string(),
-            (_, None) => t!("settings.about.in_memory").into(),
-        };
-        let settings_label = if crate::app::platform::OS == crate::app::platform::Os::Web {
-            "localStorage".to_string()
-        } else {
-            self.config_path.display().to_string()
-        };
+        let db_label = crate::app::host::storage::db_label(db.as_deref(), t!("settings.about.in_memory"));
+        let settings_label = crate::app::host::storage::settings_label(&self.config_path);
         let nodes = self.ws.tree.len();
         let version_label = self.label("version", t!("settings.about.version", version = version, commit = commit), cx);
         let values = [

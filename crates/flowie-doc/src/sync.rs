@@ -11,6 +11,17 @@ use flowie_sync::{merge, NodeRecord, PrefsRecord, RecordStore, Reg};
 
 use crate::Workspace;
 
+/// Where sync stands, for the app to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncPhase {
+    /// Sending or fetching, or not caught up with the backend yet.
+    Syncing,
+    /// Everything here is saved and nothing new is waiting on the backend.
+    Synced,
+    /// The last call failed (no network, the server down, a bad token); it is tried again.
+    Offline(String),
+}
+
 /// The `meta` key naming a record held while it was being edited, until it is applied.
 const HELD_META: &str = "sync.held";
 /// The `meta` keys for the preferences: "1" while they wait to be sent, and the backend's

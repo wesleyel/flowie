@@ -5,7 +5,7 @@ mod import;
 mod unread;
 
 pub(crate) use export::PackageExport;
-#[cfg(not(target_family = "wasm"))]
+#[cfg_attr(target_family = "wasm", allow(unused_imports))]
 pub(crate) use import::path_from_url;
 pub(crate) use import::{is_package, PackageImport};
 

@@ -101,6 +101,7 @@ impl Outline {
 
     /// Handle a window close button (× / Alt+F4). Returns `true` when the window
     /// should close right now (either hiding to tray or quitting).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub fn handle_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.close_prompt_open || self.window_state.close_dialog_open() {
             return false;

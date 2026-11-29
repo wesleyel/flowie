@@ -168,10 +168,7 @@ impl Outline {
         let left_buttons = window_frame::window_buttons(true, theme, window, cx);
         let right_buttons = window_frame::window_buttons(false, theme, window, cx);
         let web_links = (platform::OS == Os::Web).then(|| {
-            #[cfg(target_family = "wasm")]
-            let stars = crate::web::github_stars_text();
-            #[cfg(not(target_family = "wasm"))]
-            let stars: Option<String> = None;
+            let stars = crate::app::host::stars::github_stars_text();
 
             let github_label = match stars {
                 Some(count) => format!("{} ★ {count}", t!("common.github")),

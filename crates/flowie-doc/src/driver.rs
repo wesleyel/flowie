@@ -13,23 +13,12 @@ use std::time::Duration;
 use flowie_core::images::{BlobInfo, ImageDir};
 use flowie_sync::{blob_name, Backend, ChangeBatch, Engine, Envelope, RecordStore, SaveResult};
 
-use crate::Workspace;
+use crate::{SyncPhase, Workspace};
 
 /// Records per save or fetch.
 const BATCH: usize = 200;
 /// The longest wait after a failed call, which doubles from a second up to this.
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-
-/// Where sync stands, for the app to show.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SyncPhase {
-    /// Sending or fetching, or not caught up with the backend yet.
-    Syncing,
-    /// Everything here is saved and nothing new is waiting on the backend.
-    Synced,
-    /// The last call failed (no network, the server down, a bad token); it is tried again.
-    Offline(String),
-}
 
 /// Network calls the threads make.
 enum Call {

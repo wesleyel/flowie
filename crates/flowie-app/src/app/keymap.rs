@@ -258,15 +258,7 @@ pub fn install(cx: &mut App, overrides: &HashMap<String, Vec<String>>) {
 
 /// One key binding; `None` (logged) when user-entered keys don't parse.
 fn bind(keys: &str, b: &Binding, cx: &App) -> Option<KeyBinding> {
-    // On the web, let Cmd/Ctrl+V in `editing` reach the browser's native `paste`
-    // event on `ImeMirror`, which delivers both text and pasted images synchronously
-    // without triggering an async clipboard permission prompt. Outside `editing`
-    // (block selection, etc.) `Paste` still runs and reads asynchronously.
-    let ctx_str = if cfg!(target_family = "wasm") && b.id == "paste" && b.context == Some("Outline") {
-        Some("Outline && !editing")
-    } else {
-        b.context
-    };
+    let ctx_str = platform::binding_context(b.id, b.context);
     let ctx = ctx_str.map(|c| Rc::new(KeyBindingContextPredicate::parse(c).expect("valid context")));
     KeyBinding::load(keys, (b.action)(), ctx, false, None, cx)
         .map_err(|e| eprintln!("flowie: skipping shortcut {keys:?} for {}: {e}", b.id))

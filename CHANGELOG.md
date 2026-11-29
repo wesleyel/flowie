@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-11-29
+
 ### Added
 
 - **Self-hosted sync (Docker)**: added `Dockerfile`, `docker-compose.yml`, and `.dockerignore` to run `flowie-server` with persistent `/data` storage in one command (`docker compose up -d --build`).
@@ -275,7 +277,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/wesleyel/flowie/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...v1.1.0
 [1.1.0-rc.2]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.0.1...v1.1.0-rc.1

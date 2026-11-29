@@ -58,14 +58,26 @@ async function waitForCanvasReady(page: Page): Promise<void> {
   expect(box && box.width > 200 && box.height > 200).toBeTruthy();
 }
 
+/** Click the blank footer at the bottom of Home to create and focus a fresh bullet. */
+async function startNewBulletAtBottom(page: Page): Promise<void> {
+  const canvas = page.locator("canvas").first();
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("Canvas bounding box missing");
+  const mod = (await inspect(page)).macLike;
+  await canvas.click({ position: { x: 16, y: 120 } });
+  await page.keyboard.press(mod ? "Meta+Alt+ArrowDown" : "Control+End");
+  await page.waitForTimeout(100);
+  await canvas.click({ position: { x: box.width / 2, y: box.height - 40 } });
+  await expect.poll(async () => (await inspect(page)).editTarget).toBeTruthy();
+}
+
 /** A new outline, the tutorial left out of the way: zoomed into a fresh sibling page. */
 async function openFreshPage(page: Page, url = "/"): Promise<void> {
   await page.goto(url);
   await waitForCanvasReady(page);
-  await page.locator("canvas").first().click();
+  await startNewBulletAtBottom(page);
 
   const title = `test page ${Date.now()}`;
-  await page.keyboard.press("Enter");
   await page.keyboard.type(title);
   await expect.poll(async () => (await inspect(page)).rows.some((r) => r.text === title)).toBe(true);
   const created = (await inspect(page)).rows.find((r) => r.text === title);

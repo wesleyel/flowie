@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.1.0-rc.3] - 2026-11-29
+
 ### Added
 
 - **Browser app**: the preview (now also hosted at `https://wesleyel.github.io/flowie/app/`, and deployable on any HTTPS static site as well as `flowie-server --web`) supports local-first use, optional server sync (including cross-origin sync to `flowie-server`), appearance and language settings, rich-text and math rendering, keyboard editing and `/` block types, saved searches, a calendar and journal navigation, Recently Deleted with restore, import and export of Markdown, plain text, OPML and `.flowie` packages (⌘⇧I / ⌘⇧E), images that you paste, drop or add with `/image`, kept in the browser and synced with their bullets, a command menu, rebindable shortcuts (Settings → Shortcuts), Settings → About with open-source notices, the tutorial outline, and installation with offline updates.
@@ -260,7 +262,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.3...HEAD
+[1.1.0-rc.3]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...v1.1.0-rc.3
 [1.1.0-rc.2]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.0.1...v1.1.0-rc.1
 [1.0.1]: https://github.com/wesleyel/flowie/compare/v1.0.0...v1.0.1

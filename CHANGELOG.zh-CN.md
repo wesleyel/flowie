@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.1.0-rc.3] - 2026-11-29
+
 ### 新增
 
 - **浏览器版**：预览版（现已托管于 `https://wesleyel.github.io/flowie/app/`，也可部署在任意 HTTPS 静态站点或由 `flowie-server --web` 提供）支持本地优先使用、可选服务器同步（含跨源连接到自建 `flowie-server`）、外观与语言设置、富文本和数学公式、键盘编辑与 `/` 块类型切换、已存搜索、日历与日记导航、可恢复条目的「最近删除」、导入导出 Markdown / 纯文本 / OPML 与 `.flowie` 分享包（⌘⇧I / ⌘⇧E）、可粘贴、拖入或用 `/image` 添加的图片（保存在浏览器中，并随条目同步）、命令菜单、可重新绑定的快捷键（设置 → 快捷键）、带开源声明的「设置 → 关于」、教程大纲，以及安装为支持离线更新的应用。
@@ -256,7 +258,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.3...HEAD
+[1.1.0-rc.3]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...v1.1.0-rc.3
 [1.1.0-rc.2]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.0.1...v1.1.0-rc.1
 [1.0.1]: https://github.com/wesleyel/flowie/compare/v1.0.0...v1.0.1

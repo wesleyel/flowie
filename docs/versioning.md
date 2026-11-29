@@ -6,7 +6,7 @@ Flowie follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`, 
 
 | Surface | Format | Current | Defined in | Compatibility rule |
 |---|---|---|---|---|
-| **App release** | SemVer (`X.Y.Z`, `X.Y.Z-rc.N`) | `1.0.1` (next: `1.1.0`) | `Cargo.toml` (`[workspace.package]`), Git tags `v*` | Patch: fixes only. Minor: features, at most one DB format step. Major: breaking changes. |
+| **App release** | SemVer (`X.Y.Z`, `X.Y.Z-rc.N`) | `1.1.0` | `Cargo.toml` (`[workspace.package]`), Git tags `v*` | Patch: fixes only. Minor: features, at most one DB format step. Major: breaking changes. |
 | **SQLite database** | `PRAGMA user_version` + `meta['min_reader']` | `FORMAT = 6`, `MIN_READER = 6` (`BASELINE = 5`) | `crates/flowie-core/src/store/mod.rs`, `formats/v*.sql` | In-place upgrades from `BASELINE` with pre-upgrade backup; older builds may open newer DBs when `min_reader <= FORMAT`. |
 | **Share package (`.flowie`)** | `manifest.json` `format` + integer `version` | `flowie.package`, `VERSION = 1` | `crates/flowie-core/src/package/mod.rs` | Readers refuse a newer major version; unknown optional fields are ignored. |
 | **Sync protocol** | JSON `Envelope.v` + HTTP path prefix | `VERSION = 1`, `/v1/…` | `crates/flowie-sync/src/wire.rs`, `crates/flowie-server/src/lib.rs` | Unknown fields and record kinds are preserved verbatim; breaking wire changes bump `VERSION` or add `/v2/…`. |
@@ -18,7 +18,7 @@ Flowie follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`, 
 - **Minor releases (`X.Y.0`)** add features and may advance the database format by **at most one** step (`FORMAT += 1`).
   - **Additive migrations** (`Migration { additive: true, .. }`: new tables, indexes, or columns with defaults) do not raise `meta['min_reader']`. Because every SQL write updates only known columns (`ON CONFLICT … DO UPDATE`), older builds whose `FORMAT >= min_reader` can continue reading and writing the database without wiping newer columns — making rollbacks and mixed-version devices safe.
   - **Non-additive migrations** (`additive: false`) advance `min_reader` to the new `FORMAT`, so older builds refuse to open the database (`OpenError::TooNew`) and leave it untouched.
-  - Because `main` currently uses format 6 while `1.0.1` shipped format 5, the next release must be `1.1.0` (not `1.0.2`).
+  - For example, advancing from format 5 (`1.0.1`) to format 6 required `1.1.0` rather than `1.0.2`.
 - **Major releases (`X.0.0`)** are reserved for breaking changes that drop prior compatibility promises or bump a major protocol/package version.
 - **Release candidates (`X.Y.Z-rc.N`)** freeze the database format at **`rc.1`**:
   - `rc.2` and later candidates of the same version, as well as the final `X.Y.Z` release after candidates, must keep the exact same database format as `rc.1`.

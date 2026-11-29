@@ -10,25 +10,28 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
-## [1.1.0-rc.3] - 2026-11-29
+## [1.1.0] - 2026-11-29
 
 ### Added
 
-- **Browser app**: the preview (now also hosted at `https://wesleyel.github.io/flowie/app/`, and deployable on any HTTPS static site as well as `flowie-server --web`) supports local-first use, optional server sync (including cross-origin sync to `flowie-server`), appearance and language settings, rich-text and math rendering, keyboard editing and `/` block types, saved searches, a calendar and journal navigation, Recently Deleted with restore, import and export of Markdown, plain text, OPML and `.flowie` packages (⌘⇧I / ⌘⇧E), images that you paste, drop or add with `/image`, kept in the browser and synced with their bullets, a command menu, rebindable shortcuts (Settings → Shortcuts), Settings → About with open-source notices, the tutorial outline, and installation with offline updates.
-- **iPhone and iPad settings**: Settings → About links to Support and the Terms of Use, and lists the licenses of Flowie’s open-source components under Open-Source Notices.
+- **Sync**: keep your outline the same across your computers through a Flowie server you run yourself (`flowie-server`, see `docs/sync.md`). Turn it on in Settings → Sync with the server's address and a device token. Each bullet and each of its fields sync on their own (images, stars and saved searches included), so edits made on different devices at once, or offline, all come through; the row you are typing in takes what changed elsewhere when you leave it. When two devices change the same text at the same time, the version that loses is kept under Settings → Sync → Conflict copies, to restore as a bullet or dismiss. To take the server's outline instead of merging this device's into it, use Start over from the server in the same tab; the replaced outline is kept beside the database. Before the first sync with a server, Flowie keeps a copy of the database beside it, and a new device joining an outline doesn't add its untouched tutorial to it. An icon in the top bar shows whether sync is up to date, syncing or offline.
+- **iCloud sync (Mac App Store version)**: choose iCloud in Settings → Sync to keep your outline in step across your Macs, iPhone and iPad through your iCloud account's private database with nothing to set up (macOS 14 or later on the Mac). Images sync once before the bullets that show them; signing out of iCloud stops sync and keeps the outline on the device. Versions not from the Mac App Store report iCloud unavailable and can sync with your own server.
+- **Browser app (preview)**: hosted at `https://wesleyel.github.io/flowie/app/` and deployable on any HTTPS static site as well as `flowie-server serve --web web/dist`. Runs the same Rust core compiled to WebAssembly over local OPFS storage, with optional server sync (including cross-origin sync to `flowie-server`), appearance and language settings, rich-text and LaTeX math rendering, keyboard editing and `/` block types, saved searches, calendar and journal navigation, Recently Deleted with restore, import and export of Markdown, plain text, OPML and `.flowie` packages (⌘⇧I / ⌘⇧E), pasted/dropped/`/image` images stored locally and synced, a command menu, rebindable shortcuts (Settings → Shortcuts), Settings → About with open-source notices, the tutorial outline, and PWA installation with offline updates.
+- **System tray (Windows & Linux)**: closing the window can now hide Flowie to the system tray so it stays running in the background (including MCP access) and reopens from the tray icon or menu. Settings → General lets you choose between Ask, Hide to tray, and Quit, with automatic fallback to quitting on desktops without a system tray host.
 
 ### Changed
 
-- **Browser app**: long pages draw only the bullets near the window, and changes from sync appear while you type in another bullet. The outline now has a desktop-style responsive layout, configurable theme, accent and content width, localized controls, and persistent offline storage when the browser supports it.
-- **iPhone and iPad App Store listing**: updated the English and Simplified Chinese screenshots and descriptions to show the daily journal, tag search, quick capture and side-by-side pages on iPad.
-- **Mac App Store listing**: the description, release notes and review notes describe optional iCloud sync (macOS 14 or later) and sync through your own server.
+- **Settings → Sync**: a single status box under Off / iCloud / My own server shows whether sync is up to date (with last-synced time), syncing, offline with the reason, or unavailable, matching the cloud icon in the top bar.
+- **Browser app**: long pages virtualize rows so only bullets near the window are drawn, sync changes appear live while typing in another bullet, and the layout adapts across desktop and mobile widths with persistent offline storage when supported.
+- **Markdown export**: code rows are exported (and copied) as fenced code blocks so re-importing Markdown preserves them, and plain-text export keeps code verbatim.
+- **Database**: upgrades to format 6 (recording per-field timestamps and move origins for sync) with an automatic `flowie.sqlite.backup-v5-<timestamp>` backup before upgrading. Flowie 1.0.x cannot open format 6 databases.
 
 ### Fixed
 
-- **iPhone and iPad navigation**: pages slide horizontally together during back and forward navigation, keeping the text and toolbar aligned throughout the gesture. Opening a search result dismisses the keyboard. The Hide Keyboard button also lets you browse the results while keeping your search text.
-- **Linux AppImage**: the AppImage brings its own `libxkbcommon`, `libxkbcommon-x11` and `libxcb-xkb`, so it starts on light X11 desktops (i3, Openbox, XFCE) that don't have them installed.
-- **Linux alerts**: confirmations such as deleting from the Trash forever use Flowie's own dialog in the current theme, and long explanations wrap instead of being cut off (seen on X11 with Openbox).
-- **iPad settings**: the iCloud sync notes under Settings → Sync say “this device” instead of “this iPhone”, and describe syncing across your devices rather than only with a Mac.
+- **Linux AppImage**: bundles `libxkbcommon`, `libxkbcommon-x11` and `libxcb-xkb`, so the AppImage starts on light X11 desktops (i3, Openbox, XFCE) where those libraries aren't installed.
+- **Linux alerts**: confirmation dialogs such as deleting from the Trash forever use Flowie's own themed sheet and wrap long explanations instead of cutting them off.
+- **Markdown import**: fenced code blocks (```` ``` ```` and `~~~`) import line by line as code rows without turning `#` comments or `-` lines into headings or list items, and prose articles without list markers import paragraphs as paragraph rows.
+- **Scrolling**: editing text to the same length, changing an image, zooming between pages, or folding deeply nested rows keeps the scrollbar height map aligned without rescanning every row twice.
 
 ## [1.1.0-rc.2] - 2026-11-28
 
@@ -262,8 +265,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.3...HEAD
-[1.1.0-rc.3]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...v1.1.0-rc.3
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...v1.1.0
 [1.1.0-rc.2]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.0.1...v1.1.0-rc.1
 [1.0.1]: https://github.com/wesleyel/flowie/compare/v1.0.0...v1.0.1

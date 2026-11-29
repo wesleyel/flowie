@@ -105,10 +105,50 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:0 string en" "$plist"
           /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:1 string zh-Hans" "$plist"
           plutil -lint "$plist"
-          codesign --force --sign - "$app"
-          codesign --verify --strict "$app"
           zip="dist/Flowie-$VERSION-macos.zip"
-          ditto -c -k --keepParent "$app" "$zip"
+          if [[ -n "${APPLE_DEVELOPER_ID_CERTIFICATE_P12:-}" && -n "${APPLE_NOTARY_API_KEY:-}" ]]; then
+            keychain="$RUNNER_TEMP/notary.keychain-db"
+            p12="$RUNNER_TEMP/dev-id.p12"
+            key_file="$RUNNER_TEMP/AuthKey.p8"
+            keychain_pass=$(openssl rand -hex 24)
+            cleanup_signing() {
+              security delete-keychain "$keychain" >/dev/null 2>&1 || true
+              rm -f "$p12" "$key_file"
+            }
+            trap cleanup_signing EXIT
+
+            printf '%s' "$APPLE_DEVELOPER_ID_CERTIFICATE_P12" | base64 --decode > "$p12"
+            printf '%s' "$APPLE_NOTARY_API_KEY" > "$key_file"
+            security create-keychain -p "$keychain_pass" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "$keychain_pass" "$keychain"
+            security import "$p12" -P "${APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD:-}" -A -t cert -f pkcs12 -k "$keychain"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain"
+            security list-keychains -d user -s "$keychain" login.keychain-db
+
+            identity=$(security find-identity -v -p codesigning "$keychain" | grep -E '"Developer ID Application: ' | head -1 | sed -E 's/^.*"(.*)"$/\1/')
+            test -n "$identity"
+            codesign --force --options runtime --timestamp --sign "$identity" "$app"
+            codesign --verify --strict --verbose=2 "$app"
+            ditto -c -k --keepParent "$app" "$zip"
+
+            xcrun notarytool submit "$zip" \
+              --key "$key_file" \
+              --key-id "$APPLE_NOTARY_KEY_ID" \
+              --issuer "$APPLE_NOTARY_ISSUER_ID" \
+              --wait
+            xcrun stapler staple "$app"
+            xcrun stapler validate "$app"
+            rm -f "$zip"
+            ditto -c -k --keepParent "$app" "$zip"
+            cleanup_signing
+            trap - EXIT
+          else
+            echo "::notice::APPLE_DEVELOPER_ID_CERTIFICATE_P12 / APPLE_NOTARY_API_KEY not set; signing ad-hoc without notarization."
+            codesign --force --sign - "$app"
+            codesign --verify --strict "$app"
+            ditto -c -k --keepParent "$app" "$zip"
+          fi
           ditto -x -k "$zip" "$RUNNER_TEMP/smoke"
           executable="$RUNNER_TEMP/smoke/Flowie.app/Contents/MacOS/Flowie"
           python3 scripts/smoke-mcp.py "$executable"

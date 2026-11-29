@@ -684,11 +684,7 @@ impl Render for Outline {
                     this.package_import_key(ev, window, cx);
                 } else if overlay {
                     let key = &ev.keystroke;
-                    let primary = if crate::app::platform::OS == crate::app::platform::Os::Mac {
-                        key.modifiers.platform
-                    } else {
-                        key.modifiers.control
-                    };
+                    let primary = if crate::app::platform::is_mac_like() { key.modifiers.platform } else { key.modifiers.control };
                     if key.key == "escape" || (primary && key.key == "z" && !key.modifiers.shift) {
                         this.escape(&Escape, window, cx);
                     } else if !this.field_key(key, window, cx) {

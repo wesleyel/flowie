@@ -1,6 +1,6 @@
-// Builds the page, its worker and flowie-wasm (web/pkg, from scripts/build-web.sh) into
-// web/dist, which `flowie-server serve --web web/dist` serves. `npm run dev` serves the sources
-// and passes the sync API (/v1/) on to the server at FLOWIE_SERVER (default
+// Builds the browser version: flowie-app compiled to wasm (web/pkg, from scripts/build-web.sh)
+// and its Vite canvas/OPFS/PWA shell into web/dist, which `flowie-server serve --web web/dist`
+// serves. `npm run dev` serves the sources and proxies /v1/ to FLOWIE_SERVER (default
 // http://127.0.0.1:8787).
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -36,9 +36,7 @@ function files(dir: string): string[] {
 
 /**
  * sw.js, with the list of files the build wrote for it to keep ahead of time, and a version from
- * the contents of all of them. Lazily loaded chunks are in the list; fonts in the older .woff and
- * .ttf formats (KaTeX's fallbacks, which browsers that run Flowie never ask for) are left to be
- * kept on first use.
+ * the contents of all of them.
  */
 function serviceWorker(): Plugin {
   let outDir = "";
@@ -68,7 +66,7 @@ function serviceWorker(): Plugin {
   };
 }
 
-/** The version (the workspace's, Cargo.toml) and commit, for Settings → About. */
+/** The version (the workspace's, Cargo.toml) and commit. */
 function buildInfo(): Record<string, string> {
   const version = /^version = "([^"]+)"/m.exec(readFileSync(join(here, "../Cargo.toml"), "utf8"))?.[1] ?? "0.0.0";
   let commit = "dev";
@@ -85,9 +83,6 @@ export default defineConfig({
   // Relative URLs, so the build works from any path on the server.
   base: "./",
   plugins: [icon(), serviceWorker()],
-  oxc: { jsx: { runtime: "automatic", importSource: "preact" } },
-  // flowie-wasm's glue loads its .wasm with `new URL(…, import.meta.url)`, which needs an ES
-  // module worker.
   worker: { format: "es", rolldownOptions: { output: { entryFileNames: "assets/worker-[hash].js" } } },
   build: { outDir: "dist", emptyOutDir: true, target: "es2022" },
   server: {

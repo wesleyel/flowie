@@ -70,8 +70,8 @@ scripts/build-web.sh
 
 A service worker caches the app's own files (fixing `.wasm` MIME types if a static host mislabels
 them), so Flowie opens offline and can be installed as an app. When a new build is deployed, the
-service worker installs it in the background and shows a **Reload / Later** prompt at the bottom of
-the window instead of reloading while you type.
+service worker installs it in the background so it is ready on the next visit instead of reloading
+while you type.
 
 **Browser compatibility and storage**:
 - SQLite runs over OPFS synchronous access handles (`sahpool` in a dedicated Web Worker), supported

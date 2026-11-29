@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use flowie_core::{io, ROOT};
-use gpui::{Context, PathPromptOptions, Window};
+#[cfg(not(target_family = "wasm"))]
+use gpui::PathPromptOptions;
+use gpui::{Context, Window};
 
 use super::{BlockSel, ExportMarkdown, ExportOpml, ExportText, Import, Outline};
 use crate::app::i18n::t;
@@ -26,48 +28,90 @@ fn import_selection(paths: &[PathBuf]) -> ImportSelection<'_> {
 
 impl Outline {
     pub fn import(&mut self, _: &Import, _: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(t!("import.prompt").into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Some(paths) = crate::app::file_dialog::choice(rx, &this, cx).await else { return };
-            match import_selection(&paths) {
-                ImportSelection::Documents => {}
-                ImportSelection::Package(path) => {
-                    this.update(cx, |this, cx| this.open_package_file(path, cx)).ok();
-                    return;
-                }
-                ImportSelection::MultipleWithPackage => {
+        #[cfg(target_family = "wasm")]
+        {
+            crate::web::pick_files(
+                ".flowie,.md,.markdown,.opml,.txt,text/markdown,text/plain,application/xml,text/xml",
+                true,
+                cx,
+                |files, this, cx| {
+                    let paths: Vec<PathBuf> = files.iter().map(|(name, _)| PathBuf::from(name)).collect();
+                    match import_selection(&paths) {
+                        ImportSelection::Documents => {}
+                        ImportSelection::Package(_) => {
+                            if let Some((name, bytes)) = files.into_iter().next() {
+                                this.update(cx, |this, cx| this.open_package_bytes(&bytes, &name, cx)).ok();
+                            }
+                            return;
+                        }
+                        ImportSelection::MultipleWithPackage => {
+                            this.update(cx, |this, cx| {
+                                this.toast(t!("toast.import_package_alone"));
+                                cx.notify();
+                            })
+                            .ok();
+                            return;
+                        }
+                    }
+                    let docs: Vec<Vec<io::Item>> =
+                        files.into_iter().filter_map(|(_, b)| String::from_utf8(b).ok()).map(|s| io::parse_any(&s)).collect();
                     this.update(cx, |this, cx| {
-                        this.toast(t!("toast.import_package_alone"));
-                        cx.notify();
+                        let mut docs = docs;
+                        for items in &mut docs {
+                            this.resolve_item_images(items, None);
+                        }
+                        this.import_documents(docs, cx);
                     })
                     .ok();
-                    return;
+                },
+            );
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let rx = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: true,
+                prompt: Some(t!("import.prompt").into()),
+            });
+            cx.spawn(async move |this, cx| {
+                let Some(paths) = crate::app::file_dialog::choice(rx, &this, cx).await else { return };
+                match import_selection(&paths) {
+                    ImportSelection::Documents => {}
+                    ImportSelection::Package(path) => {
+                        this.update(cx, |this, cx| this.open_package_file(path, cx)).ok();
+                        return;
+                    }
+                    ImportSelection::MultipleWithPackage => {
+                        this.update(cx, |this, cx| {
+                            this.toast(t!("toast.import_package_alone"));
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
                 }
-            }
-            let mut files = Vec::new();
-            for p in paths {
-                if let Ok(content) = std::fs::read_to_string(&p) {
-                    files.push((io::parse_any(&content), p.parent().map(|d| d.to_path_buf())));
+                let mut files = Vec::new();
+                for p in paths {
+                    if let Ok(content) = std::fs::read_to_string(&p) {
+                        files.push((io::parse_any(&content), p.parent().map(|d| d.to_path_buf())));
+                    }
                 }
-            }
-            this.update(cx, |this, cx| {
-                let documents = files
-                    .into_iter()
-                    .map(|(mut items, dir)| {
-                        this.resolve_item_images(&mut items, dir.as_deref());
-                        items
-                    })
-                    .collect();
-                this.import_documents(documents, cx)
+                this.update(cx, |this, cx| {
+                    let documents = files
+                        .into_iter()
+                        .map(|(mut items, dir)| {
+                            this.resolve_item_images(&mut items, dir.as_deref());
+                            items
+                        })
+                        .collect();
+                    this.import_documents(documents, cx)
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
     }
 
     fn import_documents(&mut self, documents: Vec<Vec<io::Item>>, cx: &mut Context<Self>) {
@@ -102,48 +146,67 @@ impl Outline {
         let (title, items) = self.export_items(ext == "opml");
         let content = render(&title, &items);
         let safe: String = title.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '-' } else { c }).take(60).collect();
-        let dir = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-        let rx = cx.prompt_for_new_path(&dir, Some(&format!("{safe}.{ext}")));
-        // Markdown refers to its images as `images/<name>` beside the file.
-        let mut images = Vec::new();
-        if ext == "md" {
-            fn walk(items: &[io::Item], out: &mut Vec<String>) {
-                for it in items {
-                    if it.kind == flowie_core::BlockKind::Image && !it.image.is_empty() && !out.contains(&it.image) {
-                        out.push(it.image.clone());
-                    }
-                    walk(&it.children, out);
-                }
-            }
-            let mut names = Vec::new();
-            walk(&items, &mut names);
-            images = names.into_iter().filter_map(|n| Some((self.ws.image_dir.as_ref()?.path(&n)?, n))).collect();
-        }
-        cx.spawn(async move |this, cx| {
-            let Some(path) = crate::app::file_dialog::choice(rx, &this, cx).await else { return };
-            let copy_images = || -> std::io::Result<()> {
-                if images.is_empty() {
-                    return Ok(());
-                }
-                let dir = path.parent().unwrap_or(std::path::Path::new(".")).join("images");
-                std::fs::create_dir_all(&dir)?;
-                for (from, name) in &images {
-                    std::fs::copy(from, dir.join(name))?;
-                }
-                Ok(())
+        let file_name = format!("{safe}.{ext}");
+        #[cfg(target_family = "wasm")]
+        {
+            let mime = match ext {
+                "opml" => "text/x-opml;charset=utf-8",
+                "md" => "text/markdown;charset=utf-8",
+                _ => "text/plain;charset=utf-8",
             };
-            let msg = match std::fs::write(&path, content).map(|()| copy_images()) {
-                Ok(Ok(())) => t!("toast.exported", path = path.display()),
-                Ok(Err(e)) => t!("image.export_images_failed", error = e),
+            let msg = match crate::web::download_bytes(&file_name, content.as_bytes(), mime) {
+                Ok(()) => t!("toast.exported", path = file_name),
                 Err(e) => t!("toast.export_failed", error = e),
             };
-            this.update(cx, |this, cx| {
-                this.toast(msg);
-                cx.notify();
+            self.toast(msg);
+            cx.notify();
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let dir = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
+            let rx = cx.prompt_for_new_path(&dir, Some(&file_name));
+            // Markdown refers to its images as `images/<name>` beside the file.
+            let mut images = Vec::new();
+            if ext == "md" {
+                fn walk(items: &[io::Item], out: &mut Vec<String>) {
+                    for it in items {
+                        if it.kind == flowie_core::BlockKind::Image && !it.image.is_empty() && !out.contains(&it.image) {
+                            out.push(it.image.clone());
+                        }
+                        walk(&it.children, out);
+                    }
+                }
+                let mut names = Vec::new();
+                walk(&items, &mut names);
+                images = names.into_iter().filter_map(|n| Some((self.ws.image_dir.as_ref()?.path(&n)?, n))).collect();
+            }
+            cx.spawn(async move |this, cx| {
+                let Some(path) = crate::app::file_dialog::choice(rx, &this, cx).await else { return };
+                let copy_images = || -> std::io::Result<()> {
+                    if images.is_empty() {
+                        return Ok(());
+                    }
+                    let dir = path.parent().unwrap_or(std::path::Path::new(".")).join("images");
+                    std::fs::create_dir_all(&dir)?;
+                    for (from, name) in &images {
+                        std::fs::copy(from, dir.join(name))?;
+                    }
+                    Ok(())
+                };
+                let msg = match std::fs::write(&path, content).map(|()| copy_images()) {
+                    Ok(Ok(())) => t!("toast.exported", path = path.display()),
+                    Ok(Err(e)) => t!("image.export_images_failed", error = e),
+                    Err(e) => t!("toast.export_failed", error = e),
+                };
+                this.update(cx, |this, cx| {
+                    this.toast(msg);
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
     }
 
     pub fn export_opml(&mut self, _: &ExportOpml, _: &mut Window, cx: &mut Context<Self>) {

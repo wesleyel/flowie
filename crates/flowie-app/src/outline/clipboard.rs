@@ -9,7 +9,26 @@ use super::{BlockSel, Copy, Cut, DeleteNode, Edit, Outline, Paste, Target};
 
 fn items_to_clipboard(items: Vec<Item>) -> ClipboardItem {
     let text = io::to_markdown(&items);
+    #[cfg(target_family = "wasm")]
+    remember_copied_items(text.clone(), items.clone());
     ClipboardItem::new_string_with_json_metadata(text, items)
+}
+
+#[cfg(target_family = "wasm")]
+thread_local! {
+    static COPIED_ITEMS: std::cell::RefCell<Option<(String, Vec<Item>)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_family = "wasm")]
+fn remember_copied_items(text: String, items: Vec<Item>) {
+    COPIED_ITEMS.with(|cell| {
+        *cell.borrow_mut() = Some((text, items));
+    });
+}
+
+#[cfg(target_family = "wasm")]
+fn cached_copied_items(text: &str) -> Option<Vec<Item>> {
+    COPIED_ITEMS.with(|cell| cell.borrow().as_ref().filter(|(saved, _)| saved == text).map(|(_, items)| items.clone()))
 }
 
 impl Outline {
@@ -73,7 +92,24 @@ impl Outline {
     }
 
     pub fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else { return };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(item) = cx.read_from_clipboard() else { return };
+            self.paste_clipboard_item(&item, cx);
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let task = cx.read_from_clipboard_async();
+            cx.spawn(async move |this, cx| {
+                if let Ok(Some(item)) = task.await {
+                    let _ = this.update(cx, |this, cx| this.paste_clipboard_item(&item, cx));
+                }
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn paste_clipboard_item(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
         if self.is_auxiliary_page_open() || matches!(self.edit_target(), Some(Target::Field(_))) {
             let field_sel = self.edit.as_ref().filter(|e| matches!(e.target, Target::Field(_))).map(|e| e.sel.clone());
             if let (Some(sel), Some(text)) = (field_sel, item.text()) {
@@ -81,7 +117,7 @@ impl Outline {
             }
             return;
         }
-        if self.paste_images(&item, cx) {
+        if self.paste_images(item, cx) {
             return;
         }
         let Some(text) = item.text() else { return };
@@ -90,6 +126,8 @@ impl Outline {
             gpui::ClipboardEntry::String(s) => s.metadata_json::<Vec<flowie_core::Item>>(),
             _ => None,
         });
+        #[cfg(target_family = "wasm")]
+        let copied = copied.or_else(|| cached_copied_items(&text));
         // Other text pasted into a code row is code: each line goes in as is.
         if let (None, Some(id), Some(sel)) = (&copied, self.editing_code_row(), self.edit.as_ref().map(|e| e.sel.clone())) {
             if text.trim_end_matches(['\n', '\r']).contains(['\n', '\r']) {

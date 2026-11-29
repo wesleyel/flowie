@@ -1,5 +1,7 @@
 //! Agent access and connection instructions in Settings.
 
+#![cfg(not(target_family = "wasm"))]
+
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight};
 
 use crate::app::i18n::t;

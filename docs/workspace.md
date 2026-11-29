@@ -1,7 +1,7 @@
 # Workspace layout
 
 Flowie is a Rust Cargo workspace paired with a Swift package (`apple/`) for iOS and macOS CloudKit,
-a TypeScript browser client (`web/`, Preact + Vite) over wasm, and supporting build/release directories.
+a GPUI Canvas browser shell (`web/`, Vite + OPFS worker over `flowie-app` compiled to wasm with `gpui_web`), and supporting build/release directories.
 
 ## Crates
 
@@ -15,7 +15,7 @@ a TypeScript browser client (`web/`, Preact + Vite) over wasm, and supporting bu
 | `crates/flowie-cloudkit` | iCloud sync for macOS: `build.rs` compiles `apple/FlowieKit/Sources/FlowieCloudKit` and `swift/Bridge.swift` (C API) with `swiftc` into a static library linked into the GPUI binary; `CloudDriver` drives `CKSyncEngine` through `flowie-doc`'s `NativeSync`. Elsewhere, or with `FLOWIE_CLOUDKIT=0`, it builds without Swift and reports iCloud unavailable; only builds signed with Flowie's iCloud entitlements (Mac App Store / TestFlight) can sync. |
 | `crates/flowie-wasm` | Browser core: `flowie_doc::api` and `flowie-sync` compiled to wasm with SQLite (`sqlite-wasm-rs` / OPFS), exposed through wasm-bindgen with JSON results. `scripts/wasm-check.sh` runs its tests under Node. |
 | `crates/flowie-math` | KaTeX-compatible math layout via RaTeX, plus a GPUI painting element (`element.rs`). |
-| `crates/flowie-app` | Desktop GPUI application (binary `flowie`, plus `flowie mcp`). |
+| `crates/flowie-app` | Desktop and browser (`gpui_web`) GPUI application (binary `flowie`, plus `flowie mcp`, and `wasm32` `cdylib` target). |
 | `third_party/gpui-pre-macos` | Excluded workspace crate patched via `[patch.crates-io]`: GPUI's macOS backend with private AppKit selectors removed for App Review (`FLOWIE-PATCH.md`). Keep the patch when bumping `gpui-kit`. |
 
 ## Desktop app (`crates/flowie-app/src`)
@@ -51,12 +51,9 @@ GPUI re-renders.
     and `Share` share extension)
     over `FlowieUI` and `build/ios/FlowieFFI.xcframework` (`scripts/build-ios-ffi.sh`,
     `scripts/package-ios.sh`; see [building.md](building.md)).
-- `web/`: browser preview, a Preact + `@preact/signals` app bundled by Vite (`web/vite.config.ts`)
-  against `web/pkg` (`flowie-wasm`). `web/src` is split by feature: `core/` (typed worker RPC:
-  `protocol.ts` lists the calls, `rpc.ts` makes them), `worker/` (the module worker running
-  flowie-wasm on OPFS, and `fetch` sync), `state/` (signals for the page, rows, search, session
-  and focus), `outline/`, `chrome/` (top bar, starred, breadcrumbs), `setup/`, `app/`, and
-  `styles/` (`tokens.css` holds the CSS custom properties), with Playwright end-to-end tests in
+- `web/`: browser preview, running `flowie-app` 1:1 on an HTML `<canvas>` via `gpui_web` (`web/pkg`),
+  hosted by a thin TypeScript/Vite shell (`web/src/main.ts`, `web/src/storage-worker.ts` persisting
+  SQLite `memvfs` and images to OPFS, and `web/src/pwa.ts`), with Playwright end-to-end tests in
   `web/e2e/`. `scripts/build-web.sh` builds the
   wasm and then `web/dist` (hashed assets, plus `sw.js` generated from `web/sw.js` with the list
   of built files), deployed to GitHub Pages (`/flowie/app/`), any HTTPS static host, or

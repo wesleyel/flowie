@@ -89,6 +89,12 @@ impl Default for Config {
 
 impl Config {
     pub fn path(db: Option<&PathBuf>) -> PathBuf {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = db;
+            PathBuf::from("localStorage")
+        }
+        #[cfg(not(target_family = "wasm"))]
         match db.and_then(|p| p.parent()) {
             Some(dir) => dir.join("settings.json"),
             None => crate::data_path().with_file_name("settings.json"),
@@ -96,15 +102,29 @@ impl Config {
     }
 
     pub fn load(path: &PathBuf) -> Config {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = path;
+            crate::web::load_config()
+        }
+        #[cfg(not(target_family = "wasm"))]
         std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
     pub fn save(&self, path: &PathBuf) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = path;
+            crate::web::save_config(self);
         }
-        if let Ok(s) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, s);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(s) = serde_json::to_string_pretty(self) {
+                let _ = std::fs::write(path, s);
+            }
         }
     }
 }
@@ -235,14 +255,14 @@ impl Outline {
         let ui = self.settings.as_ref()?;
         let theme = self.theme;
         let tab = ui.tab;
-        let tabs = [
+        let mut tabs = vec![
             (Tab::General, t!("settings.tab.general"), "user"),
             (Tab::Shortcuts, t!("settings.tab.shortcuts"), "keyboard"),
             (Tab::Appearance, t!("settings.tab.appearance"), "sun-moon"),
-            (Tab::Agent, t!("settings.tab.agent"), "bot"),
-            (Tab::Sync, t!("settings.tab.sync"), "cloud"),
-            (Tab::About, t!("settings.tab.about"), "info"),
         ];
+        #[cfg(not(target_family = "wasm"))]
+        tabs.push((Tab::Agent, t!("settings.tab.agent"), "bot"));
+        tabs.extend([(Tab::Sync, t!("settings.tab.sync"), "cloud"), (Tab::About, t!("settings.tab.about"), "info")]);
         let sidebar = div()
             .w(px(170.))
             .flex_none()
@@ -274,7 +294,10 @@ impl Outline {
             Tab::General => self.render_general(window, cx),
             Tab::Shortcuts => self.render_shortcuts(window, cx),
             Tab::Appearance => self.render_appearance(window, cx),
+            #[cfg(not(target_family = "wasm"))]
             Tab::Agent => self.render_agent(cx),
+            #[cfg(target_family = "wasm")]
+            Tab::Agent => div().into_any_element(),
             Tab::Sync => self.render_sync(window, cx),
             Tab::About => self.render_about(cx),
         };

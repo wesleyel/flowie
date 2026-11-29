@@ -5,18 +5,32 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Flowie</title>
 <meta name="description" content="A keyboard-first outliner that keeps your outline in the browser, optionally synced with your own server.">
-<link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" href="/icon.png">
-<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1e1e1e" media="(prefers-color-scheme: dark)">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Flowie">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    html, body {
+      background: #1e1e1e;
+    }
+  }
+</style>
 </head>
 <body>
-<div id="app"></div>
-<script type="module" src="/src/main.tsx"></script>
+<script type="module" src="/src/main.ts"></script>
 </body>
 </html>

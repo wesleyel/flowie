@@ -5,7 +5,11 @@
 //! Put `scrollbar(..)` as the last child of a `relative()` box that has the
 //! scrolling area's size (not inside the scrolling element itself).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
+#[cfg(target_family = "wasm")]
+use web_time::Instant;
 
 use gpui::{
     canvas, fill, point, prelude::*, px, size, Bounds, DispatchPhase, ElementId, Hsla, ListState, MouseButton, MouseDownEvent,

@@ -2,7 +2,7 @@
 
 use gpui::{div, prelude::*, px, radians, AnyElement, Div, ElementId, Hsla, Stateful, Transformation};
 
-use crate::app::platform::{self, Os};
+use crate::app::platform;
 use crate::ui::icons::{icon, KEY};
 use crate::ui::theme::{Theme, R_MD, R_SM};
 
@@ -32,7 +32,7 @@ fn tokens(stroke: &str) -> Vec<KeyToken> {
     if stroke.starts_with("mouse-") {
         return vec![Text(platform::key_name(stroke))];
     }
-    let mac = platform::OS == Os::Mac;
+    let mac = platform::is_mac_like();
     let (mods, key) = platform::split_stroke(stroke);
     let mut out: Vec<KeyToken> = mods
         .iter()
@@ -67,7 +67,7 @@ fn tokens(stroke: &str) -> Vec<KeyToken> {
 pub fn shortcut(keys: &str, color: Hsla, hover: Option<(&'static str, Hsla)>) -> Div {
     let strokes = keys.split_whitespace().map(|stroke| {
         let items = tokens(stroke);
-        let sep = platform::OS != Os::Mac;
+        let sep = !platform::is_mac_like();
         let mut children: Vec<AnyElement> = Vec::with_capacity(items.len() * 2);
         for (ix, t) in items.into_iter().enumerate() {
             if sep && ix > 0 {

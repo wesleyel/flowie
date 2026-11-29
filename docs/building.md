@@ -190,17 +190,17 @@ rustup target add wasm32-unknown-unknown && rustup component add llvm-tools
 scripts/build-web.sh
 ```
 
-This compiles `flowie-wasm` into `web/pkg`, generates third-party notices (`cargo-about` when
+This compiles `flowie-app` (`--target wasm32-unknown-unknown`) into `web/pkg`, generates third-party notices (`cargo-about` when
 installed, plus `web/scripts/notices.mjs` for npm packages), type-checks `web/`, and bundles the
-app, module worker, WebAssembly binary and service worker (`sw.js`) into `web/dist` with relative
+app, OPFS storage worker, WebAssembly binary and service worker (`sw.js`) into `web/dist` with relative
 asset URLs (`base: "./"`).
 
 `web/dist` is a plain static bundle:
 - Deploy it to **any HTTPS static host** at the root or any subpath (GitHub Pages publishes it at
   <https://wesleyel.github.io/flowie/app/> via `.github/workflows/pages.yml`). HTTPS (or
   `localhost`) is required for OPFS and service workers; no `Cross-Origin-Opener-Policy` /
-  `Cross-Origin-Embedder-Policy` headers are needed because `sahpool` does not use
-  `SharedArrayBuffer`.
+  `Cross-Origin-Embedder-Policy` headers are needed because Flowie runs `gpui_web` single-threaded
+  with `memvfs` synced to OPFS.
 - Or serve it alongside the sync API with `flowie-server serve --web web/dist` (see
   [sync.md](sync.md#in-a-browser-preview)).
 

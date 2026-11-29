@@ -6,7 +6,9 @@
     "home": "主页",
     "untitled": "无标题",
     "search": "搜索",
-    "back": "返回"
+    "back": "返回",
+    "website": "官网",
+    "github": "GitHub"
   },
   "outline": {
     "linked_from": "引用来源",

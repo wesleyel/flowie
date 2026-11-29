@@ -4,8 +4,13 @@
 
 use std::time::Duration;
 
+#[cfg(target_family = "wasm")]
+use crate::web::{SyncPhase, WebSyncDriver};
+#[cfg(not(target_family = "wasm"))]
 use flowie_cloudkit::{Access, CloudDriver, CloudPhase};
+#[cfg(not(target_family = "wasm"))]
 use flowie_doc::{SyncDriver, SyncPhase};
+#[cfg(not(target_family = "wasm"))]
 use flowie_sync::http::HttpBackend;
 use flowie_sync::RecordStore;
 use futures::channel::mpsc::UnboundedSender;
@@ -45,6 +50,7 @@ impl SyncConfig {
 
     /// The name sync keeps its place under, so another server starts afresh.
     fn remote(&self) -> String {
+        #[cfg(not(target_family = "wasm"))]
         if self.icloud {
             return flowie_cloudkit::REMOTE.to_string();
         }
@@ -64,6 +70,7 @@ pub(crate) struct SyncState {
     /// Where the writer reports save errors (and recovery), for a workspace opened again.
     save_status: Option<UnboundedSender<Option<String>>>,
     /// Why iCloud sync, turned on, didn't start (this build isn't signed for iCloud).
+    #[cfg(not(target_family = "wasm"))]
     icloud_unavailable: Option<Access>,
 }
 
@@ -78,6 +85,7 @@ impl SyncState {
     }
 
     /// Why iCloud sync, turned on in Settings, isn't running.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn icloud_unavailable(&self) -> Option<&Access> {
         self.icloud_unavailable.as_ref()
     }
@@ -94,6 +102,7 @@ impl SyncState {
 }
 
 /// Why iCloud can't sync, in a sentence for Settings.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn access_text(access: &Access) -> String {
     use crate::app::i18n::t;
     match access {
@@ -133,42 +142,63 @@ impl SyncStatus {
     }
 }
 
-/// What moves the records: threads talking to a server, or CKSyncEngine.
+/// What moves the records: threads talking to a server, CKSyncEngine, or browser fetch.
 enum Driver {
+    #[cfg(not(target_family = "wasm"))]
     Server(SyncDriver),
+    #[cfg(not(target_family = "wasm"))]
     Cloud(CloudDriver),
+    #[cfg(target_family = "wasm")]
+    Web(WebSyncDriver),
 }
 
 impl Driver {
     fn pump(&mut self, ws: &mut flowie_doc::Workspace) -> bool {
         match self {
+            #[cfg(not(target_family = "wasm"))]
             Driver::Server(d) => d.pump(ws),
+            #[cfg(not(target_family = "wasm"))]
             Driver::Cloud(d) => d.pump(ws),
+            #[cfg(target_family = "wasm")]
+            Driver::Web(d) => d.pump(ws),
         }
     }
 
     fn caught_up(&self) -> bool {
         match self {
+            #[cfg(not(target_family = "wasm"))]
             Driver::Server(d) => d.caught_up(),
+            #[cfg(not(target_family = "wasm"))]
             Driver::Cloud(d) => d.caught_up(),
+            #[cfg(target_family = "wasm")]
+            Driver::Web(d) => d.caught_up(),
         }
     }
 
     fn received(&self) -> usize {
         match self {
+            #[cfg(not(target_family = "wasm"))]
             Driver::Server(d) => d.received(),
+            #[cfg(not(target_family = "wasm"))]
             Driver::Cloud(d) => d.received(),
+            #[cfg(target_family = "wasm")]
+            Driver::Web(d) => d.received(),
         }
     }
 
     fn release_saves(&mut self) {
         match self {
+            #[cfg(not(target_family = "wasm"))]
             Driver::Server(d) => d.release_saves(),
+            #[cfg(not(target_family = "wasm"))]
             Driver::Cloud(d) => d.release_saves(),
+            #[cfg(target_family = "wasm")]
+            Driver::Web(d) => d.release_saves(),
         }
     }
 
     /// Where sync stands, and for iCloud its own account of it.
+    #[cfg(not(target_family = "wasm"))]
     fn phase(&self, ws: &flowie_doc::Workspace) -> (SyncPhase, Option<CloudPhase>) {
         match self {
             Driver::Server(d) => (d.phase(ws), None),
@@ -184,6 +214,13 @@ impl Driver {
             }
         }
     }
+
+    #[cfg(target_family = "wasm")]
+    fn phase(&self, ws: &flowie_doc::Workspace) -> SyncPhase {
+        match self {
+            Driver::Web(d) => d.phase(ws),
+        }
+    }
 }
 
 /// Sync running for this outline (it outlives a window closed to the tray).
@@ -192,6 +229,7 @@ pub struct SyncSession {
     driver: Driver,
     phase: SyncPhase,
     /// iCloud's own account of where it stands (none for a server).
+    #[cfg(not(target_family = "wasm"))]
     cloud: Option<CloudPhase>,
     /// Never synced with this server before: saves wait for the first fetch (`pump_sync`).
     first: bool,
@@ -208,6 +246,7 @@ impl SyncSession {
     }
 
     /// Where iCloud sync stands, when this is iCloud sync.
+    #[cfg(not(target_family = "wasm"))]
     pub fn cloud(&self) -> Option<&CloudPhase> {
         self.cloud.as_ref()
     }
@@ -227,10 +266,12 @@ impl Outline {
                 config.server.trim().to_string()
             }
         };
+        #[cfg(not(target_family = "wasm"))]
         let unavailable = |access: &Access| {
             SyncStatus::new("cloud-off", SyncTone::Problem, t!("settings.sync.icloud.status.unavailable"), Some(access_text(access)))
         };
         let Some(session) = self.sync.session() else {
+            #[cfg(not(target_family = "wasm"))]
             return match (config.enabled, self.sync.icloud_unavailable()) {
                 (false, _) => SyncStatus::new(
                     "cloud-off",
@@ -246,7 +287,19 @@ impl Outline {
                     Some(t!("settings.sync.status.incomplete_hint").to_string()),
                 ),
             };
+            #[cfg(target_family = "wasm")]
+            return if !config.enabled {
+                SyncStatus::new("cloud-off", SyncTone::Idle, t!("settings.sync.status.off"), Some(t!("settings.sync.backup").to_string()))
+            } else {
+                SyncStatus::new(
+                    "cloud-off",
+                    SyncTone::Idle,
+                    t!("settings.sync.status.incomplete"),
+                    Some(t!("settings.sync.status.incomplete_hint").to_string()),
+                )
+            };
         };
+        #[cfg(not(target_family = "wasm"))]
         match (session.phase(), session.cloud()) {
             (_, Some(CloudPhase::Unavailable(access))) => unavailable(access),
             (_, Some(CloudPhase::Checking)) => {
@@ -270,6 +323,20 @@ impl Outline {
                 Some(t!("settings.sync.status.offline_detail", error = error)),
             ),
         }
+        #[cfg(target_family = "wasm")]
+        match session.phase() {
+            SyncPhase::Syncing => SyncStatus::new("refresh-cw", SyncTone::Active, t!("settings.sync.status.syncing"), Some(through())),
+            SyncPhase::Synced => SyncStatus {
+                time: session.last_synced.map(|at| t!("settings.sync.status.last_synced", time = at.format("%H:%M").to_string())),
+                ..SyncStatus::new("cloud-check", SyncTone::Active, t!("settings.sync.status.synced"), Some(through()))
+            },
+            SyncPhase::Offline(error) => SyncStatus::new(
+                "cloud-alert",
+                SyncTone::Problem,
+                t!("settings.sync.status.offline"),
+                Some(t!("settings.sync.status.offline_detail", error = error)),
+            ),
+        }
     }
 
     /// Start, restart or stop sync to match the settings. Not while a sync field is being
@@ -283,11 +350,15 @@ impl Outline {
             return;
         }
         self.sync.session = None;
-        self.sync.icloud_unavailable = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.sync.icloud_unavailable = None;
+        }
         cx.notify();
         if !config.ready() || self.ws.writer.is_none() {
             return;
         }
+        #[cfg(not(target_family = "wasm"))]
         if config.icloud && !flowie_cloudkit::entitled() {
             // Built from source, or not signed for iCloud: CloudKit must not be touched.
             self.sync.icloud_unavailable = Some(Access::NotEntitled);
@@ -309,6 +380,7 @@ impl Outline {
         let wake = move || {
             let _ = wake.unbounded_send(());
         };
+        #[cfg(not(target_family = "wasm"))]
         let driver = if config.icloud {
             // CKSyncEngine's own state, beside the database.
             let Some(db) = self.db_path.clone() else { return };
@@ -328,6 +400,15 @@ impl Outline {
             }
             Driver::Server(driver)
         };
+        #[cfg(target_family = "wasm")]
+        let driver = {
+            let _ = fresh;
+            let mut driver = WebSyncDriver::start(&server, ZONE, &token, wake, cx);
+            if first {
+                driver.hold_saves();
+            }
+            Driver::Web(driver)
+        };
         let pump = cx.spawn(async move |this, cx| {
             use futures::StreamExt;
             loop {
@@ -342,8 +423,12 @@ impl Outline {
                 }
             }
         });
-        self.sync.session =
-            Some(SyncSession { config, driver, phase: SyncPhase::Syncing, cloud: None, first, tutorial, last_synced: None, _pump: pump });
+        #[cfg(not(target_family = "wasm"))]
+        let session =
+            SyncSession { config, driver, phase: SyncPhase::Syncing, cloud: None, first, tutorial, last_synced: None, _pump: pump };
+        #[cfg(target_family = "wasm")]
+        let session = SyncSession { config, driver, phase: SyncPhase::Syncing, first, tutorial, last_synced: None, _pump: pump };
+        self.sync.session = Some(session);
         self.pump_sync(cx);
     }
 
@@ -381,13 +466,23 @@ impl Outline {
             changed = true;
         }
         let Some(session) = self.sync.session.as_mut() else { return };
-        let (phase, cloud) = session.driver.phase(&self.ws);
+        #[cfg(not(target_family = "wasm"))]
+        let (phase, shown) = {
+            let (phase, cloud) = session.driver.phase(&self.ws);
+            let shown = session.phase != phase || session.cloud != cloud;
+            session.cloud = cloud;
+            (phase, shown)
+        };
+        #[cfg(target_family = "wasm")]
+        let (phase, shown) = {
+            let phase = session.driver.phase(&self.ws);
+            let shown = session.phase != phase;
+            (phase, shown)
+        };
         if phase == SyncPhase::Synced {
             session.last_synced = Some(chrono::Local::now());
         }
-        let shown = session.phase != phase || session.cloud != cloud;
         session.phase = phase;
-        session.cloud = cloud;
         if changed {
             self.refresh(false);
         }
@@ -459,45 +554,59 @@ impl Outline {
     /// aside beside themselves (`<name>.replaced-<time>`, a pair Flowie can open), and an empty
     /// outline fills from the server. For a device whose outline shouldn't merge in.
     pub(crate) fn start_over_from_server(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let db = self.db_path.clone().ok_or("no database")?;
         if !self.config.sync.ready() {
             return Err("sync isn't set up".into());
         }
         self.sync.session = None;
         self.ws.flush()?;
-        // Dropping the workspace saves what is left and closes the database.
-        drop(std::mem::replace(&mut self.ws, flowie_doc::Workspace::new(flowie_core::Tree::new())));
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let aside = db.with_file_name(format!("{}.replaced-{stamp}", db.file_name().and_then(|n| n.to_str()).unwrap_or("flowie.sqlite")));
-        let images = flowie_core::images::ImageDir::beside(&db);
-        let moved = std::fs::rename(&db, &aside).and_then(|()| {
-            for suffix in ["-wal", "-shm"] {
-                let side = std::path::PathBuf::from(format!("{}{suffix}", db.display()));
-                if side.exists() {
-                    std::fs::rename(&side, format!("{}{suffix}", aside.display()))?;
+        #[cfg(target_family = "wasm")]
+        {
+            crate::web::start_over_outline(self)?;
+            self.set_meta("device", &self.device_id.clone());
+            self.sync.tutorial = None;
+            self.reset_view();
+            self.apply_sync_config(cx);
+            cx.notify();
+            return Ok(());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let db = self.db_path.clone().ok_or("no database")?;
+            // Dropping the workspace saves what is left and closes the database.
+            drop(std::mem::replace(&mut self.ws, flowie_doc::Workspace::new(flowie_core::Tree::new())));
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let aside =
+                db.with_file_name(format!("{}.replaced-{stamp}", db.file_name().and_then(|n| n.to_str()).unwrap_or("flowie.sqlite")));
+            let images = flowie_core::images::ImageDir::beside(&db);
+            let moved = std::fs::rename(&db, &aside).and_then(|()| {
+                for suffix in ["-wal", "-shm"] {
+                    let side = std::path::PathBuf::from(format!("{}{suffix}", db.display()));
+                    if side.exists() {
+                        std::fs::rename(&side, format!("{}{suffix}", aside.display()))?;
+                    }
                 }
-            }
-            if images.root().exists() {
-                std::fs::rename(images.root(), flowie_core::images::ImageDir::beside(&aside).root())?;
-            }
+                if images.root().exists() {
+                    std::fs::rename(images.root(), flowie_core::images::ImageDir::beside(&aside).root())?;
+                }
+                Ok(())
+            });
+            let status = self.sync.save_status.clone();
+            let (ws, meta) = flowie_doc::Workspace::open(&db, images, move |s| {
+                if let Some(tx) = &status {
+                    let _ = tx.unbounded_send(s);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+            self.ws = ws;
+            moved.map_err(|e| e.to_string())?;
+            let _ = meta;
+            self.set_meta("device", &self.device_id.clone());
+            self.sync.tutorial = None;
+            self.reset_view();
+            self.apply_sync_config(cx);
+            cx.notify();
             Ok(())
-        });
-        let status = self.sync.save_status.clone();
-        let (ws, meta) = flowie_doc::Workspace::open(&db, images, move |s| {
-            if let Some(tx) = &status {
-                let _ = tx.unbounded_send(s);
-            }
-        })
-        .map_err(|e| e.to_string())?;
-        self.ws = ws;
-        moved.map_err(|e| e.to_string())?;
-        let _ = meta;
-        self.set_meta("device", &self.device_id.clone());
-        self.sync.tutorial = None;
-        self.reset_view();
-        self.apply_sync_config(cx);
-        cx.notify();
-        Ok(())
+        }
     }
 
     /// Forget everything the window showed of the outline it had (after the workspace was
@@ -529,11 +638,19 @@ impl Outline {
 
     /// Copy the database beside itself before the first sync with a server.
     fn snapshot_before_sync(&mut self) -> Result<(), String> {
-        let Some(db) = self.db_path.clone() else { return Ok(()) };
-        self.ws.flush()?;
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let name = format!("{}.before-sync-{stamp}", db.file_name().and_then(|n| n.to_str()).unwrap_or("flowie.sqlite"));
-        flowie_core::store::snapshot(&db, &db.with_file_name(name)).map_err(|e| e.to_string())
+        #[cfg(target_family = "wasm")]
+        {
+            self.ws.flush()?;
+            return crate::web::snapshot_outline();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(db) = self.db_path.clone() else { return Ok(()) };
+            self.ws.flush()?;
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let name = format!("{}.before-sync-{stamp}", db.file_name().and_then(|n| n.to_str()).unwrap_or("flowie.sqlite"));
+            flowie_core::store::snapshot(&db, &db.with_file_name(name)).map_err(|e| e.to_string())
+        }
     }
 }
 

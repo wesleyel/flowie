@@ -34,14 +34,23 @@ impl Outline {
         let version = env!("CARGO_PKG_VERSION");
         let commit = option_env!("FLOWIE_COMMIT").unwrap_or("dev");
         let db = self.db_path.clone();
-        let db_label = db.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| t!("settings.about.in_memory").into());
+        let db_label = match (crate::app::platform::OS, db.as_ref()) {
+            (crate::app::platform::Os::Web, Some(_)) => "OPFS (flowie.sqlite)".to_string(),
+            (_, Some(p)) => p.display().to_string(),
+            (_, None) => t!("settings.about.in_memory").into(),
+        };
+        let settings_label = if crate::app::platform::OS == crate::app::platform::Os::Web {
+            "localStorage".to_string()
+        } else {
+            self.config_path.display().to_string()
+        };
         let nodes = self.ws.tree.len();
         let version_label = self.label("version", t!("settings.about.version", version = version, commit = commit), cx);
         let values = [
             (t!("settings.about.bullets"), self.label("bullets", format!("{nodes}"), cx)),
             (t!("settings.about.data"), self.label("data", db_label, cx)),
             (t!("settings.about.device"), self.label("device", self.device_id.clone(), cx)),
-            (t!("settings.about.settings"), self.label("settings", self.config_path.display().to_string(), cx)),
+            (t!("settings.about.settings"), self.label("settings", settings_label, cx)),
         ];
         let line = |k: &'static str, v: gpui::Entity<crate::text::selectable::SelectableText>| {
             // Fixed widths so wrapped values are measured at the width they render at.
@@ -104,7 +113,7 @@ impl Outline {
                     .flex_none()
                     .gap_2()
                     .mt_3()
-                    .when_some(db, |d, path| {
+                    .when_some(db.filter(|_| crate::app::platform::OS != crate::app::platform::Os::Web), |d, path| {
                         d.child(
                             button("reveal")
                                 .child(t!("settings.about.reveal", manager = crate::app::platform::file_manager()))

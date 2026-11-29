@@ -161,17 +161,21 @@ impl Outline {
             .child(
                 crate::ui::button::button(theme, "author-id-paste", crate::ui::button::Variant::Link)
                     .child(t!("settings.general.author_id.paste"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let pasted = cx.read_from_clipboard().and_then(|c| c.text()).and_then(|t| Author::parse_id(&t));
-                        match pasted {
-                            Some(id) => {
-                                this.config.author.id = id;
-                                this.save_config();
-                                this.toast(t!("settings.general.author_id.pasted"));
-                            }
-                            None => this.toast(t!("settings.general.author_id.invalid")),
+                    .on_click(cx.listener(|#[cfg_attr(target_family = "wasm", allow(unused_variables))] this, _, _, cx| {
+                        #[cfg(not(target_family = "wasm"))]
+                        {
+                            let pasted = cx.read_from_clipboard().and_then(|c| c.text());
+                            this.apply_author_id_paste(pasted, cx);
                         }
-                        cx.notify();
+                        #[cfg(target_family = "wasm")]
+                        {
+                            let task = cx.read_from_clipboard_async();
+                            cx.spawn(async move |this, cx| {
+                                let pasted = task.await.ok().flatten().and_then(|c| c.text());
+                                let _ = this.update(cx, |this, cx| this.apply_author_id_paste(pasted, cx));
+                            })
+                            .detach();
+                        }
                     })),
             );
         let on = self.config.whats_new_after_updates;
@@ -205,7 +209,7 @@ impl Outline {
                 )
                 .child(control)
         };
-        let close_action_field = (OS != Os::Mac).then(|| {
+        let close_action_field = (OS != Os::Mac && OS != Os::Web).then(|| {
             let current = self.config.close_action;
             let segmented = crate::ui::segmented::track(theme).children(CloseAction::ALL.into_iter().map(|action| {
                 crate::ui::segmented::segment(theme, SharedString::from(format!("close-action-{}", action.id())), action == current)
@@ -267,6 +271,18 @@ impl Outline {
                 whats_new.into_any_element(),
             ))
             .into_any_element()
+    }
+
+    fn apply_author_id_paste(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        match text.and_then(|t| Author::parse_id(&t)) {
+            Some(id) => {
+                self.config.author.id = id;
+                self.save_config();
+                self.toast(t!("settings.general.author_id.pasted"));
+            }
+            None => self.toast(t!("settings.general.author_id.invalid")),
+        }
+        cx.notify();
     }
 }
 

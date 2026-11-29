@@ -7,22 +7,34 @@
 //! `ipc.rs` owns the socket, which also keeps Flowie to one instance per
 //! database; `flowie mcp` (see `mcp.rs`) bridges it to MCP over stdio.
 
+#[cfg(not(target_family = "wasm"))]
 mod ipc;
+#[cfg(not(target_family = "wasm"))]
 pub mod mcp;
+#[cfg(not(target_family = "wasm"))]
 mod tools;
 
+#[cfg(not(target_family = "wasm"))]
 pub use ipc::{claim, Claim, Listener};
 
+#[cfg(not(target_family = "wasm"))]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(not(target_family = "wasm"))]
 use std::rc::Rc;
+#[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
+#[cfg(not(target_family = "wasm"))]
 use futures::StreamExt;
+#[cfg(not(target_family = "wasm"))]
 use gpui::{App, Context, Entity};
+#[cfg(not(target_family = "wasm"))]
 use interprocess::local_socket::prelude::*;
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_family = "wasm"))]
 use serde_json::{json, Value};
 
+#[cfg(not(target_family = "wasm"))]
 use crate::outline::Outline;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -34,6 +46,7 @@ pub enum AgentMode {
     ReadWrite,
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[derive(Debug, Deserialize)]
 pub struct Request {
     #[serde(default)]
@@ -43,16 +56,20 @@ pub struct Request {
     pub params: Value,
 }
 
+#[cfg(not(target_family = "wasm"))]
 type Job = (Request, std::sync::mpsc::Sender<Result<String, String>>);
 
 /// The app's own requests, which work whatever the agent mode: a second
 /// launch sends `app.activate` to bring this window forward.
+#[cfg(not(target_family = "wasm"))]
 const APP_ACTIVATE: &str = "app.activate";
 /// `app.open {path}`: a second launch hands over a share package to open.
+#[cfg(not(target_family = "wasm"))]
 const APP_OPEN: &str = "app.open";
 
 /// Hand over to the instance that already has the database open: bring its
 /// window forward unless this launch was a background one.
+#[cfg(not(target_family = "wasm"))]
 pub fn hand_off(running: LocalSocketStream, background: bool, open: Option<&std::path::Path>) {
     let result = match open {
         Some(path) => ipc::call(&running, APP_OPEN, json!({ "path": path })),
@@ -65,6 +82,7 @@ pub fn hand_off(running: LocalSocketStream, background: bool, open: Option<&std:
 }
 
 /// Answer requests on `listener` for `outline`; `show` opens or focuses the window.
+#[cfg(not(target_family = "wasm"))]
 pub fn start(listener: Listener, outline: Entity<Outline>, show: Rc<dyn Fn(&mut App)>, cx: &mut App) {
     #[cfg(unix)]
     let path = listener.path.clone();
@@ -110,6 +128,7 @@ pub fn start(listener: Listener, outline: Entity<Outline>, show: Rc<dyn Fn(&mut 
     .detach();
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn serve(stream: LocalSocketStream, tx: futures::channel::mpsc::UnboundedSender<Job>) {
     let reader = BufReader::new(&stream);
     let mut out = &stream;
@@ -140,8 +159,10 @@ fn serve(stream: LocalSocketStream, tx: futures::channel::mpsc::UnboundedSender<
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 const WRITES: [&str; 8] = ["create", "update", "move", "delete", "journal", "complete", "attach_image", "batch"];
 
+#[cfg(not(target_family = "wasm"))]
 impl Outline {
     pub fn handle_agent(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
         #[cfg(feature = "screenshots")]

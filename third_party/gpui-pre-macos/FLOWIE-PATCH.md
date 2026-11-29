@@ -1,7 +1,7 @@
-# gpui-pre-macos 0.3.12, patched for the Mac App Store
+# gpui-pre-macos 0.3.14, patched for the Mac App Store
 
-This is [gpui-pre-macos 0.3.12](https://crates.io/crates/gpui-pre-macos/0.3.12) from crates.io
-(Apache-2.0, see `LICENSE-APACHE`), Zed's `gpui_macos` crate as published for gpui-kit 0.10.0.
+This is [gpui-pre-macos 0.3.14](https://crates.io/crates/gpui-pre-macos/0.3.14) from crates.io
+(Apache-2.0, see `LICENSE-APACHE`), Zed's `gpui_macos` crate as published for gpui-kit 0.11.0.
 It is used through `[patch.crates-io]` in the workspace `Cargo.toml`.
 
 App Review rejects binaries that reference non-public APIs (guideline 2.5.1; build 39 was

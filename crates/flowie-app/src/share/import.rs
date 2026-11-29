@@ -98,10 +98,19 @@ impl Outline {
                 return cx.notify();
             }
         };
-        match Package::read(&bytes) {
+        self.open_package_bytes(&bytes, &path.display().to_string(), cx);
+    }
+
+    /// Open a package from raw `.flowie` bytes.
+    pub fn open_package_bytes(&mut self, bytes: &[u8], label: &str, cx: &mut Context<Self>) {
+        if bytes.len() as u64 > MAX_FILE {
+            self.toast(t!("package.import.too_large"));
+            return cx.notify();
+        }
+        match Package::read(bytes) {
             Ok(package) => self.open_package_import(package, bytes.len(), cx),
             Err(e) => {
-                eprintln!("flowie: {}: {e}", path.display());
+                eprintln!("flowie: {label}: {e}");
                 self.toast(match e {
                     PackageError::NotAPackage => t!("package.import.not_a_package").to_string(),
                     PackageError::Newer(_) => t!("package.import.newer").to_string(),
@@ -214,7 +223,19 @@ impl Outline {
         let images = match &self.ws.image_dir {
             Some(dir) => dialog.package.write_images(dir).map_err(crate::image::image_error),
             None if dialog.package.images.is_empty() => Ok(Vec::new()),
-            None => Err(t!("image.no_folder").to_string()),
+            None => {
+                #[cfg(target_family = "wasm")]
+                {
+                    dialog
+                        .package
+                        .images
+                        .values()
+                        .map(|bytes| crate::web::store_image(bytes).map_err(crate::image::image_error))
+                        .collect::<Result<Vec<_>, _>>()
+                }
+                #[cfg(not(target_family = "wasm"))]
+                Err(t!("image.no_folder").to_string())
+            }
         };
         match images {
             Ok(blobs) => {

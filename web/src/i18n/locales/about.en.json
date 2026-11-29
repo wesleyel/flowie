@@ -1,8 +1,0 @@
-{
-  "website": "Website",
-  "notices": "Open-Source Notices",
-  "notices_hint": "The licenses of the open-source components in Flowie.",
-  "show": "Show",
-  "hide": "Hide",
-  "no_notices": "This build doesn't include the notices; release builds do."
-}

@@ -13,9 +13,9 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Row } from "../core/protocol";
 import { rows } from "../state/page";
-import { follow, indent, moveDown, moveUp, newAfter, remove, removeEmpty, saveText, setCompleted, setEditing, toggleCollapsed } from "./actions";
+import { follow, indent, moveDown, moveUp, newAfter, remove, removeEmpty, saveText, setCompleted, setEditing, setKind, toggleCollapsed } from "./actions";
 import { matches } from "../app/keymap";
-import { focusRow, getOffsets, placeCaret } from "./caret";
+import { focusRow, getOffsets, holdTyping, placeCaret } from "./caret";
 import { Completion, completionQuery } from "./Completion";
 import { FormatBar, handleFormatKey } from "./FormatBar";
 import { clickAt, renderRich, sourceAt } from "./markup/render";
@@ -100,8 +100,8 @@ export function RowText({ row, index }: { row: Row; index: number }) {
     const offsets = getOffsets(ref.current!);
     setHasSelection(!!offsets && offsets.start !== offsets.end);
 
-    // Slash menu: `/` at position 0 or after the text that was there.
-    const slashMatch = /^\/(.*)$/.exec(text);
+    // Slash menu: `/` (or `、` from a Chinese input method) at position 0.
+    const slashMatch = /^[/、](.*)$/.exec(text);
     if (slashMatch !== null) {
       setSlashQuery(slashMatch[1]);
       setCompletion(undefined);
@@ -186,6 +186,7 @@ export function RowText({ row, index }: { row: Row; index: number }) {
 
     const move = async (to: Row | undefined) => {
       if (!to) return;
+      holdTyping();
       await save();
       focusRow(to.id);
     };
@@ -198,7 +199,9 @@ export function RowText({ row, index }: { row: Row; index: number }) {
       event.preventDefault();
       setSlashQuery(undefined);
       setCompletion(undefined);
-      await save();
+      const text = current();
+      holdTyping();
+      await save(text);
       await newAfter(row);
     } else if (key("indent") || key("outdent")) {
       event.preventDefault();
@@ -206,6 +209,7 @@ export function RowText({ row, index }: { row: Row; index: number }) {
       await indent(row, key("outdent"));
     } else if (event.key === "Backspace" && !event.metaKey && !event.ctrlKey && !current() && !row.has_children) {
       event.preventDefault();
+      holdTyping();
       await removeEmpty(row, index);
     } else if (key("delete-bullet")) {
       event.preventDefault();
@@ -280,7 +284,13 @@ export function RowText({ row, index }: { row: Row; index: number }) {
         await insertImages(imageFiles(files), row.id);
       }, "image/png,image/jpeg,image/gif,image/webp");
     }
-    // Block kind changes: wasm set_kind not yet exposed; dismiss menu, text untouched.
+    if (cmd.type === "kind") {
+      element.textContent = "";
+      void (async () => {
+        await save("");
+        await setKind(row, cmd.kind);
+      })();
+    }
   };
 
   /** Pasted image files become image bullets here (into this bullet when it is empty). */

@@ -122,7 +122,9 @@ pub fn router_with_web(state: AppState, web: Option<PathBuf>) -> Router {
     }
 }
 
-/// The HTTP API.
+/// The HTTP API. Cross-origin calls from any browser origin are allowed: the browser version may
+/// live on a static HTTPS host (such as GitHub Pages) while syncing with the user's own server,
+/// and authentication is an explicit `Authorization: Bearer` header rather than cookies.
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/v1/zones/{zone}/modify", post(modify))
@@ -130,7 +132,24 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/blobs/{name}", put(put_blob).get(get_blob).head(head_blob))
         .layer(DefaultBodyLimit::max(MAX_BLOB))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
-    Router::new().route("/v1/health", get(|| async { "ok" })).merge(api).with_state(state)
+    Router::new().route("/v1/health", get(|| async { "ok" })).merge(api).with_state(state).layer(middleware::from_fn(cors))
+}
+
+async fn cors(request: Request, next: Next) -> Response {
+    let api_path = request.uri().path().starts_with("/v1/");
+    let mut response = if api_path && request.method() == axum::http::Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(request).await
+    };
+    if api_path {
+        let headers = response.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, header::HeaderValue::from_static("*"));
+        headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, header::HeaderValue::from_static("GET, HEAD, POST, PUT, OPTIONS"));
+        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, header::HeaderValue::from_static("authorization, content-type"));
+        headers.insert(header::ACCESS_CONTROL_MAX_AGE, header::HeaderValue::from_static("86400"));
+    }
+    response
 }
 
 /// Serve until the process is stopped.

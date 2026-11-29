@@ -19,5 +19,6 @@
   en: { name: Linux, req: "x86_64, glibc 2.35 or later.", how: "GitHub · Free" }
   zh: { name: Linux, req: "x86_64，glibc 2.35 或更新。", how: "GitHub · 免费" }
 - icon: globe
-  en: { name: Web, req: "Runs in your browser.", how: "Free" }
-  zh: { name: 网页, req: "在浏览器中运行。", how: "免费" }
+  url: /app/
+  en: { name: Web, req: "Runs in your browser.", how: "Open in browser · Free" }
+  zh: { name: 网页, req: "在浏览器中运行。", how: "在浏览器中打开 · 免费" }

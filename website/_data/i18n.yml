@@ -22,6 +22,7 @@ en:
   nav_pricing: Pricing
   nav_faq: FAQ
   nav_download: Download
+  nav_web: Web
   buy_short: "Buy · %price%"
   star: Star
   star_label: Star Flowie on GitHub
@@ -79,8 +80,8 @@ en:
   footer_resources: Resources
   footer_legal: Legal
   app_store: App Store
-  app_store: App Store
   github_releases: GitHub Releases
+  web_app: Browser app (preview)
   user_guide: User guide
   mcp_guide: Connect an AI (MCP)
   changelog: Changelog
@@ -105,6 +106,7 @@ zh:
   nav_pricing: 价格
   nav_faq: 常见问题
   nav_download: 下载
+  nav_web: 网页版
   buy_short: "购买 · %price%"
   star: Star
   star_label: 在 GitHub 上为 Flowie 点 Star
@@ -156,8 +158,8 @@ zh:
   footer_resources: 资源
   footer_legal: 法律
   app_store: App Store
-  app_store: App Store
   github_releases: GitHub Releases
+  web_app: 浏览器版（预览）
   user_guide: 使用指南
   mcp_guide: 连接 AI（MCP）
   changelog: 更新日志

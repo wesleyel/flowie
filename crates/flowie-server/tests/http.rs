@@ -112,3 +112,25 @@ fn image_files_are_checked_against_their_names() {
     std::io::Read::read_to_end(&mut ureq::get(&blob).set("Authorization", &auth).call().unwrap().into_reader(), &mut back).unwrap();
     assert_eq!(back, bytes);
 }
+
+#[test]
+fn browser_origins_may_call_the_api_cross_origin() {
+    let (url, token) = start();
+    let modify = format!("{url}/v1/zones/outline/modify");
+    let preflight = ureq::request("OPTIONS", &modify)
+        .set("Origin", "https://wesleyel.github.io")
+        .set("Access-Control-Request-Method", "POST")
+        .set("Access-Control-Request-Headers", "authorization, content-type")
+        .call()
+        .unwrap();
+    assert_eq!(preflight.status(), 204);
+    assert_eq!(preflight.header("access-control-allow-origin"), Some("*"));
+    assert!(preflight.header("access-control-allow-headers").unwrap().contains("authorization"));
+
+    let changes = ureq::get(&format!("{url}/v1/zones/outline/changes"))
+        .set("Origin", "https://wesleyel.github.io")
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+        .unwrap();
+    assert_eq!(changes.header("access-control-allow-origin"), Some("*"));
+}

@@ -49,18 +49,39 @@ outline, so issue them only to your own devices.
 
 ### In a browser (preview)
 
-The server can also serve Flowie's browser version, which syncs with it like any device:
+Flowie's browser version runs locally first, with sync optional:
+
+- **Hosted preview**: open <https://wesleyel.github.io/flowie/app/>. Your outline is kept in your
+  browser's origin private file system (OPFS), with no server or token needed; turn sync on later
+  in **Settings → Sync** with your server's `https://` address and a device token.
+- **Any HTTPS static host**: build `web/dist` with `scripts/build-web.sh` and serve that folder at
+  any root or subpath (`base: "./"`). **HTTPS** (or `localhost` / `127.0.0.1`) is required: browsers
+  expose OPFS and service workers only in a secure context. `flowie-server` answers CORS requests on
+  `/v1/*` (`Authorization: Bearer` tokens, no cookies), so a static site on another domain can sync
+  with your server.
+- **Served by `flowie-server`**:
 
 ```bash
 scripts/build-web.sh
 ./target/release/flowie-server serve --web web/dist
 ```
 
-Open the server's address and paste a device token. The browser version shows and edits the
-outline (open bullets as pages, fold, add, edit, tick off, delete; Enter, Tab and Shift-Tab work as on the desktop; search, stars, today's journal page, images and undo) and keeps it in the browser's own storage (OPFS); a service worker keeps the page's own files, so
-it opens without the server, can be installed as an app, and sends what changed meanwhile
-once it can reach the server. A browser
-without OPFS (an old one, some private windows) keeps it in memory and fetches it again.
+  Opening the server's address pre-fills that server when you turn sync on in **Settings → Sync**.
+
+A service worker caches the app's own files (fixing `.wasm` MIME types if a static host mislabels
+them), so Flowie opens offline and can be installed as an app. When a new build is deployed, the
+service worker installs it in the background and shows a **Reload / Later** prompt at the bottom of
+the window instead of reloading while you type.
+
+**Browser compatibility and storage**:
+- SQLite runs over OPFS synchronous access handles (`sahpool` in a dedicated Web Worker), supported
+  in Chromium 108+, Firefox 111+, and Safari 16.4+.
+- Flowie requests persistent storage (`navigator.storage.persist()`) on startup and shows the
+  current storage mode in **Settings → General**. If the browser keeps storage as best-effort (or in
+  Safari, when an uninstalled site isn't opened for 7 days), export a `.flowie` or OPML backup from
+  time to time, or install Flowie as an app / turn on sync.
+- Where OPFS isn't available (such as Safari Private Browsing or older browsers), Flowie falls back
+  to an in-memory outline for that tab and notes it on the status indicator and in Settings.
 
 ### Turn it on in Flowie
 

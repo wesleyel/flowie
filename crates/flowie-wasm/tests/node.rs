@@ -192,6 +192,9 @@ fn markup_formats_search_links_journal_and_trash() {
     let trash = value(&o.trashed());
     assert_eq!((trash[0]["id"].as_str(), trash[0]["count"].as_u64()), (Some(milk.as_str()), Some(1)));
     assert_eq!(value(&o.restore(&milk).unwrap())["focus"]["id"], milk.as_str());
+    o.set_kind(&milk, "todo").unwrap();
+    assert_eq!(value(&o.rows(vec![milk.clone()], Some(a)).unwrap())[0]["kind"], "todo");
+    assert!(o.set_kind(&milk, "image").is_err());
     assert!(!o.is_empty());
 }
 
@@ -345,4 +348,26 @@ fn a_long_page() {
     assert_eq!(o.import_text(&text, None).unwrap(), 2_000);
     let page: serde_json::Value = serde_json::from_str(&o.page(None, None).unwrap()).unwrap();
     assert_eq!(page.as_array().unwrap().len(), 2_000);
+}
+
+#[wasm_bindgen_test]
+fn conflicting_text_edits_keep_a_conflict_copy_to_restore() {
+    let mut server = MemoryServer::new();
+    let mut a = Outline::open("conflict-a.sqlite", Some("memory".into())).unwrap();
+    let mut b = Outline::open("conflict-b.sqlite", Some("memory".into())).unwrap();
+    let x = a.create(None, 0, "start").unwrap();
+    round(&mut a, &mut server);
+    round(&mut b, &mut server);
+
+    a.set_text(&x, "from a").unwrap();
+    b.set_text(&x, "from b").unwrap();
+    round(&mut a, &mut server);
+    round(&mut b, &mut server);
+    round(&mut a, &mut server);
+
+    let loser = if !value(&a.lost()).as_array().unwrap().is_empty() { &mut a } else { &mut b };
+    assert_eq!(value(&loser.lost()).as_array().unwrap().len(), 1);
+    assert_eq!(value(&loser.restore_lost(0))["structure_changed"], true);
+    assert_eq!(value(&loser.lost()), serde_json::json!([]));
+    assert_eq!(texts(loser, None).len(), 2);
 }

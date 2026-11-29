@@ -10,15 +10,20 @@ Zoom into any bullet, link and mirror ideas, write math, and search your outline
 </p>
 
 <p align="center">
+  Or <a href="https://wesleyel.github.io/flowie/app/"><b>try the browser preview →</b></a> — nothing to install, stored locally in your browser and works offline.
+</p>
+
+<p align="center">
   <a href="https://github.com/wesleyel/flowie/actions/workflows/ci.yml"><img src="https://github.com/wesleyel/flowie/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-007AFF" alt="macOS 13+">
   <img src="https://img.shields.io/badge/iOS%20%26%20iPadOS-26%2B-AF52DE" alt="iPhone and iPad, iOS 26+">
   <img src="https://img.shields.io/badge/Windows-preview-F97316" alt="Windows preview (10 and 11, x64)">
   <img src="https://img.shields.io/badge/Linux-preview-16A34A" alt="Linux preview (x86_64)">
+  <a href="https://wesleyel.github.io/flowie/app/"><img src="https://img.shields.io/badge/Web-preview-0EA5E9" alt="Browser preview"></a>
 </p>
 
-<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://wesleyel.github.io/flowie/">Website</a> · <a href="website/images">Screenshots</a></p>
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://wesleyel.github.io/flowie/">Website</a> · <a href="https://wesleyel.github.io/flowie/app/">Browser Preview</a> · <a href="website/images">Screenshots</a></p>
 
 <p align="center"><img src="website/images/01-outline-en-US.jpg" width="820" alt="A project page in Flowie with headings, to-dos, mentions and dates"></p>
 
@@ -109,6 +114,10 @@ xattr -dr com.apple.quarantine /Applications/Flowie.app
 ### Linux x86_64 preview
 
 - [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest)
+
+### Browser preview
+
+- [Open in browser](https://wesleyel.github.io/flowie/app/) (local-first in OPFS, works offline, optional self-hosted server sync; `web/dist` also runs on any HTTPS static host or `flowie-server --web`)
 
 ### Build from source
 

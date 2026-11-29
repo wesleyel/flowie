@@ -6,7 +6,7 @@ import { openToday, search } from "../state/page";
 import { t } from "../i18n";
 import { hint } from "../app/keymap";
 import { CommandMenu } from "./CommandMenu";
-import { REPOSITORY, loadStars, starText, stars } from "../core/github";
+import { REPOSITORY, WEBSITE, loadStars, starText, stars } from "../core/github";
 import { openSettings } from "../settings/state";
 import { InstallButton } from "../pwa";
 import { phase, status, statusTitle } from "../state/session";
@@ -107,6 +107,9 @@ export function Header() {
           {status.value}
         </span>
         <InstallButton />
+        <a id="website" href={WEBSITE} target="_blank" rel="noopener">
+          {t("web.about.website")}
+        </a>
         <a id="github" href={REPOSITORY} target="_blank" rel="noopener" title="GitHub">
           GitHub{stars.value !== undefined && <span> ★ {starText(stars.value)}</span>}
         </a>

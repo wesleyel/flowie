@@ -74,8 +74,20 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Run flowie-wasm tests under Node
+        run: sh scripts/wasm-check.sh
       # flowie-wasm into web/pkg, then the page's type check and Vite build into web/dist
       - run: sh scripts/build-web.sh
+      - name: Build flowie-server for end-to-end tests
+        run: cargo build -p flowie-server --locked
+      - name: Install Chromium for Playwright
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Run browser end-to-end tests
+        working-directory: web
+        env:
+          FLOWIE_SERVER_BIN: ${{ github.workspace }}/target/debug/flowie-server
+        run: npm run e2e
 
   deny:
     name: Licenses and advisories

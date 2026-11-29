@@ -2,5 +2,12 @@
   "language": {
     "system": "Follow browser",
     "hint": "Follow the browser's language, or always use one language."
+  },
+  "storage": {
+    "label": "Browser storage",
+    "persisted": "Kept persistently in this browser (OPFS).",
+    "opfs": "Kept in this browser (OPFS). Browsers may clear site storage when disk space runs low, or in Safari after 7 days without opening unless installed as an app — export a backup from time to time.",
+    "memory": "In memory only (private window or unsupported browser): closing or reloading loses local changes unless synced or exported.",
+    "memory_short": "This window keeps the outline in memory only: export or turn on sync before closing."
   }
 }

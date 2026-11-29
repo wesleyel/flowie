@@ -33,3 +33,5 @@ __pycache__/
 /web/dist/
 /web/public/icon.png
 /web/public/notices.txt
+/web/test-results/
+/web/playwright-report/

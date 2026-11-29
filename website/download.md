@@ -39,6 +39,10 @@ tar -xzf Flowie-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1
 
 File dialogs need an XDG desktop portal; for Chinese, Japanese or Korean text, install a font such as Noto CJK. See the [Linux requirements]({{ site.github_url }}/blob/main/docs/building.md#linux) if it doesn't start.
 
+## Browser (preview)
+
+Open [Flowie in your browser]({{ '/app/' | relative_url }}) with nothing to install: your outline stays in your browser's own storage (OPFS), works offline, can be installed as an app, and optionally syncs with a [Flowie server you run yourself]({{ site.github_url }}/blob/main/docs/sync.md). You can also host the static build (`web/dist`) on any HTTPS site or serve it from `flowie-server --web`.
+
 ## Verify and upgrade
 
 - The GitHub downloads each have a `.sha256` file. Run `shasum -a 256 -c <file>.sha256` on macOS or `sha256sum -c <file>.sha256` on Linux, from the downloads folder. On Windows, use `Get-FileHash <file> -Algorithm SHA256` and compare the result with the checksum file.
@@ -72,6 +76,10 @@ tar -xzf Flowie-*-linux-x86_64.tar.gz -C ~/.local --strip-components=1
 ```
 
 文件对话框需要 XDG 桌面门户，中日韩文字需要 Noto CJK 等字体。如果无法启动，参阅 [Linux 运行要求]({{ site.github_url }}/blob/main/docs/building.md#linux)。
+
+## 浏览器（预览）
+
+无需安装，直接在[浏览器中打开 Flowie]({{ '/app/' | relative_url }})：大纲保存在浏览器本地存储（OPFS）中，支持离线打开与安装为应用，也可以在设置里连接到[你自己运行的 Flowie 服务器]({{ site.github_url }}/blob/main/docs/sync.md)同步。你还可以把构建产物（`web/dist`）放到任意 HTTPS 静态站点上，或由 `flowie-server --web` 直接托管。
 
 ## 校验与升级
 

@@ -70,6 +70,7 @@ function RowView({ row, index }: Props) {
   const text = <RowText row={row} index={index} />;
   const cls = [
     "row",
+    `kind-${row.kind}`,
     row.completed ? "done" : "",
     dragging ? "dragging" : "",
     dropOver ? "drop-over" : "",

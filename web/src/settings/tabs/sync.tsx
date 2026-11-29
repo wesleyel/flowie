@@ -3,6 +3,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { call } from "../../core/rpc";
 import { loadSyncConfig, saveSyncConfig, syncTarget } from "../../core/sync";
+import { storageKind } from "../../core/storage";
 import type { Backup, LostCopy, SyncView } from "../../core/protocol";
 import { on } from "../../core/rpc";
 import { t } from "../../i18n";
@@ -188,18 +189,31 @@ function Sync() {
     saveSyncConfig(next);
     const target = syncTarget(next);
     await call("setSync", { sync: target });
+    const fallback = storageKind.value === "memory" ? t("web.general.storage.memory_short") : undefined;
     if (target) {
       status.value = "syncing…";
-      statusTitle.value = undefined;
+      statusTitle.value = fallback;
     } else {
       status.value = nextEnabled ? "not connected" : "local";
-      statusTitle.value = undefined;
+      statusTitle.value = fallback;
     }
   };
 
   const toggleEnabled = async (on: boolean) => {
     setEnabled(on);
-    await save(on, server, token);
+    let nextServer = server;
+    if (on && !nextServer.trim()) {
+      try {
+        const res = await fetch(new URL("/v1/health", location.origin));
+        if (res.ok && (await res.text()).trim() === "ok") {
+          nextServer = location.origin;
+          setServer(nextServer);
+        }
+      } catch {
+        // Static host: leave the server field empty for the user to fill in.
+      }
+    }
+    await save(on, nextServer, token);
   };
 
   const apply = async () => {

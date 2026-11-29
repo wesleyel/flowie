@@ -2,23 +2,28 @@
 // config from localStorage if sync is on. The page works without a sync server; settings
 // let you connect one later.
 import { call, on } from "../core/rpc";
+import { initStorage } from "../core/storage";
 import { loadSyncConfig, syncTarget } from "../core/sync";
+import { t } from "../i18n";
 import { refresh } from "../state/page";
 import { phase, status, statusTitle } from "../state/session";
 import { installShortcuts } from "./shortcuts";
 import { insertTutorial, seedTutorial } from "./tutorial";
 
 export async function start(): Promise<void> {
+  let memoryOnly = false;
+  const fallbackTitle = () => (memoryOnly ? t("web.general.storage.memory_short") : undefined);
+
   on("sync", ({ view }) => {
     if (view.phase === "off") {
       status.value = "sync off";
-      statusTitle.value = undefined;
+      statusTitle.value = fallbackTitle();
     } else if (view.phase === "syncing") {
       status.value = "syncing…";
-      statusTitle.value = undefined;
+      statusTitle.value = fallbackTitle();
     } else if (view.phase === "synced") {
       status.value = "up to date";
-      statusTitle.value = undefined;
+      statusTitle.value = fallbackTitle();
     } else {
       status.value = "can't sync";
       statusTitle.value = view.error;
@@ -30,7 +35,9 @@ export async function start(): Promise<void> {
   on("changed", () => void refresh());
 
   const { persistent } = await call("start", {});
-  if (!persistent) statusTitle.value = "This browser can't keep the outline: it is fetched again from the server each time.";
+  memoryOnly = !persistent;
+  void initStorage(persistent);
+  statusTitle.value = fallbackTitle();
 
   // A new outline starts with the tutorial (before sync, so a first sync can leave it out).
   await seedTutorial();

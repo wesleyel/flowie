@@ -3,7 +3,7 @@
 // key press or mouse side button is taken, Esc cancels and Backspace removes the key. Keys a
 // browser keeps for itself can't be recorded (keymap.ts `reserved`), keys two commands share
 // are marked, and a rebound command can go back to its defaults.
-import { useEffect, useState } from "preact/hooks";
+import { useLayoutEffect, useState } from "preact/hooks";
 import { BINDINGS, GROUPS, conflicts, defaults, keyText, keysFor, label, mouseStrokeOf, overrides, reserved, resetKeys, setKeys, strokeOf } from "../../app/keymap";
 import { t } from "../../i18n";
 import { PageTitle } from "../controls";
@@ -33,7 +33,7 @@ function Shortcuts() {
     setRecording(null);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!recording) return;
     // Before the page's shortcuts and the dialog's own Esc.
     const onKey = (event: KeyboardEvent) => {

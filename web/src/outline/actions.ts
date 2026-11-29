@@ -19,6 +19,11 @@ export async function setCompleted(row: Row, completed: boolean): Promise<void> 
   await refresh();
 }
 
+export async function setKind(row: Row, kind: string): Promise<void> {
+  await call("setKind", { id: row.id, kind });
+  await refresh(row.id);
+}
+
 export async function remove(row: Row): Promise<void> {
   await call("delete", { id: row.id });
   await refresh();

@@ -10,15 +10,20 @@
 </p>
 
 <p align="center">
+  无需安装，也可直接在浏览器中打开 <a href="https://wesleyel.github.io/flowie/app/"><b>网页预览版 →</b></a>（保存在浏览器本地存储中，离线可用）。
+</p>
+
+<p align="center">
   <a href="https://github.com/wesleyel/flowie/actions/workflows/ci.yml"><img src="https://github.com/wesleyel/flowie/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="许可证：GPL-3.0-or-later"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-007AFF" alt="macOS 13+">
   <img src="https://img.shields.io/badge/iOS%20%26%20iPadOS-26%2B-AF52DE" alt="iPhone 和 iPad，iOS 26+">
   <img src="https://img.shields.io/badge/Windows-preview-F97316" alt="Windows 预览版（10 和 11，x64）">
   <img src="https://img.shields.io/badge/Linux-preview-16A34A" alt="Linux 预览版（x86_64）">
+  <a href="https://wesleyel.github.io/flowie/app/"><img src="https://img.shields.io/badge/Web-preview-0EA5E9" alt="浏览器预览版"></a>
 </p>
 
-<p align="center"><a href="README.md">English</a> · <b>简体中文</b> · <a href="https://wesleyel.github.io/flowie/">官网</a> · <a href="website/images">截图</a></p>
+<p align="center"><a href="README.md">English</a> · <b>简体中文</b> · <a href="https://wesleyel.github.io/flowie/">官网</a> · <a href="https://wesleyel.github.io/flowie/app/">网页预览版</a> · <a href="website/images">截图</a></p>
 
 <p align="center"><img src="website/images/01-outline-zh-Hans.jpg" width="820" alt="Flowie 中带有标题、待办、提及和日期的项目页面"></p>
 
@@ -108,6 +113,10 @@ xattr -dr com.apple.quarantine /Applications/Flowie.app
 ### Linux x86_64 预览版
 
 - [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest)
+
+### 浏览器预览版
+
+- [在浏览器中打开](https://wesleyel.github.io/flowie/app/)（本地优先保存在 OPFS，支持离线使用与自建服务器同步；`web/dist` 也可部署在任意 HTTPS 静态站点或由 `flowie-server --web` 托管）
 
 ### 从源码构建
 

@@ -180,6 +180,33 @@ Group, privacy manifest, icon). Signing is automatic: with the App Store Connect
 `appstore/fastlane/.env` (see `appstore/README.md`), xcodebuild makes the profiles itself;
 otherwise it uses the account signed in to Xcode. `--upload` needs a clean working tree.
 
+### Browser (preview)
+
+Requires Node 22+, the `wasm32-unknown-unknown` target, and `rustup`'s `llvm-tools` component
+(`llvm-ar` archives SQLite's C objects for WebAssembly):
+
+```bash
+rustup target add wasm32-unknown-unknown && rustup component add llvm-tools
+scripts/build-web.sh
+```
+
+This compiles `flowie-wasm` into `web/pkg`, generates third-party notices (`cargo-about` when
+installed, plus `web/scripts/notices.mjs` for npm packages), type-checks `web/`, and bundles the
+app, module worker, WebAssembly binary and service worker (`sw.js`) into `web/dist` with relative
+asset URLs (`base: "./"`).
+
+`web/dist` is a plain static bundle:
+- Deploy it to **any HTTPS static host** at the root or any subpath (GitHub Pages publishes it at
+  <https://wesleyel.github.io/flowie/app/> via `.github/workflows/pages.yml`). HTTPS (or
+  `localhost`) is required for OPFS and service workers; no `Cross-Origin-Opener-Policy` /
+  `Cross-Origin-Embedder-Policy` headers are needed because `sahpool` does not use
+  `SharedArrayBuffer`.
+- Or serve it alongside the sync API with `flowie-server serve --web web/dist` (see
+  [sync.md](sync.md#in-a-browser-preview)).
+
+During frontend development, `cd web && npm run dev` serves the sources with Vite and proxies `/v1/`
+to `FLOWIE_SERVER` (default `http://127.0.0.1:8787`).
+
 ### One instance per outline
 
 Launching Flowie again while it is open brings the open window forward instead of opening
@@ -196,6 +223,7 @@ The running app owns a local socket per database (a Unix socket in `/tmp` on mac
 | Mac App Store / TestFlight | `~/Library/Containers/flowie.spokey.cn/Data/Library/Application Support/Flowie/` |
 | Windows | `%LOCALAPPDATA%\Flowie\` (`flowie.sqlite`, `settings.json`) |
 | Linux | `$XDG_DATA_HOME/flowie/` or `~/.local/share/flowie/` |
+| Browser | Origin private file system (OPFS) per site origin (`flowie.sqlite`, `images/`), plus `localStorage` (`flowie.*`) |
 
 `FLOWIE_DB=/path/file.sqlite` uses another database. `--stress 50000` opens an in-memory
 outline of 50,000 bullets (not saved) and logs timings.
@@ -229,7 +257,7 @@ local `wiki/` clone).
 
 ## Checks
 
-CI (`.github/workflows/ci.yml`) checks pull requests and pushes to `main` with the same macOS, Windows and Linux matrix. It also checks both changelogs, builds the browser version (`scripts/build-web.sh`) and runs `cargo deny check`. It does not create release archives.
+CI (`.github/workflows/ci.yml`) checks pull requests and pushes to `main` with the same macOS, Windows and Linux matrix. It also checks both changelogs, runs the `flowie-wasm` Node test suite (`scripts/wasm-check.sh`), builds the browser version (`scripts/build-web.sh`), runs the Playwright end-to-end suite (`npm run e2e`), and runs `cargo deny check`. It does not create release archives.
 
 ```bash
 cargo fmt --all -- --check
@@ -238,9 +266,11 @@ cargo test --workspace
 # flowie-core's model, without its default `store` and `writer-thread` features, builds for the browser
 rustup target add wasm32-unknown-unknown
 cargo check -p flowie-core --no-default-features --target wasm32-unknown-unknown
-# the browser version: flowie-wasm into web/pkg, then web/dist (Node 22, npm ci, type check, Vite)
+# the browser version: wasm tests under Node, build into web/dist, and Chromium end-to-end tests
 rustup target add wasm32-unknown-unknown && rustup component add llvm-tools
+scripts/wasm-check.sh
 scripts/build-web.sh
+(cd web && npx playwright install chromium && npm run e2e)   # FLOWIE_E2E_ALL=1 adds Firefox and WebKit
 ```
 
 `npm run check` and `npm run build` in `web/` type-check and bundle against an existing `web/pkg`;
@@ -258,7 +288,7 @@ cargo test -p flowie-app i18n -- --nocapture       # translation coverage report
 
 - **Test packages:** manually run **Desktop Packages** (`release.yml`) against a branch or tag. Download the seven-day workflow artifacts. This does not publish a release.
 - **Releases:** push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag matching the workspace version and both changelogs. The same package jobs build and smoke-test the macOS universal zip and the Windows x64 and Linux x86_64 preview packages. When all succeed, the workflow uploads the archives and SHA-256 files to a draft, then publishes it. A rerun does not overwrite an already published version. RCs are GitHub prereleases; Homebrew follows the newest published version, including RCs.
-- **Website:** changes under `website/` are built and checked on pull requests and deployed to GitHub Pages from `main`. The public [installation guide](https://wesleyel.github.io/flowie/download.html) covers all three platforms.
+- **Website and hosted browser app:** changes under `website/` or `web/` (and its Rust crates) are built and link-checked on pull requests and deployed to GitHub Pages from `main` (<https://wesleyel.github.io/flowie/> and <https://wesleyel.github.io/flowie/app/>). The public [installation guide](https://wesleyel.github.io/flowie/download.html) covers all platforms.
 
 ## Mac App Store build
 

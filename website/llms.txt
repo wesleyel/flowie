@@ -8,7 +8,7 @@ permalink: /llms.txt
 
 Key facts:
 
-- Runs on macOS 13 or later (Apple silicon or Intel), iPhone and iPad (iOS and iPadOS 26 or later), with previews for Windows 10 or 11 x64 and Linux x86_64 (glibc 2.35 or later). Or [build from source]({{ site.github_url }}/blob/main/docs/building.md).
+- Runs on macOS 13 or later (Apple silicon or Intel), iPhone and iPad (iOS and iPadOS 26 or later), with previews for Windows 10 or 11 x64, Linux x86_64 (glibc 2.35 or later), and [in the browser]({{ '/app/' | absolute_url }}). Or [build from source]({{ site.github_url }}/blob/main/docs/building.md).
 - The App Store version (Mac, iPhone and iPad) costs {{ site.price }}{% if site.price_later != "" %} at the early-bird price, {{ site.price_later }} later{% endif %}, and syncs through iCloud. The open-source version is free (GPL-3.0); every desktop version can sync through a self-hosted server ([sync guide]({{ site.github_url }}/blob/main/docs/sync.md)).
 - See the [desktop installation guide]({{ '/download.html' | absolute_url }}) for packages, checksums, and how to upgrade from a release candidate. On macOS, use `brew install --cask wesleyel/tap/flowie` (tracks the latest published version, including RCs) or get the signed, sandboxed version from the [Mac App Store]({{ site.app_store_url }}).
 - Import and export OPML, Markdown and plain text. Flowie's OPML keeps internal links and mirrors. To move images, use a `.flowie` package or keep the `images` folder with the Markdown export.

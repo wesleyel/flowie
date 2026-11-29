@@ -217,6 +217,21 @@ impl Outline {
         })
     }
 
+    /// Change a bullet's block kind (`bullet`, `paragraph`, `h1`, `h2`, `h3`, `todo`, `numbered`,
+    /// `quote`, or `code`). An undo step.
+    pub fn set_kind(&mut self, id: &str, kind: &str) -> Result<EditOutcome, Error> {
+        let Some(kind) = flowie_core::BlockKind::from_name(kind).filter(|&k| k != flowie_core::BlockKind::Image) else {
+            return Err(Error::Storage { message: format!("unknown block kind {kind:?}") });
+        };
+        self.edit_row(id, |ws, id| {
+            if ws.tree.node(id).kind != kind {
+                ws.tree.set_kind(id, kind);
+                ws.commit_with_imports(None, None, None);
+            }
+            None
+        })
+    }
+
     /// Make a bullet the last child of the one above it (nothing changes if there is none). An
     /// undo step.
     pub fn indent(&mut self, id: &str) -> Result<EditOutcome, Error> {

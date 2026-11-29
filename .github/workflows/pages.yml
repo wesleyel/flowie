@@ -1,14 +1,42 @@
 name: Website
 
-# Builds website/ with Jekyll and publishes it to GitHub Pages: https://wesleyel.github.io/flowie/
-# (home page, privacy policy and terms of use — the App Store listing and the app's Help
-# menu link to /flowie/, /flowie/privacy.html, /flowie/terms.html and /flowie/#support).
+# Builds website/ with Jekyll and the browser preview (web/dist -> /app/), and publishes both
+# to GitHub Pages: https://wesleyel.github.io/flowie/ and https://wesleyel.github.io/flowie/app/
+# (home page, privacy policy, terms of use and the hosted browser app — the App Store listing
+# and the app's Help menu link to /flowie/, /flowie/privacy.html, /flowie/terms.html and
+# /flowie/#support).
 on:
   pull_request:
-    paths: [website/**, .github/workflows/pages.yml]
+    paths:
+      - 'website/**'
+      - 'web/**'
+      - 'scripts/build-web.sh'
+      - 'assets/icon.png'
+      - 'crates/flowie-core/**'
+      - 'crates/flowie-doc/**'
+      - 'crates/flowie-sync/**'
+      - 'crates/flowie-wasm/**'
+      - 'crates/flowie-app/locales/**'
+      - 'crates/flowie-app/tutorial/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/pages.yml'
   push:
     branches: [main]
-    paths: [website/**, .github/workflows/pages.yml]
+    paths:
+      - 'website/**'
+      - 'web/**'
+      - 'scripts/build-web.sh'
+      - 'assets/icon.png'
+      - 'crates/flowie-core/**'
+      - 'crates/flowie-doc/**'
+      - 'crates/flowie-sync/**'
+      - 'crates/flowie-wasm/**'
+      - 'crates/flowie-app/locales/**'
+      - 'crates/flowie-app/tutorial/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -25,11 +53,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - run: rustup target add wasm32-unknown-unknown && rustup component add llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build browser app
+        run: sh scripts/build-web.sh
       - name: Build with Jekyll
         uses: actions/jekyll-build-pages@v1
         with:
           source: ./website
           destination: ./_site
+      - name: Add browser app at /app/
+        run: cp -R web/dist ./_site/app
       - name: Check links and images in the built site
         # Every href/src on this site must resolve to a file in _site: /flowie/... and
         # https://wesleyel.github.io/flowie/... map to _site/..., a trailing / to index.html,

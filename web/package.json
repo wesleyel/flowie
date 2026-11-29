@@ -8,9 +8,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "tsc -p . && tsc -p tsconfig.node.json && node scripts/check-i18n.mjs && node scripts/check-keys.mjs",
-    "check:i18n": "node scripts/check-i18n.mjs && node scripts/check-keys.mjs"
+    "check:i18n": "node scripts/check-i18n.mjs",
+    "e2e": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.1",
     "@types/node": "22.19.1",
     "typescript": "7.0.2",
     "vite": "8.3.8"

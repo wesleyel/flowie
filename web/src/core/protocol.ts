@@ -70,6 +70,7 @@ export interface Calls {
   create: { args: { parent?: string; index: number; text: string }; result: string };
   createAfter: { args: { sibling: string; text: string }; result: string };
   setText: { args: { id: string; text: string }; result: void };
+  setKind: { args: { id: string; kind: string }; result: void };
   setCompleted: { args: { id: string; completed: boolean }; result: void };
   setCollapsed: { args: { id: string; collapsed: boolean }; result: void };
   indent: { args: { id: string }; result: boolean };

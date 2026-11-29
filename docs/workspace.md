@@ -56,9 +56,11 @@ GPUI re-renders.
   `protocol.ts` lists the calls, `rpc.ts` makes them), `worker/` (the module worker running
   flowie-wasm on OPFS, and `fetch` sync), `state/` (signals for the page, rows, search, session
   and focus), `outline/`, `chrome/` (top bar, starred, breadcrumbs), `setup/`, `app/`, and
-  `styles/` (`tokens.css` holds the CSS custom properties). `scripts/build-web.sh` builds the
+  `styles/` (`tokens.css` holds the CSS custom properties), with Playwright end-to-end tests in
+  `web/e2e/`. `scripts/build-web.sh` builds the
   wasm and then `web/dist` (hashed assets, plus `sw.js` generated from `web/sw.js` with the list
-  of built files), served by `flowie-server serve --web web/dist`; `npm run dev` in `web/` serves
+  of built files), deployed to GitHub Pages (`/flowie/app/`), any HTTPS static host, or
+  `flowie-server serve --web web/dist`; `npm run dev` in `web/` serves
   the sources and proxies `/v1/` to a local `flowie-server`.
 - `scripts/`: build, packaging, CI verification, icon, screenshot, and setup scripts (including
   `setup-wiki.sh`, `check-formats.sh`, `release-notes.sh`).

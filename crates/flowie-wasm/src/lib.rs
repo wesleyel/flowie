@@ -829,6 +829,11 @@ impl Outline {
         json(&self.outline.trashed())
     }
 
+    /// Change a bullet's block kind (`bullet`, `paragraph`, `h1`…`h3`, `todo`, `numbered`, `quote`, `code`). JSON `EditOutcome`.
+    pub fn set_kind(&mut self, id: &str, kind: &str) -> Result<String, JsError> {
+        self.edit_json(|o| o.set_kind(id, kind))
+    }
+
     /// Bring a Trash entry back. JSON `EditOutcome`.
     pub fn restore(&mut self, id: &str) -> Result<String, JsError> {
         self.edit_json(|o| o.restore(id))

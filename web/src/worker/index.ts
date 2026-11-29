@@ -1,7 +1,7 @@
 // The outline and its sync run here, in a dedicated worker: OPFS gives SQLite synchronous file
 // access only in one, so the outline is kept across reloads. The page sends calls and gets
 // answers, and events when the outline changed from the server or sync's status did.
-import init, { Outline, install_opfs, markup, toggle_format, opfs_files, opfs_remove, opfs_export } from "../../pkg/flowie_wasm.js";
+import init, { Outline, install_opfs, markup, toggle_format, opfs_files, opfs_remove, opfs_export, opfs_reserve } from "../../pkg/flowie_wasm.js";
 import type { Calls, Op, Reply, Request, SyncTarget } from "../core/protocol";
 import { Sync } from "./sync";
 import { putImage, readImage } from "./images";
@@ -19,7 +19,17 @@ function edit<T>(f: () => T): T {
   return result;
 }
 
-function setSyncTarget(target: SyncTarget | null): void {
+async function snapshot(prefix: "before-sync" | "replaced"): Promise<void> {
+  try {
+    const count = opfs_files?.().length ?? 0;
+    await opfs_reserve?.(Math.max(count + 2, 8));
+    outline.snapshot(`flowie.sqlite.${prefix}-${Date.now()}`);
+  } catch {
+    // In-memory outline or snapshot slot already exists.
+  }
+}
+
+async function setSyncTarget(target: SyncTarget | null): Promise<void> {
   sync?.stop();
   sync = undefined;
   if (!target) {
@@ -28,6 +38,9 @@ function setSyncTarget(target: SyncTarget | null): void {
     return;
   }
   outline.set_remote(target.server);
+  if (outline.cursor() == null && !outline.is_empty() && !outline.untouched_tutorial()) {
+    await snapshot("before-sync");
+  }
   sync = new Sync(outline, target, {
     onChange: () => scope.postMessage({ event: "changed" }),
     onStatus: (view) => scope.postMessage({ event: "sync", view }),
@@ -60,8 +73,8 @@ const handlers: Handlers = {
     return { persistent };
   },
 
-  setSync({ sync: target }) {
-    setSyncTarget(target);
+  async setSync({ sync: target }) {
+    await setSyncTarget(target);
   },
 
   lost: () => JSON.parse(outline.lost()),
@@ -78,13 +91,14 @@ const handlers: Handlers = {
   async startOver() {
     sync?.stop();
     sync = undefined;
+    await snapshot("replaced");
+    outline.free();
     try {
-      outline.snapshot(`flowie.sqlite.replaced-${Date.now()}`);
+      opfs_remove?.("flowie.sqlite");
     } catch {
-      // Snapshot slot already exists; skip the backup silently.
+      // In-memory outline: nothing to delete.
     }
-    // After startOver the caller should call setSync again; the new remote will
-    // catch up from the server and replace what is in this outline.
+    outline = new Outline("flowie.sqlite", null);
   },
 
   backups: () => {
@@ -171,6 +185,9 @@ const handlers: Handlers = {
   create: ({ parent, index, text }) => edit(() => outline.create(parent, index, text)),
   createAfter: ({ sibling, text }) => edit(() => outline.create_after(sibling, text)),
   setText: ({ id, text }) => edit(() => outline.set_text(id, text)),
+  setKind: ({ id, kind }) => {
+    edit(() => outline.set_kind(id, kind));
+  },
   setCompleted: ({ id, completed }) => edit(() => outline.set_completed(id, completed)),
   setCollapsed: ({ id, collapsed }) => edit(() => outline.set_collapsed(id, collapsed)),
   indent: ({ id }) => edit(() => outline.indent(id)),

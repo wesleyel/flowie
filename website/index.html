@@ -51,7 +51,7 @@ App Store listing and the app's Help menu link to #support.
         <article class="platform">
           {% include icon.html name=p.icon class='glyph' %}
           <div><h3>{{ c.name }}</h3><p>{{ c.req }}</p></div>
-          <div class="how"><span>{{ c.how | replace: '%price%', site.price }}</span><span class="chip{% if p.native %} brand{% endif %}">{% if p.native %}{{ t.native }}{% else %}{{ t.preview }}{% endif %}</span></div>
+          <div class="how"><span>{% if p.url %}<a href="{{ p.url | relative_url }}">{{ c.how | replace: '%price%', site.price }}</a>{% else %}{{ c.how | replace: '%price%', site.price }}{% endif %}</span><span class="chip{% if p.native %} brand{% endif %}">{% if p.native %}{{ t.native }}{% else %}{{ t.preview }}{% endif %}</span></div>
         </article>
         {%- endfor %}
       </div>

@@ -9,6 +9,13 @@ Settings (⌘,) hold the theme (system / light / dark), accent color, content wi
 Click a shortcut to replace it, use `+` to add another keyboard or mouse side-button binding,
 and press Backspace while recording to remove that binding.
 
+In the [browser version](sync.md#in-a-browser-preview) (<https://wesleyel.github.io/flowie/app/>, or
+hosted on your own HTTPS site / `flowie-server --web`), the `☰` menu in the top bar lists every
+command and its shortcut in place of the desktop menu bar. Keys that browsers reserve for tabs or
+browsing history use alternatives by default (`⌃⌘←` / `⌃⌘→` or `Alt+←` / `Alt+→` for back and
+forward alongside mouse side buttons, and `⌘⇧⌥T` / `Ctrl+Shift+Alt+T` for Recently Deleted), and
+can be rebound in **Settings → Shortcuts**.
+
 ## Keyboard shortcuts
 
 | Key | Action |

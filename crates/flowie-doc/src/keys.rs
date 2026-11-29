@@ -9,16 +9,38 @@ use flowie_core::{Caret, NodeId, Tree, ROOT};
 
 use crate::Workspace;
 
+/// What Return does inside a [`flowie_core::BlockKind::Paragraph`] row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ParagraphEnter {
+    /// First Return inserts a line break inside the paragraph; a second Return
+    /// right after a line break splits into a new paragraph.
+    #[default]
+    Newline,
+    /// Return splits into a new paragraph right away (and turns an empty
+    /// paragraph back into a bullet).
+    Split,
+}
+
+/// Return in row `id`'s text with the bytes `sel` selected (a caret when empty), on the page
+/// at `zoom`, using the default [`ParagraphEnter`] behavior. Returns where the caret goes.
+pub fn enter(tree: &mut Tree, id: NodeId, sel: Range<usize>, zoom: NodeId) -> Caret {
+    enter_with(tree, id, sel, zoom, ParagraphEnter::default())
+}
+
 /// Return in row `id`'s text with the bytes `sel` selected (a caret when empty), on the page
 /// at `zoom`. Returns where the caret goes.
 ///
 /// - In the page's title (`id == zoom`): a new first child.
 /// - On a mirror: a plain bullet after it.
+/// - On a paragraph with [`ParagraphEnter::Newline`]: the first Return inserts a newline
+///   inside the row (unless empty, which turns back into a bullet), and a second Return right
+///   after a newline removes that newline and splits the row into a new paragraph.
 /// - Otherwise the selection goes, and the row splits at the caret (`Tree::split`): the text
 ///   after it moves to a new bullet below, where the caret goes. At the start of a row an
 ///   empty bullet goes above, at the end of an expanded parent a first child, and an empty
 ///   to-do, numbered item or paragraph turns back into a bullet.
-pub fn enter(tree: &mut Tree, id: NodeId, sel: Range<usize>, zoom: NodeId) -> Caret {
+pub fn enter_with(tree: &mut Tree, id: NodeId, sel: Range<usize>, zoom: NodeId, paragraph_enter: ParagraphEnter) -> Caret {
     if id == zoom {
         let first = tree.children(id).first().map(|&c| tree.node(c).kind);
         let child = tree.create_at(id, 0, "");
@@ -31,9 +53,28 @@ pub fn enter(tree: &mut Tree, id: NodeId, sel: Range<usize>, zoom: NodeId) -> Ca
         let n = tree.create_after(id, "");
         return Caret { node: n, offset: 0 };
     }
+    let kind = tree.node(id).kind;
     let text = tree.node(tree.source(id)).text.clone();
     let start = floor_boundary(&text, sel.start);
     let end = floor_boundary(&text, sel.end).max(start);
+    if kind == flowie_core::BlockKind::Paragraph && paragraph_enter == ParagraphEnter::Newline {
+        if start != end {
+            tree.set_text(id, &format!("{}\n{}", &text[..start], &text[end..]));
+            return Caret { node: id, offset: start + 1 };
+        }
+        if text.is_empty() {
+            let (node, offset) = tree.split(id, 0);
+            return Caret { node, offset };
+        }
+        if let Some(head) = text[..start].strip_suffix('\n') {
+            let split_at = head.len();
+            tree.set_text(id, &format!("{head}{}", &text[start..]));
+            let (node, offset) = tree.split(id, split_at);
+            return Caret { node, offset };
+        }
+        tree.set_text(id, &format!("{}\n{}", &text[..start], &text[start..]));
+        return Caret { node: id, offset: start + 1 };
+    }
     if start != end {
         tree.set_text(id, &format!("{}{}", &text[..start], &text[end..]));
     }
@@ -82,8 +123,13 @@ fn floor_boundary(text: &str, at: usize) -> usize {
 impl Workspace {
     /// [`enter`], as one undo step.
     pub fn enter(&mut self, id: NodeId, sel: Range<usize>, zoom: NodeId) -> Caret {
+        self.enter_with(id, sel, zoom, ParagraphEnter::default())
+    }
+
+    /// [`enter_with`], as one undo step.
+    pub fn enter_with(&mut self, id: NodeId, sel: Range<usize>, zoom: NodeId, paragraph_enter: ParagraphEnter) -> Caret {
         let before = Caret { node: id, offset: sel.start };
-        let after = enter(&mut self.tree, id, sel, zoom);
+        let after = enter_with(&mut self.tree, id, sel, zoom, paragraph_enter);
         self.commit_with_imports(Some(before), Some(after), None);
         after
     }
@@ -333,5 +379,76 @@ mod tests {
         assert!(ws.undo().is_some());
         assert_eq!(ws.tree.node(src).text, "source");
         assert!(ws.tree.contains(below));
+    }
+
+    #[test]
+    fn paragraph_newline_mode_inserts_line_break_first_and_splits_on_second_enter() {
+        let mut ws = ws();
+        let a = ws.tree.create_at(ROOT, 0, "hello");
+        ws.tree.set_kind(a, BlockKind::Paragraph);
+        ws.commit_with_imports(None, None, None);
+
+        // First Enter inserts a newline inside the paragraph.
+        let caret = ws.enter_with(a, 5..5, ROOT, ParagraphEnter::Newline);
+        assert_eq!(caret, Caret { node: a, offset: 6 });
+        assert_eq!(ws.tree.node(a).text, "hello\n");
+        assert_eq!(ws.tree.children(ROOT), &[a]);
+
+        // Second Enter right after the newline removes it and creates the next paragraph.
+        let caret = ws.enter_with(a, 6..6, ROOT, ParagraphEnter::Newline);
+        assert_ne!(caret.node, a);
+        assert_eq!(caret.offset, 0);
+        assert_eq!(ws.tree.node(a).text, "hello");
+        assert_eq!(ws.tree.node(caret.node).kind, BlockKind::Paragraph);
+        assert_eq!(ws.tree.node(caret.node).text, "");
+        assert_eq!(ws.tree.children(ROOT), &[a, caret.node]);
+
+        // Enter on the empty paragraph turns it back into a bullet.
+        let empty = caret.node;
+        let caret = ws.enter_with(empty, 0..0, ROOT, ParagraphEnter::Newline);
+        assert_eq!(caret, Caret { node: empty, offset: 0 });
+        assert_eq!(ws.tree.node(empty).kind, BlockKind::Bullet);
+
+        // Undo steps cleanly walk back: bullet -> empty paragraph -> "hello\n" -> "hello".
+        assert!(ws.undo().is_some());
+        assert_eq!(ws.tree.node(empty).kind, BlockKind::Paragraph);
+        assert_eq!(ws.undo(), Some(Some(Caret { node: a, offset: 6 })));
+        assert_eq!(ws.tree.node(a).text, "hello\n");
+        assert_eq!(ws.undo(), Some(Some(Caret { node: a, offset: 5 })));
+        assert_eq!(ws.tree.node(a).text, "hello");
+    }
+
+    #[test]
+    fn paragraph_newline_mode_in_middle_and_selection() {
+        let mut ws = ws();
+        let a = ws.tree.create_at(ROOT, 0, "hello world");
+        ws.tree.set_kind(a, BlockKind::Paragraph);
+        ws.commit_with_imports(None, None, None);
+
+        // Selection replacement inserts a newline inside the paragraph.
+        let caret = ws.enter_with(a, 5..6, ROOT, ParagraphEnter::Newline);
+        assert_eq!(caret, Caret { node: a, offset: 6 });
+        assert_eq!(ws.tree.node(a).text, "hello\nworld");
+
+        // Second Enter right after that newline splits into two paragraphs.
+        let caret = ws.enter_with(a, 6..6, ROOT, ParagraphEnter::Newline);
+        assert_eq!(ws.tree.node(a).text, "hello");
+        assert_eq!(ws.tree.node(caret.node).text, "world");
+        assert_eq!(ws.tree.node(caret.node).kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn paragraph_split_mode_splits_immediately() {
+        let mut ws = ws();
+        let a = ws.tree.create_at(ROOT, 0, "hello");
+        ws.tree.set_kind(a, BlockKind::Paragraph);
+        ws.commit_with_imports(None, None, None);
+
+        let caret = ws.enter_with(a, 5..5, ROOT, ParagraphEnter::Split);
+        assert_ne!(caret.node, a);
+        assert_eq!(caret.offset, 0);
+        assert_eq!(ws.tree.node(a).text, "hello");
+        assert_eq!(ws.tree.node(caret.node).kind, BlockKind::Paragraph);
+        assert_eq!(ws.tree.node(caret.node).text, "");
     }
 }

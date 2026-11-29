@@ -3,6 +3,7 @@
 mod about;
 mod agent;
 mod appearance;
+mod editor;
 mod general;
 mod shortcuts;
 mod sync;
@@ -17,6 +18,7 @@ use crate::app::i18n::t;
 use crate::outline::{OpenSettings, Outline};
 
 pub(crate) use appearance::{ContentWidth, ThemeMode};
+pub(crate) use flowie_doc::keys::ParagraphEnter;
 pub(crate) use general::{decide_close, Author, CloseAction, CloseDecision};
 use shortcuts::Recording;
 
@@ -58,6 +60,9 @@ pub struct Config {
     /// What closing the window does on Windows and Linux (ask, hide to tray, or quit).
     #[serde(default)]
     pub close_action: CloseAction,
+    /// What Return does inside a paragraph row.
+    #[serde(default)]
+    pub paragraph_enter: ParagraphEnter,
     /// Sync with a self-hosted server.
     #[serde(default)]
     pub sync: crate::outline::sync::SyncConfig,
@@ -82,6 +87,7 @@ impl Default for Config {
             seen_version: None,
             whats_new_after_updates: true,
             close_action: CloseAction::default(),
+            paragraph_enter: ParagraphEnter::default(),
             sync: Default::default(),
         }
     }
@@ -104,6 +110,7 @@ impl Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     General,
+    Editor,
     Shortcuts,
     Appearance,
     Agent,
@@ -229,6 +236,7 @@ impl Outline {
         let tab = ui.tab;
         let mut tabs = vec![
             (Tab::General, t!("settings.tab.general"), "user"),
+            (Tab::Editor, t!("settings.tab.editor"), "notebook-pen"),
             (Tab::Shortcuts, t!("settings.tab.shortcuts"), "keyboard"),
             (Tab::Appearance, t!("settings.tab.appearance"), "sun-moon"),
         ];
@@ -265,6 +273,7 @@ impl Outline {
         let content = match tab {
             // Only its list scrolls; it draws its own bar.
             Tab::General => self.render_general(window, cx),
+            Tab::Editor => self.render_editor(cx),
             Tab::Shortcuts => self.render_shortcuts(window, cx),
             Tab::Appearance => self.render_appearance(window, cx),
             Tab::Agent => self.render_agent(cx),

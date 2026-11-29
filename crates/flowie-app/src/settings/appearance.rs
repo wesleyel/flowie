@@ -24,8 +24,8 @@ pub enum ThemeMode {
 #[serde(rename_all = "lowercase")]
 pub enum ContentWidth {
     Narrow,
-    Medium,
     #[default]
+    Medium,
     Full,
 }
 
@@ -265,5 +265,17 @@ impl Outline {
             .child(reading)
             .child(language)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Config;
+
+    #[test]
+    fn content_width_defaults_to_medium() {
+        let cfg: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg.content_width, ContentWidth::Medium);
     }
 }

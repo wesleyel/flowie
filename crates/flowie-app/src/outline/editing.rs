@@ -36,11 +36,16 @@ impl Outline {
         let before = self.caret();
         let old = self.edit_text().to_string();
         let range = range.start.min(old.len())..range.end.min(old.len());
-        // Bullet text is single-line: newlines typed or pasted become spaces.
-        let new = match target {
-            Target::Note(_) => new.to_string(),
-            _ => new.replace(['\n', '\r'], " "),
+        // Bullet text is single-line, except notes and multiline paragraphs.
+        let allow_newline = match target {
+            Target::Note(_) => true,
+            Target::Text(id) if id != self.zoom => {
+                self.config.paragraph_enter == flowie_doc::keys::ParagraphEnter::Newline
+                    && self.ws.tree.get(id).is_some_and(|n| n.kind == flowie_core::BlockKind::Paragraph)
+            }
+            _ => false,
         };
+        let new = if allow_newline { new.replace("\r\n", "\n").replace('\r', "\n") } else { new.replace(['\n', '\r'], " ") };
         let text = format!("{}{}{}", &old[..range.start], new, &old[range.end..]);
         let caret = range.start + new.len();
         if let Some(e) = self.edit.as_mut() {

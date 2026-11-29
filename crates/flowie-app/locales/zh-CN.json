@@ -132,11 +132,25 @@
     "heading": "设置",
     "tab": {
       "general": "通用",
+      "editor": "编辑器",
       "shortcuts": "快捷键",
       "appearance": "外观",
       "agent": "Agent",
       "sync": "同步",
       "about": "关于"
+    },
+    "editor": {
+      "title": "编辑器",
+      "paragraph_enter": {
+        "label": "正文节点按回车",
+        "hint": "选择在正文节点中按回车时的行为。在空的正文节点按回车始终退回普通条目。",
+        "newline": "段内换行（连按两次新建）",
+        "split": "直接新建节点",
+        "desc": {
+          "newline": "第一次回车在当前正文内换行；在空行上再按一次回车触发新建下一个正文节点。",
+          "split": "按一次回车立即拆分当前正文并新建下一个正文节点。"
+        }
+      }
     },
     "general": {
       "title": "通用",

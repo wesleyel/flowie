@@ -165,11 +165,25 @@
     "heading": "Settings",
     "tab": {
       "general": "General",
+      "editor": "Editor",
       "shortcuts": "Shortcuts",
       "appearance": "Appearance",
       "agent": "Agent",
       "sync": "Sync",
       "about": "About"
+    },
+    "editor": {
+      "title": "Editor",
+      "paragraph_enter": {
+        "label": "Enter in paragraph",
+        "hint": "Choose what pressing Enter does inside a paragraph block. Pressing Enter on an empty paragraph always turns it back into a bullet.",
+        "newline": "New line (press twice for next)",
+        "split": "New paragraph",
+        "desc": {
+          "newline": "First Enter inserts a line break inside the paragraph; pressing Enter again on the new empty line creates the next paragraph.",
+          "split": "Enter immediately splits the paragraph and creates the next paragraph."
+        }
+      }
     },
     "general": {
       "title": "General",

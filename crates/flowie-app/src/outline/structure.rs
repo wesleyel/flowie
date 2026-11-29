@@ -33,7 +33,7 @@ impl Outline {
             Some((Target::Text(id), sel)) => {
                 // What Return does is shared with the native apps (`flowie_doc::keys`).
                 let before = self.caret();
-                let caret = flowie_doc::keys::enter(&mut self.ws.tree, id, sel, self.zoom);
+                let caret = flowie_doc::keys::enter_with(&mut self.ws.tree, id, sel, self.zoom, self.config.paragraph_enter);
                 self.edit = Some(Edit::new(Target::Text(caret.node), caret.offset));
                 self.commit_structure(before, cx);
             }

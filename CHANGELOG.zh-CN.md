@@ -6,8 +6,14 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+### 新增
+
+- **自建同步后端（Docker）**：新增 `Dockerfile`、`docker-compose.yml` 与 `.dockerignore`，支持通过 `docker compose up -d --build` 一键启动带持久化 `/data` 存储的 `flowie-server`。
+
 ### 变更
 
+- **正文段落与「设置 → 编辑器」**：在正文节点中按回车默认先在段内换行，在空行上再按一次回车才会新建下一个正文节点（空正文节点按回车仍退回圆点）。设置中新增「编辑器」选项卡，可配置正文节点回车行为（段内换行需两次回车新建，或直接新建节点）。
+- **内容宽度**：默认内容宽度由「全宽」改为「适中」。
 - **浏览器版**：改用 `gpui_web`（WebGPU / WebGL2）在 HTML `<canvas>` 上 1:1 渲染桌面端 GPUI 界面，取代独立的 Preact/DOM 重写，同时保留基于 OPFS 的本地持久化（`sqlite-wasm-rs` `memvfs`）、内置字体与 LaTeX 公式、自建服务器同步（`FetchHttpClient`）及 PWA 离线访问。
 
 ## [1.1.0] - 2026-11-29

@@ -18,6 +18,24 @@ same time — or offline — all come through.
 
 ### Run the server
 
+#### With Docker Compose (recommended for self-hosting)
+
+Start `flowie-server` (persisting the SQLite database and image blobs in the `flowie-data` volume):
+
+```bash
+docker compose up -d --build
+```
+
+Issue a device token (shown only once):
+
+```bash
+docker compose exec flowie-server flowie-server token add laptop
+```
+
+`docker-compose.yml` binds `127.0.0.1:8787` so you can put Caddy or nginx in front of it for TLS, and also includes a commented example for serving `web/dist` directly.
+
+#### From source
+
 Build it from this repository (see [building.md](building.md) for the toolchain):
 
 ```bash

@@ -10,8 +10,14 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Self-hosted sync (Docker)**: added `Dockerfile`, `docker-compose.yml`, and `.dockerignore` to run `flowie-server` with persistent `/data` storage in one command (`docker compose up -d --build`).
+
 ### Changed
 
+- **Paragraphs & Settings → Editor**: pressing Enter inside a paragraph now inserts a line break first, and pressing Enter a second time on the trailing empty line creates the next paragraph (empty paragraphs still turn back into bullets). Added a new **Editor** tab in Settings to switch between line break (double-Enter) and immediate split.
+- **Content width**: the default content width in Settings → Appearance is now **Medium** instead of Full.
 - **Browser app**: now renders Flowie's full desktop GPUI interface 1:1 on an HTML `<canvas>` (`gpui_web` via WebGPU/WebGL2) instead of a separate Preact/DOM rewrite, keeping OPFS local persistence (`sqlite-wasm-rs` `memvfs`), bundled fonts and LaTeX math, server sync (`FetchHttpClient`), and offline PWA support.
 
 ## [1.1.0] - 2026-11-29

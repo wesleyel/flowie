@@ -1,0 +1,17 @@
+.git
+.github
+.claude
+.wrangler
+target
+build
+wiki
+.to
+apple
+appstore
+assets
+docs
+scripts
+website
+web
+*.sqlite*
+.DS_Store

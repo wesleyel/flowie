@@ -995,6 +995,7 @@ struct PageScreen: View {
     @StateObject private var page: PageModel
     @StateObject private var customizingToolbar = Local(false)
     @ObservedObject var nav: Navigation
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let slot: PaneSlot
     let entry: PageEntry
 
@@ -1050,7 +1051,38 @@ struct PageScreen: View {
         replaceWith(parent, reveal: info.id)
     }
 
+    /// Maximum custom buttons shown beside "…" in the top-right bar. In compact width (iPhone,
+    /// narrow iPad Split View), iOS 26 collapses overflowing items—including "…" itself—into a
+    /// nested system overflow menu, so cap to what fits and keep the rest in `PageMenu`.
+    private var maxToolbarButtons: Int {
+        guard sizeClass == .compact else { return .max }
+        return top ? 3 : 1
+    }
+
+    private func isActionApplicable(_ action: ToolbarAction) -> Bool {
+        switch action {
+        case .upLevel:
+            if case .bullet = page.kind, page.info != nil { return true }
+            return false
+        case .star:
+            return page.info != nil
+        case .readingMode, .hideCompleted:
+            return true
+        case .twoPanes:
+            return nav.wide && nav.canSplit
+        case .copyLink:
+            return page.root != nil
+        case .fold:
+            return page.canFold
+        }
+    }
+
+    private var visibleToolbarActions: [ToolbarAction] {
+        Array(store.toolbarActions.filter(isActionApplicable).prefix(maxToolbarButtons))
+    }
+
     var body: some View {
+        let shown = visibleToolbarActions
         OutlinePage(
             page: page,
             open: { id, opener in open(.bullet(id), opener: opener) },
@@ -1069,9 +1101,9 @@ struct PageScreen: View {
             .ignoresSafeArea(.keyboard)
             .ignoresSafeArea(.container, edges: .bottom)
             .navigationTitle(title)
-            .modifier(Subtitle(text: subtitle))
+            .modifier(Subtitle(text: (sizeClass == .compact && !top) ? nil : subtitle))
             .navigationBarTitleDisplayMode(top ? .large : .inline)
-            .modifier(Breadcrumbs(info: page.root.flatMap { page.kind == .bullet($0) ? page.info : nil }, store: store) { target, reveal in
+            .modifier(Breadcrumbs(info: (sizeClass == .compact && !top) ? nil : page.root.flatMap { page.kind == .bullet($0) ? page.info : nil }, store: store) { target, reveal in
                 replaceWith(target, reveal: reveal)
             })
             .onAppear {
@@ -1093,14 +1125,27 @@ struct PageScreen: View {
                         }
                     }
                 }
-                ForEach(ToolbarAction.allCases.filter(store.toolbarActions.contains), id: \.self) { action in
-                    toolbarButton(for: action)
+                if sizeClass == .compact && !top {
+                    ToolbarItem(placement: .principal) {
+                        InlineTitlePrincipal(
+                            title: title,
+                            subtitle: subtitle,
+                            info: page.root.flatMap { page.kind == .bullet($0) ? page.info : nil },
+                            store: store
+                        ) { target, reveal in
+                            replaceWith(target, reveal: reveal)
+                        }
+                    }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    ForEach(shown, id: \.self) { action in
+                        toolbarActionView(for: action)
+                    }
                     PageMenu(
                         store: store,
                         page: page,
                         nav: nav,
+                        shownInToolbar: Set(shown),
                         onUpLevel: upLevel,
                         onCustomizeToolbar: { customizingToolbar.value = true },
                         onSettings: top && page.kind == .home ? slot.onSettings : nil
@@ -1130,71 +1175,191 @@ struct PageScreen: View {
             }
     }
 
-    @ToolbarContentBuilder
-    private func toolbarButton(for action: ToolbarAction) -> some ToolbarContent {
+    @ViewBuilder
+    private func toolbarActionView(for action: ToolbarAction) -> some View {
         switch action {
         case .upLevel:
             if case .bullet = page.kind, page.info != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(NSLocalizedString("Up a Level", comment: "Navigation bar button that opens the page of the bullet above this one"), systemImage: "arrow.turn.left.up", action: upLevel)
-                }
+                Button(NSLocalizedString("Up a Level", comment: "Navigation bar button that opens the page of the bullet above this one"), systemImage: "arrow.turn.left.up", action: upLevel)
             }
         case .star:
             if let info = page.info {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(
-                        info.starred ? NSLocalizedString("Unstar", comment: "Menu item") : NSLocalizedString("Star", comment: "Menu item"),
-                        systemImage: info.starred ? "star.fill" : "star"
-                    ) {
-                        store.setStarred(info.id, !info.starred)
-                    }
+                Button(
+                    info.starred ? NSLocalizedString("Unstar", comment: "Menu item") : NSLocalizedString("Star", comment: "Menu item"),
+                    systemImage: info.starred ? "star.fill" : "star"
+                ) {
+                    store.setStarred(info.id, !info.starred)
                 }
+                .tint(info.starred ? .accentColor : nil)
             }
         case .readingMode:
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(
-                    store.readingMode
-                        ? NSLocalizedString("Turn Off Reading Mode", comment: "Navigation bar button shown while reading mode is on")
-                        : NSLocalizedString("Reading Mode", comment: "Page menu toggle: nothing can be edited while on"),
-                    systemImage: "eyeglasses"
-                ) {
-                    store.setReadingMode(!store.readingMode)
-                }
-                .tint(store.readingMode ? .accentColor : nil)
+            Button(
+                store.readingMode
+                    ? NSLocalizedString("Turn Off Reading Mode", comment: "Navigation bar button shown while reading mode is on")
+                    : NSLocalizedString("Reading Mode", comment: "Page menu toggle: nothing can be edited while on"),
+                systemImage: store.readingMode ? "book.fill" : "book"
+            ) {
+                store.setReadingMode(!store.readingMode)
             }
+            .tint(store.readingMode ? .accentColor : nil)
         case .hideCompleted:
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(
-                    store.hideCompleted ? NSLocalizedString("Show Completed", comment: "Menu item") : NSLocalizedString("Hide Completed", comment: "Menu item"),
-                    systemImage: store.hideCompleted ? "eye.slash" : "checklist"
-                ) {
-                    store.setHideCompleted(!store.hideCompleted)
-                }
-                .tint(store.hideCompleted ? .accentColor : nil)
+            Button(
+                store.hideCompleted ? NSLocalizedString("Show Completed", comment: "Menu item") : NSLocalizedString("Hide Completed", comment: "Menu item"),
+                systemImage: store.hideCompleted ? "eye.slash" : "checklist"
+            ) {
+                store.setHideCompleted(!store.hideCompleted)
             }
+            .tint(store.hideCompleted ? .accentColor : nil)
         case .twoPanes:
             if nav.wide && nav.canSplit {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(NSLocalizedString("Two Panes", comment: "Page menu toggle: the page before shows beside the current one (iPad landscape)"), systemImage: "rectangle.split.2x1") {
-                        withAnimation(.snappy) { nav.singlePane.toggle() }
-                    }
-                    .tint(!nav.singlePane ? .accentColor : nil)
+                Button(
+                    NSLocalizedString("Two Panes", comment: "Page menu toggle: the page before shows beside the current one (iPad landscape)"),
+                    systemImage: nav.singlePane ? "rectangle.split.2x1" : "rectangle.split.2x1.fill"
+                ) {
+                    withAnimation(.snappy) { nav.singlePane.toggle() }
                 }
+                .tint(!nav.singlePane ? .accentColor : nil)
             }
         case .copyLink:
             if let id = page.root {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(NSLocalizedString("Copy Link", comment: "Menu item"), systemImage: "link") {
-                        if let link = store.link(id) { UIPasteboard.general.string = link }
-                    }
+                Button(NSLocalizedString("Copy Link", comment: "Menu item"), systemImage: "link") {
+                    if let link = store.link(id) { UIPasteboard.general.string = link }
                 }
             }
         case .fold:
             if page.canFold {
-                ToolbarItem(placement: .topBarTrailing) {
-                    FoldButton(page: page)
-                }
+                FoldButton(page: page)
             }
+        }
+    }
+}
+
+/// Breadcrumb menu items for a bullet's ancestors.
+private struct BreadcrumbItems: View {
+    let info: BulletView
+    let store: OutlineStore
+    let select: (PageRef, String) -> Void
+
+    var body: some View {
+        Button(NSLocalizedString("Home", comment: "Title of the outline's top page"), systemImage: "house") {
+            select(.home, info.path.first?.id ?? info.id)
+        }
+        ForEach(Array(info.path.enumerated()), id: \.element.id) { index, crumb in
+            Button(crumb.text.isEmpty ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text") : crumb.text, systemImage: "circle.fill") {
+                select(store.pageRef(bullet: crumb.id), index + 1 < info.path.count ? info.path[index + 1].id : info.id)
+            }
+        }
+    }
+}
+
+/// Compact inline navigation title that truncates instead of pushing trailing toolbar buttons into
+/// iOS 26's system overflow menu.
+private struct InlineTitlePrincipal: UIViewRepresentable {
+    let title: String
+    let subtitle: String?
+    let info: BulletView?
+    let store: OutlineStore
+    let select: (PageRef, String) -> Void
+
+    func makeUIView(context: Context) -> InlineTitleControl {
+        InlineTitleControl()
+    }
+
+    func updateUIView(_ view: InlineTitleControl, context: Context) {
+        view.configure(title: title, subtitle: subtitle, info: info, store: store, select: select)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: InlineTitleControl, context: Context) -> CGSize? {
+        let fitting = uiView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let width = proposal.width.map { min($0, fitting.width) } ?? min(fitting.width, 200)
+        return CGSize(width: max(0, width), height: fitting.height)
+    }
+}
+
+/// UIKit title + subtitle + breadcrumb menu for `InlineTitlePrincipal` so UIKit compresses it
+/// cleanly between the back button and the trailing toolbar pill.
+private final class InlineTitleControl: UIButton {
+    private let titleLabelView = UILabel()
+    private let chevronView = UIImageView()
+    private let subtitleLabelView = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+
+        titleLabelView.font = .preferredFont(forTextStyle: .headline)
+        titleLabelView.textColor = .label
+        titleLabelView.lineBreakMode = .byTruncatingTail
+        titleLabelView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let chevronConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: chevronConfig)
+        chevronView.tintColor = .secondaryLabel
+        chevronView.setContentHuggingPriority(.required, for: .horizontal)
+        chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let topRow = UIStackView(arrangedSubviews: [titleLabelView, chevronView])
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+        topRow.spacing = 4
+        topRow.isUserInteractionEnabled = false
+
+        subtitleLabelView.font = .preferredFont(forTextStyle: .caption1)
+        subtitleLabelView.textColor = .secondaryLabel
+        subtitleLabelView.lineBreakMode = .byTruncatingMiddle
+        subtitleLabelView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let stack = UIStackView(arrangedSubviews: [topRow, subtitleLabelView])
+        stack.axis = .vertical
+        stack.alignment = .leading
+        stack.spacing = 0
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("not from a storyboard")
+    }
+
+    func configure(title: String, subtitle: String?, info: BulletView?, store: OutlineStore, select: @escaping (PageRef, String) -> Void) {
+        titleLabelView.text = title
+        subtitleLabelView.text = subtitle
+        subtitleLabelView.isHidden = subtitle == nil
+        chevronView.isHidden = info == nil
+        accessibilityLabel = [title, subtitle].compactMap { $0 }.joined(separator: ", ")
+
+        if let info {
+            var actions: [UIAction] = [
+                UIAction(
+                    title: NSLocalizedString("Home", comment: "Title of the outline's top page"),
+                    image: UIImage(systemName: "house")
+                ) { _ in
+                    select(.home, info.path.first?.id ?? info.id)
+                }
+            ]
+            for (index, crumb) in info.path.enumerated() {
+                let name = crumb.text.isEmpty
+                    ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
+                    : crumb.text
+                let reveal = index + 1 < info.path.count ? info.path[index + 1].id : info.id
+                actions.append(UIAction(title: name, image: UIImage(systemName: "circle.fill")) { _ in
+                    select(store.pageRef(bullet: crumb.id), reveal)
+                })
+            }
+            menu = UIMenu(children: actions)
+            showsMenuAsPrimaryAction = true
+        } else {
+            menu = nil
+            showsMenuAsPrimaryAction = false
         }
     }
 }
@@ -1209,14 +1374,7 @@ private struct Breadcrumbs: ViewModifier {
     func body(content: Content) -> some View {
         if let info {
             content.toolbarTitleMenu {
-                Button(NSLocalizedString("Home", comment: "Title of the outline's top page"), systemImage: "house") {
-                    select(.home, info.path.first?.id ?? info.id)
-                }
-                ForEach(Array(info.path.enumerated()), id: \.element.id) { index, crumb in
-                    Button(crumb.text.isEmpty ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text") : crumb.text, systemImage: "circle.fill") {
-                        select(store.pageRef(bullet: crumb.id), index + 1 < info.path.count ? info.path[index + 1].id : info.id)
-                    }
-                }
+                BreadcrumbItems(info: info, store: store, select: select)
             }
         } else {
             content
@@ -1262,6 +1420,7 @@ struct PageMenu: View {
     @ObservedObject var store: OutlineStore
     @ObservedObject var page: PageModel
     @ObservedObject var nav: Navigation
+    let shownInToolbar: Set<ToolbarAction>
     let onUpLevel: () -> Void
     let onCustomizeToolbar: () -> Void
     let onSettings: (() -> Void)?
@@ -1269,10 +1428,10 @@ struct PageMenu: View {
 
     var body: some View {
         Menu {
-            if case .bullet = page.kind, page.info != nil, !store.toolbarActions.contains(.upLevel) {
+            if case .bullet = page.kind, page.info != nil, !shownInToolbar.contains(.upLevel) {
                 Button(NSLocalizedString("Up a Level", comment: "Navigation bar button that opens the page of the bullet above this one"), systemImage: "arrow.turn.left.up", action: onUpLevel)
             }
-            if let info = page.info, !store.toolbarActions.contains(.star) {
+            if let info = page.info, !shownInToolbar.contains(.star) {
                 Button(
                     info.starred ? NSLocalizedString("Unstar", comment: "Menu item") : NSLocalizedString("Star", comment: "Menu item"),
                     systemImage: info.starred ? "star.slash" : "star"
@@ -1280,7 +1439,7 @@ struct PageMenu: View {
                     store.setStarred(info.id, !info.starred)
                 }
             }
-            if let id = page.root, !store.toolbarActions.contains(.copyLink) {
+            if let id = page.root, !shownInToolbar.contains(.copyLink) {
                 Button(NSLocalizedString("Copy Link", comment: "Menu item"), systemImage: "link") {
                     if let link = store.link(id) { UIPasteboard.general.string = link }
                 }
@@ -1303,15 +1462,15 @@ struct PageMenu: View {
             }
             Menu(NSLocalizedString("View Options", comment: "Submenu in the page … menu for reading mode, completed rows and panes"), systemImage: "eyeglasses") {
                 Toggle(isOn: Binding(get: { store.readingMode }, set: { store.setReadingMode($0) })) {
-                    Label(NSLocalizedString("Reading Mode", comment: "Page menu toggle: nothing can be edited while on"), systemImage: "eyeglasses")
+                    Label(NSLocalizedString("Reading Mode", comment: "Page menu toggle: nothing can be edited while on"), systemImage: store.readingMode ? "book.fill" : "book")
                 }
                 Toggle(isOn: Binding(get: { store.hideCompleted }, set: { store.setHideCompleted($0) })) {
-                    Label(NSLocalizedString("Hide Completed", comment: "Menu item"), systemImage: "checklist")
+                    Label(NSLocalizedString("Hide Completed", comment: "Menu item"), systemImage: store.hideCompleted ? "eye.slash" : "checklist")
                 }
                 if nav.wide && nav.canSplit {
                     // Landscape only: portrait has one pane anyway (wiki: Sliding-Panes §3).
                     Toggle(isOn: Binding(get: { !nav.singlePane }, set: { two in withAnimation(.snappy) { nav.singlePane = !two } })) {
-                        Label(NSLocalizedString("Two Panes", comment: "Page menu toggle: the page before shows beside the current one (iPad landscape)"), systemImage: "rectangle.split.2x1")
+                        Label(NSLocalizedString("Two Panes", comment: "Page menu toggle: the page before shows beside the current one (iPad landscape)"), systemImage: nav.singlePane ? "rectangle.split.2x1" : "rectangle.split.2x1.fill")
                     }
                 }
             }
@@ -1326,50 +1485,243 @@ struct PageMenu: View {
     }
 }
 
-/// Half-height card opened from "…" → Customize Toolbar…: toggles for which buttons sit beside
-/// "…" in the top-right navigation bar (default: only Fold).
+/// Half-height card opened from "…" → Customize Toolbar…: two inset-grouped sections separated by
+/// a real group gap; drag buttons between sections or reorder within a section to set priority.
 struct ToolbarSettingsView: View {
     @ObservedObject var store: OutlineStore
     let showsTwoPanes: Bool
     let close: () -> Void
 
-    private var items: [ToolbarAction] {
-        ToolbarAction.sheetOrder.filter { showsTwoPanes || $0 != .twoPanes }
-    }
-
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    ForEach(items, id: \.self) { action in
-                        Toggle(isOn: Binding(
-                            get: { store.toolbarActions.contains(action) },
-                            set: { store.setToolbar(action, $0) }
-                        )) {
-                            Label(action.title, systemImage: action.symbol)
-                        }
+            ToolbarReorderList(store: store, showsTwoPanes: showsTwoPanes)
+                .navigationTitle(NSLocalizedString("Customize Toolbar", comment: "Title of the Customize Toolbar sheet"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(NSLocalizedString("Done", comment: "Closes the settings sheet"), systemImage: "checkmark", action: close)
                     }
-                } footer: {
-                    Text("Choose which buttons stay in the top-right toolbar. Everything else stays in the … menu.")
                 }
-                if store.toolbarActions != ToolbarAction.defaults {
-                    Section {
-                        Button(NSLocalizedString("Reset to Default", comment: "Customize Toolbar sheet button")) {
-                            store.resetToolbar()
-                        }
-                    }
+        }
+        .presentationDetents([.fraction(0.75), .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+/// UIKit inset-grouped table for `ToolbarSettingsView`: unlike SwiftUI `List.onMove`, `UITableView`
+/// natively drags rows across separate rounded sections (toolbar vs. "…" menu) with live animation.
+/// Wrapped in `UITableViewController` so UIKit manages navigation-bar safe areas and sticky headers.
+private struct ToolbarReorderList: UIViewControllerRepresentable {
+    @ObservedObject var store: OutlineStore
+    let showsTwoPanes: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(store: store, showsTwoPanes: showsTwoPanes)
+    }
+
+    func makeUIViewController(context: Context) -> UITableViewController {
+        let controller = UITableViewController(style: .insetGrouped)
+        let table = controller.tableView!
+        table.dataSource = context.coordinator
+        table.delegate = context.coordinator
+        table.isEditing = true
+        table.allowsSelectionDuringEditing = true
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "Action")
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "Placeholder")
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "Reset")
+        context.coordinator.sync(from: store, tableView: table, force: true)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UITableViewController, context: Context) {
+        context.coordinator.showsTwoPanes = showsTwoPanes
+        context.coordinator.sync(from: store, tableView: controller.tableView, force: false)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
+        let store: OutlineStore
+        var showsTwoPanes: Bool
+        var pinned: [ToolbarAction] = []
+        var menu: [ToolbarAction] = []
+        var customized = false
+        var isMoving = false
+
+        init(store: OutlineStore, showsTwoPanes: Bool) {
+            self.store = store
+            self.showsTwoPanes = showsTwoPanes
+        }
+
+        func sync(from store: OutlineStore, tableView: UITableView, force: Bool) {
+            guard !isMoving else { return }
+            let nextPinned = store.toolbarActions.filter { showsTwoPanes || $0 != .twoPanes }
+            let nextMenu = store.toolbarMenuActions.filter { showsTwoPanes || $0 != .twoPanes }
+            let nextCustomized = store.isToolbarCustomized
+            guard force || nextPinned != pinned || nextMenu != menu || nextCustomized != customized else { return }
+            pinned = nextPinned
+            menu = nextMenu
+            customized = nextCustomized
+            tableView.reloadData()
+        }
+
+        private func save() {
+            var fullPinned = pinned
+            var fullMenu = menu
+            if !showsTwoPanes {
+                if store.toolbarActions.contains(.twoPanes) {
+                    fullPinned.append(.twoPanes)
+                } else {
+                    fullMenu.append(.twoPanes)
                 }
             }
-            .navigationTitle(NSLocalizedString("Customize Toolbar", comment: "Title of the Customize Toolbar sheet"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(NSLocalizedString("Done", comment: "Closes the settings sheet"), systemImage: "checkmark", action: close)
+            isMoving = true
+            store.setToolbarOrder(pinned: fullPinned, menu: fullMenu)
+            customized = store.isToolbarCustomized
+            isMoving = false
+        }
+
+        func numberOfSections(in tableView: UITableView) -> Int {
+            customized ? 3 : 2
+        }
+
+        func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+            switch section {
+            case 0: max(1, pinned.count)
+            case 1: max(1, menu.count)
+            default: 1
+            }
+        }
+
+        func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+            switch section {
+            case 0: NSLocalizedString("Top-Right Toolbar", comment: "Section header in Customize Toolbar sheet")
+            case 1: NSLocalizedString("Always in … Menu", comment: "Section header in Customize Toolbar sheet: items here stay in the … menu")
+            default: nil
+            }
+        }
+
+        func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+            guard section == 1 else { return nil }
+            return NSLocalizedString("Drag to reorder. Buttons in the top section appear in the toolbar in priority order as space allows.", comment: "Footer in Customize Toolbar sheet")
+        }
+
+        func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+            if indexPath.section == 2 {
+                let cell = tableView.dequeueReusableCell(withIdentifier: "Reset", for: indexPath)
+                var config = cell.defaultContentConfiguration()
+                config.text = NSLocalizedString("Reset to Default", comment: "Customize Toolbar sheet button")
+                config.textProperties.color = tableView.tintColor
+                cell.contentConfiguration = config
+                return cell
+            }
+            let actions = indexPath.section == 0 ? pinned : menu
+            if actions.isEmpty {
+                let cell = tableView.dequeueReusableCell(withIdentifier: "Placeholder", for: indexPath)
+                var config = cell.defaultContentConfiguration()
+                config.text = NSLocalizedString("Drag buttons here", comment: "Placeholder when a Customize Toolbar section is empty")
+                config.textProperties.color = .secondaryLabel
+                cell.contentConfiguration = config
+                cell.selectionStyle = .none
+                return cell
+            }
+            let action = actions[indexPath.row]
+            let cell = tableView.dequeueReusableCell(withIdentifier: "Action", for: indexPath)
+            var config = cell.defaultContentConfiguration()
+            config.text = action.title
+            config.image = UIImage(systemName: action.symbol)
+            config.imageProperties.tintColor = tableView.tintColor
+            cell.contentConfiguration = config
+            cell.showsReorderControl = true
+            cell.selectionStyle = .none
+            return cell
+        }
+
+        func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
+            .none
+        }
+
+        func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
+            false
+        }
+
+        func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+            switch indexPath.section {
+            case 0: !pinned.isEmpty
+            case 1: !menu.isEmpty
+            default: false
+            }
+        }
+
+        func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposed: IndexPath) -> IndexPath {
+            if proposed.section >= 2 {
+                return IndexPath(row: menu.count, section: 1)
+            }
+            if proposed.section == 0 && pinned.isEmpty {
+                return IndexPath(row: 0, section: 0)
+            }
+            if proposed.section == 1 && menu.isEmpty {
+                return IndexPath(row: 0, section: 1)
+            }
+            if proposed.section == 0 && sourceIndexPath.section == 0 && proposed.row >= pinned.count {
+                return IndexPath(row: max(0, pinned.count - 1), section: 0)
+            }
+            if proposed.section == 1 && sourceIndexPath.section == 1 && proposed.row >= menu.count {
+                return IndexPath(row: max(0, menu.count - 1), section: 1)
+            }
+            return proposed
+        }
+
+        func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+            let wasPinnedEmpty = pinned.isEmpty
+            let wasMenuEmpty = menu.isEmpty
+            let wasCustomized = customized
+            let moved = sourceIndexPath.section == 0
+                ? pinned.remove(at: sourceIndexPath.row)
+                : menu.remove(at: sourceIndexPath.row)
+            let destRow: Int
+            if destinationIndexPath.section == 0 {
+                destRow = min(destinationIndexPath.row, pinned.count)
+                pinned.insert(moved, at: destRow)
+            } else {
+                destRow = min(destinationIndexPath.row, menu.count)
+                menu.insert(moved, at: destRow)
+            }
+            save()
+            // Reconcile placeholder rows and Reset section with targeted batch updates (avoid
+            // `reloadData()` during the drop animation, which leaves moved cells overlapping).
+            let needsUpdates = (sourceIndexPath.section != destinationIndexPath.section &&
+                (pinned.isEmpty || menu.isEmpty || wasPinnedEmpty || wasMenuEmpty)) ||
+                customized != wasCustomized
+            if needsUpdates {
+                tableView.performBatchUpdates {
+                    if sourceIndexPath.section != destinationIndexPath.section {
+                        if sourceIndexPath.section == 0 && pinned.isEmpty {
+                            tableView.insertRows(at: [IndexPath(row: 0, section: 0)], with: .fade)
+                        } else if sourceIndexPath.section == 1 && menu.isEmpty {
+                            tableView.insertRows(at: [IndexPath(row: 0, section: 1)], with: .fade)
+                        }
+                        if destinationIndexPath.section == 0 && wasPinnedEmpty {
+                            tableView.deleteRows(at: [IndexPath(row: destRow == 0 ? 1 : 0, section: 0)], with: .fade)
+                        } else if destinationIndexPath.section == 1 && wasMenuEmpty {
+                            tableView.deleteRows(at: [IndexPath(row: destRow == 0 ? 1 : 0, section: 1)], with: .fade)
+                        }
+                    }
+                    if customized != wasCustomized {
+                        if customized {
+                            tableView.insertSections(IndexSet(integer: 2), with: .fade)
+                        } else {
+                            tableView.deleteSections(IndexSet(integer: 2), with: .fade)
+                        }
+                    }
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+
+        func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+            tableView.deselectRow(at: indexPath, animated: true)
+            guard indexPath.section == 2 else { return }
+            store.resetToolbar()
+        }
     }
 }
 

@@ -26,9 +26,11 @@ public final class OutlineStore: ObservableObject {
     /// out what edits), while links, zooming in, folding and stars still work. This device's
     /// view setting for the whole app, kept across launches; a capture turns it off.
     @Published public private(set) var readingMode: Bool
-    /// Which buttons stay in a page's top-right toolbar besides its "…" menu, kept on this
-    /// device ("…" → Customize Toolbar…). Only Fold is on by default.
-    @Published public private(set) var toolbarActions: Set<ToolbarAction>
+    /// Which buttons stay in a page's top-right toolbar besides its "…" menu, in priority order
+    /// (highest first), kept on this device ("…" → Customize Toolbar…). Only Fold is on by default.
+    @Published public private(set) var toolbarActions: [ToolbarAction]
+    /// Buttons kept only in the "…" menu (below the divider in Customize Toolbar…), in order.
+    @Published public private(set) var toolbarMenuActions: [ToolbarAction]
     /// Where `readingMode` and `toolbarActions` are stored (swapped in tests).
     public static var defaults: UserDefaults = .standard
     /// Whether Home shows "Tap a bullet to open it" under its rows: only for an outline made
@@ -53,11 +55,19 @@ public final class OutlineStore: ObservableObject {
         self.outline = outline
         hideCompleted = outline.hideCompleted()
         readingMode = Self.defaults.bool(forKey: Self.readingModeKey)
+        let pinned: [ToolbarAction]
         if let saved = Self.defaults.stringArray(forKey: Self.toolbarActionsKey) {
-            toolbarActions = Set(saved.compactMap(ToolbarAction.init(rawValue:)))
+            var seen = Set<ToolbarAction>()
+            pinned = saved.compactMap(ToolbarAction.init(rawValue:)).filter { seen.insert($0).inserted }
         } else {
-            toolbarActions = ToolbarAction.defaults
+            pinned = ToolbarAction.defaults
         }
+        toolbarActions = pinned
+        let savedMenu = Self.defaults.stringArray(forKey: Self.toolbarMenuActionsKey)?.compactMap(ToolbarAction.init(rawValue:)) ?? []
+        var seen = Set(pinned)
+        let validSavedMenu = savedMenu.filter { seen.insert($0).inserted }
+        let remaining = ToolbarAction.sheetOrder.filter { seen.insert($0).inserted }
+        toolbarMenuActions = validSavedMenu + remaining
         showsHomeHint = !LaunchMemory.homeHintGone
     }
 
@@ -76,6 +86,7 @@ public final class OutlineStore: ObservableObject {
 
     static let readingModeKey = "readingMode"
     static let toolbarActionsKey = "toolbarActions"
+    static let toolbarMenuActionsKey = "toolbarMenuActions"
 
     /// The outline in the database at `url` (made if it isn't there).
     public static func open(databaseAt url: URL) throws -> OutlineStore {
@@ -241,19 +252,46 @@ public final class OutlineStore: ObservableObject {
         Self.defaults.set(on, forKey: Self.readingModeKey)
     }
 
-    /// Show or hide `action` in a page's top-right toolbar ("…" → Customize Toolbar…).
-    public func setToolbar(_ action: ToolbarAction, _ shown: Bool) {
-        var next = toolbarActions
-        if shown { next.insert(action) } else { next.remove(action) }
-        guard next != toolbarActions else { return }
-        toolbarActions = next
-        Self.defaults.set(ToolbarAction.allCases.filter(next.contains).map(\.rawValue), forKey: Self.toolbarActionsKey)
+    /// Whether the user has changed the toolbar actions or their order from the default.
+    public var isToolbarCustomized: Bool {
+        toolbarActions != ToolbarAction.defaults || toolbarMenuActions != ToolbarAction.defaultMenuOrder
     }
 
-    /// Put the top-right toolbar back to its default (only Fold shown).
+    /// Show or hide `action` in a page's top-right toolbar ("…" → Customize Toolbar…).
+    public func setToolbar(_ action: ToolbarAction, _ shown: Bool) {
+        var pinned = toolbarActions
+        var menu = toolbarMenuActions
+        if shown {
+            if !pinned.contains(action) { pinned.append(action) }
+            menu.removeAll { $0 == action }
+        } else {
+            pinned.removeAll { $0 == action }
+            if !menu.contains(action) { menu.insert(action, at: 0) }
+        }
+        setToolbarOrder(pinned: pinned, menu: menu)
+    }
+
+    /// Update the priority order of buttons above the divider (`pinned`) and kept in the "…" menu (`menu`).
+    public func setToolbarOrder(pinned: [ToolbarAction], menu: [ToolbarAction]) {
+        var seen = Set<ToolbarAction>()
+        let cleanPinned = pinned.filter { seen.insert($0).inserted }
+        var cleanMenu = menu.filter { seen.insert($0).inserted }
+        for action in ToolbarAction.sheetOrder where seen.insert(action).inserted {
+            cleanMenu.append(action)
+        }
+        guard cleanPinned != toolbarActions || cleanMenu != toolbarMenuActions else { return }
+        toolbarActions = cleanPinned
+        toolbarMenuActions = cleanMenu
+        Self.defaults.set(cleanPinned.map(\.rawValue), forKey: Self.toolbarActionsKey)
+        Self.defaults.set(cleanMenu.map(\.rawValue), forKey: Self.toolbarMenuActionsKey)
+    }
+
+    /// Put the top-right toolbar back to its default (only Fold shown, default menu order).
     public func resetToolbar() {
         toolbarActions = ToolbarAction.defaults
+        toolbarMenuActions = ToolbarAction.defaultMenuOrder
         Self.defaults.removeObject(forKey: Self.toolbarActionsKey)
+        Self.defaults.removeObject(forKey: Self.toolbarMenuActionsKey)
     }
 
     public func setHideCompleted(_ hide: Bool) {
@@ -860,10 +898,14 @@ public enum FoldLevel: CaseIterable {
 public enum ToolbarAction: String, CaseIterable, Sendable {
     case upLevel, star, readingMode, hideCompleted, twoPanes, copyLink, fold
 
-    public static let defaults: Set<ToolbarAction> = [.fold]
+    public static let defaults: [ToolbarAction] = [.fold]
 
     /// Order listed in the Customize Toolbar sheet (Fold first, as the default).
     public static let sheetOrder: [ToolbarAction] = [.fold, .upLevel, .star, .readingMode, .hideCompleted, .twoPanes, .copyLink]
+
+    public static var defaultMenuOrder: [ToolbarAction] {
+        sheetOrder.filter { !defaults.contains($0) }
+    }
 
     public var title: String {
         switch self {
@@ -882,7 +924,7 @@ public enum ToolbarAction: String, CaseIterable, Sendable {
         case .fold: FoldLevel.neutralSymbol
         case .upLevel: "arrow.turn.left.up"
         case .star: "star"
-        case .readingMode: "eyeglasses"
+        case .readingMode: "book"
         case .hideCompleted: "checklist"
         case .twoPanes: "rectangle.split.2x1"
         case .copyLink: "link"

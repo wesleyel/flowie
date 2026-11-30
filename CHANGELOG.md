@@ -10,6 +10,14 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **iOS Customize Toolbar**: replaced toggle switches with a two-section drag-and-drop list (**Top-Right Toolbar** and **Always in … Menu**) so buttons can be prioritized by order or kept in the `…` menu, and distinguished active states with distinct icons for Reading Mode (`book` / `book.fill`), Star (`star` / `star.fill`), Hide Completed (`checklist` / `eye.slash`), and Two Panes (`rectangle.split.2x1` / `rectangle.split.2x1.fill`).
+
+### Fixed
+
+- **iOS page toolbar**: capped visible top-right toolbar buttons in compact widths (`3` on top-level tabs, `1` on inline sub-pages) and truncated compact inline titles in `.principal` instead of letting long titles crush trailing items into a nested system overflow `…` menu, keeping unpinned/overflowed actions inside Flowie's own `…` menu and applying toolbar changes immediately without reopening the page.
+
 ## [1.1.2] - 2026-11-30
 
 ### Changed

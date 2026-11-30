@@ -1,6 +1,8 @@
 services:
   flowie-server:
-    build: .
+    image: ghcr.io/wesleyel/flowie-server:latest
+    # To build from local source instead of pulling from GHCR, uncomment:
+    # build: .
     restart: unless-stopped
     ports:
       # Bound to localhost by default for putting behind Caddy / nginx / Traefik with TLS.

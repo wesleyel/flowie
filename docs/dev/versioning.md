@@ -1,4 +1,4 @@
-# Versioning and compatibility
+# Versioning and Compatibility
 
 Flowie follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`, with `-rc.N` release candidates) for releases and keeps explicit version numbers for every persisted or network-facing format.
 
@@ -6,11 +6,11 @@ Flowie follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`, 
 
 | Surface | Format | Current | Defined in | Compatibility rule |
 |---|---|---|---|---|
-| **App release** | SemVer (`X.Y.Z`, `X.Y.Z-rc.N`) | `1.1.1` | `Cargo.toml` (`[workspace.package]`), Git tags `v*` | Patch: fixes only. Minor: features, at most one DB format step. Major: breaking changes. |
+| **App release** | SemVer (`X.Y.Z`, `X.Y.Z-rc.N`) | `1.1.2` | `Cargo.toml` (`[workspace.package]`), Git tags `v*` | Patch: fixes only. Minor: features, at most one DB format step. Major: breaking changes. |
 | **SQLite database** | `PRAGMA user_version` + `meta['min_reader']` | `FORMAT = 6`, `MIN_READER = 6` (`BASELINE = 5`) | `crates/flowie-core/src/store/mod.rs`, `formats/v*.sql` | In-place upgrades from `BASELINE` with pre-upgrade backup; older builds may open newer DBs when `min_reader <= FORMAT`. |
 | **Share package (`.flowie`)** | `manifest.json` `format` + integer `version` | `flowie.package`, `VERSION = 1` | `crates/flowie-core/src/package/mod.rs` | Readers refuse a newer major version; unknown optional fields are ignored. |
 | **Sync protocol** | JSON `Envelope.v` + HTTP path prefix | `VERSION = 1`, `/v1/…` | `crates/flowie-sync/src/wire.rs`, `crates/flowie-server/src/lib.rs` | Unknown fields and record kinds are preserved verbatim; breaking wire changes bump `VERSION` or add `/v2/…`. |
-| **MCP interface** | MCP protocol date + tool schemas | `2025-06-18` | `crates/flowie-app/src/agent/mcp.rs`, [docs/mcp.md](mcp.md) | Additive changes in minor releases; tools are marked **Deprecated** before removal in a later minor release. |
+| **MCP interface** | MCP protocol date + tool schemas | `2025-06-18` | `crates/flowie-app/src/agent/mcp.rs`, [AI Assistants (MCP)](../guide/mcp.md) | Additive changes in minor releases; tools are marked **Deprecated** before removal in a later minor release. |
 
 ## SemVer and format changes
 
@@ -25,6 +25,12 @@ Flowie follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`, 
   - Every released SQL snapshot in `crates/flowie-core/src/store/formats/v<N>.sql` is immutable once tagged.
   - Both CI (`.github/workflows/ci.yml`) and releases (`.github/workflows/release.yml`) enforce these rules via `scripts/check-formats.sh`, which also rejects row-replacing writes (`INSERT OR REPLACE`, `REPLACE INTO`). `cargo test -p flowie-core` checks that upgrading every `formats/v*.sql` snapshot produces the exact schema of a fresh database (tables, `WITHOUT ROWID`, indexes, triggers, views), and that a migration marked `additive` only adds to the previous schema. Whether new columns would go stale under older builds is still a judgment call.
 - **Changelogs**: each release candidate lists only what changed since the previous candidate; the final release summarizes all changes across its candidates.
+
+## Database format upgrades
+
+The database's format is its `PRAGMA user_version`. When a newer Flowie opens a database from 1.0 or later, it first copies it to `flowie.sqlite.backup-v<old format>-<timestamp>` beside it, then upgrades it in one transaction; it keeps the three newest backups. To go back, quit Flowie and rename a backup to `flowie.sqlite` (with an older Flowie, the one that wrote that format). If the backup or the upgrade fails, the database is left as it was and Flowie opens an empty window that says so. A database from a newer Flowie is never changed: Flowie asks you to update. A database from a 1.0 release candidate isn't upgraded but kept as `flowie.sqlite.old-<timestamp>`, with its image folder at `flowie.sqlite.old-<timestamp>.images`, and Flowie starts a new database.
+
+To change the format, change `SCHEMA` and append a migration to `MIGRATIONS` in `crates/flowie-core/src/store/mod.rs`; the steps and the tests a migration needs are in that module's docs.
 
 ## Bootstrap phase vs. stable phase
 

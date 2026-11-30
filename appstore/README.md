@@ -118,7 +118,7 @@ scripts/ios-screenshots.py --frame-only
 The first command takes fresh captures in the Simulator, updates the website’s four unframed
 Home images and frames the store set. The second reads the saved captures. Both accept
 `--device`, `--locale` and `--only`. Edit the headlines in `scripts/ios_store_artwork.py`.
-The upload directory is `fastlane/ios/screenshots/<locale>/`. [Simulator setup](../docs/building.md#ios-in-development)
+The upload directory is `fastlane/ios/screenshots/<locale>/`. [Simulator setup](../docs/dev/building.md#ios-in-development)
 
 ## iOS submission checklist
 
@@ -126,7 +126,7 @@ The upload directory is `fastlane/ios/screenshots/<locale>/`. [Simulator setup](
 - Check the description, promotional text, keywords and release notes in `fastlane/ios/metadata/<locale>/`. Confirm the shared support, marketing and privacy links, and the local App Review contact. The reviewer walkthrough is in [review notes](fastlane/ios/metadata/review_information/notes.txt). Sign-in is optional and the reviewer can try the outline offline.
 - Test the candidate on a physical iPhone and iPad. Try editing offline, sharing text or a web link to Today, and syncing through production iCloud. Check that the same journal day appears once on iPhone, iPad and Mac. The iOS launch is scheduled after the iCloud-capable Mac version goes live.
 - Before the first iOS submission, confirm in the CloudKit Console that the `Record` and `Blob` record types are deployed to Production, and answer any new age rating questions in App Store Connect (Flowie has no social or user-generated content features, so the answers stay No and the rating stays 4+).
-- When ready to update App Store Connect, run `fastlane ios metadata`, `fastlane ios screenshots` and `fastlane ios check` from this folder. Verify App Privacy (Data Not Collected), content rights, availability and release timing, then `fastlane ios submit` the tested build. [Build and TestFlight instructions](../docs/building.md#ios-in-development)
+- When ready to update App Store Connect, run `fastlane ios metadata`, `fastlane ios screenshots` and `fastlane ios check` from this folder. Verify App Privacy (Data Not Collected), content rights, availability and release timing, then `fastlane ios submit` the tested build. [Build and TestFlight instructions](../docs/dev/releases.md#ios-build--screenshots-coming-soon)
 
 ## Releasing with fastlane
 
@@ -180,7 +180,7 @@ GitHub desktop distribution is independent of App Review and does not use App St
 credentials. Push `vX.Y.Z` for a stable release or `vX.Y.Z-rc.N` for a GitHub prerelease
 after the checks pass. **Desktop Packages** builds the macOS universal zip alongside the
 Windows x64 and Linux x86_64 previews. The `flowie` Homebrew cask follows the newest
-published version, including release candidates. See [desktop releases](../docs/building.md#desktop-releases-and-website).
+published version, including release candidates. See [desktop releases](../docs/dev/releases.md#desktop-releases-and-homebrew).
 
 The build number is the git commit count, so commit between uploads.
 

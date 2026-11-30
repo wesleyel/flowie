@@ -13,8 +13,8 @@
   zh: { title: ⌘P 直达任意页面, text: "不碰鼠标就能打开任意页面或新建一页。所有命令都有快捷键，或者输入 <code>/</code> 调出。" }
 - icon: sync
   size: full
-  en: { title: Sync through iCloud, text: "The App Store version keeps your outline in step on Mac, iPhone and iPad through your private iCloud database, with nothing to set up. The desktop and web versions can also sync through a server you run yourself." }
-  zh: { title: 通过 iCloud 同步, text: "App Store 版通过你的私有 iCloud 数据库，让 Mac、iPhone 和 iPad 上的大纲保持一致，无需任何设置。桌面版和网页版也可以通过你自己运行的服务器同步。" }
+  en: { title: Self-hosted sync and offline-first storage, text: "Sync your desktop and browser outlines through a <code>flowie-server</code> container you host yourself (<code>ghcr.io/wesleyel/flowie-server</code>), with field-by-field offline merging. iCloud sync for Mac, iPhone and iPad will arrive with the upcoming App Store editions." }
+  zh: { title: 自建同步与离线优先存储, text: "通过你自己部署的 <code>flowie-server</code> Docker 镜像（<code>ghcr.io/wesleyel/flowie-server</code>）同步桌面端与网页版大纲，支持离线修改按字段合并。面向 Mac、iPhone 和 iPad 的 iCloud 同步将随 App Store 版上线提供。" }
 - icon: math
   en: { title: "Math, natively", text: "Inline <code>$…$</code> and display <code>$$…$$</code> LaTeX, rendered as you type." }
   zh: { title: 原生数学公式, text: "行内 <code>$…$</code> 与独立 <code>$$…$$</code> LaTeX 公式，输入时即时渲染。" }

@@ -45,7 +45,7 @@ public enum CloudSaved: Sendable, Equatable {
     case failed(id: String, error: String)
 }
 
-/// The CloudKit schema Flowie uses (docs/sync.md, wiki: Per-Node-Sync §5.2): in the private
+/// The CloudKit schema Flowie uses (docs/guide/sync.md, wiki: Per-Node-Sync §5.2): in the private
 /// database, one custom zone `Outline`, and two record types. `Record`, whose only field,
 /// `envelope`, is an encrypted string: every kind of Flowie record (bullets, the synced
 /// preferences, kinds added later) is a `Record`, its kind inside the envelope, so Flowie's

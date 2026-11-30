@@ -6,9 +6,17 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-11-30
+
+### 变更
+
+- **自建同步后端（Docker / GHCR）**：发布多架构 `flowie-server` 镜像（`linux/amd64` 与 `linux/arm64`）至 GitHub Container Registry，并将 `docker-compose.yml` 默认切换为拉取预构建镜像。
+- **文档与官网**：重新整理用户与开发文档，并更新 README 与官网页面。
+
 ### 修复
 
-- **浏览器版输入法（中文 / CJK）**：修复开启输入法键入首字母时多出一个字符的问题（处理 `keydown` 上的 `keyCode === 229` 与组合期间按键），并让隐藏输入框随光标位置实时更新，使候选词面板跟随当前编辑行而非停留在左上角。
+- **浏览器版输入法（中文 / CJK）**：修复开启输入法键入首字母时多出一个字符的问题，并使候选词面板跟随当前光标位置。
+- **macOS 打包发布**：在发布流程中启用 Developer ID 签名与 Apple 公证。
 
 ## [1.1.1] - 2026-11-29
 
@@ -277,7 +285,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/wesleyel/flowie/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/wesleyel/flowie/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...v1.1.0
 [1.1.0-rc.2]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.1...v1.1.0-rc.2

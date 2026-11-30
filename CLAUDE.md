@@ -7,7 +7,7 @@ candidates use `X.Y.Z-rc.N` tags.
 
 ## Workspace
 
-See [docs/workspace.md](docs/workspace.md) for the crate breakdown (`crates/*`), desktop module
+See [docs/dev/workspace.md](docs/dev/workspace.md) for the crate breakdown (`crates/*`), desktop module
 layout (`crates/flowie-app/src/`), Apple (`apple/`) and browser (`web/`) layers, `third_party/`,
 and the edit/commit/render data flow.
 
@@ -25,8 +25,8 @@ scripts/setup-wiki.sh                           # bootstrap local wiki/ clone, .
 ```
 
 Debug env vars: `FLOWIE_DB`, `FLOWIE_THEME`, `FLOWIE_WINDOW_SIZE`, `FLOWIE_SHOT_*` (screenshots).
-See [docs/building.md](docs/building.md) for platform prerequisites, packaging scripts, data paths,
-CI workflows, and release pipelines.
+See [docs/dev/building.md](docs/dev/building.md) for platform prerequisites, data paths, and local checks,
+and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publishing, and release pipelines.
 
 ## Rules
 
@@ -35,19 +35,19 @@ CI workflows, and release pipelines.
 - **Before every commit**: for user-visible changes, add an `## [Unreleased]` entry in **both**
   `CHANGELOG.md` (`Added`/`Changed`/`Fixed`) and `CHANGELOG.zh-CN.md` (`新增`/`变更`/`修复`), which
   What's New shows in Chinese. Then run `fmt` and `clippy` as above.
-- **Database compatibility**: follow [docs/versioning.md](docs/versioning.md) — keep `BASELINE = 5`,
+- **Database compatibility**: follow [docs/dev/versioning.md](docs/dev/versioning.md) — keep `BASELINE = 5`,
   never edit released `formats/v*.sql` snapshots or earlier migrations, use column-preserving upserts
   (`ON CONFLICT … DO UPDATE`), and pass `scripts/check-formats.sh`.
 - **UI text & tutorial**: route strings through `t!(…)`, validate `en.json` and `zh-CN.json` with
   `cargo test -p flowie-app i18n`, and add new features to `crates/flowie-app/tutorial/<locale>.md`
-  (see [docs/translations.md](docs/translations.md)).
+  (see [docs/dev/translations.md](docs/dev/translations.md)).
 - **Docs scope**: `README.md`, `README.zh-CN.md`, `website/`, `llms.txt`, and App Store copy cover
   core features only (never add UX polish there). Area-specific docs live in `docs/`; fix wording
   that a change makes wrong.
-- **Feature requests**: clarify the requirement and record it in the wiki ([docs/wiki.md](docs/wiki.md));
+- **Feature requests**: clarify the requirement and record it in the wiki ([docs/dev/wiki.md](docs/dev/wiki.md));
   do not implement it unless asked.
 - **Architecture**: keep a feature's state, actions, and rendering together, and avoid GPUI
-  dependencies in new editing logic where possible (see [docs/workspace.md](docs/workspace.md) and
+  dependencies in new editing logic where possible (see [docs/dev/workspace.md](docs/dev/workspace.md) and
   the wiki's `iOS-Cross-Platform`).
 
 ## Backlog and wiki
@@ -58,18 +58,20 @@ from this repo via `.git/info/exclude` along with `.to`): edit, commit, and push
 never add it here.
 
 Bootstrap on a fresh clone with `scripts/setup-wiki.sh`, then manage boards via `to` (`to open`,
-`to ls`, `to add`, `to edit`, `to done`, etc.). See [docs/wiki.md](docs/wiki.md) for setup details,
+`to ls`, `to add`, `to edit`, `to done`, etc.). See [docs/dev/wiki.md](docs/dev/wiki.md) for setup details,
 `to` CLI usage, directory sharding, `_private/`, page/citation conventions (`wiki: Page-Name §n`),
 and long-term design summaries.
 
 ## Docs
 
-- [docs/workspace.md](docs/workspace.md) — workspace crates, desktop modules, Apple/web layers, data flow
-- [docs/wiki.md](docs/wiki.md) — roadmap wiki setup (`scripts/setup-wiki.sh`), `to` workflow, conventions
-- [docs/building.md](docs/building.md) — platform toolchains, building, packaging, checks, data paths, releases
-- [docs/usage.md](docs/usage.md) — user guide: shortcuts, import/export, search, markup
-- [docs/mcp.md](docs/mcp.md) — MCP server tools and stability guarantees
-- [docs/sync.md](docs/sync.md) — self-hosted sync server (`flowie-server`), browser sync, iCloud/CloudKit
-- [docs/versioning.md](docs/versioning.md) — SemVer, SQLite migrations, package/wire/MCP compatibility
-- [docs/translations.md](docs/translations.md) — UI localization and translation checks
+- [docs/README.md](docs/README.md) — documentation index
+- [docs/guide/usage.md](docs/guide/usage.md) — user guide: shortcuts, import/export, search, markup, data paths
+- [docs/guide/sync.md](docs/guide/sync.md) — self-hosted sync server (`flowie-server` / Docker GHCR), browser sync, iCloud/CloudKit
+- [docs/guide/mcp.md](docs/guide/mcp.md) — MCP server tools and stability guarantees
+- [docs/dev/workspace.md](docs/dev/workspace.md) — workspace crates, desktop modules, Apple/web layers, data flow
+- [docs/dev/building.md](docs/dev/building.md) — platform toolchains, building, running, local checks
+- [docs/dev/releases.md](docs/dev/releases.md) — desktop releases, Docker GHCR image, website deployment, App Store packaging
+- [docs/dev/versioning.md](docs/dev/versioning.md) — SemVer, SQLite migrations, package/wire/MCP compatibility
+- [docs/dev/translations.md](docs/dev/translations.md) — UI localization and translation checks
+- [docs/dev/wiki.md](docs/dev/wiki.md) — roadmap wiki setup (`scripts/setup-wiki.sh`), `to` workflow, conventions
 - [CONTRIBUTING.md](CONTRIBUTING.md) — contributor workflow and licensing

@@ -11,7 +11,7 @@ let project = Project(
             // Like the desktop: the version is the workspace's in Cargo.toml and the build number
             // the git commit count. scripts/package-ios.sh sets both when it archives; these are
             // what Simulator builds show.
-            "MARKETING_VERSION": "1.1.1",
+            "MARKETING_VERSION": "1.1.2",
             "CURRENT_PROJECT_VERSION": "1",
             "DEVELOPMENT_TEAM": "5D26F33GNM",
             "CODE_SIGN_STYLE": "Automatic",
@@ -19,7 +19,7 @@ let project = Project(
             // so Release Simulator builds, which build every architecture, leave Intel out.
             "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "x86_64",
             // Resources/Localizable.xcstrings is kept by hand, its strings marked "manual"
-            // (scripts/format-xcstrings.swift, docs/translations.md). Left on, Xcode's string
+            // (scripts/format-xcstrings.swift, docs/dev/translations.md). Left on, Xcode's string
             // extraction marks FlowieKit's strings, which it doesn't see from here, stale and
             // rewrites the catalog after every build.
             "LOCALIZATION_EXPORT_SUPPORTED": "NO",

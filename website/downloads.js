@@ -4,6 +4,7 @@
 // reached, the link to GitHub Releases already in the table's place stays.
 (function () {
   var REPO = "wesleyel/flowie";
+  var VISIBLE_LIMIT = 5;
   var PACKAGES = [
     { suffix: "-macos.zip", label: "zip" },
     { suffix: "-windows-x64.zip", label: "zip" },
@@ -55,8 +56,9 @@
     [both("Version", "版本"), both("Released", "发布日期"), cell("span", "macOS"), cell("span", "Windows"), cell("span", "Linux")]
       .forEach(function (label) { head.appendChild(cell("th", label)); });
     var body = table.createTBody();
-    releases.forEach(function (r) {
+    releases.forEach(function (r, idx) {
       var row = body.insertRow();
+      if (idx >= VISIBLE_LIMIT) row.className = "is-extra";
       var version = cell("td", link(r.html_url, r.tag_name.replace(/^v/, "")));
       if (r === latest) version.appendChild(cell("span", both("Latest", "最新"))).className = "tag";
       else if (candidate(r)) version.appendChild(cell("span", both("Candidate", "候选版"))).className = "tag muted";
@@ -76,6 +78,31 @@
     });
     box.textContent = "";
     box.appendChild(table);
+    var extraCount = releases.length - VISIBLE_LIMIT;
+    if (extraCount > 0) {
+      box.classList.add("is-collapsed");
+      var more = document.createElement("div");
+      more.className = "versions-more";
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "versions-toggle";
+      btn.setAttribute("aria-expanded", "false");
+      var labelMore = cell("span", both("Show " + extraCount + " older versions", "展开其余 " + extraCount + " 个版本"));
+      var labelLess = cell("span", both("Show fewer versions", "收起其余版本"));
+      labelLess.hidden = true;
+      btn.appendChild(labelMore);
+      btn.appendChild(labelLess);
+      btn.addEventListener("click", function () {
+        var expanded = box.classList.toggle("is-collapsed") === false;
+        btn.setAttribute("aria-expanded", String(expanded));
+        labelMore.hidden = expanded;
+        labelLess.hidden = !expanded;
+      });
+      more.appendChild(btn);
+      box.appendChild(more);
+    } else {
+      box.classList.remove("is-collapsed");
+    }
   }
 
   document.addEventListener("DOMContentLoaded", function () {

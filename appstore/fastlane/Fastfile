@@ -388,7 +388,7 @@ platform :mac do
 end
 
 # The iOS app ships under the same App Store record (Universal Purchase), with its own listing in
-# ios/. Its build and upload are scripts/package-ios.sh --upload (see docs/building.md); these
+# ios/. Its build and upload are scripts/package-ios.sh --upload (see docs/dev/releases.md); these
 # lanes push the text and the screenshots (scripts/ios-screenshots.py), check the listing and
 # submit the uploaded build.
 platform :ios do

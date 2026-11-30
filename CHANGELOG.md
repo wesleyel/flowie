@@ -10,9 +10,17 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-11-30
+
+### Changed
+
+- **Self-hosted sync (Docker / GHCR)**: publish prebuilt multi-architecture `flowie-server` images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry and default `docker-compose.yml` to the GHCR image.
+- **Documentation & website**: reorganized user and developer documentation and refreshed the README and website.
+
 ### Fixed
 
-- **Browser IME (Chinese / CJK input)**: fixed a duplicate first Latin character before composition (`keyCode === 229` on initial `keydown`) and moved the hidden `<textarea>` to follow the active caret so the IME candidate window appears beside the text instead of at the top-left corner.
+- **Browser IME (Chinese / CJK input)**: fixed a duplicate first Latin character before composition and positioned the IME candidate window at the active caret.
+- **macOS packaging**: enabled Developer ID signing and Apple notarization in the release workflow.
 
 ## [1.1.1] - 2026-11-29
 
@@ -281,7 +289,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/wesleyel/flowie/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/wesleyel/flowie/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...v1.1.0
 [1.1.0-rc.2]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.1...v1.1.0-rc.2

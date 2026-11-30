@@ -10,6 +10,11 @@ COPY third_party ./third_party
 RUN cargo build --release --locked -p flowie-server
 
 FROM debian:bookworm-slim AS runtime
+LABEL org.opencontainers.image.title="flowie-server" \
+      org.opencontainers.image.description="Self-hosted sync server for Flowie" \
+      org.opencontainers.image.source="https://github.com/wesleyel/flowie" \
+      org.opencontainers.image.licenses="GPL-3.0-or-later"
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \

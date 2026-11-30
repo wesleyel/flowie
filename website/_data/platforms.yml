@@ -1,24 +1,27 @@
 # Home page platform cards (#platforms). `icon` picks a glyph in _includes/icon.html;
-# `native` cards show the App Store price, the others are free previews.
+# `kind` selects the badge label key in i18n.yml (stable, preview, container).
 - icon: laptop
-  native: true
-  en: { name: Mac, req: "macOS 13 or later. Apple silicon and Intel.", how: "App Store · %price%" }
-  zh: { name: Mac, req: "macOS 13 或更高版本，Apple 芯片和 Intel。", how: "App Store · %price%" }
-- icon: smartphone
-  native: true
-  en: { name: iPhone, req: "iOS 26 or later.", how: "App Store · %price%" }
-  zh: { name: iPhone, req: "iOS 26 或更高版本。", how: "App Store · %price%" }
-- icon: tablet
-  native: true
-  en: { name: iPad, req: "iPadOS 26 or later.", how: "App Store · %price%" }
-  zh: { name: iPad, req: "iPadOS 26 或更高版本。", how: "App Store · %price%" }
-- icon: monitor
-  en: { name: Windows, req: "Windows 10 or 11, x64.", how: "GitHub · Free" }
-  zh: { name: Windows, req: "Windows 10 或 11，x64。", how: "GitHub · 免费" }
-- icon: terminal
-  en: { name: Linux, req: "x86_64, glibc 2.35 or later.", how: "GitHub · Free" }
-  zh: { name: Linux, req: "x86_64，glibc 2.35 或更新。", how: "GitHub · 免费" }
+  kind: stable
+  url: /download.html#macos
+  en: { name: macOS, req: "macOS 13 or later. Universal (Apple silicon & Intel).", how: "GitHub · Homebrew" }
+  zh: { name: macOS, req: "macOS 13 或更高版本，通用版（Apple 芯片和 Intel）。", how: "GitHub · Homebrew" }
 - icon: globe
+  kind: preview
   url: /app/
-  en: { name: Web, req: "Runs in your browser.", how: "Open in browser · Free" }
-  zh: { name: 网页, req: "在浏览器中运行。", how: "在浏览器中打开 · 免费" }
+  en: { name: Web, req: "Runs in your browser with local OPFS & offline PWA.", how: "Open in browser" }
+  zh: { name: 网页版, req: "直接在浏览器运行，基于本地 OPFS 存储并支持离线 PWA。", how: "在浏览器中打开" }
+- icon: monitor
+  kind: preview
+  url: /download.html#windows
+  en: { name: Windows, req: "Windows 10 or 11, x64 portable zip.", how: "GitHub Releases" }
+  zh: { name: Windows, req: "Windows 10 或 11，x64 便携压缩包。", how: "GitHub Releases" }
+- icon: terminal
+  kind: preview
+  url: /download.html#linux
+  en: { name: Linux, req: "x86_64, glibc 2.35+ (AppImage & tar.gz).", how: "GitHub Releases" }
+  zh: { name: Linux, req: "x86_64，glibc 2.35 及更新（AppImage 与 tar.gz）。", how: "GitHub Releases" }
+- icon: box
+  kind: container
+  url: /download.html#docker
+  en: { name: Sync Server, req: "Self-hosted flowie-server (linux/amd64 & arm64).", how: "Docker (GHCR)" }
+  zh: { name: 同步服务端, req: "自建 flowie-server（linux/amd64 与 arm64）。", how: "Docker (GHCR)" }

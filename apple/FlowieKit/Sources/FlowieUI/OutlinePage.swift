@@ -1272,7 +1272,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     // MARK: Hardware keyboard (§4.4)
 
-    /// The desktop's keys for the row being edited (docs/usage.md), listed in the ⌘ overlay and
+    /// The desktop's keys for the row being edited (docs/guide/usage.md), listed in the ⌘ overlay and
     /// the iPad menu bar. ⌘Z and ⇧⌘Z come from the system's Edit menu, through `pageUndo`.
     private lazy var rowKeyCommands: [UIKeyCommand] = {
         func key(_ title: String, _ input: String, _ flags: UIKeyModifierFlags, _ action: Selector) -> UIKeyCommand {

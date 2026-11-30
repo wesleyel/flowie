@@ -4,27 +4,24 @@ main_class: home
 ---
 {%- comment -%}
 The home page. Every section holds one block per language (site.data.i18n); lang.js shows one.
-Section ids (#features, #platforms, #pricing, #support) are shared by both languages; the
-App Store listing and the app's Help menu link to #support.
+Section ids (#why, #platforms, #features, #docs, #support) are shared by both languages;
+the app's Help menu links to #support.
 {%- endcomment -%}
-{%- assign home = '/' | relative_url -%}
-{%- assign early = false -%}{%- if site.price_later != "" -%}{%- assign early = true -%}{%- endif -%}
 
 <section class="hero">
   <div class="container">
     {%- for pair in site.data.i18n %}{% assign t = pair[1] %}
     <div class="hero-copy" lang="{{ t.lang }}">
       <img class="app-icon" src="{{ '/images/icon.png' | relative_url }}" width="96" height="96" alt="">
-      {%- if early %}
-      <a class="pill" href="#pricing"><span class="tag-promo">{{ t.early_bird }}</span>{{ t.pill | replace: '%price%', site.price | replace: '%later%', site.price_later }} {% include icon.html name='arrow' %}</a>
-      {%- endif %}
+      <a class="pill" href="{{ site.github_url }}"><span>{{ t.hero_badge }}</span> {% include icon.html name='arrow' %}</a>
       <h1 class="display-xl">{{ t.headline }}</h1>
       <p class="lede">{{ t.tagline }}</p>
       <div class="cta">
-        <a class="btn btn-primary" href="#pricing">{{ t.buy | replace: '%price%', site.price }}</a>
-        <a class="btn btn-secondary" href="#platforms">{{ t.download_free }} {% include icon.html name='arrow' %}</a>
+        <a class="btn btn-primary" href="{{ '/app/' | relative_url }}">{{ t.try_web }} {% include icon.html name='arrow' %}</a>
+        <a class="btn btn-secondary" href="{{ '/download.html' | relative_url }}">{{ t.download_free }}</a>
+        {% include gh-star.html t=t %}
       </div>
-      <p class="caption fine">{{ t.requirements }}</p>
+      <p class="caption fine">{{ t.requirements }}<br>{{ t.requirements_store }}</p>
     </div>
     {%- endfor %}
   </div>
@@ -37,7 +34,41 @@ App Store listing and the app's Help menu link to #support.
   {%- endfor %}
 </section>
 
-<section class="section subtle" id="platforms">
+<section class="section subtle" id="why">
+  <div class="container">
+    {%- for pair in site.data.i18n %}{% assign t = pair[1] %}
+    <div class="block" lang="{{ t.lang }}">
+      <div class="section-head">
+        <span class="eyebrow">{{ t.why_eyebrow }}</span>
+        <h2 class="display-l">{{ t.why_title }}</h2>
+        <p class="lede">{{ t.why_lede }}</p>
+      </div>
+      <div class="why-grid">
+        {%- for item in t.why_items %}
+        <article class="why-card">
+          <span class="icon-chip">{% include icon.html name=item.icon %}</span>
+          <h3>{{ item.title }}</h3>
+          <p>{{ item.text }}</p>
+        </article>
+        {%- endfor %}
+      </div>
+      <div class="bench-box">
+        <p class="caption bench-caption">{{ t.bench_caption }}</p>
+        <div class="bench-grid">
+          {%- for b in t.bench_items %}
+          <div class="bench-stat">
+            <span class="bench-val">{{ b.value }}</span>
+            <span class="bench-label">{{ b.label }}</span>
+          </div>
+          {%- endfor %}
+        </div>
+      </div>
+    </div>
+    {%- endfor %}
+  </div>
+</section>
+
+<section class="section" id="platforms">
   <div class="container">
     {%- for pair in site.data.i18n %}{% assign k = pair[0] %}{% assign t = pair[1] %}
     <div class="block" lang="{{ t.lang }}">
@@ -51,17 +82,27 @@ App Store listing and the app's Help menu link to #support.
         <article class="platform">
           {% include icon.html name=p.icon class='glyph' %}
           <div><h3>{{ c.name }}</h3><p>{{ c.req }}</p></div>
-          <div class="how"><span>{% if p.url %}<a href="{{ p.url | relative_url }}">{{ c.how | replace: '%price%', site.price }}</a>{% else %}{{ c.how | replace: '%price%', site.price }}{% endif %}</span><span class="chip{% if p.native %} brand{% endif %}">{% if p.native %}{{ t.native }}{% else %}{{ t.preview }}{% endif %}</span></div>
+          <div class="how">
+            <span><a href="{{ p.url | relative_url }}">{{ c.how }}</a></span>
+            <span class="chip{% if p.kind == 'stable' %} brand{% endif %}">{{ t[p.kind] }}</span>
+          </div>
         </article>
         {%- endfor %}
       </div>
       <p class="caption center" style="margin-top: var(--space-5)">{{ t.brew_note }} <code>brew install --cask wesleyel/tap/flowie</code></p>
+      <div class="store-note">
+        <div class="store-note-head">
+          <span class="chip">{{ t.store_note_badge }}</span>
+          <strong>{{ t.store_note_title }}</strong>
+        </div>
+        <p>{{ t.store_note_text }}</p>
+      </div>
     </div>
     {%- endfor %}
   </div>
 </section>
 
-<section class="section" id="features">
+<section class="section subtle" id="features">
   <div class="container">
     {%- for pair in site.data.i18n %}{% assign k = pair[0] %}{% assign t = pair[1] %}
     <div class="block" lang="{{ t.lang }}">
@@ -88,51 +129,41 @@ App Store listing and the app's Help menu link to #support.
   </div>
 </section>
 
-<section class="section subtle" id="pricing">
+<section class="section" id="docs">
   <div class="container">
     {%- for pair in site.data.i18n %}{% assign t = pair[1] %}
     <div class="block" lang="{{ t.lang }}">
       <div class="section-head">
-        <span class="eyebrow">{{ t.pricing_eyebrow }}</span>
-        <h2 class="display-l">{{ t.pricing_title }}</h2>
-        <p class="lede">{{ t.pricing_lede }}</p>
+        <span class="eyebrow">{{ t.docs_eyebrow }}</span>
+        <h2 class="display-l">{{ t.docs_title }}</h2>
+        <p class="lede">{{ t.docs_lede }}</p>
       </div>
-      <div class="pricing">
-        <article class="price-card">
-          <div class="plan"><h3>{{ t.free_title }}</h3><span class="chip">GPL-3.0</span></div>
-          <p class="for">{{ t.free_for }}</p>
-          <div class="price-row"><span class="price">{{ t.free_price }}</span></div>
-          <p class="price-note">{{ t.free_note }}</p>
-          <ul class="price-list">
-            {%- for item in t.free_items %}
-            <li>{% include icon.html name='check' %}<span>{{ item }}</span></li>
-            {%- endfor %}
-          </ul>
-          <a class="btn btn-secondary" href="{{ '/download.html' | relative_url }}">{% include icon.html name='github' %}{{ t.free_button }}</a>
-          <p class="alt">{{ t.free_alt }} {% include gh-star.html t=t %}</p>
+      <div class="docs-grid">
+        {%- for d in t.docs_cards %}
+        <article class="doc-card">
+          <h3>{{ d.title }}</h3>
+          <p>{{ d.text }}</p>
+          <a class="doc-link" href="{{ d.url }}">{{ d.link_text }} {% include icon.html name='arrow' %}</a>
         </article>
-        <article class="price-card featured">
-          <div class="plan"><h3>{{ t.app_title }}</h3>{% if early %}<span class="promo-tag">{{ t.early_bird }}</span>{% endif %}</div>
-          <p class="for">{{ t.app_for }}</p>
-          <div class="price-row"><span class="price">{{ site.price }}</span>{% if early %}<s class="price-was">{{ site.price_later }}</s>{% endif %}</div>
-          {%- if early %}
-          <p class="price-note">{{ t.app_note | replace: '%later%', site.price_later }}</p>
-          {%- endif %}
-          <ul class="price-list">
-            {%- for item in t.app_items %}
-            <li>{% include icon.html name='check' %}<span>{{ item }}</span></li>
-            {%- endfor %}
-          </ul>
-          <a class="btn btn-primary" href="{{ site.app_store_url }}">{{ t.app_button }}</a>
-          <p class="alt">{{ t.app_alt }}</p>
-        </article>
+        {%- endfor %}
+      </div>
+      <div class="snippets-wrap">
+        <h3>{{ t.snippets_title }}</h3>
+        <div class="snippets-grid">
+          {%- for s in t.snippets %}
+          <div class="snippet-card">
+            <span class="snippet-label">{{ s.label }}</span>
+            <pre><code>{{ s.code | strip }}</code></pre>
+          </div>
+          {%- endfor %}
+        </div>
       </div>
     </div>
     {%- endfor %}
   </div>
 </section>
 
-<section class="section" id="support">
+<section class="section subtle" id="support">
   <div class="container">
     {%- for pair in site.data.i18n %}{% assign k = pair[0] %}{% assign t = pair[1] %}{% assign s = site.data.support[k] %}
     <div class="block" lang="{{ t.lang }}">
@@ -145,7 +176,7 @@ App Store listing and the app's Help menu link to #support.
         {%- for item in s.faq %}
         <details{% if forloop.first %} open{% endif %}>
           <summary>{{ item.q }}</summary>
-          <p>{{ item.a | replace: '%price%', site.price | replace: '%later%', site.price_later }}</p>
+          <p>{{ item.a }}</p>
         </details>
         {%- endfor %}
       </div>
@@ -159,11 +190,9 @@ App Store listing and the app's Help menu link to #support.
     {%- for pair in site.data.i18n %}{% assign t = pair[1] %}
     <div class="block" lang="{{ t.lang }}">
       <h2 class="display-l">{{ t.cta_title }}</h2>
-      {%- if early %}
-      <p class="lede">{{ t.cta_lede | replace: '%price%', site.price }}</p>
-      {%- endif %}
+      <p class="lede">{{ t.cta_lede }}</p>
       <div class="cta">
-        <a class="btn btn-primary" href="{{ site.app_store_url }}">{{ t.buy | replace: '%price%', site.price }}</a>
+        <a class="btn btn-primary" href="{{ '/app/' | relative_url }}">{{ t.try_web }} {% include icon.html name='arrow' %}</a>
         <a class="btn btn-secondary" href="{{ '/download.html' | relative_url }}">{{ t.download_free }}</a>
         {% include gh-star.html t=t %}
       </div>

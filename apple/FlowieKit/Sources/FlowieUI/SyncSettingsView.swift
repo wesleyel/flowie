@@ -1,7 +1,7 @@
 import SwiftUI
 import FlowieFFI
 
-/// Sync with a self-hosted server: its address and this device's token (docs/sync.md).
+/// Sync with a self-hosted server: its address and this device's token (docs/guide/sync.md).
 public struct SyncSettingsView: View {
     @ObservedObject var store: OutlineStore
     @AppStorage("sync.server") private var server = ""

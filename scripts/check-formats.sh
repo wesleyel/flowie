@@ -21,7 +21,7 @@ import tomllib
 from pathlib import Path
 
 FORMATS_DIR = "crates/flowie-core/src/store/formats"
-# Frozen at 1.0 (docs/versioning.md); the oldest snapshot must be this one.
+# Frozen at 1.0 (docs/dev/versioning.md); the oldest snapshot must be this one.
 BASELINE = 5
 # Releases from 1.0 on that predate formats/ all shipped the baseline format.
 FORMAT_BEFORE_SNAPSHOTS = BASELINE

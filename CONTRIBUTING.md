@@ -1,7 +1,7 @@
 # Contributing to Flowie
 
 Bug reports, ideas and pull requests are welcome. What's planned, and the design notes behind it, are in the
-[roadmap wiki](https://github.com/wesleyel/flowie/wiki) (in Chinese; see [docs/wiki.md](docs/wiki.md) for
+[roadmap wiki](https://github.com/wesleyel/flowie/wiki) (in Chinese; see [docs/dev/wiki.md](docs/dev/wiki.md) for
 its layout and local setup); it's kept by the maintainer, so please bring ideas to
 [Discussions](https://github.com/wesleyel/flowie/discussions) or a feature request.
 
@@ -29,7 +29,7 @@ advisories (`deny.toml`), which also limits which crates may depend on `gpui-kit
 
 ## Project layout
 
-See [docs/workspace.md](docs/workspace.md) for the crate map (`flowie-core`, `flowie-doc`,
+See [docs/dev/workspace.md](docs/dev/workspace.md) for the crate map (`flowie-core`, `flowie-doc`,
 `flowie-sync`, `flowie-server`, `flowie-ffi`, `flowie-cloudkit`, `flowie-wasm`, `flowie-math`,
 `flowie-app`), the `crates/flowie-app/src` module breakdown, `apple/`, `web/`, and the
 edit/commit/render data flow. Keep a feature's state, actions, and rendering together, and avoid

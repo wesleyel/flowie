@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::i18n::t;
 use crate::app::keymap;
-use crate::outline::{CycleContentWidth, Outline};
+use crate::outline::{CycleContentWidth, Outline, LINE_H};
 use crate::settings::ParagraphEnter;
 
 /// How wide the outline's text column may grow: three steps. Narrow and Medium
@@ -58,6 +58,64 @@ impl ContentWidth {
     }
 }
 
+/// Vertical line spacing in the outline: three steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineSpacing {
+    #[default]
+    Normal,
+    Wide,
+    Relaxed,
+}
+
+impl LineSpacing {
+    pub const ALL: [LineSpacing; 3] = [LineSpacing::Normal, LineSpacing::Wide, LineSpacing::Relaxed];
+
+    /// Multiplier on base line heights (`1.0` for Normal).
+    pub fn scale(self) -> f32 {
+        match self {
+            LineSpacing::Normal => 1.0,
+            LineSpacing::Wide => 1.17,
+            LineSpacing::Relaxed => 1.35,
+        }
+    }
+
+    /// Extra vertical padding added to each row's top and bottom (`0.0` for Normal).
+    pub fn extra_row_pad(self) -> f32 {
+        match self {
+            LineSpacing::Normal => 0.0,
+            LineSpacing::Wide => 1.0,
+            LineSpacing::Relaxed => 2.0,
+        }
+    }
+
+    /// Standard body line height in pixels.
+    pub fn line_h(self) -> f32 {
+        self.scale_line_h(LINE_H)
+    }
+
+    /// Scale a base line height (rounded to whole pixels for crisp alignment).
+    pub fn scale_line_h(self, base: f32) -> f32 {
+        (base * self.scale()).round()
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            LineSpacing::Normal => "normal",
+            LineSpacing::Wide => "wide",
+            LineSpacing::Relaxed => "relaxed",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LineSpacing::Normal => t!("settings.editor.line_spacing.normal"),
+            LineSpacing::Wide => t!("settings.editor.line_spacing.wide"),
+            LineSpacing::Relaxed => t!("settings.editor.line_spacing.relaxed"),
+        }
+    }
+}
+
 impl Outline {
     /// The width of the outline's text column in `window`.
     pub fn content_width(&self, window: &Window) -> f32 {
@@ -85,6 +143,13 @@ impl Outline {
         let width = self.config.content_width.next();
         self.set_content_width(width, cx);
         self.toast(t!("toast.content_width", width = width.label()));
+    }
+
+    pub fn set_line_spacing(&mut self, spacing: LineSpacing, cx: &mut Context<Self>) {
+        self.config.line_spacing = spacing;
+        self.save_config();
+        self.list.remeasure();
+        cx.notify();
     }
 
     pub(super) fn render_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -127,6 +192,13 @@ impl Outline {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_content_width(w, cx)))
         }));
 
+        let spacing = self.config.line_spacing;
+        let spacings = crate::ui::segmented::track(theme).children(LineSpacing::ALL.into_iter().map(|s| {
+            crate::ui::segmented::segment(theme, SharedString::from(format!("line-spacing-{}", s.id())), s == spacing)
+                .child(s.label())
+                .on_click(cx.listener(move |this, _, _, cx| this.set_line_spacing(s, cx)))
+        }));
+
         let field = |label: &'static str, hint: SharedString, last: bool, control: AnyElement| {
             div()
                 .flex()
@@ -161,8 +233,14 @@ impl Outline {
             .child(field(
                 t!("settings.editor.width.label"),
                 t!("settings.editor.width.hint", shortcut = keymap::hint("content-width", &self.config.keys)).into(),
-                true,
+                false,
                 widths.into_any_element(),
+            ))
+            .child(field(
+                t!("settings.editor.line_spacing.label"),
+                t!("settings.editor.line_spacing.hint").into(),
+                true,
+                spacings.into_any_element(),
             ))
             .into_any_element()
     }
@@ -188,5 +266,20 @@ mod tests {
     fn content_width_defaults_to_medium() {
         let cfg: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(cfg.content_width, ContentWidth::Medium);
+    }
+
+    #[test]
+    fn line_spacing_defaults_to_normal_and_round_trips() {
+        let cfg: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(cfg.line_spacing, LineSpacing::Normal);
+        for (raw, expected) in [("\"normal\"", LineSpacing::Normal), ("\"wide\"", LineSpacing::Wide), ("\"relaxed\"", LineSpacing::Relaxed)]
+        {
+            let parsed: LineSpacing = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
+        assert_eq!(LineSpacing::Normal.line_h(), LINE_H);
+        assert!(LineSpacing::Wide.line_h() > LineSpacing::Normal.line_h());
+        assert!(LineSpacing::Relaxed.line_h() > LineSpacing::Wide.line_h());
     }
 }

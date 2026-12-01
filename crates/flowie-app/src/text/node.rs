@@ -9,7 +9,7 @@ use super::{
     rich::{self, Click, Piece, Style},
 };
 use crate::app::i18n::t;
-use crate::outline::{Field, Outline, Target, FONT_SIZE, LINE_H};
+use crate::outline::{row_metrics_with, Field, Outline, Target, FONT_SIZE, LINE_H, NOTE_FONT_SIZE, NOTE_LINE_H};
 use crate::overlays::popover::PopoverKind;
 
 /// KaTeX glyphs look small next to the UI font at the same size.
@@ -176,6 +176,13 @@ impl Outline {
         if note || (kind == BlockKind::Quote && !completed) {
             color = self.theme.muted;
         }
+        let spacing = if temporary { crate::settings::LineSpacing::Normal } else { self.config.line_spacing };
+        let (_, line_h) = if note {
+            (NOTE_FONT_SIZE, spacing.scale_line_h(NOTE_LINE_H))
+        } else {
+            let (fs, lh, _) = row_metrics_with(kind, spacing);
+            (fs, lh)
+        };
         let editing = self.edit.as_ref().is_some_and(|e| e.target == target);
         let terms = if temporary { Vec::new() } else { self.highlight_terms.clone() };
         let code = !note && kind == BlockKind::Code;
@@ -231,7 +238,7 @@ impl Outline {
                 // Empty bullet: keep the line height so it is clickable.
                 return div()
                     .w_full()
-                    .h(px(if note { 0. } else { LINE_H }))
+                    .h(px(if note { 0. } else { line_h }))
                     .cursor_text()
                     .on_mouse_down(
                         MouseButton::Left,

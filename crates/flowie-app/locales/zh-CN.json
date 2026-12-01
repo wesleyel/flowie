@@ -157,6 +157,13 @@
         "narrow": "窄",
         "medium": "适中",
         "full": "全宽"
+      },
+      "line_spacing": {
+        "label": "行距",
+        "hint": "调整大纲文字的行高与行间留白。",
+        "normal": "正常",
+        "wide": "较宽",
+        "relaxed": "宽松"
       }
     },
     "general": {

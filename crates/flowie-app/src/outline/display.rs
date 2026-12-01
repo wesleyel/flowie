@@ -156,8 +156,10 @@ impl Outline {
     /// `HeightMap` takes over). Reuses cached heights when available and samples
     /// at most `HINT_SAMPLE` rows so bulk refreshes stay O(1).
     pub fn row_height_hint(&self, rows: &[DisplayRow]) -> gpui::Pixels {
+        let spacing = self.config.line_spacing;
+        let base_row = spacing.line_h() + 6.0 + 2.0 * spacing.extra_row_pad();
         if rows.is_empty() {
-            return px(super::LINE_H + 6.0);
+            return px(base_row);
         }
         let tree = &self.ws.tree;
         // The text column's width: the list's (or a typical window's before the
@@ -165,6 +167,8 @@ impl Outline {
         let list_w = f32::from(self.list.viewport_bounds().size.width);
         let list_w = if list_w > 0. { list_w } else { 900. };
         let column = self.config.content_width.max_px().map_or(list_w, |max| list_w.min(max));
+        let bottom_pad = 3.0 + spacing.extra_row_pad();
+        let note_line_h = spacing.scale_line_h(super::NOTE_LINE_H);
         let (mut total, mut count) = (0.0f32, 0usize);
         for ix in sample_indices(rows.len(), HINT_SAMPLE) {
             let d = rows[ix];
@@ -178,17 +182,17 @@ impl Outline {
             }
             let Some(node) = tree.get(d.row.id) else { continue };
             let src = tree.node(tree.source(d.row.id));
-            let (font_size, line_h, top_pad) = super::row_metrics(node.kind);
+            let (font_size, line_h, top_pad) = super::row_metrics_with(node.kind, spacing);
             // About half an em per character of the system font.
             let text_w = column - 2. * super::PAD_X - d.row.depth as f32 * super::INDENT - 24.;
             let per_line = (text_w / (font_size * 0.5)).max(20.);
             let lines = (src.text.chars().count() as f32 / per_line).ceil().max(1.);
-            let note = if src.note.is_empty() { 0.0 } else { 20.0 };
+            let note = if src.note.is_empty() { 0.0 } else { note_line_h };
             let image = self.row_image(d.row.id).map_or(0.0, |(_, info)| Self::image_box(info).1 + 6.0);
-            total += line_h * lines + top_pad + 3.0 + note + image;
+            total += line_h * lines + top_pad + bottom_pad + note + image;
             count += 1;
         }
-        px(if count == 0 { super::LINE_H + 6.0 } else { total / count as f32 })
+        px(if count == 0 { base_row } else { total / count as f32 })
     }
 
     /// Called each frame while animating: drop rows that finished leaving.

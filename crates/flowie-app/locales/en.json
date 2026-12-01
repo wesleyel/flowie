@@ -190,6 +190,13 @@
         "narrow": "Narrow",
         "medium": "Medium",
         "full": "Full"
+      },
+      "line_spacing": {
+        "label": "Line spacing",
+        "hint": "Adjust the line height and vertical breathing room between rows.",
+        "normal": "Normal",
+        "wide": "Wide",
+        "relaxed": "Relaxed"
       }
     },
     "general": {

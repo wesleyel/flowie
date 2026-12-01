@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Line spacing**: added a **Line spacing** setting in Settings → Editor with **Normal**, **Wide**, and **Relaxed** options.
+
 ### Changed
 
 - **Settings → Editor**: moved **Content width** from Appearance into the Editor tab, and replaced the wide segmented bar for **Enter in paragraph** with a compact toggle switch and live status label.

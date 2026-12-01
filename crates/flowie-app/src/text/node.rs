@@ -2,14 +2,14 @@
 
 use flowie_core::{markup, BlockKind, NodeId, ROOT};
 use flowie_math::math;
-use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, StyledText, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, StyledText, Window};
 
 use super::{
     editor::caret_index_for_position,
     rich::{self, Click, Piece, Style},
 };
 use crate::app::i18n::t;
-use crate::outline::{row_metrics_with, Field, Outline, Target, FONT_SIZE, LINE_H, NOTE_FONT_SIZE, NOTE_LINE_H};
+use crate::outline::{row_metrics_with, Field, Outline, Target, FONT_SIZE, NOTE_FONT_SIZE, NOTE_LINE_H};
 use crate::overlays::popover::PopoverKind;
 
 /// KaTeX glyphs look small next to the UI font at the same size.
@@ -177,7 +177,7 @@ impl Outline {
             color = self.theme.muted;
         }
         let spacing = if temporary { crate::settings::LineSpacing::Normal } else { self.config.line_spacing };
-        let (_, line_h) = if note {
+        let (font_size, line_h) = if note {
             (NOTE_FONT_SIZE, spacing.scale_line_h(NOTE_LINE_H))
         } else {
             let (fs, lh, _) = row_metrics_with(kind, spacing);
@@ -285,12 +285,25 @@ impl Outline {
         }
 
         // Mixed text and math: lay out tokens in a wrapping flex row.
-        let fs = px(FONT_SIZE);
-        let text_style = window.text_style();
-        let font_id = window.text_system().resolve_font(&text_style.font());
-        let ascent = window.text_system().ascent(font_id, fs);
-        let descent = window.text_system().descent(font_id, fs);
-        let base_from_bottom = (px(LINE_H) - (ascent + descent)) / 2. + descent;
+        // Shape a reference run so ascent/descent match StyledText's paint_line
+        // convention (positive descent on all platforms, unlike FontMetrics::descent
+        // which is negative on macOS).
+        let fs = px(font_size);
+        let line_h_px = px(line_h);
+        let ref_run =
+            gpui::TextRun { len: 1, font: style.font.clone(), color, background_color: None, underline: None, strikethrough: None };
+        let ref_line = window.text_system().layout_line(" ", fs, &[ref_run], None);
+        let base_from_bottom = (line_h_px - ref_line.ascent - ref_line.descent) / 2. + ref_line.descent;
+        let mfs = font_size * MATH_SCALE;
+        let extra_depth = pieces
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Math { source, display: false } => {
+                    flowie_math::layout(source, false).ok().map(|l| (px(l.depth * mfs) - base_from_bottom).max(px(0.)))
+                }
+                _ => None,
+            })
+            .fold(px(0.), Pixels::max);
         let mut children: Vec<AnyElement> = Vec::new();
         for piece in pieces {
             match piece {
@@ -308,7 +321,7 @@ impl Outline {
                         children.push(
                             div()
                                 .id((if note { "note-token" } else { "row-token" }, id.as_usize() ^ start))
-                                .h(px(LINE_H))
+                                .pb(extra_depth)
                                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                                     let link = match hover.0.index_for_position(ev.position) {
                                         Ok(i) if !temporary => link_target(&hover.1, start + i),
@@ -338,20 +351,20 @@ impl Outline {
                                         this.press_text(id, target, raw_ix, click, ev, window, cx);
                                     }),
                                 )
-                                .child(styled)
+                                .child(div().h(line_h_px).child(styled))
                                 .into_any_element(),
                         );
                     }
                 }
                 Piece::Math { source, display } => {
-                    let layout = flowie_math::layout(&source, display);
-                    let mfs = FONT_SIZE * MATH_SCALE;
-                    let depth = layout.as_ref().map(|l| px(l.depth * mfs)).unwrap_or(px(0.));
-                    let pad = (base_from_bottom - depth).max(px(0.));
-                    let el = math(source, display).font_size(px(mfs)).color(color);
+                    let el = math(source.clone(), display).font_size(px(mfs)).color(color);
                     if display {
                         children.push(div().w_full().flex().justify_center().py_1().child(el).into_any_element());
                     } else {
+                        let pad = match flowie_math::layout(&source, false) {
+                            Ok(layout) => (base_from_bottom + extra_depth - px(layout.depth * mfs)).max(px(0.)),
+                            Err(_) => extra_depth,
+                        };
                         children.push(div().pb(pad).px(px(1.)).child(el).into_any_element());
                     }
                 }
@@ -359,6 +372,8 @@ impl Outline {
         }
         div()
             .w_full()
+            .text_size(fs)
+            .line_height(line_h_px)
             .flex()
             .flex_wrap()
             .items_end()

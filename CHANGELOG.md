@@ -22,6 +22,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Fixed
 
+- **Inline math baseline**: aligned inline KaTeX formulas with surrounding text baselines (fixing the negative `FontMetrics::descent` sign mismatch on macOS, respecting block/note font sizes and line spacing, and padding deep formulas such as fractions).
 - **iOS page toolbar**: capped visible top-right toolbar buttons in compact widths (`3` on top-level tabs, `1` on inline sub-pages) and truncated compact inline titles in `.principal` instead of letting long titles crush trailing items into a nested system overflow `…` menu, keeping unpinned/overflowed actions inside Flowie's own `…` menu and applying toolbar changes immediately without reopening the page.
 
 ## [1.1.2] - 2026-11-30

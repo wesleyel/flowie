@@ -111,6 +111,34 @@ pub fn backspace_at_start(tree: &mut Tree, id: NodeId, prev: Option<NodeId>, zoo
     Some(Caret { node: prev, offset })
 }
 
+/// Move the text at and after `at` in row `id` into the start of its note (when pressing
+/// Shift+Enter in the middle of a row's text). Strips one adjacent newline at the split point
+/// so multiline paragraphs don't leave an extra blank line on either side.
+/// Returns `true` if the node changed.
+pub fn split_to_note(tree: &mut Tree, id: NodeId, at: usize) -> bool {
+    let src = tree.source(id);
+    let node = tree.node(src);
+    let text = node.text.clone();
+    let at = floor_boundary(&text, at);
+    if at >= text.len() {
+        return false;
+    }
+    let (head, tail) = text.split_at(at);
+    let head = head.strip_suffix('\n').unwrap_or(head);
+    let tail = tail.strip_prefix('\n').unwrap_or(tail);
+    let old_note = node.note.clone();
+    let new_note = if old_note.is_empty() {
+        tail.to_string()
+    } else if tail.is_empty() {
+        old_note
+    } else {
+        format!("{tail}\n{old_note}")
+    };
+    tree.set_text(src, head);
+    tree.set_note(src, &new_note);
+    true
+}
+
 /// The largest char boundary of `text` at or before `at`.
 fn floor_boundary(text: &str, at: usize) -> usize {
     let mut at = at.min(text.len());
@@ -450,5 +478,42 @@ mod tests {
         assert_eq!(ws.tree.node(a).text, "hello");
         assert_eq!(ws.tree.node(caret.node).kind, BlockKind::Paragraph);
         assert_eq!(ws.tree.node(caret.node).text, "");
+    }
+
+    #[test]
+    fn split_to_note_moves_trailing_text_and_handles_existing_note_and_newlines() {
+        let mut ws = ws();
+        let a = ws.tree.create_at(ROOT, 0, "hello world");
+        ws.commit_with_imports(None, None, None);
+
+        // At the end: nothing moves.
+        assert!(!split_to_note(&mut ws.tree, a, 11));
+        assert_eq!(ws.tree.node(a).text, "hello world");
+        assert_eq!(ws.tree.node(a).note, "");
+
+        // In the middle: trailing text moves into the empty note.
+        assert!(split_to_note(&mut ws.tree, a, 5));
+        assert_eq!(ws.tree.node(a).text, "hello");
+        assert_eq!(ws.tree.node(a).note, " world");
+
+        // Existing note: new tail goes before it on a new line.
+        ws.tree.set_text(a, "first second");
+        ws.tree.set_note(a, "existing");
+        assert!(split_to_note(&mut ws.tree, a, 6));
+        assert_eq!(ws.tree.node(a).text, "first ");
+        assert_eq!(ws.tree.node(a).note, "second\nexisting");
+
+        // Multiline paragraph: strips the newline at the split boundary.
+        ws.tree.set_text(a, "line1\nline2");
+        ws.tree.set_note(a, "");
+        assert!(split_to_note(&mut ws.tree, a, 5));
+        assert_eq!(ws.tree.node(a).text, "line1");
+        assert_eq!(ws.tree.node(a).note, "line2");
+
+        ws.tree.set_text(a, "line1\nline2");
+        ws.tree.set_note(a, "");
+        assert!(split_to_note(&mut ws.tree, a, 6));
+        assert_eq!(ws.tree.node(a).text, "line1");
+        assert_eq!(ws.tree.node(a).note, "line2");
     }
 }

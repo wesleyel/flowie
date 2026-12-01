@@ -12,6 +12,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Changed
 
+- **Settings → Editor**: moved **Content width** from Appearance into the Editor tab, and replaced the wide segmented bar for **Enter in paragraph** with a compact toggle switch and live status label.
 - **Shift+Enter to note**: pressing `Shift+Enter` in the middle of a bullet or paragraph now moves the text after the caret into the start of its note (stripping an adjacent line break in multiline paragraphs), instead of leaving it behind in the body.
 - **iOS Customize Toolbar**: replaced toggle switches with a two-section drag-and-drop list (**Top-Right Toolbar** and **Always in … Menu**) so buttons can be prioritized by order or kept in the `…` menu, and distinguished active states with distinct icons for Reading Mode (`book` / `book.fill`), Star (`star` / `star.fill`), Hide Completed (`checklist` / `eye.slash`), and Two Panes (`rectangle.split.2x1` / `rectangle.split.2x1.fill`).
 

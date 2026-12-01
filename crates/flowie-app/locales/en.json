@@ -183,6 +183,13 @@
           "newline": "First Enter inserts a line break inside the paragraph; pressing Enter again on the new empty line creates the next paragraph.",
           "split": "Enter immediately splits the paragraph and creates the next paragraph."
         }
+      },
+      "width": {
+        "label": "Content width",
+        "hint": "How wide the outline's text can grow in a wide window. {shortcut} switches between them.",
+        "narrow": "Narrow",
+        "medium": "Medium",
+        "full": "Full"
       }
     },
     "general": {
@@ -245,13 +252,6 @@
         "orange": "Orange",
         "pink": "Pink",
         "graphite": "Graphite"
-      },
-      "width": {
-        "label": "Content width",
-        "hint": "How wide the outline's text can grow in a wide window. {shortcut} switches between them.",
-        "narrow": "Narrow",
-        "medium": "Medium",
-        "full": "Full"
       },
       "language": {
         "label": "Language",

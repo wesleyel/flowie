@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::app::i18n::t;
 use crate::outline::{OpenSettings, Outline};
 
-pub(crate) use appearance::{ContentWidth, ThemeMode};
+pub(crate) use appearance::ThemeMode;
+pub(crate) use editor::ContentWidth;
 pub(crate) use flowie_doc::keys::ParagraphEnter;
 pub(crate) use general::{decide_close, Author, CloseAction, CloseDecision};
 use shortcuts::Recording;

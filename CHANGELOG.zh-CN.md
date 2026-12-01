@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-01
+
 ### 新增
 
 - **行距设置**：在「设置 → 编辑器」中新增「行距」选项，支持在**正常**、**较宽**与**宽松**三档之间切换。
@@ -300,7 +302,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/wesleyel/flowie/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/wesleyel/flowie/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/wesleyel/flowie/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...v1.1.0

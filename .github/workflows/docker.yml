@@ -141,7 +141,7 @@ jobs:
         run: echo "image=${REGISTRY}/$(echo "${GITHUB_REPOSITORY}-server" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Download digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: digests-*
           path: /tmp/digests

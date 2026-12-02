@@ -21,6 +21,7 @@ use crate::platform::desktop::tray::{Tray, TrayEvent, TrayLabels};
 use crate::platform::{self, desktop, Os};
 use crate::services::file_service::FileService;
 use crate::share::{is_package, path_from_url};
+use crate::shell::agent_tools::start_agent;
 use crate::shell::app_shell::AppShell;
 use crate::{agent, Assets};
 
@@ -307,7 +308,7 @@ pub fn run_desktop() {
 
         if let Some(listener) = listener {
             let show_host = host.clone();
-            agent::start(
+            start_agent(
                 listener,
                 shell.clone(),
                 Rc::new(move |cx| {

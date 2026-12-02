@@ -31,7 +31,7 @@ Flowie is a Rust Cargo workspace paired with a Swift package (`apple/`) for iOS 
 - `ui/`: Flowie's visual tokens and low-level helpers (`theme`, `icons`, `scrollbar`, `anim`, `prompt`, `styled`).
 - `overlays/`: floating overlays and modals (`palette`, `context_menu`, `format_menu`, `calendar`, `close_dialog`, `image_preview`).
 - `share/`: `.flowie` package `export` and `import` modals.
-- `agent/`: MCP stdio server (`mcp.rs`), local IPC socket (`ipc.rs`), runtime coordination (`runtime.rs`), and tool handlers (`tools.rs`). See [AI Assistants (MCP)](../guide/mcp.md).
+- `agent/`: MCP stdio server (`mcp.rs`), local IPC socket (`ipc.rs`), and request loop (`runtime.rs`); the outline operations it exposes run on `AppShell` in `shell/agent_tools.rs`. See [AI Assistants (MCP)](../guide/mcp.md).
 - `dev/`: screenshot tooling (`shots.rs`), behind the `screenshots` feature (`scripts/screenshots.py`).
 - `i18n.rs`, `image.rs`, `tutorial.rs`, `lib.rs`, `main.rs`: localization (`t!(…)`), image decoding/caching, built-in tutorial seeding, crate entry exports (`run_desktop` / `start_flowie`), and CLI entry point (`flowie` GUI and `flowie mcp`).
 

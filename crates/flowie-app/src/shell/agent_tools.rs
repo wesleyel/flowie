@@ -1,14 +1,85 @@
-//! Implement the outline operations exposed to agents via `AppShell`.
+//! The outline operations exposed to agents, run on `AppShell`. The socket itself,
+//! which sits below the shell, is `crate::agent`.
 
 use flowie_core::short_id::Lookup;
 use flowie_core::{io, journal, search::today, BlockKind, NodeId, ROOT};
-use gpui::{App, Context};
+use std::rc::Rc;
+
+use gpui::{App, Context, Entity};
 use serde_json::{json, Value};
 
+use crate::agent::{self, Listener};
+use crate::config::AgentMode;
 use crate::pages::node_page::Target;
 use crate::pages::PageRoute;
 use crate::shell::app_shell::AppShell;
 use crate::ui::anim::{self, Channel};
+
+/// Answer agent requests on `listener` for `shell`; `show` opens or focuses the window.
+pub fn start_agent(listener: Listener, shell: Entity<AppShell>, show: Rc<dyn Fn(&mut App)>, cx: &mut App) {
+    agent::start(
+        listener,
+        Rc::new(move |req, cx| {
+            if req.method == agent::APP_ACTIVATE || req.method == agent::APP_OPEN {
+                show(cx);
+                // Only opens the import dialog: nothing changes until the user says so.
+                if let Some(path) =
+                    req.params.get("path").and_then(Value::as_str).map(std::path::Path::new).filter(|p| crate::share::is_package(p))
+                {
+                    shell.update(cx, |s, cx| s.open_package_file(path, cx));
+                }
+                Ok("ok".to_string())
+            } else {
+                shell.update(cx, |s, cx| s.handle_agent(&req.method, &req.params, cx))
+            }
+        }),
+        cx,
+    );
+}
+
+const WRITES: [&str; 8] = ["create", "update", "move", "delete", "journal", "complete", "attach_image", "batch"];
+
+impl AppShell {
+    pub fn handle_agent(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
+        #[cfg(feature = "screenshots")]
+        {
+            if method == "shot.idle" {
+                return self.handle_shot("idle", p, cx);
+            }
+            crate::ui::probe::called();
+            if let Some(m) = method.strip_prefix("shot.") {
+                let result = self.handle_shot(m, p, cx);
+                cx.notify();
+                return result;
+            }
+        }
+        match self.config.read(cx).config().agent {
+            AgentMode::Off => return Err("Agent access is turned off in Flowie → Settings → Agent.".into()),
+            AgentMode::ReadOnly if WRITES.contains(&method) => {
+                return Err("Flowie is in read-only mode for agents. The user can allow edits in Flowie → Settings → Agent.".into())
+            }
+            _ => {}
+        }
+        let result = match method {
+            "current" => Ok(self.agent_current(cx)),
+            "search" => self.agent_search(p, cx),
+            "read" => self.agent_read(p, cx),
+            "starred" => Ok(self.agent_starred(cx)),
+            "open" => self.agent_open(p, cx),
+            "create" => self.agent_create(p, cx),
+            "update" => self.agent_update(p, cx),
+            "complete" => self.agent_complete(p, cx),
+            "move" => self.agent_move(p, cx),
+            "delete" => self.agent_delete(p, cx),
+            "journal" => self.agent_journal(p, cx),
+            "attach_image" => self.agent_attach_image(p, cx),
+            "batch" => self.agent_batch(p, cx),
+            _ => Err(format!("unknown method {method}")),
+        };
+        cx.notify();
+        result
+    }
+}
 
 fn s<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str)

@@ -119,6 +119,7 @@ en:
   docker_ghcr: Docker (GHCR)
   web_app: Browser app (preview)
   app_store: App Store (iPhone & iPad)
+  alternatives: Compare with other outliners
   docs_hub: Docs hub
   user_guide: User guide
   sync_guide: Sync & Docker
@@ -244,6 +245,7 @@ zh:
   docker_ghcr: Docker (GHCR)
   web_app: 浏览器版（预览）
   app_store: App Store（iPhone 与 iPad）
+  alternatives: 与其他大纲工具对比
   docs_hub: 文档总览
   user_guide: 使用指南
   sync_guide: 同步与 Docker

@@ -31,6 +31,7 @@ Key facts:
 
 - [Home]({{ '/' | absolute_url }}): overview, benchmarks, platforms, features, docs, support and FAQ (English and Chinese)
 - [Downloads]({{ '/download.html' | absolute_url }}): desktop packages, App Store, Docker GHCR, and verification
+- [Alternatives]({{ '/alternatives.html' | absolute_url }}): how Flowie compares with Tana, Logseq, 幕布 (Mubu) and Dynalist
 - [Privacy policy]({{ '/privacy.html' | absolute_url }})
 - [Terms of use]({{ '/terms.html' | absolute_url }})
 

@@ -1,5 +1,5 @@
-// The download page's version table: every published release, newest first, with a direct
-// link to each package. Read from GitHub's releases API when the page opens, so a new
+// The download page's version table and client notes. The table lists every published
+// release, newest first, with a direct link to each package. Read from GitHub's releases API when the page opens, so a new
 // release shows up without rebuilding the site. Without script, or if the API can't be
 // reached, the link to GitHub Releases already in the table's place stays.
 (function () {
@@ -110,6 +110,49 @@
       box.classList.remove("is-collapsed");
     }
   }
+
+  // The visitor's system, for opening its install notes: "macos", "ios", "windows", "linux"
+  // or "" (unknown, e.g. Android). iPadOS reports itself as a Mac with a touch screen.
+  function platform() {
+    var ua = navigator.userAgent || "";
+    var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+    if (/iPhone|iPad|iPod/.test(ua) || (/mac/i.test(p) && navigator.maxTouchPoints > 1)) return "ios";
+    if (/mac/i.test(p)) return "macos";
+    if (/win/i.test(p)) return "windows";
+    if (/Android/.test(ua)) return "";
+    if (/linux/i.test(p)) return "linux";
+    return "";
+  }
+
+  // Open one client's notes in both languages: the one the URL names (#macos, …), else the
+  // visitor's own system. Following an in-page link to another client opens that one.
+  function openClient(name, scroll) {
+    var blocks = document.querySelectorAll(".clients details[data-platform]");
+    var shown = null;
+    blocks.forEach(function (d) {
+      if (d.dataset.platform !== name) return;
+      d.open = true;
+      if (!shown && d.offsetParent !== null) shown = d;
+    });
+    if (scroll && shown) shown.scrollIntoView({ block: "start" });
+  }
+
+  function openFromHash(scroll) {
+    var name = (location.hash || "").slice(1);
+    if (name && document.querySelector('.clients details[data-platform="' + name + '"]')) {
+      openClient(name, scroll);
+      return true;
+    }
+    return false;
+  }
+
+  document.addEventListener("DOMContentLoaded", function () {
+    if (!openFromHash(true)) {
+      var own = platform();
+      if (own) openClient(own, false);
+    }
+    window.addEventListener("hashchange", function () { openFromHash(true); });
+  });
 
   document.addEventListener("DOMContentLoaded", function () {
     var box = document.getElementById("versions-table");

@@ -5,51 +5,39 @@ en:
   intro: 'Send questions, bug reports or ideas by opening a <a href="https://github.com/wesleyel/flowie/issues">GitHub issue</a>. <b>Help → Send Feedback…</b> fills in your Flowie version and operating system.'
   faq:
     - q: What is Flowie?
-      a: "Flowie is a fast, keyboard-first outliner written in Rust on GPUI. You can zoom into any bullet, link or mirror it elsewhere, keep a daily journal, and write LaTeX right in your notes."
+      a: "A fast, keyboard-first outliner written in Rust on GPUI. Zoom into any bullet, link or mirror it elsewhere, keep a daily journal, and write LaTeX math (<code>$…$</code>, <code>$$…$$</code>) right in your notes."
     - q: Which platforms does Flowie run on?
-      a: 'Flowie provides open-source builds for macOS 13+ (Apple silicon &amp; Intel), previews for Windows 10/11 x64, Linux x86_64, and the <a href="app/">browser preview</a>, plus a multi-arch Docker image for self-hosted sync. The signed Mac and iOS/iPadOS App Store editions are coming soon. See the <a href="download.html">downloads page</a>.'
-    - q: Where are my notes stored?
-      a: 'Flowie saves your notes in a local SQLite database (or OPFS in the browser) and keeps attached images beside it. See <a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/usage.md#where-data-lives">where Flowie stores its files on each system</a>.'
+      a: 'macOS 13+, iPhone and iPad (<a href="https://apps.apple.com/app/id6835913837">App Store</a>), previews for Windows, Linux and the <a href="app/">browser</a>, and a Docker image for self-hosted sync. The Mac App Store edition is coming soon. See the <a href="download.html">downloads page</a>.'
+    - q: Where are my notes, and how do I back them up?
+      a: 'In a local SQLite database (OPFS in the browser), with images in a folder beside it; <a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/usage.md#where-data-lives">see where</a>. Back up both, or export Markdown, OPML, plain text or a <code>.flowie</code> package from <b>File</b>. Deleted bullets stay in <b>File → Trash</b> for 30 days.'
     - q: Can I sync across devices?
-      a: 'Yes. Desktop and browser builds sync through a self-hosted <a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/sync.md">Flowie server</a> (<code>ghcr.io/wesleyel/flowie-server</code> on Docker or native binary). Native iCloud sync will be available in the upcoming Mac and iOS/iPadOS App Store editions. Flowie works offline either way.'
-    - q: Can Flowie replace Workflowy?
-      a: "If you use Workflowy for nested bullets, mirrors, tags and search, those features are in Flowie too. You can import a Workflowy OPML file directly."
-    - q: Can I write math in my notes?
-      a: "Yes. Type inline <code>$…$</code> or display <code>$$…$$</code> LaTeX; Flowie renders it natively as you type, with a KaTeX-compatible engine."
-    - q: How do I move my notes from Workflowy or another outliner?
-      a: "Export from the other app as OPML or Markdown, then use <b>File → Import…</b>."
-    - q: How do I back up or export?
-      a: "Use the export commands in <b>File</b> to save Markdown, OPML, plain text or a <code>.flowie</code> package. To back up Flowie's data, include the database and its image folder."
-    - q: I deleted something by mistake.
-      a: "Undo the deletion, or open <b>File → Trash</b>. Deleted bullets stay there for 30 days."
+      a: 'Yes. The iPhone and iPad app syncs through iCloud; desktop and browser builds sync through a <a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/sync.md">Flowie server you run yourself</a>. Flowie works offline either way.'
+    - q: Can I bring my notes from another outliner?
+      a: "Yes. Export them as OPML or Markdown, then use <b>File → Import…</b>."
+    - q: Is Flowie right for me, or should I look at something else?
+      a: 'Flowie is a fast, local, keyboard-first outliner. If you want more, try one of these: <a href="https://tana.inc">Tana</a> for structured data with supertags, <a href="https://logseq.com">Logseq</a> for open-source, Markdown-file notes with a knowledge graph, <a href="https://mubu.com">幕布 (Mubu)</a> for outlines that turn into mind maps, or <a href="https://dynalist.io">Dynalist</a> for a hosted outliner with rich formatting. <a href="alternatives.html">See how they compare</a>.'
     - q: How do AI assistants connect?
-      a: 'Enable access in <b>Settings → Agent</b>, then follow the <a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/mcp.md">MCP setup guide</a> to connect your assistant.'
+      a: 'Enable access in <b>Settings → Agent</b>, then follow the <a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/mcp.md">MCP setup guide</a>.'
     - q: Is Flowie free and open source?
-      a: 'Yes. Flowie is free software under the GPL-3.0-or-later. Download it from <a href="https://github.com/wesleyel/flowie/releases/latest">GitHub Releases</a>, install on macOS via <code>brew install --cask wesleyel/tap/flowie</code>, try the <a href="app/">browser preview</a>, or build from source. The signed Mac and iOS/iPadOS App Store editions are currently in preparation (coming soon).'
+      a: 'Yes, under the GPL-3.0-or-later. Get it from <a href="https://github.com/wesleyel/flowie/releases/latest">GitHub Releases</a> or Homebrew (<code>brew install --cask wesleyel/tap/flowie</code>), use the <a href="app/">browser preview</a>, or build it from source.'
 zh:
   heading: 支持
   id: support-zh
   intro: '有问题或建议，可以在 <a href="https://github.com/wesleyel/flowie/issues">GitHub</a> 提交。在应用中选择<b>「帮助 → 发送反馈…」</b>，会自动附上 Flowie 和系统版本。'
   faq:
     - q: Flowie 是什么？
-      a: "Flowie 是一款基于 Rust 和 GPUI 开发的键盘优先大纲笔记。每个条目都能点进去当一页用，支持双向链接、镜像条目、每日日记和原生 LaTeX 数学公式。"
+      a: "一款基于 Rust 和 GPUI 的键盘优先大纲笔记。每个条目都能点进去当一页用，支持双向链接、镜像条目、每日日记，还能直接写 LaTeX 公式（<code>$…$</code>、<code>$$…$$</code>）。"
     - q: Flowie 支持哪些平台？
-      a: 'Flowie 提供 macOS 13+（Apple 芯片和 Intel）开源版、Windows 10/11 x64 预览版、Linux x86_64 预览版、<a href="app/">浏览器预览版</a>，以及用于自建同步的多架构 Docker 镜像。经过签名的 Mac 与 iOS / iPadOS App Store 版本正在准备上线中。详见<a href="download.html">下载页</a>。'
-    - q: 笔记保存在哪里？
-      a: '笔记保存在本地 SQLite 数据库里（浏览器版保存在 OPFS 中），图片放在旁边的文件夹里。<a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/usage.md#where-data-lives">查看各系统的保存位置</a>。'
+      a: 'macOS 13+、iPhone 与 iPad（<a href="https://apps.apple.com/app/id6835913837">App Store</a>），Windows、Linux 和<a href="app/">浏览器</a>预览版，以及用于自建同步的 Docker 镜像。Mac App Store 版待上线。详见<a href="download.html">下载页</a>。'
+    - q: 笔记保存在哪里？怎么备份？
+      a: '保存在本地 SQLite 数据库里（浏览器版在 OPFS 中），图片放在旁边的文件夹，<a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/usage.md#where-data-lives">查看保存位置</a>。备份时两者一起复制，或在<b>「文件」</b>菜单导出 Markdown、OPML、纯文本或 <code>.flowie</code> 分享包。删除的条目会在<b>「文件 → 废纸篓」</b>保留 30 天。'
     - q: 可以在不同设备间同步吗？
-      a: '可以。桌面版和网页版都可以通过自建 <a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/sync.md">Flowie 同步服务器</a>（Docker 镜像 <code>ghcr.io/wesleyel/flowie-server</code> 或源码二进制）同步。原生 iCloud 同步将随待上线的 Mac 和 iOS / iPadOS App Store 版提供。两种方式都支持离线使用。'
-    - q: 可以替代 Workflowy 吗？
-      a: "Flowie 也支持嵌套条目、镜像、标签和搜索。Workflowy 导出的 OPML 可以直接导入。"
-    - q: 能在笔记里写公式吗？
-      a: "可以。输入行内 <code>$…$</code> 或独立 <code>$$…$$</code> LaTeX 公式，Flowie 会用兼容 KaTeX 的引擎在输入时原生渲染。"
-    - q: 如何从 Workflowy 等大纲工具迁移？
-      a: "在原应用中导出 OPML 或 Markdown，然后在 Flowie 中选择<b>「文件 → 导入…」</b>。"
-    - q: 如何备份或导出？
-      a: "在<b>「文件」</b>菜单里可以导出 Markdown、OPML、纯文本或 <code>.flowie</code> 分享包。备份 Flowie 数据时，记得把数据库和旁边的图片文件夹一起备份。"
-    - q: 误删了内容怎么办？
-      a: "可以撤销，也可以打开<b>「文件 → 废纸篓」</b>恢复。删除的条目会保留 30 天。"
+      a: '可以。iPhone 与 iPad 版通过 iCloud 同步；桌面版和网页版通过<a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/sync.md">自建的 Flowie 服务器</a>同步。两种方式都能离线使用。'
+    - q: 能从其他大纲工具迁移过来吗？
+      a: "可以。在原应用中导出 OPML 或 Markdown，然后在 Flowie 中选择<b>「文件 → 导入…」</b>。"
+    - q: Flowie 适合我吗？还有哪些类似工具？
+      a: 'Flowie 专注于快速、本地、键盘优先的大纲笔记。如果你需要更多，也可以看看：<a href="https://tana.inc">Tana</a>（用超级标签组织结构化数据）、<a href="https://logseq.com">Logseq</a>（开源，基于 Markdown 文件和知识图谱）、<a href="https://mubu.com">幕布</a>（大纲一键转思维导图），或 <a href="https://dynalist.io">Dynalist</a>（在线大纲，格式丰富）。<a href="alternatives.html">查看详细对比</a>。'
     - q: 如何连接 AI 助手？
-      a: '在<b>「设置 → Agent」</b>中允许访问，再按 <a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/mcp.md">MCP 配置指南</a>连接助手。'
+      a: '在<b>「设置 → Agent」</b>中允许访问，再按 <a href="https://github.com/wesleyel/flowie/blob/main/docs/guide/mcp.md">MCP 配置指南</a>连接。'
     - q: Flowie 是免费开源的吗？
-      a: '是的。Flowie 是以 GPL-3.0-or-later 授权的自由软件。你可以从 <a href="https://github.com/wesleyel/flowie/releases/latest">GitHub Releases</a> 下载、在 macOS 上用 <code>brew install --cask wesleyel/tap/flowie</code> 安装、直接打开<a href="app/">浏览器版</a>，或自行编译。Mac 与 iOS / iPadOS App Store 签名版目前正在准备上线（待上线）。'
+      a: '是的，以 GPL-3.0-or-later 授权。可以从 <a href="https://github.com/wesleyel/flowie/releases/latest">GitHub Releases</a> 或 Homebrew（<code>brew install --cask wesleyel/tap/flowie</code>）安装，使用<a href="app/">浏览器预览版</a>，或自行编译。'

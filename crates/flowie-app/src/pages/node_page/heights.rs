@@ -359,8 +359,8 @@ impl NodePage {
         }
         let cfg = self.config.read(cx).config().clone();
         let column = cfg.content_width.max_px().map_or(list_w, |max| list_w.min(max));
-        let empty_hint = self.rows.is_empty() && !self.query.is_empty();
-        let mut stale_bounds = self.heights.sync_zoom(self.zoom, empty_hint);
+        let has_header = (self.rows.is_empty() && !self.query.is_empty()) || (self.zoom == ROOT && self.root_title.is_some());
+        let mut stale_bounds = self.heights.sync_zoom(self.zoom, has_header);
         if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != cfg.line_spacing {
             self.heights.column = column;
             self.heights.line_spacing = cfg.line_spacing;
@@ -376,7 +376,7 @@ impl NodePage {
                 self.heights.prune(tree, &self.display_pos);
             }
             let mut values = Vec::with_capacity(self.display.len() + HEAD + 1);
-            values.push(self.heights.header_height(self.zoom, empty_hint));
+            values.push(self.heights.header_height(self.zoom, has_header));
             for ix in 0..self.display.len() {
                 values.push(self.row_height(ix, cfg.line_spacing, window, cx));
             }

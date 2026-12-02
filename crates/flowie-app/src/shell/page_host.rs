@@ -147,6 +147,26 @@ impl PageHost {
         self.node_page.read(cx).zoom
     }
 
+    pub fn active_node_page(&self, cx: &App) -> Option<Entity<NodePage>> {
+        if matches!(self.active.route(cx), PageRoute::Node(_)) {
+            Some(self.node_page.clone())
+        } else {
+            self.active.as_any().downcast_ref::<Entity<WhatsNewPage>>().map(|wn| wn.read(cx).node_page.clone())
+        }
+    }
+
+    pub fn active_session(&self, cx: &App) -> Entity<DocumentSession> {
+        self.active
+            .as_any()
+            .downcast_ref::<Entity<WhatsNewPage>>()
+            .map(|wn| wn.read(cx).session.clone())
+            .unwrap_or_else(|| self.session.clone())
+    }
+
+    pub fn active_zoom(&self, cx: &App) -> NodeId {
+        self.active_node_page(cx).map_or(ROOT, |np| np.read(cx).zoom)
+    }
+
     pub fn is_node_active(&self, cx: &App) -> bool {
         matches!(self.active.route(cx), PageRoute::Node(_))
     }

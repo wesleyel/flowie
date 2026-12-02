@@ -1,28 +1,20 @@
-//! What's New: a temporary editable page built from the release notes bundled into
-//! `CHANGELOG.md` and `CHANGELOG.zh-CN.md`. Completely self-contained as a `Page` entity.
+//! What's New: an ephemeral `NodePage` backed by an in-memory `DocumentSession`
+//! built from the release notes bundled into `CHANGELOG.md` and `CHANGELOG.zh-CN.md`.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
-use flowie_core::{flatten, BlockKind, Item, NodeId, Tree, ROOT};
-use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton, MouseDownEvent, Render,
-    ScrollHandle, StyledText, Window,
-};
+use flowie_core::{Item, Tree, ROOT};
+use flowie_doc::Workspace;
+use gpui::{prelude::*, AnyElement, App, Context, Entity, EventEmitter, Render, Window};
 
 use crate::commands::schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
-use crate::components::{ScrollArea, TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::{self, t};
-use crate::pages::{
-    bullet_dot, bullet_row_with, in_content_column, indent_guides, render_auxiliary_header, render_auxiliary_title, row_metrics_with,
-    scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute, PageViewState, INDENT, PAD_X,
-};
-use crate::platform;
-use crate::services::session::DocumentSession;
-use crate::text::rich::{self, Click, Piece, Style};
-use crate::ui::styled::v_flex;
-use crate::ui::theme::ActiveTheme;
+use crate::pages::node_page::NodePage;
+use crate::pages::{render_auxiliary_header, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
+use crate::services::session::{DocumentSession, SessionEvent};
 
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 const CHANGELOG_ZH: &str = include_str!("../../../../CHANGELOG.zh-CN.md");
@@ -186,189 +178,50 @@ fn notes_tree(locale: &str, new_after: Option<&str>) -> Tree {
 pub struct WhatsNewPage {
     config: Entity<ConfigStore>,
     pub new_after: Option<String>,
-    pub tree: Tree,
+    pub session: Entity<DocumentSession>,
+    pub node_page: Entity<NodePage>,
     locale: &'static str,
-    scroll: ScrollHandle,
-    focus: FocusHandle,
-    editing: Option<(NodeId, Entity<TextField>, gpui::Subscription)>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
 impl WhatsNewPage {
     pub fn new(config: Entity<ConfigStore>, new_after: Option<String>, cx: &mut Context<Self>) -> Self {
         let locale = i18n::active();
-        let tree = notes_tree(locale, new_after.as_deref());
-        let focus = cx.focus_handle();
+        let ws = Workspace::new(notes_tree(locale, new_after.as_deref()));
+        let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+        let node_page =
+            cx.new(|cx| NodePage::new(session.clone(), config.clone(), ROOT, HashMap::new(), cx).with_ephemeral(t!("whats_new.title")));
+
+        let sub_page = cx.subscribe(&node_page, |_, _, ev: &PageEvent, cx| {
+            cx.emit(ev.clone());
+        });
+        let sub_session = cx.subscribe(&session, |_, _, ev: &SessionEvent, cx| {
+            if matches!(ev, SessionEvent::TreeChanged { .. } | SessionEvent::HistoryApplied { .. } | SessionEvent::DisplayPrefChanged) {
+                cx.emit(PageEvent::StateInvalidated);
+            }
+        });
         let sub_config = cx.subscribe(&config, |this, _, event: &ConfigEvent, cx| {
             if matches!(event, ConfigEvent::Changed { .. } | ConfigEvent::ReloadedFromDisk) {
                 let active_loc = i18n::active();
                 if this.locale != active_loc {
-                    this.locale = active_loc;
-                    this.tree = notes_tree(active_loc, this.new_after.as_deref());
-                    this.editing = None;
+                    this.reset_notes(active_loc, cx);
                 }
                 cx.notify();
             }
         });
-        Self { config, new_after, tree, locale, scroll: ScrollHandle::new(), focus, editing: None, _subscriptions: vec![sub_config] }
+        Self { config, new_after, session, node_page, locale, _subscriptions: vec![sub_page, sub_session, sub_config] }
     }
 
-    pub fn set_new_after(&mut self, new_after: Option<String>, cx: &mut Context<Self>) {
-        self.new_after = new_after;
-        self.locale = i18n::active();
-        self.tree = notes_tree(self.locale, self.new_after.as_deref());
-        self.editing = None;
-        cx.notify();
-    }
-
-    fn begin_scratch_edit(&mut self, id: NodeId, cursor: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tree.contains(id) {
-            return;
-        }
-        let raw = self.tree.node(id).text.clone();
-        let field = cx.new(|cx| TextField::new(cx).with_text(raw).with_cursor(cursor).with_embedded(true).with_rich(true));
-        let sub = cx.subscribe(&field, move |this, entity, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Changed(next) => {
-                if this.editing.as_ref().is_some_and(|(eid, _, _)| *eid == id) {
-                    this.tree.set_text(id, next);
-                    this.tree.take_journal();
-                    cx.notify();
-                }
-            }
-            TextFieldEvent::Submitted(_) | TextFieldEvent::Blurred | TextFieldEvent::Escape => {
-                if this.editing.as_ref().is_some_and(|(eid, ef, _)| *eid == id && *ef == entity) {
-                    this.editing = None;
-                    cx.notify();
-                }
-            }
+    fn reset_notes(&mut self, locale: &'static str, cx: &mut Context<Self>) {
+        self.locale = locale;
+        let tree = notes_tree(locale, self.new_after.as_deref());
+        self.node_page.update(cx, |np, _| {
+            np.root_title = Some(t!("whats_new.title").into());
         });
-        field.update(cx, |f, cx| f.focus(window, cx));
-        self.editing = Some((id, field, sub));
-        cx.notify();
-    }
-
-    fn render_row(&mut self, row: flowie_core::Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let id = row.id;
-        let node = self.tree.node(id);
-        let collapsed = node.collapsed;
-        let kind = node.kind;
-        let raw = node.text.clone();
-        let has_children = self.tree.has_children(id);
-        let spacing = self.config.read(cx).config().line_spacing;
-        let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing);
-        let bottom_pad = 3.0 + spacing.extra_row_pad();
-
-        let toggle = move |this: &mut WhatsNewPage, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<WhatsNewPage>| {
-            this.tree.set_collapsed(id, !collapsed);
-            this.tree.take_journal();
-            this.editing = None;
-            cx.notify();
-        };
-
-        let marker = div()
-            .id(("whats-new-marker", id.as_usize()))
-            .w(px(18.))
-            .h(px(line_h))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(bullet_dot(theme, collapsed, false, false))
-            .when(has_children, |m| m.cursor_pointer().on_click(cx.listener(toggle)));
-
-        let is_editing = self.editing.as_ref().is_some_and(|(eid, _, _)| *eid == id);
-        let text_content = if let Some((_, field, _)) = self.editing.as_ref().filter(|(eid, _, _)| *eid == id) {
-            field.clone().into_any_element()
-        } else {
-            let mut font = window.text_style().font();
-            if matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3) {
-                font.weight = FontWeight::BOLD;
-            }
-            let style = Style { theme: &theme, font, color: theme.text, completed: false, highlights: &[], code: kind == BlockKind::Code };
-            let raw_len = raw.len();
-            let pieces = rich::build(&raw, false, &style);
-            match pieces.into_iter().next() {
-                Some(Piece::Text { text, runs, map, clicks }) if !text.is_empty() => {
-                    let styled = StyledText::new(text).with_runs(runs);
-                    let layout = styled.layout().clone();
-                    div()
-                        .id(("whats-new-text", id.as_usize()))
-                        .w_full()
-                        .cursor_text()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                if let Ok(ix) = layout.index_for_position(ev.position) {
-                                    if let Some((_, Click::Link(url))) = clicks.iter().find(|(r, _)| r.contains(&ix)) {
-                                        if url.starts_with("https://") || url.starts_with("http://") {
-                                            platform::host(cx).open_url(url, cx);
-                                            return;
-                                        }
-                                    }
-                                }
-                                let caret = match crate::text::editor::caret_index_for_position(&layout, ev.position) {
-                                    Ok(i) | Err(i) => i,
-                                };
-                                let raw_ix = rich::display_to_raw(&map, caret).min(raw_len);
-                                this.begin_scratch_edit(id, raw_ix, window, cx);
-                            }),
-                        )
-                        .child(styled)
-                        .into_any_element()
-                }
-                _ => div()
-                    .w_full()
-                    .h(px(line_h))
-                    .cursor_text()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.begin_scratch_edit(id, 0, window, cx);
-                        }),
-                    )
-                    .into_any_element(),
-            }
-        };
-
-        let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
-        bullet_row_with(row.depth, top_pad, bottom_pad)
-            .group("notes-row")
-            .when(has_children, |row_el| {
-                row_el.child(
-                    div()
-                        .id(("notes-fold", id.as_usize()))
-                        .absolute()
-                        .left(px(PAD_X + row.depth as f32 * INDENT - 20.))
-                        .top(px(top_pad))
-                        .w(px(18.))
-                        .h(px(line_h))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .opacity(if collapsed { 1. } else { 0. })
-                        .group_hover("notes-row", |style| style.opacity(1.))
-                        .child(crate::ui::icons::icon(if collapsed { "chevron-right" } else { "chevron-down" }, 10., theme.muted))
-                        .on_click(cx.listener(toggle)),
-                )
-            })
-            .children(indent_guides(row.depth, theme))
-            .when(is_editing, |r| r.bg(theme.row_selected.opacity(0.45)))
-            .child(marker)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pl(px(6.))
-                    .text_size(px(font_size))
-                    .line_height(px(line_h))
-                    .when(heading, |d| d.font_weight(FontWeight::BOLD))
-                    .child(text_content),
-            )
-            .into_any_element()
+        self.session.update(cx, |s, cx| {
+            s.ws = Workspace::new(tree);
+            cx.emit(SessionEvent::WorkspaceReset);
+        });
     }
 }
 
@@ -383,105 +236,63 @@ impl Page for WhatsNewPage {
         t!("whats_new.title").to_string()
     }
 
-    fn key_contexts(&self, _cx: &App) -> PageKeyContext {
-        PageKeyContext::new(["WhatsNew"]).with_var("Page", "WhatsNew")
+    fn key_contexts(&self, cx: &App) -> PageKeyContext {
+        self.node_page.read(cx).key_contexts(cx)
     }
 
-    fn render_header(&mut self, can_back: bool, can_forward: bool, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let max_width = self.config.read(cx).config().content_width.max_px();
-        render_auxiliary_header(t!("whats_new.title"), can_back, can_forward, max_width, cx)
+    fn render_header(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let np = self.node_page.read(cx);
+        if np.zoom == ROOT && !np.search_open {
+            let max_width = self.config.read(cx).config().content_width.max_px();
+            render_auxiliary_header(t!("whats_new.title"), can_back, can_forward, max_width, cx)
+        } else {
+            self.node_page.update(cx, |np, cx| np.render_outline_top_bar(window, cx))
+        }
     }
 
-    fn capture_view_state(&self, _cx: &App) -> PageViewState {
-        PageViewState { scroll_y: -f32::from(self.scroll.offset().y), ..Default::default() }
+    fn capture_view_state(&self, cx: &App) -> PageViewState {
+        self.node_page.read(cx).capture_view_state(cx)
     }
 
     fn restore_view_state(&mut self, state: &PageViewState, window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll.set_offset(gpui::point(px(0.), px(-state.scroll_y)));
-        self.focus_in(window, cx);
+        self.node_page.update(cx, |np, cx| np.restore_view_state(state, window, cx));
     }
 
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        self.node_page.update(cx, |np, cx| np.focus_in(window, cx));
     }
 
-    fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.editing = None;
+    fn on_deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.node_page.update(cx, |np, cx| np.on_deactivate(window, cx));
     }
 
-    fn command_state(&self, id: &CommandId, _args: &CommandArgs, _cx: &App) -> CommandState {
-        match id.as_str() {
-            "search.escape" | "nav.page_up" | "nav.page_down" | "nav.scroll_top" | "nav.scroll_bottom" => CommandState::default(),
-            _ => CommandState { enabled: false, checked: false, label_override: None },
-        }
+    fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {
+        self.node_page.read(cx).command_state(id, args, cx)
     }
 
-    fn handle_command(
-        &mut self,
-        id: &CommandId,
-        _args: &CommandArgs,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<bool, String> {
-        match id.as_str() {
-            "search.escape" => {
-                if self.editing.take().is_some() {
-                    cx.notify();
-                    return Ok(true);
-                }
+    fn handle_command(&mut self, id: &CommandId, args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        if id.as_str() == "search.escape" {
+            let idle = {
+                let np = self.node_page.read(cx);
+                !np.popover.any_open()
+                    && np.inline.is_none()
+                    && !np.search_field.read(cx).is_focused(window)
+                    && np.edit.is_none()
+                    && np.block.is_none()
+                    && np.query.is_empty()
+            };
+            if idle {
                 cx.emit(PageEvent::GoBack);
-                Ok(true)
+                return Ok(true);
             }
-            "nav.page_up" => {
-                scroll_handle_page(&self.scroll, -1);
-                Ok(true)
-            }
-            "nav.page_down" => {
-                scroll_handle_page(&self.scroll, 1);
-                Ok(true)
-            }
-            "nav.scroll_top" => {
-                scroll_handle_edge(&self.scroll, false);
-                Ok(true)
-            }
-            "nav.scroll_bottom" => {
-                scroll_handle_edge(&self.scroll, true);
-                Ok(true)
-            }
-            _ => Ok(false),
         }
+        self.node_page.update(cx, |np, cx| np.handle_command(id, args, window, cx))
     }
 }
 
 impl Render for WhatsNewPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let locale = i18n::active();
-        if self.locale != locale {
-            self.locale = locale;
-            self.tree = notes_tree(locale, self.new_after.as_deref());
-            self.editing = None;
-        }
-        let max_width = self.config.read(cx).config().content_width.max_px();
-        let rows = flatten(&self.tree, ROOT, &Default::default());
-        let mut rendered_rows = Vec::with_capacity(rows.len());
-        for row in rows {
-            rendered_rows.push(self.render_row(row, window, cx));
-        }
-
-        let column = v_flex()
-            .w_full()
-            .child(div().px(px(PAD_X + 24.)).child(render_auxiliary_title(t!("whats_new.title"))))
-            .child(div().pb_8().children(rendered_rows));
-
-        let content = div()
-            .id("whats-new")
-            .track_focus(&self.focus)
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .child(in_content_column(max_width, column.into_any_element()));
-
-        ScrollArea::new("whats-new-bar", &self.scroll, content).size_full()
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.node_page.clone()
     }
 }
 
@@ -594,6 +405,6 @@ mod tests {
         let first_release = tree.children(ROOT)[0];
         let sections = tree.children(first_release);
         assert!(!sections.is_empty());
-        assert!(sections.iter().all(|&id| tree.node(id).kind == BlockKind::Bullet));
+        assert!(sections.iter().all(|&id| tree.node(id).kind == flowie_core::BlockKind::Bullet));
     }
 }

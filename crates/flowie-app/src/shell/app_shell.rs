@@ -847,7 +847,8 @@ impl AppShell {
                 self.open_overlay(req, window, cx);
             }
             PendingWindowOp::OpenContextMenu { anchor, root, ids } => {
-                let menu = cx.new(|cx| BulletContextMenu::new(self.session.clone(), self.config.clone(), anchor, root, ids, window, cx));
+                let sess = self.page_host.read(cx).active_session(cx);
+                let menu = cx.new(|cx| BulletContextMenu::new(sess, self.config.clone(), anchor, root, ids, window, cx));
                 self.overlays.update(cx, |ov, cx| ov.push_context_menu(menu, cx));
             }
             PendingWindowOp::OpenFormatMenu { anchor, sel } => {
@@ -856,8 +857,9 @@ impl AppShell {
                 self.overlays.update(cx, |ov, cx| ov.push_format_menu(menu, cx));
             }
             PendingWindowOp::ShowImagePreview { key, node } => {
+                let sess = self.page_host.read(cx).active_session(cx);
                 let modal = cx.new(|cx| {
-                    let mut m = ImagePreviewModal::new(self.session.clone(), key, window, cx);
+                    let mut m = ImagePreviewModal::new(sess, key, window, cx);
                     m.node = node;
                     m
                 });
@@ -890,8 +892,9 @@ impl AppShell {
                 self.apply_context_menu_event(ev, window, cx);
             }
             PendingWindowOp::OpenExportPackage(roots) => {
-                let zoom = self.page_host.read(cx).current_zoom(cx);
-                if let Some(entity) = PackageExportModal::open(roots, zoom, self.session.clone(), self.config.clone(), window, cx) {
+                let sess = self.page_host.read(cx).active_session(cx);
+                let zoom = self.page_host.read(cx).active_zoom(cx);
+                if let Some(entity) = PackageExportModal::open(roots, zoom, sess, self.config.clone(), window, cx) {
                     self.overlays.update(cx, |ov, cx| ov.push_export_package(entity, cx));
                 } else {
                     self.show_toast(t!("toast.nothing_to_export").to_string(), cx);
@@ -946,30 +949,32 @@ impl AppShell {
                 }
             },
             PaletteMode::MoveTo(ids) => {
+                let sess = self.page_host.read(cx).active_session(cx);
                 let target = match choice {
                     PaletteChoice::Node(id) => id,
-                    PaletteChoice::NewPage(title) => self.session.update(cx, |s, _| {
+                    PaletteChoice::NewPage(title) => sess.update(cx, |s, _| {
                         let idx = s.ws.tree.children(ROOT).len();
                         s.ws.tree.create_at(ROOT, idx, &title)
                     }),
                     PaletteChoice::Search(_) => return,
                 };
-                self.page_host.update(cx, |ph, cx| {
-                    ph.node_page.update(cx, |np, cx| np.move_nodes_to(&ids, target, cx));
-                });
+                if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
+                    np.update(cx, |np, cx| np.move_nodes_to(&ids, target, cx));
+                }
             }
             PaletteMode::MirrorTo(ids) => {
+                let sess = self.page_host.read(cx).active_session(cx);
                 let target = match choice {
                     PaletteChoice::Node(id) => id,
-                    PaletteChoice::NewPage(title) => self.session.update(cx, |s, _| {
+                    PaletteChoice::NewPage(title) => sess.update(cx, |s, _| {
                         let idx = s.ws.tree.children(ROOT).len();
                         s.ws.tree.create_at(ROOT, idx, &title)
                     }),
                     PaletteChoice::Search(_) => return,
                 };
                 let count = ids.len();
-                let before = self.page_host.read(cx).node_page.read(cx).caret();
-                self.session.update(cx, |s, cx| {
+                let before = self.page_host.read(cx).active_node_page(cx).and_then(|np| np.read(cx).caret());
+                sess.update(cx, |s, cx| {
                     let mut idx = s.ws.tree.children(target).len();
                     for &src in &ids {
                         let source = s.ws.tree.source(src);
@@ -982,27 +987,27 @@ impl AppShell {
                     s.commit_structure(before, ids.first().copied().map(|node| Caret { node, offset: 0 }), None, false, true, cx);
                 });
                 if count > 0 {
-                    let target_label = self.session.read(cx).node_label(target);
+                    let target_label = sess.read(cx).node_label(target);
                     self.show_toast(t!("toast.mirrored", count = count, target = target_label), cx);
                 }
             }
             PaletteMode::Mirror { after } => {
                 if let PaletteChoice::Node(src) = choice {
-                    self.page_host.update(cx, |ph, cx| {
-                        ph.node_page.update(cx, |np, cx| np.insert_mirror(after, src, cx));
-                    });
+                    if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
+                        np.update(cx, |np, cx| np.insert_mirror(after, src, cx));
+                    }
                 }
             }
             PaletteMode::LinkTo { node, at } => match choice {
                 PaletteChoice::Node(target) => {
-                    self.page_host.update(cx, |ph, cx| {
-                        ph.node_page.update(cx, |np, cx| np.insert_link_to(node, at, target, window, cx));
-                    });
+                    if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
+                        np.update(cx, |np, cx| np.insert_link_to(node, at, target, window, cx));
+                    }
                 }
                 PaletteChoice::NewPage(name) => {
-                    self.page_host.update(cx, |ph, cx| {
-                        ph.node_page.update(cx, |np, cx| np.link_to_new_page(node, at, &name, window, cx));
-                    });
+                    if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
+                        np.update(cx, |np, cx| np.link_to_new_page(node, at, &name, window, cx));
+                    }
                 }
                 PaletteChoice::Search(_) => {}
             },
@@ -1023,33 +1028,43 @@ impl AppShell {
     }
 
     fn apply_context_menu_event(&mut self, ev: ContextMenuEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let active_np = self.page_host.read(cx).active_node_page(cx);
+        let sess = self.page_host.read(cx).active_session(cx);
         match ev {
-            ContextMenuEvent::ZoomIn(id) => self.navigate(ShellRoute::Node(id), window, cx),
+            ContextMenuEvent::ZoomIn(id) => {
+                if let Some(np) = active_np {
+                    if np.read(cx).ephemeral {
+                        np.update(cx, |np, cx| np.open_zoom(id, true, window, cx));
+                        return;
+                    }
+                }
+                self.navigate(ShellRoute::Node(id), window, cx);
+            }
             ContextMenuEvent::ExpandSubtree { ids, level } => {
                 let first = ids.first().copied();
-                self.page_host.update(cx, |ph, cx| {
-                    ph.node_page.update(cx, |np, cx| {
+                if let Some(np) = active_np {
+                    np.update(cx, |np, cx| {
                         if let Some(id) = first {
                             np.set_edit_only(Some(crate::pages::node_page::Edit::new(Target::Text(id), 0)), cx);
                         }
                         np.show_levels(level, cx);
                     });
-                });
+                }
             }
             ContextMenuEvent::ToggleComplete(ids) => {
-                for id in ids {
-                    self.page_host.update(cx, |ph, cx| {
-                        ph.node_page.update(cx, |np, cx| np.toggle_checkbox(id, cx));
-                    });
+                if let Some(np) = active_np {
+                    for id in ids {
+                        np.update(cx, |np, cx| np.toggle_checkbox(id, cx));
+                    }
                 }
             }
             ContextMenuEvent::ToggleStar(id) => {
-                let starred = !self.session.read(cx).ws.tree.is_starred(id);
+                let starred = !sess.read(cx).ws.tree.is_starred(id);
                 let shortcut = keymap::hint("jump", self.config.read(cx).config());
-                self.session.update(cx, |s, cx| s.set_starred(id, starred, &shortcut, cx));
+                sess.update(cx, |s, cx| s.set_starred(id, starred, &shortcut, cx));
             }
             ContextMenuEvent::MarkSeen(ids) => {
-                self.session.update(cx, |s, cx| {
+                sess.update(cx, |s, cx| {
                     for id in ids {
                         s.mark_seen(id);
                     }
@@ -1057,22 +1072,23 @@ impl AppShell {
                 });
             }
             ContextMenuEvent::SetKind { ids, kind } => {
-                self.page_host.update(cx, |ph, cx| {
-                    ph.node_page.update(cx, |np, cx| {
+                if let Some(np) = active_np {
+                    np.update(cx, |np, cx| {
                         if let Some(first) = ids.first().copied() {
                             np.set_edit_only(Some(crate::pages::node_page::Edit::new(Target::Text(first), 0)), cx);
                         }
                         np.set_kind_of_targets(kind, cx);
                     });
-                });
+                }
             }
             ContextMenuEvent::Copy(ids) => {
-                let np = self.page_host.read(cx).node_page.clone();
-                np.update(cx, |np, cx| np.copy_items(&ids, cx));
+                if let Some(np) = active_np {
+                    np.update(cx, |np, cx| np.copy_items(&ids, cx));
+                }
             }
             ContextMenuEvent::CopyLink(ids) => {
                 if let Some(id) = ids.first().copied() {
-                    let s = self.session.read(cx);
+                    let s = sess.read(cx);
                     let src = s.ws.tree.source(id);
                     let title = markup::plain_text(&s.ws.tree.node(src).text);
                     let link = if title.is_empty() { format!("[[{src}]]") } else { format!("[{}](#{src})", title.trim()) };
@@ -1082,7 +1098,7 @@ impl AppShell {
             }
             ContextMenuEvent::Duplicate(ids) => {
                 let count = ids.len();
-                self.session.update(cx, |s, cx| {
+                sess.update(cx, |s, cx| {
                     let mut last = None;
                     for id in ids {
                         let parent = s.ws.tree.parent(id);
@@ -1103,17 +1119,17 @@ impl AppShell {
                 } else {
                     PaletteMode::MoveTo(ids)
                 };
-                let modal = cx.new(|cx| PaletteModal::new(mode, self.session.clone(), window, cx));
+                let modal = cx.new(|cx| PaletteModal::new(mode, sess, window, cx));
                 let keep_stack = self.overlays.read(cx).active_import().is_some();
                 self.overlays.update(cx, |ov, cx| ov.push_palette(modal, !keep_stack, cx));
             }
             ContextMenuEvent::MirrorTo(ids) => {
-                let modal = cx.new(|cx| PaletteModal::new(PaletteMode::MirrorTo(ids), self.session.clone(), window, cx));
+                let modal = cx.new(|cx| PaletteModal::new(PaletteMode::MirrorTo(ids), sess, window, cx));
                 self.overlays.update(cx, |ov, cx| ov.push_palette(modal, true, cx));
             }
             ContextMenuEvent::ExportMarkdown(ids) => {
                 let Some(&first) = ids.first() else { return };
-                let s = self.session.read(cx);
+                let s = sess.read(cx);
                 let items: Vec<Item> = s.ws.tree.to_items(&ids);
                 let title = markup::plain_text(&s.ws.tree.node(s.ws.tree.source(first)).text);
                 let name = if title.trim().is_empty() { t!("common.untitled").to_string() } else { title.trim().to_string() };
@@ -1124,7 +1140,7 @@ impl AppShell {
                 cx.notify();
             }
             ContextMenuEvent::Delete(ids) => {
-                self.session.update(cx, |s, cx| {
+                sess.update(cx, |s, cx| {
                     for id in ids {
                         if id != ROOT && s.ws.tree.contains(id) {
                             s.ws.tree.trash(id);
@@ -1172,9 +1188,9 @@ impl AppShell {
             self.toast = Some(msg);
             return;
         }
-        self.page_host.update(cx, |ph, cx| {
-            ph.node_page.update(cx, |np, cx| np.resolve_item_images(&mut items, None, cx));
-        });
+        if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
+            np.update(cx, |np, cx| np.resolve_item_images(&mut items, None, cx));
+        }
         let mut used_images = Vec::new();
         fn walk_imgs(items: &[Item], out: &mut Vec<String>) {
             for item in items {
@@ -1314,11 +1330,11 @@ impl CommandHost for AppShell {
     }
 
     fn current_caret(&self, cx: &App) -> Option<Caret> {
-        self.page_host.read(cx).node_page.read(cx).caret()
+        self.page_host.read(cx).active_node_page(cx).and_then(|np| np.read(cx).caret())
     }
 
     fn editing_node(&self, cx: &App) -> Option<NodeId> {
-        self.page_host.read(cx).node_page.read(cx).editing_node()
+        self.page_host.read(cx).active_node_page(cx).and_then(|np| np.read(cx).editing_node())
     }
 
     fn context_snapshot(&self, _window: &Window, cx: &App) -> ContextSnapshot {
@@ -1402,36 +1418,41 @@ impl CommandHost for AppShell {
     }
 
     fn open_palette(&mut self, request: PaletteRequest, window: &mut Window, cx: &mut App) {
+        let mut sess = self.page_host.read(cx).active_session(cx);
+        let active_np = self.page_host.read(cx).active_node_page(cx);
         let mode = match request {
-            PaletteRequest::Jump => PaletteMode::Jump,
+            PaletteRequest::Jump => {
+                sess = self.session.clone();
+                PaletteMode::Jump
+            }
             PaletteRequest::Link { .. } => {
-                self.page_host.update(cx, |ph, cx| {
-                    ph.node_page.update(cx, |np, cx| np.insert_markdown_link(cx));
-                });
+                if let Some(np) = active_np {
+                    np.update(cx, |np, cx| np.insert_markdown_link(cx));
+                }
                 return;
             }
             PaletteRequest::LinkToBullet => {
-                let (node, at) = {
-                    let np = self.page_host.read(cx).node_page.read(cx);
-                    let Some(edit) = np.edit.as_ref() else { return };
-                    (edit.target.node(), edit.caret())
-                };
-                PaletteMode::LinkTo { node, at }
+                let Some(np) = active_np else { return };
+                let np_ref = np.read(cx);
+                let Some(edit) = np_ref.edit.as_ref() else { return };
+                PaletteMode::LinkTo { node: edit.target.node(), at: edit.caret() }
             }
             PaletteRequest::Mirror => {
                 let Some(edit_node) = self.editing_node(cx) else { return };
-                let after = if edit_node == self.current_zoom() { ROOT } else { edit_node };
+                let active_zoom = self.page_host.read(cx).active_zoom(cx);
+                let after = if edit_node == active_zoom { ROOT } else { edit_node };
                 PaletteMode::Mirror { after }
             }
             PaletteRequest::Move => {
-                let ids = self.page_host.read(cx).node_page.read(cx).targets(cx);
+                let Some(np) = active_np else { return };
+                let ids = np.read(cx).targets(cx);
                 if ids.is_empty() {
                     return;
                 }
                 PaletteMode::MoveTo(ids)
             }
         };
-        let modal = cx.new(|cx| PaletteModal::new(mode, self.session.clone(), window, cx));
+        let modal = cx.new(|cx| PaletteModal::new(mode, sess, window, cx));
         self.overlays.update(cx, |ov, cx| ov.push_palette(modal, true, cx));
     }
 
@@ -1465,31 +1486,34 @@ impl CommandHost for AppShell {
     }
 
     fn trigger_insert_image(&mut self, _window: &mut Window, cx: &mut App) {
-        self.page_host.update(cx, |ph, cx| {
-            ph.node_page.update(cx, |np, cx| np.pick_and_insert_images(None, cx));
-        });
+        if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
+            np.update(cx, |np, cx| np.pick_and_insert_images(None, cx));
+        }
     }
 
     fn trigger_export(&mut self, kind: ExportKind, _window: &mut Window, cx: &mut App) {
         let opml = matches!(kind, ExportKind::Opml);
-        let (title, items) = self.page_host.read(cx).node_page.read(cx).export_items(opml, cx);
+        let Some(np) = self.page_host.read(cx).active_node_page(cx) else { return };
+        let (title, items) = np.read(cx).export_items(opml, cx);
         self.export_document_items(title, items, kind, cx);
     }
 
     fn trigger_export_package(&mut self, window: &mut Window, cx: &mut App) {
-        let np = self.page_host.read(cx).node_page.read(cx);
+        let sess = self.page_host.read(cx).active_session(cx);
+        let Some(np_entity) = self.page_host.read(cx).active_node_page(cx) else { return };
+        let np = np_entity.read(cx);
         let mut roots = np.targets(cx);
         if roots.is_empty() {
             let z = np.zoom;
             if z != ROOT {
                 roots = vec![z];
             } else {
-                roots = self.session.read(cx).ws.tree.children(ROOT).to_vec();
+                roots = sess.read(cx).ws.tree.children(ROOT).to_vec();
             }
         }
         let zoom = np.zoom;
         let _ = np;
-        if let Some(entity) = PackageExportModal::open(roots, zoom, self.session.clone(), self.config.clone(), window, cx) {
+        if let Some(entity) = PackageExportModal::open(roots, zoom, sess, self.config.clone(), window, cx) {
             self.overlays.update(cx, |ov, cx| ov.push_export_package(entity, cx));
         } else {
             self.toast = Some(t!("toast.nothing_to_export").to_string());
@@ -1504,7 +1528,8 @@ impl CommandHost for AppShell {
     }
 
     fn toggle_completed_visibility(&mut self, _window: &mut Window, cx: &mut App) {
-        self.session.update(cx, |s, cx| s.toggle_hide_completed(cx));
+        let sess = self.page_host.read(cx).active_session(cx);
+        sess.update(cx, |s, cx| s.toggle_hide_completed(cx));
     }
 
     fn cycle_content_width(&mut self, _window: &mut Window, cx: &mut App) {
@@ -1513,7 +1538,11 @@ impl CommandHost for AppShell {
     }
 
     fn save_current_search(&mut self, _window: &mut Window, cx: &mut App) {
-        let query = self.page_host.read(cx).node_page.read(cx).query.clone();
+        let Some(np) = self.page_host.read(cx).active_node_page(cx) else { return };
+        if np.read(cx).ephemeral {
+            return;
+        }
+        let query = np.read(cx).query.clone();
         if query.trim().is_empty() {
             return;
         }
@@ -1549,6 +1578,10 @@ impl CommandHost for AppShell {
 
     fn session(&self) -> &Entity<DocumentSession> {
         &self.session
+    }
+
+    fn active_session(&self, cx: &App) -> Entity<DocumentSession> {
+        self.page_host.read(cx).active_session(cx)
     }
 
     fn config(&self) -> &Entity<ConfigStore> {

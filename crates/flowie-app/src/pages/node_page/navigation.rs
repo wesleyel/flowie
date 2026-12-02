@@ -95,7 +95,11 @@ impl NodePage {
             }
         };
         if id != self.zoom {
-            cx.emit(PageEvent::Navigate(crate::pages::PageRoute::Node(id)));
+            if self.ephemeral {
+                self.open_zoom(id, true, window, cx);
+            } else {
+                cx.emit(PageEvent::Navigate(crate::pages::PageRoute::Node(id)));
+            }
         } else {
             self.open_zoom(id, true, window, cx);
         }

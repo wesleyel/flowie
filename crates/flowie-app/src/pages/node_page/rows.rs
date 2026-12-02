@@ -71,7 +71,16 @@ impl NodePage {
         const ELLIPSIS: f32 = 44.;
         let theme = cx.theme();
         let session = self.session.read(cx);
-        let labels: Vec<String> = levels.iter().map(|&l| session.crumb_label(l)).collect();
+        let labels: Vec<String> = levels
+            .iter()
+            .map(|&l| {
+                if l == ROOT {
+                    self.root_title.as_deref().map(str::to_string).unwrap_or_else(|| session.crumb_label(l))
+                } else {
+                    session.crumb_label(l)
+                }
+            })
+            .collect();
         let font = window.text_style().font();
         let widths: Vec<f32> = labels
             .iter()
@@ -177,17 +186,18 @@ impl NodePage {
             .into_any_element()
     }
 
-    pub(super) fn render_outline_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_outline_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let collapse = self.title_collapse(cx);
         self.title_collapsed = collapse;
+        let ephemeral = self.ephemeral;
         let (has_references, starred, saved, sync_enabled, sync_status) = {
             let s = self.session.read(cx);
             let cfg = self.config.read(cx).config();
             let refs = (collapse > 0.).then(|| s.ws.tree.link_count(s.ws.tree.source(self.zoom))).filter(|&c| c > 0);
-            let starred = self.zoom != ROOT && s.ws.tree.is_starred(self.zoom);
-            let saved = !self.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.query.trim());
-            let sync_enabled = cfg.sync.enabled;
+            let starred = !ephemeral && self.zoom != ROOT && s.ws.tree.is_starred(self.zoom);
+            let saved = !ephemeral && !self.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.query.trim());
+            let sync_enabled = !ephemeral && cfg.sync.enabled;
             let sync_status = sync_enabled.then(|| s.sync_status(&cfg.sync));
             (refs, starred, saved, sync_enabled, sync_status)
         };
@@ -200,7 +210,7 @@ impl NodePage {
             .items_center()
             .gap_1()
             .children(references.map(|r| div().opacity(collapse).child(r)))
-            .when(self.zoom != ROOT, |d| {
+            .when(!ephemeral && self.zoom != ROOT, |d| {
                 d.child(tool("star", "star", if starred { theme.star } else { theme.muted }).on_click(cx.listener(|this, _, _, cx| {
                     let z = this.zoom;
                     let shortcut = crate::commands::keymap::hint("jump", this.config.read(cx).config());
@@ -210,7 +220,7 @@ impl NodePage {
                     });
                 })))
             })
-            .when(!self.query.trim().is_empty(), |d| {
+            .when(!ephemeral && !self.query.trim().is_empty(), |d| {
                 d.child(
                     tool("save-search", if saved { "bookmark-check" } else { "bookmark" }, if saved { theme.accent } else { theme.muted })
                         .on_click(cx.listener(|this, _, _, cx| this.save_search(cx))),
@@ -222,23 +232,28 @@ impl NodePage {
                     cx.emit(PageEvent::Navigate(crate::pages::PageRoute::Settings(crate::commands::SettingsTabId::Sync)));
                 })))
             })
-            .child(tool("calendar", "calendar", theme.muted).on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(PageEvent::OpenOverlay(OverlayRequest::Calendar));
-            })))
+            .when(!ephemeral, |d| {
+                d.child(tool("calendar", "calendar", theme.muted).on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(PageEvent::OpenOverlay(OverlayRequest::Calendar));
+                })))
+            })
             .when(search_open > 0., |d| d.child(div().w(px(6. * search_open))))
             .child(self.render_search(search_open, window, cx));
 
         let path_width = {
             const TOOL: f32 = 28.;
             const GAP: f32 = 4.;
-            let mut widths = vec![TOOL];
+            let mut widths = Vec::new();
+            if !ephemeral {
+                widths.push(TOOL);
+            }
             if sync_enabled {
                 widths.push(TOOL);
             }
-            if self.zoom != ROOT {
+            if !ephemeral && self.zoom != ROOT {
                 widths.push(TOOL);
             }
-            if !self.query.trim().is_empty() {
+            if !ephemeral && !self.query.trim().is_empty() {
                 widths.push(TOOL);
             }
             if let Some(count) = has_references {
@@ -248,7 +263,7 @@ impl NodePage {
                 widths.push(6. * search_open);
             }
             widths.push(SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * search_open);
-            let tools_w: f32 = widths.iter().sum::<f32>() + GAP * (widths.len() - 1) as f32;
+            let tools_w: f32 = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
             self.content_width(window, cx) - (PAD_X + 20.) - PAD_X - 12. - tools_w
         };
 
@@ -270,7 +285,11 @@ impl NodePage {
 
     pub(super) fn render_page_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let title = self.render_title(window, cx);
+        let title = self.render_title(window, cx).or_else(|| {
+            self.root_title
+                .as_ref()
+                .map(|t| div().px(px(PAD_X + 24.)).child(crate::pages::render_auxiliary_title(t.clone())).into_any_element())
+        });
         let empty_hint = (self.rows.is_empty() && !self.query.is_empty())
             .then(|| div().px(px(PAD_X + 24.)).py_4().text_color(theme.muted).child(t!("outline.no_match", query = self.query)));
         div().children(title).children(empty_hint).into_any_element()

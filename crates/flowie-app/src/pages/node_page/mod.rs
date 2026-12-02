@@ -123,6 +123,8 @@ pub struct NodePage {
     pub wheel: WheelScroll,
     pub heights: Heights,
     pub follow_edit: u8,
+    pub ephemeral: bool,
+    pub root_title: Option<gpui::SharedString>,
     self_committing: bool,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -238,12 +240,20 @@ impl NodePage {
             wheel: WheelScroll::default(),
             heights: Heights::default(),
             follow_edit: 0,
+            ephemeral: false,
+            root_title: None,
             self_committing: false,
             _subscriptions: vec![sub_search, sub_session, sub_config],
         };
         page.refresh_reset(cx);
         page.restore_scroll();
         page
+    }
+
+    pub fn with_ephemeral(mut self, root_title: impl Into<gpui::SharedString>) -> Self {
+        self.ephemeral = true;
+        self.root_title = Some(root_title.into());
+        self
     }
 
     pub fn caret(&self) -> Option<Caret> {
@@ -513,8 +523,8 @@ impl Page for NodePage {
                 ..CommandState::default()
             },
             "search.save" => CommandState {
-                enabled: !self.query.trim().is_empty(),
-                checked: !self.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.query.trim()),
+                enabled: !self.ephemeral && !self.query.trim().is_empty(),
+                checked: !self.ephemeral && !self.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.query.trim()),
                 label_override: None,
             },
             _ => CommandState::default(),

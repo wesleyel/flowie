@@ -58,7 +58,7 @@ impl CommandDispatcher {
             BindingTarget::Script(invocation) => {
                 let engine = script_engine(cx);
                 let zoom = host.current_zoom();
-                let snapshot = host.session().read(cx).ws.tree.pipe_snapshot(zoom);
+                let snapshot = host.active_session(cx).read(cx).ws.tree.pipe_snapshot(zoom);
                 match engine.execute(invocation, &snapshot)? {
                     ScriptResult::Completed(out) => Ok(out),
                     ScriptResult::Disabled(_) => {

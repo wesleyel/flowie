@@ -178,7 +178,7 @@ macro_rules! page_edit_cmds {
 }
 
 fn eval_node_only(host: &dyn CommandHost, _: &CommandArgs, _: &App) -> CommandState {
-    CommandState { enabled: host.route_kind() == ActiveRouteKind::Node, ..CommandState::default() }
+    CommandState { enabled: host.route_kind().is_outline(), ..CommandState::default() }
 }
 
 fn feedback_url(cx: &App) -> String {
@@ -261,13 +261,13 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
         default_when: Some("Outline"),
         icon: Some("undo-2"),
         evaluate: |host, _, cx| CommandState {
-            enabled: host.route_kind() == ActiveRouteKind::Node && host.session().read(cx).ws.history.can_undo(),
+            enabled: host.route_kind().is_outline() && host.active_session(cx).read(cx).ws.history.can_undo(),
             ..CommandState::default()
         },
         run: |host, args, window, cx| {
             let handled = host.run_page_command(&CommandId::new("edit.undo"), args, window, cx)?;
             if !handled {
-                let changed = host.session().update(cx, |s, cx| s.undo(cx)).is_some();
+                let changed = host.active_session(cx).update(cx, |s, cx| s.undo(cx)).is_some();
                 return Ok(CommandOutput::Bool(changed));
             }
             Ok(CommandOutput::Bool(true))
@@ -283,13 +283,13 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
         default_when: Some("Outline"),
         icon: Some("redo-2"),
         evaluate: |host, _, cx| CommandState {
-            enabled: host.route_kind() == ActiveRouteKind::Node && host.session().read(cx).ws.history.can_redo(),
+            enabled: host.route_kind().is_outline() && host.active_session(cx).read(cx).ws.history.can_redo(),
             ..CommandState::default()
         },
         run: |host, args, window, cx| {
             let handled = host.run_page_command(&CommandId::new("edit.redo"), args, window, cx)?;
             if !handled {
-                let changed = host.session().update(cx, |s, cx| s.redo(cx)).is_some();
+                let changed = host.active_session(cx).update(cx, |s, cx| s.redo(cx)).is_some();
                 return Ok(CommandOutput::Bool(changed));
             }
             Ok(CommandOutput::Bool(true))
@@ -347,7 +347,7 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
         default_when: Some("editing"),
         icon: Some("link"),
         evaluate: |host, _, cx| CommandState {
-            enabled: host.route_kind() == ActiveRouteKind::Node && host.editing_node(cx).is_some(),
+            enabled: host.route_kind().is_outline() && host.editing_node(cx).is_some(),
             ..CommandState::default()
         },
         run: |host, _, window, cx| {
@@ -369,7 +369,7 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
         default_when: Some("editing"),
         icon: Some("link"),
         evaluate: |host, _, cx| CommandState {
-            enabled: host.route_kind() == ActiveRouteKind::Node && host.editing_node(cx).is_some(),
+            enabled: host.route_kind().is_outline() && host.editing_node(cx).is_some(),
             ..CommandState::default()
         },
         run: |host, _, window, cx| {
@@ -501,7 +501,11 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
         title_key: "menu.outline.toggle_completed",
         default_when: Some("Outline"),
         icon: None,
-        evaluate: |host, _, cx| CommandState { enabled: true, checked: host.session().read(cx).hide_completed, label_override: None },
+        evaluate: |host, _, cx| CommandState {
+            enabled: true,
+            checked: host.active_session(cx).read(cx).hide_completed,
+            label_override: None,
+        },
         run: |host, _, window, cx| {
             host.toggle_completed_visibility(window, cx);
             Ok(CommandOutput::Void)

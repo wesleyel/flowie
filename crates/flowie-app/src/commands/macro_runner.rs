@@ -152,7 +152,7 @@ impl MacroRunner {
 
         let single_tx = spec.undo_group == UndoGroupPolicy::SingleStep || spec.on_error == MacroErrorPolicy::RollbackAll;
         let before_caret = host.current_caret(cx);
-        let token = single_tx.then(|| host.session().update(cx, |session, _| session.begin_transaction()));
+        let token = single_tx.then(|| host.active_session(cx).update(cx, |session, _| session.begin_transaction()));
 
         let mut scope = MacroScope::new();
         let mut last = CommandOutput::Void;
@@ -210,7 +210,7 @@ impl MacroRunner {
         let rollback = failed.is_some() && spec.on_error == MacroErrorPolicy::RollbackAll;
         if let Some(tx_token) = token {
             let after_caret = host.current_caret(cx);
-            host.session().update(cx, |session, cx| {
+            host.active_session(cx).update(cx, |session, cx| {
                 session.finish_transaction(tx_token, rollback, before_caret, after_caret, true, true, cx);
             });
         }

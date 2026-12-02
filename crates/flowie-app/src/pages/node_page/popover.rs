@@ -51,6 +51,10 @@ impl PopoverState {
     pub fn is_open(&self, kind: &PopoverKind) -> bool {
         self.open.as_ref().is_some_and(|o| &o.kind == kind)
     }
+
+    pub fn any_open(&self) -> bool {
+        self.open.is_some()
+    }
 }
 
 impl NodePage {

@@ -115,6 +115,12 @@ pub enum ActiveRouteKind {
     Settings,
 }
 
+impl ActiveRouteKind {
+    pub fn is_outline(self) -> bool {
+        matches!(self, Self::Node | Self::WhatsNew)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellRoute {
     Node(NodeId),
@@ -179,6 +185,9 @@ pub trait CommandHost {
     fn quit(&mut self, window: &mut Window, cx: &mut App);
 
     fn session(&self) -> &Entity<DocumentSession>;
+    fn active_session(&self, _cx: &App) -> Entity<DocumentSession> {
+        self.session().clone()
+    }
     fn config(&self) -> &Entity<ConfigStore>;
     fn file_service(&self) -> &Entity<FileService>;
 }

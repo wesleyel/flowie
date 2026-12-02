@@ -41,6 +41,6 @@ To change the format, change `SCHEMA` and append a migration to `MIGRATIONS` in 
 
 ## Experimental and preview components
 
-Components explicitly marked **preview** or **beta** — currently Windows and Linux desktop builds, self-hosted sync (`flowie-server` / Settings → Sync), the browser preview (`flowie-wasm` / `web/`), and the native Apple FFI/UI layer (`flowie-ffi` / `apple/FlowieKit`) — may adjust UX, configuration, or internal wire details between minor releases, with any manual steps called out in `CHANGELOG.md` and `CHANGELOG.zh-CN.md`.
+Components explicitly marked **preview** or **beta** — currently Windows and Linux desktop builds, self-hosted sync (`flowie-server` / Settings → Sync), the browser preview (`flowie-app` on `gpui_web` / `web/`), and the native Apple FFI/UI layer (`flowie-ffi` / `apple/FlowieKit`) — may adjust UX, configuration, or internal wire details between minor releases, with any manual steps called out in `CHANGELOG.md` and `CHANGELOG.zh-CN.md`.
 
 Experimental components still respect the stable local-data guarantees: they never bypass the database backup/migration rules, sync writes a pre-sync copy (`<db>.before-sync-<timestamp>`) before first sync, and unknown synced fields are preserved. Once a component leaves preview/beta, it follows the full stable compatibility rules above.

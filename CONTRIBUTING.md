@@ -9,11 +9,11 @@ its layout and local setup); it's kept by the maintainer, so please bring ideas 
 
 ```bash
 cargo fmt --all
-cargo clippy --workspace --all-targets
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked
+cargo test --workspace --locked
 ```
 
-CI runs the same checks on macOS (see `.github/workflows/ci.yml`), plus
+CI runs clippy and the tests on macOS, Windows and Linux with warnings as errors (see `.github/workflows/ci.yml`), along with the changelog, database-format and browser checks in [Building from Source](docs/dev/building.md#local-checks), plus
 [`cargo deny check`](https://github.com/EmbarkStudios/cargo-deny) for dependency licenses and
 advisories (`deny.toml`), which also limits which crates may depend on `gpui-kit` and `rusqlite`.
 

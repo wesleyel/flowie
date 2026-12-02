@@ -128,13 +128,13 @@ CI (`.github/workflows/ci.yml`) checks pull requests and pushes to `main` across
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --locked
+RUSTFLAGS="-D warnings" cargo test --workspace --locked
 scripts/check-formats.sh
 scripts/release-notes.sh --check
-# flowie-core's model, without its default `store` and `writer-thread` features, builds for the browser
+# flowie-core's model (without its default `store` and `writer-thread` features) and flowie-sync build for wasm
 rustup target add wasm32-unknown-unknown
-cargo check -p flowie-core --no-default-features --target wasm32-unknown-unknown
+cargo check --locked -p flowie-core -p flowie-sync --no-default-features --target wasm32-unknown-unknown
 # the browser version: wasm tests under Node, build into web/dist, and Chromium end-to-end tests
 rustup target add wasm32-unknown-unknown && rustup component add llvm-tools
 scripts/wasm-check.sh

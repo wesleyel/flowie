@@ -46,8 +46,7 @@ pub type Handler = Rc<dyn Fn(&Request, &mut App) -> Result<String, String>>;
 
 /// Answer requests on `listener` with `handler`.
 pub fn start(listener: Listener, handler: Handler, cx: &mut App) {
-    #[cfg(unix)]
-    let path = listener.path.clone();
+    let cleanup = listener.socket_cleanup();
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Job>();
     std::thread::Builder::new()
         .name("flowie-agent".into())
@@ -68,10 +67,9 @@ pub fn start(listener: Listener, handler: Handler, cx: &mut App) {
     })
     .detach();
     // The process exits without unwinding the listener thread, so remove the
-    // socket file here. The lock file stays: removing it would race a new launch.
-    #[cfg(unix)]
+    // socket file here.
     cx.on_app_quit(move |_| {
-        let _ = std::fs::remove_file(&path);
+        cleanup();
         async {}
     })
     .detach();
@@ -133,11 +131,7 @@ mod tests {
 
         handler.join().unwrap();
         let listener = server.join().unwrap();
-        #[cfg(unix)]
-        {
-            let _ = std::fs::remove_file(&listener.path);
-            let _ = std::fs::remove_file(listener.path.with_extension("lock"));
-        }
+        listener.remove_files();
         drop(listener);
     }
 }

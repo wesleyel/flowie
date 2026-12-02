@@ -183,10 +183,15 @@ impl AppShell {
                     Some("sync") => SettingsTabId::Sync,
                     Some("about") => SettingsTabId::About,
                     Some("general") => SettingsTabId::General,
+                    Some("editor") => SettingsTabId::Editor,
                     _ => SettingsTabId::Shortcuts,
                 };
+                let open: Option<&'static str> = s(p, "open").map(|id| &*Box::leak(id.to_string().into_boxed_str()));
                 self.page_host.update(cx, |ph, cx| {
                     ph.navigate(PageRoute::Settings(tab), None, cx);
+                    if let Some(id) = open {
+                        ph.shot_open_settings_select(id, cx);
+                    }
                 });
                 self.sync_cached_page_state(cx);
                 Ok("settings".into())

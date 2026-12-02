@@ -1,145 +1,300 @@
-//! Appearance settings tab: theme mode, accent swatches, preview card, language selector.
+//! Appearance settings tab: color scheme, themes, accent, fonts and sizes.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
+use std::rc::Rc;
 
-use crate::components::{FieldDivider, PageTitle, Segment, Segmented, SettingField};
-use crate::config::ThemeMode;
+use gpui::{div, prelude::*, px, AnyElement, App, Context, SharedString, Window};
+
+use crate::components::{Button, Choice, IconButton, Select, SettingRow, SettingsGroup, Stepper};
+use crate::config::{AppConfig, FontRole, ThemeMode};
 use crate::i18n::{self, t};
 use crate::pages::settings::SettingsPage;
 use crate::platform;
-use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, ACCENTS, TEXT_XS};
+use crate::ui::styled::{h_flex, v_flex};
+use crate::ui::theme::{
+    ActiveTheme, ThemeRegistry, ACCENTS, CONTENT_SIZES, DEFAULT_CONTENT_SIZE, DEFAULT_DARK, DEFAULT_LIGHT, DEFAULT_UI_SIZE, UI_SIZES,
+};
+
+/// How a font family reads in a picker: platform aliases such as `.SystemUIFont`
+/// show as "System".
+fn font_label(family: &str) -> SharedString {
+    if family.starts_with('.') {
+        t!("settings.appearance.font.system").into()
+    } else {
+        family.to_string().into()
+    }
+}
+
+fn theme_mode_id(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::System => "system",
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+    }
+}
 
 impl SettingsPage {
-    pub(super) fn render_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_appearance(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let scroll = self.scroll.clone();
         let cfg = self.config.read(cx).config().clone();
         let os_name = platform::host(cx).capabilities().os_display_name;
 
-        let mode = cfg.theme;
-        let accent = if cfg.accent.is_empty() { "Blue".to_string() } else { cfg.accent.clone() };
-        let dark = matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
-
         let modes = [
-            (ThemeMode::System, "system", t!("settings.appearance.theme.system")),
-            (ThemeMode::Light, "light", t!("settings.appearance.theme.light")),
-            (ThemeMode::Dark, "dark", t!("settings.appearance.theme.dark")),
+            (ThemeMode::System, t!("settings.appearance.theme.system")),
+            (ThemeMode::Light, t!("settings.appearance.theme.light")),
+            (ThemeMode::Dark, t!("settings.appearance.theme.dark")),
         ];
-        let segmented = Segmented::new().children(modes.into_iter().map(|(m, id, label)| {
-            Segment::new(id, m == mode).label(label).on_click(cx.listener(move |this, _, _, cx| {
-                this.config.update(cx, |store, cx| {
-                    store.update_mut(cx, |c| c.theme = m);
-                });
-            }))
-        }));
-
-        let swatches = div().flex().gap_3().children(ACCENTS.iter().map(|(name, light, darkc)| {
-            let name: &'static str = name;
-            let color: gpui::Hsla = gpui::rgb(if dark { *darkc } else { *light }).into();
-            let selected = accent == name;
-            v_flex()
-                .id(name)
-                .items_center()
-                .gap_1()
-                .cursor_pointer()
-                .child(
-                    h_flex().size(px(30.)).rounded_full().justify_center().when(selected, |d| d.bg(color)).child(
-                        h_flex()
-                            .size(px(26.))
-                            .rounded_full()
-                            .justify_center()
-                            .when(selected, |d| d.bg(theme.bg))
-                            .child(div().size(px(if selected { 22. } else { 26. })).rounded_full().bg(color)),
-                    ),
-                )
-                .child(
-                    div()
-                        .text_size(px(TEXT_XS))
-                        .text_color(if selected { theme.text } else { theme.muted })
-                        .child(i18n::text(&format!("settings.appearance.accent.{}", name.to_lowercase()))),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.config.update(cx, |store, cx| {
-                        store.update_mut(cx, |c| c.accent = name.to_string());
-                    });
-                }))
-        }));
-
-        let language = cfg.language.clone();
-        let choices = std::iter::once(("", t!("settings.appearance.language.system"))).chain(i18n::languages());
-        let languages = Segmented::new().children(choices.map(|(code, label)| {
-            Segment::new(SharedString::from(format!("lang-{code}")), code == language).label(label).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.config.update(cx, |store, cx| {
-                        store.update_mut(cx, |c| c.language = code.to_string());
-                    });
-                },
-            ))
-        }));
-
-        let preview = v_flex()
-            .mt_1()
-            .mb_2()
-            .p_3()
-            .card_surface(&theme)
-            .bg(gpui::transparent_black())
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().size(px(6.)).rounded_full().bg(theme.bullet))
-                    .child(t!("settings.appearance.preview.before_link"))
-                    .child(div().text_color(theme.link).child(t!("settings.appearance.preview.link")))
-                    .child(t!("settings.appearance.preview.before_tag"))
-                    .child(div().px_1().rounded_sm().bg(theme.tag_bg).text_color(theme.tag).child("#tag")),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .pl(px(20.))
-                    .child(div().size(px(6.)).rounded_full().bg(theme.bullet))
-                    .child(div().px_1().bg(theme.selection).child(t!("settings.appearance.preview.selected")))
-                    .child(div().w(px(2.)).h(px(16.)).bg(theme.caret)),
-            );
-
-        let colors = v_flex()
-            .py_2()
-            .divider_b(&theme)
-            .child(
-                SettingField::new(segmented)
-                    .label(t!("settings.appearance.theme.label"))
-                    .hint(t!("settings.appearance.theme.hint", os = os_name))
-                    .divider(FieldDivider::None)
-                    .py_2(),
-            )
-            .child(
-                SettingField::new(swatches)
-                    .label(t!("settings.appearance.accent.label"))
-                    .hint(t!("settings.appearance.accent.hint"))
-                    .divider(FieldDivider::None)
-                    .py_2(),
-            )
-            .child(preview);
-        let lang_sec = v_flex().py_2().child(
-            SettingField::new(languages)
-                .label(t!("settings.appearance.language.label"))
-                .hint(t!("settings.appearance.language.hint", os = os_name))
-                .divider(FieldDivider::None)
-                .py_2(),
+        let mode = self.select(
+            "theme-mode",
+            theme_mode_id(cfg.theme),
+            modes.into_iter().map(|(m, label)| Choice::new(theme_mode_id(m), label)),
+            cx,
+            move |this, value, cx| {
+                let next = modes.into_iter().map(|(m, _)| m).find(|m| theme_mode_id(*m) == value).unwrap_or(ThemeMode::System);
+                this.config.update(cx, |store, cx| store.update_mut(cx, |c| c.theme = next));
+            },
         );
 
-        div()
-            .id("appearance")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .px_4()
-            .pt_3()
-            .pb_6()
-            .child(PageTitle::new(t!("settings.appearance.title")))
-            .child(colors)
-            .child(lang_sec)
-            .into_any_element()
+        let errors = ThemeRegistry::global(cx).errors.clone();
+        let files = platform::host(cx).capabilities().supports_reveal_in_file_manager;
+        let custom_row = SettingRow::new(t!("settings.appearance.custom_themes.label"))
+            .description(t!("settings.appearance.custom_themes.hint"))
+            .when(!errors.is_empty(), |d| {
+                d.child(
+                    v_flex()
+                        .gap_1()
+                        .text_size(theme.font_size.caption)
+                        .text_color(theme.colors.danger)
+                        .child(t!("settings.appearance.custom_themes.errors"))
+                        .children(errors.into_iter().map(|e| div().pl_2().child(e))),
+                )
+            })
+            .control(
+                Button::secondary("new-theme", t!("settings.appearance.custom_themes.new"))
+                    .on_click(cx.listener(|this, _, _, cx| this.new_custom_theme(cx))),
+            );
+
+        let colors = SettingsGroup::new()
+            .child(
+                SettingRow::new(t!("settings.appearance.theme.label"))
+                    .description(t!("settings.appearance.theme.hint", os = os_name))
+                    .control(mode),
+            )
+            .child(SettingRow::new(t!("settings.appearance.light_theme.label")).control(self.theme_select(false, &cfg.light_theme, cx)))
+            .child(SettingRow::new(t!("settings.appearance.dark_theme.label")).control(self.theme_select(true, &cfg.dark_theme, cx)))
+            .when(files, |d| d.child(custom_row))
+            .child(
+                SettingRow::new(t!("settings.appearance.accent.label"))
+                    .description(t!("settings.appearance.accent.hint"))
+                    .control(self.accent_select(&cfg.accent, cx)),
+            );
+
+        let ui_size = if cfg.fonts.ui_size == 0 { DEFAULT_UI_SIZE as u8 } else { cfg.fonts.ui_size };
+        let content_size = if cfg.fonts.content_size == 0 { DEFAULT_CONTENT_SIZE as u8 } else { cfg.fonts.content_size };
+        let text = SettingsGroup::new()
+            .title(t!("settings.appearance.group.text"))
+            .child(
+                SettingRow::new(t!("settings.appearance.font.ui.label"))
+                    .description(t!("settings.appearance.font.ui.hint"))
+                    .control(self.font_with_reset(FontRole::Ui, &cfg.fonts.ui, theme.fonts.ui, cx)),
+            )
+            .child(
+                SettingRow::new(t!("settings.appearance.size.ui.label"))
+                    .description(t!("settings.appearance.size.ui.hint"))
+                    .control(self.size_stepper("ui-size", ui_size, cfg.fonts.ui_size, UI_SIZES, |c, v| c.fonts.ui_size = v, cx)),
+            )
+            .child(
+                SettingRow::new(t!("settings.appearance.font.content.label"))
+                    .description(t!("settings.appearance.font.content.hint"))
+                    .control(self.font_with_reset(FontRole::Content, &cfg.fonts.content, theme.fonts.content, cx)),
+            )
+            .child(
+                SettingRow::new(t!("settings.appearance.size.content.label"))
+                    .description(t!("settings.appearance.size.content.hint"))
+                    .control(self.size_stepper(
+                        "content-size",
+                        content_size,
+                        cfg.fonts.content_size,
+                        CONTENT_SIZES,
+                        |c, v| c.fonts.content_size = v,
+                        cx,
+                    )),
+            )
+            .child(SettingRow::new(t!("settings.appearance.font.mono.label")).control(self.font_with_reset(
+                FontRole::Mono,
+                &cfg.fonts.mono,
+                theme.fonts.mono,
+                cx,
+            )));
+
+        self.tab_body("appearance", cx, [colors.into_any_element(), text.into_any_element()])
+    }
+
+    /// Add a theme to `settings.json` that copies the current one with every field
+    /// written out, switch to it, and open the file so it can be edited live.
+    fn new_custom_theme(&mut self, cx: &mut Context<Self>) {
+        let (base, dark) = (cx.theme().id, cx.theme().dark);
+        let registry = ThemeRegistry::global(cx);
+        let (id, name) = (1..)
+            .map(|n| if n == 1 { ("custom".to_string(), "Custom".to_string()) } else { (format!("custom-{n}"), format!("Custom {n}")) })
+            .find(|(id, _)| registry.find(id).is_none())
+            .unwrap_or_default();
+        let Some(template) = registry.template(base, &id, &name) else { return };
+        self.config.update(cx, |store, cx| {
+            store.update_mut(cx, |c| {
+                c.themes.push(template.clone());
+                if dark {
+                    c.dark_theme = id.clone();
+                } else {
+                    c.light_theme = id.clone();
+                }
+            });
+        });
+        self.file_service.update(cx, |files, cx| files.flush_config_sync(cx));
+        let path = self.file_service.read(cx).config_path().to_path_buf();
+        platform::host(cx).open_file(&path, cx);
+    }
+
+    /// Every registered theme of one appearance. The setting stays empty for the
+    /// built-in default, so a later default change reaches the user.
+    fn theme_select(&self, dark: bool, current: &str, cx: &mut Context<Self>) -> Select {
+        let registry = ThemeRegistry::global(cx);
+        let default = if dark { DEFAULT_DARK } else { DEFAULT_LIGHT };
+        let current = registry.find(current).filter(|e| e.dark == dark).map_or(default, |e| e.id);
+        let choices: Vec<Choice> =
+            registry.themes().iter().filter(|e| e.dark == dark).map(|e| Choice::new(e.id, e.name).swatch(e.swatch.bg)).collect();
+        self.select(if dark { "dark-theme" } else { "light-theme" }, current, choices, cx, move |this, id, cx| {
+            let value = if id == default { String::new() } else { id.to_string() };
+            this.config.update(cx, |store, cx| {
+                store.update_mut(cx, |c| {
+                    if dark {
+                        c.dark_theme = value.clone();
+                    } else {
+                        c.light_theme = value.clone();
+                    }
+                });
+            });
+        })
+    }
+
+    /// "Theme" (the theme's own accent) followed by the fixed accent choices.
+    fn accent_select(&self, accent: &str, cx: &mut Context<Self>) -> Select {
+        let theme = cx.theme();
+        let own = ThemeRegistry::global(cx).find(theme.id).map_or(theme.colors.accent, |e| e.swatch.accent);
+        let fixed = ACCENTS.iter().map(|(name, light, dark)| {
+            let color: gpui::Hsla = gpui::rgb(if theme.dark { *dark } else { *light }).into();
+            Choice::new(*name, i18n::text(&format!("settings.appearance.accent.{}", name.to_lowercase()))).swatch(color)
+        });
+        let choices: Vec<Choice> =
+            std::iter::once(Choice::new("", t!("settings.appearance.accent.theme")).swatch(own)).chain(fixed).collect();
+        let selected = if ACCENTS.iter().any(|(n, _, _)| *n == accent) { accent } else { "" };
+        self.select("accent", selected.to_string(), choices, cx, |this, name, cx| {
+            this.config.update(cx, |store, cx| store.update_mut(cx, |c| c.accent = name.to_string()));
+        })
+    }
+
+    /// The installed font families, each drawn in itself, with a search on top.
+    fn font_select(&mut self, role: FontRole, chosen: &str, resolved: &'static str, cx: &mut Context<Self>) -> Select {
+        let id = match role {
+            FontRole::Ui => "font-ui",
+            FontRole::Content => "font-content",
+            FontRole::Mono => "font-mono",
+        };
+        let label = if chosen.is_empty() {
+            SharedString::from(format!("{} ({})", t!("settings.appearance.font.default"), font_label(resolved)))
+        } else {
+            font_label(chosen)
+        };
+        let open = self.open_select == Some(id);
+        let choices: Vec<Choice> = if open {
+            let query = self.font_search_field.read(cx).text().trim().to_lowercase();
+            let default = Choice::new("", t!("settings.appearance.font.default")).font(resolved);
+            let matches: Vec<Choice> = self
+                .installed_fonts(cx)
+                .iter()
+                .filter(|n| query.is_empty() || n.to_lowercase().contains(&query))
+                .take(400)
+                .map(|n| Choice::new(n.clone(), n.clone()).font(n.clone()))
+                .collect();
+            query.is_empty().then_some(default).into_iter().chain(matches).collect()
+        } else {
+            Vec::new()
+        };
+        let mut select = self
+            .select(id, chosen.to_string(), choices, cx, move |this, family, cx| {
+                let family = family.to_string();
+                this.config.update(cx, |store, cx| store.update_mut(cx, |c| c.fonts.set_family(role, family.clone())));
+            })
+            .label(label)
+            .menu_width(px(280. * cx.theme().ui_scale))
+            .empty_label(t!("settings.appearance.font.none"));
+        if open {
+            select = select.search(self.font_search_field.clone());
+        }
+        select
+    }
+
+    fn font_with_reset(&mut self, role: FontRole, chosen: &str, resolved: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let select = self.font_select(role, chosen, resolved, cx);
+        let id = match role {
+            FontRole::Ui => "font-ui",
+            FontRole::Content => "font-content",
+            FontRole::Mono => "font-mono",
+        };
+        self.with_reset(id, !chosen.is_empty(), select, move |c| c.fonts.set_family(role, String::new()), cx)
+    }
+
+    fn installed_fonts(&mut self, cx: &App) -> Rc<Vec<SharedString>> {
+        self.font_names
+            .get_or_insert_with(|| {
+                let mut names: Vec<String> = cx.text_system().all_font_names().into_iter().filter(|n| !n.starts_with('.')).collect();
+                names.sort_by_key(|n| n.to_lowercase());
+                names.dedup();
+                Rc::new(names.into_iter().map(SharedString::from).collect())
+            })
+            .clone()
+    }
+
+    /// `− 13 px +` over a size range, with a reset link once it leaves the default
+    /// (stored as 0).
+    fn size_stepper(
+        &self,
+        id: &'static str,
+        shown: u8,
+        stored: u8,
+        range: std::ops::RangeInclusive<u8>,
+        set: fn(&mut AppConfig, u8),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (lo, hi) = (*range.start(), *range.end());
+        let step = |delta: i16| {
+            cx.listener(move |this: &mut Self, _, _, cx| {
+                let next = (i16::from(shown) + delta).clamp(i16::from(lo), i16::from(hi)) as u8;
+                this.config.update(cx, |store, cx| store.update_mut(cx, |c| set(c, next)));
+            })
+        };
+        let stepper = Stepper::new(id, format!("{shown} px"))
+            .can_decrement(shown > lo)
+            .can_increment(shown < hi)
+            .on_decrement(step(-1))
+            .on_increment(step(1));
+        self.with_reset(id, stored != 0, stepper, move |c| set(c, 0), cx)
+    }
+
+    /// A control with a ↺ button after it that puts the setting back to its default.
+    /// The button is always there, so the row doesn't shift, and inactive at the default.
+    fn with_reset(
+        &self,
+        id: &'static str,
+        changed: bool,
+        control: impl IntoElement,
+        reset: impl Fn(&mut AppConfig) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let button = IconButton::new(SharedString::from(format!("{id}-reset")), "rotate-ccw").disabled(!changed).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.config.update(cx, |store, cx| store.update_mut(cx, |c| reset(c)));
+            },
+        ));
+        h_flex().gap_1().child(control).child(button)
     }
 }

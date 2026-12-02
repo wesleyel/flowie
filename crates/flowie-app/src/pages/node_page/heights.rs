@@ -9,9 +9,9 @@ use flowie_editor::heights::{wrap_lines, HeightMap, RowKey, ScrollTarget};
 use gpui::{px, App, ListOffset, ListState, Pixels, Window};
 
 use crate::config::LineSpacing;
-use crate::pages::{row_metrics_with, INDENT, NOTE_FONT_SIZE, NOTE_LINE_H, PAD_X};
-use crate::platform;
+use crate::pages::{row_metrics_with, INDENT, PAD_X};
 use crate::ui::anim::Channel;
+use crate::ui::theme::ActiveTheme;
 
 use super::{NodePage, HEAD};
 
@@ -58,7 +58,7 @@ pub struct Heights {
     rows: HashMap<NodeId, Cached>,
     zoom: Option<(NodeId, bool)>,
     edges: (Option<f64>, Option<f64>),
-    glyphs: HashMap<(char, u32, bool, bool), f32>,
+    glyphs: HashMap<(char, u32, bool, &'static str), f32>,
     column: f32,
     line_spacing: LineSpacing,
 }
@@ -311,39 +311,39 @@ impl NodePage {
             let note = (!src.note.is_empty()).then(|| markup::plain_text(&src.note));
             (kind, text, note)
         };
-        let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing);
+        let theme = cx.theme();
+        let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
         let bottom_pad = 3.0 + spacing.extra_row_pad();
-        let note_line_h = spacing.scale_line_h(NOTE_LINE_H);
+        let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let code = kind == BlockKind::Code;
         let width = row_text_width(self.heights.column, depth, kind);
         let image = image_box.map_or(0., |(_, h)| h + 6.);
         let bold = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
-        let lines = self.count_lines(&text, width, font_size, bold, code, window);
+        let family = if code { theme.fonts.mono } else { theme.fonts.content };
+        let lines = self.count_lines(&text, width, font_size, bold, family, window);
         let mut h = top_pad + bottom_pad + lines as f32 * line_h + image;
         if code {
             h += 8.;
         }
         if let Some(note) = note_text {
-            h += self.count_lines(&note, width, NOTE_FONT_SIZE, false, false, window) as f32 * note_line_h;
+            h += self.count_lines(&note, width, theme.content.note.size, false, theme.fonts.content, window) as f32 * note_line_h;
         }
         f64::from(h)
     }
 
-    fn count_lines(&mut self, text: &str, width: f32, size: f32, bold: bool, mono: bool, window: &Window) -> usize {
+    fn count_lines(&mut self, text: &str, width: f32, size: f32, bold: bool, family: &'static str, window: &Window) -> usize {
         let mut font = window.text_style().font();
         if bold {
             font.weight = gpui::FontWeight::BOLD;
         }
-        if mono {
-            font.family = platform::MONO_FONT.into();
-        }
+        font.family = family.into();
         let system = window.text_system();
         let font_id = system.resolve_font(&font);
         let glyphs = &mut self.heights.glyphs;
         let size_key = (size * 4.).round() as u32;
         wrap_lines(text, width, |ch| {
             *glyphs
-                .entry((ch, size_key, bold, mono))
+                .entry((ch, size_key, bold, family))
                 .or_insert_with(|| system.advance(font_id, px(size), ch).map_or(size * 0.5, |advance| f32::from(advance.width)))
         })
     }

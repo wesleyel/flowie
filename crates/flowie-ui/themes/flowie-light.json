@@ -1,0 +1,26 @@
+{
+  "id": "flowie-light",
+  "name": "Flowie Light",
+  "appearance": "light",
+  "colors": {
+    "bg": "#ffffff",
+    "text": "#000000d8",
+    "muted": "#0000007f",
+    "faint": "#00000042",
+    "input_bg": "#f7f7f7",
+    "code_bg": "#f2f2f2",
+    "control_fill": "#e3e3e3",
+    "control_selected": "#ffffff",
+    "scrim": "#0000002e",
+    "border": "#0000001f",
+    "divider": "#00000019",
+    "hover": "#00000012",
+    "pressed": "#0000001f",
+    "bullet": "#0000009e",
+    "bullet_ring": "#0000001c",
+    "guide": "#00000012",
+    "tag_bg": "#0000000f",
+    "quote_bar": "#00000026",
+    "date_bg": "#e6f4f1"
+  }
+}

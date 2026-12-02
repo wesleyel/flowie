@@ -1,41 +1,39 @@
 //! Editor settings tab: paragraph Enter behavior, content width, line spacing.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
+use gpui::{prelude::*, AnyElement, Context, SharedString};
 
 use crate::commands::keymap;
-use crate::components::{FieldDivider, PageTitle, Segment, Segmented, SettingField, ToggleRow};
+use crate::components::{Choice, Segment, Segmented, SettingRow, SettingsGroup};
 use crate::config::{ContentWidth, LineSpacing, ParagraphEnter};
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
-use crate::ui::styled::v_flex;
-use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
 
 impl SettingsPage {
     pub(super) fn render_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let scroll = self.scroll.clone();
         let cfg = self.config.read(cx).config().clone();
 
         let current = cfg.paragraph_enter;
-        let newline_on = current == ParagraphEnter::Newline;
-        let state_label =
-            if newline_on { t!("settings.editor.paragraph_enter.newline") } else { t!("settings.editor.paragraph_enter.split") };
         let desc = match current {
             ParagraphEnter::Newline => t!("settings.editor.paragraph_enter.desc.newline"),
             ParagraphEnter::Split => t!("settings.editor.paragraph_enter.desc.split"),
         };
-
-        let paragraph_toggle =
-            ToggleRow::new("paragraph-enter-toggle", newline_on, state_label).on_click(cx.listener(move |this, _, _, cx| {
-                this.config.update(cx, |store, cx| {
-                    store.update_mut(cx, |c| {
-                        c.paragraph_enter = if newline_on { ParagraphEnter::Split } else { ParagraphEnter::Newline };
-                    });
-                });
-            }));
-
-        let paragraph_control =
-            v_flex().gap_2().child(paragraph_toggle).child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(desc));
+        let enter_id = |mode: ParagraphEnter| match mode {
+            ParagraphEnter::Split => "split",
+            ParagraphEnter::Newline => "newline",
+        };
+        let paragraph = self.select(
+            "paragraph-enter",
+            enter_id(current),
+            [
+                Choice::new("split", t!("settings.editor.paragraph_enter.split")),
+                Choice::new("newline", t!("settings.editor.paragraph_enter.newline")),
+            ],
+            cx,
+            |this, value, cx| {
+                let mode = if value == "newline" { ParagraphEnter::Newline } else { ParagraphEnter::Split };
+                this.config.update(cx, |store, cx| store.update_mut(cx, |c| c.paragraph_enter = mode));
+            },
+        );
 
         let width = cfg.content_width;
         let widths = Segmented::new().children(ContentWidth::ALL.into_iter().map(|w| {
@@ -59,31 +57,18 @@ impl SettingsPage {
             ))
         }));
 
-        div()
-            .id("editor")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .px_4()
-            .pt_3()
-            .pb_6()
-            .child(PageTitle::new(t!("settings.editor.title")).pb_1())
+        let group = SettingsGroup::new()
+            .child(SettingRow::new(t!("settings.editor.paragraph_enter.label")).description(desc).control(paragraph))
             .child(
-                SettingField::new(paragraph_control)
-                    .label(t!("settings.editor.paragraph_enter.label"))
-                    .hint(t!("settings.editor.paragraph_enter.hint")),
+                SettingRow::new(t!("settings.editor.width.label"))
+                    .description(t!("settings.editor.width.hint", shortcut = keymap::hint("content-width", &cfg)))
+                    .control(widths),
             )
             .child(
-                SettingField::new(widths)
-                    .label(t!("settings.editor.width.label"))
-                    .hint(t!("settings.editor.width.hint", shortcut = keymap::hint("content-width", &cfg))),
-            )
-            .child(
-                SettingField::new(spacings)
-                    .label(t!("settings.editor.line_spacing.label"))
-                    .hint(t!("settings.editor.line_spacing.hint"))
-                    .divider(FieldDivider::None),
-            )
-            .into_any_element()
+                SettingRow::new(t!("settings.editor.line_spacing.label"))
+                    .description(t!("settings.editor.line_spacing.hint"))
+                    .control(spacings),
+            );
+        self.tab_body("editor", cx, [group.into_any_element()])
     }
 }

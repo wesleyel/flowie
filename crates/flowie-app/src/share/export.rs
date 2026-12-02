@@ -12,7 +12,7 @@ use crate::platform;
 use crate::services::session::DocumentSession;
 use crate::share::size_label;
 use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum PackageExportEvent {
@@ -229,14 +229,15 @@ impl Render for PackageExportModal {
             }
         };
         let include_completed = self.include_completed;
-        let label =
-            |txt: &'static str| div().text_size(px(TEXT_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(theme.muted).child(txt);
+        let label = |txt: &'static str| {
+            div().text_size(theme.font_size.caption).font_weight(FontWeight::MEDIUM).text_color(theme.colors.muted).child(txt)
+        };
 
         let author = h_flex()
             .flex_wrap()
             .gap_1()
-            .text_size(px(TEXT_CAPTION))
-            .text_color(theme.muted)
+            .text_size(theme.font_size.caption)
+            .text_color(theme.colors.muted)
             .child(t!("package.export.author", name = author_name))
             .child(
                 Button::link("package-change-author", t!("package.export.change_author"))
@@ -293,7 +294,7 @@ impl Render for PackageExportModal {
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_include_completed(!include_completed, cx))),
                         )
                     })
-                    .child(div().h(px(1.)).bg(theme.divider))
+                    .child(div().h(px(1.)).bg(theme.colors.divider))
                     .child(author)
                     .child(buttons),
             )

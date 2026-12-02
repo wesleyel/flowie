@@ -14,15 +14,19 @@ use crate::platform;
 use crate::services::file_service::{FileEvent, PreparedPackage, StorageHealth};
 use crate::services::session::SessionEvent;
 use crate::shell::overlay_stack::OverlayAction;
+use crate::ui::theme::ThemeRegistry;
 
 impl AppShell {
     pub(super) fn handle_config_event(&mut self, ev: &ConfigEvent, cx: &mut Context<Self>) {
         let cfg = self.config.read(cx).config().clone();
         let plat = platform::host(cx);
-        let (language_changed, bindings_changed, sync_changed) = match ev {
-            ConfigEvent::Changed { language, bindings, sync, .. } => (*language, *bindings, *sync),
-            ConfigEvent::ReloadedFromDisk => (true, true, true),
+        let (language_changed, bindings_changed, sync_changed, theme_changed) = match ev {
+            ConfigEvent::Changed { language, bindings, sync, theme, .. } => (*language, *bindings, *sync, *theme),
+            ConfigEvent::ReloadedFromDisk => (true, true, true, true),
         };
+        if theme_changed {
+            ThemeRegistry::with_custom(&cfg.themes).install(cx);
+        }
         if language_changed {
             i18n::set(&cfg.language);
             self.window_state.refresh_tray_labels();

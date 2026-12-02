@@ -134,6 +134,9 @@ impl PlatformError {
 
 /// Host abstraction encapsulating OS/Browser dialogs, window frames, native menus,
 /// clipboard, external URLs, and platform metadata. Zero dependency on `Page` or `Outline`.
+/// Flowie's source repository (Help menu, Settings → About).
+pub const REPOSITORY_URL: &str = "https://github.com/wesleyel/flowie";
+
 pub trait PlatformHost: 'static {
     fn capabilities(&self) -> &PlatformCapabilities;
     fn os_version(&self) -> String;
@@ -171,6 +174,8 @@ pub trait PlatformHost: 'static {
     // External actions
     fn open_url(&self, url: &str, cx: &mut App);
     fn reveal_in_file_manager(&self, path: &Path, cx: &mut App);
+    /// Open a file in the app the system picks for it (no-op where there are no files).
+    fn open_file(&self, _path: &Path, _cx: &mut App) {}
 }
 
 struct GlobalPlatform(Rc<dyn PlatformHost>);

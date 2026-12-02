@@ -11,10 +11,9 @@ use crate::config::AppConfig;
 use crate::i18n::t;
 use crate::platform::{self, Os, WindowFrameStyle};
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{Theme, R_MD, R_SM, TEXT_SUB};
+use crate::ui::theme::Theme;
 
 const WEBSITE_URL: &str = "https://wesleyel.github.io/flowie/";
-const REPOSITORY_URL: &str = "https://github.com/wesleyel/flowie";
 const MENU_BAR_H: f32 = 28.0;
 const ROW: &str = "app-menu-row";
 
@@ -66,7 +65,13 @@ pub fn render_menu_bar(
     let registry = commands(cx);
     let max_h = (window.viewport_size().height - px(MENU_BAR_H + 16.)).max(px(120.));
     let bar_bottom = MENU_BAR_H + plat.content_top(window);
-    let frame_style = WindowFrameStyle { dark: theme.dark, bg: theme.bg, border: theme.border, divider: theme.divider, text: theme.text };
+    let frame_style = WindowFrameStyle {
+        dark: theme.dark,
+        bg: theme.colors.bg,
+        border: theme.colors.border,
+        divider: theme.colors.divider,
+        text: theme.colors.text,
+    };
 
     let mut buttons: Vec<AnyElement> = Vec::with_capacity(menus.len());
     for (ix, menu) in menus.into_iter().enumerate() {
@@ -83,7 +88,7 @@ pub fn render_menu_bar(
                         let cmd_state = registry.evaluate(&bt, host, cx);
                         let shortcut =
                             shortcut_id.and_then(|id| keymap::keys_on(plat.capabilities().shortcut_os, id, config).into_iter().next());
-                        let on = theme.on_accent;
+                        let on = theme.colors.on_accent;
                         let on_act = on_action.clone();
                         let display_label = cmd_state.label_override.unwrap_or_else(|| label.to_string());
                         let prefix = if cmd_state.checked { "✓ " } else { "" };
@@ -98,11 +103,11 @@ pub fn render_menu_bar(
                                 .gap_4()
                                 .px_2()
                                 .h(px(26.))
-                                .rounded(px(R_MD))
+                                .rounded(theme.radius.md)
                                 .when(cmd_state.enabled, |d| {
-                                    d.cursor_pointer().text_color(theme.text).hover(|s| s.bg(theme.accent).text_color(on))
+                                    d.cursor_pointer().text_color(theme.colors.text).hover(|s| s.bg(theme.colors.accent).text_color(on))
                                 })
-                                .when(!cmd_state.enabled, |d| d.text_color(theme.muted.opacity(0.45)))
+                                .when(!cmd_state.enabled, |d| d.text_color(theme.colors.muted.opacity(0.45)))
                                 .child(
                                     div()
                                         .flex_1()
@@ -112,7 +117,7 @@ pub fn render_menu_bar(
                                         .child(format!("{prefix}{display_label}")),
                                 )
                                 .when_some(shortcut, |d, k| {
-                                    d.child(Shortcut::new(k, theme.muted.opacity(0.75)).hover_in(ROW, on.opacity(0.85)))
+                                    d.child(Shortcut::new(k, theme.colors.muted.opacity(0.75)).hover_in(ROW, on.opacity(0.85)))
                                 })
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .when(cmd_state.enabled, |d| {
@@ -155,12 +160,12 @@ pub fn render_menu_bar(
                         .id(("app-menu-btn", ix))
                         .h(px(22.))
                         .px_2()
-                        .rounded(px(R_SM))
+                        .rounded(theme.radius.sm)
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .when(is_open, |d| d.bg(theme.hover))
-                        .hover(|s| s.bg(theme.hover))
+                        .when(is_open, |d| d.bg(theme.colors.hover))
+                        .hover(|s| s.bg(theme.colors.hover))
                         .child(menu.name)
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
@@ -183,11 +188,11 @@ pub fn render_menu_bar(
         .h(px(MENU_BAR_H))
         .px(px(10.))
         .gap(px(2.))
-        .bg(theme.bg)
+        .bg(theme.colors.bg)
         .border_b_1()
-        .border_color(theme.divider)
-        .text_size(px(TEXT_SUB))
-        .text_color(theme.text);
+        .border_color(theme.colors.divider)
+        .text_size(theme.font_size.sub)
+        .text_color(theme.colors.text);
 
     let left_buttons = plat.window_buttons(true, frame_style, window, cx);
     let right_buttons = plat.window_buttons(false, frame_style, window, cx);
@@ -204,10 +209,10 @@ pub fn render_menu_bar(
                     .id(id)
                     .h(px(22.))
                     .px_2()
-                    .rounded(px(R_SM))
+                    .rounded(theme.radius.sm)
                     .cursor_pointer()
-                    .text_color(theme.muted)
-                    .hover(|s| s.bg(theme.hover).text_color(theme.text))
+                    .text_color(theme.colors.muted)
+                    .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
                     .child(label)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| cb(MenuBarAction::OpenUrl(url), window, cx))
@@ -217,7 +222,7 @@ pub fn render_menu_bar(
             h_flex()
                 .gap(px(2.))
                 .child(mk_link("header-website", t!("common.website").to_string(), WEBSITE_URL, Box::new(on_w)))
-                .child(mk_link("header-github", github_label, REPOSITORY_URL, Box::new(on_g)))
+                .child(mk_link("header-github", github_label, crate::platform::REPOSITORY_URL, Box::new(on_g)))
         });
 
     let draws_buttons = left_buttons.is_some() || right_buttons.is_some() || web_links.is_some();

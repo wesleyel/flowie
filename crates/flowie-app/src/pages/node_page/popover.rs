@@ -200,8 +200,12 @@ impl NodePage {
                 if ids.is_empty() {
                     return None;
                 }
-                let mut out =
-                    vec![div().pb_2().px_2().text_color(theme.muted).child(t!("outline.link_count", count = ids.len())).into_any_element()];
+                let mut out = vec![div()
+                    .pb_2()
+                    .px_2()
+                    .text_color(theme.colors.muted)
+                    .child(t!("outline.link_count", count = ids.len()))
+                    .into_any_element()];
                 for src in ids {
                     let (text, note) = self.session.read(cx).plain_text_and_note(src);
                     let path = self.render_path(src, 392., false, window, cx);
@@ -210,7 +214,7 @@ impl NodePage {
                             .py_2()
                             .px_2()
                             .child(text)
-                            .when(!note.is_empty(), |d| d.child(div().text_color(theme.muted).child(note)))
+                            .when(!note.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(note)))
                             .child(path)
                             .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(src, window, cx)))
@@ -221,7 +225,7 @@ impl NodePage {
             }
             PopoverKind::Import(id) => {
                 let label = self.session.read(cx).unread_label(*id)?;
-                vec![div().px_2().py_1().text_color(theme.text).child(label).into_any_element()]
+                vec![div().px_2().py_1().text_color(theme.colors.text).child(label).into_any_element()]
             }
             PopoverKind::Path(ids) => {
                 let items: Vec<(NodeId, String)> = {
@@ -234,7 +238,7 @@ impl NodePage {
                         HoverRow::new(("popover-crumb", id.as_usize()))
                             .px_2()
                             .py_1()
-                            .hover_text_color(theme.link)
+                            .hover_text_color(theme.colors.link)
                             .child(label)
                             .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(id, window, cx)))
@@ -257,7 +261,7 @@ impl NodePage {
                 };
                 let Some((text, note, kids, more)) = preview else {
                     return Some(self.finish_popover(
-                        vec![div().p_2().text_color(theme.muted).child(t!("toast.bullet_deleted")).into_any_element()],
+                        vec![div().p_2().text_color(theme.colors.muted).child(t!("toast.bullet_deleted")).into_any_element()],
                         at,
                         window,
                         cx,
@@ -267,13 +271,13 @@ impl NodePage {
                     .py_2()
                     .px_2()
                     .child(self.render_path(id, 392., false, window, cx))
-                    .child(div().text_color(theme.text).child(text))
-                    .when(!note.is_empty(), |d| d.child(div().text_color(theme.muted).child(note)));
+                    .child(div().text_color(theme.colors.text).child(text))
+                    .when(!note.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(note)));
                 for k in kids {
-                    row = row.child(div().pl_2().text_color(theme.muted).child(format!("• {k}")));
+                    row = row.child(div().pl_2().text_color(theme.colors.muted).child(format!("• {k}")));
                 }
                 if more {
-                    row = row.child(div().pl_2().text_color(theme.muted).child("…"));
+                    row = row.child(div().pl_2().text_color(theme.colors.muted).child("…"));
                 }
                 vec![row
                     .on_left_mouse_down(|_, _, cx| cx.stop_propagation())

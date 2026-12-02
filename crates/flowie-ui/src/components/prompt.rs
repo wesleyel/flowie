@@ -14,7 +14,7 @@ use gpui::{
 use crate::components::button::{Button, Variant};
 use crate::components::surface::{Scrim, Sheet};
 use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{ActiveTheme, TEXT_BODY};
+use crate::ui::theme::ActiveTheme;
 
 /// Use Flowie's sheet for every `window.prompt`. Only on Linux: elsewhere the platform's
 /// own alert is better, and a custom builder would replace it.
@@ -109,7 +109,7 @@ impl Render for Alert {
             .gap_3()
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(self.message.clone()))
             .when_some(self.detail.clone(), |d, detail| {
-                d.child(div().text_size(px(TEXT_BODY)).text_color(theme.muted).line_height(px(19.)).child(detail))
+                d.child(div().text_size(theme.font_size.body).text_color(theme.colors.muted).line_height(px(19.)).child(detail))
             })
             .child(
                 h_flex().pt_2().justify_between().gap_2().child(h_flex().gap_2().children(left)).child(h_flex().gap_2().children(right)),

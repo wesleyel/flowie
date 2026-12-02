@@ -3,13 +3,13 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
 
 use crate::commands::keymap::{self, DefaultBinding};
-use crate::components::{Button, HoverRow, IconButton, Keycap, Overline, PageTitle, ScrollArea};
+use crate::components::{Button, HoverRow, IconButton, Keycap, ScrollArea, SettingsGroup};
 use crate::config::AppConfig;
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::platform;
 use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, TEXT_XS};
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Copy)]
 pub(super) struct Recording {
@@ -69,13 +69,14 @@ impl SettingsPage {
         let query = self.shortcut_search_field.read(cx).text().to_string();
         let search = self.shortcut_search_field.clone();
 
+        let k = theme.ui_scale;
         let mut sections: Vec<AnyElement> = Vec::new();
         for group in keymap::GROUPS {
             let rows: Vec<_> = keymap::rows().into_iter().filter(|r| r.group == group && matches_query(r, &query, &cfg)).collect();
             if rows.is_empty() {
                 continue;
             }
-            sections.push(Overline::new(keymap::group_label(group).to_uppercase()).pt_3().pb_1().into_any_element());
+            let mut items: Vec<AnyElement> = Vec::new();
             for row in rows {
                 let id = row.shortcut_id;
                 let keys = keymap::keys_for(id, &cfg);
@@ -92,9 +93,9 @@ impl SettingsPage {
                             .id(SharedString::from(format!("key-{id}-{index}")))
                             .cursor_pointer()
                             .child(Keycap::new(if active { t!("settings.shortcuts.press_keys") } else { key }).border_color(if active {
-                                Some(theme.accent)
+                                Some(theme.colors.accent)
                             } else if conflict {
-                                Some(theme.danger.opacity(0.6))
+                                Some(theme.colors.danger.opacity(0.6))
                             } else {
                                 None
                             }))
@@ -122,17 +123,25 @@ impl SettingsPage {
                     .into_any_element(),
                 );
 
-                sections.push(
+                items.push(
                     HoverRow::new(SharedString::from(format!("key-{id}")))
                         .h_flex()
                         .gap_2()
-                        .px_2()
-                        .min_h(px(30.))
+                        // The hover fill reaches into the card's padding.
+                        .mx(px(-8. * k))
+                        .px(px(8. * k))
+                        .my(px(4. * k))
+                        .min_h(px(30. * k))
                         .py_1()
-                        .when(is_rec, |d| d.bg(theme.row_selected))
+                        .when(is_rec, |d| d.bg(theme.colors.row_selected))
                         .child(div().flex_1().min_w_0().child(row.label()))
                         .when(conflict && !is_rec, |d| {
-                            d.child(div().text_size(px(TEXT_XS)).text_color(theme.danger).child(t!("settings.shortcuts.conflict")))
+                            d.child(
+                                div()
+                                    .text_size(theme.font_size.xs)
+                                    .text_color(theme.colors.danger)
+                                    .child(t!("settings.shortcuts.conflict")),
+                            )
                         })
                         .child(div().flex().flex_wrap().justify_end().max_w(gpui::relative(0.6)).gap_1().children(chips))
                         .child(
@@ -142,7 +151,8 @@ impl SettingsPage {
                                 .size(px(24.))
                                 .when(custom, |d| {
                                     d.child(
-                                        IconButton::new(SharedString::from(format!("reset-icon-{id}")), "rotate-ccw").color(theme.muted),
+                                        IconButton::new(SharedString::from(format!("reset-icon-{id}")), "rotate-ccw")
+                                            .color(theme.colors.muted),
                                     )
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -159,31 +169,38 @@ impl SettingsPage {
                         .into_any_element(),
                 );
             }
+            sections.push(SettingsGroup::new().title(keymap::group_label(group)).children(items).into_any_element());
         }
 
         if sections.is_empty() {
             sections.push(
-                div().px_2().py_4().text_color(theme.muted).child(t!("settings.shortcuts.no_match", query = query)).into_any_element(),
+                div()
+                    .px_2()
+                    .py_4()
+                    .text_color(theme.colors.muted)
+                    .child(t!("settings.shortcuts.no_match", query = query))
+                    .into_any_element(),
             );
         }
 
         let any_custom = !cfg.bindings.is_empty();
-        let hint = if recording.is_some() {
+        let hint: SharedString = if recording.is_some() {
             t!("settings.shortcuts.recording_hint", backspace = platform::key_name("backspace")).into()
         } else {
             t!("settings.shortcuts.hint").into()
         };
+        let body = self.tab_body("shortcut-list", cx, sections);
         v_flex()
             .size_full()
             .child(
                 h_flex()
                     .justify_between()
-                    .px_4()
-                    .pt_3()
-                    .pb_2()
+                    .px(px(32. * k))
+                    .pt(px(16. * k))
+                    .pb(px(12. * k))
                     .gap_3()
                     .divider_b(&theme)
-                    .child(div().flex_1().min_w_0().child(PageTitle::new(t!("settings.shortcuts.title")).hint(Some(hint))))
+                    .child(div().flex_1().min_w_0().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(hint))
                     .child(
                         h_flex()
                             .gap_3()
@@ -201,15 +218,7 @@ impl SettingsPage {
                             .child(search),
                     ),
             )
-            .child(
-                ScrollArea::new(
-                    "settings-bar",
-                    &scroll,
-                    div().id("shortcut-list").size_full().overflow_y_scroll().track_scroll(&scroll).px_3().pb_3().children(sections),
-                )
-                .flex_1()
-                .min_h_0(),
-            )
+            .child(ScrollArea::new("settings-bar", &scroll, body).flex_1().min_h_0())
             .into_any_element()
     }
 }

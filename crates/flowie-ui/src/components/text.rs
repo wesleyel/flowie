@@ -1,9 +1,9 @@
 //! Shared text & surface typography components (`RenderOnce`).
 
-use gpui::{div, prelude::*, px, AnyElement, App, FontWeight, IntoElement, SharedString, StyleRefinement, Window};
+use gpui::{div, prelude::*, AnyElement, App, FontWeight, IntoElement, SharedString, StyleRefinement, Window};
 
-use crate::ui::styled::{v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, TEXT_CAPTION, TEXT_TITLE, TEXT_XS};
+use crate::ui::styled::{v_flex, StyledExt, Surface};
+use crate::ui::theme::ActiveTheme;
 
 /// A small section label above a group (palette title, settings sidebar).
 #[derive(IntoElement)]
@@ -27,7 +27,8 @@ impl Styled for Overline {
 impl RenderOnce for Overline {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut base = div().text_size(px(TEXT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted).child(self.label);
+        let mut base =
+            div().text_size(theme.font_size.xs).font_weight(FontWeight::SEMIBOLD).text_color(theme.colors.muted).child(self.label);
         base.style().refine(&self.style);
         base
     }
@@ -62,8 +63,8 @@ impl RenderOnce for PageTitle {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let mut base = v_flex()
-            .child(div().text_size(px(TEXT_TITLE)).font_weight(FontWeight::SEMIBOLD).child(self.title))
-            .when_some(self.hint, |d, hint| d.child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(hint)));
+            .child(div().text_size(theme.font_size.title).font_weight(FontWeight::SEMIBOLD).child(self.title))
+            .when_some(self.hint, |d, hint| d.child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(hint)));
         base.style().refine(&self.style);
         base
     }
@@ -97,7 +98,7 @@ impl ParentElement for CodeBlock {
 impl RenderOnce for CodeBlock {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut base = div().p_2().code_surface(&theme).text_size(px(TEXT_CAPTION));
+        let mut base = div().p_2().surface(&theme, Surface::Code).text_size(theme.font_size.caption);
         base.style().refine(&self.style);
         base.children(self.children)
     }

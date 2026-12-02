@@ -1,0 +1,26 @@
+{
+  "id": "flowie-dark",
+  "name": "Flowie Dark",
+  "appearance": "dark",
+  "colors": {
+    "bg": "#1e1e1e",
+    "text": "#ffffffd8",
+    "muted": "#ffffff8c",
+    "faint": "#ffffff40",
+    "input_bg": "#262626",
+    "code_bg": "#2a2a2a",
+    "control_fill": "#373737",
+    "control_selected": "#5b5b5b",
+    "scrim": "#00000066",
+    "border": "#ffffff21",
+    "divider": "#ffffff19",
+    "hover": "#ffffff12",
+    "pressed": "#ffffff1f",
+    "bullet": "#ffffffb3",
+    "bullet_ring": "#ffffff21",
+    "guide": "#ffffff14",
+    "tag_bg": "#ffffff14",
+    "quote_bar": "#ffffff33",
+    "date_bg": "#16302d"
+  }
+}

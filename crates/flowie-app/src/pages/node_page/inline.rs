@@ -16,7 +16,7 @@ use crate::i18n::t;
 use crate::pages::PageEvent;
 use crate::ui::icons::MD;
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, TEXT_XS};
+use crate::ui::theme::ActiveTheme;
 
 use super::{NodePage, Target};
 
@@ -357,12 +357,16 @@ impl NodePage {
             let on = ix == i.selected;
             let icon_el = match &en.exec {
                 InlineExec::ColorTyping(name) => {
-                    let c = flowie_core::markup::COLORS.iter().position(|c| c == name).map(|idx| theme.colors[idx]).unwrap_or(theme.muted);
+                    let c = flowie_core::markup::COLORS
+                        .iter()
+                        .position(|c| c == name)
+                        .map(|idx| theme.colors.palette()[idx])
+                        .unwrap_or(theme.colors.muted);
                     h_flex()
                         .flex_none()
                         .size(px(MD + 4.0))
                         .justify_center()
-                        .child(dot(c).when(on, |d| d.border_1().border_color(theme.on_accent)))
+                        .child(dot(c).when(on, |d| d.border_1().border_color(theme.colors.on_accent)))
                         .into_any_element()
                 }
                 _ => IconSlot::new(en.icon).size(MD).color(icon_color(theme, on)).into_any_element(),
@@ -370,7 +374,7 @@ impl NodePage {
             ListRow::new(("inline", ix), on)
                 .child(icon_el)
                 .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(en.label))
-                .child(div().text_size(px(TEXT_XS)).text_color(detail_color(theme, on)).child(en.detail))
+                .child(div().text_size(theme.font_size.xs).text_color(detail_color(theme, on)).child(en.detail))
                 .on_left_mouse_down(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.inline_confirm(Some(ix), window, cx);

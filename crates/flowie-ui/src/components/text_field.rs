@@ -20,7 +20,7 @@ use crate::components::button::IconButton;
 use crate::text::editor::{caret_index_for_position, paint_selection};
 use crate::ui::icons::{Icon, SM};
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, Theme};
+use crate::ui::theme::{ActiveTheme, ControlSize, Theme};
 
 #[derive(Clone, Debug)]
 pub enum TextFieldEvent {
@@ -477,18 +477,23 @@ impl TextField {
     fn render_editor_content(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let focused = self.focus.is_focused(window);
         if !focused && self.text.is_empty() {
-            return div().text_color(theme.faint).overflow_hidden().whitespace_nowrap().child(self.placeholder.clone()).into_any_element();
+            return div()
+                .text_color(theme.colors.faint)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(self.placeholder.clone())
+                .into_any_element();
         }
         if !focused && self.secret {
             return div()
-                .text_color(theme.text)
+                .text_color(theme.colors.text)
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .child("•".repeat(self.text.chars().count().min(24)))
                 .into_any_element();
         }
         if !focused {
-            let base = div().text_color(theme.text).child(self.text.clone());
+            let base = div().text_color(theme.colors.text).child(self.text.clone());
             return if self.wrap {
                 base.into_any_element()
             } else {
@@ -500,13 +505,13 @@ impl TextField {
         let (shown, runs) = if self.text.is_empty() {
             (
                 " ".to_string(),
-                vec![TextRun { len: 1, font, color: theme.caret, background_color: None, underline: None, strikethrough: None }],
+                vec![TextRun { len: 1, font, color: theme.colors.caret, background_color: None, underline: None, strikethrough: None }],
             )
         } else if self.rich {
             let style = crate::text::rich::Style {
                 theme: &theme,
                 font: font.clone(),
-                color: theme.text,
+                color: theme.colors.text,
                 completed: false,
                 highlights: &[],
                 code: false,
@@ -518,7 +523,7 @@ impl TextField {
                     vec![TextRun {
                         len: self.text.len(),
                         font,
-                        color: theme.text,
+                        color: theme.colors.text,
                         background_color: None,
                         underline: None,
                         strikethrough: None,
@@ -531,7 +536,7 @@ impl TextField {
                 vec![TextRun {
                     len: self.text.len(),
                     font,
-                    color: theme.text,
+                    color: theme.colors.text,
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -546,8 +551,8 @@ impl TextField {
         let text_len = self.text.len();
         let entity = cx.entity();
         let focus = self.focus.clone();
-        let caret_color: Hsla = theme.caret;
-        let sel_color: Hsla = theme.selection;
+        let caret_color: Hsla = theme.colors.caret;
+        let sel_color: Hsla = theme.colors.selection;
 
         div()
             .relative()
@@ -779,13 +784,13 @@ impl Render for TextField {
                     }
                 }
             }))
-            .when_some(self.leading_icon, |d, name| d.child(Icon::new(name).size(SM).color(theme.muted)))
+            .when_some(self.leading_icon, |d, name| d.child(Icon::new(name).size(SM).color(theme.colors.muted)))
             .child(body)
             .when(show_clear, |d| {
                 d.child(
                     IconButton::new((self.id.clone(), 1usize), "circle-x")
-                        .color(theme.muted)
-                        .size(px(20.))
+                        .color(theme.colors.muted)
+                        .control_size(ControlSize::Small)
                         .rounded_full()
                         .on_left_mouse_down(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();

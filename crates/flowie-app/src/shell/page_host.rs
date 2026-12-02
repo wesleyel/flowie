@@ -16,7 +16,7 @@ use crate::pages::whats_new::WhatsNewPage;
 use crate::pages::{Page, PageEvent, PageKeyContext, PageRoute, PageSlot, PageViewState};
 use crate::services::file_service::FileService;
 use crate::services::session::DocumentSession;
-use crate::ui::theme::{set_active_theme, Theme};
+use crate::ui::theme::{set_active_theme, Theme, ThemeRegistry};
 
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
@@ -204,6 +204,17 @@ impl PageHost {
         self.tray_available = available;
         if let Some(settings) = self.active.as_any().downcast_ref::<Entity<SettingsPage>>() {
             settings.update(cx, |s, cx| s.set_tray_available(available, cx));
+        }
+    }
+
+    /// Open a dropdown on the Settings page (screenshot mode).
+    #[cfg(feature = "screenshots")]
+    pub fn shot_open_settings_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if let Some(settings) = self.active.as_any().downcast_ref::<Entity<SettingsPage>>() {
+            settings.update(cx, |s, cx| {
+                s.open_select = Some(id);
+                cx.notify();
+            });
         }
     }
 
@@ -470,10 +481,7 @@ impl Render for PageHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_pending_restore(window, cx);
 
-        let base = {
-            let cfg = self.config.read(cx).config();
-            Theme::build(window.appearance(), cfg.theme.forced_dark(), &cfg.accent)
-        };
+        let base = ThemeRegistry::global(cx).resolve(&self.config.read(cx).config().theme_options(window.appearance()));
         let scoped = self.resolve_theme(base, cx);
         set_active_theme(scoped, cx);
 
@@ -484,8 +492,8 @@ impl Render for PageHost {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(scoped.bg)
-            .text_color(scoped.text)
+            .bg(scoped.colors.bg)
+            .text_color(scoped.colors.text)
             .child(header)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
     }

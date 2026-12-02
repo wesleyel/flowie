@@ -312,7 +312,7 @@ impl NodePage {
         let theme = cx.theme();
         if openness <= 0. {
             return IconButton::tool("search-icon", "search")
-                .color(theme.muted)
+                .color(theme.colors.muted)
                 .on_click(cx.listener(|this, _, window, cx| this.find(window, cx)))
                 .into_any_element();
         }

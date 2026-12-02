@@ -9,7 +9,7 @@ use crate::i18n::t;
 use crate::services::session::DocumentSession;
 use crate::ui::icons::MD;
 use crate::ui::styled::StyledExt;
-use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteMode {
@@ -341,7 +341,7 @@ impl Render for PaletteModal {
         let selected = self.selected;
         let rows = self.entries.iter().enumerate().map(|(i, e)| {
             let on = i == selected;
-            let icon = if e.icon == "star" && !on { theme.star } else { icon_color(theme, on) };
+            let icon = if e.icon == "star" && !on { theme.colors.star } else { icon_color(theme, on) };
             ListRow::new(("palette", i), on)
                 .h(px(32.))
                 .child(IconSlot::new(e.icon).size(MD).color(icon))
@@ -351,7 +351,7 @@ impl Render for PaletteModal {
                         .max_w(px(220.))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(TEXT_CAPTION))
+                        .text_size(theme.font_size.caption)
                         .text_color(detail_color(theme, on))
                         .child(e.detail.clone()),
                 )
@@ -374,7 +374,7 @@ impl Render for PaletteModal {
                     .p(px(6.))
                     .child(Overline::new(title).px_3().pt_1())
                     .child(div().mx_3().my_2().child(self.query_field.clone()))
-                    .child(div().h(px(1.)).bg(theme.divider).mb_1())
+                    .child(div().h(px(1.)).bg(theme.colors.divider).mb_1())
                     .child(
                         ScrollArea::new(
                             "palette-bar",

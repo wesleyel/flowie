@@ -10,6 +10,16 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Themes**: pick a light and a dark theme in Settings → Appearance. Flowie Light and Flowie Dark look as before; Paper, Midnight and Black are new, and you can make your own: **New Theme…** copies the current theme into `settings.json` with every color, radius and font written out, ready to edit (see the [UI framework guide](docs/dev/ui-framework.md)).
+- **Fonts and text size**: choose the interface, outline and code fonts, and set the interface size (11–18 px) and outline size (12–24 px) separately. Headings, notes and code scale with the outline size.
+- **Accent color "Theme"**: a new first choice keeps the theme's own accent color.
+
+### Changed
+
+- **Settings**: the sidebar groups the tabs into Options and Integrations and has a search box that finds the tab holding a setting; each tab lays its settings out as cards of rows, with the control beside each one. Themes, accent color and fonts are picked from dropdowns, on/off settings use switches, and About now holds the version, language, settings file and data folder, outline statistics and contact links.
+
 ### Fixed
 
 - **Menu bar flashing (macOS)**: selecting text or editing no longer makes the menu bar flash and the Window menu disappear for a moment; the menus are rebuilt only when a menu or label changes, and checkmarks update in place.

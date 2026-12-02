@@ -6,7 +6,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, FontWeight, MouseButto
 use crate::commands::OverlayRequest;
 use crate::components::IconButton;
 use crate::i18n::t;
-use crate::pages::{in_content_column, row_metrics_with, PageEvent, NOTE_FONT_SIZE, NOTE_LINE_H, PAD_X};
+use crate::pages::{in_content_column, row_metrics_with, PageEvent, PAD_X};
 use crate::ui::theme::ActiveTheme;
 
 use super::navigation::{SEARCH_CLOSED_W, SEARCH_OPEN_W};
@@ -19,7 +19,7 @@ impl NodePage {
     pub(crate) fn render_path(&self, id: NodeId, width: f32, popovers: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut levels = vec![ROOT];
         levels.extend(self.session.read(cx).ws.tree.ancestors(id));
-        let color = cx.theme().muted;
+        let color = cx.theme().colors.muted;
         self.render_crumbs(&levels, "path-part", color, width, popovers, false, window, cx)
     }
 
@@ -113,12 +113,12 @@ impl NodePage {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .hover(|s| s.bg(theme.hover).text_color(theme.text));
+                    .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text));
                 crumb = if ix == 0 && home_icon {
                     crumb.w(px(18.)).h(px(20.)).flex().items_center().justify_center().child(crate::ui::icons::icon(
                         "house",
                         crate::ui::icons::SM,
-                        theme.muted,
+                        theme.colors.muted,
                     ))
                 } else {
                     crumb.px_1().child(label)
@@ -139,7 +139,7 @@ impl NodePage {
                     level
                         .flex_none()
                         .child(crumb)
-                        .child(crate::ui::icons::icon("chevron-right", crate::ui::icons::SM, theme.faint))
+                        .child(crate::ui::icons::icon("chevron-right", crate::ui::icons::SM, theme.colors.faint))
                         .into_any_element()
                 } else {
                     level.flex_1().child(crumb).into_any_element()
@@ -185,29 +185,35 @@ impl NodePage {
             .gap_1()
             .children(references.map(|r| div().opacity(collapse).child(r)))
             .when(!ephemeral && self.zoom != ROOT, |d| {
-                d.child(tool("star", "star", if starred { theme.star } else { theme.muted }).on_click(cx.listener(|this, _, _, cx| {
-                    let z = this.zoom;
-                    let shortcut = crate::commands::keymap::hint("jump", this.config.read(cx).config());
-                    this.session.update(cx, |s, cx| {
-                        let next = !s.ws.tree.is_starred(z);
-                        s.set_starred(z, next, &shortcut, cx);
-                    });
-                })))
+                d.child(tool("star", "star", if starred { theme.colors.star } else { theme.colors.muted }).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let z = this.zoom;
+                        let shortcut = crate::commands::keymap::hint("jump", this.config.read(cx).config());
+                        this.session.update(cx, |s, cx| {
+                            let next = !s.ws.tree.is_starred(z);
+                            s.set_starred(z, next, &shortcut, cx);
+                        });
+                    },
+                )))
             })
             .when(!ephemeral && !self.query.trim().is_empty(), |d| {
                 d.child(
-                    tool("save-search", if saved { "bookmark-check" } else { "bookmark" }, if saved { theme.accent } else { theme.muted })
-                        .on_click(cx.listener(|this, _, _, cx| this.save_search(cx))),
+                    tool(
+                        "save-search",
+                        if saved { "bookmark-check" } else { "bookmark" },
+                        if saved { theme.colors.accent } else { theme.colors.muted },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.save_search(cx))),
                 )
             })
             .when_some(sync_status, |d, status| {
-                let color = if status.tone == crate::services::sync::SyncTone::Problem { theme.danger } else { theme.muted };
+                let color = if status.tone == crate::services::sync::SyncTone::Problem { theme.colors.danger } else { theme.colors.muted };
                 d.child(tool("sync", status.icon, color).on_click(cx.listener(|_, _, _, cx| {
                     cx.emit(PageEvent::Navigate(crate::pages::PageRoute::Settings(crate::commands::SettingsTabId::Sync)));
                 })))
             })
             .when(!ephemeral, |d| {
-                d.child(tool("calendar", "calendar", theme.muted).on_click(cx.listener(|_, _, _, cx| {
+                d.child(tool("calendar", "calendar", theme.colors.muted).on_click(cx.listener(|_, _, _, cx| {
                     cx.emit(PageEvent::OpenOverlay(OverlayRequest::Calendar));
                 })))
             })
@@ -266,10 +272,10 @@ impl NodePage {
         let title = self.render_title(window, cx).or_else(|| {
             self.root_title
                 .as_ref()
-                .map(|t| div().px(px(side_pad)).child(crate::pages::render_auxiliary_title(t.clone())).into_any_element())
+                .map(|t| div().px(px(side_pad)).child(crate::pages::render_auxiliary_title(t.clone(), &theme)).into_any_element())
         });
         let empty_hint = (self.rows.is_empty() && !self.query.is_empty())
-            .then(|| div().px(px(side_pad)).py_4().text_color(theme.muted).child(t!("outline.no_match", query = self.query)));
+            .then(|| div().px(px(side_pad)).py_4().text_color(theme.colors.muted).child(t!("outline.no_match", query = self.query)));
         div().children(title).children(empty_hint).into_any_element()
     }
 
@@ -284,7 +290,7 @@ impl NodePage {
         const FADE: f32 = 24.;
         let theme = cx.theme();
         let shown = (self.scroll_px(cx) / FADE).clamp(0., 1.);
-        let mut clear = theme.bg;
+        let mut clear = theme.colors.bg;
         clear.a = 0.;
         div()
             .absolute()
@@ -293,7 +299,7 @@ impl NodePage {
             .w_full()
             .h(px(FADE))
             .opacity(shown)
-            .bg(gpui::linear_gradient(180., gpui::linear_color_stop(theme.bg, 0.), gpui::linear_color_stop(clear, 1.)))
+            .bg(gpui::linear_gradient(180., gpui::linear_color_stop(theme.colors.bg, 0.), gpui::linear_color_stop(clear, 1.)))
             .into_any_element()
     }
 
@@ -334,7 +340,7 @@ impl NodePage {
     }
 
     pub(super) fn render_header_path(&self, collapse: f32, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let color = cx.theme().text;
+        let color = cx.theme().colors.text;
         let home_icon = self.root_title.is_none();
         let mut levels = vec![ROOT];
         levels.extend(self.session.read(cx).ws.tree.ancestors(self.zoom));
@@ -392,8 +398,8 @@ impl NodePage {
                 !s.ws.tree.node(s.ws.tree.source(id)).note.is_empty() || self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
             (kind, has_note)
         };
-        let (font_size, line_h, _) = row_metrics_with(kind, spacing);
-        let note_line_h = spacing.scale_line_h(NOTE_LINE_H);
+        let (font_size, line_h, _) = row_metrics_with(kind, spacing, &theme.content);
+        let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
         let text = self.render_text(id, false, window, cx);
         let references = self.render_reference_count(id, cx);
@@ -408,17 +414,18 @@ impl NodePage {
                 .child(
                     div()
                         .opacity(1.0 - self.title_collapsed)
+                        .font_family(theme.fonts.content)
                         .text_size(px(font_size))
                         .line_height(px(line_h))
                         .when(heading, |d| d.font_weight(FontWeight::BOLD))
-                        .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.quote_bar).pl(px(10.)))
-                        .when(kind == BlockKind::Code, |d| d.bg(theme.code_bg).rounded_md().px_2().py(px(4.)))
+                        .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.colors.quote_bar).pl(px(10.)))
+                        .when(kind == BlockKind::Code, |d| d.bg(theme.colors.code_bg).rounded_md().px_2().py(px(4.)))
                         .flex()
                         .items_start()
                         .child(div().flex_1().min_w_0().child(text))
                         .children(references),
                 )
-                .children(note.map(|n| div().pt_1().text_size(px(NOTE_FONT_SIZE)).line_height(px(note_line_h)).child(n)))
+                .children(note.map(|n| div().pt_1().text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)))
                 .into_any_element(),
         )
     }

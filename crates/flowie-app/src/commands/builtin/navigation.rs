@@ -206,7 +206,8 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         icon: Some("settings"),
         evaluate: |_, _, _| CommandState::default(),
         run: |host, args, window, cx| {
-            let tab = args.get("tab").and_then(|v| v.as_str()).and_then(SettingsTabId::parse).unwrap_or(SettingsTabId::General);
+            // Without a tab, reopen the one last shown.
+            let tab = args.get("tab").and_then(|v| v.as_str()).and_then(SettingsTabId::parse).unwrap_or_else(SettingsTabId::remembered);
             if host.route_kind() == ActiveRouteKind::Settings && args.is_null() {
                 host.go_back(window, cx);
             } else {

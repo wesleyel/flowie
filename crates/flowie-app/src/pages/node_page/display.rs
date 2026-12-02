@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use flowie_core::{merge_leaving, DisplayRow, NodeId, Row, ROOT};
 use gpui::{px, App};
 
-use crate::pages::{row_metrics_with, INDENT, NOTE_LINE_H, PAD_X};
+use crate::pages::{row_metrics_with, INDENT, PAD_X};
 use crate::ui::anim::{self, Channel};
+use crate::ui::theme::ActiveTheme;
 
 use super::{NodePage, HEAD};
 
@@ -141,6 +142,7 @@ impl NodePage {
 
     pub fn row_height_hint(&self, rows: &[DisplayRow], cx: &App) -> gpui::Pixels {
         let cfg = self.config.read(cx).config();
+        let theme = cx.theme();
         let spacing = cfg.line_spacing;
         let base_row = spacing.line_h() + 6.0 + 2.0 * spacing.extra_row_pad();
         if rows.is_empty() {
@@ -152,7 +154,7 @@ impl NodePage {
         let list_w = if list_w > 0. { list_w } else { 900. };
         let column = cfg.content_width.max_px().map_or(list_w, |max| list_w.min(max));
         let bottom_pad = 3.0 + spacing.extra_row_pad();
-        let note_line_h = spacing.scale_line_h(NOTE_LINE_H);
+        let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let (mut total, mut count) = (0.0f32, 0usize);
         for ix in sample_indices(rows.len(), HINT_SAMPLE) {
             let d = rows[ix];
@@ -166,7 +168,7 @@ impl NodePage {
             }
             let Some(node) = tree.get(d.row.id) else { continue };
             let src = tree.node(tree.source(d.row.id));
-            let (font_size, line_h, top_pad) = row_metrics_with(node.kind, spacing);
+            let (font_size, line_h, top_pad) = row_metrics_with(node.kind, spacing, &theme.content);
             let text_w = column - 2. * PAD_X - d.row.depth as f32 * INDENT - 24.;
             let per_line = (text_w / (font_size * 0.5)).max(20.);
             let lines = (src.text.chars().count() as f32 / per_line).ceil().max(1.);

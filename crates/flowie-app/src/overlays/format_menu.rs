@@ -93,7 +93,7 @@ impl Render for FormatMenu {
             });
             let swatches = COLORS.iter().enumerate().map(|(i, &name)| {
                 let open = format!("{{{name}}}");
-                ColorSwatch::new(("format-color", i), theme.colors[i]).on_click(cx.listener(move |_, _, _, cx| {
+                ColorSwatch::new(("format-color", i), theme.colors.palette()[i]).on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(FormatMenuEvent::Run(wrap_target(&open, "{/}")));
                 }))
             });

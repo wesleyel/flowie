@@ -181,6 +181,10 @@ impl PlatformHost for DesktopPlatform {
     fn reveal_in_file_manager(&self, path: &Path, cx: &mut App) {
         cx.reveal_path(path);
     }
+
+    fn open_file(&self, path: &Path, cx: &mut App) {
+        cx.open_with_system(path);
+    }
 }
 
 /// The outline database: `FLOWIE_DB`, or `flowie.sqlite` in the platform's data folder.

@@ -1,11 +1,11 @@
 //! Selectable list rows (`ListRow`, `HoverRow`) as `RenderOnce` components.
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent, StyleRefinement, Window,
+    div, prelude::*, AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent, StyleRefinement, Window,
 };
 
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, Theme, ROW_H, R_MD};
+use crate::ui::theme::{ActiveTheme, Theme};
 
 /// A 28px selectable list row (`RenderOnce`). `selected` fills it with the accent
 /// and white text, like a focused Mac list; otherwise it shows a hover fill.
@@ -55,11 +55,11 @@ impl RenderOnce for ListRow {
             .flex_none()
             .gap_2()
             .px_2()
-            .h(px(ROW_H))
-            .rounded(px(R_MD))
+            .h(theme.control.row())
+            .rounded(theme.radius.md)
             .cursor_pointer()
-            .when(self.selected, |d| d.bg(theme.accent).text_color(theme.on_accent))
-            .when(!self.selected, |d| d.hover(|s| s.bg(theme.hover)));
+            .when(self.selected, |d| d.bg(theme.colors.accent).text_color(theme.colors.on_accent))
+            .when(!self.selected, |d| d.hover(|s| s.bg(theme.colors.hover)));
 
         base.style().refine(&self.style);
 
@@ -72,18 +72,18 @@ impl RenderOnce for ListRow {
 /// The icon color on a row: white on the accent fill.
 pub fn icon_color(theme: Theme, selected: bool) -> Hsla {
     if selected {
-        theme.on_accent
+        theme.colors.on_accent
     } else {
-        theme.muted
+        theme.colors.muted
     }
 }
 
 /// Secondary text on a row (a path, a hint).
 pub fn detail_color(theme: Theme, selected: bool) -> Hsla {
     if selected {
-        theme.on_accent.opacity(0.8)
+        theme.colors.on_accent.opacity(0.8)
     } else {
-        theme.muted
+        theme.colors.muted
     }
 }
 
@@ -142,8 +142,8 @@ impl RenderOnce for HoverRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let hover_fg = self.hover_text_color;
-        let mut base = div().id(self.id).rounded(px(R_MD)).cursor_pointer().hover(move |s| {
-            let s = s.bg(theme.hover);
+        let mut base = div().id(self.id).rounded(theme.radius.md).cursor_pointer().hover(move |s| {
+            let s = s.bg(theme.colors.hover);
             match hover_fg {
                 Some(fg) => s.text_color(fg),
                 None => s,

@@ -160,6 +160,18 @@ pub fn english_text(key: &str) -> &'static str {
     catalogs()[0].messages.get(key).map_or("", |m| m.form(None))
 }
 
+/// Every message whose key starts with `prefix`, in the active language and in
+/// English (settings search matches both). Placeholders are left unfilled.
+pub fn texts_with_prefix(prefix: &str) -> Vec<&'static str> {
+    let all = catalogs();
+    let active = ACTIVE.load(Ordering::Relaxed);
+    let mut out = Vec::new();
+    for ix in if active == 0 { vec![0] } else { vec![active, 0] } {
+        out.extend(all[ix].messages.iter().filter(|(k, _)| k.starts_with(prefix)).map(|(_, m)| m.form(None)));
+    }
+    out
+}
+
 /// A message with its placeholders filled; `count` also picks the plural form.
 pub fn format(key: &str, args: &[(&str, &dyn Display)]) -> String {
     let rendered: Vec<(&str, String)> = args.iter().map(|(k, v)| (*k, v.to_string())).collect();
@@ -239,6 +251,14 @@ mod tests {
         assert_eq!(best_match(all, "zh-Hans-CN").map(|i| all[i].code), Some("zh-CN"));
         assert_eq!(best_match(all, "en-GB").map(|i| all[i].code), Some("en"));
         assert_eq!(best_match(all, "fr-FR"), None);
+    }
+
+    #[test]
+    fn texts_with_prefix_cover_the_group_in_english() {
+        let texts = texts_with_prefix("settings.editor.");
+        assert!(texts.contains(&"Line spacing"), "{texts:?}");
+        assert!(!texts.contains(&"Appearance"));
+        assert!(texts_with_prefix("settings.no_such_tab.").is_empty());
     }
 
     /// Translations only use keys and placeholders that English has.

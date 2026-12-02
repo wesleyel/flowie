@@ -8,7 +8,7 @@ use gpui::{AppContext as _, Context, Entity, IntoElement, Render, TestAppContext
 use serde_json::json;
 
 use super::{BlockSel, Edit, NodePage, Target};
-use crate::commands::schema::CommandId;
+use crate::command_schema::CommandId;
 use crate::config::{AppConfig, ConfigStore};
 use crate::pages::Page;
 use crate::services::session::DocumentSession;

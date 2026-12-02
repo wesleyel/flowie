@@ -9,7 +9,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::commands::schema::{BindingTarget, DispatchTarget};
+use crate::command_schema::{BindingTarget, DispatchTarget};
 
 pub struct SelectableText {
     focus: FocusHandle,

@@ -12,7 +12,7 @@ use std::rc::Rc;
 use flowie_core::{BlockKind, NodeId};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Div, Entity, Pixels, Render, SharedString, Window};
 
-use crate::commands::schema::{BindingTarget, CommandArgs, CommandId};
+use crate::command_schema::{BindingTarget, CommandArgs, CommandId};
 use crate::commands::{CommandState, OverlayRequest, PaletteRequest, SettingsTabId};
 use crate::components::Button;
 use crate::config::LineSpacing;

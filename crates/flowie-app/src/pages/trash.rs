@@ -4,7 +4,7 @@
 use flowie_core::{markup, NodeId, Tree, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
-use crate::commands::schema::{CommandArgs, CommandId};
+use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
 use crate::components::{Button, ScrollArea};
 use crate::config::{ConfigEvent, ConfigStore};

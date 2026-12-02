@@ -5,7 +5,7 @@ use flowie_core::{BlockKind, ROOT};
 use gpui::App;
 use serde_json::json;
 
-use crate::commands::schema::{BindingTarget, CommandArgs, CommandCapability, CommandCategory, CommandId, CommandUndoPolicy};
+use crate::command_schema::{BindingTarget, CommandArgs, CommandCapability, CommandCategory, CommandId, CommandUndoPolicy};
 use crate::commands::{
     ActiveRouteKind, CommandHost, CommandOutput, CommandRegistry, CommandSpec, CommandState, ExportKind, OverlayRequest, PaletteRequest,
     SettingsTabId, ShellRoute,

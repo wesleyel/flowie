@@ -15,7 +15,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use flowie_doc::utf16::{from_utf16, to_utf16};
 
-use crate::commands::schema::{BindingTarget, DispatchTarget};
+use crate::command_schema::{BindingTarget, DispatchTarget};
 use crate::components::button::IconButton;
 use crate::text::editor::{caret_index_for_position, paint_selection};
 use crate::ui::icons::{Icon, SM};

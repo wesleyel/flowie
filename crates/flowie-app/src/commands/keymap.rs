@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SharedString};
 
+use crate::command_schema::{BindingTarget, ContextSnapshot, DispatchTarget, MouseNavButton, TriggerChord, WhenExpr};
 use crate::commands::builtin::{color_target, expand_level_target, kind_target, wrap_target};
-use crate::commands::schema::{BindingTarget, ContextSnapshot, DispatchTarget, MouseNavButton, TriggerChord, WhenExpr};
 use crate::commands::{CommandHost, CommandRegistry, CommandState};
 use crate::config::AppConfig;
 use crate::i18n::{self, t};
@@ -380,7 +380,7 @@ pub fn conflicts_on(os: Os, config: &AppConfig) -> HashSet<&'static str> {
 pub fn resolve_mouse_target(button: MouseNavButton, config: &AppConfig, snapshot: &ContextSnapshot) -> Option<BindingTarget> {
     let chord = TriggerChord::MouseNav(button);
     let entries = effective_entries(platform::OS, config);
-    let mut best: Option<(crate::commands::schema::ContextLayer, BindingTarget)> = None;
+    let mut best: Option<(crate::command_schema::ContextLayer, BindingTarget)> = None;
     for entry in entries {
         if entry.chord != chord {
             continue;
@@ -389,7 +389,7 @@ pub fn resolve_mouse_target(button: MouseNavButton, config: &AppConfig, snapshot
         if !snapshot.matches(parsed.as_ref()) {
             continue;
         }
-        let layer = parsed.as_ref().map_or(crate::commands::schema::ContextLayer::Shell, WhenExpr::layer);
+        let layer = parsed.as_ref().map_or(crate::command_schema::ContextLayer::Shell, WhenExpr::layer);
         if best.as_ref().is_none_or(|(best_layer, _)| layer >= *best_layer) {
             best = Some((layer, entry.target));
         }

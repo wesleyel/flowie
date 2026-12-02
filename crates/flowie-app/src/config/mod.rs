@@ -7,7 +7,7 @@ pub use flowie_doc::keys::ParagraphEnter;
 use gpui::{App, Context, Entity, EventEmitter, Global};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::schema::{BindingTarget, KeybindingRule, TriggerChord};
+use crate::command_schema::{BindingTarget, KeybindingRule, TriggerChord};
 use crate::i18n::{self, t};
 use crate::platform::{Os, PlatformHost};
 

@@ -13,8 +13,8 @@ use std::collections::HashMap;
 
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Render, ScrollHandle, Window};
 
+use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::keymap;
-use crate::commands::schema::{CommandArgs, CommandId};
 use crate::commands::{CommandState, SettingsTabId};
 use crate::components::{IconSlot, ListRow, ScrollArea, TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};

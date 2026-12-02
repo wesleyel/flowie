@@ -2,6 +2,7 @@
 mod dev;
 
 mod agent;
+pub mod command_schema;
 pub mod commands;
 pub mod components;
 pub mod config;

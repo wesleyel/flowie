@@ -10,8 +10,8 @@ use flowie_core::{images::ImageDir, Tree, ROOT};
 use flowie_doc::Workspace;
 use gpui::{px, size, App, AppContext, Bounds, Entity, Pixels, QuitMode, Size, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions};
 
+use crate::command_schema::DispatchTarget;
 use crate::commands::keymap::KeymapEngine;
-use crate::commands::schema::DispatchTarget;
 use crate::commands::{builtin::register_builtins, install_commands, CommandRegistry};
 #[cfg(feature = "screenshots")]
 use crate::dev::shots;

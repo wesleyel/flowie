@@ -28,8 +28,8 @@ use gpui::{
     Window,
 };
 
+use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::builtin::parse_block_kind;
-use crate::commands::schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
 use crate::components::{TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};

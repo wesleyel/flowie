@@ -5,8 +5,8 @@ use std::cell::Cell;
 
 use gpui::{App, Window};
 
+use crate::command_schema::BindingTarget;
 use crate::commands::macro_runner::{MacroRunner, MAX_DISPATCH_DEPTH};
-use crate::commands::schema::BindingTarget;
 use crate::commands::script_seam::{OutlineReadSnapshot, ScriptResult};
 use crate::commands::{commands, script_engine, CommandHost, CommandOutput};
 use crate::i18n::t;

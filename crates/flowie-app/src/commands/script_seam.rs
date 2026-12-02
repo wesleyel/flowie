@@ -4,7 +4,7 @@
 use flowie_core::{BlockKind, NodeId, Tree, ROOT};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::schema::{CommandCapability, ScriptInvocation};
+use crate::command_schema::{CommandCapability, ScriptInvocation};
 use crate::commands::CommandOutput;
 
 /// Read-only outline summary exposed to sandboxed script engines.

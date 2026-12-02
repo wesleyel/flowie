@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use flowie_core::{markup, search::today, Caret, NodeId, ROOT};
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
+use crate::command_schema::BindingTarget;
 use crate::commands::builtin::SLASH;
-use crate::commands::schema::BindingTarget;
 use crate::commands::{OverlayRequest, PaletteRequest};
 use crate::components::list::{detail_color, icon_color};
 use crate::components::menu::{dot, place};

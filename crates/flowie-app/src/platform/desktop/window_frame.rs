@@ -9,7 +9,7 @@ use gpui::{
     MouseMoveEvent, Pixels, Point, ResizeEdge, Size, Stateful, Tiling, Window, WindowButton, WindowButtonLayout,
 };
 
-use crate::commands::schema::DispatchTarget;
+use crate::command_schema::DispatchTarget;
 use crate::platform::{Os, WindowFrameStyle, OS};
 
 const SHADOW: f32 = 10.;

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use gpui::{App, Window};
 use serde_json::Value;
 
-use crate::commands::schema::{CommandArgs, MacroErrorPolicy, MacroSpec, UndoGroupPolicy};
+use crate::command_schema::{CommandArgs, MacroErrorPolicy, MacroSpec, UndoGroupPolicy};
 use crate::commands::{CommandHost, CommandOutput, CommandRegistry};
 
 /// Upper bound on nested macro / script -> command dispatches.

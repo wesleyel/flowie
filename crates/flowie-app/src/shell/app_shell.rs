@@ -14,10 +14,10 @@ use gpui::{
     Task, Window,
 };
 
+use crate::command_schema::{BindingTarget, CommandArgs, CommandId, ContextSnapshot, DispatchTarget};
 use crate::commands::builtin::parse_block_kind;
 use crate::commands::dispatcher::CommandDispatcher;
 use crate::commands::keymap::{self, KeymapEngine, NativeMenuSignature};
-use crate::commands::schema::{BindingTarget, CommandArgs, CommandId, ContextSnapshot, DispatchTarget};
 use crate::commands::{
     commands, ActiveRouteKind, CommandHost, CommandState, ExportKind, OverlayRequest, PaletteRequest, SettingsTabId, ShellRoute,
 };
@@ -1248,8 +1248,8 @@ impl AppShell {
             return;
         }
         let mouse_btn = match dir {
-            NavigationDirection::Back => crate::commands::schema::MouseNavButton::MouseBack,
-            NavigationDirection::Forward => crate::commands::schema::MouseNavButton::MouseForward,
+            NavigationDirection::Back => crate::command_schema::MouseNavButton::MouseBack,
+            NavigationDirection::Forward => crate::command_schema::MouseNavButton::MouseForward,
         };
         let snap = self.context_snapshot(window, cx);
         let cfg = self.config.read(cx).config().clone();

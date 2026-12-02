@@ -39,7 +39,7 @@ pub enum MenuBarAction {
     ToggleMenu(usize),
     HoverMenu(usize),
     CloseMenu,
-    Dispatch(crate::commands::schema::BindingTarget),
+    Dispatch(crate::command_schema::BindingTarget),
     OpenUrl(&'static str),
 }
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use flowie_core::{NodeId, Tree, ROOT};
 use gpui::{div, prelude::*, App, Context, Entity, EventEmitter, Render, Subscription, Window};
 
-use crate::commands::schema::{CommandArgs, CommandId};
+use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
 use crate::config::ConfigStore;
 use crate::pages::node_page::navigation::PageScroll;

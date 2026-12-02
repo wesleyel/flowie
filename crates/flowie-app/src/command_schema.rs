@@ -1,6 +1,7 @@
 //! Pure serializable schemas for commands, binding targets, macros, script seams,
-//! and keybinding rules. Kept free of UI or service dependencies so `config` and
-//! `commands` share a strict acyclic dependency graph.
+//! and keybinding rules. A bottom-layer module with no crate dependencies: `config`,
+//! `components`, `text`, `platform` and `commands` all build on it (see
+//! `docs/dev/workspace.md`, "Module layering").
 
 use std::collections::BTreeMap;
 

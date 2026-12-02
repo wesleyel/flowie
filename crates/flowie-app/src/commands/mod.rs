@@ -5,7 +5,6 @@ pub mod builtin;
 pub mod dispatcher;
 pub mod keymap;
 pub mod macro_runner;
-pub mod schema;
 pub mod script_seam;
 
 use std::collections::HashMap;
@@ -15,10 +14,10 @@ use flowie_core::{Caret, NodeId};
 use gpui::{App, Entity, Global, Window};
 use serde::{Deserialize, Serialize};
 
-pub use crate::commands::dispatcher::CommandDispatcher;
-pub use crate::commands::schema::{
+pub use crate::command_schema::{
     BindingTarget, CommandArgs, CommandCapability, CommandCategory, CommandId, CommandUndoPolicy, ContextSnapshot,
 };
+pub use crate::commands::dispatcher::CommandDispatcher;
 use crate::config::ConfigStore;
 use crate::services::file_service::FileService;
 use crate::services::session::DocumentSession;

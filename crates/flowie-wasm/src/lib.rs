@@ -415,8 +415,8 @@ impl Outline {
     }
 
     /// Add the staged images as image bullets, one undo step, as the desktop does: into
-    /// bullet `at` when it is empty, else after it, else at the end of page `page`. JSON
-    /// `{ids, outcome}`, `ids` the new image bullets.
+    /// non-image bullet `at` (keeping its text as caption), else after it, else at the end
+    /// of page `page`. JSON `{ids, outcome}`, `ids` the new image bullets.
     pub fn insert_images(&mut self, at: Option<String>, page: Option<String>) -> Result<String, JsError> {
         use flowie_core::BlockKind;
         let staged = std::mem::take(&mut self.staged);
@@ -425,13 +425,8 @@ impl Outline {
         let (parent, mut index, mut reuse) = match at {
             Some(id) => {
                 let n = tree.node(id);
-                let empty = n.text.is_empty() && n.kind != BlockKind::Image && !tree.has_children(id) && n.mirror == flowie_core::ROOT;
-                let index = tree.index_in_parent(id);
-                if empty {
-                    (tree.parent(id), index, Some(id))
-                } else {
-                    (tree.parent(id), index + 1, None)
-                }
+                let reuse = (n.kind != BlockKind::Image && n.mirror == flowie_core::ROOT).then_some(id);
+                (tree.parent(id), tree.index_in_parent(id) + 1, reuse)
             }
             None => {
                 let page = self.parent_or_root(page);

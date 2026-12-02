@@ -284,12 +284,34 @@ fn images_are_staged_inserted_synced_and_packaged() {
     let rows = page(&mut o, None);
     assert_eq!((rows[0]["image"].as_str(), rows[0]["width"].as_u64()), (Some(name.as_str()), Some(1)));
 
-    // A second image after a bullet with text goes after it, as a new bullet.
+    // A second image after an image bullet with a caption goes after it, as a new bullet.
     o.set_text(&empty, "caption").unwrap();
     o.stage_image(PNG).unwrap();
     let added: serde_json::Value = serde_json::from_str(&o.insert_images(Some(empty.clone()), None).unwrap()).unwrap();
     assert_ne!(added["ids"][0].as_str(), Some(empty.as_str()));
     assert_eq!(page(&mut o, None).as_array().unwrap().len(), 2);
+
+    // Inserting an SVG into a non-image bullet with text converts it and keeps the text as caption.
+    let text_id = o.create(None, 2, "vector caption").unwrap();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"/>"#;
+    let svg_name = o.stage_image(svg).unwrap();
+    assert!(svg_name.ends_with(".svg"));
+    let added: serde_json::Value = serde_json::from_str(&o.insert_images(Some(text_id.clone()), None).unwrap()).unwrap();
+    assert_eq!(added["ids"][0].as_str(), Some(text_id.as_str()));
+    let rows = page(&mut o, None);
+    assert_eq!(
+        (rows[2]["text"].as_str(), rows[2]["image"].as_str(), rows[2]["width"].as_u64(), rows[2]["height"].as_u64()),
+        (Some("vector caption"), Some(svg_name.as_str()), Some(120), Some(80))
+    );
+    o.backspace_at_start(&text_id, None).unwrap();
+    let rows = page(&mut o, None);
+    assert_eq!(
+        (rows[2]["text"].as_str(), rows[2]["kind"].as_str(), rows[2]["image"].as_str()),
+        (Some("vector caption"), Some("bullet"), None)
+    );
+    o.delete(&text_id).unwrap();
+    let second_id = rows[1]["id"].as_str().unwrap().to_string();
+    o.delete(&second_id).unwrap();
 
     // Saves name the files to upload first.
     let body = o.next_saves(50).unwrap();

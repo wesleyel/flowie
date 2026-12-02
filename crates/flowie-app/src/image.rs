@@ -52,20 +52,13 @@ impl Outline {
         self.ws.record_blob(info);
     }
 
-    /// Where a new image goes: into the empty bullet being edited, else
-    /// after the edited or last selected bullet, else at the end of the page.
+    /// Where a new image goes: into the non-image bullet being edited (converting
+    /// it to an image bullet and keeping its text as the caption), else after the
+    /// edited image bullet or last selected bullet, else at the end of the page.
     fn image_slot(&self) -> (NodeId, usize, Option<NodeId>) {
-        if let Some(id) = self.editing_node().filter(|id| *id != self.zoom && !id.is_virtual()) {
-            let n = self.ws.tree.node(id);
-            if n.text.is_empty() && n.kind != BlockKind::Image && !self.ws.tree.has_children(id) && n.mirror == ROOT {
-                return (self.ws.tree.parent(id), self.ws.tree.index_in_parent(id), Some(id));
-            }
-            return (self.ws.tree.parent(id), self.ws.tree.index_in_parent(id) + 1, None);
-        }
-        if let Some(&last) = self.block_ids().last() {
-            return (self.ws.tree.parent(last), self.ws.tree.index_in_parent(last) + 1, None);
-        }
-        (self.zoom, self.ws.tree.children(self.zoom).len(), None)
+        let editing = self.editing_node().filter(|id| *id != self.zoom && !id.is_virtual());
+        let last_selected = self.block_ids().last().copied();
+        image_slot_for(&self.ws.tree, editing, last_selected, self.zoom)
     }
 
     /// Add images as bullets at `slot` (or `image_slot`), one undo step.
@@ -75,42 +68,34 @@ impl Outline {
             Target::Text(id) | Target::Note(id) => Some(flowie_core::Caret { node: id, offset: e.caret() }),
             _ => None,
         });
-        let (parent, mut index, mut reuse) = match slot {
+        let was_editing_text = matches!(self.edit.as_ref().map(|e| e.target), Some(Target::Text(_)));
+        let (parent, index, reuse) = match slot {
             Some((p, i)) => (p, i, None),
             None => self.image_slot(),
         };
-        let mut made = Vec::new();
+        let mut names = Vec::with_capacity(files.len());
         let mut error = None;
         for bytes in files {
-            let name = match self.store_image(&bytes) {
-                Ok(n) => n,
-                Err(e) => {
-                    error = Some(e);
-                    continue;
-                }
-            };
-            let id = match reuse.take() {
-                Some(id) => id,
-                None => {
-                    let id = self.ws.tree.create_at(parent, index, "");
-                    index += 1;
-                    id
-                }
-            };
-            let mut node = self.ws.tree.node(id).clone();
-            node.kind = BlockKind::Image;
-            node.image = name;
-            self.ws.tree.put(node);
-            made.push(id);
+            match self.store_image(&bytes) {
+                Ok(n) => names.push(n),
+                Err(e) => error = Some(e),
+            }
         }
+        let made = insert_image_nodes(&mut self.ws.tree, parent, index, reuse, names);
         if let Some(e) = error {
             self.toast(e);
         }
         if let Some(&last) = made.last() {
             self.ws.tree.set_collapsed(parent, false);
-            // The caret in the caption, ready to type one.
+            // Keep the caret where it was when converting the edited bullet, else at the end of the new caption.
+            let len = self.ws.tree.node(last).text.len();
+            let offset = match before {
+                Some(c) if was_editing_text && c.node == last => c.offset.min(len),
+                _ => len,
+            };
             self.block = None;
-            self.edit = Some(Edit::new(Target::Text(last), 0));
+            self.inline = None;
+            self.edit = Some(Edit::new(Target::Text(last), offset));
             self.commit_structure(before, cx);
         }
         cx.notify();
@@ -375,6 +360,54 @@ impl Outline {
     }
 }
 
+fn image_slot_for(
+    tree: &flowie_core::Tree,
+    editing: Option<NodeId>,
+    last_selected: Option<NodeId>,
+    zoom: NodeId,
+) -> (NodeId, usize, Option<NodeId>) {
+    if let Some(id) = editing {
+        let n = tree.node(id);
+        if n.kind != BlockKind::Image && n.mirror == ROOT {
+            return (tree.parent(id), tree.index_in_parent(id), Some(id));
+        }
+        return (tree.parent(id), tree.index_in_parent(id) + 1, None);
+    }
+    if let Some(last) = last_selected {
+        return (tree.parent(last), tree.index_in_parent(last) + 1, None);
+    }
+    (zoom, tree.children(zoom).len(), None)
+}
+
+fn insert_image_nodes(
+    tree: &mut flowie_core::Tree,
+    parent: NodeId,
+    mut index: usize,
+    mut reuse: Option<NodeId>,
+    names: impl IntoIterator<Item = String>,
+) -> Vec<NodeId> {
+    let mut made = Vec::new();
+    for name in names {
+        let id = match reuse.take() {
+            Some(id) => {
+                index += 1;
+                id
+            }
+            None => {
+                let id = tree.create_at(parent, index, "");
+                index += 1;
+                id
+            }
+        };
+        let mut node = tree.node(id).clone();
+        node.kind = BlockKind::Image;
+        node.image = name;
+        tree.put(node);
+        made.push(id);
+    }
+    made
+}
+
 /// Standard base64 (with or without padding and line breaks), for agents
 /// sending image data.
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
@@ -421,5 +454,33 @@ mod tests {
         assert_eq!(Outline::image_box(Some(&info(200, 100, "image/svg+xml"))), (200., 100.));
         assert_eq!(Outline::image_box(Some(&info(1120, 560, "image/svg+xml"))), (560., 280.));
         assert!(is_image_path(Path::new("a/B.JPG")) && is_image_path(Path::new("a.svg")) && !is_image_path(Path::new("a.txt")));
+    }
+
+    #[test]
+    fn inserting_image_in_text_converts_bullet_and_keeps_text_as_caption() {
+        let mut tree = flowie_core::Tree::new();
+        let text_row = tree.create_at(ROOT, 0, "architecture diagram");
+        tree.set_kind(text_row, BlockKind::H2);
+        let child = tree.create_at(text_row, 0, "sub-bullet");
+        let after = tree.create_at(ROOT, 1, "following");
+
+        // Editing a non-empty bullet reuses it and keeps its text and children.
+        let (parent, index, reuse) = image_slot_for(&tree, Some(text_row), None, ROOT);
+        assert_eq!((parent, index, reuse), (ROOT, 0, Some(text_row)));
+        let img_a = "a".repeat(64) + ".svg";
+        let img_b = "b".repeat(64) + ".png";
+        let made = insert_image_nodes(&mut tree, parent, index, reuse, [img_a.clone(), img_b.clone()]);
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[0], text_row);
+        assert_eq!(tree.node(text_row).kind, BlockKind::Image);
+        assert_eq!(tree.node(text_row).image, img_a);
+        assert_eq!(tree.node(text_row).text, "architecture diagram");
+        assert_eq!(tree.children(text_row), &[child]);
+        // Any additional images inserted in the same batch go right after the converted node.
+        assert_eq!(tree.children(ROOT), &[text_row, made[1], after]);
+
+        // Editing an existing image bullet inserts the new image after it instead of overwriting it.
+        let (parent, index, reuse) = image_slot_for(&tree, Some(text_row), None, ROOT);
+        assert_eq!((parent, index, reuse), (ROOT, 1, None));
     }
 }

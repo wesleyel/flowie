@@ -16,7 +16,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Changed
 
-- **Image bullets**: pressing Backspace at the start of an image caption removes the image and converts the bullet back into a normal bullet.
+- **Image bullets**: inserting an image while editing a bullet converts that bullet into an image bullet with its existing text as the caption, and pressing Backspace at the start of an image caption removes the image and converts the bullet back into a normal bullet.
 
 ### Fixed
 

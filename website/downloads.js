@@ -32,10 +32,15 @@
     return c;
   }
 
-  function link(href, text) {
+  function link(href, text, eventData) {
     var a = document.createElement("a");
     a.href = href;
     a.textContent = text;
+    if (eventData) {
+      a.dataset.umamiEvent = "download";
+      a.dataset.umamiEventVersion = eventData.version;
+      a.dataset.umamiEventAsset = eventData.asset;
+    }
     return a;
   }
 
@@ -59,7 +64,8 @@
     releases.forEach(function (r, idx) {
       var row = body.insertRow();
       if (idx >= VISIBLE_LIMIT) row.className = "is-extra";
-      var version = cell("td", link(r.html_url, r.tag_name.replace(/^v/, "")));
+      var ver = r.tag_name.replace(/^v/, "");
+      var version = cell("td", link(r.html_url, ver));
       if (r === latest) version.appendChild(cell("span", both("Latest", "最新"))).className = "tag";
       else if (candidate(r)) version.appendChild(cell("span", both("Candidate", "候选版"))).className = "tag muted";
       row.appendChild(version);
@@ -70,7 +76,7 @@
           var a = q && asset(r, q.suffix);
           if (!a) return;
           if (i && td.firstChild) td.appendChild(document.createTextNode(" · "));
-          td.appendChild(link(a.browser_download_url, q.label));
+          td.appendChild(link(a.browser_download_url, q.label, { version: ver, asset: a.name }));
         });
         if (!td.firstChild) td.textContent = "—";
         row.appendChild(td);

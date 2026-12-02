@@ -289,7 +289,6 @@ impl AppShell {
             if let Some(p) = place {
                 s.set_meta("window", &p.encode());
             }
-            s.sync.flush();
             s.flush()
         })
     }

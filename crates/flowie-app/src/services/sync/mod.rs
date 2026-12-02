@@ -94,8 +94,6 @@ impl SyncRuntime {
         self.tutorial = Some(root);
     }
 
-    pub fn flush(&mut self) {}
-
     pub fn status_for(&self, config: &SyncConfig) -> SyncStatus {
         let icloud = config.enabled && config.icloud;
         let through = config.through();

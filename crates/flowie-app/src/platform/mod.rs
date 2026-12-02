@@ -233,6 +233,15 @@ pub const MONO_FONT: &str = match OS {
     Os::Web => "Liberation Mono",
 };
 
+/// Monospace font with smaller optical x-height for inline `` `code` `` spans
+/// inside prose lines, since GPUI's `TextRun` shares one `font_size` per `StyledText`.
+pub const INLINE_CODE_FONT: &str = match OS {
+    Os::Mac => "PT Mono",
+    Os::Windows => "Consolas",
+    Os::Linux => "monospace",
+    Os::Web => "Liberation Mono",
+};
+
 /// `s` quoted as one argument for the shell a user pastes commands into.
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn shell_quote(s: &str) -> String {

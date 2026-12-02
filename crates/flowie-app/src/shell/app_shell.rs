@@ -1090,7 +1090,8 @@ impl AppShell {
                 if let Some(id) = ids.first().copied() {
                     let s = sess.read(cx);
                     let src = s.ws.tree.source(id);
-                    let title = markup::plain_text(&s.ws.tree.node(src).text);
+                    let Some(node) = s.ws.tree.get(src) else { return };
+                    let title = markup::plain_text(&node.text);
                     let link = if title.is_empty() { format!("[[{src}]]") } else { format!("[{}](#{src})", title.trim()) };
                     platform::host(cx).write_clipboard(ClipboardItem::new_string(link), cx);
                     self.show_toast(t!("toast.link_copied").to_string(), cx);
@@ -1128,10 +1129,11 @@ impl AppShell {
                 self.overlays.update(cx, |ov, cx| ov.push_palette(modal, true, cx));
             }
             ContextMenuEvent::ExportMarkdown(ids) => {
-                let Some(&first) = ids.first() else { return };
                 let s = sess.read(cx);
+                let ids: Vec<NodeId> = ids.into_iter().filter(|id| s.ws.tree.contains(*id)).collect();
+                let Some(node) = ids.first().and_then(|&first| s.ws.tree.get(s.ws.tree.source(first))) else { return };
+                let title = markup::plain_text(&node.text);
                 let items: Vec<Item> = s.ws.tree.to_items(&ids);
-                let title = markup::plain_text(&s.ws.tree.node(s.ws.tree.source(first)).text);
                 let name = if title.trim().is_empty() { t!("common.untitled").to_string() } else { title.trim().to_string() };
                 self.export_document_items(name, items, ExportKind::Markdown, cx);
             }

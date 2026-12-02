@@ -11,6 +11,7 @@ pub mod images;
 pub mod inline;
 pub mod navigation;
 pub mod popover;
+pub mod reconcile;
 pub mod rows;
 pub mod selection;
 pub mod structure;
@@ -126,7 +127,8 @@ pub struct NodePage {
     pub ephemeral: bool,
     pub root_title: Option<gpui::SharedString>,
     self_committing: bool,
-    skip_history_events: usize,
+    /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
+    history_seen: u64,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -170,18 +172,17 @@ impl NodePage {
                 }
                 this.on_external_tree_change(outcome, *animate, *follow, cx);
             }
-            SessionEvent::HistoryApplied { caret, .. } => {
-                if this.skip_history_events > 0 {
-                    this.skip_history_events -= 1;
-                    return;
+            SessionEvent::HistoryApplied { caret, seq, .. } => {
+                if *seq > this.history_seen {
+                    this.history_seen = *seq;
+                    this.on_history_applied(*caret, cx);
                 }
-                this.on_history_applied(*caret, cx);
             }
             SessionEvent::DisplayPrefChanged => {
                 let hide = this.session.read(cx).hide_completed;
                 if hide {
                     if let Some(id) = this.editing_node() {
-                        if this.session.read(cx).ws.tree.node(id).completed {
+                        if this.session.read(cx).ws.tree.get(id).is_none_or(|n| n.completed) {
                             this.set_edit_only(None, cx);
                         }
                     }
@@ -248,7 +249,7 @@ impl NodePage {
             ephemeral: false,
             root_title: None,
             self_committing: false,
-            skip_history_events: 0,
+            history_seen: 0,
             _subscriptions: vec![sub_search, sub_session, sub_config],
         };
         page.refresh_reset(cx);
@@ -311,35 +312,39 @@ impl NodePage {
         cx.notify();
     }
 
-    fn on_external_tree_change(&mut self, outcome: &flowie_doc::Outcome, animate: bool, _follow: bool, cx: &mut Context<Self>) {
-        let edit_state = self.edit.as_ref().map(|e| {
-            let s = self.session.read(cx);
-            let id = e.target.node();
-            if !s.ws.tree.contains(id) {
-                return None;
-            }
-            let src = s.ws.tree.node(s.ws.tree.source(id));
-            let text = match e.target {
-                Target::Text(_) => &src.text,
-                Target::Note(_) => &src.note,
-            };
-            let len = text.len();
-            let start = text.floor_char_boundary(e.sel.start.min(len));
-            let end = text.floor_char_boundary(e.sel.end.min(len));
-            let marked = e.marked.as_ref().map(|m| text.floor_char_boundary(m.start.min(len))..text.floor_char_boundary(m.end.min(len)));
-            Some((start..end, marked))
-        });
-        if let Some(state) = edit_state {
-            match state {
-                None => self.set_edit_only(None, cx),
-                Some((sel, marked)) => {
-                    if let Some(e) = self.edit.as_mut() {
-                        e.sel = sel;
-                        e.marked = marked.filter(|m| !m.is_empty());
-                    }
-                }
-            }
+    /// Bring every piece of page state that names a bullet back in line with the tree: the zoomed
+    /// page, the edited text and its selection, the block selection, the inline popup, popovers and
+    /// the drop target. Changes the page did not make itself (undo/redo, sync, an agent, a macro
+    /// that rolled back) can remove or shorten any of them before the page hears about it.
+    /// Returns whether the zoomed page was gone (the zoom is then Home and the list needs a reset).
+    pub(crate) fn reconcile_with_tree(&mut self, cx: &mut App) -> bool {
+        let session = self.session.clone();
+        let out = reconcile::reconcile(
+            &session.read(cx).ws.tree,
+            reconcile::PageIds {
+                zoom: &mut self.zoom,
+                edit: &mut self.edit,
+                block: &mut self.block,
+                inline: &mut self.inline,
+                drop: &mut self.drop,
+                popover: &mut self.popover,
+            },
+        );
+        if out.edit_dropped {
+            self.set_edit_only(None, cx);
         }
+        out.zoom_gone
+    }
+
+    /// Apply an undo/redo step this page ran itself right away, so menus and the window title
+    /// synced before the session's event arrives already see it; the event is then skipped.
+    fn apply_own_history(&mut self, caret: Option<Caret>, cx: &mut Context<Self>) {
+        self.history_seen = self.session.read(cx).history_seq();
+        self.on_history_applied(caret, cx);
+    }
+
+    fn on_external_tree_change(&mut self, outcome: &flowie_doc::Outcome, animate: bool, _follow: bool, cx: &mut Context<Self>) {
+        let zoom_gone = self.reconcile_with_tree(cx);
         if let Some(focus) = outcome.focus {
             if self.config.read(cx).config().agent_follow_edits && self.session.read(cx).ws.tree.contains(focus.node) {
                 let target_zoom = {
@@ -362,7 +367,11 @@ impl NodePage {
                 self.anims.start(focus.node, crate::ui::anim::Channel::Flash, crate::ui::anim::FLASH);
             }
         }
-        self.refresh(animate, cx);
+        if zoom_gone {
+            self.refresh_reset(cx);
+        } else {
+            self.refresh(animate, cx);
+        }
         if outcome.focus.is_some() && self.config.read(cx).config().agent_follow_edits {
             self.follow_edit();
         }
@@ -371,6 +380,7 @@ impl NodePage {
 
     fn on_history_applied(&mut self, caret: Option<Caret>, cx: &mut Context<Self>) {
         let old_zoom = self.zoom;
+        self.reconcile_with_tree(cx);
         if let Some(c) = caret {
             if self.session.read(cx).ws.tree.contains(c.node) {
                 let zoom = self.zoom;
@@ -578,6 +588,11 @@ impl Page for NodePage {
     }
 
     fn handle_command(&mut self, id: &CommandId, args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        // A command can run before the session's event for the last outside change arrives
+        // (a key in the same frame, the next step of a macro).
+        if self.reconcile_with_tree(cx) {
+            self.refresh_reset(cx);
+        }
         match id.as_str() {
             "edit.newline" => self.newline(window, cx),
             "edit.note" => self.toggle_note(window, cx),
@@ -612,14 +627,12 @@ impl Page for NodePage {
             "edit.paste" => self.paste(cx),
             "edit.undo" => {
                 if let Some(caret) = self.session.update(cx, |s, cx| s.undo(cx)) {
-                    self.skip_history_events += 1;
-                    self.on_history_applied(caret, cx);
+                    self.apply_own_history(caret, cx);
                 }
             }
             "edit.redo" => {
                 if let Some(caret) = self.session.update(cx, |s, cx| s.redo(cx)) {
-                    self.skip_history_events += 1;
-                    self.on_history_applied(caret, cx);
+                    self.apply_own_history(caret, cx);
                 }
             }
             "format.wrap" => {

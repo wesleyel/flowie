@@ -20,8 +20,18 @@ const MISMATCHED_TX: &str = "transaction finished on a different document than i
 
 #[derive(Clone, Debug)]
 pub enum SessionEvent {
-    TreeChanged { outcome: Outcome, animate: bool, follow: bool },
-    HistoryApplied { caret: Option<Caret>, outcome: Outcome },
+    TreeChanged {
+        outcome: Outcome,
+        animate: bool,
+        follow: bool,
+    },
+    /// An undo or redo step was applied. `seq` counts applied steps (`DocumentSession::history_seq`),
+    /// so a page that already applied this one itself can skip the event.
+    HistoryApplied {
+        caret: Option<Caret>,
+        outcome: Outcome,
+        seq: u64,
+    },
     DisplayPrefChanged,
     SavedSearchesChanged,
     SyncStatusChanged,
@@ -40,6 +50,7 @@ pub struct DocumentSession {
     pub sync: SyncRuntime,
     editing_node: Option<NodeId>,
     sync_snapshot_pending: bool,
+    history_seq: u64,
 }
 
 impl EventEmitter<SessionEvent> for DocumentSession {}
@@ -77,6 +88,7 @@ impl DocumentSession {
             sync: SyncRuntime::new(tutorial, save_status),
             editing_node: None,
             sync_snapshot_pending: false,
+            history_seq: 0,
         }
     }
 
@@ -234,13 +246,19 @@ impl DocumentSession {
         cx.notify();
     }
 
+    /// How many undo/redo steps this session has applied (the `seq` of the latest `HistoryApplied`).
+    pub fn history_seq(&self) -> u64 {
+        self.history_seq
+    }
+
     pub fn undo(&mut self, cx: &mut Context<Self>) -> Option<Option<Caret>> {
         let mut out = None;
         let (_, outcome) = self.ws.tracked(|ws| {
             out = ws.undo();
         });
         let caret = out?;
-        cx.emit(SessionEvent::HistoryApplied { caret, outcome });
+        self.history_seq += 1;
+        cx.emit(SessionEvent::HistoryApplied { caret, outcome, seq: self.history_seq });
         self.pump_sync(cx);
         cx.notify();
         Some(caret)
@@ -252,7 +270,8 @@ impl DocumentSession {
             out = ws.redo();
         });
         let caret = out?;
-        cx.emit(SessionEvent::HistoryApplied { caret, outcome });
+        self.history_seq += 1;
+        cx.emit(SessionEvent::HistoryApplied { caret, outcome, seq: self.history_seq });
         self.pump_sync(cx);
         cx.notify();
         Some(caret)

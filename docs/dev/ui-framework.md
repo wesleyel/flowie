@@ -62,7 +62,7 @@ Indentation (`INDENT`) and page padding (`PAD_X`) stay fixed so the outline's st
 
 Built-in themes live in `crates/flowie-ui/themes/` and are compiled in: Flowie Light, Paper, Flowie Dark, Midnight and Black. The two Flowie themes pin the colors the app used before themes existed.
 
-A user adds themes to the `themes` array in `settings.json`:
+A user adds themes to the `themes` array in `settings.json`. **Settings → Appearance → Custom themes → New Theme…** does it for them: it copies the current theme with every field written out (appearance, every color token, every radius and every font; `ThemeRegistry::template`), switches to the copy and opens the file. A shorter entry that changes only a few values looks like this:
 
 ```json
 {

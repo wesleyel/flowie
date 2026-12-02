@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use gpui::{px, App, Global, Hsla};
 use serde::{Deserialize, Serialize};
 
-use super::color::{hex, ColorOverrides, Colors};
+use super::color::{hex, ColorOverrides, Colors, COLOR_TOKENS};
 use super::metrics::{ControlMetrics, Radii};
 use super::typography::{intern, ContentMetrics, FontSizes, Fonts, CONTENT_SIZES, DEFAULT_CONTENT_SIZE, DEFAULT_UI_SIZE, UI_SIZES};
 use super::Theme;
@@ -244,6 +244,29 @@ impl ThemeRegistry {
         }
     }
 
+    /// A new theme entry for `settings.json` that spells out every field a theme
+    /// takes — appearance, every color token, every radius and every font — filled
+    /// with `base`'s own values (before the accent setting), so each one can be edited
+    /// in place. `None` when there is no theme `base`.
+    pub fn template(&self, base: &str, id: &str, name: &str) -> Option<serde_json::Value> {
+        let entry = self.find(base)?;
+        let colors = Colors::derive(entry.dark, &entry.overrides);
+        let tokens: serde_json::Map<String, serde_json::Value> = COLOR_TOKENS
+            .iter()
+            .filter_map(|(token, _)| Some((token.to_string(), serde_json::Value::from(hex_string(colors.get(token)?)))))
+            .collect();
+        let r = entry.radius;
+        Some(serde_json::json!({
+            "id": id,
+            "name": name,
+            "appearance": if entry.dark { "dark" } else { "light" },
+            "extends": entry.id,
+            "colors": tokens,
+            "radius": { "sm": f32::from(r.sm), "md": f32::from(r.md), "lg": f32::from(r.lg), "xl": f32::from(r.xl) },
+            "fonts": { "ui": entry.fonts.ui, "content": entry.fonts.content, "mono": entry.fonts.mono },
+        }))
+    }
+
     /// Resolve the user's choices into a theme.
     pub fn resolve(&self, opts: &ThemeOptions) -> Theme {
         let entry = self.find(opts.theme).filter(|t| t.dark == opts.dark).unwrap_or_else(|| self.fallback(opts.dark));
@@ -272,6 +295,18 @@ impl ThemeRegistry {
             control: ControlMetrics::from_ui_size(ui_size),
             ui_scale: ui_size / DEFAULT_UI_SIZE,
         }
+    }
+}
+
+/// `#rrggbb`, or `#rrggbbaa` when the color isn't opaque.
+fn hex_string(color: Hsla) -> String {
+    let c = gpui::Rgba::from(color);
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    let (r, g, b, a) = (byte(c.r), byte(c.g), byte(c.b), byte(c.a));
+    if a == 255 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
     }
 }
 
@@ -337,6 +372,27 @@ mod tests {
         assert_eq!(t.colors.link, hex(0x34c759));
         let own = reg.resolve(&opts("paper", false));
         assert_eq!(own.colors.accent, hex(0xb4552d));
+    }
+
+    #[test]
+    fn a_template_lists_every_field_and_reproduces_its_base() {
+        let reg = ThemeRegistry::builtin();
+        for base in reg.themes() {
+            let template = reg.template(base.id, "copy", "Copy").unwrap();
+            assert_eq!(template["colors"].as_object().unwrap().len(), COLOR_TOKENS.len());
+            for key in ["appearance", "extends", "radius", "fonts"] {
+                assert!(template.get(key).is_some(), "{}: {key}", base.id);
+            }
+            let copy = ThemeRegistry::with_custom(&[template]);
+            assert!(copy.errors.is_empty(), "{}: {:?}", base.id, copy.errors);
+            let (a, b) = (reg.resolve(&opts(base.id, base.dark)), copy.resolve(&opts("copy", base.dark)));
+            assert_eq!(b.radius, a.radius);
+            for (token, _) in COLOR_TOKENS {
+                let (x, y) = (a.colors.get(token).unwrap(), b.colors.get(token).unwrap());
+                assert_eq!(hex_string(x), hex_string(y), "{}: {token}", base.id);
+            }
+        }
+        assert!(reg.template("no-such-theme", "x", "X").is_none());
     }
 
     #[test]

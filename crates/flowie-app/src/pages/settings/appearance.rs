@@ -55,7 +55,8 @@ impl SettingsPage {
         );
 
         let errors = ThemeRegistry::global(cx).errors.clone();
-        let dark_row = SettingRow::new(t!("settings.appearance.dark_theme.label"))
+        let files = platform::host(cx).capabilities().supports_reveal_in_file_manager;
+        let custom_row = SettingRow::new(t!("settings.appearance.custom_themes.label"))
             .description(t!("settings.appearance.custom_themes.hint"))
             .when(!errors.is_empty(), |d| {
                 d.child(
@@ -67,7 +68,10 @@ impl SettingsPage {
                         .children(errors.into_iter().map(|e| div().pl_2().child(e))),
                 )
             })
-            .control(self.theme_select(true, &cfg.dark_theme, cx));
+            .control(
+                Button::secondary("new-theme", t!("settings.appearance.custom_themes.new"))
+                    .on_click(cx.listener(|this, _, _, cx| this.new_custom_theme(cx))),
+            );
 
         let colors = SettingsGroup::new()
             .child(
@@ -76,7 +80,8 @@ impl SettingsPage {
                     .control(mode),
             )
             .child(SettingRow::new(t!("settings.appearance.light_theme.label")).control(self.theme_select(false, &cfg.light_theme, cx)))
-            .child(dark_row)
+            .child(SettingRow::new(t!("settings.appearance.dark_theme.label")).control(self.theme_select(true, &cfg.dark_theme, cx)))
+            .when(files, |d| d.child(custom_row))
             .child(
                 SettingRow::new(t!("settings.appearance.accent.label"))
                     .description(t!("settings.appearance.accent.hint"))
@@ -122,6 +127,31 @@ impl SettingsPage {
             )));
 
         self.tab_body("appearance", cx, [colors.into_any_element(), text.into_any_element()])
+    }
+
+    /// Add a theme to `settings.json` that copies the current one with every field
+    /// written out, switch to it, and open the file so it can be edited live.
+    fn new_custom_theme(&mut self, cx: &mut Context<Self>) {
+        let (base, dark) = (cx.theme().id, cx.theme().dark);
+        let registry = ThemeRegistry::global(cx);
+        let (id, name) = (1..)
+            .map(|n| if n == 1 { ("custom".to_string(), "Custom".to_string()) } else { (format!("custom-{n}"), format!("Custom {n}")) })
+            .find(|(id, _)| registry.find(id).is_none())
+            .unwrap_or_default();
+        let Some(template) = registry.template(base, &id, &name) else { return };
+        self.config.update(cx, |store, cx| {
+            store.update_mut(cx, |c| {
+                c.themes.push(template.clone());
+                if dark {
+                    c.dark_theme = id.clone();
+                } else {
+                    c.light_theme = id.clone();
+                }
+            });
+        });
+        self.file_service.update(cx, |files, cx| files.flush_config_sync(cx));
+        let path = self.file_service.read(cx).config_path().to_path_buf();
+        platform::host(cx).open_file(&path, cx);
     }
 
     /// Every registered theme of one appearance. The setting stays empty for the

@@ -259,8 +259,10 @@
         "label": "Dark theme"
       },
       "custom_themes": {
-        "hint": "Add your own under \"themes\" in settings.json.",
-        "errors": "Some custom themes could not be loaded:"
+        "hint": "Copies the current theme into settings.json with every field written out, switches to it and opens the file. Saved edits apply right away.",
+        "errors": "Some custom themes could not be loaded:",
+        "label": "Custom themes",
+        "new": "New Theme…"
       },
       "accent": {
         "label": "Accent color",

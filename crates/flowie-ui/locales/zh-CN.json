@@ -226,8 +226,10 @@
         "label": "深色主题"
       },
       "custom_themes": {
-        "hint": "可在 settings.json 的 \"themes\" 中添加自定义主题。",
-        "errors": "有些自定义主题无法加载："
+        "hint": "把当前主题复制到 settings.json，写出全部可设置的字段，切换到新主题并打开文件。保存修改后立即生效。",
+        "errors": "有些自定义主题无法加载：",
+        "label": "自定义主题",
+        "new": "新建主题…"
       },
       "accent": {
         "label": "强调色",

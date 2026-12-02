@@ -53,12 +53,13 @@ impl SettingsPage {
                     .control(language),
             )
             .when(files, |d| {
-                d.child(
-                    SettingRow::new(t!("settings.about.settings")).description(t!("settings.about.settings_hint")).control(
-                        Button::secondary("open-settings-file", t!("settings.about.open"))
-                            .on_click(cx.listener(move |_, _, _, cx| platform::host(cx).open_file(&config_path, cx))),
-                    ),
-                )
+                d.child(SettingRow::new(t!("settings.about.settings")).description(t!("settings.about.settings_hint")).control(
+                    Button::secondary("open-settings-file", t!("settings.about.open")).on_click(cx.listener(move |this, _, _, cx| {
+                        // Write any pending change (or a first file) so the editor shows current settings.
+                        this.file_service.update(cx, |files, cx| files.flush_config_sync(cx));
+                        platform::host(cx).open_file(&config_path, cx);
+                    })),
+                ))
             })
             .child(SettingRow::new(t!("settings.about.data")).description(t!("settings.about.data_hint")).control(data_control));
 

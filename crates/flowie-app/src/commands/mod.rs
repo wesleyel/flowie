@@ -69,7 +69,26 @@ pub enum SettingsTabId {
     About,
 }
 
+thread_local! {
+    /// The Settings tab last shown in this run (not saved between runs).
+    static LAST_SETTINGS_TAB: std::cell::Cell<Option<SettingsTabId>> = const { std::cell::Cell::new(None) };
+}
+
 impl SettingsTabId {
+    /// The first tab in the Settings sidebar, where Settings opens the first time.
+    pub const FIRST: SettingsTabId = SettingsTabId::About;
+
+    /// Where Settings opens when no tab is asked for: the tab last shown in this
+    /// run, or [`Self::FIRST`].
+    pub fn remembered() -> SettingsTabId {
+        LAST_SETTINGS_TAB.with(|t| t.get()).unwrap_or(Self::FIRST)
+    }
+
+    /// Note the tab Settings is showing, for [`Self::remembered`].
+    pub fn remember(self) {
+        LAST_SETTINGS_TAB.with(|t| t.set(Some(self)));
+    }
+
     pub const ALL: [SettingsTabId; 7] = [
         SettingsTabId::General,
         SettingsTabId::Editor,
@@ -276,4 +295,19 @@ pub fn commands(cx: &App) -> Rc<CommandRegistry> {
 
 pub fn script_engine(cx: &App) -> Rc<dyn script_seam::ScriptEngine> {
     cx.global::<GlobalScriptEngine>().0.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SettingsTabId;
+
+    #[test]
+    fn settings_reopen_on_the_last_tab_shown() {
+        // Each test runs on its own thread, so this starts with nothing remembered.
+        assert_eq!(SettingsTabId::remembered(), SettingsTabId::FIRST);
+        SettingsTabId::Shortcuts.remember();
+        assert_eq!(SettingsTabId::remembered(), SettingsTabId::Shortcuts);
+        SettingsTabId::Sync.remember();
+        assert_eq!(SettingsTabId::remembered(), SettingsTabId::Sync);
+    }
 }

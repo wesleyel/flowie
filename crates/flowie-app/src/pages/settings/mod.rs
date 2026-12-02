@@ -192,6 +192,7 @@ impl SettingsPage {
             _ => {}
         });
 
+        tab.remember();
         Self {
             session,
             config,
@@ -226,6 +227,7 @@ impl SettingsPage {
     pub fn set_tab(&mut self, tab: SettingsTabId, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
+            tab.remember();
             self.recording = None;
             self.open_select = None;
             self.scroll = ScrollHandle::new();
@@ -364,6 +366,7 @@ impl Page for SettingsPage {
     fn restore_view_state(&mut self, state: &PageViewState, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = state.settings_tab {
             self.tab = tab;
+            tab.remember();
         }
         self.recording = None;
         self.scroll.set_offset(gpui::point(px(0.), px(-state.scroll_y)));
@@ -464,6 +467,7 @@ impl NavTab {
 /// The sidebar's categories, each with its tabs in order.
 fn nav_sections(caps: &platform::PlatformCapabilities) -> Vec<(&'static str, Vec<NavTab>)> {
     let options = vec![
+        // `SettingsTabId::FIRST` names this first entry.
         NavTab::new(SettingsTabId::About, "info", t!("settings.tab.about"), "settings.about."),
         NavTab::new(SettingsTabId::General, "user", t!("settings.tab.general"), "settings.general."),
         NavTab::new(SettingsTabId::Appearance, "sun-moon", t!("settings.tab.appearance"), "settings.appearance."),

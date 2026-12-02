@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Settings → About in the browser**: Data showed "In memory (not saved)" even though the outline is saved in the browser's storage (OPFS); it now names where the outline lives again.
+
 ## [1.1.7] - 2026-12-03
 
 ### Added

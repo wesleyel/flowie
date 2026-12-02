@@ -38,11 +38,13 @@ impl SettingsPage {
             this.config.update(cx, |store, cx| store.update_mut(cx, |c| c.language = code.clone()));
         });
 
-        let data_control = match db.filter(|_| files) {
-            Some(path) => Button::secondary("reveal", t!("settings.about.reveal", manager = caps.file_manager_name))
+        // A folder to reveal on desktop; elsewhere the platform names where the outline lives
+        // ("OPFS (flowie.sqlite)" in the browser), or that it isn't saved at all.
+        let data_control = match db {
+            Some(path) if files => Button::secondary("reveal", t!("settings.about.reveal", manager = caps.file_manager_name))
                 .on_click(cx.listener(move |_, _, _, cx| platform::host(cx).reveal_in_file_manager(&path, cx)))
                 .into_any_element(),
-            None => value(t!("settings.about.in_memory").into_any_element()).into_any_element(),
+            db => value(host.db_label(db.as_deref(), t!("settings.about.in_memory")).into_any_element()).into_any_element(),
         };
 
         let app = SettingsGroup::new()

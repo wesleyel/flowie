@@ -2,13 +2,23 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "screenshots")]
+use flowie_core::NodeId;
 use flowie_core::{io, Item};
 use gpui::{App, Context};
 
 use super::AppShell;
+#[cfg(feature = "screenshots")]
+use super::PendingWindowOp;
 use crate::commands::ExportKind;
+#[cfg(feature = "screenshots")]
+use crate::commands::OverlayRequest;
 use crate::i18n::t;
+#[cfg(feature = "screenshots")]
+use crate::overlays::palette::PaletteMode;
 use crate::platform::{self, SaveSpec};
+#[cfg(feature = "screenshots")]
+use crate::services::file_service::PreparedPackage;
 use crate::services::file_service::{FileEvent, FileService};
 use crate::services::session::SessionEvent;
 

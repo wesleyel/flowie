@@ -13,6 +13,8 @@ use crate::overlays::close_dialog::CloseDialog;
 use crate::overlays::context_menu::BulletContextMenu;
 use crate::overlays::format_menu::FormatMenu;
 use crate::overlays::image_preview::ImagePreviewModal;
+#[cfg(feature = "screenshots")]
+use crate::overlays::palette::PaletteModal;
 use crate::platform;
 use crate::share::export::PackageExportModal;
 use crate::share::import::PackageImportModal;

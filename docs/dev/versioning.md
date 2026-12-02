@@ -6,7 +6,7 @@ Flowie follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`, 
 
 | Surface | Format | Current | Defined in | Compatibility rule |
 |---|---|---|---|---|
-| **App release** | SemVer (`X.Y.Z`, `X.Y.Z-rc.N`) | `1.1.2` | `Cargo.toml` (`[workspace.package]`), Git tags `v*` | Patch: fixes only. Minor: features, at most one DB format step. Major: breaking changes. |
+| **App release** | SemVer (`X.Y.Z`, `X.Y.Z-rc.N`) | `1.1.3` | `Cargo.toml` (`[workspace.package]`), Git tags `v*` | Patch: fixes only. Minor: features, at most one DB format step. Major: breaking changes. |
 | **SQLite database** | `PRAGMA user_version` + `meta['min_reader']` | `FORMAT = 6`, `MIN_READER = 6` (`BASELINE = 5`) | `crates/flowie-core/src/store/mod.rs`, `formats/v*.sql` | In-place upgrades from `BASELINE` with pre-upgrade backup; older builds may open newer DBs when `min_reader <= FORMAT`. |
 | **Share package (`.flowie`)** | `manifest.json` `format` + integer `version` | `flowie.package`, `VERSION = 1` | `crates/flowie-core/src/package/mod.rs` | Readers refuse a newer major version; unknown optional fields are ignored. |
 | **Sync protocol** | JSON `Envelope.v` + HTTP path prefix | `VERSION = 1`, `/v1/…` | `crates/flowie-sync/src/wire.rs`, `crates/flowie-server/src/lib.rs` | Unknown fields and record kinds are preserved verbatim; breaking wire changes bump `VERSION` or add `/v2/…`. |

@@ -31,7 +31,14 @@ and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publ
 ## Rules
 
 - **Start new feature**: create task with `to` cli. Tick it when completed.
-- **Commit on `main`**, without feature branches. Push only when asked. One change is one commit.
+- **Commit on `main`**, without feature branches. Push only when asked.
+- **Atomic commits & Conventional Commits**: strictly follow the atomic-commit principle — one logical change per commit, never mixing unrelated fixes, features, or refactors. Focus on intent ("Why", not "What") and format every commit message using Conventional Commits:
+  ```text
+  <type>(<optional scope>): <description>
+
+  [optional body explaining WHY, not WHAT]
+  [optional footer(s) like Closes #123]
+  ```
 - **Before every commit**: for user-visible changes, add an `## [Unreleased]` entry in **both**
   `CHANGELOG.md` (`Added`/`Changed`/`Fixed`) and `CHANGELOG.zh-CN.md` (`新增`/`变更`/`修复`), which
   What's New shows in Chinese. Then run `fmt` and `clippy` as above.

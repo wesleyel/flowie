@@ -14,19 +14,30 @@ use crate::ui::anim::{ease_in_out, ease_out, Channel};
 
 pub const FONT_SIZE: f32 = 15.0;
 pub const LINE_H: f32 = 24.0;
+pub const NOTE_FONT_SIZE: f32 = 13.0;
+pub const NOTE_LINE_H: f32 = 20.0;
 
-pub(crate) fn row_metrics(kind: BlockKind) -> (f32, f32, f32) {
-    match kind {
+pub(crate) fn row_metrics_with(kind: BlockKind, spacing: crate::settings::LineSpacing) -> (f32, f32, f32) {
+    let (fs, base_lh, base_top) = match kind {
         BlockKind::H1 => (22.0, 32.0, 8.0),
         BlockKind::H2 => (18.5, 28.0, 6.0),
         BlockKind::H3 => (16.5, 26.0, 4.0),
         BlockKind::Code => (13.0, 21.0, 3.0),
         _ => (FONT_SIZE, LINE_H, 3.0),
-    }
+    };
+    (fs, spacing.scale_line_h(base_lh), base_top + spacing.extra_row_pad())
+}
+
+pub(crate) fn row_metrics(kind: BlockKind) -> (f32, f32, f32) {
+    row_metrics_with(kind, crate::settings::LineSpacing::Normal)
+}
+
+pub(crate) fn bullet_row_with(depth: u16, top_pad: f32, bottom_pad: f32) -> gpui::Div {
+    div().relative().flex().items_start().pl(px(PAD_X + depth as f32 * INDENT)).pr(px(PAD_X)).pt(px(top_pad)).pb(px(bottom_pad))
 }
 
 pub(crate) fn bullet_row(depth: u16, top_pad: f32) -> gpui::Div {
-    div().relative().flex().items_start().pl(px(PAD_X + depth as f32 * INDENT)).pr(px(PAD_X)).pt(px(top_pad)).pb(px(3.))
+    bullet_row_with(depth, top_pad, 3.)
 }
 
 pub(crate) fn indent_guides(depth: u16, theme: crate::ui::theme::Theme) -> impl Iterator<Item = gpui::Div> {
@@ -255,7 +266,10 @@ impl Outline {
         let theme = self.theme;
         let p = 1.0 - ease_out(self.anims.t(d.row.id, Channel::Leave).unwrap_or(1.0));
         let left = PAD_X + d.row.depth as f32 * INDENT;
-        let est_h = LINE_H * (1.0 + (node.text.len() as f32 / 90.0).floor()) + 6.0;
+        let spacing = self.config.line_spacing;
+        let line_h = spacing.line_h();
+        let pad_v = 3.0 + spacing.extra_row_pad();
+        let est_h = line_h * (1.0 + (node.text.len() as f32 / 90.0).floor()) + 2.0 * pad_v;
         div()
             .w_full()
             .opacity(p)
@@ -267,11 +281,11 @@ impl Outline {
                     .items_start()
                     .pl(px(left))
                     .pr(px(PAD_X))
-                    .py(px(3.))
+                    .py(px(pad_v))
                     .child(
                         div()
                             .w(px(18.))
-                            .h(px(LINE_H))
+                            .h(px(line_h))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -304,7 +318,10 @@ impl Outline {
         let selected = self.is_block_selected(id);
         // The row being edited (caret or selection) gets a light tint.
         let editing_row = self.edit.as_ref().is_some_and(|e| matches!(e.target, Target::Text(n) | Target::Note(n) if n == id));
-        let (font_size, line_h, top_pad) = row_metrics(kind);
+        let spacing = self.config.line_spacing;
+        let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing);
+        let bottom_pad = 3.0 + spacing.extra_row_pad();
+        let note_line_h = spacing.scale_line_h(NOTE_LINE_H);
 
         // Row grow/shrink animation.
         let mut p = 1.0;
@@ -315,7 +332,7 @@ impl Outline {
         }
         let est_lines = 1.0 + (text_len as f32 / 90.0).floor();
         let image_h = self.row_image(id).map_or(0., |(_, info)| Self::image_box(info).1 + 6.);
-        let est_h = line_h * est_lines + top_pad + 3.0 + if has_note { 20.0 } else { 0.0 } + image_h;
+        let est_h = line_h * est_lines + top_pad + bottom_pad + if has_note { note_line_h } else { 0.0 } + image_h;
 
         // Completed fade.
         let done_p = self.anims.t(id, Channel::Complete).map(ease_out).unwrap_or(1.0);
@@ -382,7 +399,7 @@ impl Outline {
             .when(kind == BlockKind::Code, |d| d.bg(theme.code_bg).rounded_md().px_2().py(px(4.)))
             .children(picture)
             .child(div().flex().items_start().child(div().flex_1().min_w_0().child(text_el)).children(references))
-            .children(note_el.map(|n| div().text_size(px(13.)).line_height(px(20.)).child(n)));
+            .children(note_el.map(|n| div().text_size(px(NOTE_FONT_SIZE)).line_height(px(note_line_h)).child(n)));
 
         let row = div()
             .id(("row", id.as_usize()))
@@ -391,7 +408,7 @@ impl Outline {
             .w_full()
             .children(indent_guides(d.row.depth, theme))
             .child(
-                bullet_row(d.row.depth, top_pad)
+                bullet_row_with(d.row.depth, top_pad, bottom_pad)
                     .when(selected, |d| d.bg(theme.row_selected))
                     .when(editing_row && !selected, |d| d.bg(theme.row_selected.opacity(0.45)))
                     .when_some(self.anims.t(id, Channel::Flash), |d, t| d.bg(theme.accent.opacity(0.18 * (1.0 - ease_in_out(t)))))

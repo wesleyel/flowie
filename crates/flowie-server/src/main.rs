@@ -27,7 +27,12 @@ struct Options {
     rest: Vec<String>,
 }
 
-fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
+enum Parsed {
+    Help,
+    Run(Options),
+}
+
+fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut options =
         Options { db: "flowie-server.sqlite".into(), listen: "127.0.0.1:8787".into(), blobs: "blobs".into(), web: None, rest: Vec::new() };
     let mut args = args.peekable();
@@ -38,16 +43,20 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--listen" => options.listen = value("--listen")?,
             "--blobs" => options.blobs = value("--blobs")?.into(),
             "--web" => options.web = Some(value("--web")?.into()),
-            "-h" | "--help" => return Err(String::new()),
+            "-h" | "--help" => return Ok(Parsed::Help),
             _ => options.rest.push(arg),
         }
     }
-    Ok(options)
+    Ok(Parsed::Run(options))
 }
 
 fn main() -> ExitCode {
     let options = match parse(std::env::args().skip(1)) {
-        Ok(o) => o,
+        Ok(Parsed::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Run(o)) => o,
         Err(e) => {
             if !e.is_empty() {
                 eprintln!("{e}");
@@ -99,5 +108,17 @@ fn run(options: Options) -> Result<(), String> {
             false => Err(format!("no device called {name:?}")),
         },
         _ => Err(format!("unknown command\n{USAGE}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_flag_returns_help_variant_and_missing_value_errors() {
+        assert!(matches!(parse(["--help".to_string()].into_iter()), Ok(Parsed::Help)));
+        assert!(matches!(parse(["-h".to_string()].into_iter()), Ok(Parsed::Help)));
+        assert!(parse(["--db".to_string()].into_iter()).is_err());
     }
 }

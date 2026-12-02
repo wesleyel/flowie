@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::app::i18n::t;
 use crate::outline::{OpenSettings, Outline};
 
-pub(crate) use appearance::{ContentWidth, ThemeMode};
+pub(crate) use appearance::ThemeMode;
+pub(crate) use editor::{ContentWidth, LineSpacing};
 pub(crate) use flowie_doc::keys::ParagraphEnter;
 pub(crate) use general::{decide_close, Author, CloseAction, CloseDecision};
 use shortcuts::Recording;
@@ -44,6 +45,9 @@ pub struct Config {
     /// How wide the outline's text column may grow.
     #[serde(default)]
     pub content_width: ContentWidth,
+    /// Vertical line spacing in the outline.
+    #[serde(default)]
+    pub line_spacing: LineSpacing,
     /// UI language: a locale code from `locales/`; empty = follow macOS.
     #[serde(default)]
     pub language: String,
@@ -82,6 +86,7 @@ impl Default for Config {
             agent: Default::default(),
             agent_follow_edits: true,
             content_width: ContentWidth::default(),
+            line_spacing: LineSpacing::default(),
             language: String::new(),
             smooth_scroll: true,
             seen_version: None,

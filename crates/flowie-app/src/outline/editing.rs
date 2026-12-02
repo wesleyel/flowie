@@ -178,13 +178,21 @@ impl Outline {
     }
 
     pub fn toggle_note(&mut self, _: &ToggleNote, _: &mut Window, cx: &mut Context<Self>) {
-        match self.edit_target() {
-            Some(Target::Text(id)) if id != self.zoom || self.zoom != ROOT => {
-                let len = self.ws.tree.node(id).note.len();
-                self.start_edit(Target::Note(id), len, cx);
+        match self.edit.as_ref().map(|e| (e.target, e.caret())) {
+            Some((Target::Text(id), caret)) if id != self.zoom || self.zoom != ROOT => {
+                let before = self.caret();
+                if flowie_doc::keys::split_to_note(&mut self.ws.tree, id, caret) {
+                    self.edit = Some(Edit::new(Target::Note(id), 0));
+                    self.commit_structure(before, cx);
+                } else {
+                    let src = self.ws.tree.source(id);
+                    let len = self.ws.tree.node(src).note.len();
+                    self.start_edit(Target::Note(id), len, cx);
+                }
             }
-            Some(Target::Note(id)) => {
-                let len = self.ws.tree.node(id).text.len();
+            Some((Target::Note(id), _)) => {
+                let src = self.ws.tree.source(id);
+                let len = self.ws.tree.node(src).text.len();
                 self.start_edit(Target::Text(id), len, cx);
             }
             _ => {}

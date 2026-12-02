@@ -6,12 +6,25 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+### 修复
+
+- **flowie-server 命令行**：传入 `-h` 或 `--help` 时改为正常退出（状态码 `0`）并将用法输出到标准输出，修复 Docker PR 冒烟检查失败的问题。
+
+## [1.1.3] - 2026-12-01
+
+### 新增
+
+- **行距设置**：在「设置 → 编辑器」中新增「行距」选项，支持在**正常**、**较宽**与**宽松**三档之间切换。
+
 ### 变更
 
+- **设置 → 编辑器**：将「内容宽度」从「外观」移至「编辑器」选项卡，并将「正文节点按回车」的长分段按钮改为开关与当前状态说明标签。
+- **Shift+Enter 切入备注**：在条目或段落正文中间按 `Shift+Enter` 时，会将光标后的文本一并移入该条目备注开头（多行段落边界处会自动清理多余换行），不再把后续文本留在正文中。
 - **iOS「配置工具栏」**：将开关列表改为上下两个独立圆角分组的拖动排序（「右上角工具栏」与「始终收在「…」菜单中」），支持按优先级排序或固定收进「…」菜单；并为状态切换按钮区分激活与未激活图标（阅读模式 `book` / `book.fill`、加星标 `star` / `star.fill`、隐藏已完成 `checklist` / `eye.slash`、双栏 `rectangle.split.2x1` / `rectangle.split.2x1.fill`）。
 
 ### 修复
 
+- **行内公式基线对齐**：修复 macOS 下字体 `descent` 符号方向差异导致的公式基线偏低问题，并按当前块类型字号、行距及分式等较深公式的下方留白与周围文本基线对齐。
 - **iOS 页面工具栏**：在紧凑宽度（iPhone 等）限制顶栏外露按钮数量（顶层标签页最多 3 个、内联子页面最多 1 个），并通过 `.principal` 省略截断长标题，避免长标题挤压导致 iOS 26 将多余按钮连同「…」菜单一起折叠进系统溢出菜单；超出上限或未置顶的操作保留在 Flowie 自己的「…」菜单中，且调整工具栏配置后会立即生效，无需重新进入页面。
 
 ## [1.1.2] - 2026-11-30
@@ -293,7 +306,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/wesleyel/flowie/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/wesleyel/flowie/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/wesleyel/flowie/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/wesleyel/flowie/compare/v1.1.0-rc.2...v1.1.0

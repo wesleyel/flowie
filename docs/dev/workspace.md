@@ -9,24 +9,52 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | `flowie-core` | Model and persistence, no UI: tree and edit ops, SQLite store (`store/`, `formats/v*.sql`), undo, search, journal, import/export, `.flowie` packages, images. Builds for wasm without its default features. |
 | `flowie-doc` | Document layer, no GPUI: `Workspace` (the open outline and its commit/undo path) and `api`, the facade shared by desktop, browser and iOS. |
 | `flowie-sync` | Sync engine, no IO: wire format, field-by-field merge, `Engine`, HTTP backend. |
+| `flowie-editor` | Editing logic with no GPUI, builds for wasm: page state that names bullets, reconciling it after undo, sync or agent edits, and the row height map. Depends on `flowie-core` only. |
 | `flowie-server` | Self-hosted sync server (axum + SQLite); can also serve `web/dist`. |
 | `flowie-ffi` | UniFFI bindings for the Apple apps. |
 | `flowie-cloudkit` | iCloud sync on macOS (Swift built by `build.rs`); see [iCloud Sync Internals](icloud.md). |
 | `flowie-wasm` | The first browser client's core; the app no longer uses it, but CI still runs its tests (`scripts/wasm-check.sh`). |
 | `flowie-math` | KaTeX-compatible math layout (RaTeX) and its GPUI element. |
-| `flowie-app` | The GPUI app for desktop and browser (binary `flowie`, also `flowie mcp`). |
-| `third_party/gpui-pre-*` | Patched GPUI backends (macOS without private APIs, for the App Store; web). Keep the patches when bumping `gpui-kit`. |
+| `flowie-ui` | The app's bottom layers (GPUI): `i18n` (`t!`, `locales/`), `platform`, `command_schema`, `image`, `ui`, `text`, `components`, `config`. A crate of its own so editing the layers above doesn't recompile it, and so it can't import them. |
+| `flowie-services` | The app's service layer (GPUI): `DocumentSession`, `FileService` and the sync runtime. Builds on `flowie-ui` and knows nothing of commands, pages or the shell. |
+| `flowie-app` | The GPUI app for desktop and browser (binary `flowie`, also `flowie mcp`), on top of `flowie-ui` and `flowie-services`. |
+| `third_party/gpui-pre-*` | Patched GPUI backends (macOS without private APIs, for the App Store; web). Keep the patches when bumping `gpui-kit`; `scripts/check-gpui-patches.sh --check` diffs them against their crates.io sources. |
 
-## `flowie-app/src`
+## `flowie-ui/src`, `flowie-services/src` and `flowie-app/src`
+
+`flowie-app` re-exports the other two at its root, so app code still writes `crate::ui::…` and `crate::services::…`.
 
 - `shell/`: app shell, desktop and web hosts, page navigation, overlays, menu bar.
 - `pages/`: the outline page (`node_page/`), Settings, Trash, What's New.
-- `services/`: `DocumentSession` (transactions, undo), file IO, sync runtime.
+- `services/` *(flowie-services)*: `DocumentSession` (transactions, undo), file IO, sync runtime.
 - `commands/`: command registry and keymap.
-- `agent/`: the MCP server ([AI Assistants](../guide/mcp.md)).
-- `config/`, `platform/`, `components/`, `text/`, `ui/`, `overlays/`, `share/`: settings, platform glue, UI building blocks, `.flowie` import/export.
+- `agent/`: the MCP server ([AI Assistants](../guide/mcp.md)); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
+- `overlays/`, `share/`: floating overlays and modals, `.flowie` import/export.
+- `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations.
 
 An edit goes through `DocumentSession` into `Workspace`, which records undo, queues the database write and marks sync state; the page then re-renders.
+
+### Module layering
+
+A module may import only modules in its own layer or below. Cargo enforces the `flowie-ui` and `flowie-services` layers; inside `flowie-app`, the `layering.rs` test fails when an import points up (`shell` importing `dev` is the one exception).
+
+| Layer | Modules | Crate |
+|---|---|---|
+| 8 | `dev` (screenshots feature) | `flowie-app` |
+| 7 | `shell` | `flowie-app` |
+| 6 | `share` | `flowie-app` |
+| 5 | `pages`, `overlays` | `flowie-app` |
+| 4 | `commands`, `agent`, `tutorial` | `flowie-app` |
+| 3 | `services` | `flowie-services` |
+| 2 | `components`, `config` | `flowie-ui` |
+| 1 | `ui`, `text` | `flowie-ui` |
+| 0 | `i18n`, `platform`, `command_schema`, `image` | `flowie-ui` |
+
+A low layer that must call up takes a callback or plain data rather than importing the higher type.
+
+### Platform seams
+
+Per-target code sits behind one `#[cfg]` at module level: the parent declares `#[path = "native.rs"]` and `#[path = "web.rs"]` (or `unix.rs`/`windows.rs`) versions of the same module, with the same signatures in both, as in `file_service/`, `session_images/`, `shell/window/`, `pages/settings/agent/`, `agent/ipc/` and `services/sync/`. Extend both files together so a change for one target can't silently skip the other.
 
 ## Other directories
 

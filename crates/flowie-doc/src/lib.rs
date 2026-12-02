@@ -26,6 +26,24 @@ mod sync;
 pub mod tutorial;
 pub mod utf16;
 
+/// An open transaction from [`Workspace::begin_manual_transaction`], to hand back to
+/// [`Workspace::finish_manual_transaction`] on the same workspace.
+#[must_use = "a manual transaction must be finished, or no later edit is committed"]
+#[derive(Debug)]
+pub struct ManualTx {
+    mark: usize,
+    /// The workspace's nesting depth while this transaction is open (1 = outermost).
+    depth: usize,
+    imports: Option<(ImportState, ImportState)>,
+}
+
+impl ManualTx {
+    /// The tree's journal mark when the transaction began.
+    pub fn mark(&self) -> usize {
+        self.mark
+    }
+}
+
 /// An open outline and what saving it needs.
 pub struct Workspace {
     pub tree: Tree,
@@ -250,26 +268,25 @@ impl Workspace {
     }
 
     /// Begin a reentrant transaction spanning separate mutable borrows (e.g. macro steps across GPUI updates).
-    /// Callers must pair every [`Self::begin_manual_transaction`] with [`Self::finish_manual_transaction`].
-    pub fn begin_manual_transaction(&mut self) -> (usize, Option<(ImportState, ImportState)>) {
+    /// Callers must pair every [`Self::begin_manual_transaction`] with [`Self::finish_manual_transaction`]
+    /// on this same workspace, innermost first.
+    pub fn begin_manual_transaction(&mut self) -> ManualTx {
         let mark = self.tree.journal_mark();
         let outer_imports = if self.tx_depth == 0 { self.pending_tx_imports.take() } else { None };
         let prev_imports = self.pending_tx_imports.clone();
         self.tx_depth += 1;
-        (mark, if self.tx_depth == 1 { outer_imports } else { prev_imports })
+        ManualTx { mark, depth: self.tx_depth, imports: if self.tx_depth == 1 { outer_imports } else { prev_imports } }
     }
 
     /// Complete a transaction started by [`Self::begin_manual_transaction`], committing or rolling back.
-    pub fn finish_manual_transaction(
-        &mut self,
-        token: (usize, Option<(ImportState, ImportState)>),
-        rollback: bool,
-        before: Option<Caret>,
-        after: Option<Caret>,
-    ) {
-        let (mark, saved_imports) = token;
-        if self.tx_depth == 0 {
-            return;
+    ///
+    /// Returns `false`, changing nothing, when `tx` is not the innermost open transaction of this
+    /// workspace (it came from another workspace, or is finished out of order): closing some other
+    /// level would leave a transaction open forever, so no later edit would be committed or saved.
+    pub fn finish_manual_transaction(&mut self, tx: ManualTx, rollback: bool, before: Option<Caret>, after: Option<Caret>) -> bool {
+        let ManualTx { mark, depth, imports: saved_imports } = tx;
+        if depth == 0 || self.tx_depth != depth {
+            return false;
         }
         self.tx_depth -= 1;
         if rollback {
@@ -281,6 +298,7 @@ impl Workspace {
                 self.commit_with_imports(before, after, imports);
             }
         }
+        true
     }
 
     /// Record a structural command as one undo step and save it, together with the
@@ -353,8 +371,12 @@ impl Workspace {
     }
 
     /// Undo the last step and save the result. `None` when there is nothing to undo,
-    /// otherwise the caret from before that step.
+    /// otherwise the caret from before that step. Also `None` inside a transaction: its edits
+    /// are not a history step yet, so undoing would mix them into an older step.
     pub fn undo(&mut self) -> Option<Option<Caret>> {
+        if self.in_transaction() {
+            return None;
+        }
         let imports = self.history.undo_imports().cloned();
         if let Some(tracker) = &mut self.tracker {
             tracker.note(self.history.undo_changes());
@@ -365,8 +387,11 @@ impl Workspace {
     }
 
     /// Redo the last undone step and save the result. `None` when there is nothing to redo,
-    /// otherwise the caret from after that step.
+    /// otherwise the caret from after that step. Also `None` inside a transaction, as for `undo`.
     pub fn redo(&mut self) -> Option<Option<Caret>> {
+        if self.in_transaction() {
+            return None;
+        }
         let imports = self.history.redo_imports().cloned();
         if let Some(tracker) = &mut self.tracker {
             tracker.note(self.history.redo_changes());
@@ -713,5 +738,57 @@ mod tests {
         assert_eq!(ws.tree.children(ROOT).len(), 2);
         assert_eq!(ws.tree.node(first).text, "seed [New Page](flowie:".to_string() + &ws.tree.children(ROOT)[1].to_string() + ")");
         assert!(!ws.history.can_redo());
+    }
+
+    /// A macro that switches to another document mid-run must not close that document's
+    /// transaction instead: the first one would stay open and nothing after it would be saved.
+    #[test]
+    fn manual_transaction_finished_on_another_workspace_is_refused() {
+        let mut main = Workspace::new(Tree::new());
+        let mut other = Workspace::new(Tree::new());
+        let tx = main.begin_manual_transaction();
+        main.tree.create_at(ROOT, 0, "step");
+
+        assert!(!other.finish_manual_transaction(tx, false, None, None));
+        assert!(!other.in_transaction());
+        assert!(main.in_transaction());
+
+        // Back on its own workspace the same kind of token still closes it.
+        let tx = main.begin_manual_transaction();
+        assert!(main.finish_manual_transaction(tx, false, None, None));
+        assert!(main.in_transaction(), "the outer transaction is still open");
+    }
+
+    #[test]
+    fn manual_transactions_must_finish_innermost_first() {
+        let mut ws = Workspace::new(Tree::new());
+        let outer = ws.begin_manual_transaction();
+        let inner = ws.begin_manual_transaction();
+        assert!(!ws.finish_manual_transaction(outer, false, None, None));
+        assert!(ws.finish_manual_transaction(inner, false, None, None));
+        assert!(ws.in_transaction());
+    }
+
+    #[test]
+    fn undo_and_redo_wait_for_the_open_transaction() {
+        let mut ws = Workspace::new(Tree::new());
+        let a = ws.tree.create_at(ROOT, 0, "a");
+        ws.commit_with_imports(None, None, None);
+
+        let tx = ws.begin_manual_transaction();
+        ws.tree.create_at(ROOT, 1, "pending");
+        assert!(ws.undo().is_none());
+        assert_eq!(ws.tree.children(ROOT).len(), 2, "undo inside a transaction changes nothing");
+        assert!(ws.finish_manual_transaction(tx, true, None, None));
+
+        assert_eq!(ws.tree.children(ROOT), &[a]);
+        assert!(ws.undo().is_some());
+        assert!(ws.tree.children(ROOT).is_empty());
+
+        let tx = ws.begin_manual_transaction();
+        assert!(ws.redo().is_none());
+        assert!(ws.finish_manual_transaction(tx, false, None, None));
+        assert!(ws.redo().is_some());
+        assert_eq!(ws.tree.children(ROOT), &[a]);
     }
 }

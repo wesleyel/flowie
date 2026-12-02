@@ -5,7 +5,7 @@ import FlowieFFI
 // Rendering rows that aren't being edited (wiki: iOS-Cross-Platform §2.3): markup as attributed
 // text, image thumbnails, and the sheets a row opens (its note, its picture).
 
-/// The colors markup shows in, as the desktop's theme has them (`flowie-app/src/ui/theme.rs`),
+/// The colors markup shows in, as the desktop's theme has them (`flowie-ui/src/ui/theme.rs`),
 /// light and dark.
 enum MarkupColors {
     static func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> UIColor {
@@ -48,7 +48,7 @@ enum MarkupColors {
 
 extension RenderedText {
     /// The shown text with its markup's look, over `base` (the row's font, lines and color), as
-    /// the desktop draws rows not being edited (`flowie-app/src/text/rich.rs`).
+    /// the desktop draws rows not being edited (`flowie-ui/src/text/rich.rs`).
     func attributed(base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for piece in pieces {

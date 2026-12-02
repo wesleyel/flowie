@@ -10,9 +10,10 @@ use flowie_core::{images::ImageDir, Tree, ROOT};
 use flowie_doc::Workspace;
 use gpui::{px, size, App, AppContext, Bounds, Entity, Pixels, QuitMode, Size, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions};
 
+use crate::command_schema::DispatchTarget;
 use crate::commands::keymap::KeymapEngine;
-use crate::commands::schema::DispatchTarget;
 use crate::commands::{builtin::register_builtins, install_commands, CommandRegistry};
+use crate::components;
 #[cfg(feature = "screenshots")]
 use crate::dev::shots;
 use crate::i18n::{self, t};
@@ -20,8 +21,8 @@ use crate::platform::desktop::tray::{Tray, TrayEvent, TrayLabels};
 use crate::platform::{self, desktop, Os};
 use crate::services::file_service::FileService;
 use crate::share::{is_package, path_from_url};
+use crate::shell::agent_tools::start_agent;
 use crate::shell::app_shell::AppShell;
-use crate::ui;
 use crate::{agent, Assets};
 
 /// The outline database: `FLOWIE_DB`, or `flowie.sqlite` in the platform's data folder.
@@ -255,7 +256,7 @@ pub fn run_desktop() {
     app.run(move |cx: &mut App| {
         cx.set_quit_mode(if platform::OS == Os::Mac { QuitMode::LastWindowClosed } else { QuitMode::Explicit });
         if platform::OS == Os::Linux {
-            ui::prompt::install(cx);
+            components::prompt::install(cx);
         }
 
         #[cfg(feature = "screenshots")]
@@ -282,7 +283,7 @@ pub fn run_desktop() {
         let shell =
             cx.new(|cx| AppShell::new(ws, db_path, meta, config_path, config, load_error, Some(save_err_tx), save_err_rx, background, cx));
         shell.update(cx, |s, cx| {
-            s.window_state.set_tray(tray_handle);
+            s.window_state.tray.set(tray_handle);
             let avail = s.window_state.tray_available();
             s.set_tray_available(avail, cx);
         });
@@ -307,7 +308,7 @@ pub fn run_desktop() {
 
         if let Some(listener) = listener {
             let show_host = host.clone();
-            agent::start(
+            start_agent(
                 listener,
                 shell.clone(),
                 Rc::new(move |cx| {
@@ -350,7 +351,7 @@ pub fn run_desktop() {
 
         cx.on_app_quit(move |cx| {
             shell.update(cx, |s, cx| {
-                s.window_state.remove_tray();
+                s.window_state.tray.clear();
                 if let Err(error) = s.flush(cx) {
                     eprintln!("flowie: could not save before application shutdown: {error}");
                 }

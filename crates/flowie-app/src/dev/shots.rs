@@ -1,9 +1,5 @@
 //! Screenshot mode (cargo feature `screenshots`, used by `scripts/screenshots.py`).
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
-use std::time::Instant;
-
 use flowie_core::{BlockKind, Caret, NodeId, ROOT};
 use gpui::{point, px, Context};
 use serde_json::Value;
@@ -12,33 +8,7 @@ use crate::commands::SettingsTabId;
 use crate::pages::node_page::{BlockSel, Target, HEAD};
 use crate::pages::PageRoute;
 use crate::shell::app_shell::AppShell;
-
-static FRAMES: AtomicU64 = AtomicU64::new(0);
-static CALL_FRAME: AtomicU64 = AtomicU64::new(0);
-static ANIMATED_AT: AtomicU64 = AtomicU64::new(0);
-const QUIET_MS: u64 = 100;
-
-fn now_ms() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
-}
-
-pub fn drew() {
-    FRAMES.fetch_add(1, Ordering::Relaxed);
-}
-
-pub fn animating() {
-    ANIMATED_AT.store(now_ms(), Ordering::Relaxed);
-}
-
-pub fn called() {
-    CALL_FRAME.store(FRAMES.load(Ordering::Relaxed), Ordering::Relaxed);
-}
-
-fn idle() -> bool {
-    FRAMES.load(Ordering::Relaxed) > CALL_FRAME.load(Ordering::Relaxed)
-        && now_ms().saturating_sub(ANIMATED_AT.load(Ordering::Relaxed)) >= QUIET_MS
-}
+use crate::ui::probe::idle;
 
 fn s<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str)

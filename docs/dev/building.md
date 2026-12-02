@@ -60,7 +60,9 @@ Serve `web/dist` from any HTTPS host (or `localhost`), or with `flowie-server se
 
 ## Local checks
 
-CI (`.github/workflows/ci.yml`) runs these on pull requests and pushes to `main`, plus `cargo deny check`:
+Dev builds don't embed the git commit (About shows `dev`), so committing never recompiles `flowie-app`; `--release` builds, or `FLOWIE_EMBED_GIT=1`, embed the short hash. Dev builds keep only line tables for debuginfo; set `CARGO_PROFILE_DEV_DEBUG=true` to step through code in lldb.
+
+CI (`.github/workflows/ci.yml`) runs these on pull requests and pushes to `main`, plus `cargo deny check`. It runs the tests with [`cargo nextest run --workspace`](https://nexte.st), which runs the test binaries in parallel (`cargo test` checks the same tests):
 
 ```bash
 cargo fmt --all -- --check
@@ -74,4 +76,6 @@ scripts/build-web.sh
 (cd web && npx playwright install chromium && npm run e2e)
 ```
 
-Also useful: `cargo run -p flowie-math --example math_demo` (math playground) and `cargo test -p flowie-app i18n -- --nocapture` (translation coverage).
+After a gpui-kit bump, `scripts/check-gpui-patches.sh --check` diffs `third_party/gpui-pre-*` against upstream (see `FLOWIE-PATCH.md`).
+
+Also useful: `cargo run -p flowie-math --example math_demo` (math playground) and `cargo test -p flowie-ui -p flowie-app i18n -- --nocapture` (translation coverage).

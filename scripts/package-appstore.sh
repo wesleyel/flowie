@@ -122,9 +122,9 @@ FONTS_DIR=$(dirname "$(cargo metadata --format-version 1 | python3 -c 'import js
     printf '\n================================================================================\nKaTeX fonts (SIL Open Font License 1.1)\n--------------------------------------------------------------------------------\n'
     cat "$FONTS_DIR/FONT_NOTICE.txt" "$FONTS_DIR/OFL.txt"
     printf '\n================================================================================\nLucide icons\n--------------------------------------------------------------------------------\n'
-    cat crates/flowie-app/assets/icons/LICENSE
+    cat crates/flowie-ui/assets/icons/LICENSE
     printf '\n================================================================================\ngpui-macos (control metrics and colors)\n--------------------------------------------------------------------------------\n'
-    cat crates/flowie-app/src/ui/LICENSE-gpui-macos
+    cat crates/flowie-ui/src/ui/LICENSE-gpui-macos
 } >> "$NOTICES"
 
 # ---------------------------------------------------------------- sign

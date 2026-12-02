@@ -1,0 +1,581 @@
+//! Typed, reactive application configuration (`AppConfig` + `ConfigStore`), decoupled
+//! from UI widgets and direct filesystem IO.
+
+use std::collections::{HashMap, HashSet};
+
+pub use flowie_doc::keys::ParagraphEnter;
+use gpui::{App, Context, Entity, EventEmitter, Global};
+use serde::{Deserialize, Serialize};
+
+use crate::command_schema::{BindingTarget, KeybindingRule, TriggerChord};
+use crate::i18n::{self, t};
+use crate::platform::{Os, PlatformHost};
+
+/// Base line height for normal outline rows (reused by `LineSpacing`).
+pub const BASE_LINE_H: f32 = 24.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    /// `Some(dark)` when the setting overrides the window's appearance, `None` to follow it.
+    pub fn forced_dark(self) -> Option<bool> {
+        match self {
+            Self::System => None,
+            Self::Light => Some(false),
+            Self::Dark => Some(true),
+        }
+    }
+}
+
+/// How much of the outline the local agent socket (MCP) may touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentMode {
+    Off,
+    #[default]
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentWidth {
+    Narrow,
+    #[default]
+    Medium,
+    Full,
+}
+
+impl ContentWidth {
+    pub const ALL: [ContentWidth; 3] = [ContentWidth::Narrow, ContentWidth::Medium, ContentWidth::Full];
+
+    pub fn max_px(self) -> Option<f32> {
+        match self {
+            ContentWidth::Narrow => Some(680.),
+            ContentWidth::Medium => Some(960.),
+            ContentWidth::Full => None,
+        }
+    }
+
+    pub fn next(self) -> ContentWidth {
+        match self {
+            ContentWidth::Narrow => ContentWidth::Medium,
+            ContentWidth::Medium => ContentWidth::Full,
+            ContentWidth::Full => ContentWidth::Narrow,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ContentWidth::Narrow => "narrow",
+            ContentWidth::Medium => "medium",
+            ContentWidth::Full => "full",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ContentWidth::Narrow => t!("settings.editor.width.narrow"),
+            ContentWidth::Medium => t!("settings.editor.width.medium"),
+            ContentWidth::Full => t!("settings.editor.width.full"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineSpacing {
+    #[default]
+    Normal,
+    Wide,
+    Relaxed,
+}
+
+impl LineSpacing {
+    pub const ALL: [LineSpacing; 3] = [LineSpacing::Normal, LineSpacing::Wide, LineSpacing::Relaxed];
+
+    pub fn scale(self) -> f32 {
+        match self {
+            LineSpacing::Normal => 1.0,
+            LineSpacing::Wide => 1.17,
+            LineSpacing::Relaxed => 1.35,
+        }
+    }
+
+    pub fn extra_row_pad(self) -> f32 {
+        match self {
+            LineSpacing::Normal => 0.0,
+            LineSpacing::Wide => 1.0,
+            LineSpacing::Relaxed => 2.0,
+        }
+    }
+
+    pub fn line_h(self) -> f32 {
+        self.scale_line_h(BASE_LINE_H)
+    }
+
+    pub fn scale_line_h(self, base: f32) -> f32 {
+        (base * self.scale()).round()
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            LineSpacing::Normal => "normal",
+            LineSpacing::Wide => "wide",
+            LineSpacing::Relaxed => "relaxed",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LineSpacing::Normal => t!("settings.editor.line_spacing.normal"),
+            LineSpacing::Wide => t!("settings.editor.line_spacing.wide"),
+            LineSpacing::Relaxed => t!("settings.editor.line_spacing.relaxed"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloseAction {
+    #[default]
+    Ask,
+    Tray,
+    Quit,
+}
+
+impl CloseAction {
+    pub const ALL: [CloseAction; 3] = [CloseAction::Ask, CloseAction::Tray, CloseAction::Quit];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            CloseAction::Ask => "ask",
+            CloseAction::Tray => "tray",
+            CloseAction::Quit => "quit",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CloseAction::Ask => t!("settings.general.close_action.ask"),
+            CloseAction::Tray => t!("settings.general.close_action.tray"),
+            CloseAction::Quit => t!("settings.general.close_action.quit"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+pub enum CloseDecision {
+    Ask,
+    HideToTray,
+    Quit,
+}
+
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+pub fn decide_close(os: Os, action: CloseAction, tray_available: bool) -> CloseDecision {
+    if os == Os::Mac || !tray_available {
+        return CloseDecision::Quit;
+    }
+    match action {
+        CloseAction::Ask => CloseDecision::Ask,
+        CloseAction::Tray => CloseDecision::HideToTray,
+        CloseAction::Quit => CloseDecision::Quit,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Author {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl Author {
+    pub fn new_id() -> String {
+        uuid::Uuid::new_v4().hyphenated().to_string()
+    }
+
+    pub fn parse_id(s: &str) -> Option<String> {
+        uuid::Uuid::parse_str(s.trim()).ok().map(|u| u.hyphenated().to_string())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub icloud: bool,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub token: String,
+}
+
+const ZONE: &str = "outline";
+
+impl SyncConfig {
+    pub fn ready(&self) -> bool {
+        self.enabled && (self.icloud || !self.server.trim().is_empty() && !self.token.trim().is_empty())
+    }
+
+    pub fn remote(&self) -> String {
+        if self.icloud {
+            return "icloud".to_string();
+        }
+        format!("{}#{ZONE}", self.server.trim().trim_end_matches('/'))
+    }
+
+    pub fn through(&self) -> String {
+        if self.enabled && self.icloud {
+            t!("settings.sync.icloud.hint").to_string()
+        } else {
+            self.server.trim().to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub theme: ThemeMode,
+    pub accent: String,
+    /// Unified rule list for keybindings, unbinds, macros, and script bindings.
+    pub bindings: Vec<KeybindingRule>,
+    /// Legacy `settings.json` shortcut dictionary, accepted on read and migrated into `bindings`.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    keys: HashMap<String, Vec<String>>,
+    pub author: Author,
+    pub agent: AgentMode,
+    pub agent_follow_edits: bool,
+    pub content_width: ContentWidth,
+    pub line_spacing: LineSpacing,
+    pub language: String,
+    pub smooth_scroll: bool,
+    pub seen_version: Option<String>,
+    pub whats_new_after_updates: bool,
+    pub close_action: CloseAction,
+    pub paragraph_enter: ParagraphEnter,
+    pub sync: SyncConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::default(),
+            accent: String::new(),
+            bindings: Vec::new(),
+            keys: HashMap::new(),
+            author: Author::default(),
+            agent: AgentMode::default(),
+            agent_follow_edits: true,
+            content_width: ContentWidth::default(),
+            line_spacing: LineSpacing::default(),
+            language: String::new(),
+            smooth_scroll: true,
+            seen_version: None,
+            whats_new_after_updates: true,
+            close_action: CloseAction::default(),
+            paragraph_enter: ParagraphEnter::default(),
+            sync: SyncConfig::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Parse JSON from disk/localStorage and migrate any legacy `"keys"` map into `bindings`.
+    pub fn from_json_str(raw: &str) -> Result<Self, serde_json::Error> {
+        let mut cfg: Self = serde_json::from_str(raw)?;
+        cfg.migrate_legacy_keys();
+        Ok(cfg)
+    }
+
+    /// Upgrade legacy `"keys": { "id": ["stroke", ...] }` entries into unified `KeybindingRule`s.
+    pub fn migrate_legacy_keys(&mut self) {
+        if self.keys.is_empty() {
+            return;
+        }
+        let legacy = std::mem::take(&mut self.keys);
+        let mut keys_sorted: Vec<(String, Vec<String>)> = legacy.into_iter().collect();
+        keys_sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        for (id, strokes) in keys_sorted {
+            if self.bindings.iter().any(|r| r.shortcut_id.as_deref() == Some(id.as_str())) {
+                continue;
+            }
+            if strokes.is_empty() {
+                self.bindings.push(KeybindingRule {
+                    shortcut_id: Some(id),
+                    chord: TriggerChord::Keys(String::new()),
+                    when: None,
+                    target: None,
+                });
+            } else {
+                for raw in strokes {
+                    if let Some(chord) = TriggerChord::parse_str(&raw) {
+                        self.bindings.push(KeybindingRule {
+                            shortcut_id: Some(id.clone()),
+                            chord,
+                            when: None,
+                            target: Some(BindingTarget::simple(id.clone())),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Effective custom key list for a built-in `shortcut_id`, if overridden in `bindings`.
+    pub fn override_keys_for(&self, shortcut_id: &str) -> Option<Vec<String>> {
+        let mut matched = false;
+        let mut out = Vec::new();
+        for rule in &self.bindings {
+            if rule.shortcut_id.as_deref() == Some(shortcut_id) {
+                matched = true;
+                if rule.target.is_some() {
+                    let s = rule.chord.as_str();
+                    if !s.is_empty() {
+                        out.push(s.to_string());
+                    }
+                }
+            }
+        }
+        matched.then_some(out)
+    }
+
+    /// Replace all override rules for `shortcut_id` with `keys` (empty slice = explicitly unbound).
+    pub fn set_shortcut_override(&mut self, shortcut_id: &str, keys: Vec<String>) {
+        self.clear_shortcut_override(shortcut_id);
+        if keys.is_empty() {
+            self.bindings.push(KeybindingRule {
+                shortcut_id: Some(shortcut_id.to_string()),
+                chord: TriggerChord::Keys(String::new()),
+                when: None,
+                target: None,
+            });
+            return;
+        }
+        let mut seen = HashSet::new();
+        for raw in keys {
+            if let Some(chord) = TriggerChord::parse_str(&raw) {
+                if seen.insert(chord.clone()) {
+                    self.bindings.push(KeybindingRule {
+                        shortcut_id: Some(shortcut_id.to_string()),
+                        chord,
+                        when: None,
+                        target: Some(BindingTarget::simple(shortcut_id)),
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn clear_shortcut_override(&mut self, shortcut_id: &str) {
+        self.bindings.retain(|r| r.shortcut_id.as_deref() != Some(shortcut_id));
+    }
+
+    pub fn clear_all_shortcut_overrides(&mut self) {
+        self.bindings.retain(|r| r.shortcut_id.is_none());
+    }
+
+    pub fn has_shortcut_overrides(&self) -> bool {
+        self.bindings.iter().any(|r| r.shortcut_id.is_some())
+    }
+
+    /// Reconstruct a legacy-compatible map of overridden shortcut ids -> key strings.
+    pub fn shortcut_overrides_map(&self) -> HashMap<String, Vec<String>> {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for rule in &self.bindings {
+            let Some(id) = rule.shortcut_id.as_deref() else { continue };
+            let entry = map.entry(id.to_string()).or_default();
+            if rule.target.is_some() {
+                let s = rule.chord.as_str();
+                if !s.is_empty() && !entry.iter().any(|k| k == s) {
+                    entry.push(s.to_string());
+                }
+            }
+        }
+        map
+    }
+
+    pub fn author_name(&self, host: &dyn PlatformHost) -> String {
+        let name = self.author.name.trim();
+        if name.is_empty() {
+            host.full_user_name()
+        } else {
+            name.to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigEvent {
+    Changed { theme: bool, language: bool, bindings: bool, layout: bool, sync: bool, agent: bool, persist: bool },
+    ReloadedFromDisk,
+}
+
+/// Reactive configuration holder emitting typed change events.
+pub struct ConfigStore {
+    config: AppConfig,
+}
+
+impl EventEmitter<ConfigEvent> for ConfigStore {}
+
+struct GlobalConfig(Entity<ConfigStore>);
+impl Global for GlobalConfig {}
+
+impl ConfigStore {
+    pub fn new(mut config: AppConfig) -> Self {
+        config.migrate_legacy_keys();
+        Self { config }
+    }
+
+    pub fn install(store: Entity<Self>, cx: &mut App) {
+        cx.set_global(GlobalConfig(store));
+    }
+
+    pub fn entity(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalConfig>().0.clone()
+    }
+
+    pub fn read(cx: &App) -> &AppConfig {
+        &cx.global::<GlobalConfig>().0.read(cx).config
+    }
+
+    pub fn current(&self) -> &AppConfig {
+        &self.config
+    }
+
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    pub fn update_mut(&mut self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut AppConfig)) {
+        self.update(cx, mutate);
+    }
+
+    pub fn cycle_content_width(&mut self, cx: &mut Context<Self>) -> ContentWidth {
+        let next = self.config.content_width.next();
+        self.update(cx, |c| c.content_width = next);
+        next
+    }
+
+    pub fn ensure_author(&mut self, cx: &mut Context<Self>) {
+        let changed = match Author::parse_id(&self.config.author.id) {
+            Some(id) if id == self.config.author.id => false,
+            Some(id) => {
+                self.config.author.id = id;
+                true
+            }
+            None => {
+                self.config.author.id = Author::new_id();
+                true
+            }
+        };
+        if changed {
+            self.emit_diff(&AppConfig { author: Author::default(), ..self.config.clone() }, true, cx);
+        }
+    }
+
+    pub fn update(&mut self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut AppConfig)) {
+        let prev = self.config.clone();
+        mutate(&mut self.config);
+        self.config.migrate_legacy_keys();
+        if self.config == prev {
+            return;
+        }
+        self.emit_diff(&prev, true, cx);
+    }
+
+    /// Apply a freshly loaded configuration from an external edit on disk without re-triggering a save.
+    pub fn apply_external_reload(&mut self, mut next: AppConfig, cx: &mut Context<Self>) {
+        next.migrate_legacy_keys();
+        if next == self.config {
+            return;
+        }
+        let prev = std::mem::replace(&mut self.config, next);
+        self.emit_diff(&prev, false, cx);
+        cx.emit(ConfigEvent::ReloadedFromDisk);
+    }
+
+    fn emit_diff(&self, prev: &AppConfig, persist: bool, cx: &mut Context<Self>) {
+        let theme = prev.theme != self.config.theme || prev.accent != self.config.accent;
+        let language = prev.language != self.config.language;
+        let bindings = prev.bindings != self.config.bindings || language;
+        let layout = prev.content_width != self.config.content_width || prev.line_spacing != self.config.line_spacing;
+        let sync = prev.sync != self.config.sync;
+        let agent = prev.agent != self.config.agent || prev.agent_follow_edits != self.config.agent_follow_edits;
+        if language {
+            i18n::set(&self.config.language);
+        }
+        cx.emit(ConfigEvent::Changed { theme, language, bindings, layout, sync, agent, persist });
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_keys_migrate_into_unified_rules() {
+        let raw = r#"{"keys":{"bold":["cmd-b"],"italic":[],"page-back":["mouse-back","cmd-alt-left"]}}"#;
+        let cfg = AppConfig::from_json_str(raw).unwrap();
+        assert_eq!(cfg.override_keys_for("bold"), Some(vec!["cmd-b".to_string()]));
+        assert_eq!(cfg.override_keys_for("italic"), Some(Vec::new()));
+        assert_eq!(cfg.override_keys_for("page-back"), Some(vec!["mouse-back".to_string(), "cmd-alt-left".to_string()]));
+        assert_eq!(cfg.override_keys_for("undo"), None);
+
+        // Re-serializing stores unified `bindings` without legacy `keys`.
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert!(!saved.contains("\"keys\""), "{saved}");
+        let reloaded = AppConfig::from_json_str(&saved).unwrap();
+        assert_eq!(reloaded.bindings, cfg.bindings);
+    }
+
+    #[test]
+    fn close_action_defaults_to_ask_and_round_trips() {
+        let cfg = AppConfig::from_json_str("{}").unwrap();
+        assert_eq!(cfg.close_action, CloseAction::Ask);
+        for (raw, expected) in [("\"ask\"", CloseAction::Ask), ("\"tray\"", CloseAction::Tray), ("\"quit\"", CloseAction::Quit)] {
+            let parsed: CloseAction = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn decide_close_respects_platform_setting_and_tray_availability() {
+        for action in CloseAction::ALL {
+            assert_eq!(decide_close(Os::Mac, action, true), CloseDecision::Quit);
+            assert_eq!(decide_close(Os::Mac, action, false), CloseDecision::Quit);
+        }
+        for os in [Os::Windows, Os::Linux] {
+            assert_eq!(decide_close(os, CloseAction::Ask, true), CloseDecision::Ask);
+            assert_eq!(decide_close(os, CloseAction::Tray, true), CloseDecision::HideToTray);
+            assert_eq!(decide_close(os, CloseAction::Quit, true), CloseDecision::Quit);
+            for action in CloseAction::ALL {
+                assert_eq!(decide_close(os, action, false), CloseDecision::Quit);
+            }
+        }
+    }
+
+    #[test]
+    fn editor_enums_default_and_round_trip() {
+        let cfg = AppConfig::from_json_str("{}").unwrap();
+        assert_eq!(cfg.paragraph_enter, ParagraphEnter::Newline);
+        assert_eq!(cfg.content_width, ContentWidth::Medium);
+        assert_eq!(cfg.line_spacing, LineSpacing::Normal);
+        assert_eq!(LineSpacing::Normal.line_h(), BASE_LINE_H);
+        assert!(LineSpacing::Wide.line_h() > LineSpacing::Normal.line_h());
+        assert!(LineSpacing::Relaxed.line_h() > LineSpacing::Wide.line_h());
+    }
+}

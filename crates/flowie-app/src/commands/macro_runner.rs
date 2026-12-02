@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use gpui::{App, Window};
 use serde_json::Value;
 
-use crate::commands::schema::{CommandArgs, MacroErrorPolicy, MacroSpec, UndoGroupPolicy};
+use crate::command_schema::{CommandArgs, MacroErrorPolicy, MacroSpec, UndoGroupPolicy};
 use crate::commands::{CommandHost, CommandOutput, CommandRegistry};
 
 /// Upper bound on nested macro / script -> command dispatches.
@@ -152,7 +152,13 @@ impl MacroRunner {
 
         let single_tx = spec.undo_group == UndoGroupPolicy::SingleStep || spec.on_error == MacroErrorPolicy::RollbackAll;
         let before_caret = host.current_caret(cx);
-        let token = single_tx.then(|| host.active_session(cx).update(cx, |session, _| session.begin_transaction()));
+        // A step may switch pages (What's New has its own session), so the transaction is
+        // finished on the session it began on, never on whichever is active at the end.
+        let tx = single_tx.then(|| {
+            let session = host.active_session(cx);
+            let token = session.update(cx, |session, _| session.begin_transaction());
+            (session, token)
+        });
 
         let mut scope = MacroScope::new();
         let mut last = CommandOutput::Void;
@@ -208,11 +214,10 @@ impl MacroRunner {
         }
 
         let rollback = failed.is_some() && spec.on_error == MacroErrorPolicy::RollbackAll;
-        if let Some(tx_token) = token {
-            let after_caret = host.current_caret(cx);
-            host.active_session(cx).update(cx, |session, cx| {
-                session.finish_transaction(tx_token, rollback, before_caret, after_caret, true, true, cx);
-            });
+        if let Some((session, token)) = tx {
+            // The caret belongs to the active page; only keep it if that page edits this session.
+            let after_caret = (host.active_session(cx) == session).then(|| host.current_caret(cx)).flatten();
+            session.update(cx, |session, cx| session.finish_transaction(token, rollback, before_caret, after_caret, true, true, cx))?;
         }
 
         match failed {
@@ -271,14 +276,14 @@ mod tests {
         let token = ws.begin_manual_transaction();
         let a = ws.tree.create_at(flowie_core::ROOT, 0, "first");
         let b = ws.tree.create_at(flowie_core::ROOT, 1, "second");
-        ws.finish_manual_transaction(token, false, None, None);
+        assert!(ws.finish_manual_transaction(token, false, None, None));
         assert_eq!(ws.tree.children(flowie_core::ROOT), &[a, b]);
         assert!(ws.undo().is_some());
         assert!(ws.tree.children(flowie_core::ROOT).is_empty());
 
         let token2 = ws.begin_manual_transaction();
         ws.tree.create_at(flowie_core::ROOT, 0, "rolled-back");
-        ws.finish_manual_transaction(token2, true, None, None);
+        assert!(ws.finish_manual_transaction(token2, true, None, None));
         assert!(ws.tree.children(flowie_core::ROOT).is_empty());
         assert_eq!(MAX_DISPATCH_DEPTH, 16);
     }

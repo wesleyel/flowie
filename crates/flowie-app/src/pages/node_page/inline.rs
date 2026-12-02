@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use flowie_core::{markup, search::today, Caret, NodeId, ROOT};
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
+use crate::command_schema::BindingTarget;
 use crate::commands::builtin::SLASH;
-use crate::commands::schema::BindingTarget;
 use crate::commands::{OverlayRequest, PaletteRequest};
 use crate::components::list::{detail_color, icon_color};
 use crate::components::menu::{dot, place};
@@ -20,20 +20,7 @@ use crate::ui::theme::{ActiveTheme, TEXT_XS};
 
 use super::{NodePage, Target};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InlineKind {
-    Slash(char),
-    Tag(char),
-    Link,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Inline {
-    pub kind: InlineKind,
-    pub node: NodeId,
-    pub start: usize,
-    pub selected: usize,
-}
+pub use flowie_editor::{Inline, InlineKind};
 
 #[derive(Clone, Debug)]
 pub enum InlineExec {

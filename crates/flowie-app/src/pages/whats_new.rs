@@ -8,7 +8,7 @@ use flowie_core::{Item, Tree, ROOT};
 use flowie_doc::Workspace;
 use gpui::{prelude::*, AnyElement, App, Context, Entity, EventEmitter, Render, Window};
 
-use crate::commands::schema::{CommandArgs, CommandId};
+use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::{self, t};

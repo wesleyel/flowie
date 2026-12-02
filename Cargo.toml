@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/flowie-core", "crates/flowie-doc", "crates/flowie-sync", "crates/flowie-server", "crates/flowie-ffi", "crates/flowie-cloudkit", "crates/flowie-wasm", "crates/flowie-math", "crates/flowie-app"]
+members = ["crates/flowie-core", "crates/flowie-doc", "crates/flowie-sync", "crates/flowie-editor", "crates/flowie-server", "crates/flowie-ffi", "crates/flowie-cloudkit", "crates/flowie-wasm", "crates/flowie-math", "crates/flowie-ui", "crates/flowie-services", "crates/flowie-app"]
 exclude = ["third_party/gpui-pre-macos", "third_party/gpui-pre-web"]
 
 [workspace.package]
@@ -18,7 +18,7 @@ large_enum_variant = "allow"
 
 [workspace.dependencies]
 # Zed's GPUI (`gpui-pre` snapshots, matching `gpui-kit` 0.11.0), core only: Flowie draws
-# its own controls (crates/flowie-app/src/ui). Using `gpui-pre` + `gpui-pre-platform` +
+# its own controls (crates/flowie-ui/src/ui). Using `gpui-pre` + `gpui-pre-platform` +
 # `gpui-pre-web` directly lets wasm builds disable `multithreaded` (`wasm_thread`) on stable Rust.
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
@@ -30,12 +30,18 @@ ratex-katex-fonts = "0.1.16"
 flowie-core = { path = "crates/flowie-core" }
 flowie-doc = { path = "crates/flowie-doc" }
 flowie-sync = { path = "crates/flowie-sync" }
+flowie-editor = { path = "crates/flowie-editor" }
 flowie-math = { path = "crates/flowie-math" }
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 opt-level = 3
+
+# Line tables keep backtraces readable at a fraction of full debuginfo's codegen and link time.
+# For stepping in lldb, override locally: CARGO_PROFILE_DEV_DEBUG=true.
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -1,11 +1,11 @@
 //! The outline's height map for virtualized list scrolling and scrollbar accuracy.
 
 use std::cell::RefCell;
-use std::collections::{hash_map::DefaultHasher, HashMap};
-use std::hash::{Hash, Hasher};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use flowie_core::{markup, BlockKind, NodeId, Tree, ROOT};
+use flowie_editor::heights::{wrap_lines, HeightMap, RowKey, ScrollTarget};
 use gpui::{px, App, ListOffset, ListState, Pixels, Window};
 
 use crate::config::LineSpacing;
@@ -14,193 +14,6 @@ use crate::platform;
 use crate::ui::anim::Channel;
 
 use super::{NodePage, HEAD};
-
-#[derive(Default)]
-pub struct Fenwick {
-    tree: Vec<f64>,
-    values: Vec<f64>,
-}
-
-impl Fenwick {
-    pub fn new(values: Vec<f64>) -> Fenwick {
-        let mut tree = values.clone();
-        for i in 0..tree.len() {
-            let j = i | (i + 1);
-            if j < tree.len() {
-                tree[j] += tree[i];
-            }
-        }
-        Fenwick { tree, values }
-    }
-
-    pub fn len(&self) -> usize {
-        self.values.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-
-    pub fn get(&self, i: usize) -> f64 {
-        self.values.get(i).copied().unwrap_or(0.)
-    }
-
-    pub fn set(&mut self, i: usize, value: f64) {
-        let Some(old) = self.values.get_mut(i) else { return };
-        let delta = value - *old;
-        *old = value;
-        let mut j = i;
-        while j < self.tree.len() {
-            self.tree[j] += delta;
-            j |= j + 1;
-        }
-    }
-
-    pub fn prefix(&self, i: usize) -> f64 {
-        let mut sum = 0.;
-        let mut j = i.min(self.tree.len());
-        while j > 0 {
-            sum += self.tree[j - 1];
-            j &= j - 1;
-        }
-        sum
-    }
-
-    pub fn total(&self) -> f64 {
-        self.prefix(self.len())
-    }
-
-    pub fn find(&self, y: f64) -> (usize, f64) {
-        if self.is_empty() {
-            return (0, 0.);
-        }
-        let (mut i, mut rest) = (0usize, y.max(0.));
-        let mut step = self.len().next_power_of_two();
-        while step > 0 {
-            let next = i + step;
-            if next <= self.len() && self.tree[next - 1] <= rest {
-                i = next;
-                rest -= self.tree[next - 1];
-            }
-            step /= 2;
-        }
-        if i >= self.len() {
-            (self.len() - 1, self.get(self.len() - 1))
-        } else {
-            (i, rest)
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct HeightMap {
-    sums: Fenwick,
-    frozen: bool,
-    pending: Vec<(usize, f64)>,
-}
-
-impl HeightMap {
-    fn reset(&mut self, values: Vec<f64>) {
-        self.sums = Fenwick::new(values);
-        self.pending.clear();
-    }
-
-    fn set(&mut self, i: usize, value: f64) {
-        if (self.sums.get(i) - value).abs() < 0.5 {
-            return;
-        }
-        if self.frozen {
-            self.pending.push((i, value));
-        } else {
-            self.sums.set(i, value);
-        }
-    }
-
-    fn freeze(&mut self, on: bool) {
-        self.frozen = on;
-        if !on {
-            for (i, value) in std::mem::take(&mut self.pending) {
-                self.sums.set(i, value);
-            }
-        }
-    }
-
-    fn scroll_px(&self, list: &ListState) -> f32 {
-        let top = list.logical_scroll_top();
-        (self.sums.prefix(top.item_ix) as f32 + f32::from(top.offset_in_item)).max(0.)
-    }
-
-    fn max_scroll(&self, list: &ListState) -> f32 {
-        let view = f32::from(list.viewport_bounds().size.height);
-        (self.sums.total() as f32 - view).max(0.)
-    }
-
-    fn scroll_to_px(&self, list: &ListState, top_px: f32) {
-        let max = self.max_scroll(list);
-        let top_px = top_px.clamp(0., max);
-        if max > 0. && top_px >= max - 0.5 {
-            list.scroll_to_end();
-            return;
-        }
-        let (item_ix, into) = self.sums.find(f64::from(top_px));
-        list.scroll_to(ListOffset { item_ix, offset_in_item: px(into as f32) });
-    }
-}
-
-pub fn wrap_lines(text: &str, width: f32, mut advance: impl FnMut(char) -> f32) -> usize {
-    let width = width.max(0.);
-    let (mut lines, mut x) = (1usize, 0f32);
-    let (mut word, mut word_w) = (Vec::new(), 0f32);
-    let place = |word: &mut Vec<f32>, word_w: &mut f32, lines: &mut usize, x: &mut f32| {
-        if word.is_empty() {
-            return;
-        }
-        if *x > 0. && *x + *word_w > width {
-            *lines += 1;
-            *x = 0.;
-        }
-        if *word_w > width {
-            for &w in word.iter() {
-                if w > 0. && *x > 0. && *x + w > width {
-                    *lines += 1;
-                    *x = 0.;
-                }
-                *x += w;
-            }
-        } else {
-            *x += *word_w;
-        }
-        word.clear();
-        *word_w = 0.;
-    };
-    for ch in text.chars() {
-        if ch == '\n' {
-            place(&mut word, &mut word_w, &mut lines, &mut x);
-            lines += 1;
-            x = 0.;
-            continue;
-        }
-        let w = advance(ch);
-        if ch.is_whitespace() {
-            place(&mut word, &mut word_w, &mut lines, &mut x);
-            x += w;
-        } else if is_cjk(ch) {
-            place(&mut word, &mut word_w, &mut lines, &mut x);
-            word.push(w);
-            word_w = w;
-            place(&mut word, &mut word_w, &mut lines, &mut x);
-        } else {
-            word.push(w);
-            word_w += w;
-        }
-    }
-    place(&mut word, &mut word_w, &mut lines, &mut x);
-    lines
-}
-
-fn is_cjk(ch: char) -> bool {
-    matches!(ch as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FFFF)
-}
 
 const MIN_TEXT_WIDTH: f32 = 16.;
 
@@ -213,35 +26,35 @@ fn row_text_width(column: f32, depth: u16, kind: BlockKind) -> f32 {
     (column - 2. * PAD_X - depth as f32 * INDENT - 24. - extra).max(MIN_TEXT_WIDTH)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RowKey {
-    content: u64,
-    image_box: Option<(u32, u32)>,
-    kind: BlockKind,
-    depth: u16,
-    column: u32,
-}
-
-impl RowKey {
-    fn new(text: &str, note: &str, image: &str, image_box: Option<(f32, f32)>, kind: BlockKind, depth: u16, column: f32) -> Self {
-        let mut h = DefaultHasher::new();
-        text.hash(&mut h);
-        note.hash(&mut h);
-        image.hash(&mut h);
-        Self { content: h.finish(), image_box: image_box.map(|(w, h)| (w.to_bits(), h.to_bits())), kind, depth, column: column.to_bits() }
-    }
-}
-
 struct Cached {
     key: RowKey,
     predicted: f64,
     measured: Option<f64>,
 }
 
+fn scroll_px(map: &HeightMap, list: &ListState) -> f32 {
+    let top = list.logical_scroll_top();
+    map.scroll_px(top.item_ix, f32::from(top.offset_in_item))
+}
+
+fn max_scroll(map: &HeightMap, list: &ListState) -> f32 {
+    map.max_scroll(f32::from(list.viewport_bounds().size.height))
+}
+
+fn scroll_list_to(map: &HeightMap, list: &ListState, top_px: f32) {
+    match map.scroll_target(f32::from(list.viewport_bounds().size.height), top_px) {
+        ScrollTarget::End => list.scroll_to_end(),
+        ScrollTarget::At { item_ix, into } => list.scroll_to(ListOffset { item_ix, offset_in_item: px(into) }),
+    }
+}
+
 #[derive(Default)]
 pub struct Heights {
     map: Rc<RefCell<HeightMap>>,
-    dirty: bool,
+    pub(super) dirty: bool,
+    /// Source nodes whose own text, note or image changed since the last prepaint. Cheaper than
+    /// `dirty`: only the display rows showing them are recomputed.
+    dirty_sources: Vec<NodeId>,
     rows: HashMap<NodeId, Cached>,
     zoom: Option<(NodeId, bool)>,
     edges: (Option<f64>, Option<f64>),
@@ -253,6 +66,14 @@ pub struct Heights {
 impl Heights {
     pub fn invalidate(&mut self) {
         self.dirty = true;
+    }
+
+    /// Mark one source node's content as changed (typing). Display rows showing it are
+    /// re-predicted on the next prepaint; every other row keeps its cached height.
+    pub fn invalidate_row(&mut self, src: NodeId) {
+        if !self.dirty && !self.dirty_sources.contains(&src) {
+            self.dirty_sources.push(src);
+        }
     }
 
     fn sync_zoom(&mut self, zoom: NodeId, empty_hint: bool) -> bool {
@@ -289,7 +110,7 @@ impl Heights {
         if map.sums.is_empty() {
             return None;
         }
-        Some(map.scroll_px(list))
+        Some(scroll_px(&map, list))
     }
 
     pub(super) fn viewport_height(list: &ListState) -> f32 {
@@ -319,7 +140,7 @@ impl Heights {
         if map.sums.is_empty() {
             return false;
         }
-        map.scroll_to_px(list, top_px);
+        scroll_list_to(&map, list, top_px);
         true
     }
 
@@ -335,15 +156,15 @@ struct MappedScroll {
 
 impl crate::ui::scrollbar::ScrollModel for MappedScroll {
     fn top(&self) -> Pixels {
-        px(self.map.borrow().scroll_px(&self.list))
+        px(scroll_px(&self.map.borrow(), &self.list))
     }
 
     fn max(&self) -> Pixels {
-        px(self.map.borrow().max_scroll(&self.list))
+        px(max_scroll(&self.map.borrow(), &self.list))
     }
 
     fn set_top(&self, top: Pixels) {
-        self.map.borrow().scroll_to_px(&self.list, f32::from(top));
+        scroll_list_to(&self.map.borrow(), &self.list, f32::from(top));
     }
 
     fn drag(&self, on: bool) {
@@ -354,16 +175,23 @@ impl crate::ui::scrollbar::ScrollModel for MappedScroll {
 impl NodePage {
     pub(super) fn update_heights(&mut self, window: &Window, cx: &App) {
         let list_w = f32::from(self.list.viewport_bounds().size.width);
+        self.sync_heights(list_w, window, cx);
+    }
+
+    pub(super) fn sync_heights(&mut self, list_w: f32, window: &Window, cx: &App) {
         if list_w <= 0. {
             return;
         }
-        let cfg = self.config.read(cx).config().clone();
-        let column = cfg.content_width.max_px().map_or(list_w, |max| list_w.min(max));
+        let (max_width, line_spacing) = {
+            let cfg = self.config.read(cx).config();
+            (cfg.content_width.max_px(), cfg.line_spacing)
+        };
+        let column = max_width.map_or(list_w, |max| list_w.min(max));
         let has_header = (self.rows.is_empty() && !self.query.is_empty()) || (self.zoom == ROOT && self.root_title.is_some());
         let mut stale_bounds = self.heights.sync_zoom(self.zoom, has_header);
-        if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != cfg.line_spacing {
+        if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != line_spacing {
             self.heights.column = column;
-            self.heights.line_spacing = cfg.line_spacing;
+            self.heights.line_spacing = line_spacing;
             self.heights.rows.clear();
             self.heights.edges = (None, None);
             self.heights.dirty = true;
@@ -378,13 +206,35 @@ impl NodePage {
             let mut values = Vec::with_capacity(self.display.len() + HEAD + 1);
             values.push(self.heights.header_height(self.zoom, has_header));
             for ix in 0..self.display.len() {
-                values.push(self.row_height(ix, cfg.line_spacing, window, cx));
+                values.push(self.row_height(ix, line_spacing, window, cx));
             }
             values.push(self.heights.edges.1.unwrap_or(40.));
+            self.heights.dirty_sources.clear();
             self.heights.map.borrow_mut().reset(values);
+        } else if !self.heights.dirty_sources.is_empty() {
+            self.refresh_dirty_rows(line_spacing, window, cx);
         }
         if !stale_bounds {
             self.measure_drawn_items(cx);
+        }
+    }
+
+    /// Recompute only the display rows whose source node was edited, updating the height map in
+    /// place so unrelated rows and the scroll position are untouched.
+    fn refresh_dirty_rows(&mut self, spacing: LineSpacing, window: &Window, cx: &App) {
+        let sources = std::mem::take(&mut self.heights.dirty_sources);
+        let hits: Vec<usize> = {
+            let tree = &self.session.read(cx).ws.tree;
+            (0..self.display.len())
+                .filter(|&ix| {
+                    let id = self.display[ix].row.id;
+                    sources.contains(&id) || (tree.contains(id) && sources.contains(&tree.source(id)))
+                })
+                .collect()
+        };
+        for ix in hits {
+            let h = self.row_height(ix, spacing, window, cx);
+            self.heights.map.borrow_mut().set(ix + HEAD, h);
         }
     }
 
@@ -504,67 +354,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fenwick_sums_finds_and_updates() {
-        let mut f = Fenwick::new(vec![10., 20., 30., 40.]);
-        assert_eq!((f.prefix(0), f.prefix(2), f.total()), (0., 30., 100.));
-        assert_eq!(f.find(0.), (0, 0.));
-        assert_eq!(f.find(35.), (2, 5.));
-        assert_eq!(f.find(99.), (3, 39.));
-        assert_eq!(f.find(500.), (3, 40.));
-        f.set(1, 5.);
-        assert_eq!((f.prefix(2), f.total()), (15., 85.));
-        assert_eq!(f.find(16.), (2, 1.));
-        let values: Vec<f64> = (0..1000).map(|i| (i % 7) as f64 * 3. + 1.).collect();
-        let f = Fenwick::new(values.clone());
-        for i in [0, 1, 17, 500, 999, 1000] {
-            assert_eq!(f.prefix(i), values[..i].iter().sum::<f64>());
-        }
-        let (i, into) = f.find(values[..321].iter().sum::<f64>() + 0.5);
-        assert_eq!((i, into), (321, 0.5));
-    }
-
-    #[test]
-    fn wrapping_breaks_at_spaces_cjk_and_long_words() {
-        let one = |_| 1.;
-        assert_eq!(wrap_lines("", 10., one), 1);
-        assert_eq!(wrap_lines("aaaa bbbb", 9., one), 1);
-        assert_eq!(wrap_lines("aaaa bbbb", 8., one), 2);
-        assert_eq!(wrap_lines("aaaa ", 4., one), 1);
-        assert_eq!(wrap_lines("aaaaaaaaaa", 4., one), 3);
-        assert_eq!(wrap_lines("一二三四五六七", 3., one), 3);
-        assert_eq!(wrap_lines("a\nb", 10., one), 2);
-    }
-
-    #[test]
-    fn frozen_map_holds_still_until_released() {
-        let mut m = HeightMap::default();
-        m.reset(vec![10., 10., 10.]);
-        m.freeze(true);
-        m.set(1, 50.);
-        assert_eq!(m.sums.total(), 30.);
-        m.freeze(false);
-        assert_eq!(m.sums.total(), 70.);
-    }
-
-    #[test]
-    fn row_key_invalidates_on_same_length_text_newline_note_and_image_changes() {
-        let base = RowKey::new("iiii", "aaaa", "", None, BlockKind::Bullet, 0, 600.);
-        assert_eq!(base, RowKey::new("iiii", "aaaa", "", None, BlockKind::Bullet, 0, 600.));
-        assert_ne!(base, RowKey::new("mmmm", "aaaa", "", None, BlockKind::Bullet, 0, 600.));
-        let one_line = RowKey::new("ab cd", "", "", None, BlockKind::Bullet, 0, 600.);
-        assert_ne!(one_line, RowKey::new("ab\ncd", "", "", None, BlockKind::Bullet, 0, 600.));
-        assert_ne!(base, RowKey::new("iiii", "a\nbb", "", None, BlockKind::Bullet, 0, 600.));
-        let with_img = RowKey::new("iiii", "aaaa", "img1", Some((560., 216.)), BlockKind::Image, 0, 600.);
-        let loaded_img = RowKey::new("iiii", "aaaa", "img1", Some((200., 100.)), BlockKind::Image, 0, 600.);
-        let swapped_img = RowKey::new("iiii", "aaaa", "img2", Some((200., 100.)), BlockKind::Image, 0, 600.);
-        assert_ne!(with_img, loaded_img);
-        assert_ne!(loaded_img, swapped_img);
-        assert_ne!(base, RowKey::new("iiii", "aaaa", "", None, BlockKind::Code, 0, 600.));
-        assert_ne!(base, RowKey::new("iiii", "aaaa", "", None, BlockKind::Bullet, 1, 600.));
-        assert_ne!(base, RowKey::new("iiii", "aaaa", "", None, BlockKind::Bullet, 0, 640.));
-    }
-
-    #[test]
     fn zoom_change_invalidates_cached_header_height() {
         let mut h = Heights::default();
         let page_a = NodeId::random();
@@ -591,6 +380,20 @@ mod tests {
         h.edges.0 = Some(0.);
         assert!(h.sync_zoom(ROOT, true));
         assert_eq!(h.edges, (None, None));
+    }
+
+    #[test]
+    fn invalidate_row_queues_once_and_yields_to_full_invalidation() {
+        let mut h = Heights::default();
+        let (a, b) = (NodeId::random(), NodeId::random());
+        h.invalidate_row(a);
+        h.invalidate_row(a);
+        h.invalidate_row(b);
+        assert_eq!(h.dirty_sources, vec![a, b]);
+        assert!(!h.dirty);
+        h.invalidate();
+        h.invalidate_row(NodeId::random());
+        assert_eq!(h.dirty_sources.len(), 2, "a full rebuild is already pending");
     }
 
     #[test]
@@ -628,16 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_width_wrapping_wraps_tightly() {
-        let one = |_| 1.;
-        assert_eq!(wrap_lines("", 0., one), 1);
-        assert_eq!(wrap_lines("abcd", 0.5, one), 4);
-        assert_eq!(wrap_lines("abcd", 0., one), 4);
-        assert_eq!(wrap_lines("abcd", -20., one), 4);
-        assert_eq!(wrap_lines("a\nb\nc", -10., one), 3);
-        assert_eq!(wrap_lines("一二三", 0.5, one), 3);
-        assert_eq!(wrap_lines("a\u{0301}b", 0., |c| if c == '\u{0301}' { 0. } else { 1. }), 2);
-
+    fn deep_rows_keep_a_minimum_text_width() {
         let deep_w = row_text_width(300., 30, BlockKind::Bullet);
         assert!(deep_w >= MIN_TEXT_WIDTH);
         assert!(row_text_width(100., 0, BlockKind::Code) >= MIN_TEXT_WIDTH);

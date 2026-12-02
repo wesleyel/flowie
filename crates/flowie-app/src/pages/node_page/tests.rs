@@ -1,0 +1,294 @@
+//! `NodePage` + `DocumentSession` together in a headless `TestAppContext`: the page must stay
+//! consistent with the tree when it changes underneath it (undo/redo, sync, an agent), including
+//! in the window between the change and the session event reaching the page.
+
+use flowie_core::{NodeId, Tree, ROOT};
+use flowie_doc::Workspace;
+use gpui::{AppContext as _, Context, Entity, IntoElement, Render, TestAppContext, Window};
+use serde_json::json;
+
+use super::{BlockSel, Edit, NodePage, Target};
+use crate::command_schema::CommandId;
+use crate::config::{AppConfig, ConfigStore};
+use crate::pages::Page;
+use crate::services::session::DocumentSession;
+
+struct Root;
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+struct Harness {
+    session: Entity<DocumentSession>,
+    page: Entity<NodePage>,
+    window: gpui::WindowHandle<Root>,
+    /// Home > `zoomed` > [`a`, `b`], created by one undo step.
+    zoomed: NodeId,
+    a: NodeId,
+    b: NodeId,
+}
+
+impl Harness {
+    fn new(cx: &mut TestAppContext) -> Self {
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let (zoomed, a, b) = session.update(cx, |s, cx| {
+            let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
+            let a = s.ws.tree.create_at(zoomed, 0, "héllo wörld");
+            let b = s.ws.tree.create_at(zoomed, 1, "second");
+            s.commit_structure(None, None, None, false, false, cx);
+            (zoomed, a, b)
+        });
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let page = cx.new(|cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+        let window = cx.add_window(|_, _| Root);
+        cx.run_until_parked();
+        Self { session, page, window, zoomed, a, b }
+    }
+
+    fn command(&self, cx: &mut TestAppContext, id: &str) {
+        let page = self.page.clone();
+        self.window
+            .update(cx, |_, window, cx| page.update(cx, |p, cx| p.handle_command(&CommandId::new(id), &json!({}), window, cx)))
+            .unwrap()
+            .unwrap();
+    }
+
+    fn edit(&self, cx: &mut TestAppContext, target: Target, sel: std::ops::Range<usize>) {
+        self.page.update(cx, |p, cx| p.set_edit_only(Some(Edit { sel, ..Edit::new(target, 0) }), cx));
+    }
+
+    /// Everything native menus and the window title read after a command, before events arrive.
+    fn query_like_menus(page: &NodePage, session: &DocumentSession, cx: &gpui::App) {
+        for (id, args) in [
+            ("format.color", json!({ "color": "red" })),
+            ("format.block_kind", json!({ "kind": "h1" })),
+            ("edit.copy", json!({})),
+            ("search.save", json!({})),
+        ] {
+            page.command_state(&CommandId::new(id), &args, cx);
+        }
+        page.title(session);
+        page.targets(cx);
+    }
+}
+
+/// The 1.1.5 crash: undo the step that created the page you are zoomed into and editing in.
+#[gpui::test]
+fn undoing_the_zoomed_page_returns_home_without_crashing(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.edit(cx, Target::Text(h.a), 2..5);
+
+    h.command(cx, "edit.undo");
+    cx.update(|cx| Harness::query_like_menus(h.page.read(cx), h.session.read(cx), cx));
+    cx.run_until_parked();
+
+    h.page.read_with(cx, |p, cx| {
+        assert_eq!(p.zoom, ROOT);
+        assert!(p.edit.is_none());
+        assert_eq!(h.session.read(cx).editing_node(), None);
+        assert!(p.rows.iter().all(|r| r.id != h.a), "rows no longer list removed bullets");
+    });
+
+    h.command(cx, "edit.redo");
+    cx.run_until_parked();
+    assert!(h.session.read_with(cx, |s, _| s.ws.tree.contains(h.zoomed)));
+}
+
+/// Menus and the title are read in the same update as the undo, before the page has heard
+/// about it: queries must tolerate the stale ids rather than panic. Covers the edit-only and the
+/// block-selection paths of `targets()`.
+#[gpui::test]
+fn queries_between_an_undo_and_its_event_do_not_panic(cx: &mut TestAppContext) {
+    for with_block in [false, true] {
+        let h = Harness::new(cx);
+        h.edit(cx, Target::Text(h.a), 0..0);
+        if with_block {
+            h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.b }));
+        }
+
+        cx.update(|cx| {
+            h.session.update(cx, |s, cx| s.undo(cx));
+            Harness::query_like_menus(h.page.read(cx), h.session.read(cx), cx);
+        });
+        cx.run_until_parked();
+        h.page.read_with(cx, |p, _| {
+            assert_eq!(p.zoom, ROOT);
+            assert!(p.block.is_none() && p.edit.is_none());
+        });
+    }
+}
+
+/// An outside change (an agent, sync) removing selected bullets and then the zoomed page.
+#[gpui::test]
+fn outside_removals_clear_the_selection_and_then_the_zoom(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.b }));
+
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.trash(h.b);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, _| {
+        assert!(p.block.is_none());
+        assert_eq!(p.zoom, h.zoomed);
+    });
+
+    h.edit(cx, Target::Text(h.a), 1..1);
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.trash(h.zoomed);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, cx| {
+        assert_eq!(p.zoom, ROOT);
+        assert!(p.edit.is_none());
+        assert_eq!(h.session.read(cx).editing_node(), None);
+    });
+}
+
+/// Shortening the edited text elsewhere keeps the caret inside it, on a char boundary.
+#[gpui::test]
+fn an_outside_edit_clamps_the_caret(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.edit(cx, Target::Text(h.a), 9..13);
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, "hé");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, _| assert_eq!(p.edit.as_ref().map(|e| e.sel.clone()), Some(3..3)));
+}
+
+/// The page applies its own undo at once and skips the session's event for it; an undo the
+/// page did not run (another caller) still reaches it.
+#[gpui::test]
+fn history_events_apply_once_each(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.command(cx, "edit.undo");
+    cx.run_until_parked();
+    let seen = h.page.read_with(cx, |p, _| p.history_seen);
+    assert_eq!(seen, h.session.read_with(cx, |s, _| s.history_seq()));
+
+    h.session.update(cx, |s, cx| s.redo(cx));
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, cx| {
+        assert_eq!(p.history_seen, h.session.read(cx).history_seq());
+        assert_eq!(p.history_seen, seen + 1);
+    });
+}
+
+/// "Move to → new page" creates the page only when something moves into it, and the page plus
+/// the move are one undo step.
+#[gpui::test]
+fn move_to_a_new_page_is_one_step_or_nothing(cx: &mut TestAppContext) {
+    use super::structure::MoveTarget;
+
+    let h = Harness::new(cx);
+    let home = |cx: &mut TestAppContext| h.session.read_with(cx, |s, _| s.ws.tree.children(ROOT).to_vec());
+    let before = home(cx);
+
+    // A bullet that is gone can't move: no page appears and nothing waits in the journal.
+    let gone = h.session.update(cx, |s, cx| {
+        let id = s.ws.tree.create_at(h.zoomed, 2, "gone");
+        s.commit_structure(None, None, None, false, false, cx);
+        s.ws.tree.delete(id);
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    let moved = h.page.update(cx, |p, cx| p.move_nodes_to(&[gone], MoveTarget::NewPage("Inbox".into()), cx));
+    assert_eq!(moved, 0);
+    assert_eq!(home(cx), before);
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.journal_mark()), 0);
+
+    let moved = h.page.update(cx, |p, cx| p.move_nodes_to(&[h.a], MoveTarget::NewPage("Inbox".into()), cx));
+    cx.run_until_parked();
+    assert_eq!(moved, 1);
+    let inbox = *home(cx).last().unwrap();
+    h.session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(inbox).text, "Inbox");
+        assert_eq!(s.ws.tree.parent(h.a), inbox);
+    });
+
+    h.session.update(cx, |s, cx| s.undo(cx));
+    cx.run_until_parked();
+    assert_eq!(home(cx), before);
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.parent(h.a), h.zoomed));
+}
+
+/// Menu checkmarks come from a cache of the targets; it must follow tree edits, the block
+/// selection and the edited bullet without the page refreshing.
+#[gpui::test]
+fn menu_checkmarks_follow_the_tree_and_the_selection(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let h1 = |cx: &mut TestAppContext| {
+        h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("format.block_kind"), &json!({ "kind": "h1" }), cx).checked)
+    };
+    let red = |cx: &mut TestAppContext| {
+        h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("format.color"), &json!({ "color": "red" }), cx).checked)
+    };
+
+    h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.b }));
+    assert!(!h1(cx));
+    h.session.update(cx, |s, _| s.ws.tree.set_kind(h.a, flowie_core::BlockKind::H1));
+    assert!(!h1(cx), "only one of the two selected bullets is a heading");
+    h.session.update(cx, |s, _| s.ws.tree.set_kind(h.b, flowie_core::BlockKind::H1));
+    assert!(h1(cx), "a tree edit alone refreshes the cached answer");
+
+    h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.a }));
+    assert!(h1(cx));
+    assert!(!red(cx));
+    h.session.update(cx, |s, _| s.ws.tree.set_text(h.a, "{red}all red{/}"));
+    assert!(red(cx));
+    h.session.update(cx, |s, _| s.ws.tree.set_text(h.a, "{red}half{/} plain"));
+    assert!(!red(cx), "partly colored text is not checked");
+
+    // From a block selection to editing `b`: the target follows the edit.
+    h.page.update(cx, |p, _| p.block = None);
+    h.session.update(cx, |s, _| s.ws.tree.set_kind(h.b, flowie_core::BlockKind::Bullet));
+    h.edit(cx, Target::Text(h.b), 0..0);
+    assert_eq!(h.page.read_with(cx, |p, cx| p.targets(cx)), vec![h.b]);
+    assert!(!h1(cx));
+}
+
+#[gpui::test]
+fn typing_in_one_row_leaves_other_row_heights_and_scroll_alone(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let kids: Vec<NodeId> = h.session.update(cx, |s, cx| {
+        let kids = (0..200).map(|i| s.ws.tree.create_at(h.zoomed, 2 + i, &format!("row {i}"))).collect();
+        s.commit_structure(None, None, None, false, false, cx);
+        kids
+    });
+    h.page.update(cx, |p, cx| p.refresh(true, cx));
+    let sync = |cx: &mut TestAppContext| {
+        let page = h.page.clone();
+        h.window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.sync_heights(600., window, cx))).unwrap();
+    };
+    sync(cx);
+    let cached = |cx: &mut TestAppContext, id: NodeId| h.page.read_with(cx, |p, _| p.heights.cached_height(id, 0));
+    let total =
+        |cx: &mut TestAppContext| h.page.read_with(cx, |p, _| p.heights.item_span(p.display.len() + super::HEAD).map(|(top, _)| top));
+    let before_other = cached(cx, kids[150]);
+    let before_total = total(cx);
+    assert!(before_other.is_some());
+    let scroll = h.page.update(cx, |p, _| {
+        p.list.scroll_to(gpui::ListOffset { item_ix: 100, offset_in_item: gpui::px(3.) });
+        p.list.logical_scroll_top()
+    });
+
+    // Typing a long, wrapping line into row 10 only changes that row's height.
+    let long = "word ".repeat(200);
+    h.session.update(cx, |s, _| s.ws.tree.set_text(kids[10], &long));
+    h.page.update(cx, |p, cx| p.commit_typing(kids[10], None, cx));
+    assert!(h.page.read_with(cx, |p, _| !p.heights.dirty), "typing must not invalidate the whole table");
+    sync(cx);
+
+    assert_eq!(cached(cx, kids[150]), before_other);
+    assert!(cached(cx, kids[10]).unwrap() > 100., "the typed row was re-predicted");
+    assert!(total(cx).unwrap() > before_total.unwrap());
+    let after = h.page.update(cx, |p, _| p.list.logical_scroll_top());
+    assert_eq!((after.item_ix, after.offset_in_item), (scroll.item_ix, scroll.offset_in_item));
+}

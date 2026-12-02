@@ -24,7 +24,7 @@ use crate::platform::{self};
 use crate::services::file_service::FileService;
 use crate::share;
 use crate::shell::app_shell::AppShell;
-use crate::{ui, Assets};
+use crate::{components, Assets};
 
 const WEB_FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/web-fonts/IBMPlexSans-Regular.otf"),
@@ -321,7 +321,7 @@ pub fn start_flowie() {
 
     app.run(move |cx: &mut App| {
         load_web_fonts(cx);
-        ui::prompt::install(cx);
+        components::prompt::install(cx);
 
         platform::install_platform(host_platform.clone(), cx);
         let mut reg = CommandRegistry::new();

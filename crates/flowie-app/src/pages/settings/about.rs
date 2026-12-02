@@ -2,7 +2,7 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight};
 
-use crate::commands::schema::BindingTarget;
+use crate::command_schema::BindingTarget;
 use crate::components::Button;
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;

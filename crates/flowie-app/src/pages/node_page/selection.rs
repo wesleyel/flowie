@@ -9,6 +9,56 @@ use crate::text::rich::EditMap;
 
 use super::{BlockSel, NodePage, Target};
 
+/// Everything `NodePage::targets` depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TargetsKey {
+    revision: u64,
+    rows_gen: u64,
+    zoom: NodeId,
+    block: Option<BlockSel>,
+    editing: Option<NodeId>,
+}
+
+/// `NodePage::targets` for one [`TargetsKey`], plus a summary computed on first use.
+pub(crate) struct TargetsMemo {
+    key: TargetsKey,
+    ids: Vec<NodeId>,
+    summary: std::cell::OnceCell<TargetSummary>,
+}
+
+/// What every target has in common, for the color and block-type menu checkmarks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TargetSummary {
+    /// `Some(c)`: every target's text is colored `c` throughout (`None` inside = no color).
+    pub color: Option<Option<u8>>,
+    /// `Some(k)`: every target is a `k` block.
+    pub kind: Option<BlockKind>,
+}
+
+impl TargetSummary {
+    fn of(ids: &[NodeId], tree: &Tree) -> Self {
+        let mut color: Option<Option<Option<u8>>> = None;
+        let mut kind: Option<Option<BlockKind>> = None;
+        for &id in ids {
+            let this_kind = tree.get(id).map(|n| n.kind);
+            let this_color = tree.get(tree.source(id)).and_then(|n| {
+                let cs = flowie_core::markup::colors_in(&n.text, 0..n.text.len());
+                let first = *cs.first()?;
+                cs.iter().all(|c| *c == first).then_some(first)
+            });
+            kind = Some(match kind {
+                None => this_kind,
+                Some(k) => k.filter(|k| Some(*k) == this_kind),
+            });
+            color = Some(match color {
+                None => this_color,
+                Some(c) => c.filter(|c| Some(*c) == this_color),
+            });
+        }
+        Self { color: color.flatten(), kind: kind.flatten() }
+    }
+}
+
 impl NodePage {
     pub(super) fn neighbor(&self, id: NodeId, delta: isize) -> Option<NodeId> {
         let ix = self.row_index(id)? as isize + delta;
@@ -265,9 +315,21 @@ impl NodePage {
     }
 
     fn block_roots_in_tree(&self, tree: &Tree) -> Vec<NodeId> {
-        let ids = self.block_ids();
+        let ids: Vec<NodeId> = self.block_ids().into_iter().filter(|id| tree.contains(*id)).collect();
         let set: HashSet<NodeId> = ids.iter().copied().collect();
-        ids.into_iter().filter(|id| !tree.ancestors(*id).iter().any(|a| set.contains(a))).collect()
+        // Same walk as `Tree::ancestors`, without building a Vec per bullet: menus evaluate
+        // this for every item on every sync, with possibly thousands of bullets selected.
+        let under_selected = |id: NodeId| {
+            let mut cur = tree.parent(id);
+            while cur != ROOT && tree.contains(cur) {
+                if set.contains(&cur) {
+                    return true;
+                }
+                cur = tree.parent(cur);
+            }
+            false
+        };
+        ids.into_iter().filter(|&id| !under_selected(id)).collect()
     }
 
     pub fn shift_click(&mut self, id: NodeId, cx: &mut Context<Self>) {
@@ -279,17 +341,38 @@ impl NodePage {
         cx.notify();
     }
 
+    /// The bullets a command acts on: the selected subtree roots, else the edited bullet.
+    /// Cached per state, since menus ask once per item on every sync.
     pub(crate) fn targets(&self, cx: &App) -> Vec<NodeId> {
-        if self.block.is_some() {
-            return self.block_roots(cx).unwrap_or_default();
+        self.targets_memo(&self.session.read(cx).ws.tree).ids.clone()
+    }
+
+    /// What the color and block-type menu checks need, worked out once per state of the targets.
+    pub(crate) fn target_summary(&self, cx: &App) -> TargetSummary {
+        let tree = &self.session.read(cx).ws.tree;
+        let memo = self.targets_memo(tree);
+        *memo.summary.get_or_init(|| TargetSummary::of(&memo.ids, tree))
+    }
+
+    fn targets_memo(&self, tree: &Tree) -> std::cell::Ref<'_, TargetsMemo> {
+        let key = TargetsKey {
+            revision: tree.revision(),
+            rows_gen: self.rows_gen,
+            zoom: self.zoom,
+            block: self.block,
+            editing: self.editing_node(),
+        };
+        if !self.targets_cache.borrow().as_ref().is_some_and(|m| m.key == key) {
+            let ids = self.targets_in_tree(tree);
+            *self.targets_cache.borrow_mut() = Some(TargetsMemo { key, ids, summary: Default::default() });
         }
-        self.editing_node().filter(|id| *id != self.zoom).into_iter().collect()
+        std::cell::Ref::map(self.targets_cache.borrow(), |m| m.as_ref().expect("filled above"))
     }
 
     pub(super) fn targets_in_tree(&self, tree: &Tree) -> Vec<NodeId> {
         if self.block.is_some() {
             return self.block_roots_in_tree(tree);
         }
-        self.editing_node().filter(|id| *id != self.zoom).into_iter().collect()
+        self.editing_node().filter(|id| *id != self.zoom && tree.contains(*id)).into_iter().collect()
     }
 }

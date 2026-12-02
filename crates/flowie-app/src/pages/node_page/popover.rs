@@ -42,6 +42,12 @@ pub struct PopoverState {
     pending: Option<PopoverKind>,
 }
 
+impl flowie_editor::reconcile::NamesBullets for PopoverState {
+    fn close_if_gone(&mut self, live: &dyn Fn(NodeId) -> bool) {
+        self.close_if_gone(live);
+    }
+}
+
 impl PopoverState {
     pub fn close(&mut self) -> bool {
         self.timer = None;
@@ -54,6 +60,22 @@ impl PopoverState {
 
     pub fn any_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// Close the open popover (and forget a pending one) when it names a bullet `live` rejects.
+    pub fn close_if_gone(&mut self, live: &dyn Fn(NodeId) -> bool) -> bool {
+        let names_gone = |kind: &PopoverKind| match kind {
+            PopoverKind::References(id) | PopoverKind::Link(id) | PopoverKind::Import(id) => !live(*id),
+            PopoverKind::Path(ids) => ids.iter().any(|id| !live(*id)),
+        };
+        if self.pending.as_ref().is_some_and(names_gone) {
+            self.pending = None;
+            self.timer = None;
+        }
+        if self.open.as_ref().is_some_and(|o| names_gone(&o.kind)) {
+            return self.close();
+        }
+        false
     }
 }
 

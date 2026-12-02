@@ -3,7 +3,7 @@
 use flowie_core::{BlockKind, NodeId};
 use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, Pixels, Point, Subscription, Window};
 
-use crate::commands::schema::BindingTarget;
+use crate::command_schema::BindingTarget;
 use crate::overlays::calendar::{CalendarEvent, CalendarOverlay};
 use crate::overlays::close_dialog::{CloseDialog, CloseDialogEvent};
 use crate::overlays::context_menu::{BulletContextMenu, ContextMenuEvent};

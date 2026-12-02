@@ -3,9 +3,9 @@
 use flowie_core::markup::COLORS;
 use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels, Point, Render, ScrollHandle, Window};
 
+use crate::command_schema::BindingTarget;
 use crate::commands::builtin::wrap_target;
 use crate::commands::keymap;
-use crate::commands::schema::BindingTarget;
 use crate::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuHeading, MenuItem, MenuSeparator};
 use crate::config::ConfigStore;
 use crate::i18n::{t, text};

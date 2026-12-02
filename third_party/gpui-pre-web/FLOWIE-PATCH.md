@@ -14,4 +14,15 @@ The changes, each marked `Flowie patch`, fix two browser IME bugs:
    - Implement `PlatformWindow::update_ime_position`, schedule a coalesced `ime_candidate_bounds()` sync whenever `set_input_handler` updates, and update synchronously on `compositionstart` so the hidden `<textarea>` tracks the active caret / composition rect relative to the `<canvas>`.
    - Style the hidden `<textarea>` with `white-space: nowrap`, `wrap="off"`, `pointer-events: none`, and zero padding/border/margin so a `1px`-wide element does not soft-wrap context onto hundreds of lines, and align `scrollLeft`/`scrollTop` for edge carets.
 
+## Changed files
+
+Checked against the pristine crate by `scripts/check-gpui-patches.sh --check`; keep this list in sync.
+
+- `src/events.rs`
+- `src/ime_mirror.rs`
+- `src/window.rs`
+
 Reapply when upgrading gpui-kit, or drop this copy once upstream includes equivalent fixes.
+
+To see exactly what differs from upstream (and verify the list above), run
+`scripts/check-gpui-patches.sh [--check]` from the repository root.

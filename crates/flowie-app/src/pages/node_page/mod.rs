@@ -6,6 +6,8 @@ pub mod clipboard;
 pub mod display;
 pub mod editing;
 pub mod editor_view;
+pub mod footer;
+pub mod header;
 pub mod heights;
 pub mod images;
 pub mod inline;
@@ -14,6 +16,8 @@ pub mod popover;
 pub mod rows;
 pub mod selection;
 pub mod structure;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -25,8 +29,8 @@ use gpui::{
     Window,
 };
 
+use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::builtin::parse_block_kind;
-use crate::commands::schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
 use crate::components::{TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};
@@ -36,6 +40,8 @@ use crate::services::session::{DocumentSession, SessionEvent};
 use crate::ui::anim::{Anims, Tween};
 use crate::ui::theme::ActiveTheme;
 
+use flowie_editor::reconcile::{self, EditSpan};
+pub use flowie_editor::{BlockSel, Target};
 use heights::Heights;
 use inline::Inline;
 use navigation::{PageScroll, WheelScroll};
@@ -43,20 +49,6 @@ use popover::PopoverState;
 use structure::DropTarget;
 
 pub const HEAD: usize = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Text(NodeId),
-    Note(NodeId),
-}
-
-impl Target {
-    pub fn node(self) -> NodeId {
-        match self {
-            Target::Text(id) | Target::Note(id) => id,
-        }
-    }
-}
 
 pub struct Edit {
     pub target: Target,
@@ -80,12 +72,6 @@ impl Edit {
             self.sel.end
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BlockSel {
-    pub anchor: NodeId,
-    pub head: NodeId,
 }
 
 pub struct NodePage {
@@ -126,6 +112,15 @@ pub struct NodePage {
     pub ephemeral: bool,
     pub root_title: Option<gpui::SharedString>,
     self_committing: bool,
+    /// A typing commit's `TreeChanged` is still queued (events are delivered once the outermost
+    /// update ends, after `self_committing` is cleared); the page already knows about that edit.
+    skip_typing_event: bool,
+    /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
+    history_seen: u64,
+    /// Bumped whenever `rows` is rebuilt (`refresh`), for caches derived from it.
+    rows_gen: u64,
+    /// `targets()` for one state of the tree, rows and selection (`selection::TargetsKey`).
+    targets_cache: std::cell::RefCell<Option<selection::TargetsMemo>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -164,19 +159,22 @@ impl NodePage {
 
         let sub_session = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| match event {
             SessionEvent::TreeChanged { outcome, animate, follow } => {
-                if this.self_committing {
+                if this.self_committing || std::mem::take(&mut this.skip_typing_event) {
                     return;
                 }
                 this.on_external_tree_change(outcome, *animate, *follow, cx);
             }
-            SessionEvent::HistoryApplied { caret, .. } => {
-                this.on_history_applied(*caret, cx);
+            SessionEvent::HistoryApplied { caret, seq, .. } => {
+                if *seq > this.history_seen {
+                    this.history_seen = *seq;
+                    this.on_history_applied(*caret, cx);
+                }
             }
             SessionEvent::DisplayPrefChanged => {
                 let hide = this.session.read(cx).hide_completed;
                 if hide {
                     if let Some(id) = this.editing_node() {
-                        if this.session.read(cx).ws.tree.node(id).completed {
+                        if this.session.read(cx).ws.tree.get(id).is_none_or(|n| n.completed) {
                             this.set_edit_only(None, cx);
                         }
                     }
@@ -243,6 +241,10 @@ impl NodePage {
             ephemeral: false,
             root_title: None,
             self_committing: false,
+            skip_typing_event: false,
+            history_seen: 0,
+            rows_gen: 0,
+            targets_cache: Default::default(),
             _subscriptions: vec![sub_search, sub_session, sub_config],
         };
         page.refresh_reset(cx);
@@ -298,19 +300,48 @@ impl NodePage {
     pub fn commit_typing(&mut self, src: NodeId, before: Option<Caret>, cx: &mut Context<Self>) {
         let after = self.caret();
         self.self_committing = true;
+        // Inside a transaction the session emits nothing, so nothing is left to skip.
+        self.skip_typing_event = !self.session.read(cx).ws.in_transaction();
         self.session.update(cx, |s, cx| s.commit_typing(src, before, after, cx));
         self.self_committing = false;
-        self.heights.invalidate();
+        self.heights.invalidate_row(src);
         self.reveal_edit();
         cx.notify();
     }
 
-    fn on_external_tree_change(&mut self, outcome: &flowie_doc::Outcome, animate: bool, _follow: bool, cx: &mut Context<Self>) {
-        if let Some(e) = &self.edit {
-            if !self.session.read(cx).ws.tree.contains(e.target.node()) {
-                self.set_edit_only(None, cx);
-            }
+    /// Bring every piece of page state that names a bullet back in line with the tree: the zoomed
+    /// page, the edited text and its selection, the block selection, the inline popup, popovers and
+    /// the drop target. Changes the page did not make itself (undo/redo, sync, an agent, a macro
+    /// that rolled back) can remove or shorten any of them before the page hears about it.
+    /// Returns whether the zoomed page was gone (the zoom is then Home and the list needs a reset).
+    pub(crate) fn reconcile_with_tree(&mut self, cx: &mut App) -> bool {
+        let session = self.session.clone();
+        let out = reconcile::reconcile(
+            &session.read(cx).ws.tree,
+            reconcile::PageIds {
+                zoom: &mut self.zoom,
+                edit: self.edit.as_mut().map(|e| EditSpan { target: e.target, sel: &mut e.sel, marked: &mut e.marked }),
+                block: &mut self.block,
+                inline: &mut self.inline,
+                drop: &mut self.drop,
+                popover: &mut self.popover,
+            },
+        );
+        if out.edit_dropped {
+            self.set_edit_only(None, cx);
         }
+        out.zoom_gone
+    }
+
+    /// Apply an undo/redo step this page ran itself right away, so menus and the window title
+    /// synced before the session's event arrives already see it; the event is then skipped.
+    fn apply_own_history(&mut self, caret: Option<Caret>, cx: &mut Context<Self>) {
+        self.history_seen = self.session.read(cx).history_seq();
+        self.on_history_applied(caret, cx);
+    }
+
+    fn on_external_tree_change(&mut self, outcome: &flowie_doc::Outcome, animate: bool, _follow: bool, cx: &mut Context<Self>) {
+        let zoom_gone = self.reconcile_with_tree(cx);
         if let Some(focus) = outcome.focus {
             if self.config.read(cx).config().agent_follow_edits && self.session.read(cx).ws.tree.contains(focus.node) {
                 let target_zoom = {
@@ -324,12 +355,20 @@ impl NodePage {
                 if let Some(z) = target_zoom {
                     self.zoom = z;
                 }
-                let len = self.session.read(cx).ws.tree.node(focus.node).text.len();
-                self.set_edit_only(Some(Edit::new(Target::Text(focus.node), focus.offset.min(len))), cx);
+                let off = {
+                    let s = self.session.read(cx);
+                    let text = &s.ws.tree.node(s.ws.tree.source(focus.node)).text;
+                    text.floor_char_boundary(focus.offset.min(text.len()))
+                };
+                self.set_edit_only(Some(Edit::new(Target::Text(focus.node), off)), cx);
                 self.anims.start(focus.node, crate::ui::anim::Channel::Flash, crate::ui::anim::FLASH);
             }
         }
-        self.refresh(animate, cx);
+        if zoom_gone {
+            self.refresh_reset(cx);
+        } else {
+            self.refresh(animate, cx);
+        }
         if outcome.focus.is_some() && self.config.read(cx).config().agent_follow_edits {
             self.follow_edit();
         }
@@ -337,19 +376,28 @@ impl NodePage {
     }
 
     fn on_history_applied(&mut self, caret: Option<Caret>, cx: &mut Context<Self>) {
+        let old_zoom = self.zoom;
+        self.reconcile_with_tree(cx);
         if let Some(c) = caret {
             if self.session.read(cx).ws.tree.contains(c.node) {
                 let zoom = self.zoom;
                 let needs_zoom = {
                     let s = self.session.read(cx);
-                    c.node != zoom && !s.ws.tree.is_ancestor(zoom, c.node)
+                    let zoom_src = if zoom == ROOT { ROOT } else { s.ws.tree.source(zoom) };
+                    c.node != zoom && s.ws.tree.resolve(c.node) != zoom_src && !s.ws.tree.is_ancestor(zoom_src, c.node)
                 };
                 if needs_zoom {
                     let parent = self.session.read(cx).ws.tree.parent(c.node);
                     self.zoom = parent;
                 }
-                let len = self.session.read(cx).ws.tree.node(c.node).text.len();
-                self.set_edit_only(Some(Edit::new(Target::Text(c.node), c.offset.min(len))), cx);
+                let (target_node, off) = {
+                    let s = self.session.read(cx);
+                    let target_node = if needs_zoom && c.node.is_virtual() { s.ws.tree.resolve(c.node) } else { c.node };
+                    let text = &s.ws.tree.node(s.ws.tree.source(target_node)).text;
+                    let off = text.floor_char_boundary(c.offset.min(text.len()));
+                    (target_node, off)
+                };
+                self.set_edit_only(Some(Edit::new(Target::Text(target_node), off)), cx);
             } else {
                 self.set_edit_only(None, cx);
             }
@@ -358,7 +406,11 @@ impl NodePage {
         }
         self.block = None;
         self.inline = None;
-        self.refresh(true, cx);
+        if self.zoom != old_zoom {
+            self.refresh_reset(cx);
+        } else {
+            self.refresh(true, cx);
+        }
         self.follow_edit();
         cx.notify();
     }
@@ -503,20 +555,15 @@ impl Page for NodePage {
                         flowie_core::markup::COLORS.iter().position(|c| *c == name).map(|i| i as u8)
                     }
                 });
-                let ids = self.targets(cx);
-                let checked = !ids.is_empty()
-                    && ids.iter().all(|nid| {
-                        let t = &s.ws.tree.node(s.ws.tree.source(*nid)).text;
-                        let cs = flowie_core::markup::colors_in(t, 0..t.len());
-                        !cs.is_empty() && cs.iter().all(|c| *c == want)
-                    });
+                let checked = self.target_summary(cx).color == Some(want);
                 CommandState { enabled: true, checked, label_override: None }
             }
             "format.block_kind" => {
                 let kind = args.get("kind").and_then(|v| v.as_str()).and_then(parse_block_kind);
-                let ids = self.targets(cx);
-                let checked = kind.is_some() && !ids.is_empty() && ids.iter().all(|nid| Some(s.ws.tree.node(*nid).kind) == kind);
-                CommandState { enabled: !ids.is_empty() || self.editing_node().is_some(), checked, label_override: None }
+                let summary = self.target_summary(cx);
+                let checked = kind.is_some() && summary.kind == kind;
+                let enabled = !self.targets(cx).is_empty() || self.editing_node().is_some();
+                CommandState { enabled, checked, label_override: None }
             }
             "edit.copy" | "edit.cut" => CommandState {
                 enabled: self.block.is_some() || self.edit.as_ref().is_some_and(|e| !e.sel.is_empty()),
@@ -532,6 +579,11 @@ impl Page for NodePage {
     }
 
     fn handle_command(&mut self, id: &CommandId, args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        // A command can run before the session's event for the last outside change arrives
+        // (a key in the same frame, the next step of a macro).
+        if self.reconcile_with_tree(cx) {
+            self.refresh_reset(cx);
+        }
         match id.as_str() {
             "edit.newline" => self.newline(window, cx),
             "edit.note" => self.toggle_note(window, cx),
@@ -565,14 +617,14 @@ impl Page for NodePage {
             "edit.cut" => self.cut(cx),
             "edit.paste" => self.paste(cx),
             "edit.undo" => {
-                self.session.update(cx, |s, cx| {
-                    s.undo(cx);
-                });
+                if let Some(caret) = self.session.update(cx, |s, cx| s.undo(cx)) {
+                    self.apply_own_history(caret, cx);
+                }
             }
             "edit.redo" => {
-                self.session.update(cx, |s, cx| {
-                    s.redo(cx);
-                });
+                if let Some(caret) = self.session.update(cx, |s, cx| s.redo(cx)) {
+                    self.apply_own_history(caret, cx);
+                }
             }
             "format.wrap" => {
                 let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");

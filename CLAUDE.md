@@ -46,7 +46,7 @@ and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publ
   never edit released `formats/v*.sql` snapshots or earlier migrations, use column-preserving upserts
   (`ON CONFLICT … DO UPDATE`), and pass `scripts/check-formats.sh`.
 - **UI text & tutorial**: route strings through `t!(…)`, validate `en.json` and `zh-CN.json` with
-  `cargo test -p flowie-app i18n`, and add new features to `crates/flowie-app/tutorial/<locale>.md`
+  `cargo test -p flowie-ui -p flowie-app i18n`, and add new features to `crates/flowie-app/tutorial/<locale>.md`
   (see [docs/dev/translations.md](docs/dev/translations.md)).
 - **Docs scope**: `README.md`, `README.zh-CN.md`, `website/`, `llms.txt`, and App Store copy cover
   core features only (never add UX polish there). Area-specific docs live in `docs/`; fix wording

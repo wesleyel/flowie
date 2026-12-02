@@ -14,7 +14,7 @@ CI runs these on macOS, Windows and Linux with warnings as errors, plus the othe
 
 - One topic per pull request.
 - Add user-visible changes under `[Unreleased]` in `CHANGELOG.md` and, in Chinese, `CHANGELOG.zh-CN.md` (新增/变更/修复); say so in the PR if you can't write Chinese.
-- UI text goes through `t!(…)` with keys in `crates/flowie-app/locales/en.json` (and `zh-CN.json` if you can).
+- UI text goes through `t!(…)` with keys in `crates/flowie-ui/locales/en.json` (and `zh-CN.json` if you can).
 - Add new features to the tutorial (`crates/flowie-app/tutorial/<locale>.md`).
 
 ## Project layout

@@ -116,39 +116,11 @@ Flowie draws only the rows on screen and computes every other row's height from 
   <img src="website/images/08-dark-en-US.jpg" width="640" alt="Flowie dark theme with purple accent">
 </p>
 
-## Data and sync
+## Docs and contributing
 
-- **Local-first by default.** Outlines are stored in a local SQLite database (`flowie.sqlite`) alongside content-addressed images, with automatic pre-upgrade backups (`VACUUM INTO`) across database format upgrades.
-- **Self-hosted sync (`flowie-server`).** Multi-arch Docker images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/wesleyel/flowie-server` so you can sync desktop and browser clients over HTTPS behind Caddy or nginx, with field-level LWW merging and conflict copies.
-- **Browser preview (OPFS + PWA).** The [hosted browser app](https://wesleyel.github.io/flowie/app/) runs `flowie-app` compiled to WebAssembly over local OPFS storage, works offline, and optionally syncs with your own `flowie-server` (or can be served via `flowie-server --web`).
-- **Apple App Store & iCloud sync *(coming soon)*.** Signed App Store builds for macOS, iPhone, and iPad will add zero-setup iCloud private database sync once live.
-
-See [Sync & Self-Hosting](docs/guide/sync.md) and [Where Data Lives](docs/guide/usage.md#where-data-lives) for details.
-
-## Develop and contribute
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked
-cargo test --workspace --locked
-scripts/check-formats.sh
-scripts/release-notes.sh --check
-```
-
-See [Building from Source](docs/dev/building.md) for platform prerequisites (macOS, Windows, Linux, iOS, Browser) and WebAssembly/Playwright checks, and [Releases & Packaging](docs/dev/releases.md) for CI, Docker, and release pipelines.
-
-- Contribution workflow & CLA/licensing details: [`CONTRIBUTING.md`](CONTRIBUTING.md)
-- Questions and ideas: [GitHub Discussions](https://github.com/wesleyel/flowie/discussions) · Bug reports: [GitHub Issues](https://github.com/wesleyel/flowie/issues)
-- Security vulnerabilities: [`SECURITY.md`](SECURITY.md) / [GitHub Security Advisories](https://github.com/wesleyel/flowie/security/advisories/new)
-
-## Documentation
-
-- [Documentation Hub](docs/README.md)
-- [Using Flowie](docs/guide/usage.md) — shortcuts, markup, search syntax, import/export, data paths
-- [Sync & Self-Hosting](docs/guide/sync.md) — Docker (`ghcr.io/wesleyel/flowie-server`), `flowie-server`, browser OPFS, iCloud
-- [AI Assistants (MCP)](docs/guide/mcp.md) — MCP setup, tools, undo, stability
-- [Workspace Layout](docs/dev/workspace.md) & [Building from Source](docs/dev/building.md)
-- [Releases & Packaging](docs/dev/releases.md) · [Versioning & Compatibility](docs/dev/versioning.md) · [Translating Flowie](docs/dev/translations.md)
+- [Documentation hub](docs/README.md): user guides (shortcuts and syntax, sync and self-hosting, MCP) and developer guides (building, workspace layout, releases, versioning, translations).
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): checks to run before a pull request, changelog rules, and contribution licensing.
+- Questions and ideas: [GitHub Discussions](https://github.com/wesleyel/flowie/discussions) · Bugs: [GitHub Issues](https://github.com/wesleyel/flowie/issues) · Security: [`SECURITY.md`](SECURITY.md)
 - [Changelog](CHANGELOG.md) · [Privacy Policy](https://wesleyel.github.io/flowie/privacy.html) · [Terms of Use](https://wesleyel.github.io/flowie/terms.html) · [`llms.txt`](https://wesleyel.github.io/flowie/llms.txt)
 
 ## Credits and license

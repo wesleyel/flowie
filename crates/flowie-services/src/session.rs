@@ -12,9 +12,17 @@ use flowie_doc::{ManualTx, Outcome, Workspace};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{Context, EventEmitter, ImageSource};
 
+use crate::file_service::FileService;
 use crate::sync::{imp as sync_imp, DriverStatus, SyncRuntime, SyncSession, SyncStatus, IDLE_PUMP, ZONE};
 use flowie_ui::config::SyncConfig;
 use flowie_ui::i18n::t;
+
+#[cfg(not(target_family = "wasm"))]
+#[path = "session_images/native.rs"]
+mod host_images;
+#[cfg(target_family = "wasm")]
+#[path = "session_images/web.rs"]
+mod host_images;
 
 const MISMATCHED_TX: &str = "transaction finished on a different document than it began on";
 
@@ -45,7 +53,6 @@ pub struct DocumentSession {
     pub device_id: String,
     pub saved_searches: Vec<String>,
     pub hide_completed: bool,
-    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub short_ids: RefCell<ShortIds>,
     pub sync: SyncRuntime,
     editing_node: Option<NodeId>,
@@ -396,45 +403,15 @@ impl DocumentSession {
     }
 
     pub fn store_image_raw(&self, bytes: &[u8]) -> Result<BlobInfo, String> {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            match &self.ws.image_dir {
-                Some(dir) => dir.put(bytes).map_err(image_error),
-                None => Err(t!("image.no_folder").to_string()),
-            }
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            match &self.ws.image_dir {
-                Some(dir) => dir.put(bytes).map_err(image_error),
-                None => flowie_ui::platform::web::images::store_bytes(bytes).map_err(image_error),
-            }
-        }
+        host_images::store(&self.ws, bytes)
     }
 
     pub fn has_image(&self, name: &str) -> bool {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.ws.image_dir.as_ref().is_some_and(|d| d.has(name))
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            self.ws.image_dir.as_ref().is_some_and(|d| d.has(name)) || flowie_ui::platform::web::images::has_cached(name)
-        }
+        host_images::has(&self.ws, name)
     }
 
     pub fn read_image_bytes(&self, name: &str) -> Option<Vec<u8>> {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.ws.image_dir.as_ref()?.read(name).ok()
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            if let Some(dir) = &self.ws.image_dir {
-                return dir.read(name).ok();
-            }
-            flowie_ui::platform::web::images::read_cached(name)
-        }
+        host_images::read(&self.ws, name)
     }
 
     pub fn row_image_source(&self, id: NodeId) -> Option<(ImageSource, Option<&BlobInfo>)> {
@@ -448,14 +425,7 @@ impl DocumentSession {
     }
 
     pub fn image_source(&self, name: &str) -> Option<ImageSource> {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            Some(ImageSource::from(self.ws.image_dir.as_ref()?.path(name)?))
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            flowie_ui::platform::web::images::source(&self.ws, name)
-        }
+        host_images::source(&self.ws, name)
     }
 
     pub fn record_image(&mut self, info: BlobInfo) {
@@ -618,30 +588,7 @@ impl DocumentSession {
     }
 
     fn snapshot_before_sync_blocking(&mut self) -> Result<(), String> {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let Some(db) = self.db_path.as_deref() else { return Ok(()) };
-            self.ws.flush()?;
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            let name = format!("{}.before-sync-{stamp}", db.file_name().and_then(|n| n.to_str()).unwrap_or("flowie.sqlite"));
-            flowie_core::store::snapshot(db, &db.with_file_name(name)).map_err(|e| e.to_string())
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            self.ws.flush()?;
-            if !flowie_ui::platform::web::opfs::js_has_opfs() {
-                return Ok(());
-            }
-            let util = flowie_ui::platform::web::opfs::mem_vfs()?;
-            use sqlite_wasm_rs::vfs::transfer::DbTransfer;
-            let bytes = util.export_db(flowie_ui::platform::web::opfs::DB_NAME).map_err(|e| e.to_string())?;
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            flowie_ui::platform::web::opfs::js_save_snapshot(
-                &format!("{}.before-sync-{stamp}", flowie_ui::platform::web::opfs::DB_NAME),
-                &bytes,
-            );
-            Ok(())
-        }
+        FileService::snapshot_before_sync(&mut self.ws, self.db_path.as_deref())
     }
 
     pub fn replace_workspace(&mut self, new_ws: Workspace, cx: &mut Context<Self>) {

@@ -1,10 +1,16 @@
 # Home page platform cards (#platforms). `icon` picks a glyph in _includes/icon.html;
-# `kind` selects the badge label key in i18n.yml (stable, preview, container).
+# `kind` selects the badge label key in i18n.yml (store, stable, preview, container).
+# `url` is a site path, or a full URL (the App Store listing) used as is.
 - icon: laptop
   kind: stable
   url: /download.html#macos
   en: { name: macOS, req: "macOS 13 or later. Universal (Apple silicon & Intel).", how: "GitHub · Homebrew" }
   zh: { name: macOS, req: "macOS 13 或更高版本，通用版（Apple 芯片和 Intel）。", how: "GitHub · Homebrew" }
+- icon: smartphone
+  kind: store
+  url: https://apps.apple.com/app/id6835913837
+  en: { name: iPhone & iPad, req: "iOS & iPadOS 26 or later, with iCloud sync.", how: "App Store" }
+  zh: { name: iPhone 与 iPad, req: "iOS 与 iPadOS 26 或更高版本，支持 iCloud 同步。", how: "App Store" }
 - icon: globe
   kind: preview
   url: /app/

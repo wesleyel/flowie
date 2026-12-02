@@ -26,8 +26,8 @@ en:
   headline: "Think in outlines.<br>Stay in control."
   try_web: Try in browser
   download_free: Download
-  requirements: "macOS 13+ · Windows 10/11 (preview) · Linux (preview) · Web (OPFS) · Docker sync"
-  requirements_store: "Mac & iOS/iPadOS App Store editions with iCloud sync are coming soon."
+  store_pre: Download on the
+  store_label: Download Flowie for iPhone and iPad on the App Store
   # Why Flowie & Benchmarks
   why_eyebrow: Why Flowie
   why_title: Built for speed, clarity, and ownership.
@@ -58,14 +58,15 @@ en:
   # Platforms
   platforms_eyebrow: Platforms
   platforms_title: One outline, everywhere you work.
-  platforms_lede: Free and open source across desktop, browser, and self-hosted Docker sync.
+  platforms_lede: Free and open source across desktop, browser, and self-hosted Docker sync, plus iPhone and iPad on the App Store.
+  store: App Store
   stable: Open source
   preview: Preview
   container: GHCR
   brew_note: "On macOS, install via Homebrew:"
   store_note_badge: Coming soon
-  store_note_title: "Mac App Store & iOS / iPadOS App Store"
-  store_note_text: "Signed, sandboxed App Store editions for Mac, iPhone, and iPad with zero-setup iCloud sync are currently in preparation and not yet live."
+  store_note_title: "Mac App Store"
+  store_note_text: "A signed, sandboxed Mac App Store edition with iCloud sync, matching the iPhone and iPad app, is in preparation."
   # Features
   features_eyebrow: Features
   features_title: Everything an outline needs. Nothing in the way.
@@ -117,7 +118,7 @@ en:
   github_releases: GitHub Releases
   docker_ghcr: Docker (GHCR)
   web_app: Browser app (preview)
-  app_store_soon: App Store (coming soon)
+  app_store: App Store (iPhone & iPad)
   docs_hub: Docs hub
   user_guide: User guide
   sync_guide: Sync & Docker
@@ -150,8 +151,8 @@ zh:
   headline: "用大纲思考。<br>完全由你掌控。"
   try_web: 在浏览器体验
   download_free: 下载客户端
-  requirements: "macOS 13+ · Windows 10/11（预览）· Linux（预览）· 网页版（OPFS）· Docker 自建同步"
-  requirements_store: "支持 iCloud 同步的 Mac 与 iOS / iPadOS App Store 版本待上线。"
+  store_pre: 前往
+  store_label: 在 App Store 下载 iPhone 与 iPad 版 Flowie
   # Why Flowie & Benchmarks
   why_eyebrow: 为什么选择 Flowie
   why_title: 为速度、清晰与数据自主而生。
@@ -182,14 +183,15 @@ zh:
   # Platforms
   platforms_eyebrow: 全平台
   platforms_title: 一份大纲，随处可用。
-  platforms_lede: 桌面端、浏览器版与 Docker 自建同步服务端全部开源免费。
+  platforms_lede: 桌面端、浏览器版与 Docker 自建同步服务端全部开源免费，iPhone 与 iPad 版已上架 App Store。
+  store: App Store
   stable: 开源版
   preview: 预览版
   container: GHCR 镜像
   brew_note: 在 macOS 上，也可以通过 Homebrew 安装：
   store_note_badge: 待上线
-  store_note_title: "Mac App Store 与 iOS / iPadOS App Store 版"
-  store_note_text: "经过签名、沙盒保护并支持 iCloud 私有数据库同步的 Mac、iPhone 与 iPad App Store 版本正在准备中，待上线后开放。"
+  store_note_title: "Mac App Store 版"
+  store_note_text: "经过签名、沙盒保护并支持 iCloud 同步的 Mac App Store 版正在准备中，与 iPhone、iPad 版互通。"
   # Features
   features_eyebrow: 功能
   features_title: 大纲需要的都在这里，多余的都不在。
@@ -241,7 +243,7 @@ zh:
   github_releases: GitHub Releases
   docker_ghcr: Docker (GHCR)
   web_app: 浏览器版（预览）
-  app_store_soon: App Store 版（待上线）
+  app_store: App Store（iPhone 与 iPad）
   docs_hub: 文档总览
   user_guide: 使用指南
   sync_guide: 同步与 Docker

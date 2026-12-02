@@ -85,7 +85,7 @@ cd flowie
 cargo run -p flowie-app
 ```
 
-> **Mac & iOS App Store (Coming soon):** Signed, sandboxed App Store editions for Mac, iPhone, and iPad with native iCloud sync are in preparation and not yet live. In the meantime, all desktop, browser, and self-hosted Docker sync features are available as free, open-source builds here.
+> **App Store:** Flowie for iPhone and iPad, with iCloud sync, is [on the App Store](https://apps.apple.com/app/id6835913837). A signed Mac App Store edition is coming soon; until then, the desktop, browser and self-hosted Docker sync builds here are free and open source.
 
 ## Fast with big outlines
 

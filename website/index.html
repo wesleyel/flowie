@@ -19,9 +19,7 @@ the app's Help menu links to #support.
       <div class="cta">
         <a class="btn btn-primary" href="{{ '/app/' | relative_url }}">{{ t.try_web }} {% include icon.html name='arrow' %}</a>
         <a class="btn btn-secondary" href="{{ '/download.html' | relative_url }}">{{ t.download_free }}</a>
-        {% include gh-star.html t=t %}
       </div>
-      <p class="caption fine">{{ t.requirements }}<br>{{ t.requirements_store }}</p>
     </div>
     {%- endfor %}
   </div>
@@ -83,8 +81,8 @@ the app's Help menu links to #support.
           {% include icon.html name=p.icon class='glyph' %}
           <div><h3>{{ c.name }}</h3><p>{{ c.req }}</p></div>
           <div class="how">
-            <span><a href="{{ p.url | relative_url }}">{{ c.how }}</a></span>
-            <span class="chip{% if p.kind == 'stable' %} brand{% endif %}">{{ t[p.kind] }}</span>
+            <span><a href="{% if p.url contains '://' %}{{ p.url }}{% else %}{{ p.url | relative_url }}{% endif %}">{{ c.how }}</a></span>
+            <span class="chip{% if p.kind == 'stable' or p.kind == 'store' %} brand{% endif %}">{{ t[p.kind] }}</span>
           </div>
         </article>
         {%- endfor %}

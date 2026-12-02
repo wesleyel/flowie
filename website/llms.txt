@@ -8,7 +8,7 @@ permalink: /llms.txt
 
 Key facts:
 
-- Open-source builds run on macOS 13 or later (Apple silicon or Intel), with previews for Windows 10 or 11 x64, Linux x86_64 (glibc 2.35 or later), and [in the browser]({{ '/app/' | absolute_url }}). Signed Mac and iOS/iPadOS App Store editions with iCloud sync are coming soon. Or [build from source]({{ site.github_url }}/blob/main/docs/dev/building.md).
+- Open-source builds run on macOS 13 or later (Apple silicon or Intel), with previews for Windows 10 or 11 x64, Linux x86_64 (glibc 2.35 or later), and [in the browser]({{ '/app/' | absolute_url }}). Flowie for iPhone and iPad, with iCloud sync, is [on the App Store]({{ site.app_store_url }}); a Mac App Store edition is coming soon. Or [build from source]({{ site.github_url }}/blob/main/docs/dev/building.md).
 - Self-hosted sync uses `flowie-server`, published as multi-arch Docker images (`linux/amd64`, `linux/arm64`) at `ghcr.io/wesleyel/flowie-server` ([sync guide]({{ site.github_url }}/blob/main/docs/guide/sync.md)).
 - See the [downloads page]({{ '/download.html' | absolute_url }}) for packages, checksums, Docker setup, and upgrading from a release candidate. On macOS, use `brew install --cask wesleyel/tap/flowie` (tracks the latest published version, including RCs).
 - Import and export OPML, Markdown and plain text. Flowie's OPML keeps internal links and mirrors. To move images, use a `.flowie` package or keep the `images` folder with the Markdown export.
@@ -30,7 +30,7 @@ Key facts:
 ## Website
 
 - [Home]({{ '/' | absolute_url }}): overview, benchmarks, platforms, features, docs, support and FAQ (English and Chinese)
-- [Downloads]({{ '/download.html' | absolute_url }}): desktop packages, Docker GHCR, and verification
+- [Downloads]({{ '/download.html' | absolute_url }}): desktop packages, App Store, Docker GHCR, and verification
 - [Privacy policy]({{ '/privacy.html' | absolute_url }})
 - [Terms of use]({{ '/terms.html' | absolute_url }})
 

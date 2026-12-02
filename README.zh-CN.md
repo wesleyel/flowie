@@ -85,7 +85,7 @@ cd flowie
 cargo run -p flowie-app
 ```
 
-> **Mac 与 iOS App Store 版（待上线）：** 经过签名沙盒保护、支持 iCloud 同步的 Mac、iPhone 与 iPad App Store 版本正在准备上线，暂未开放购买。当前所有桌面端、网页版与 Docker 自建同步功能均以免费开源版本提供。
+> **App Store：** 支持 iCloud 同步的 iPhone 与 iPad 版已[上架 App Store](https://apps.apple.com/app/id6835913837)。经过签名的 Mac App Store 版待上线；在此之前，这里的桌面端、网页版与 Docker 自建同步版本均免费开源。
 
 ## 大纲再大也快
 

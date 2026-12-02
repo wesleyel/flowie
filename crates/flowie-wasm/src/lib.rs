@@ -13,7 +13,7 @@ use std::path::Path;
 
 use flowie_doc::api::{self, DropPlace, EditOutcome, RowView, TextFormat};
 use flowie_sync::wire::{ModifyRequest, ModifyResponse};
-use flowie_sync::{ChangeBatch, Engine, RecordStore};
+use flowie_sync::{ChangeBatch, Engine};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 

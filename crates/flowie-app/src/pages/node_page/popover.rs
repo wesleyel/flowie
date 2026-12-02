@@ -8,8 +8,9 @@ use gpui::{
     anchored, deferred, div, point, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, Pixels, Point, Stateful, Task, Window,
 };
 
+use crate::components::{HoverRow, Popover, ScrollArea};
 use crate::i18n::t;
-use crate::ui::theme::active_theme;
+use crate::ui::theme::ActiveTheme;
 
 use super::NodePage;
 
@@ -166,7 +167,7 @@ impl NodePage {
     pub fn render_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let o = self.popover.open.as_ref()?;
         let (kind, at) = (o.kind.clone(), o.at);
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let body: Vec<AnyElement> = match &kind {
             PopoverKind::References(id) => {
                 let ids: Vec<NodeId> = self.session.read(cx).ws.tree.links_to(*id).collect();
@@ -179,13 +180,13 @@ impl NodePage {
                     let (text, note) = self.session.read(cx).plain_text_and_note(src);
                     let path = self.render_path(src, 392., false, window, cx);
                     out.push(
-                        crate::ui::list::hover_row(theme, ("popover-ref", src.as_usize()))
+                        HoverRow::new(("popover-ref", src.as_usize()))
                             .py_2()
                             .px_2()
                             .child(text)
                             .when(!note.is_empty(), |d| d.child(div().text_color(theme.muted).child(note)))
                             .child(path)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(src, window, cx)))
                             .into_any_element(),
                     );
@@ -204,12 +205,12 @@ impl NodePage {
                 items
                     .into_iter()
                     .map(|(id, label)| {
-                        crate::ui::list::hover_row(theme, ("popover-crumb", id.as_usize()))
+                        HoverRow::new(("popover-crumb", id.as_usize()))
                             .px_2()
                             .py_1()
-                            .hover(|s| s.text_color(theme.link))
+                            .hover_text_color(theme.link)
                             .child(label)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(id, window, cx)))
                             .into_any_element()
                     })
@@ -236,7 +237,7 @@ impl NodePage {
                         cx,
                     ));
                 };
-                let mut row = crate::ui::list::hover_row(theme, ("popover-link", id.as_usize()))
+                let mut row = HoverRow::new(("popover-link", id.as_usize()))
                     .py_2()
                     .px_2()
                     .child(self.render_path(id, 392., false, window, cx))
@@ -249,7 +250,7 @@ impl NodePage {
                     row = row.child(div().pl_2().text_color(theme.muted).child("…"));
                 }
                 vec![row
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(id, window, cx)))
                     .into_any_element()]
             }
@@ -258,9 +259,8 @@ impl NodePage {
     }
 
     fn finish_popover(&self, body: Vec<AnyElement>, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
         let width = px(440.).min(window.viewport_size().width - px(32.));
-        let card = crate::ui::surface::popover(theme, "popover")
+        let card = Popover::new("popover")
             .w(width)
             .p_1()
             .line_height(px(20.))
@@ -281,10 +281,9 @@ impl NodePage {
                     cx.notify();
                 }
             }))
-            .child(crate::ui::scrollbar::area(
+            .child(ScrollArea::new(
                 "popover-bar",
                 &self.popover_scroll,
-                theme,
                 div().id("popover-scroll").max_h(px(340.)).overflow_y_scroll().track_scroll(&self.popover_scroll).p_1().children(body),
             ));
         deferred(anchored().position(at + point(px(-10.), px(14.))).snap_to_window_with_margin(px(8.)).child(card))

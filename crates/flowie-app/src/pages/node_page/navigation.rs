@@ -3,11 +3,12 @@
 use flowie_core::{NodeId, Query, ViewOptions, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, ListState, Pixels, Window};
 
+use crate::components::IconButton;
 use crate::i18n::t;
 use crate::pages::PageEvent;
 use crate::platform::Instant;
 use crate::ui::anim::{self, Tween};
-use crate::ui::theme::active_theme;
+use crate::ui::theme::ActiveTheme;
 
 use super::{Edit, NodePage, Target, HEAD};
 
@@ -304,9 +305,10 @@ impl NodePage {
     }
 
     pub(super) fn render_search(&mut self, openness: f32, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         if openness <= 0. {
-            return crate::ui::button::tool_button(theme, "search-icon", "search", theme.muted)
+            return IconButton::tool("search-icon", "search")
+                .color(theme.muted)
                 .on_click(cx.listener(|this, _, window, cx| this.find(window, cx)))
                 .into_any_element();
         }

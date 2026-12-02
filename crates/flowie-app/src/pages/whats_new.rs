@@ -11,6 +11,7 @@ use gpui::{
 
 use crate::commands::schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
+use crate::components::{ScrollArea, TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::{self, t};
 use crate::pages::{
@@ -20,8 +21,8 @@ use crate::pages::{
 use crate::platform;
 use crate::services::session::DocumentSession;
 use crate::text::rich::{self, Click, Piece, Style};
-use crate::ui::text_field::{TextField, TextFieldEvent};
-use crate::ui::theme::active_theme;
+use crate::ui::styled::v_flex;
+use crate::ui::theme::ActiveTheme;
 
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 const CHANGELOG_ZH: &str = include_str!("../../../../CHANGELOG.zh-CN.md");
@@ -247,7 +248,7 @@ impl WhatsNewPage {
     }
 
     fn render_row(&mut self, row: flowie_core::Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let id = row.id;
         let node = self.tree.node(id);
         let collapsed = node.collapsed;
@@ -327,6 +328,7 @@ impl WhatsNewPage {
             }
         };
 
+        let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
         bullet_row_with(row.depth, top_pad, bottom_pad)
             .group("notes-row")
             .when(has_children, |row_el| {
@@ -351,7 +353,16 @@ impl WhatsNewPage {
             .children(indent_guides(row.depth, theme))
             .when(is_editing, |r| r.bg(theme.row_selected.opacity(0.45)))
             .child(marker)
-            .child(div().flex_1().min_w_0().pl(px(6.)).text_size(px(font_size)).line_height(px(line_h)).child(text_content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(6.))
+                    .text_size(px(font_size))
+                    .line_height(px(line_h))
+                    .when(heading, |d| d.font_weight(FontWeight::BOLD))
+                    .child(text_content),
+            )
             .into_any_element()
     }
 }
@@ -372,7 +383,8 @@ impl Page for WhatsNewPage {
     }
 
     fn render_header(&mut self, can_back: bool, can_forward: bool, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        render_auxiliary_header(t!("whats_new.title"), can_back, can_forward, cx)
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        render_auxiliary_header(t!("whats_new.title"), can_back, can_forward, max_width, cx)
     }
 
     fn capture_view_state(&self, _cx: &App) -> PageViewState {
@@ -438,7 +450,6 @@ impl Page for WhatsNewPage {
 
 impl Render for WhatsNewPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
         let locale = i18n::active();
         if self.locale != locale {
             self.locale = locale;
@@ -452,11 +463,9 @@ impl Render for WhatsNewPage {
             rendered_rows.push(self.render_row(row, window, cx));
         }
 
-        let column = div()
+        let column = v_flex()
             .w_full()
-            .flex()
-            .flex_col()
-            .child(div().px(px(PAD_X + 24.)).child(render_auxiliary_title(t!("whats_new.title"), "whats-new-back", theme, cx)))
+            .child(div().px(px(PAD_X + 24.)).child(render_auxiliary_title(t!("whats_new.title"))))
             .child(div().pb_8().children(rendered_rows));
 
         let content = div()
@@ -467,7 +476,7 @@ impl Render for WhatsNewPage {
             .track_scroll(&self.scroll)
             .child(in_content_column(max_width, column.into_any_element()));
 
-        crate::ui::scrollbar::area("whats-new-bar", &self.scroll, theme, content).size_full()
+        ScrollArea::new("whats-new-bar", &self.scroll, content).size_full()
     }
 }
 

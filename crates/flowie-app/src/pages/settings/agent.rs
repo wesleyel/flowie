@@ -9,12 +9,16 @@ use crate::agent::AgentMode;
 #[cfg(not(target_family = "wasm"))]
 use crate::commands::keymap;
 #[cfg(not(target_family = "wasm"))]
+use crate::components::{CheckboxRow, CodeBlock, PageTitle, Segment, Segmented};
+#[cfg(not(target_family = "wasm"))]
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 #[cfg(not(target_family = "wasm"))]
 use crate::platform;
 #[cfg(not(target_family = "wasm"))]
-use crate::ui::theme::active_theme;
+use crate::ui::styled::{v_flex, StyledExt};
+#[cfg(not(target_family = "wasm"))]
+use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
 
 impl SettingsPage {
     #[cfg(target_family = "wasm")]
@@ -24,7 +28,7 @@ impl SettingsPage {
 
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn render_agent(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let scroll = self.scroll.clone();
         let mono_font = platform::host(cx).capabilities().mono_font;
         let cfg = self.config.read(cx).config().clone();
@@ -36,8 +40,8 @@ impl SettingsPage {
             (AgentMode::ReadOnly, "read-only", t!("settings.agent.mode.read_only")),
             (AgentMode::ReadWrite, "read-write", t!("settings.agent.mode.read_write")),
         ];
-        let segmented = crate::ui::segmented::track(theme).children(modes.into_iter().map(|(m, id, label)| {
-            crate::ui::segmented::segment(theme, id, m == mode).child(label).on_click(cx.listener(move |this, _, _, cx| {
+        let segmented = Segmented::new().children(modes.into_iter().map(|(m, id, label)| {
+            Segment::new(id, m == mode).label(label).on_click(cx.listener(move |this, _, _, cx| {
                 this.config.update(cx, |store, cx| {
                     store.update_mut(cx, |c| c.agent = m);
                 });
@@ -48,7 +52,7 @@ impl SettingsPage {
         let (claude, json_cfg) = (setup.claude_command(), setup.client_config());
         let claude_label = self.label("mcp-claude", claude, cx);
         let json_label = self.label("mcp-json", json_cfg, cx);
-        let block = |label| div().p_2().rounded_md().bg(theme.code_bg).font_family(mono_font).text_size(px(12.)).child(label);
+        let block = |label| CodeBlock::new().font_family(mono_font).child(label);
         let desc = match mode {
             AgentMode::Off => t!("settings.agent.desc.off").to_string(),
             AgentMode::ReadOnly => t!("settings.agent.desc.read_only").to_string(),
@@ -56,19 +60,13 @@ impl SettingsPage {
         };
 
         let follow = cfg.agent_follow_edits;
-        let follow_toggle = div()
-            .id("agent-follow-edits")
-            .flex()
-            .items_center()
-            .gap_2()
-            .cursor_pointer()
-            .child(crate::ui::controls::checkbox(theme, follow))
-            .child(t!("settings.agent.follow_edits.toggle"))
-            .on_click(cx.listener(move |this, _, _, cx| {
+        let follow_toggle = CheckboxRow::new("agent-follow-edits", follow, t!("settings.agent.follow_edits.toggle")).on_click(cx.listener(
+            move |this, _, _, cx| {
                 this.config.update(cx, |store, cx| {
                     store.update_mut(cx, |c| c.agent_follow_edits = !follow);
                 });
-            }));
+            },
+        ));
 
         div()
             .id("agent")
@@ -78,35 +76,29 @@ impl SettingsPage {
             .px_4()
             .pt_3()
             .pb_6()
-            .child(crate::ui::text::page_title(theme, t!("settings.agent.title"), None).pb_1())
-            .child(div().text_size(px(12.)).text_color(theme.muted).pb_3().child(t!("settings.agent.intro")))
+            .child(PageTitle::new(t!("settings.agent.title")).pb_1())
+            .child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).pb_3().child(t!("settings.agent.intro")))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                v_flex()
                     .gap_2()
                     .pb_3()
-                    .border_b_1()
-                    .border_color(theme.divider)
+                    .divider_b(&theme)
                     .child(segmented)
-                    .child(div().text_size(px(12.)).text_color(theme.muted).child(desc)),
+                    .child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(desc)),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                v_flex()
                     .gap_1()
                     .py_3()
-                    .border_b_1()
-                    .border_color(theme.divider)
+                    .divider_b(&theme)
                     .child(follow_toggle)
-                    .child(div().text_size(px(12.)).text_color(theme.muted).child(t!("settings.agent.follow_edits.hint"))),
+                    .child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(t!("settings.agent.follow_edits.hint"))),
             )
             .child(div().pt_3().pb_1().font_weight(FontWeight::SEMIBOLD).child("Claude Code"))
             .child(block(claude_label))
             .child(div().pt_3().pb_1().font_weight(FontWeight::SEMIBOLD).child(t!("settings.agent.other_clients")))
             .child(block(json_label))
-            .child(div().pt_3().text_size(px(12.)).text_color(theme.muted).child(t!("settings.agent.tools")))
+            .child(div().pt_3().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(t!("settings.agent.tools")))
             .into_any_element()
     }
 }

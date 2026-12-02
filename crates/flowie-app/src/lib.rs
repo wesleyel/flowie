@@ -3,6 +3,7 @@ mod dev;
 
 mod agent;
 pub mod commands;
+pub mod components;
 pub mod config;
 pub mod i18n;
 mod image;

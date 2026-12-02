@@ -16,8 +16,11 @@ use unicode_segmentation::UnicodeSegmentation;
 use flowie_doc::utf16::{from_utf16, to_utf16};
 
 use crate::commands::schema::{BindingTarget, DispatchTarget};
+use crate::components::button::IconButton;
 use crate::text::editor::{caret_index_for_position, paint_selection};
-use crate::ui::theme::{active_theme, Theme};
+use crate::ui::icons::{Icon, SM};
+use crate::ui::styled::h_flex;
+use crate::ui::theme::{ActiveTheme, Theme};
 
 #[derive(Clone, Debug)]
 pub enum TextFieldEvent {
@@ -640,7 +643,7 @@ impl EntityInputHandler for TextField {
 
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let focused = self.focus.is_focused(window);
         if self.was_focused && !focused {
             self.dragging = false;
@@ -706,9 +709,9 @@ impl Render for TextField {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false));
 
         let mut root = if self.embedded {
-            div().id(self.id.clone()).w_full().flex().items_center().gap_2().cursor_text()
+            h_flex().id(self.id.clone()).w_full().gap_2().cursor_text()
         } else {
-            let mut f = crate::ui::controls::search_field(theme, self.id.clone(), focused);
+            let mut f = crate::components::controls::search_field(theme, self.id.clone(), focused);
             if let Some(w) = self.width_px {
                 f = f.w(px(w));
             } else {
@@ -739,21 +742,19 @@ impl Render for TextField {
                     }
                 }
             }))
-            .when_some(self.leading_icon, |d, icon| d.child(crate::ui::icons::icon(icon, crate::ui::icons::SM, theme.muted)))
+            .when_some(self.leading_icon, |d, name| d.child(Icon::new(name).size(SM).color(theme.muted)))
             .child(body)
             .when(show_clear, |d| {
                 d.child(
-                    crate::ui::button::icon_button(theme, (self.id.clone(), 1usize), "circle-x", theme.muted)
+                    IconButton::new((self.id.clone(), 1usize), "circle-x")
+                        .color(theme.muted)
                         .size(px(20.))
                         .rounded_full()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.replace_range(0..this.text.len(), "", false, window, cx);
-                                window.focus(&this.focus, cx);
-                            }),
-                        ),
+                        .on_left_mouse_down(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.replace_range(0..this.text.len(), "", false, window, cx);
+                            window.focus(&this.focus, cx);
+                        })),
                 )
             });
 

@@ -6,10 +6,10 @@ use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDow
 use crate::commands::builtin::wrap_target;
 use crate::commands::keymap;
 use crate::commands::schema::BindingTarget;
+use crate::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuHeading, MenuItem, MenuSeparator};
 use crate::config::ConfigStore;
 use crate::i18n::{t, text};
-use crate::ui::menu::{card, heading, place_menu, row, separator, swatch};
-use crate::ui::theme::active_theme;
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum FormatMenuEvent {
@@ -61,19 +61,21 @@ impl FormatMenu {
 
 impl Render for FormatMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let cfg = self.config.read(cx).config();
         let chip = |id: &str| keymap::keys_for(id, cfg).into_iter().next();
 
         let clipboard = CLIPBOARD.iter().enumerate().filter(|(_, c)| self.has_selection || c.3 == "edit.paste").map(
             |(i, &(label, icon, key_id, cmd_id))| {
-                row(theme, ("format-clip", i), icon, text(label).into(), chip(key_id), false)
+                MenuItem::new(("format-clip", i), icon, text(label))
+                    .shortcut(chip(key_id))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(BindingTarget::simple(cmd_id)))))
             },
         );
 
-        let mut c = card(theme, "format-menu")
+        let mut c = MenuCard::new("format-menu")
             .track_focus(&self.focus)
+            .scrollable("menu-bar", &self.scroll, max_menu_height(window))
             .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(FormatMenuEvent::Close)))
             .on_key_down(cx.listener(|_, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
@@ -85,23 +87,24 @@ impl Render for FormatMenu {
 
         if self.has_selection {
             let styles = STYLES.iter().enumerate().map(|(i, &(label, icon, key_id, make_target))| {
-                row(theme, ("format-item", i), icon, text(label).into(), key_id.and_then(chip), false)
+                MenuItem::new(("format-item", i), icon, text(label))
+                    .shortcut(key_id.and_then(chip))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(make_target()))))
             });
             let swatches = COLORS.iter().enumerate().map(|(i, &name)| {
                 let open = format!("{{{name}}}");
-                swatch(theme, ("format-color", i), theme.colors[i]).on_click(cx.listener(move |_, _, _, cx| {
+                ColorSwatch::new(("format-color", i), theme.colors[i]).on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(FormatMenuEvent::Run(wrap_target(&open, "{/}")));
                 }))
             });
             c = c
-                .child(separator(theme))
+                .child(MenuSeparator::new())
                 .children(styles)
-                .child(separator(theme))
-                .child(heading(theme, t!("format_menu.color").into()))
+                .child(MenuSeparator::new())
+                .child(MenuHeading::new(t!("format_menu.color")))
                 .child(div().flex().justify_between().px_1().py_1().children(swatches));
         }
 
-        place_menu(self.at, c, &self.scroll, theme, window)
+        place(self.at, c)
     }
 }

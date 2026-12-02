@@ -8,12 +8,13 @@ use gpui::{
 
 use crate::commands::builtin::block_kinds;
 use crate::commands::keymap;
+use crate::components::menu::{max_menu_height, place, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
 use crate::config::ConfigStore;
 use crate::i18n::t;
 use crate::services::session::{ago, date_time, DocumentSession};
-use crate::ui::theme::active_theme;
-
-pub use crate::ui::menu::{card, heading, place_menu, row, separator};
+use crate::ui::icons::{icon, SM};
+use crate::ui::styled::v_flex;
+use crate::ui::theme::{ActiveTheme, TEXT_XS};
 
 #[derive(Clone, Debug)]
 pub enum ContextMenuEvent {
@@ -72,7 +73,7 @@ impl BulletContextMenu {
 
 impl Render for BulletContextMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let s = self.session.read(cx);
         let cfg = self.config.read(cx).config();
         let ids: Vec<NodeId> = self.ids.iter().copied().filter(|id| s.ws.tree.contains(*id)).collect();
@@ -89,13 +90,16 @@ impl Render for BulletContextMenu {
         let same_kind = ids.iter().all(|id| s.ws.tree.node(*id).kind == kind);
         let has_unread = single && s.unread(first).is_some();
 
-        let mk_row = |ix: usize, icon: &str, label: String, shortcut: Option<String>, danger: bool, ev: ContextMenuEvent| {
-            row(theme, ("bullet-menu-item", ix), icon, label, shortcut, danger)
+        let mk_row = |ix: usize, icon_name: &'static str, label: String, shortcut: Option<String>, danger: bool, ev: ContextMenuEvent| {
+            MenuItem::new(("bullet-menu-item", ix), icon_name, label)
+                .shortcut(shortcut)
+                .danger(danger)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ev.clone())))
         };
 
-        let mut c = card(theme, "bullet-menu")
+        let mut c = MenuCard::new("bullet-menu")
             .track_focus(&self.focus)
+            .scrollable("menu-bar", &self.scroll, max_menu_height(window))
             .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(ContextMenuEvent::Close)))
             .on_key_down(cx.listener(|_, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
@@ -105,7 +109,7 @@ impl Render for BulletContextMenu {
             }));
 
         if !single {
-            c = c.child(heading(theme, t!("bullet_menu.selected", count = ids.len())));
+            c = c.child(MenuHeading::new(t!("bullet_menu.selected", count = ids.len())));
         }
 
         if single {
@@ -137,7 +141,7 @@ impl Render for BulletContextMenu {
                     ContextMenuEvent::ExpandSubtree { ids: ids.clone(), level: 1 },
                 ));
         }
-        c = c.child(separator(theme));
+        c = c.child(MenuSeparator::new());
 
         let done_label = if all_done { t!("bullet_menu.uncomplete") } else { t!("shortcut.complete") };
         c = c.child(mk_row(3, "check", done_label.into(), chip("complete"), false, ContextMenuEvent::ToggleComplete(ids.clone())));
@@ -154,26 +158,26 @@ impl Render for BulletContextMenu {
             Some(name) => t!("bullet_menu.kind_current", kind = name),
             None => t!("bullet_menu.kind").into(),
         };
-        let kinds = block_kinds().enumerate().map(|(i, (k, icon, _))| {
+        let kinds = block_kinds().enumerate().map(|(i, (k, icon_name, _))| {
             let on = same_kind && k == kind;
             let ids_k = ids.clone();
-            crate::ui::menu::cell(theme, ("bullet-menu-kind", i), on)
-                .child(crate::ui::icons::icon(icon, crate::ui::icons::SM, if on { theme.accent } else { theme.muted }))
-                .on_click(cx.listener(move |_, _, _, cx| {
+            MenuCell::new(("bullet-menu-kind", i), on).child(icon(icon_name, SM, if on { theme.accent } else { theme.muted })).on_click(
+                cx.listener(move |_, _, _, cx| {
                     cx.emit(ContextMenuEvent::SetKind { ids: ids_k.clone(), kind: k });
-                }))
+                }),
+            )
         });
         c = c
-            .child(separator(theme))
-            .child(heading(theme, kind_title))
+            .child(MenuSeparator::new())
+            .child(MenuHeading::new(kind_title))
             .child(div().flex().justify_between().px_1().py_1().children(kinds))
-            .child(separator(theme));
+            .child(MenuSeparator::new());
 
         c = c
             .child(mk_row(5, "copy", t!("bullet_menu.copy").into(), chip("copy"), false, ContextMenuEvent::Copy(ids.clone())))
             .child(mk_row(6, "link", t!("bullet_menu.copy_link").into(), None, false, ContextMenuEvent::CopyLink(ids.clone())))
             .child(mk_row(7, "plus", t!("bullet_menu.duplicate").into(), None, false, ContextMenuEvent::Duplicate(ids.clone())))
-            .child(separator(theme));
+            .child(MenuSeparator::new());
 
         c = c
             .child(mk_row(8, "arrow-right", t!("shortcut.move-to").into(), chip("move-to"), false, ContextMenuEvent::MoveTo(ids.clone())))
@@ -194,7 +198,7 @@ impl Render for BulletContextMenu {
                 false,
                 ContextMenuEvent::ExportPackage(ids.clone()),
             ))
-            .child(separator(theme));
+            .child(MenuSeparator::new());
 
         let below: usize = ids.iter().map(|id| s.ws.tree.descendants(s.ws.tree.source(*id)).len()).sum();
         let delete_label = match (single, below) {
@@ -224,20 +228,18 @@ impl Render for BulletContextMenu {
             if !counts.is_empty() {
                 facts.push(counts.join(" · "));
             }
-            c = c.child(separator(theme)).child(
-                div()
+            c = c.child(MenuSeparator::new()).child(
+                v_flex()
                     .px_2()
                     .py_1()
-                    .flex()
-                    .flex_col()
-                    .text_size(px(11.))
+                    .text_size(px(TEXT_XS))
                     .line_height(px(16.))
                     .text_color(theme.muted)
                     .children(facts.into_iter().map(|f| div().child(f))),
             );
         }
 
-        let content: AnyElement = place_menu(self.at, c, &self.scroll, theme, window);
+        let content: AnyElement = place(self.at, c);
         content
     }
 }

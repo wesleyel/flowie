@@ -14,11 +14,13 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, Div, Entity, Pixels, R
 
 use crate::commands::schema::{BindingTarget, CommandArgs, CommandId};
 use crate::commands::{CommandState, OverlayRequest, PaletteRequest, SettingsTabId};
+use crate::components::Button;
 use crate::config::LineSpacing;
 use crate::i18n::t;
 use crate::services::session::DocumentSession;
-use crate::ui::button::{button, Variant};
-use crate::ui::theme::{active_theme, Theme};
+use crate::ui::icons::MD;
+use crate::ui::styled::{h_flex, StyledExt};
+use crate::ui::theme::{ActiveTheme, Theme};
 
 pub const HEADER_H: f32 = 44.0;
 pub const TITLE_SIZE: f32 = 26.0;
@@ -262,42 +264,38 @@ pub fn in_content_column(max_width_px: Option<f32>, item: AnyElement) -> AnyElem
     }
 }
 
-pub fn render_auxiliary_header<P: Page>(title: impl Into<SharedString>, can_back: bool, can_forward: bool, cx: &Context<P>) -> AnyElement {
-    let theme = active_theme(cx);
-    let back_fg = if can_back { theme.text } else { theme.faint };
-    let fwd_fg = if can_forward { theme.text } else { theme.faint };
-    div()
+pub fn render_auxiliary_header<P: Page>(
+    title: impl Into<SharedString>,
+    can_back: bool,
+    can_forward: bool,
+    max_width: Option<f32>,
+    cx: &Context<P>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let inner = h_flex()
         .h(px(HEADER_H))
-        .flex_none()
+        .w_full()
         .px_3()
-        .flex()
-        .items_center()
         .gap_2()
-        .border_b_1()
-        .border_color(theme.divider)
         .child(
-            button(theme, "page-back", Variant::Plain)
+            Button::plain("page-back", "")
                 .w(px(26.))
                 .h(px(26.))
-                .when(!can_back, |b| b.cursor_default().hover(|s| s))
-                .child(crate::ui::icons::icon("chevron-left", crate::ui::icons::MD, back_fg))
-                .when(can_back, |b| {
-                    b.on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(PageEvent::GoBack);
-                    }))
-                }),
+                .disabled(!can_back)
+                .child(crate::ui::icons::icon("chevron-left", MD, if can_back { theme.text } else { theme.faint }))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(PageEvent::GoBack);
+                })),
         )
         .child(
-            button(theme, "page-forward", Variant::Plain)
+            Button::plain("page-forward", "")
                 .w(px(26.))
                 .h(px(26.))
-                .when(!can_forward, |b| b.cursor_default().hover(|s| s))
-                .child(crate::ui::icons::icon("chevron-right", crate::ui::icons::MD, fwd_fg))
-                .when(can_forward, |b| {
-                    b.on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(PageEvent::GoForward);
-                    }))
-                }),
+                .disabled(!can_forward)
+                .child(crate::ui::icons::icon("chevron-right", MD, if can_forward { theme.text } else { theme.faint }))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(PageEvent::GoForward);
+                })),
         )
         .child(
             div()
@@ -310,33 +308,19 @@ pub fn render_auxiliary_header<P: Page>(title: impl Into<SharedString>, can_back
                 .whitespace_nowrap()
                 .child(title.into()),
         )
-        .child(
-            button(theme, "aux-back-btn", Variant::Plain)
-                .child(crate::ui::icons::icon("arrow-left", crate::ui::icons::SM, Variant::Plain.fg(theme)))
-                .child(t!("common.back"))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(PageEvent::GoBack);
-                })),
-        )
-        .into_any_element()
+        .child(Button::plain("aux-back-btn", t!("common.back")).icon("arrow-left").on_click(cx.listener(|_, _, _, cx| {
+            cx.emit(PageEvent::GoBack);
+        })))
+        .into_any_element();
+
+    div().w_full().flex_none().divider_b(&theme).child(in_content_column(max_width, inner)).into_any_element()
 }
 
-pub fn render_auxiliary_title<P: Page>(title: impl Into<SharedString>, back_id: &'static str, theme: Theme, cx: &Context<P>) -> Div {
+pub fn render_auxiliary_title(title: impl Into<SharedString>) -> Div {
     div()
-        .flex()
-        .items_center()
-        .justify_between()
         .pt_2()
         .pb_3()
         .child(div().text_size(px(TITLE_SIZE)).line_height(px(TITLE_SIZE * 1.35)).font_weight(gpui::FontWeight::BOLD).child(title.into()))
-        .child(
-            button(theme, back_id, Variant::Plain)
-                .child(crate::ui::icons::icon("arrow-left", crate::ui::icons::SM, Variant::Plain.fg(theme)))
-                .child(t!("common.back"))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(PageEvent::GoBack);
-                })),
-        )
 }
 
 pub fn scroll_handle_page(scroll: &gpui::ScrollHandle, dir: i32) {

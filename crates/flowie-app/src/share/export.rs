@@ -2,17 +2,17 @@
 
 use flowie_core::package::{ExportMeta, ExportOptions, Package, Person, EXTENSION};
 use flowie_core::NodeId;
-use gpui::{div, prelude::*, px, Context, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton, Render, Window};
+use gpui::{div, prelude::*, px, Context, Entity, EventEmitter, FocusHandle, FontWeight, Render, Window};
 
+use crate::components::{Button, CheckboxRow, PageTitle, Scrim, Sheet, TextField, TextFieldEvent};
 use crate::config::ConfigStore;
 use crate::i18n::t;
 use crate::pages::whats_new::running_version;
 use crate::platform;
 use crate::services::session::DocumentSession;
 use crate::share::size_label;
-use crate::ui::button::{button, Variant};
-use crate::ui::text_field::{TextField, TextFieldEvent};
-use crate::ui::theme::active_theme;
+use crate::ui::styled::{h_flex, v_flex};
+use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
 
 #[derive(Clone, Debug)]
 pub enum PackageExportEvent {
@@ -218,7 +218,7 @@ impl PackageExportModal {
 
 impl Render for PackageExportModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let cfg = self.config.read(cx).config();
         let author_name = {
             let trimmed = cfg.author.name.trim();
@@ -229,31 +229,17 @@ impl Render for PackageExportModal {
             }
         };
         let include_completed = self.include_completed;
-        let label = |txt: &'static str| div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.muted).child(txt);
+        let label =
+            |txt: &'static str| div().text_size(px(TEXT_CAPTION)).font_weight(FontWeight::MEDIUM).text_color(theme.muted).child(txt);
 
-        let completed = self.has_completed.then(|| {
-            div()
-                .id("package-include-completed")
-                .flex()
-                .items_center()
-                .gap_2()
-                .cursor_pointer()
-                .child(crate::ui::controls::checkbox(theme, include_completed))
-                .child(t!("package.export.include_completed"))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_include_completed(!include_completed, cx)))
-        });
-
-        let author = div()
-            .flex()
+        let author = h_flex()
             .flex_wrap()
-            .items_center()
             .gap_1()
-            .text_size(px(12.))
+            .text_size(px(TEXT_CAPTION))
             .text_color(theme.muted)
             .child(t!("package.export.author", name = author_name))
             .child(
-                button(theme, "package-change-author", Variant::Link)
-                    .child(t!("package.export.change_author"))
+                Button::link("package-change-author", t!("package.export.change_author"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageExportEvent::OpenGeneralSettings))),
             );
 
@@ -262,20 +248,15 @@ impl Render for PackageExportModal {
             .justify_end()
             .gap_2()
             .child(
-                button(theme, "package-cancel", Variant::Secondary)
-                    .child(t!("package.export.cancel"))
+                Button::secondary("package-cancel", t!("package.export.cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageExportEvent::Close))),
             )
-            .child(
-                button(theme, "package-export", Variant::Primary)
-                    .child(t!("package.export.export"))
-                    .on_click(cx.listener(|this, _, _, cx| this.finish(cx))),
-            );
+            .child(Button::primary("package-export", t!("package.export.export")).on_click(cx.listener(|this, _, _, cx| this.finish(cx))));
 
-        crate::ui::surface::scrim(theme)
+        Scrim::new()
             .track_focus(&self.focus)
             .items_center()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(PackageExportEvent::Close)))
+            .on_left_mouse_down(cx.listener(|_, _, _, cx| cx.emit(PackageExportEvent::Close)))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.modifiers.modified() {
                     return;
@@ -293,21 +274,25 @@ impl Render for PackageExportModal {
                 }
             }))
             .child(
-                crate::ui::surface::sheet(theme, "package-export-card")
+                Sheet::new("package-export-card")
                     .w(px(440.))
                     .max_w(gpui::relative(0.9))
                     .p_5()
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(crate::ui::text::page_title(
-                        theme,
-                        t!("package.export.heading"),
-                        Some(t!("package.export.summary", count = self.nodes, size = size_label(self.bytes)).into()),
-                    ))
-                    .child(div().flex().flex_col().gap_1().child(label(t!("package.export.title"))).child(self.title_field.clone()))
-                    .child(div().flex().flex_col().gap_1().child(label(t!("package.export.description"))).child(self.desc_field.clone()))
-                    .children(completed)
+                    .child(
+                        PageTitle::new(t!("package.export.heading"))
+                            .hint(Some(t!("package.export.summary", count = self.nodes, size = size_label(self.bytes)).into())),
+                    )
+                    .child(v_flex().gap_1().child(label(t!("package.export.title"))).child(self.title_field.clone()))
+                    .child(v_flex().gap_1().child(label(t!("package.export.description"))).child(self.desc_field.clone()))
+                    .when(self.has_completed, |d| {
+                        d.child(
+                            CheckboxRow::new("package-include-completed", include_completed, t!("package.export.include_completed"))
+                                .on_click(cx.listener(move |this, _, _, cx| this.set_include_completed(!include_completed, cx))),
+                        )
+                    })
                     .child(div().h(px(1.)).bg(theme.divider))
                     .child(author)
                     .child(buttons),

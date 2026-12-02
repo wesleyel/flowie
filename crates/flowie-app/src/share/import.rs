@@ -9,15 +9,16 @@ use flowie_core::package::{package_import_state, ImportComparison, ImportOptions
 use flowie_core::store::ImportState;
 use flowie_core::{NodeId, ROOT};
 use gpui::{
-    div, prelude::*, px, Context, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton, Render, ScrollHandle, SharedString, Window,
+    div, prelude::*, px, AnyElement, Context, Entity, EventEmitter, FocusHandle, FontWeight, Render, ScrollHandle, SharedString, Window,
 };
 
+use crate::components::{Button, CheckboxRow, Overline, PageTitle, Scrim, ScrollArea, Segment, Segmented, Sheet};
 use crate::i18n::t;
 use crate::services::file_service::PreparedPackage;
 use crate::services::session::{date_time, DocumentSession};
 use crate::share::size_label;
-use crate::ui::button::{button, Variant};
-use crate::ui::theme::active_theme;
+use crate::ui::styled::{h_flex, v_flex, StyledExt};
+use crate::ui::theme::{ActiveTheme, R_MD, TEXT_CAPTION};
 
 const CONFLICTS_SHOWN: usize = 6;
 const PREVIEW_LINES: usize = 8;
@@ -244,9 +245,121 @@ impl PackageImportModal {
     }
 }
 
+impl PackageImportModal {
+    fn render_preview(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let lines = self.preview.iter().map(|(depth, text)| {
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .pl(px(*depth as f32 * 16.))
+                .child(div().flex_none().mt(px(9.)).size(px(4.)).rounded_full().bg(theme.faint))
+                .child(div().truncate_line().child(text.clone()))
+        });
+        v_flex()
+            .gap(px(2.))
+            .p_3()
+            .card_surface(&theme)
+            .rounded(px(R_MD))
+            .children(lines)
+            .when(self.more > 0, |d| d.child(div().pl(px(12.)).text_color(theme.muted).child(t!("package.import.more", count = self.more))))
+            .into_any_element()
+    }
+
+    fn render_conflicts(&self, plan: &flowie_core::package::UpdatePlan, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let s = self.session.read(cx);
+        let rows: Vec<_> = plan
+            .conflicts
+            .iter()
+            .take(CONFLICTS_SHOWN)
+            .filter_map(|&id| {
+                let mine = flowie_core::markup::plain_text(&s.ws.tree.get(id)?.text);
+                let theirs = flowie_core::markup::plain_text(&self.package.update_conflict(plan, id)?.text);
+                let theirs_on = self.take_theirs.contains(&id);
+                let choice = |label: &'static str, on: bool, pick_theirs: bool| {
+                    Segment::new(SharedString::from(format!("conflict-{id}-{pick_theirs}")), on).label(label).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if pick_theirs {
+                                this.take_theirs.insert(id);
+                            } else {
+                                this.take_theirs.remove(&id);
+                            }
+                            cx.notify();
+                        },
+                    ))
+                };
+                Some(
+                    v_flex()
+                        .gap_1()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(div().w(px(56.)).flex_none().text_color(theme.muted).child(t!("package.update.mine")))
+                                .child(div().min_w_0().child(mine)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(div().w(px(56.)).flex_none().text_color(theme.muted).child(t!("package.update.theirs")))
+                                .child(div().min_w_0().child(theirs)),
+                        )
+                        .child(Segmented::new().child(choice(t!("package.update.keep_mine"), !theirs_on, false)).child(choice(
+                            t!("package.update.take_theirs"),
+                            theirs_on,
+                            true,
+                        ))),
+                )
+            })
+            .collect();
+        let more = plan.conflicts.len().saturating_sub(CONFLICTS_SHOWN);
+        v_flex()
+            .gap_1()
+            .p_3()
+            .rounded(px(R_MD))
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(TEXT_CAPTION))
+            .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.text).child(t!("package.update.conflicts_heading")))
+            .children(rows)
+            .when(more > 0, |d| d.child(div().text_color(theme.muted).child(t!("package.update.more_conflicts", count = more))))
+            .into_any_element()
+    }
+
+    fn render_buttons(&self, can_update: bool, already: bool, cx: &mut Context<Self>) -> AnyElement {
+        let primary_label = if can_update {
+            t!("package.update.update")
+        } else if already {
+            t!("package.import.import_copy")
+        } else {
+            t!("package.import.import")
+        };
+        div()
+            .flex()
+            .justify_end()
+            .gap_2()
+            .child(
+                Button::secondary("package-import-cancel", t!("package.export.cancel"))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageImportEvent::Close))),
+            )
+            .when(can_update, |d| {
+                d.child(
+                    Button::secondary("package-import-copy", t!("package.import.import_copy"))
+                        .on_click(cx.listener(|this, _, _, cx| this.import_now(cx))),
+                )
+            })
+            .child(Button::primary("package-import", primary_label).on_click(cx.listener(|this, _, _, cx| this.finish(cx))))
+            .into_any_element()
+    }
+}
+
 impl Render for PackageImportModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let m = &self.package.manifest;
         let title = if m.title.trim().is_empty() { t!("common.untitled").to_string() } else { m.title.clone() };
         let from = t!(
@@ -260,55 +373,15 @@ impl Render for PackageImportModal {
         let (keep, has_completed, already) = (self.keep_completion, self.has_completed, self.comparison.already);
         let update = self.comparison.update.as_ref();
 
-        let lines = self.preview.iter().map(|(depth, text)| {
-            div()
-                .flex()
-                .items_start()
-                .gap_2()
-                .pl(px(*depth as f32 * 16.))
-                .child(div().flex_none().mt(px(9.)).size(px(4.)).rounded_full().bg(theme.faint))
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.clone()))
-        });
-        let more = (self.more > 0).then(|| div().pl(px(12.)).text_color(theme.muted).child(t!("package.import.more", count = self.more)));
-        let preview = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .p_3()
-            .rounded(px(crate::ui::theme::R_MD))
-            .bg(theme.input_bg)
-            .border_1()
-            .border_color(theme.border)
-            .children(lines)
-            .children(more);
-
         let description = (!m.description.trim().is_empty()).then(|| div().text_color(theme.text).child(m.description.clone()));
-        let put_in = div()
-            .flex()
-            .items_center()
+        let put_in = h_flex()
             .gap_2()
             .child(div().text_color(theme.muted).child(t!("package.import.put_in")))
             .child(div().font_weight(FontWeight::MEDIUM).child(parent_label))
             .child(
-                button(theme, "package-put-in", Variant::Link)
-                    .child(t!("package.import.change"))
+                Button::link("package-put-in", t!("package.import.change"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageImportEvent::PickParent))),
             );
-
-        let completed = has_completed.then(|| {
-            div()
-                .id("package-keep-completion")
-                .flex()
-                .items_center()
-                .gap_2()
-                .cursor_pointer()
-                .child(crate::ui::controls::checkbox(theme, keep))
-                .child(t!("package.import.keep_completion"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.keep_completion = !keep;
-                    cx.notify();
-                }))
-        });
 
         let can_update = update.is_some_and(|plan| !plan.is_empty());
         let note = already.then(|| {
@@ -323,133 +396,48 @@ impl Render for PackageImportModal {
                 ),
                 None => t!("package.import.already").to_string(),
             };
-            div().text_size(px(12.)).text_color(theme.muted).child(text)
+            div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(text)
         });
+        let conflicts = update.filter(|plan| !plan.conflicts.is_empty()).map(|plan| self.render_conflicts(plan, cx));
+        let preview = self.render_preview(cx);
 
-        let conflicts = update.filter(|plan| !plan.conflicts.is_empty()).map(|plan| {
-            let rows: Vec<_> = plan
-                .conflicts
-                .iter()
-                .take(CONFLICTS_SHOWN)
-                .filter_map(|&id| {
-                    let mine = flowie_core::markup::plain_text(&s.ws.tree.get(id)?.text);
-                    let theirs = flowie_core::markup::plain_text(&self.package.update_conflict(plan, id)?.text);
-                    let theirs_on = self.take_theirs.contains(&id);
-                    let choice = |label: &'static str, on: bool, pick_theirs: bool| {
-                        crate::ui::segmented::segment(theme, SharedString::from(format!("conflict-{id}-{pick_theirs}")), on)
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if pick_theirs {
-                                    this.take_theirs.insert(id);
-                                } else {
-                                    this.take_theirs.remove(&id);
-                                }
-                                cx.notify();
-                            }))
-                    };
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .py_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(div().w(px(56.)).flex_none().text_color(theme.muted).child(t!("package.update.mine")))
-                                    .child(div().min_w_0().child(mine)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(div().w(px(56.)).flex_none().text_color(theme.muted).child(t!("package.update.theirs")))
-                                    .child(div().min_w_0().child(theirs)),
-                            )
-                            .child(
-                                crate::ui::segmented::track(theme)
-                                    .child(choice(t!("package.update.keep_mine"), !theirs_on, false))
-                                    .child(choice(t!("package.update.take_theirs"), theirs_on, true)),
-                            ),
-                    )
-                })
-                .collect();
-            let more = plan.conflicts.len().saturating_sub(CONFLICTS_SHOWN);
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded(px(crate::ui::theme::R_MD))
-                .border_1()
-                .border_color(theme.border)
-                .text_size(px(12.))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.text).child(t!("package.update.conflicts_heading")))
-                .children(rows)
-                .children((more > 0).then(|| div().text_color(theme.muted).child(t!("package.update.more_conflicts", count = more))))
-        });
-
-        let buttons = div()
-            .flex()
-            .justify_end()
-            .gap_2()
-            .child(
-                button(theme, "package-import-cancel", Variant::Secondary)
-                    .child(t!("package.export.cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageImportEvent::Close))),
-            )
-            .when(can_update, |d| {
-                d.child(
-                    button(theme, "package-import-copy", Variant::Secondary)
-                        .child(t!("package.import.import_copy"))
-                        .on_click(cx.listener(|this, _, _, cx| this.import_now(cx))),
-                )
-            })
-            .child(
-                button(theme, "package-import", Variant::Primary)
-                    .child(if can_update {
-                        t!("package.update.update")
-                    } else if already {
-                        t!("package.import.import_copy")
-                    } else {
-                        t!("package.import.import")
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.finish(cx))),
-            );
-
-        let content = div()
+        let content = v_flex()
             .id("package-import-content")
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
             .max_h((window.viewport_size().height - px(110.)).max(px(80.)))
             .pr_2()
-            .flex()
-            .flex_col()
             .gap_3()
-            .child(crate::ui::text::overline(theme, t!("package.import.heading")))
-            .child(crate::ui::text::page_title(theme, title, Some(format!("{from} · {summary}").into())))
-            .children(description)
+            .child(Overline::new(t!("package.import.heading")))
+            .child(PageTitle::new(title).hint(Some(format!("{from} · {summary}").into())))
+            .when_some(description, |d, desc| d.child(desc))
             .child(preview)
             .child(put_in)
-            .children(completed)
-            .children(note)
-            .children(conflicts);
+            .when(has_completed, |d| {
+                d.child(CheckboxRow::new("package-keep-completion", keep, t!("package.import.keep_completion")).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.keep_completion = !keep;
+                        cx.notify();
+                    },
+                )))
+            })
+            .when_some(note, |d, n| d.child(n))
+            .when_some(conflicts, |d, c| d.child(c));
 
-        let card = crate::ui::surface::sheet(theme, "package-import-card")
+        let buttons = self.render_buttons(can_update, already, cx);
+        let card = Sheet::new("package-import-card")
             .w(px(460.))
             .max_w(gpui::relative(0.9))
             .p_5()
-            .flex()
-            .flex_col()
+            .v_flex()
             .gap_3()
-            .child(crate::ui::scrollbar::area("package-import-scroll", &self.scroll, theme, content))
-            .child(buttons.flex_none());
+            .child(ScrollArea::new("package-import-scroll", &self.scroll, content))
+            .child(div().flex_none().child(buttons));
 
-        crate::ui::surface::scrim(theme)
+        Scrim::new()
             .track_focus(&self.focus)
             .items_center()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(PackageImportEvent::Close)))
+            .on_left_mouse_down(cx.listener(|_, _, _, cx| cx.emit(PackageImportEvent::Close)))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.modifiers.modified() {
                     return;

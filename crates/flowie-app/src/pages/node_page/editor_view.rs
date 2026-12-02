@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use flowie_core::{markup, BlockKind, NodeId, ROOT};
+use flowie_core::{markup, BlockKind, NodeId};
 use flowie_doc::utf16::{from_utf16, to_utf16};
 use flowie_math::math;
 use gpui::{
@@ -15,7 +15,7 @@ use crate::pages::{row_metrics_with, PageEvent, FONT_SIZE, NOTE_FONT_SIZE, NOTE_
 use crate::platform;
 use crate::text::editor::{caret_index_for_position, paint_selection};
 use crate::text::rich::{self, Click, Piece, Style};
-use crate::ui::theme::{active_theme, UI_FONT};
+use crate::ui::theme::{ActiveTheme, UI_FONT};
 
 use super::popover::PopoverKind;
 use super::{NodePage, Target};
@@ -24,7 +24,7 @@ const MATH_SCALE: f32 = 1.1;
 
 impl NodePage {
     fn base_style(&self, window: &Window, completed: bool, cx: &App) -> (gpui::Font, Hsla) {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let font = window.text_style().font();
         let color = if completed { theme.muted } else { theme.text };
         (font, color)
@@ -36,9 +36,8 @@ impl NodePage {
     }
 
     pub fn render_node_text(&mut self, id: NodeId, target: Target, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let note = matches!(target, Target::Note(_));
-        let bold_title = !note && id == self.zoom && id != ROOT;
         let spacing = self.config.read(cx).config().line_spacing;
         let (kind, raw, completed) = {
             let s = self.session.read(cx);
@@ -49,7 +48,7 @@ impl NodePage {
         };
         let (mut font, mut color) = self.base_style(window, completed, cx);
         let heading = !note && matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
-        if bold_title || heading {
+        if heading {
             font.weight = FontWeight::BOLD;
         }
         if note || (kind == BlockKind::Quote && !completed) {

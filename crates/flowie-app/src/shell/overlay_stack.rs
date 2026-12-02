@@ -342,7 +342,7 @@ impl OverlayStack {
             }
         }
         let top = self.frames.last()?;
-        Some(div().key_context(top.entry.key_context_name()).occlude().size_full().child(top.entry.render()).into_any_element())
+        Some(div().key_context(top.entry.key_context_name()).absolute().inset_0().occlude().child(top.entry.render()).into_any_element())
     }
 }
 

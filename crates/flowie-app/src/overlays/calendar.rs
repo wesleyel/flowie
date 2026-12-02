@@ -10,10 +10,12 @@ use gpui::{
     SharedString, Window,
 };
 
+use crate::components::{IconButton, Popover};
 use crate::i18n::t;
 use crate::platform;
 use crate::services::session::DocumentSession;
-use crate::ui::theme::active_theme;
+use crate::ui::styled::{h_flex, v_flex};
+use crate::ui::theme::{ActiveTheme, R_MD, TEXT_XS};
 
 #[derive(Clone, Debug)]
 pub enum CalendarEvent {
@@ -70,7 +72,7 @@ impl CalendarOverlay {
 
 impl Render for CalendarOverlay {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let first = NaiveDate::from_ymd_opt(self.year, self.month, 1);
         let next = if self.month == 12 {
             NaiveDate::from_ymd_opt(self.year + 1, 1, 1)
@@ -111,14 +113,12 @@ impl Render for CalendarOverlay {
             let has_page = journal::find_day(&s.ws.tree, &date).is_some();
             let date_click = date.clone();
             cells.push(
-                div()
+                v_flex()
                     .id(SharedString::from(format!("day-{date}")))
                     .size(px(36.))
-                    .flex()
-                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .rounded(px(crate::ui::theme::R_MD))
+                    .rounded(px(R_MD))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.hover))
                     .when(is_today, |s| s.bg(theme.row_selected).font_weight(FontWeight::BOLD))
@@ -150,16 +150,13 @@ impl Render for CalendarOverlay {
             t!("calendar.weekday.sun"),
         ]
         .into_iter()
-        .map(|w| div().w(px(36.)).flex().justify_center().text_size(px(11.)).text_color(theme.muted).child(w));
+        .map(|w| div().w(px(36.)).flex().justify_center().text_size(px(TEXT_XS)).text_color(theme.muted).child(w));
 
         let nav = |icon: &'static str, delta: i32, cx: &mut Context<Self>| {
-            crate::ui::button::icon_button(theme, icon, icon, theme.muted).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.shift_month(delta, cx);
-                }),
-            )
+            IconButton::new(icon, icon).color(theme.muted).on_left_mouse_down(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.shift_month(delta, cx);
+            }))
         };
         let top = 46.0 + self.menu_bar_h;
 
@@ -177,17 +174,15 @@ impl Render for CalendarOverlay {
                 }
             }))
             .child(
-                crate::ui::surface::popover(theme, "calendar")
+                Popover::new("calendar")
                     .absolute()
                     .top(px(top))
                     .right(px(36.))
                     .w(px(36. * 7. + 26.))
                     .p_3()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        h_flex()
                             .justify_between()
                             .pb_2()
                             .child(nav("chevron-left", -1, cx))
@@ -199,7 +194,7 @@ impl Render for CalendarOverlay {
                     .child(
                         div()
                             .pt_2()
-                            .text_size(px(11.))
+                            .text_size(px(TEXT_XS))
                             .text_color(theme.muted)
                             .child(t!("calendar.hint", alt = platform::modifier_name("alt"))),
                     ),

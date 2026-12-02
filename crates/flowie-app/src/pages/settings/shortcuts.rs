@@ -1,13 +1,15 @@
 //! Shortcuts settings tab: searchable shortcut list, live conflict badges, and interactive recording.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
 
 use crate::commands::keymap::{self, DefaultBinding};
+use crate::components::{Button, HoverRow, IconButton, Keycap, Overline, PageTitle, ScrollArea};
 use crate::config::AppConfig;
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::platform;
-use crate::ui::theme::active_theme;
+use crate::ui::styled::{h_flex, v_flex, StyledExt};
+use crate::ui::theme::{ActiveTheme, TEXT_XS};
 
 #[derive(Clone, Copy)]
 pub(super) struct Recording {
@@ -59,7 +61,7 @@ impl SettingsPage {
     }
 
     pub(super) fn render_shortcuts(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let scroll = self.scroll.clone();
         let recording = self.recording;
         let cfg = self.config.read(cx).config().clone();
@@ -73,16 +75,7 @@ impl SettingsPage {
             if rows.is_empty() {
                 continue;
             }
-            sections.push(
-                div()
-                    .pt_3()
-                    .pb_1()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
-                    .child(keymap::group_label(group).to_uppercase())
-                    .into_any_element(),
-            );
+            sections.push(Overline::new(keymap::group_label(group).to_uppercase()).pt_3().pb_1().into_any_element());
             for row in rows {
                 let id = row.shortcut_id;
                 let keys = keymap::keys_for(id, &cfg);
@@ -98,17 +91,13 @@ impl SettingsPage {
                         div()
                             .id(SharedString::from(format!("key-{id}-{index}")))
                             .cursor_pointer()
-                            .child(crate::ui::controls::keycap(
-                                theme,
-                                if active { t!("settings.shortcuts.press_keys") } else { key },
-                                if active {
-                                    Some(theme.accent)
-                                } else if conflict {
-                                    Some(theme.danger.opacity(0.6))
-                                } else {
-                                    None
-                                },
-                            ))
+                            .child(Keycap::new(if active { t!("settings.shortcuts.press_keys") } else { key }).border_color(if active {
+                                Some(theme.accent)
+                            } else if conflict {
+                                Some(theme.danger.opacity(0.6))
+                            } else {
+                                None
+                            }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.recording = Some(Recording { id, index: Some(index) });
@@ -119,26 +108,23 @@ impl SettingsPage {
                     })
                     .collect();
                 chips.push(
-                    crate::ui::button::button(theme, SharedString::from(format!("add-{id}")), crate::ui::button::Variant::Link)
-                        .h(px(20.))
-                        .child(if is_rec && recording.is_some_and(|r| r.index.is_none()) {
-                            t!("settings.shortcuts.press_keys")
-                        } else {
-                            "+"
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.recording = Some(Recording { id, index: None });
-                            window.focus(&this.focus, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
+                    Button::link(
+                        SharedString::from(format!("add-{id}")),
+                        if is_rec && recording.is_some_and(|r| r.index.is_none()) { t!("settings.shortcuts.press_keys") } else { "+" },
+                    )
+                    .h(px(20.))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.recording = Some(Recording { id, index: None });
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
                 );
 
                 sections.push(
-                    crate::ui::list::hover_row(theme, SharedString::from(format!("key-{id}")))
-                        .flex()
-                        .items_center()
+                    HoverRow::new(SharedString::from(format!("key-{id}")))
+                        .h_flex()
                         .gap_2()
                         .px_2()
                         .min_h(px(30.))
@@ -146,7 +132,7 @@ impl SettingsPage {
                         .when(is_rec, |d| d.bg(theme.row_selected))
                         .child(div().flex_1().min_w_0().child(row.label()))
                         .when(conflict && !is_rec, |d| {
-                            d.child(div().text_size(px(11.)).text_color(theme.danger).child(t!("settings.shortcuts.conflict")))
+                            d.child(div().text_size(px(TEXT_XS)).text_color(theme.danger).child(t!("settings.shortcuts.conflict")))
                         })
                         .child(div().flex().flex_wrap().justify_end().max_w(gpui::relative(0.6)).gap_1().children(chips))
                         .child(
@@ -155,12 +141,9 @@ impl SettingsPage {
                                 .flex_none()
                                 .size(px(24.))
                                 .when(custom, |d| {
-                                    d.child(crate::ui::button::icon_button(
-                                        theme,
-                                        SharedString::from(format!("reset-icon-{id}")),
-                                        "rotate-ccw",
-                                        theme.muted,
-                                    ))
+                                    d.child(
+                                        IconButton::new(SharedString::from(format!("reset-icon-{id}")), "rotate-ccw").color(theme.muted),
+                                    )
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -185,55 +168,43 @@ impl SettingsPage {
         }
 
         let any_custom = !cfg.bindings.is_empty();
-        div()
+        let hint = if recording.is_some() {
+            t!("settings.shortcuts.recording_hint", backspace = platform::key_name("backspace")).into()
+        } else {
+            t!("settings.shortcuts.hint").into()
+        };
+        v_flex()
             .size_full()
-            .flex()
-            .flex_col()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .justify_between()
                     .px_4()
                     .pt_3()
                     .pb_2()
-                    .border_b_1()
-                    .border_color(theme.divider)
-                    .child(crate::ui::text::page_title(
-                        theme,
-                        t!("settings.shortcuts.title"),
-                        Some(if recording.is_some() {
-                            t!("settings.shortcuts.recording_hint", backspace = platform::key_name("backspace")).into()
-                        } else {
-                            t!("settings.shortcuts.hint").into()
-                        }),
-                    ))
+                    .gap_3()
+                    .divider_b(&theme)
+                    .child(div().flex_1().min_w_0().child(PageTitle::new(t!("settings.shortcuts.title")).hint(Some(hint))))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        h_flex()
                             .gap_3()
                             .when(any_custom, |d| {
-                                d.child(
-                                    crate::ui::button::button(theme, "reset-all", crate::ui::button::Variant::Link)
-                                        .child(t!("settings.shortcuts.reset_all"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.config.update(cx, |store, cx| {
-                                                store.update_mut(cx, |c| c.clear_all_shortcut_overrides());
-                                            });
-                                            this.rebind(cx);
-                                            cx.notify();
-                                        })),
-                                )
+                                d.child(Button::link("reset-all", t!("settings.shortcuts.reset_all")).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.config.update(cx, |store, cx| {
+                                            store.update_mut(cx, |c| c.clear_all_shortcut_overrides());
+                                        });
+                                        this.rebind(cx);
+                                        cx.notify();
+                                    },
+                                )))
                             })
                             .child(search),
                     ),
             )
             .child(
-                crate::ui::scrollbar::area(
+                ScrollArea::new(
                     "settings-bar",
                     &scroll,
-                    theme,
                     div().id("shortcut-list").size_full().overflow_y_scroll().track_scroll(&scroll).px_3().pb_3().children(sections),
                 )
                 .flex_1()

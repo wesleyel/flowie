@@ -17,6 +17,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Changed
 
 - **Full-page Settings & unified keybindings**: Settings now opens as a full navigation page integrated with Back/Forward history, shortcuts migrate cleanly to unified rule-based `bindings` supporting multi-keystroke sequences and layered contexts, and save errors offer an inline **Retry** action plus an unsaved-changes confirmation prompt on quit.
+- **UI refactoring**: refactored desktop UI components and unified page and settings layouts.
 
 ### Fixed
 

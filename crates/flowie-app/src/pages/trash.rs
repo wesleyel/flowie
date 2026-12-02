@@ -6,6 +6,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, EventEmitter, FocusHan
 
 use crate::commands::schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
+use crate::components::{Button, ScrollArea};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::t;
 use crate::pages::{
@@ -13,8 +14,8 @@ use crate::pages::{
     PageKeyContext, PageRoute, PageViewState, PAD_X,
 };
 use crate::services::session::{ago, DocumentSession, SessionEvent};
-use crate::ui::button::{button, Variant};
-use crate::ui::theme::active_theme;
+use crate::ui::styled::{h_flex, v_flex};
+use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
 
 #[derive(Clone, Debug)]
 struct TrashEntry {
@@ -143,7 +144,8 @@ impl Page for TrashPage {
     }
 
     fn render_header(&mut self, can_back: bool, can_forward: bool, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        render_auxiliary_header(t!("trash.title"), can_back, can_forward, cx)
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        render_auxiliary_header(t!("trash.title"), can_back, can_forward, max_width, cx)
     }
 
     fn capture_view_state(&self, _cx: &App) -> PageViewState {
@@ -201,7 +203,7 @@ impl Page for TrashPage {
 
 impl Render for TrashPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let spacing = self.config.read(cx).config().line_spacing;
         let max_width = self.config.read(cx).config().content_width.max_px();
         let row_line_h = spacing.line_h();
@@ -210,9 +212,7 @@ impl Render for TrashPage {
 
         let rows = self.entries.iter().enumerate().map(|(ix, e)| {
             let root = e.root;
-            div()
-                .flex()
-                .items_center()
+            h_flex()
                 .gap_3()
                 .py(px(row_pad_y))
                 .border_b_1()
@@ -226,33 +226,33 @@ impl Render for TrashPage {
                         .line_height(px(row_line_h))
                         .child(if e.label.trim().is_empty() { t!("common.untitled").to_string() } else { e.label.clone() }),
                 )
-                .child(div().text_size(px(12.)).line_height(px(meta_line_h)).text_color(theme.muted).whitespace_nowrap().child(t!(
-                    "trash.entry",
-                    count = e.count,
-                    ago = ago(e.deleted_at)
-                )))
                 .child(
-                    button(theme, ("restore", ix), Variant::Link)
-                        .child(crate::ui::icons::icon("rotate-ccw", crate::ui::icons::SM, Variant::Link.fg(theme)))
-                        .child(t!("trash.restore"))
+                    div().text_size(px(TEXT_CAPTION)).line_height(px(meta_line_h)).text_color(theme.muted).whitespace_nowrap().child(t!(
+                        "trash.entry",
+                        count = e.count,
+                        ago = ago(e.deleted_at)
+                    )),
+                )
+                .child(
+                    Button::link(("restore", ix), t!("trash.restore"))
+                        .icon("rotate-ccw")
                         .on_click(cx.listener(move |this, _, _, cx| this.restore(root, cx))),
                 )
                 .child(
-                    button(theme, ("purge", ix), Variant::Destructive)
-                        .child(crate::ui::icons::icon("trash-2", crate::ui::icons::SM, Variant::Destructive.fg(theme)))
-                        .child(t!("trash.delete_forever"))
+                    Button::destructive(("purge", ix), t!("trash.delete_forever"))
+                        .icon("trash-2")
                         .on_click(cx.listener(move |this, _, window, cx| this.confirm_purge(root, window, cx))),
                 )
         });
 
-        let column = div()
+        let column = v_flex()
             .w_full()
-            .flex()
-            .flex_col()
             .px(px(PAD_X + 24.))
             .pb_8()
-            .child(render_auxiliary_title(t!("trash.title"), "trash-back", theme, cx))
-            .child(div().text_size(px(12.)).line_height(px(meta_line_h)).text_color(theme.muted).pb_2().child(t!("trash.retention")))
+            .child(render_auxiliary_title(t!("trash.title")))
+            .child(
+                div().text_size(px(TEXT_CAPTION)).line_height(px(meta_line_h)).text_color(theme.muted).pb_2().child(t!("trash.retention")),
+            )
             .when(self.entries.is_empty(), |d| {
                 d.child(div().py_4().line_height(px(row_line_h)).text_color(theme.muted).child(t!("trash.empty")))
             })
@@ -266,6 +266,6 @@ impl Render for TrashPage {
             .track_scroll(&self.scroll)
             .child(in_content_column(max_width, column.into_any_element()));
 
-        crate::ui::scrollbar::area("trash-bar", &self.scroll, theme, page).size_full()
+        ScrollArea::new("trash-bar", &self.scroll, page).size_full()
     }
 }

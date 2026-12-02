@@ -10,7 +10,7 @@ use crate::i18n::t;
 use crate::image::{image_box, image_slot_for, insert_image_nodes, is_image_path};
 use crate::pages::PageEvent;
 use crate::platform::{self, OpenSpec, PickedFile};
-use crate::ui::theme::active_theme;
+use crate::ui::theme::ActiveTheme;
 
 use super::{BlockSel, Edit, NodePage, Target};
 
@@ -175,7 +175,7 @@ impl NodePage {
             (src, image_box(info), n.image.clone())
         };
         let (w, h) = info;
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let missing = t!("image.missing");
         Some(
             div()

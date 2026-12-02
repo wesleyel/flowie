@@ -3,11 +3,13 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight};
 
 use crate::commands::schema::BindingTarget;
+use crate::components::Button;
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::pages::PageEvent;
 use crate::platform;
-use crate::ui::theme::active_theme;
+use crate::ui::styled::{h_flex, v_flex};
+use crate::ui::theme::{ActiveTheme, R_LG};
 
 const ABOUT_BOX_W: f32 = 500.0;
 const ABOUT_PAD: f32 = 12.0;
@@ -16,7 +18,7 @@ const ABOUT_GAP: f32 = 12.0;
 
 impl SettingsPage {
     pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let scroll = self.scroll.clone();
         let host = platform::host(cx);
         let caps = host.capabilities().clone();
@@ -46,52 +48,37 @@ impl SettingsPage {
                 .gap(px(ABOUT_GAP))
                 .py(px(3.))
                 .child(div().w(px(ABOUT_KEY_W)).flex_none().text_color(theme.muted).child(k))
-                .child(div().w(px(ABOUT_BOX_W - 2. * ABOUT_PAD - ABOUT_KEY_W - ABOUT_GAP)).flex_none().child(v))
+                .child(div().flex_1().min_w_0().child(v))
         };
 
-        let btn = |id: &'static str| crate::ui::button::button(theme, id, crate::ui::button::Variant::Secondary);
-
-        div()
+        v_flex()
             .id("about")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .flex()
-            .flex_col()
             .items_center()
             .pt(px(28.))
             .pb_6()
             .px_6()
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(64.))
-                    .rounded(px(15.))
-                    .bg(theme.accent)
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap(px(5.))
-                    .px(px(12.))
-                    .children([(0., 30.), (10., 22.), (10., 22.)].into_iter().map(|(indent, w)| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .pl(px(indent))
-                            .child(div().size(px(5.)).rounded_full().bg(theme.on_accent))
-                            .child(div().w(px(w)).h(px(4.)).rounded_full().bg(theme.on_accent.opacity(0.9)))
-                    })),
-            )
+            .child(v_flex().flex_none().size(px(64.)).rounded(px(15.)).bg(theme.accent).justify_center().gap(px(5.)).px(px(12.)).children(
+                [(0., 30.), (10., 22.), (10., 22.)].into_iter().map(|(indent, w)| {
+                    h_flex()
+                        .gap(px(4.))
+                        .pl(px(indent))
+                        .child(div().size(px(5.)).rounded_full().bg(theme.on_accent))
+                        .child(div().w(px(w)).h(px(4.)).rounded_full().bg(theme.on_accent.opacity(0.9)))
+                }),
+            ))
             .child(div().flex_none().pt_3().text_size(px(22.)).font_weight(FontWeight::BOLD).child("Flowie"))
             .child(div().flex_none().text_color(theme.muted).child(version_label))
             .child(div().flex_none().pt_2().pb_4().text_color(theme.muted).child(t!("settings.about.tagline")))
             .child(
                 div()
-                    .w(px(ABOUT_BOX_W))
+                    .w_full()
+                    .max_w(px(ABOUT_BOX_W))
                     .flex_none()
                     .p(px(ABOUT_PAD))
-                    .rounded(px(crate::ui::theme::R_LG))
+                    .rounded(px(R_LG))
                     .bg(theme.input_bg)
                     .children(values.into_iter().map(|(k, v)| line(k, v))),
             )
@@ -102,13 +89,13 @@ impl SettingsPage {
                     .gap_2()
                     .mt_3()
                     .when_some(db.filter(|_| caps.supports_reveal_in_file_manager), |d, path| {
-                        d.child(btn("reveal").child(t!("settings.about.reveal", manager = caps.file_manager_name)).on_click(cx.listener(
-                            move |_, _, _, cx| {
+                        d.child(Button::secondary("reveal", t!("settings.about.reveal", manager = caps.file_manager_name)).on_click(
+                            cx.listener(move |_, _, _, cx| {
                                 platform::host(cx).reveal_in_file_manager(&path, cx);
-                            },
-                        )))
+                            }),
+                        ))
                     })
-                    .child(btn("feedback").child(t!("settings.about.feedback")).on_click(cx.listener(|_, _, _, cx| {
+                    .child(Button::secondary("feedback", t!("settings.about.feedback")).on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(PageEvent::Dispatch(BindingTarget::simple("app.feedback")));
                     }))),
             )

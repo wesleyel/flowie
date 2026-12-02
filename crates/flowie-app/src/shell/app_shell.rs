@@ -10,8 +10,8 @@ use flowie_core::{io, markup, BlockKind, Caret, Item, NodeId, ROOT};
 use flowie_doc::Workspace;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
-    div, prelude::*, px, AnyWindowHandle, App, ClipboardItem, Context, Entity, KeyContext, MouseButton, NavigationDirection, Render,
-    Subscription, Task, Window,
+    prelude::*, AnyWindowHandle, App, ClipboardItem, Context, Entity, KeyContext, MouseButton, NavigationDirection, Render, Subscription,
+    Task, Window,
 };
 
 use crate::commands::builtin::parse_block_kind;
@@ -21,6 +21,7 @@ use crate::commands::schema::{BindingTarget, CommandArgs, CommandId, ContextSnap
 use crate::commands::{
     commands, ActiveRouteKind, CommandHost, CommandState, ExportKind, OverlayRequest, PaletteRequest, SettingsTabId, ShellRoute,
 };
+use crate::components::{Banner, Button, Toast};
 use crate::config::{decide_close, CloseAction, CloseDecision, ConfigEvent, ConfigStore};
 use crate::i18n::{self, t};
 use crate::overlays::calendar::CalendarOverlay;
@@ -43,6 +44,7 @@ use crate::shell::overlay_stack::{OverlayAction, OverlayStack};
 use crate::shell::page_host::PageHost;
 use crate::shell::window::{Place, WindowState};
 use crate::tutorial::{append_and_commit_tutorial, insert_tutorial};
+use crate::ui::styled::v_flex;
 use crate::ui::theme::{set_active_theme, Theme, UI_FONT};
 
 enum PendingWindowOp {
@@ -1545,6 +1547,33 @@ impl CommandHost for AppShell {
     }
 }
 
+impl AppShell {
+    fn build_key_context(&self, cx: &App) -> KeyContext {
+        let mut key_ctx = KeyContext::default();
+        key_ctx.add("AppShell");
+        if let Some(ov_ctx) = self.overlays.read(cx).top_key_context() {
+            key_ctx.add(ov_ctx);
+            if ov_ctx != "Modal" {
+                key_ctx.add("Modal");
+            }
+        } else {
+            self.page_host.read(cx).key_contexts(cx).apply_to(&mut key_ctx);
+        }
+        key_ctx
+    }
+
+    fn render_save_banner(&self, err: &str, cx: &mut Context<Self>) -> Banner {
+        Banner::danger(t!("outline.save_error", error = err)).action(Button::secondary("save-retry", t!("outline.save_retry")).on_click(
+            cx.listener(|this, _, _, cx| {
+                if this.flush(cx).is_ok() {
+                    this.save_error = None;
+                }
+                cx.notify();
+            }),
+        ))
+    }
+}
+
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_pending_window_ops(window, cx);
@@ -1561,79 +1590,13 @@ impl Render for AppShell {
         });
 
         let overlay_el = self.overlays.update(cx, |ov, cx| ov.render_top(window, cx));
-        let mut key_ctx = KeyContext::default();
-        key_ctx.add("AppShell");
-        if let Some(ov_ctx) = self.overlays.read(cx).top_key_context() {
-            key_ctx.add(ov_ctx);
-            if ov_ctx != "Modal" {
-                key_ctx.add("Modal");
-            }
-        } else {
-            self.page_host.read(cx).key_contexts(cx).apply_to(&mut key_ctx);
-        }
-
-        let load_banner = self.load_error.as_ref().map(|err| {
-            div()
-                .flex_none()
-                .w_full()
-                .px_4()
-                .py_2()
-                .bg(theme.danger.opacity(0.14))
-                .border_b_1()
-                .border_color(theme.danger.opacity(0.35))
-                .text_size(px(12.5))
-                .text_color(theme.danger)
-                .child(err.clone())
-        });
-        let save_banner = self.save_error.as_ref().map(|err| {
-            div()
-                .flex_none()
-                .w_full()
-                .px_4()
-                .py_2()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .bg(theme.danger.opacity(0.14))
-                .border_b_1()
-                .border_color(theme.danger.opacity(0.35))
-                .text_size(px(12.5))
-                .text_color(theme.danger)
-                .child(t!("outline.save_error", error = err))
-                .child(
-                    crate::ui::button::button(theme, "save-retry", crate::ui::button::Variant::Secondary)
-                        .child(t!("outline.save_retry"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.flush(cx).is_ok() {
-                                this.save_error = None;
-                            }
-                            cx.notify();
-                        })),
-                )
-        });
-        let toast_el = self.toast.as_ref().map(|msg| {
-            div()
-                .absolute()
-                .bottom(px(18.))
-                .right(px(20.))
-                .px(px(12.))
-                .py(px(7.))
-                .rounded(px(8.))
-                .bg(theme.input_bg)
-                .border_1()
-                .border_color(theme.divider)
-                .shadow(theme.popover_shadow())
-                .text_size(px(12.5))
-                .text_color(theme.text)
-                .child(msg.clone())
-        });
+        let key_ctx = self.build_key_context(cx);
 
         let plat = platform::host(cx);
         let frame_style =
             WindowFrameStyle { dark: theme.dark, bg: theme.bg, border: theme.border, divider: theme.divider, text: theme.text };
 
-        let content = div()
+        let content = v_flex()
             .key_context(key_ctx)
             .on_action(cx.listener(Self::on_dispatch_action))
             .on_mouse_down(
@@ -1651,26 +1614,19 @@ impl Render for AppShell {
             .font_family(UI_FONT)
             .relative()
             .size_full()
-            .flex()
-            .flex_col()
             .bg(theme.bg)
             .text_color(theme.text)
-            .children(menu_bar)
-            .children(load_banner)
-            .children(save_banner)
+            .when_some(menu_bar, |this, bar| this.child(bar))
+            .when_some(self.load_error.as_ref(), |this, err| this.child(Banner::danger(err.clone())))
+            .when_some(self.save_error.as_ref(), |this, err| this.child(self.render_save_banner(err, cx)))
             .child(self.page_host.clone())
-            .children(overlay_el)
-            .children(toast_el)
+            .when_some(overlay_el, |this, ov| this.child(ov))
+            .when_some(self.toast.as_ref(), |this, msg| this.child(Toast::new(msg.clone())))
             .into_any_element();
 
-        if !self.toast.is_some() {
-            // Note: let `dev/shots.rs::drew` mark frame painted for screenshot synchronization.
-            #[cfg(feature = "screenshots")]
-            crate::dev::shots::drew();
-        } else {
-            #[cfg(feature = "screenshots")]
-            crate::dev::shots::drew();
-        }
+        // Note: let `dev/shots.rs::drew` mark frame painted for screenshot synchronization.
+        #[cfg(feature = "screenshots")]
+        crate::dev::shots::drew();
         plat.wrap_window_frame(content, frame_style, window)
     }
 }

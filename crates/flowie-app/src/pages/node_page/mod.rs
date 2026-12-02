@@ -28,13 +28,13 @@ use gpui::{
 use crate::commands::builtin::parse_block_kind;
 use crate::commands::schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
+use crate::components::{TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::t;
 use crate::pages::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::ui::anim::{Anims, Tween};
-use crate::ui::text_field::{TextField, TextFieldEvent};
-use crate::ui::theme::active_theme;
+use crate::ui::theme::ActiveTheme;
 
 use heights::Heights;
 use inline::Inline;
@@ -616,7 +616,7 @@ impl Page for NodePage {
 impl Render for NodePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(cx);
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         self.wheel.step(&self.list);
         self.watch_title_scroll(cx);
         self.update_heights(window, cx);

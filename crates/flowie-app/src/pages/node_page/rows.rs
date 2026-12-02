@@ -8,12 +8,13 @@ use gpui::{
 };
 
 use crate::commands::OverlayRequest;
+use crate::components::{Checkbox, IconButton};
 use crate::i18n::t;
 use crate::pages::{
-    bullet_dot, bullet_row_with, indent_guides, row_metrics_with, PageEvent, INDENT, NOTE_FONT_SIZE, NOTE_LINE_H, PAD_X, TITLE_SIZE,
+    bullet_dot, bullet_row_with, in_content_column, indent_guides, row_metrics_with, PageEvent, INDENT, NOTE_FONT_SIZE, NOTE_LINE_H, PAD_X,
 };
 use crate::ui::anim::{ease_in_out, ease_out, Channel};
-use crate::ui::theme::{active_theme, Theme};
+use crate::ui::theme::{ActiveTheme, Theme};
 
 use super::navigation::{SEARCH_CLOSED_W, SEARCH_OPEN_W};
 use super::popover::PopoverKind;
@@ -47,7 +48,7 @@ impl NodePage {
     pub(crate) fn render_path(&self, id: NodeId, width: f32, popovers: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut levels = vec![ROOT];
         levels.extend(self.session.read(cx).ws.tree.ancestors(id));
-        let color = active_theme(cx).muted;
+        let color = cx.theme().muted;
         self.render_crumbs(&levels, "path-part", color, width, popovers, false, window, cx)
     }
 
@@ -68,7 +69,7 @@ impl NodePage {
         let home_icon = home_icon && levels.first() == Some(&ROOT);
         const SEP: f32 = 18.;
         const ELLIPSIS: f32 = 44.;
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let session = self.session.read(cx);
         let labels: Vec<String> = levels.iter().map(|&l| session.crumb_label(l)).collect();
         let font = window.text_style().font();
@@ -177,7 +178,7 @@ impl NodePage {
     }
 
     pub(super) fn render_outline_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let collapse = self.title_collapse(cx);
         self.title_collapsed = collapse;
         let (has_references, starred, saved, sync_enabled, sync_status) = {
@@ -192,7 +193,7 @@ impl NodePage {
         };
         let references = (collapse > 0.).then(|| self.render_reference_count(self.zoom, cx)).flatten();
         let search_open = self.search_openness(window, cx);
-        let tool = |id: &'static str, icon: &'static str, color: gpui::Hsla| crate::ui::button::tool_button(theme, id, icon, color);
+        let tool = |id: &'static str, icon: &'static str, color: gpui::Hsla| IconButton::tool(id, icon).color(color);
 
         let tools = div()
             .flex()
@@ -248,10 +249,11 @@ impl NodePage {
             }
             widths.push(SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * search_open);
             let tools_w: f32 = widths.iter().sum::<f32>() + GAP * (widths.len() - 1) as f32;
-            f32::from(window.viewport_size().width) - (PAD_X + 20.) - PAD_X - 12. - tools_w
+            self.content_width(window, cx) - (PAD_X + 20.) - PAD_X - 12. - tools_w
         };
 
-        div()
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let bar = div()
             .flex()
             .items_center()
             .justify_between()
@@ -262,11 +264,12 @@ impl NodePage {
             .gap_3()
             .child(div().flex_1().min_w_0().child(self.render_header_path(collapse, path_width, window, cx)))
             .child(tools.flex_none())
-            .into_any_element()
+            .into_any_element();
+        in_content_column(max_width, bar)
     }
 
     pub(super) fn render_page_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let title = self.render_title(window, cx);
         let empty_hint = (self.rows.is_empty() && !self.query.is_empty())
             .then(|| div().px(px(PAD_X + 24.)).py_4().text_color(theme.muted).child(t!("outline.no_match", query = self.query)));
@@ -282,7 +285,7 @@ impl NodePage {
 
     pub(super) fn render_top_fade(&self, cx: &App) -> AnyElement {
         const FADE: f32 = 24.;
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let shown = (self.scroll_px(cx) / FADE).clamp(0., 1.);
         let mut clear = theme.bg;
         clear.a = 0.;
@@ -334,7 +337,7 @@ impl NodePage {
     }
 
     fn render_header_path(&self, collapse: f32, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let color = active_theme(cx).text;
+        let color = cx.theme().text;
         let mut levels = vec![ROOT];
         levels.extend(self.session.read(cx).ws.tree.ancestors(self.zoom));
         let full = (collapse < 1.).then(|| self.render_crumbs(&levels, "path-part", color, width, true, false, window, cx));
@@ -382,12 +385,20 @@ impl NodePage {
             return None;
         }
         let id = self.zoom;
+        let theme = cx.theme();
+        let spacing = self.config.read(cx).config().line_spacing;
+        let (kind, has_note) = {
+            let s = self.session.read(cx);
+            let kind = s.ws.tree.node(id).kind;
+            let has_note =
+                !s.ws.tree.node(s.ws.tree.source(id)).note.is_empty() || self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
+            (kind, has_note)
+        };
+        let (font_size, line_h, _) = row_metrics_with(kind, spacing);
+        let note_line_h = spacing.scale_line_h(NOTE_LINE_H);
+        let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
         let text = self.render_text(id, false, window, cx);
         let references = self.render_reference_count(id, cx);
-        let has_note = {
-            let s = self.session.read(cx);
-            !s.ws.tree.node(s.ws.tree.source(id)).note.is_empty() || self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id))
-        };
         let note = has_note.then(|| self.render_text(id, true, window, cx));
         Some(
             div()
@@ -397,15 +408,17 @@ impl NodePage {
                 .child(
                     div()
                         .opacity(1.0 - self.title_collapsed)
-                        .text_size(px(TITLE_SIZE))
-                        .line_height(px(TITLE_SIZE * 1.35))
-                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(font_size))
+                        .line_height(px(line_h))
+                        .when(heading, |d| d.font_weight(FontWeight::BOLD))
+                        .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.quote_bar).pl(px(10.)))
+                        .when(kind == BlockKind::Code, |d| d.bg(theme.code_bg).rounded_md().px_2().py(px(4.)))
                         .flex()
                         .items_start()
                         .child(div().flex_1().min_w_0().child(text))
                         .children(references),
                 )
-                .children(note.map(|n| div().pt_1().text_size(px(14.)).child(n)))
+                .children(note.map(|n| div().pt_1().text_size(px(NOTE_FONT_SIZE)).line_height(px(note_line_h)).child(n)))
                 .into_any_element(),
         )
     }
@@ -419,7 +432,7 @@ impl NodePage {
         if count == 0 {
             return None;
         }
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let kind = PopoverKind::References(src_id);
         let open = self.popover.is_open(&kind);
         let badge = div()
@@ -442,7 +455,7 @@ impl NodePage {
     }
 
     pub(super) fn render_footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let (links, mirrors) = {
             let s = self.session.read(cx);
             let src = s.ws.tree.source(self.zoom);
@@ -523,7 +536,7 @@ impl NodePage {
     }
 
     fn render_marker(&mut self, id: NodeId, line_h: f32, cx: &mut Context<Self>) -> AnyElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let (kind, is_mirror, completed, has_kids, collapsed, label, number, unread) = {
             let s = self.session.read(cx);
             let node = s.ws.tree.node(id);
@@ -567,7 +580,7 @@ impl NodePage {
             .cursor_pointer();
         if kind == BlockKind::Todo {
             return base
-                .child(crate::ui::controls::checkbox(theme, completed))
+                .child(Checkbox::new(completed))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_checkbox(id, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -614,7 +627,7 @@ impl NodePage {
         let d = self.display[ix];
         let real = self.session.read(cx).ws.tree.resolve(d.row.id);
         let Some(node) = self.ghosts.get(&real) else { return div().into_any_element() };
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let spacing = self.config.read(cx).config().line_spacing;
         let p = 1.0 - ease_out(self.anims.t(d.row.id, Channel::Leave).unwrap_or(1.0));
         let left = PAD_X + d.row.depth as f32 * INDENT;
@@ -666,7 +679,7 @@ impl NodePage {
             return self.render_ghost(ix, cx);
         };
 
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let depth = d.row.depth as f32;
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
         let selected = self.is_block_selected(id);
@@ -744,6 +757,7 @@ impl NodePage {
             .flex_col()
             .text_size(px(font_size))
             .line_height(px(line_h))
+            .when(matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3), |d| d.font_weight(FontWeight::BOLD))
             .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.quote_bar).pl(px(10.)))
             .when(kind == BlockKind::Code, |d| d.bg(theme.code_bg).rounded_md().px_2().py(px(4.)))
             .children(picture)

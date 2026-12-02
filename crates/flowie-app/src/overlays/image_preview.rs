@@ -5,6 +5,8 @@ use gpui::{div, img, prelude::*, px, Context, EventEmitter, FocusHandle, MouseBu
 
 use crate::i18n::t;
 use crate::services::session::DocumentSession;
+use crate::ui::styled::v_flex;
+use crate::ui::theme::TEXT_XS;
 
 #[derive(Clone, Debug)]
 pub enum ImagePreviewEvent {
@@ -47,13 +49,11 @@ impl Render for ImagePreviewModal {
         let caption =
             self.node.and_then(|id| s.ws.tree.contains(id).then(|| markup::plain_text(&s.ws.tree.node(id).text))).unwrap_or_default();
 
-        div()
+        v_flex()
             .id("image-preview-modal")
             .track_focus(&self.focus)
             .absolute()
             .inset_0()
-            .flex()
-            .flex_col()
             .items_center()
             .justify_center()
             .gap_3()
@@ -69,8 +69,8 @@ impl Render for ImagePreviewModal {
                 }
             }))
             .child(div().flex_1().min_h_0().w_full().child(img(src).size_full().object_fit(ObjectFit::ScaleDown)))
-            .children((!caption.is_empty()).then(|| div().text_color(gpui::white()).text_size(px(14.)).child(caption)))
-            .child(div().text_size(px(11.)).text_color(gpui::white().opacity(0.5)).child(t!("image.preview_hint")))
+            .when(!caption.is_empty(), |d| d.child(div().text_color(gpui::white()).text_size(px(14.)).child(caption)))
+            .child(div().text_size(px(TEXT_XS)).text_color(gpui::white().opacity(0.5)).child(t!("image.preview_hint")))
             .into_any_element()
     }
 }

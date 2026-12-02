@@ -16,6 +16,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, 
 use crate::commands::keymap;
 use crate::commands::schema::{CommandArgs, CommandId};
 use crate::commands::{CommandState, SettingsTabId};
+use crate::components::{IconSlot, ListRow, ScrollArea, TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::t;
 use crate::pages::{
@@ -25,8 +26,9 @@ use crate::platform;
 use crate::services::file_service::FileService;
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::text::selectable::SelectableText;
-use crate::ui::text_field::{TextField, TextFieldEvent};
-use crate::ui::theme::active_theme;
+use crate::ui::icons::MD;
+use crate::ui::styled::v_flex;
+use crate::ui::theme::ActiveTheme;
 
 use shortcuts::Recording;
 
@@ -207,7 +209,7 @@ impl SettingsPage {
     }
 
     fn label(&mut self, key: &'static str, text: String, cx: &mut Context<Self>) -> Entity<SelectableText> {
-        let color = active_theme(cx).selection;
+        let color = cx.theme().selection;
         let e = self.labels.entry(key).or_insert_with(|| cx.new(|cx| SelectableText::new(text.clone(), cx))).clone();
         e.update(cx, |l, _| {
             l.set_text(text);
@@ -288,7 +290,8 @@ impl Page for SettingsPage {
     }
 
     fn render_header(&mut self, can_back: bool, can_forward: bool, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        render_auxiliary_header(t!("settings.heading"), can_back, can_forward, cx)
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        render_auxiliary_header(t!("settings.heading"), can_back, can_forward, max_width, cx)
     }
 
     fn capture_view_state(&self, _cx: &App) -> PageViewState {
@@ -359,7 +362,7 @@ impl Page for SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let caps = platform::host(cx).capabilities().clone();
         let tab = self.tab;
         let mut tabs = vec![
@@ -373,27 +376,20 @@ impl Render for SettingsPage {
         }
         tabs.extend([(SettingsTabId::Sync, t!("settings.tab.sync"), "cloud"), (SettingsTabId::About, t!("settings.tab.about"), "info")]);
 
-        let sidebar = div()
-            .w(px(190.))
-            .flex_none()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .border_r_1()
-            .border_color(theme.divider)
-            .child(crate::ui::text::overline(theme, t!("settings.heading")).px_2().pt_1().pb_2())
-            .children(tabs.into_iter().map(|(t_id, label, icon)| {
+        let sidebar = v_flex().w(px(190.)).flex_none().p_3().gap_1().border_r_1().border_color(theme.divider).children(
+            tabs.into_iter().map(|(t_id, label, icon)| {
                 let on = t_id == tab;
-                crate::ui::list::row(theme, icon, on)
-                    .child(crate::ui::icons::slot(icon, crate::ui::icons::MD, if on { theme.on_accent } else { theme.accent }))
+                ListRow::new(icon, on)
+                    .child(IconSlot::new(icon).size(MD).color(if on { theme.on_accent } else { theme.accent }))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_tab(t_id, cx);
                     }))
-            }));
+            }),
+        );
 
         let scroll = self.scroll.clone();
+        let max_width = self.config.read(cx).config().content_width.max_px();
         let content = match tab {
             SettingsTabId::General => self.render_general(window, cx),
             SettingsTabId::Editor => self.render_editor(cx),
@@ -406,7 +402,7 @@ impl Render for SettingsPage {
         let content = if tab == SettingsTabId::Shortcuts {
             content
         } else {
-            crate::ui::scrollbar::area("settings-bar", &scroll, theme, content).size_full().into_any_element()
+            ScrollArea::new("settings-bar", &scroll, content).size_full().into_any_element()
         };
 
         div()
@@ -420,13 +416,11 @@ impl Render for SettingsPage {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(920.))
+                    .when_some(max_width, |d, max| d.max_w(px(max)).border_x_1().border_color(theme.divider))
                     .h_full()
                     .flex()
-                    .border_x_1()
-                    .border_color(theme.divider)
                     .child(sidebar)
-                    .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(content)),
+                    .child(v_flex().flex_1().min_w_0().h_full().child(content)),
             )
     }
 }

@@ -4,14 +4,19 @@
 use std::collections::HashMap;
 
 use flowie_core::{markup, search::today, Caret, NodeId, ROOT};
-use gpui::{div, point, prelude::*, px, AnyElement, App, Context, MouseButton, Window};
+use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
 use crate::commands::builtin::SLASH;
 use crate::commands::schema::BindingTarget;
 use crate::commands::{OverlayRequest, PaletteRequest};
+use crate::components::list::{detail_color, icon_color};
+use crate::components::menu::{dot, place};
+use crate::components::{IconSlot, ListRow, Popover, ScrollArea};
 use crate::i18n::t;
 use crate::pages::PageEvent;
-use crate::ui::theme::active_theme;
+use crate::ui::icons::MD;
+use crate::ui::styled::h_flex;
+use crate::ui::theme::{ActiveTheme, TEXT_XS};
 
 use super::{NodePage, Target};
 
@@ -359,42 +364,36 @@ impl NodePage {
         if entries.is_empty() {
             return None;
         }
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let at = point(pos.x - px(8.), pos.y + lh + px(2.));
         let items = entries.into_iter().enumerate().map(|(ix, en)| {
             let on = ix == i.selected;
             let icon_el = match &en.exec {
                 InlineExec::ColorTyping(name) => {
                     let c = flowie_core::markup::COLORS.iter().position(|c| c == name).map(|idx| theme.colors[idx]).unwrap_or(theme.muted);
-                    div()
+                    h_flex()
                         .flex_none()
-                        .size(px(crate::ui::icons::MD + 4.0))
-                        .flex()
-                        .items_center()
+                        .size(px(MD + 4.0))
                         .justify_center()
-                        .child(crate::ui::menu::dot(c).when(on, |d| d.border_1().border_color(theme.on_accent)))
+                        .child(dot(c).when(on, |d| d.border_1().border_color(theme.on_accent)))
                         .into_any_element()
                 }
-                _ => crate::ui::icons::slot(en.icon, crate::ui::icons::MD, crate::ui::list::icon_color(theme, on)).into_any_element(),
+                _ => IconSlot::new(en.icon).size(MD).color(icon_color(theme, on)).into_any_element(),
             };
-            crate::ui::list::row(theme, ("inline", ix), on)
+            ListRow::new(("inline", ix), on)
                 .child(icon_el)
                 .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(en.label))
-                .child(div().text_size(px(11.)).text_color(crate::ui::list::detail_color(theme, on)).child(en.detail))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.inline_confirm(Some(ix), window, cx);
-                    }),
-                )
+                .child(div().text_size(px(TEXT_XS)).text_color(detail_color(theme, on)).child(en.detail))
+                .on_left_mouse_down(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.inline_confirm(Some(ix), window, cx);
+                }))
         });
-        Some(crate::ui::menu::place(
+        Some(place(
             at,
-            crate::ui::surface::popover(theme, "inline-popup").w(px(250.)).p(px(6.)).child(crate::ui::scrollbar::area(
+            Popover::new("inline-popup").w(px(250.)).p(px(6.)).child(ScrollArea::new(
                 "inline-bar",
                 &self.popup_scroll,
-                theme,
                 div().id("inline-list").max_h(px(300.)).overflow_y_scroll().track_scroll(&self.popup_scroll).children(items),
             )),
         ))

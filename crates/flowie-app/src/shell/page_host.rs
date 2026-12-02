@@ -464,13 +464,8 @@ impl Render for PageHost {
             .bg(scoped.bg)
             .text_color(scoped.text)
             .child(header)
-            .child(div().h(px_1()).w_full().bg(scoped.divider))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
     }
-}
-
-fn px_1() -> gpui::Pixels {
-    gpui::px(1.0)
 }
 
 #[cfg(test)]

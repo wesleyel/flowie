@@ -1,12 +1,15 @@
 //! Standalone modal palette for quick jump, move-to, mirror-to, link-to, and import destination.
 
 use flowie_core::{markup, NodeId, ROOT};
-use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, MouseButton, Render, ScrollHandle, Window};
+use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
+use crate::components::list::{detail_color, icon_color};
+use crate::components::{IconSlot, ListRow, Overline, Scrim, ScrollArea, Sheet, TextField, TextFieldEvent};
 use crate::i18n::t;
 use crate::services::session::DocumentSession;
-use crate::ui::text_field::{TextField, TextFieldEvent};
-use crate::ui::theme::active_theme;
+use crate::ui::icons::MD;
+use crate::ui::styled::StyledExt;
+use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteMode {
@@ -326,7 +329,7 @@ impl PaletteModal {
 
 impl Render for PaletteModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = active_theme(cx);
+        let theme = cx.theme();
         let title = match self.mode {
             PaletteMode::Jump => t!("palette.title.jump"),
             PaletteMode::MoveTo(_) => t!("palette.title.move"),
@@ -338,18 +341,18 @@ impl Render for PaletteModal {
         let selected = self.selected;
         let rows = self.entries.iter().enumerate().map(|(i, e)| {
             let on = i == selected;
-            let icon = if e.icon == "star" && !on { theme.star } else { crate::ui::list::icon_color(theme, on) };
-            crate::ui::list::row(theme, ("palette", i), on)
+            let icon = if e.icon == "star" && !on { theme.star } else { icon_color(theme, on) };
+            ListRow::new(("palette", i), on)
                 .h(px(32.))
-                .child(crate::ui::icons::slot(e.icon, crate::ui::icons::MD, icon))
+                .child(IconSlot::new(e.icon).size(MD).color(icon))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(e.label.clone()))
                 .child(
                     div()
                         .max_w(px(220.))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(12.))
-                        .text_color(crate::ui::list::detail_color(theme, on))
+                        .text_size(px(TEXT_CAPTION))
+                        .text_color(detail_color(theme, on))
                         .child(e.detail.clone()),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -358,26 +361,24 @@ impl Render for PaletteModal {
                 }))
         });
 
-        crate::ui::surface::scrim(theme)
+        Scrim::new()
             .track_focus(&self.focus)
             .items_start()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Closed)))
+            .on_left_mouse_down(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Closed)))
             .child(
-                crate::ui::surface::sheet(theme, "palette-card")
+                Sheet::new("palette-card")
                     .mt(px(90.))
                     .w(px(580.))
                     .max_h(px(470.))
-                    .flex()
-                    .flex_col()
+                    .v_flex()
                     .p(px(6.))
-                    .child(crate::ui::text::overline(theme, title).px_3().pt_1())
+                    .child(Overline::new(title).px_3().pt_1())
                     .child(div().mx_3().my_2().child(self.query_field.clone()))
                     .child(div().h(px(1.)).bg(theme.divider).mb_1())
                     .child(
-                        crate::ui::scrollbar::area(
+                        ScrollArea::new(
                             "palette-bar",
                             &self.scroll,
-                            theme,
                             div().id("palette-list").size_full().overflow_y_scroll().track_scroll(&self.scroll).children(rows),
                         )
                         .flex_1()

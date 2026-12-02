@@ -1,40 +1,25 @@
 # Contributing to Flowie
 
-Bug reports, ideas and pull requests are welcome. What's planned, and the design notes behind it, are in the
-[roadmap wiki](https://github.com/wesleyel/flowie/wiki) (in Chinese; see [docs/dev/wiki.md](docs/dev/wiki.md) for
-its layout and local setup); it's kept by the maintainer, so please bring ideas to
-[Discussions](https://github.com/wesleyel/flowie/discussions) or a feature request.
+Bug reports, ideas and pull requests are welcome. Bring ideas to [Discussions](https://github.com/wesleyel/flowie/discussions); planned work is in the maintainer's [roadmap wiki](https://github.com/wesleyel/flowie/wiki) (in Chinese).
 
 ## Before you open a pull request
 
 ```bash
 cargo fmt --all
-cargo clippy --workspace --all-targets
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked
+cargo test --workspace --locked
 ```
 
-CI runs the same checks on macOS (see `.github/workflows/ci.yml`), plus
-[`cargo deny check`](https://github.com/EmbarkStudios/cargo-deny) for dependency licenses and
-advisories (`deny.toml`), which also limits which crates may depend on `gpui-kit` and `rusqlite`.
+CI runs these on macOS, Windows and Linux with warnings as errors, plus the other checks in [Building from Source](docs/dev/building.md#local-checks) and `cargo deny check` (`deny.toml`).
 
-- Keep changes focused; one topic per pull request.
-- Add user-visible changes under `[Unreleased]` in `CHANGELOG.md`
-  ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)); it becomes the release notes.
-  Add the same entry in Chinese to `CHANGELOG.zh-CN.md` (新增/变更/修复), which What's New
-  shows when the app is in Chinese; if you can't write Chinese, say so in the pull request.
-- UI text goes through `t!(…)` with keys in `crates/flowie-ui/locales/en.json`
-  (and `zh-CN.json` when you can); `cargo test -p flowie-ui -p flowie-app i18n` checks both.
-- New features belong in the first-launch tutorial too
-  (`crates/flowie-app/tutorial/<locale>.md`).
+- One topic per pull request.
+- Add user-visible changes under `[Unreleased]` in `CHANGELOG.md` and, in Chinese, `CHANGELOG.zh-CN.md` (新增/变更/修复); say so in the PR if you can't write Chinese.
+- UI text goes through `t!(…)` with keys in `crates/flowie-ui/locales/en.json` (and `zh-CN.json` if you can).
+- Add new features to the tutorial (`crates/flowie-app/tutorial/<locale>.md`).
 
 ## Project layout
 
-See [docs/dev/workspace.md](docs/dev/workspace.md) for the crate map (`flowie-core`, `flowie-doc`,
-`flowie-sync`, `flowie-server`, `flowie-ffi`, `flowie-cloudkit`, `flowie-wasm`, `flowie-math`, `flowie-ui`,
-`flowie-services`, `flowie-app`), the `crates/flowie-ui/src`, `crates/flowie-services/src` and
-`crates/flowie-app/src` module breakdowns, `apple/`, `web/`, and the
-edit/commit/render data flow. Keep a feature's state, actions, and rendering together, and avoid
-GPUI dependencies in core/document logic (`flowie-core`, `flowie-doc`).
+See [docs/dev/workspace.md](docs/dev/workspace.md). Keep a feature's state, actions and rendering together, and keep GPUI out of `flowie-core` and `flowie-doc`.
 
 ## Licensing of contributions
 

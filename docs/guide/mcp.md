@@ -6,13 +6,13 @@ Flowie includes a built-in [Model Context Protocol (MCP)](https://modelcontextpr
 claude mcp add flowie -- /Applications/Flowie.app/Contents/MacOS/Flowie mcp
 ```
 
-`flowie mcp` speaks MCP over stdio and forwards to the running app through an owner-only Unix socket (or named pipe on Windows), starting Flowie in the background if needed. Edits go through the app, so they appear live, are saved normally, briefly highlight the changed bullets, optionally focus the edited location (**Settings → Agent → Focus edited bullets**), and each tool call is one `⌘Z` undo step; deletions go to the Trash. To change many bullets at once, `batch` applies a list of `create` / `journal` / `update` / `complete` / `move` / `delete` ops all or nothing, as one undo step; a `create` op can carry a `key` that later ops use as `"$key"` to refer to the bullet it created.
+`flowie mcp` talks to the running app (starting it if needed), so edits show up live and each tool call is one `⌘Z` undo step; deleted bullets go to the Trash. **Settings → Agent → Focus edited bullets** jumps to each edit.
 
 ## Tools
 
 - `current` — the page, active search filter, and focused or selected bullet(s) currently open in Flowie
 - `search` — search bullets using Flowie's [search syntax](usage.md#search)
-- `read` — read Markdown with a short id like `[id:3f9a1c]` per bullet (tools accept any unique prefix of 4 or more hex digits, as git does for commits, plus `"home"`, `"current"`, `"today"` or a `YYYY-MM-DD` date); supports `ids` for several bullets in one call
+- `read` — read bullets as Markdown with short ids like `[id:3f9a1c]` (any unique prefix of 4+ hex digits works, as do `home`, `current`, `today` and `YYYY-MM-DD`)
 - `starred` — list starred pages
 - `create` — insert Markdown list items under a parent or after a bullet
 - `update` — edit bullet text, note, or type
@@ -21,11 +21,11 @@ claude mcp add flowie -- /Applications/Flowie.app/Contents/MacOS/Flowie mcp
 - `delete` — move bullets to Trash
 - `attach_image` — attach an image to a bullet
 - `journal` — read or write to a journal day
-- `batch` — apply multiple operations atomically as one undo step
+- `batch` — apply several `create` / `journal` / `update` / `complete` / `move` / `delete` ops all or nothing, as one undo step
 - `open` — navigate Flowie to a bullet or page
 
-For a copy built from source, use the path of your bundle, e.g. `build/Flowie.app/Contents/MacOS/Flowie mcp` (or `./target/release/flowie mcp` on Linux / `flowie.exe mcp` on Windows). Sandboxed App Store builds started from a terminal still find their container and talk to the running app.
+For other builds, point to their binary: `build/Flowie.app/Contents/MacOS/Flowie mcp`, `./target/release/flowie mcp` (Linux) or `flowie.exe mcp` (Windows).
 
 ## Stability and deprecation
 
-Tool names, required parameters, and response shapes stay backward-compatible across minor releases within a major version; new tools and optional parameters may be added in minor releases. When a tool or parameter needs to be retired or replaced, it is first marked **Deprecated** (in its tool description and in this document, noting the replacement) and removed no earlier than the next minor release. See [Versioning & Compatibility](../dev/versioning.md).
+Tool names, required parameters and responses stay compatible within a major version. A tool or parameter being retired is first marked **Deprecated** here and in its description, and removed no earlier than the next minor release. See [Versioning](../dev/versioning.md).

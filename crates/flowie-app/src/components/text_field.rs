@@ -56,6 +56,7 @@ pub struct TextField {
     pub leading_icon: Option<&'static str>,
     pub show_clear: bool,
     pub embedded: bool,
+    pub rich: bool,
 
     on_change: Option<TextCallback>,
     on_submit: Option<TextCallback>,
@@ -86,6 +87,7 @@ impl TextField {
             leading_icon: None,
             show_clear: false,
             embedded: false,
+            rich: false,
             on_change: None,
             on_submit: None,
             on_escape: None,
@@ -144,6 +146,18 @@ impl TextField {
 
     pub fn with_embedded(mut self, embedded: bool) -> Self {
         self.embedded = embedded;
+        self
+    }
+
+    pub fn with_rich(mut self, rich: bool) -> Self {
+        self.rich = rich;
+        self
+    }
+
+    pub fn with_cursor(mut self, offset: usize) -> Self {
+        let clamped = self.text.floor_char_boundary(offset.min(self.text.len()));
+        self.sel = clamped..clamped;
+        self.reversed = false;
         self
     }
 
@@ -488,6 +502,29 @@ impl TextField {
                 " ".to_string(),
                 vec![TextRun { len: 1, font, color: theme.caret, background_color: None, underline: None, strikethrough: None }],
             )
+        } else if self.rich {
+            let style = crate::text::rich::Style {
+                theme: &theme,
+                font: font.clone(),
+                color: theme.text,
+                completed: false,
+                highlights: &[],
+                code: false,
+            };
+            match crate::text::rich::build(&self.text, true, &style).into_iter().next() {
+                Some(crate::text::rich::Piece::Text { text, runs, .. }) if text.len() == self.text.len() => (text, runs),
+                _ => (
+                    self.text.clone(),
+                    vec![TextRun {
+                        len: self.text.len(),
+                        font,
+                        color: theme.text,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                ),
+            }
         } else {
             (
                 self.text.clone(),

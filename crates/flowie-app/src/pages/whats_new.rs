@@ -166,7 +166,7 @@ fn notes_tree(locale: &str, new_after: Option<&str>) -> Tree {
             match block {
                 Block::Heading(text) => {
                     group = Some(version.children.len());
-                    version.children.push(Item { kind: BlockKind::H2, ..Item::new(&text) });
+                    version.children.push(Item::new(&text));
                 }
                 Block::Para(text) | Block::Item(text) => {
                     let children = match group {
@@ -221,12 +221,12 @@ impl WhatsNewPage {
         cx.notify();
     }
 
-    fn begin_scratch_edit(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin_scratch_edit(&mut self, id: NodeId, cursor: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tree.contains(id) {
             return;
         }
         let raw = self.tree.node(id).text.clone();
-        let field = cx.new(|cx| TextField::new(cx).with_text(raw).with_embedded(true));
+        let field = cx.new(|cx| TextField::new(cx).with_text(raw).with_cursor(cursor).with_embedded(true).with_rich(true));
         let sub = cx.subscribe(&field, move |this, entity, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed(next) => {
                 if this.editing.as_ref().is_some_and(|(eid, _, _)| *eid == id) {
@@ -286,9 +286,10 @@ impl WhatsNewPage {
                 font.weight = FontWeight::BOLD;
             }
             let style = Style { theme: &theme, font, color: theme.text, completed: false, highlights: &[], code: kind == BlockKind::Code };
+            let raw_len = raw.len();
             let pieces = rich::build(&raw, false, &style);
             match pieces.into_iter().next() {
-                Some(Piece::Text { text, runs, clicks, .. }) if !text.is_empty() => {
+                Some(Piece::Text { text, runs, map, clicks }) if !text.is_empty() => {
                     let styled = StyledText::new(text).with_runs(runs);
                     let layout = styled.layout().clone();
                     div()
@@ -307,7 +308,11 @@ impl WhatsNewPage {
                                         }
                                     }
                                 }
-                                this.begin_scratch_edit(id, window, cx);
+                                let caret = match crate::text::editor::caret_index_for_position(&layout, ev.position) {
+                                    Ok(i) | Err(i) => i,
+                                };
+                                let raw_ix = rich::display_to_raw(&map, caret).min(raw_len);
+                                this.begin_scratch_edit(id, raw_ix, window, cx);
                             }),
                         )
                         .child(styled)
@@ -321,7 +326,7 @@ impl WhatsNewPage {
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            this.begin_scratch_edit(id, window, cx);
+                            this.begin_scratch_edit(id, 0, window, cx);
                         }),
                     )
                     .into_any_element(),
@@ -581,5 +586,14 @@ mod tests {
         assert_eq!(releases("xx").iter().map(|r| &r.body).collect::<Vec<_>>(), releases("en").iter().map(|r| &r.body).collect::<Vec<_>>());
         let headings = |md| sections(md).into_iter().map(|release| (release.version, release.date)).collect::<Vec<_>>();
         assert_eq!(headings(CHANGELOG), headings(CHANGELOG_ZH));
+    }
+
+    #[test]
+    fn notes_tree_uses_regular_bullets_for_sections() {
+        let tree = notes_tree("en", None);
+        let first_release = tree.children(ROOT)[0];
+        let sections = tree.children(first_release);
+        assert!(!sections.is_empty());
+        assert!(sections.iter().all(|&id| tree.node(id).kind == BlockKind::Bullet));
     }
 }

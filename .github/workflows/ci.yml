@@ -82,7 +82,14 @@ jobs:
         run: cargo build -p flowie-server --locked
       - name: Install Chromium for Playwright
         working-directory: web
-        run: npx playwright install --with-deps chromium
+        run: |
+          for attempt in 1 2 3; do
+            npx playwright install --with-deps chromium && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 10
+          done
       - name: Run browser end-to-end tests
         working-directory: web
         env:

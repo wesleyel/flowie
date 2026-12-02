@@ -198,13 +198,13 @@ impl NodePage {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .bg(theme.code_bg)
-                                .text_color(theme.muted)
+                                .bg(theme.colors.code_bg)
+                                .text_color(theme.colors.muted)
                                 .text_size(px(12.))
                                 .child(missing)
                                 .into_any_element()
                         })
-                        .with_loading(move || div().size_full().bg(theme.code_bg).into_any_element()),
+                        .with_loading(move || div().size_full().bg(theme.colors.code_bg).into_any_element()),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {

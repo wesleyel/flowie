@@ -1,6 +1,6 @@
 //! Editor settings tab: paragraph Enter behavior, content width, line spacing.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, SharedString};
+use gpui::{div, prelude::*, AnyElement, Context, SharedString};
 
 use crate::commands::keymap;
 use crate::components::{FieldDivider, PageTitle, Segment, Segmented, SettingField, ToggleRow};
@@ -8,7 +8,7 @@ use crate::config::{ContentWidth, LineSpacing, ParagraphEnter};
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::ui::styled::v_flex;
-use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
+use crate::ui::theme::ActiveTheme;
 
 impl SettingsPage {
     pub(super) fn render_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -34,8 +34,10 @@ impl SettingsPage {
                 });
             }));
 
-        let paragraph_control =
-            v_flex().gap_2().child(paragraph_toggle).child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(desc));
+        let paragraph_control = v_flex()
+            .gap_2()
+            .child(paragraph_toggle)
+            .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(desc));
 
         let width = cfg.content_width;
         let widths = Segmented::new().children(ContentWidth::ALL.into_iter().map(|w| {

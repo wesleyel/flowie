@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::components::Checkbox;
-use crate::pages::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, INDENT, NOTE_FONT_SIZE, NOTE_LINE_H, PAD_X};
+use crate::pages::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, INDENT, PAD_X};
 use crate::ui::anim::{ease_in_out, ease_out, Channel};
 use crate::ui::theme::{ActiveTheme, Theme};
 
@@ -25,13 +25,13 @@ impl Render for DragPreview {
         div()
             .px_3()
             .py_1()
-            .rounded(px(crate::ui::theme::R_MD))
-            .bg(self.theme.bg)
+            .rounded(self.theme.radius.md)
+            .bg(self.theme.colors.bg)
             .border_1()
-            .border_color(self.theme.border)
+            .border_color(self.theme.colors.border)
             .shadow(self.theme.popover_shadow())
-            .text_color(self.theme.text)
-            .text_size(px(crate::pages::FONT_SIZE))
+            .text_color(self.theme.colors.text)
+            .text_size(px(self.theme.content.body.size))
             .child(self.label.clone())
     }
 }
@@ -95,16 +95,16 @@ impl NodePage {
                 .into_any_element();
         }
         let inner = if let Some(n) = number {
-            div().text_size(px(13.)).text_color(theme.muted).child(format!("{n}.")).into_any_element()
+            div().text_size(px(13.)).text_color(theme.colors.muted).child(format!("{n}.")).into_any_element()
         } else if kind == BlockKind::Paragraph {
-            div().size(px(5.)).rounded_full().bg(theme.faint).opacity(0.).group_hover("row", |s| s.opacity(1.)).into_any_element()
+            div().size(px(5.)).rounded_full().bg(theme.colors.faint).opacity(0.).group_hover("row", |s| s.opacity(1.)).into_any_element()
         } else {
             bullet_dot(theme, collapsed && has_kids, is_mirror, completed).into_any_element()
         };
         let base = if unread {
             self.popover_anchor(
                 base.relative()
-                    .child(div().absolute().top(px(line_h / 2. - 9.)).right(px(-3.)).size(px(7.)).rounded_full().bg(theme.accent)),
+                    .child(div().absolute().top(px(line_h / 2. - 9.)).right(px(-3.)).size(px(7.)).rounded_full().bg(theme.colors.accent)),
                 PopoverKind::Import(id),
                 false,
                 cx,
@@ -155,9 +155,9 @@ impl NodePage {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().size(px(6.)).rounded_full().bg(theme.faint)),
+                            .child(div().size(px(6.)).rounded_full().bg(theme.colors.faint)),
                     )
-                    .child(div().pl(px(6.)).text_color(theme.muted).child(markup::plain_text(&node.text))),
+                    .child(div().pl(px(6.)).text_color(theme.colors.muted).child(markup::plain_text(&node.text))),
             )
             .into_any_element()
     }
@@ -187,9 +187,9 @@ impl NodePage {
         let selected = self.is_block_selected(id);
         let editing_row = self.edit.as_ref().is_some_and(|e| matches!(e.target, Target::Text(n) | Target::Note(n) if n == id));
         let spacing = self.config.read(cx).config().line_spacing;
-        let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing);
+        let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
         let bottom_pad = 3.0 + spacing.extra_row_pad();
-        let note_line_h = spacing.scale_line_h(NOTE_LINE_H);
+        let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
 
         let mut p = 1.0;
         if d.leaving {
@@ -214,7 +214,13 @@ impl NodePage {
         let picture = self.render_row_image(id, cx);
 
         let drop_line = self.drop.filter(|t| t.node == id).map(|t| {
-            let el = div().absolute().left(px(PAD_X + t.depth as f32 * INDENT)).right(px(PAD_X)).h(px(2.)).rounded_full().bg(theme.accent);
+            let el = div()
+                .absolute()
+                .left(px(PAD_X + t.depth as f32 * INDENT))
+                .right(px(PAD_X))
+                .h(px(2.))
+                .rounded_full()
+                .bg(theme.colors.accent);
             if t.below {
                 el.bottom(px(-1.))
             } else {
@@ -239,7 +245,7 @@ impl NodePage {
                 svg()
                     .path(crate::ui::icons::path("chevron-right"))
                     .size(px(10.))
-                    .text_color(theme.muted)
+                    .text_color(theme.colors.muted)
                     .with_transformation(Transformation::rotate(radians(angle.to_radians()))),
             )
             .on_mouse_down(
@@ -257,14 +263,15 @@ impl NodePage {
             .opacity(text_opacity)
             .flex()
             .flex_col()
+            .font_family(theme.fonts.content)
             .text_size(px(font_size))
             .line_height(px(line_h))
             .when(matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3), |d| d.font_weight(FontWeight::BOLD))
-            .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.quote_bar).pl(px(10.)))
-            .when(kind == BlockKind::Code, |d| d.bg(theme.code_bg).rounded_md().px_2().py(px(4.)))
+            .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.colors.quote_bar).pl(px(10.)))
+            .when(kind == BlockKind::Code, |d| d.bg(theme.colors.code_bg).rounded_md().px_2().py(px(4.)))
             .children(picture)
             .child(div().flex().items_start().child(div().flex_1().min_w_0().child(text_el)).children(references))
-            .children(note_el.map(|n| div().text_size(px(NOTE_FONT_SIZE)).line_height(px(note_line_h)).child(n)));
+            .children(note_el.map(|n| div().text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)));
 
         let row = div()
             .id(("row", id.as_usize()))
@@ -274,9 +281,9 @@ impl NodePage {
             .children(indent_guides(d.row.depth, theme))
             .child(
                 bullet_row_with(d.row.depth, top_pad, bottom_pad)
-                    .when(selected, |d| d.bg(theme.row_selected))
-                    .when(editing_row && !selected, |d| d.bg(theme.row_selected.opacity(0.45)))
-                    .when_some(self.anims.t(id, Channel::Flash), |d, t| d.bg(theme.accent.opacity(0.18 * (1.0 - ease_in_out(t)))))
+                    .when(selected, |d| d.bg(theme.colors.row_selected))
+                    .when(editing_row && !selected, |d| d.bg(theme.colors.row_selected.opacity(0.45)))
+                    .when_some(self.anims.t(id, Channel::Flash), |d, t| d.bg(theme.colors.accent.opacity(0.18 * (1.0 - ease_in_out(t)))))
                     .child(chevron)
                     .child(marker)
                     .child(content),

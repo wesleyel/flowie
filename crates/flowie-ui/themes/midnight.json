@@ -1,0 +1,22 @@
+{
+  "id": "midnight",
+  "name": "Midnight",
+  "appearance": "dark",
+  "colors": {
+    "bg": "#141a26",
+    "text": "#dbe2f0",
+    "accent": "#6c9dff",
+    "elevated": "#1b2232",
+    "input_bg": "#1a2130",
+    "code_bg": "#1d2536",
+    "red": "#ff6b81",
+    "orange": "#ffa45c",
+    "yellow": "#f5d76e",
+    "green": "#5fd38d",
+    "blue": "#6c9dff",
+    "purple": "#b78cff",
+    "gray": "#8a94a8",
+    "date": "#63d6c4"
+  },
+  "radius": { "sm": 5, "md": 7, "lg": 12, "xl": 14 }
+}

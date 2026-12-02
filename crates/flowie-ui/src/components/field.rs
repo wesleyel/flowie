@@ -1,9 +1,9 @@
 //! Settings & form field layout component (`RenderOnce`).
 
-use gpui::{div, prelude::*, px, AnyElement, App, FontWeight, IntoElement, SharedString, StyleRefinement, Window};
+use gpui::{div, prelude::*, AnyElement, App, FontWeight, IntoElement, SharedString, StyleRefinement, Window};
 
 use crate::ui::styled::{v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum FieldDivider {
@@ -61,7 +61,7 @@ impl RenderOnce for SettingField {
         let theme = cx.theme();
         let header = v_flex()
             .when_some(self.label, |d, l| d.child(div().font_weight(FontWeight::SEMIBOLD).child(l)))
-            .when_some(self.hint, |d, h| d.child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(h)));
+            .when_some(self.hint, |d, h| d.child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(h)));
 
         let mut base = v_flex()
             .gap_2()

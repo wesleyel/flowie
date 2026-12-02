@@ -8,7 +8,7 @@ use gpui::{
 use crate::platform;
 use crate::ui::icons::{icon, KEY};
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, Theme, FIELD_H, R_MD, R_SM, TEXT_BODY, TEXT_XS};
+use crate::ui::theme::{ActiveTheme, Theme};
 
 /// A 16px macOS checkbox (`RenderOnce`).
 #[derive(IntoElement)]
@@ -28,10 +28,12 @@ impl RenderOnce for Checkbox {
         h_flex()
             .flex_none()
             .size(px(16.))
-            .rounded(px(R_SM))
+            .rounded(theme.radius.sm)
             .justify_center()
-            .when(self.checked, |d| d.bg(theme.accent).child(icon("check", 12., theme.on_accent)))
-            .when(!self.checked, |d| d.bg(theme.control_selected).border_1().border_color(theme.faint).shadow(theme.control_shadow()))
+            .when(self.checked, |d| d.bg(theme.colors.accent).child(icon("check", 12., theme.colors.on_accent)))
+            .when(!self.checked, |d| {
+                d.bg(theme.colors.control_selected).border_1().border_color(theme.colors.faint).shadow(theme.control_shadow())
+            })
     }
 }
 
@@ -62,8 +64,8 @@ impl RenderOnce for CheckboxRow {
             .id(self.id)
             .gap_2()
             .cursor_pointer()
-            .text_size(px(TEXT_BODY))
-            .text_color(theme.text)
+            .text_size(theme.font_size.body)
+            .text_color(theme.colors.text)
             .child(Checkbox::new(self.checked))
             .child(self.label)
             .when_some(self.on_click, |d, handler| d.on_click(handler))
@@ -91,9 +93,9 @@ impl RenderOnce for Toggle {
             .h(px(18.))
             .p(px(2.))
             .rounded_full()
-            .when(self.on, |d| d.justify_end().bg(theme.accent))
-            .when(!self.on, |d| d.justify_start().bg(theme.control_fill))
-            .child(div().size(px(14.)).rounded_full().bg(theme.on_accent).shadow(theme.control_shadow()))
+            .when(self.on, |d| d.justify_end().bg(theme.colors.accent))
+            .when(!self.on, |d| d.justify_start().bg(theme.colors.control_fill))
+            .child(div().size(px(14.)).rounded_full().bg(theme.colors.on_accent).shadow(theme.control_shadow()))
     }
 }
 
@@ -126,7 +128,7 @@ impl RenderOnce for ToggleRow {
             .gap_2()
             .cursor_pointer()
             .child(Toggle::new(self.on))
-            .child(div().text_size(px(TEXT_BODY)).text_color(theme.text).child(self.label))
+            .child(div().text_size(theme.font_size.body).text_color(theme.colors.text).child(self.label))
             .when_some(self.on_click, |d, handler| d.on_click(handler))
     }
 }
@@ -159,7 +161,7 @@ impl Styled for Badge {
 impl RenderOnce for Badge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let color = self.color.unwrap_or(theme.accent);
+        let color = self.color.unwrap_or(theme.colors.accent);
         let mut el = div()
             .px_1p5()
             .rounded_sm()
@@ -249,7 +251,7 @@ impl RenderOnce for Shortcut {
                     children.push(
                         div()
                             .flex_none()
-                            .text_size(px(TEXT_XS))
+                            .text_size(px(11.))
                             .line_height(px(KEY + 2.0))
                             .text_color(color.opacity(0.6))
                             .when_some(hover, |d, (group, c)| d.group_hover(group, |s| s.text_color(c)))
@@ -270,7 +272,7 @@ impl RenderOnce for Shortcut {
                         .min_w(px(KEY + 2.0))
                         .flex()
                         .justify_center()
-                        .text_size(px(if sep { TEXT_XS } else { 12. }))
+                        .text_size(px(if sep { 11. } else { 12. }))
                         .line_height(px(KEY + 2.0))
                         .text_color(color)
                         .when_some(hover, |d, (group, c)| d.group_hover(group, |s| s.text_color(c)))
@@ -285,7 +287,7 @@ impl RenderOnce for Shortcut {
 }
 
 /// A key cap (`RenderOnce`): the shortcut's glyphs on an inset cap.
-/// `border` marks a state (recording, conflict); `None` uses `theme.border`.
+/// `border` marks a state (recording, conflict); `None` uses `theme.colors.border`.
 #[derive(IntoElement)]
 pub struct Keycap {
     keys: SharedString,
@@ -310,11 +312,11 @@ impl RenderOnce for Keycap {
             .flex_none()
             .h(px(20.))
             .px(px(4.))
-            .rounded(px(R_SM))
-            .bg(theme.input_bg)
+            .rounded(theme.radius.sm)
+            .bg(theme.colors.input_bg)
             .border_1()
-            .border_color(self.border.unwrap_or(theme.border))
-            .child(Shortcut::new(self.keys, theme.text.opacity(0.85)))
+            .border_color(self.border.unwrap_or(theme.colors.border))
+            .child(Shortcut::new(self.keys, theme.colors.text.opacity(0.85)))
     }
 }
 
@@ -322,14 +324,14 @@ impl RenderOnce for Keycap {
 pub fn search_field(theme: Theme, id: impl Into<ElementId>, focused: bool) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .h(px(FIELD_H))
+        .h(theme.control.row())
         .gap_2()
         .px_2()
-        .rounded(px(R_MD))
-        .bg(theme.input_bg)
+        .rounded(theme.radius.md)
+        .bg(theme.colors.input_bg)
         .border_1()
-        .text_size(px(TEXT_BODY))
+        .text_size(theme.font_size.body)
         .cursor_text()
-        .when(focused, |d| d.border_color(theme.accent).shadow(theme.focus_ring()))
-        .when(!focused, |d| d.border_color(theme.border))
+        .when(focused, |d| d.border_color(theme.colors.accent).shadow(theme.focus_ring()))
+        .when(!focused, |d| d.border_color(theme.colors.border))
 }

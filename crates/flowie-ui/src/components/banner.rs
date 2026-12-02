@@ -1,9 +1,9 @@
 //! Stateless full-width status/error banner component (`RenderOnce`).
 
-use gpui::{div, prelude::*, px, AnyElement, App, IntoElement, SharedString, Window};
+use gpui::{div, prelude::*, AnyElement, App, IntoElement, SharedString, Window};
 
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, TEXT_SUB};
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BannerTone {
@@ -33,7 +33,7 @@ impl RenderOnce for Banner {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let color = match self.tone {
-            BannerTone::Danger => theme.danger,
+            BannerTone::Danger => theme.colors.danger,
         };
         let base = div()
             .flex_none()
@@ -43,7 +43,7 @@ impl RenderOnce for Banner {
             .bg(color.opacity(0.14))
             .border_b_1()
             .border_color(color.opacity(0.35))
-            .text_size(px(TEXT_SUB))
+            .text_size(theme.font_size.sub)
             .text_color(color);
 
         if let Some(action) = self.action {

@@ -1,7 +1,7 @@
 //! Desktop agent settings tab: access mode, follow-edits toggle, copyable MCP client configs.
 
+use gpui::FontWeight;
 use gpui::{div, prelude::*, AnyElement, Context};
-use gpui::{px, FontWeight};
 
 use crate::commands::keymap;
 use crate::components::{CheckboxRow, CodeBlock, PageTitle, Segment, Segmented};
@@ -10,7 +10,7 @@ use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::platform;
 use crate::ui::styled::{v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
+use crate::ui::theme::ActiveTheme;
 
 impl SettingsPage {
     pub(in crate::pages::settings) fn render_agent(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -63,28 +63,23 @@ impl SettingsPage {
             .pt_3()
             .pb_6()
             .child(PageTitle::new(t!("settings.agent.title")).pb_1())
-            .child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).pb_3().child(t!("settings.agent.intro")))
+            .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).pb_3().child(t!("settings.agent.intro")))
             .child(
                 v_flex()
                     .gap_2()
                     .pb_3()
                     .divider_b(&theme)
                     .child(segmented)
-                    .child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(desc)),
+                    .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(desc)),
             )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .py_3()
-                    .divider_b(&theme)
-                    .child(follow_toggle)
-                    .child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(t!("settings.agent.follow_edits.hint"))),
-            )
+            .child(v_flex().gap_1().py_3().divider_b(&theme).child(follow_toggle).child(
+                div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(t!("settings.agent.follow_edits.hint")),
+            ))
             .child(div().pt_3().pb_1().font_weight(FontWeight::SEMIBOLD).child("Claude Code"))
             .child(block(claude_label))
             .child(div().pt_3().pb_1().font_weight(FontWeight::SEMIBOLD).child(t!("settings.agent.other_clients")))
             .child(block(json_label))
-            .child(div().pt_3().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(t!("settings.agent.tools")))
+            .child(div().pt_3().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(t!("settings.agent.tools")))
             .into_any_element()
     }
 }

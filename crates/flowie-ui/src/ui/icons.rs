@@ -26,7 +26,7 @@ pub fn slot(name: &str, size: f32, color: Hsla) -> gpui::Div {
     div().flex_none().size(px(size + 4.0)).flex().items_center().justify_center().child(icon(name, size, color))
 }
 
-/// Stateless icon component (`RenderOnce`) defaulting to `SM` and `theme.muted`.
+/// Stateless icon component (`RenderOnce`) defaulting to `SM` and `theme.colors.muted`.
 #[derive(IntoElement)]
 pub struct Icon {
     name: SharedString,
@@ -52,8 +52,8 @@ impl Icon {
 
 impl RenderOnce for Icon {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = self.color.unwrap_or_else(|| cx.theme().muted);
-        icon(&self.name, self.size, color)
+        let theme = cx.theme();
+        icon(&self.name, self.size * theme.ui_scale, self.color.unwrap_or(theme.colors.muted))
     }
 }
 
@@ -83,7 +83,7 @@ impl IconSlot {
 
 impl RenderOnce for IconSlot {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = self.color.unwrap_or_else(|| cx.theme().muted);
-        slot(&self.name, self.size, color)
+        let theme = cx.theme();
+        slot(&self.name, self.size * theme.ui_scale, self.color.unwrap_or(theme.colors.muted))
     }
 }

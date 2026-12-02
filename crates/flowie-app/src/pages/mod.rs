@@ -19,16 +19,13 @@ use crate::config::LineSpacing;
 use crate::i18n::t;
 use crate::services::session::DocumentSession;
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, Theme};
+use crate::ui::theme::{ActiveTheme, ContentMetrics, Theme};
 
+// Outline layout. Text sizes and line heights come from `theme.content`, which follows
+// the content font size; the gutters stay fixed so indentation reads the same at any size.
 pub const HEADER_H: f32 = 44.0;
-pub const TITLE_SIZE: f32 = 26.0;
 pub const PAD_X: f32 = 20.0;
 pub const INDENT: f32 = 24.0;
-pub const FONT_SIZE: f32 = 15.0;
-pub const LINE_H: f32 = 24.0;
-pub const NOTE_FONT_SIZE: f32 = 13.0;
-pub const NOTE_LINE_H: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PageRoute {
@@ -224,15 +221,21 @@ impl<P: Page> PageSlot for Entity<P> {
 
 // ------------------------------------------------------------------ shared UI helpers for pages
 
-pub fn row_metrics_with(kind: BlockKind, spacing: LineSpacing) -> (f32, f32, f32) {
-    let (fs, base_lh, base_top) = match kind {
-        BlockKind::H1 => (22.0, 32.0, 8.0),
-        BlockKind::H2 => (18.5, 28.0, 6.0),
-        BlockKind::H3 => (16.5, 26.0, 4.0),
-        BlockKind::Code => (13.0, 21.0, 3.0),
-        _ => (FONT_SIZE, LINE_H, 3.0),
+/// Font size, line height and top pad of an outline row of `kind`.
+pub fn row_metrics_with(kind: BlockKind, spacing: LineSpacing, content: &ContentMetrics) -> (f32, f32, f32) {
+    let m = match kind {
+        BlockKind::H1 => content.h1,
+        BlockKind::H2 => content.h2,
+        BlockKind::H3 => content.h3,
+        BlockKind::Code => content.code,
+        _ => content.body,
     };
-    (fs, spacing.scale_line_h(base_lh), base_top + spacing.extra_row_pad())
+    (m.size, spacing.scale_line_h(m.line_height), m.top_pad + spacing.extra_row_pad())
+}
+
+/// Font size and line height of a row's note.
+pub fn note_metrics(spacing: LineSpacing, content: &ContentMetrics) -> (f32, f32) {
+    (content.note.size, spacing.scale_line_h(content.note.line_height))
 }
 
 pub fn bullet_row_with(depth: u16, top_pad: f32, bottom_pad: f32) -> Div {
@@ -240,7 +243,9 @@ pub fn bullet_row_with(depth: u16, top_pad: f32, bottom_pad: f32) -> Div {
 }
 
 pub fn indent_guides(depth: u16, theme: Theme) -> impl Iterator<Item = Div> {
-    (0..depth).map(move |level| div().absolute().top_0().bottom_0().left(px(PAD_X + level as f32 * INDENT + 8.5)).w(px(1.)).bg(theme.guide))
+    (0..depth).map(move |level| {
+        div().absolute().top_0().bottom_0().left(px(PAD_X + level as f32 * INDENT + 8.5)).w(px(1.)).bg(theme.colors.guide)
+    })
 }
 
 pub fn bullet_dot(theme: Theme, folded: bool, mirror: bool, completed: bool) -> Div {
@@ -250,10 +255,10 @@ pub fn bullet_dot(theme: Theme, folded: bool, mirror: bool, completed: bool) -> 
         .flex()
         .items_center()
         .justify_center()
-        .when(folded, |dot| dot.bg(theme.bullet_ring))
-        .when(mirror, |dot| dot.border_1().border_color(theme.accent.opacity(0.7)))
-        .hover(|style| style.bg(theme.bullet_ring))
-        .child(div().size(px(6.)).rounded_full().bg(if completed { theme.faint } else { theme.bullet }))
+        .when(folded, |dot| dot.bg(theme.colors.bullet_ring))
+        .when(mirror, |dot| dot.border_1().border_color(theme.colors.accent.opacity(0.7)))
+        .hover(|style| style.bg(theme.colors.bullet_ring))
+        .child(div().size(px(6.)).rounded_full().bg(if completed { theme.colors.faint } else { theme.colors.bullet }))
 }
 
 pub fn in_content_column(max_width_px: Option<f32>, item: AnyElement) -> AnyElement {
@@ -291,7 +296,7 @@ pub fn render_auxiliary_header<P: Page>(
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text)
+                .text_color(theme.colors.text)
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .child(title.into()),
@@ -304,11 +309,16 @@ pub fn render_auxiliary_header<P: Page>(
     div().w_full().flex_none().child(in_content_column(max_width, inner)).into_any_element()
 }
 
-pub fn render_auxiliary_title(title: impl Into<SharedString>) -> Div {
-    div()
-        .pt_2()
-        .pb_3()
-        .child(div().text_size(px(TITLE_SIZE)).line_height(px(TITLE_SIZE * 1.35)).font_weight(gpui::FontWeight::BOLD).child(title.into()))
+pub fn render_auxiliary_title(title: impl Into<SharedString>, theme: &Theme) -> Div {
+    let t = theme.content.title;
+    div().pt_2().pb_3().child(
+        div()
+            .font_family(theme.fonts.content)
+            .text_size(px(t.size))
+            .line_height(px(t.line_height))
+            .font_weight(gpui::FontWeight::BOLD)
+            .child(title.into()),
+    )
 }
 
 pub fn scroll_handle_page(scroll: &gpui::ScrollHandle, dir: i32) {

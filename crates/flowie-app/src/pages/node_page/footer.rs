@@ -32,11 +32,11 @@ impl NodePage {
             .items_center()
             .gap_1()
             .text_size(px(12.))
-            .text_color(if open { theme.link } else { theme.muted })
-            .when(open, |d| d.bg(theme.hover))
+            .text_color(if open { theme.colors.link } else { theme.colors.muted })
+            .when(open, |d| d.bg(theme.colors.hover))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.hover).text_color(theme.link))
-            .child(crate::ui::icons::icon("link", crate::ui::icons::SM, theme.muted))
+            .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.link))
+            .child(crate::ui::icons::icon("link", crate::ui::icons::SM, theme.colors.muted))
             .child(count.to_string());
         Some(self.popover_anchor(badge, kind, true, cx).into_any_element())
     }
@@ -64,7 +64,7 @@ impl NodePage {
                     .pb_1()
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted)
+                    .text_color(theme.colors.muted)
                     .child(format!("{title} · {}", ids.len()))
                     .into_any_element(),
             );
@@ -87,8 +87,8 @@ impl NodePage {
                         .cursor_pointer()
                         .text_size(px(13.))
                         .line_height(px(20.))
-                        .hover(|s| s.text_color(theme.link))
-                        .child(crate::ui::icons::slot(if mirror { "copy" } else { "link" }, crate::ui::icons::SM, theme.faint))
+                        .hover(|s| s.text_color(theme.colors.link))
+                        .child(crate::ui::icons::slot(if mirror { "copy" } else { "link" }, crate::ui::icons::SM, theme.colors.faint))
                         .child(
                             div()
                                 .flex_1()
@@ -96,8 +96,8 @@ impl NodePage {
                                 .flex()
                                 .flex_col()
                                 .child(label)
-                                .when(!note.is_empty(), |d| d.child(div().text_color(theme.muted).child(note)))
-                                .child(div().text_color(theme.muted).child(path)),
+                                .when(!note.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(note)))
+                                .child(div().text_color(theme.colors.muted).child(path)),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(target, window, cx)))

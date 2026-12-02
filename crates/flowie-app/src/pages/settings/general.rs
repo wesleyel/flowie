@@ -1,6 +1,6 @@
 //! General settings tab: author identity, close-to-tray behavior, release notes toggle.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
+use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 
 use crate::commands::keymap;
 use crate::components::{Button, CheckboxRow, PageTitle, Segment, Segmented, SettingField};
@@ -10,7 +10,7 @@ use crate::pages::settings::SettingsPage;
 use crate::pages::PageEvent;
 use crate::platform::{self, Os};
 use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
+use crate::ui::theme::ActiveTheme;
 
 impl SettingsPage {
     pub(super) fn render_general(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -24,7 +24,7 @@ impl SettingsPage {
         let author_id_for_copy = cfg.author.id.clone();
         let id_row = h_flex()
             .gap_2()
-            .child(div().font_family(caps.mono_font).text_size(px(TEXT_CAPTION)).child(id_label))
+            .child(div().font_family(caps.mono_font).text_size(theme.font_size.caption).child(id_label))
             .child(Button::link("author-id-copy", t!("settings.general.author_id.copy")).on_click(cx.listener(move |_, _, _, cx| {
                 platform::host(cx).write_clipboard(gpui::ClipboardItem::new_string(author_id_for_copy.clone()), cx);
                 cx.emit(PageEvent::Toast(t!("settings.general.author_id.copied").to_string()));
@@ -72,7 +72,7 @@ impl SettingsPage {
                 } else {
                     t!("settings.general.close_action.tray_unavailable")
                 };
-                d.child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(note))
+                d.child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(note))
             });
             SettingField::new(control)
                 .label(t!("settings.general.close_action.label"))

@@ -15,7 +15,7 @@ use crate::pages::{
 };
 use crate::services::session::{ago, DocumentSession, SessionEvent};
 use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 struct TrashEntry {
@@ -218,7 +218,7 @@ impl Render for TrashPage {
                 .gap_3()
                 .py(px(row_pad_y))
                 .border_b_1()
-                .border_color(theme.border)
+                .border_color(theme.colors.border)
                 .child(
                     div()
                         .flex_1()
@@ -229,11 +229,12 @@ impl Render for TrashPage {
                         .child(if e.label.trim().is_empty() { t!("common.untitled").to_string() } else { e.label.clone() }),
                 )
                 .child(
-                    div().text_size(px(TEXT_CAPTION)).line_height(px(meta_line_h)).text_color(theme.muted).whitespace_nowrap().child(t!(
-                        "trash.entry",
-                        count = e.count,
-                        ago = ago(e.deleted_at)
-                    )),
+                    div()
+                        .text_size(theme.font_size.caption)
+                        .line_height(px(meta_line_h))
+                        .text_color(theme.colors.muted)
+                        .whitespace_nowrap()
+                        .child(t!("trash.entry", count = e.count, ago = ago(e.deleted_at))),
                 )
                 .child(
                     Button::link(("restore", ix), t!("trash.restore"))
@@ -251,12 +252,17 @@ impl Render for TrashPage {
             .w_full()
             .px(px(side_pad))
             .pb_8()
-            .child(render_auxiliary_title(t!("trash.title")))
+            .child(render_auxiliary_title(t!("trash.title"), &theme))
             .child(
-                div().text_size(px(TEXT_CAPTION)).line_height(px(meta_line_h)).text_color(theme.muted).pb_2().child(t!("trash.retention")),
+                div()
+                    .text_size(theme.font_size.caption)
+                    .line_height(px(meta_line_h))
+                    .text_color(theme.colors.muted)
+                    .pb_2()
+                    .child(t!("trash.retention")),
             )
             .when(self.entries.is_empty(), |d| {
-                d.child(div().py_4().line_height(px(row_line_h)).text_color(theme.muted).child(t!("trash.empty")))
+                d.child(div().py_4().line_height(px(row_line_h)).text_color(theme.colors.muted).child(t!("trash.empty")))
             })
             .children(rows);
 

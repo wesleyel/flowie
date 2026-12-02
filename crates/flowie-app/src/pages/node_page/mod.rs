@@ -742,7 +742,7 @@ impl Render for NodePage {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .bg(theme.bg)
+            .bg(theme.colors.bg)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_up(
                 MouseButton::Left,

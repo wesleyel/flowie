@@ -244,21 +244,60 @@
     "appearance": {
       "title": "Appearance",
       "theme": {
-        "label": "Theme",
+        "label": "Mode",
         "hint": "Follow {os}, or always use light or dark.",
         "system": "System",
         "light": "Light",
         "dark": "Dark"
       },
+      "light_theme": {
+        "label": "Light theme"
+      },
+      "dark_theme": {
+        "label": "Dark theme"
+      },
+      "custom_themes": {
+        "hint": "Add your own under \"themes\" in settings.json.",
+        "errors": "Some custom themes could not be loaded:"
+      },
       "accent": {
         "label": "Accent color",
-        "hint": "Caret, selection, links and highlights.",
+        "hint": "Caret, selection, links and highlights. Theme keeps the theme's own color.",
+        "theme": "Theme",
         "blue": "Blue",
         "purple": "Purple",
         "green": "Green",
         "orange": "Orange",
         "pink": "Pink",
         "graphite": "Graphite"
+      },
+      "font": {
+        "ui": {
+          "label": "Interface font",
+          "hint": "Menus, sidebar and settings."
+        },
+        "content": {
+          "label": "Outline font",
+          "hint": "Bullets, headings and notes."
+        },
+        "mono": {
+          "label": "Code font"
+        },
+        "default": "Default",
+        "system": "System",
+        "search": "Search fonts",
+        "none": "No fonts match"
+      },
+      "size": {
+        "ui": {
+          "label": "Interface size",
+          "hint": "Text and controls across the app."
+        },
+        "content": {
+          "label": "Outline size",
+          "hint": "Body text; headings and notes scale with it."
+        },
+        "reset": "Reset"
       },
       "language": {
         "label": "Language",

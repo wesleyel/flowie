@@ -17,7 +17,7 @@ use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::keymap;
 use crate::commands::{CommandState, SettingsTabId};
 use crate::components::{IconSlot, ListRow, ScrollArea, TextField, TextFieldEvent};
-use crate::config::{ConfigEvent, ConfigStore};
+use crate::config::{ConfigEvent, ConfigStore, FontRole};
 use crate::i18n::t;
 use crate::pages::{
     header_side_pad, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute,
@@ -46,6 +46,11 @@ pub struct SettingsPage {
     sync_server_field: Entity<TextField>,
     sync_token_field: Entity<TextField>,
     shortcut_search_field: Entity<TextField>,
+    /// The font slot whose picker is open on the Appearance tab.
+    font_picker: Option<FontRole>,
+    font_search_field: Entity<TextField>,
+    /// Installed font families, read when a picker first opens.
+    font_names: Option<std::rc::Rc<Vec<gpui::SharedString>>>,
     labels: HashMap<&'static str, Entity<SelectableText>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -89,6 +94,22 @@ impl SettingsPage {
                 .with_leading_icon("search")
                 .with_clear_button(true)
                 .with_width(210.0)
+        });
+
+        let font_search_field = cx.new(|cx| {
+            TextField::new(cx)
+                .with_placeholder(t!("settings.appearance.font.search"))
+                .with_leading_icon("search")
+                .with_clear_button(true)
+                .with_width(260.0)
+        });
+        let sub_font_search = cx.subscribe(&font_search_field, |this, _, event: &TextFieldEvent, cx| match event {
+            TextFieldEvent::Changed(_) => cx.notify(),
+            TextFieldEvent::Escape => {
+                this.font_picker = None;
+                cx.notify();
+            }
+            TextFieldEvent::Submitted(_) | TextFieldEvent::Blurred => {}
         });
 
         let sub_author = cx.subscribe(&author_name_field, |this, _, event: &TextFieldEvent, cx| {
@@ -159,8 +180,11 @@ impl SettingsPage {
             sync_server_field,
             sync_token_field,
             shortcut_search_field,
+            font_picker: None,
+            font_search_field,
+            font_names: None,
             labels: HashMap::new(),
-            _subscriptions: vec![sub_author, sub_server, sub_token, sub_search, sub_config, sub_session],
+            _subscriptions: vec![sub_author, sub_server, sub_token, sub_search, sub_font_search, sub_config, sub_session],
         }
     }
 
@@ -168,6 +192,7 @@ impl SettingsPage {
         if self.tab != tab {
             self.tab = tab;
             self.recording = None;
+            self.font_picker = None;
             self.scroll = ScrollHandle::new();
             cx.notify();
         }
@@ -210,7 +235,7 @@ impl SettingsPage {
     }
 
     fn label(&mut self, key: &'static str, text: String, cx: &mut Context<Self>) -> Entity<SelectableText> {
-        let color = cx.theme().selection;
+        let color = cx.theme().colors.selection;
         let e = self.labels.entry(key).or_insert_with(|| cx.new(|cx| SelectableText::new(text.clone(), cx))).clone();
         e.update(cx, |l, _| {
             l.set_text(text);
@@ -381,18 +406,24 @@ impl Render for SettingsPage {
 
         let max_width = self.config.read(cx).config().content_width.max_px();
         let side_pad = header_side_pad(max_width, window);
-        let sidebar =
-            v_flex().w(px(190.)).flex_none().pl(px(side_pad)).pr_4().py_3().gap_1().border_r_1().border_color(theme.divider).children(
-                tabs.into_iter().map(|(t_id, label, icon)| {
-                    let on = t_id == tab;
-                    ListRow::new(icon, on)
-                        .child(IconSlot::new(icon).size(MD).color(if on { theme.on_accent } else { theme.accent }))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_tab(t_id, cx);
-                        }))
-                }),
-            );
+        let sidebar = v_flex()
+            .w(px(190.))
+            .flex_none()
+            .pl(px(side_pad))
+            .pr_4()
+            .py_3()
+            .gap_1()
+            .border_r_1()
+            .border_color(theme.colors.divider)
+            .children(tabs.into_iter().map(|(t_id, label, icon)| {
+                let on = t_id == tab;
+                ListRow::new(icon, on)
+                    .child(IconSlot::new(icon).size(MD).color(if on { theme.colors.on_accent } else { theme.colors.accent }))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_tab(t_id, cx);
+                    }))
+            }));
 
         let scroll = self.scroll.clone();
         let content = match tab {
@@ -416,7 +447,7 @@ impl Render for SettingsPage {
             .size_full()
             .flex()
             .justify_center()
-            .bg(theme.bg)
+            .bg(theme.colors.bg)
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(
                 div()

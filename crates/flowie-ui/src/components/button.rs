@@ -5,9 +5,9 @@ use gpui::{
     StyleRefinement, Window,
 };
 
-use crate::ui::icons::{icon, MD, SM};
+use crate::ui::icons::{icon, SM};
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, Theme, BTN_H, ICON_BTN_SIZE, R_MD, TEXT_BODY, TOOL_BTN_SIZE};
+use crate::ui::theme::{ActiveTheme, ControlSize, Theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Variant {
@@ -28,11 +28,11 @@ impl Variant {
     /// The label and icon color.
     pub fn fg(self, theme: Theme) -> Hsla {
         match self {
-            Variant::Primary => theme.on_accent,
-            Variant::Secondary => theme.text,
-            Variant::Link => theme.link,
-            Variant::Plain => theme.muted,
-            Variant::Destructive => theme.danger,
+            Variant::Primary => theme.colors.on_accent,
+            Variant::Secondary => theme.colors.text,
+            Variant::Link => theme.colors.link,
+            Variant::Plain => theme.colors.muted,
+            Variant::Destructive => theme.colors.danger,
         }
     }
 }
@@ -42,6 +42,7 @@ impl Variant {
 pub struct Button {
     id: ElementId,
     variant: Variant,
+    size: ControlSize,
     label: Option<SharedString>,
     icon: Option<&'static str>,
     children: Vec<AnyElement>,
@@ -55,6 +56,7 @@ impl Button {
         Self {
             id: id.into(),
             variant: Variant::Secondary,
+            size: ControlSize::Medium,
             label: None,
             icon: None,
             children: Vec::new(),
@@ -86,6 +88,12 @@ impl Button {
 
     pub fn variant(mut self, variant: Variant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    /// The rung on the control scale (height, padding and glyph follow it).
+    pub fn control_size(mut self, size: ControlSize) -> Self {
+        self.size = size;
         self
     }
 
@@ -125,7 +133,7 @@ impl ParentElement for Button {
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let fg = if self.disabled { theme.faint } else { self.variant.fg(theme) };
+        let fg = if self.disabled { theme.colors.faint } else { self.variant.fg(theme) };
         let px_pad = if matches!(self.variant, Variant::Primary | Variant::Secondary) { 12. } else { 8. };
 
         let mut base = div()
@@ -135,10 +143,10 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap_1()
-            .h(px(BTN_H))
-            .px(px(px_pad))
-            .rounded(px(R_MD))
-            .text_size(px(TEXT_BODY))
+            .h(theme.control.height(self.size))
+            .px(px(px_pad * theme.ui_scale))
+            .rounded(theme.radius.md)
+            .text_size(theme.font_size.body)
             .text_color(fg)
             .whitespace_nowrap()
             .when(!self.disabled, |d| d.cursor_pointer())
@@ -147,37 +155,36 @@ impl RenderOnce for Button {
         if !self.disabled {
             base = match self.variant {
                 Variant::Primary => base
-                    .bg(theme.accent)
+                    .bg(theme.colors.accent)
                     .shadow(theme.control_shadow())
-                    .hover(|s| s.bg(theme.accent.opacity(0.9)))
-                    .active(|s| s.bg(theme.accent.opacity(0.8))),
+                    .hover(|s| s.bg(theme.colors.accent.opacity(0.9)))
+                    .active(|s| s.bg(theme.colors.accent.opacity(0.8))),
                 Variant::Secondary => base
-                    .bg(theme.control_selected)
+                    .bg(theme.colors.control_selected)
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(theme.colors.border)
                     .shadow(theme.control_shadow())
-                    .hover(|s| s.bg(theme.control_selected.blend(theme.hover)))
-                    .active(|s| s.bg(theme.control_selected.blend(theme.pressed))),
-                _ => base.hover(|s| s.bg(theme.hover)).active(|s| s.bg(theme.pressed)),
+                    .hover(|s| s.bg(theme.colors.control_selected.blend(theme.colors.hover)))
+                    .active(|s| s.bg(theme.colors.control_selected.blend(theme.colors.pressed))),
+                _ => base.hover(|s| s.bg(theme.colors.hover)).active(|s| s.bg(theme.colors.pressed)),
             };
         }
 
         base.style().refine(&self.style);
 
-        base.when_some(self.icon, |d, name| d.child(icon(name, SM, fg)))
+        base.when_some(self.icon, |d, name| d.child(icon(name, SM * theme.ui_scale, fg)))
             .when_some(self.label, |d, label| d.child(label))
             .children(self.children)
             .when(!self.disabled, |d| d.when_some(self.on_click, |d, handler| d.on_click(handler)))
     }
 }
 
-/// Stateless square icon button (`RenderOnce`): 24px standard or 28px toolbar variant.
+/// Stateless square icon button (`RenderOnce`) sized by a `ControlSize` rung.
 #[derive(IntoElement)]
 pub struct IconButton {
     id: ElementId,
     icon: &'static str,
-    size: f32,
-    icon_size: f32,
+    size: ControlSize,
     color: Option<Hsla>,
     disabled: bool,
     style: StyleRefinement,
@@ -186,13 +193,12 @@ pub struct IconButton {
 }
 
 impl IconButton {
-    /// A square icon button: 24px with a 14px glyph.
+    /// A square icon button on the medium rung (24px with a 14px glyph at the default size).
     pub fn new(id: impl Into<ElementId>, icon: &'static str) -> Self {
         Self {
             id: id.into(),
             icon,
-            size: ICON_BTN_SIZE,
-            icon_size: 14.,
+            size: ControlSize::Medium,
             color: None,
             disabled: false,
             style: StyleRefinement::default(),
@@ -201,9 +207,14 @@ impl IconButton {
         }
     }
 
-    /// A toolbar button: 28px with a 16px glyph, matching the search field.
+    /// A toolbar button on the large rung (28px with a 16px glyph), matching the search field.
     pub fn tool(id: impl Into<ElementId>, icon: &'static str) -> Self {
-        Self { size: TOOL_BTN_SIZE, icon_size: MD, ..Self::new(id, icon) }
+        Self::new(id, icon).control_size(ControlSize::Large)
+    }
+
+    pub fn control_size(mut self, size: ControlSize) -> Self {
+        self.size = size;
+        self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
@@ -236,17 +247,17 @@ impl Styled for IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let color = if self.disabled { theme.faint } else { self.color.unwrap_or(theme.muted) };
+        let color = if self.disabled { theme.colors.faint } else { self.color.unwrap_or(theme.colors.muted) };
 
         let mut base = h_flex()
             .id(self.id)
             .flex_none()
-            .size(px(self.size))
+            .size(theme.control.height(self.size))
             .justify_center()
-            .rounded(px(R_MD))
-            .when(!self.disabled, |d| d.cursor_pointer().hover(|s| s.bg(theme.hover)).active(|s| s.bg(theme.pressed)))
+            .rounded(theme.radius.md)
+            .when(!self.disabled, |d| d.cursor_pointer().hover(|s| s.bg(theme.colors.hover)).active(|s| s.bg(theme.colors.pressed)))
             .when(self.disabled, |d| d.cursor_default())
-            .child(icon(self.icon, self.icon_size, color));
+            .child(icon(self.icon, f32::from(theme.control.icon(self.size)), color));
 
         base.style().refine(&self.style);
 

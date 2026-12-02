@@ -1,0 +1,23 @@
+{
+  "id": "paper",
+  "name": "Paper",
+  "appearance": "light",
+  "colors": {
+    "bg": "#f8f4ec",
+    "text": "#3b3024",
+    "accent": "#b4552d",
+    "elevated": "#fbf8f2",
+    "input_bg": "#f1ebdf",
+    "code_bg": "#efe7d8",
+    "red": "#c0392b",
+    "orange": "#c06514",
+    "yellow": "#a37d00",
+    "green": "#4f7a28",
+    "blue": "#2f6f9f",
+    "purple": "#8a4f9e",
+    "gray": "#8c8172",
+    "date": "#2f7a6b",
+    "mark": "#f2c94c66"
+  },
+  "radius": { "sm": 3, "md": 5, "lg": 8, "xl": 10 }
+}

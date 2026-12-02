@@ -3,7 +3,7 @@
 use gpui::{div, prelude::*, px, AnyElement, App, ClickEvent, ElementId, FontWeight, IntoElement, SharedString, StyleRefinement, Window};
 
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, R_MD, TEXT_BODY};
+use crate::ui::theme::{ActiveTheme, Radii};
 
 /// The track segmented items sit in (`RenderOnce`).
 #[derive(IntoElement, Default)]
@@ -33,8 +33,15 @@ impl ParentElement for Segmented {
 impl RenderOnce for Segmented {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut base =
-            div().self_start().flex().flex_wrap().p(px(1.)).gap(px(1.)).rounded(px(R_MD)).bg(theme.control_fill).text_size(px(TEXT_BODY));
+        let mut base = div()
+            .self_start()
+            .flex()
+            .flex_wrap()
+            .p(px(1.))
+            .gap(px(1.))
+            .rounded(theme.radius.md)
+            .bg(theme.colors.control_fill)
+            .text_size(theme.font_size.body);
         base.style().refine(&self.style);
         base.children(self.children)
     }
@@ -84,14 +91,14 @@ impl RenderOnce for Segment {
         let theme = cx.theme();
         let mut base = h_flex()
             .id(self.id)
-            .h(px(22.))
+            .h(theme.control.medium - px(2.))
             .px_3()
             .justify_center()
-            .rounded(px(R_MD - 1.))
+            .rounded(Radii::inner(theme.radius.md))
             .cursor_pointer()
-            .text_color(theme.text)
-            .when(self.selected, |d| d.bg(theme.control_selected).shadow(theme.control_shadow()).font_weight(FontWeight::MEDIUM))
-            .when(!self.selected, |d| d.hover(|s| s.bg(theme.hover)).active(|s| s.bg(theme.pressed)));
+            .text_color(theme.colors.text)
+            .when(self.selected, |d| d.bg(theme.colors.control_selected).shadow(theme.control_shadow()).font_weight(FontWeight::MEDIUM))
+            .when(!self.selected, |d| d.hover(|s| s.bg(theme.colors.hover)).active(|s| s.bg(theme.colors.pressed)));
         base.style().refine(&self.style);
         base.when_some(self.label, |d, label| d.child(label))
             .children(self.children)

@@ -9,8 +9,8 @@ use gpui::{
 use crate::components::controls::Shortcut;
 use crate::ui::icons::icon;
 use crate::ui::scrollbar::ScrollArea;
-use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, ROW_H, R_MD, TEXT_BODY, TEXT_XS};
+use crate::ui::styled::{h_flex, v_flex, StyledExt, Surface};
+use crate::ui::theme::ActiveTheme;
 
 pub const MENU_W: f32 = 240.;
 /// Rows show their hover through this group, so the icon and shortcut can
@@ -79,8 +79,14 @@ impl ParentElement for MenuCard {
 impl RenderOnce for MenuCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut card =
-            v_flex().id(self.id).occlude().w(px(MENU_W)).p(px(6.)).elevated_surface(&theme).text_size(px(TEXT_BODY)).text_color(theme.text);
+        let mut card = v_flex()
+            .id(self.id)
+            .occlude()
+            .w(px(MENU_W))
+            .p(px(6.))
+            .surface(&theme, Surface::Overlay)
+            .text_size(theme.font_size.body)
+            .text_color(theme.colors.text);
 
         card.style().refine(&self.style);
 
@@ -134,9 +140,12 @@ impl MenuItem {
 impl RenderOnce for MenuItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (fg, icon_fg, fill) =
-            if self.danger { (theme.danger, theme.danger, theme.danger) } else { (theme.text, theme.muted, theme.accent) };
-        let on = theme.on_accent;
+        let (fg, icon_fg, fill) = if self.danger {
+            (theme.colors.danger, theme.colors.danger, theme.colors.danger)
+        } else {
+            (theme.colors.text, theme.colors.muted, theme.colors.accent)
+        };
+        let on = theme.colors.on_accent;
 
         h_flex()
             .id(self.id)
@@ -144,8 +153,8 @@ impl RenderOnce for MenuItem {
             .flex_none()
             .gap_2()
             .px_2()
-            .h(px(ROW_H))
-            .rounded(px(R_MD))
+            .h(theme.control.row())
+            .rounded(theme.radius.md)
             .cursor_pointer()
             .text_color(fg)
             .hover(move |s| s.bg(fill).text_color(on))
@@ -157,7 +166,7 @@ impl RenderOnce for MenuItem {
                     .child(icon(self.icon_name, ICON, icon_fg).group_hover(ROW, move |s| s.text_color(on))),
             )
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(self.label))
-            .when_some(self.shortcut, |d, k| d.child(Shortcut::new(k, theme.muted.opacity(0.72)).hover_in(ROW, on.opacity(0.85))))
+            .when_some(self.shortcut, |d, k| d.child(Shortcut::new(k, theme.colors.muted.opacity(0.72)).hover_in(ROW, on.opacity(0.85))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when_some(self.on_click, |d, handler| d.on_click(handler))
     }
@@ -176,7 +185,7 @@ impl MenuSeparator {
 impl RenderOnce for MenuSeparator {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        div().flex_none().py(px(4.)).px_2().child(div().h(px(1.)).bg(theme.divider))
+        div().flex_none().py(px(4.)).px_2().child(div().h(px(1.)).bg(theme.colors.divider))
     }
 }
 
@@ -200,9 +209,9 @@ impl RenderOnce for MenuHeading {
             .px_2()
             .pt_1()
             .pb(px(2.))
-            .text_size(px(TEXT_XS))
+            .text_size(theme.font_size.xs)
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.muted)
+            .text_color(theme.colors.muted)
             .child(self.label)
     }
 }
@@ -247,11 +256,11 @@ impl RenderOnce for MenuCell {
             .id(self.id)
             .size(px(24.))
             .justify_center()
-            .rounded(px(R_MD))
+            .rounded(theme.radius.md)
             .cursor_pointer()
-            .when(self.selected, |d| d.bg(theme.row_selected))
-            .hover(|s| s.bg(theme.hover))
-            .active(|s| s.bg(theme.pressed))
+            .when(self.selected, |d| d.bg(theme.colors.row_selected))
+            .hover(|s| s.bg(theme.colors.hover))
+            .active(|s| s.bg(theme.colors.pressed))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         base.style().refine(&self.style);
         base.children(self.children).when_some(self.on_click, |d, handler| d.on_click(handler))

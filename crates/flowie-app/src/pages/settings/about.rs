@@ -9,7 +9,7 @@ use crate::pages::settings::SettingsPage;
 use crate::pages::PageEvent;
 use crate::platform;
 use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{ActiveTheme, R_LG};
+use crate::ui::theme::ActiveTheme;
 
 const ABOUT_BOX_W: f32 = 500.0;
 const ABOUT_PAD: f32 = 12.0;
@@ -47,7 +47,7 @@ impl SettingsPage {
                 .items_start()
                 .gap(px(ABOUT_GAP))
                 .py(px(3.))
-                .child(div().w(px(ABOUT_KEY_W)).flex_none().text_color(theme.muted).child(k))
+                .child(div().w(px(ABOUT_KEY_W)).flex_none().text_color(theme.colors.muted).child(k))
                 .child(div().flex_1().min_w_0().child(v))
         };
 
@@ -60,26 +60,34 @@ impl SettingsPage {
             .pt(px(28.))
             .pb_6()
             .px_6()
-            .child(v_flex().flex_none().size(px(64.)).rounded(px(15.)).bg(theme.accent).justify_center().gap(px(5.)).px(px(12.)).children(
-                [(0., 30.), (10., 22.), (10., 22.)].into_iter().map(|(indent, w)| {
-                    h_flex()
-                        .gap(px(4.))
-                        .pl(px(indent))
-                        .child(div().size(px(5.)).rounded_full().bg(theme.on_accent))
-                        .child(div().w(px(w)).h(px(4.)).rounded_full().bg(theme.on_accent.opacity(0.9)))
-                }),
-            ))
+            .child(
+                v_flex()
+                    .flex_none()
+                    .size(px(64.))
+                    .rounded(px(15.))
+                    .bg(theme.colors.accent)
+                    .justify_center()
+                    .gap(px(5.))
+                    .px(px(12.))
+                    .children([(0., 30.), (10., 22.), (10., 22.)].into_iter().map(|(indent, w)| {
+                        h_flex()
+                            .gap(px(4.))
+                            .pl(px(indent))
+                            .child(div().size(px(5.)).rounded_full().bg(theme.colors.on_accent))
+                            .child(div().w(px(w)).h(px(4.)).rounded_full().bg(theme.colors.on_accent.opacity(0.9)))
+                    })),
+            )
             .child(div().flex_none().pt_3().text_size(px(22.)).font_weight(FontWeight::BOLD).child("Flowie"))
-            .child(div().flex_none().text_color(theme.muted).child(version_label))
-            .child(div().flex_none().pt_2().pb_4().text_color(theme.muted).child(t!("settings.about.tagline")))
+            .child(div().flex_none().text_color(theme.colors.muted).child(version_label))
+            .child(div().flex_none().pt_2().pb_4().text_color(theme.colors.muted).child(t!("settings.about.tagline")))
             .child(
                 div()
                     .w_full()
                     .max_w(px(ABOUT_BOX_W))
                     .flex_none()
                     .p(px(ABOUT_PAD))
-                    .rounded(px(R_LG))
-                    .bg(theme.input_bg)
+                    .rounded(theme.radius.lg)
+                    .bg(theme.colors.input_bg)
                     .children(values.into_iter().map(|(k, v)| line(k, v))),
             )
             .child(

@@ -14,7 +14,7 @@ use crate::i18n::t;
 use crate::services::session::{ago, date_time, DocumentSession};
 use crate::ui::icons::{icon, SM};
 use crate::ui::styled::v_flex;
-use crate::ui::theme::{ActiveTheme, TEXT_XS};
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum ContextMenuEvent {
@@ -161,11 +161,11 @@ impl Render for BulletContextMenu {
         let kinds = block_kinds().enumerate().map(|(i, (k, icon_name, _))| {
             let on = same_kind && k == kind;
             let ids_k = ids.clone();
-            MenuCell::new(("bullet-menu-kind", i), on).child(icon(icon_name, SM, if on { theme.accent } else { theme.muted })).on_click(
-                cx.listener(move |_, _, _, cx| {
+            MenuCell::new(("bullet-menu-kind", i), on)
+                .child(icon(icon_name, SM, if on { theme.colors.accent } else { theme.colors.muted }))
+                .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(ContextMenuEvent::SetKind { ids: ids_k.clone(), kind: k });
-                }),
-            )
+                }))
         });
         c = c
             .child(MenuSeparator::new())
@@ -232,9 +232,9 @@ impl Render for BulletContextMenu {
                 v_flex()
                     .px_2()
                     .py_1()
-                    .text_size(px(TEXT_XS))
+                    .text_size(theme.font_size.xs)
                     .line_height(px(16.))
-                    .text_color(theme.muted)
+                    .text_color(theme.colors.muted)
                     .children(facts.into_iter().map(|f| div().child(f))),
             );
         }

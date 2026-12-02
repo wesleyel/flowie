@@ -1,8 +1,8 @@
 //! Layout primitives (`h_flex`, `v_flex`) and semantic style extension traits (`StyledExt`).
 
-use gpui::{div, px, Div, Styled};
+use gpui::{div, Div, Styled};
 
-use crate::ui::theme::{Theme, R_LG, R_MD, R_XL};
+use crate::ui::theme::{Elevation, Theme};
 
 /// Horizontal flex container with items vertically centered.
 pub fn h_flex() -> Div {
@@ -12,6 +12,19 @@ pub fn h_flex() -> Div {
 /// Vertical flex container.
 pub fn v_flex() -> Div {
     div().flex().flex_col()
+}
+
+/// The kinds of surface a panel can be. Each picks its fill, stroke, radius and
+/// elevation from the theme, so a theme that squares its corners or deepens its
+/// shadows restyles every panel of that kind at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    /// A bordered card on the page (import summary, previews).
+    Card,
+    /// A floating panel: menus, popovers, sheets.
+    Overlay,
+    /// Code and status blocks: a tinted fill, no stroke.
+    Code,
 }
 
 /// Semantic layout and surface helpers for any GPUI `Styled` element.
@@ -26,29 +39,26 @@ pub trait StyledExt: Styled + Sized {
         self.flex().flex_col()
     }
 
-    /// Standard bordered card container (`R_LG` radius, `input_bg` fill, `border` stroke).
-    fn card_surface(self, theme: &Theme) -> Self {
-        self.bg(theme.input_bg).border_1().border_color(theme.border).rounded(px(R_LG))
-    }
-
-    /// Floating elevated panel (`R_XL` radius, `bg` fill, `border` stroke, popover shadow).
-    fn elevated_surface(self, theme: &Theme) -> Self {
-        self.bg(theme.bg).border_1().border_color(theme.border).rounded(px(R_XL)).shadow(theme.popover_shadow())
-    }
-
-    /// Code / status surface (`R_MD` radius, `code_bg` fill).
-    fn code_surface(self, theme: &Theme) -> Self {
-        self.bg(theme.code_bg).rounded(px(R_MD))
+    /// Fill, stroke, corner radius and shadow for a kind of surface.
+    fn surface(self, theme: &Theme, kind: Surface) -> Self {
+        let c = &theme.colors;
+        match kind {
+            Surface::Card => self.bg(c.input_bg).border_1().border_color(c.border).rounded(theme.radius.lg),
+            Surface::Overlay => {
+                self.bg(c.elevated).border_1().border_color(c.border).rounded(theme.radius.xl).shadow(theme.shadow(Elevation::Overlay))
+            }
+            Surface::Code => self.bg(c.code_bg).rounded(theme.radius.md),
+        }
     }
 
     /// Bottom 1px divider in the active theme's divider color.
     fn divider_b(self, theme: &Theme) -> Self {
-        self.border_b_1().border_color(theme.divider)
+        self.border_b_1().border_color(theme.colors.divider)
     }
 
     /// Top 1px divider in the active theme's divider color.
     fn divider_t(self, theme: &Theme) -> Self {
-        self.border_t_1().border_color(theme.divider)
+        self.border_t_1().border_color(theme.colors.divider)
     }
 
     /// Single-line truncation with ellipsis inside a flex layout.

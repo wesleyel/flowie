@@ -17,8 +17,8 @@ use crate::i18n::t;
 use crate::services::file_service::PreparedPackage;
 use crate::services::session::{date_time, DocumentSession};
 use crate::share::size_label;
-use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, R_MD, TEXT_CAPTION};
+use crate::ui::styled::{h_flex, v_flex, StyledExt, Surface};
+use crate::ui::theme::ActiveTheme;
 
 const CONFLICTS_SHOWN: usize = 6;
 const PREVIEW_LINES: usize = 8;
@@ -254,16 +254,18 @@ impl PackageImportModal {
                 .items_start()
                 .gap_2()
                 .pl(px(*depth as f32 * 16.))
-                .child(div().flex_none().mt(px(9.)).size(px(4.)).rounded_full().bg(theme.faint))
+                .child(div().flex_none().mt(px(9.)).size(px(4.)).rounded_full().bg(theme.colors.faint))
                 .child(div().truncate_line().child(text.clone()))
         });
         v_flex()
             .gap(px(2.))
             .p_3()
-            .card_surface(&theme)
-            .rounded(px(R_MD))
+            .surface(&theme, Surface::Card)
+            .rounded(theme.radius.md)
             .children(lines)
-            .when(self.more > 0, |d| d.child(div().pl(px(12.)).text_color(theme.muted).child(t!("package.import.more", count = self.more))))
+            .when(self.more > 0, |d| {
+                d.child(div().pl(px(12.)).text_color(theme.colors.muted).child(t!("package.import.more", count = self.more)))
+            })
             .into_any_element()
     }
 
@@ -298,14 +300,14 @@ impl PackageImportModal {
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(div().w(px(56.)).flex_none().text_color(theme.muted).child(t!("package.update.mine")))
+                                .child(div().w(px(56.)).flex_none().text_color(theme.colors.muted).child(t!("package.update.mine")))
                                 .child(div().min_w_0().child(mine)),
                         )
                         .child(
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(div().w(px(56.)).flex_none().text_color(theme.muted).child(t!("package.update.theirs")))
+                                .child(div().w(px(56.)).flex_none().text_color(theme.colors.muted).child(t!("package.update.theirs")))
                                 .child(div().min_w_0().child(theirs)),
                         )
                         .child(Segmented::new().child(choice(t!("package.update.keep_mine"), !theirs_on, false)).child(choice(
@@ -320,13 +322,13 @@ impl PackageImportModal {
         v_flex()
             .gap_1()
             .p_3()
-            .rounded(px(R_MD))
+            .rounded(theme.radius.md)
             .border_1()
-            .border_color(theme.border)
-            .text_size(px(TEXT_CAPTION))
-            .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.text).child(t!("package.update.conflicts_heading")))
+            .border_color(theme.colors.border)
+            .text_size(theme.font_size.caption)
+            .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.colors.text).child(t!("package.update.conflicts_heading")))
             .children(rows)
-            .when(more > 0, |d| d.child(div().text_color(theme.muted).child(t!("package.update.more_conflicts", count = more))))
+            .when(more > 0, |d| d.child(div().text_color(theme.colors.muted).child(t!("package.update.more_conflicts", count = more))))
             .into_any_element()
     }
 
@@ -373,10 +375,10 @@ impl Render for PackageImportModal {
         let (keep, has_completed, already) = (self.keep_completion, self.has_completed, self.comparison.already);
         let update = self.comparison.update.as_ref();
 
-        let description = (!m.description.trim().is_empty()).then(|| div().text_color(theme.text).child(m.description.clone()));
+        let description = (!m.description.trim().is_empty()).then(|| div().text_color(theme.colors.text).child(m.description.clone()));
         let put_in = h_flex()
             .gap_2()
-            .child(div().text_color(theme.muted).child(t!("package.import.put_in")))
+            .child(div().text_color(theme.colors.muted).child(t!("package.import.put_in")))
             .child(div().font_weight(FontWeight::MEDIUM).child(parent_label))
             .child(
                 Button::link("package-put-in", t!("package.import.change"))
@@ -396,7 +398,7 @@ impl Render for PackageImportModal {
                 ),
                 None => t!("package.import.already").to_string(),
             };
-            div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(text)
+            div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(text)
         });
         let conflicts = update.filter(|plan| !plan.conflicts.is_empty()).map(|plan| self.render_conflicts(plan, cx));
         let preview = self.render_preview(cx);

@@ -1,12 +1,12 @@
 //! Floating surfaces (`RenderOnce`): `Popover`, `Scrim`, and `Sheet`.
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, StyleRefinement,
+    div, prelude::*, AnyElement, App, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, StyleRefinement,
     Window,
 };
 
-use crate::ui::styled::StyledExt;
-use crate::ui::theme::{ActiveTheme, TEXT_BODY};
+use crate::ui::styled::{StyledExt, Surface};
+use crate::ui::theme::ActiveTheme;
 
 /// A popover or floating panel (`RenderOnce`: calendar, link popover, inline completion).
 #[derive(IntoElement)]
@@ -62,7 +62,8 @@ impl ParentElement for Popover {
 impl RenderOnce for Popover {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut base = div().id(self.id).occlude().elevated_surface(&theme).text_size(px(TEXT_BODY)).text_color(theme.text);
+        let mut base =
+            div().id(self.id).occlude().surface(&theme, Surface::Overlay).text_size(theme.font_size.body).text_color(theme.colors.text);
 
         base.style().refine(&self.style);
 
@@ -119,7 +120,7 @@ impl ParentElement for Scrim {
 impl RenderOnce for Scrim {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut base = div().absolute().inset_0().flex().justify_center().bg(theme.scrim).occlude();
+        let mut base = div().absolute().inset_0().flex().justify_center().bg(theme.colors.scrim).occlude();
         base.style().refine(&self.style);
         base.when_some(self.focus, |d, f| d.track_focus(&f))
             .when_some(self.on_left_mouse_down, |d, h| d.on_mouse_down(MouseButton::Left, h))
@@ -173,9 +174,9 @@ impl RenderOnce for Sheet {
             .id(self.id)
             .occlude()
             .overflow_hidden()
-            .elevated_surface(&theme)
-            .text_size(px(TEXT_BODY))
-            .text_color(theme.text)
+            .surface(&theme, Surface::Overlay)
+            .text_size(theme.font_size.body)
+            .text_color(theme.colors.text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         base.style().refine(&self.style);

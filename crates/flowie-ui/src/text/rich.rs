@@ -42,12 +42,17 @@ pub struct Style<'a> {
     pub code: bool,
 }
 
-fn code_font() -> Font {
-    gpui::font(crate::platform::MONO_FONT)
+fn code_font(theme: &Theme) -> Font {
+    gpui::font(theme.fonts.mono)
 }
 
-fn inline_code_font() -> Font {
-    gpui::font(crate::platform::INLINE_CODE_FONT)
+/// Inline code keeps the platform's lighter inline face unless the user picked a code font.
+fn inline_code_font(theme: &Theme) -> Font {
+    if theme.fonts.mono == crate::platform::MONO_FONT {
+        gpui::font(crate::platform::INLINE_CODE_FONT)
+    } else {
+        gpui::font(theme.fonts.mono)
+    }
 }
 
 struct Builder<'a> {
@@ -89,7 +94,7 @@ impl<'a> Builder<'a> {
             let mut run = template.clone();
             run.len = e - s;
             if hit {
-                run.background_color = Some(self.style.theme.search_hit);
+                run.background_color = Some(self.style.theme.colors.search_hit);
             }
             self.runs.push(run);
         }
@@ -117,14 +122,14 @@ fn template(style: &Style, run: &markup::Run) -> TextRun {
         font.style = FontStyle::Italic;
     }
     let color = match run.color {
-        Some(c) if !style.completed => style.theme.colors[c as usize % 7],
+        Some(c) if !style.completed => style.theme.colors.palette()[c as usize % 7],
         _ => style.color,
     };
     TextRun {
         len: 0,
         font,
         color,
-        background_color: run.highlight.then_some(style.theme.mark),
+        background_color: run.highlight.then_some(style.theme.colors.mark),
         underline: None,
         strikethrough: (strike || style.completed).then(|| StrikethroughStyle { thickness: gpui::px(1.), color: Some(style.color) }),
     }
@@ -270,7 +275,7 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
                 color: None,
             },
         );
-        t.font = code_font();
+        t.font = code_font(style.theme);
         b.push(0..raw.len(), &t, None);
         b.flush_text();
         if b.pieces.is_empty() && edit {
@@ -286,19 +291,19 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
             Kind::Marker => {
                 let link_syntax = hidden_links.iter().any(|(l, _)| l.start <= run.range.start && run.range.end <= l.end);
                 if edit && !link_syntax {
-                    t.color = theme.marker;
+                    t.color = theme.colors.marker;
                     b.push(run.range, &t, None);
                 }
             }
             Kind::Code => {
-                t.font = inline_code_font();
-                t.background_color = Some(theme.code_bg);
+                t.font = inline_code_font(style.theme);
+                t.background_color = Some(theme.colors.code_bg);
                 b.push(run.range, &t, None);
             }
             Kind::Math { source, display } => {
                 if edit {
-                    t.font = code_font();
-                    t.color = theme.accent;
+                    t.font = code_font(style.theme);
+                    t.color = theme.colors.accent;
                     b.push(run.range.clone(), &t, None);
                 } else {
                     b.flush_text();
@@ -306,15 +311,15 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
                 }
             }
             Kind::Link { url } => {
-                t.color = theme.link;
+                t.color = theme.colors.link;
                 let internal = url.strip_prefix("flowie:").and_then(|id| id.parse::<flowie_core::NodeId>().ok());
                 t.underline = Some(UnderlineStyle {
                     thickness: gpui::px(1.),
-                    color: Some(theme.link.opacity(if internal.is_some() { 0.0 } else { 0.4 })),
+                    color: Some(theme.colors.link.opacity(if internal.is_some() { 0.0 } else { 0.4 })),
                     wavy: false,
                 });
                 if internal.is_some() {
-                    t.background_color = Some(theme.link.opacity(0.08));
+                    t.background_color = Some(theme.colors.link.opacity(0.08));
                 }
                 let click = match internal {
                     Some(id) => Click::Node(id),
@@ -323,14 +328,14 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
                 b.push(run.range, &t, Some(click));
             }
             Kind::Date => {
-                t.color = theme.date;
-                t.background_color = Some(theme.date_bg);
+                t.color = theme.colors.date;
+                t.background_color = Some(theme.colors.date_bg);
                 let d = raw[run.range.clone()].to_string();
                 b.push(run.range, &t, Some(Click::Date(d)));
             }
             Kind::Tag | Kind::Mention => {
-                t.color = theme.tag;
-                t.background_color = Some(theme.tag_bg);
+                t.color = theme.colors.tag;
+                t.background_color = Some(theme.colors.tag_bg);
                 let tag = raw[run.range.clone()].to_string();
                 b.push(run.range, &t, Some(Click::Tag(tag)));
             }

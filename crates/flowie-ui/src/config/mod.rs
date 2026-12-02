@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::command_schema::{BindingTarget, KeybindingRule, TriggerChord};
 use crate::i18n::{self, t};
 use crate::platform::{Os, PlatformHost};
+use crate::ui::theme::ThemeOptions;
 
 /// Base line height for normal outline rows (reused by `LineSpacing`).
 pub const BASE_LINE_H: f32 = 24.0;
@@ -30,6 +31,58 @@ impl ThemeMode {
             Self::System => None,
             Self::Light => Some(false),
             Self::Dark => Some(true),
+        }
+    }
+}
+
+/// Font families (empty = the theme's or the platform's) and base sizes (0 = default).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FontConfig {
+    pub ui: String,
+    pub content: String,
+    pub mono: String,
+    pub ui_size: u8,
+    pub content_size: u8,
+}
+
+/// Which of the three font slots a setting refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontRole {
+    /// Menus, sidebars, settings and other chrome.
+    Ui,
+    /// Outline text and notes.
+    Content,
+    /// Code blocks and inline code.
+    Mono,
+}
+
+impl FontRole {
+    pub const ALL: [FontRole; 3] = [FontRole::Ui, FontRole::Content, FontRole::Mono];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            FontRole::Ui => "ui",
+            FontRole::Content => "content",
+            FontRole::Mono => "mono",
+        }
+    }
+}
+
+impl FontConfig {
+    pub fn family(&self, role: FontRole) -> &str {
+        match role {
+            FontRole::Ui => &self.ui,
+            FontRole::Content => &self.content,
+            FontRole::Mono => &self.mono,
+        }
+    }
+
+    pub fn set_family(&mut self, role: FontRole, family: String) {
+        match role {
+            FontRole::Ui => self.ui = family,
+            FontRole::Content => self.content = family,
+            FontRole::Mono => self.mono = family,
         }
     }
 }
@@ -248,7 +301,16 @@ impl SyncConfig {
 #[serde(default)]
 pub struct AppConfig {
     pub theme: ThemeMode,
+    /// Theme ids used in light and dark appearance (empty = the built-in default).
+    pub light_theme: String,
+    pub dark_theme: String,
+    /// Empty keeps the theme's own accent.
     pub accent: String,
+    pub fonts: FontConfig,
+    /// User theme files (see docs/dev/ui-framework.md); kept as JSON so an entry the
+    /// registry rejects is still saved untouched.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<serde_json::Value>,
     /// Unified rule list for keybindings, unbinds, macros, and script bindings.
     pub bindings: Vec<KeybindingRule>,
     /// Legacy `settings.json` shortcut dictionary, accepted on read and migrated into `bindings`.
@@ -272,7 +334,11 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::default(),
+            light_theme: String::new(),
+            dark_theme: String::new(),
             accent: String::new(),
+            fonts: FontConfig::default(),
+            themes: Vec::new(),
             bindings: Vec::new(),
             keys: HashMap::new(),
             author: Author::default(),
@@ -406,6 +472,31 @@ impl AppConfig {
         map
     }
 
+    /// Whether the window should be dark, from the theme mode (`FLOWIE_THEME` overrides
+    /// the system appearance, for screenshots).
+    pub fn is_dark(&self, appearance: gpui::WindowAppearance) -> bool {
+        self.theme.forced_dark().unwrap_or_else(|| match std::env::var("FLOWIE_THEME").as_deref() {
+            Ok("dark") => true,
+            Ok("light") => false,
+            _ => matches!(appearance, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark),
+        })
+    }
+
+    /// The theme choices as plain data for `ThemeRegistry::resolve`.
+    pub fn theme_options(&self, appearance: gpui::WindowAppearance) -> ThemeOptions<'_> {
+        let dark = self.is_dark(appearance);
+        ThemeOptions {
+            theme: if dark { &self.dark_theme } else { &self.light_theme },
+            dark,
+            accent: &self.accent,
+            ui_font: &self.fonts.ui,
+            content_font: &self.fonts.content,
+            mono_font: &self.fonts.mono,
+            ui_size: self.fonts.ui_size,
+            content_size: self.fonts.content_size,
+        }
+    }
+
     pub fn author_name(&self, host: &dyn PlatformHost) -> String {
         let name = self.author.name.trim();
         if name.is_empty() {
@@ -507,10 +598,17 @@ impl ConfigStore {
     }
 
     fn emit_diff(&self, prev: &AppConfig, persist: bool, cx: &mut Context<Self>) {
-        let theme = prev.theme != self.config.theme || prev.accent != self.config.accent;
+        let fonts = prev.fonts != self.config.fonts;
+        let theme = prev.theme != self.config.theme
+            || prev.accent != self.config.accent
+            || prev.light_theme != self.config.light_theme
+            || prev.dark_theme != self.config.dark_theme
+            || prev.themes != self.config.themes
+            || fonts;
         let language = prev.language != self.config.language;
         let bindings = prev.bindings != self.config.bindings || language;
-        let layout = prev.content_width != self.config.content_width || prev.line_spacing != self.config.line_spacing;
+        // Fonts change row heights, so they relayout the outline too.
+        let layout = prev.content_width != self.config.content_width || prev.line_spacing != self.config.line_spacing || fonts;
         let sync = prev.sync != self.config.sync;
         let agent = prev.agent != self.config.agent || prev.agent_follow_edits != self.config.agent_follow_edits;
         if language {
@@ -566,6 +664,23 @@ mod tests {
                 assert_eq!(decide_close(os, action, false), CloseDecision::Quit);
             }
         }
+    }
+
+    #[test]
+    fn appearance_settings_default_and_round_trip() {
+        let cfg = AppConfig::from_json_str("{}").unwrap();
+        assert_eq!(cfg.fonts, FontConfig::default());
+        assert!(cfg.themes.is_empty());
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("\"themes\""));
+
+        let raw = r#"{"theme":"dark","dark_theme":"midnight","fonts":{"content":"Georgia","content_size":18},"themes":[{"id":"x"}]}"#;
+        let cfg = AppConfig::from_json_str(raw).unwrap();
+        let opts = cfg.theme_options(gpui::WindowAppearance::Light);
+        assert!(opts.dark);
+        assert_eq!(opts.theme, "midnight");
+        assert_eq!((opts.content_font, opts.content_size, opts.ui_size), ("Georgia", 18, 0));
+        let again = AppConfig::from_json_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(again, cfg);
     }
 
     #[test]

@@ -11,11 +11,11 @@ use gpui::{
 };
 
 use crate::i18n::t;
-use crate::pages::{row_metrics_with, PageEvent, FONT_SIZE, NOTE_FONT_SIZE, NOTE_LINE_H};
+use crate::pages::{note_metrics, row_metrics_with, PageEvent};
 use crate::platform;
 use crate::text::editor::{caret_index_for_position, paint_selection};
 use crate::text::rich::{self, Click, Piece, Style};
-use crate::ui::theme::{ActiveTheme, UI_FONT};
+use crate::ui::theme::ActiveTheme;
 
 use super::popover::PopoverKind;
 use super::{NodePage, Target};
@@ -25,8 +25,9 @@ const MATH_SCALE: f32 = 1.1;
 impl NodePage {
     fn base_style(&self, window: &Window, completed: bool, cx: &App) -> (gpui::Font, Hsla) {
         let theme = cx.theme();
-        let font = window.text_style().font();
-        let color = if completed { theme.muted } else { theme.text };
+        let mut font = window.text_style().font();
+        font.family = theme.fonts.content.into();
+        let color = if completed { theme.colors.muted } else { theme.colors.text };
         (font, color)
     }
 
@@ -52,12 +53,12 @@ impl NodePage {
             font.weight = FontWeight::BOLD;
         }
         if note || (kind == BlockKind::Quote && !completed) {
-            color = theme.muted;
+            color = theme.colors.muted;
         }
         let (font_size, line_h) = if note {
-            (NOTE_FONT_SIZE, spacing.scale_line_h(NOTE_LINE_H))
+            note_metrics(spacing, &theme.content)
         } else {
-            let (fs, lh, _) = row_metrics_with(kind, spacing);
+            let (fs, lh, _) = row_metrics_with(kind, spacing, &theme.content);
             (fs, lh)
         };
         let editing = self.edit.as_ref().is_some_and(|e| e.target == target);
@@ -71,7 +72,7 @@ impl NodePage {
                 Some(Piece::Text { text, runs, .. }) => (text, runs),
                 _ => (String::new(), Vec::new()),
             };
-            let editor = self.editor_element(text, runs, theme.caret, theme.selection, cx);
+            let editor = self.editor_element(text, runs, theme.colors.caret, theme.colors.selection, cx);
             let formulas: Vec<(String, bool)> = if code {
                 Vec::new()
             } else {
@@ -90,16 +91,14 @@ impl NodePage {
                     .px_2()
                     .py(px(4.))
                     .rounded_md()
-                    .bg(theme.code_bg)
+                    .bg(theme.colors.code_bg)
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_4()
-                    .children(
-                        formulas
-                            .into_iter()
-                            .map(|(src, display)| math(src, display).font_size(px(FONT_SIZE * MATH_SCALE)).color(theme.text)),
-                    )
+                    .children(formulas.into_iter().map(|(src, display)| {
+                        math(src, display).font_size(px(theme.content.body.size * MATH_SCALE)).color(theme.colors.text)
+                    }))
             });
             return self.editor_mouse(cx).child(editor).children(preview).into_any_element();
         }
@@ -389,7 +388,7 @@ impl NodePage {
         let (shown, runs) = if text.is_empty() {
             let mut run = runs.first().cloned().unwrap_or_else(|| TextRun {
                 len: 0,
-                font: gpui::font(UI_FONT),
+                font: gpui::font(cx.theme().fonts.content),
                 color: caret_color,
                 background_color: None,
                 underline: None,

@@ -9,7 +9,7 @@ use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::platform;
 use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, TEXT_XS};
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Copy)]
 pub(super) struct Recording {
@@ -92,9 +92,9 @@ impl SettingsPage {
                             .id(SharedString::from(format!("key-{id}-{index}")))
                             .cursor_pointer()
                             .child(Keycap::new(if active { t!("settings.shortcuts.press_keys") } else { key }).border_color(if active {
-                                Some(theme.accent)
+                                Some(theme.colors.accent)
                             } else if conflict {
-                                Some(theme.danger.opacity(0.6))
+                                Some(theme.colors.danger.opacity(0.6))
                             } else {
                                 None
                             }))
@@ -129,10 +129,15 @@ impl SettingsPage {
                         .px_2()
                         .min_h(px(30.))
                         .py_1()
-                        .when(is_rec, |d| d.bg(theme.row_selected))
+                        .when(is_rec, |d| d.bg(theme.colors.row_selected))
                         .child(div().flex_1().min_w_0().child(row.label()))
                         .when(conflict && !is_rec, |d| {
-                            d.child(div().text_size(px(TEXT_XS)).text_color(theme.danger).child(t!("settings.shortcuts.conflict")))
+                            d.child(
+                                div()
+                                    .text_size(theme.font_size.xs)
+                                    .text_color(theme.colors.danger)
+                                    .child(t!("settings.shortcuts.conflict")),
+                            )
                         })
                         .child(div().flex().flex_wrap().justify_end().max_w(gpui::relative(0.6)).gap_1().children(chips))
                         .child(
@@ -142,7 +147,8 @@ impl SettingsPage {
                                 .size(px(24.))
                                 .when(custom, |d| {
                                     d.child(
-                                        IconButton::new(SharedString::from(format!("reset-icon-{id}")), "rotate-ccw").color(theme.muted),
+                                        IconButton::new(SharedString::from(format!("reset-icon-{id}")), "rotate-ccw")
+                                            .color(theme.colors.muted),
                                     )
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -163,7 +169,12 @@ impl SettingsPage {
 
         if sections.is_empty() {
             sections.push(
-                div().px_2().py_4().text_color(theme.muted).child(t!("settings.shortcuts.no_match", query = query)).into_any_element(),
+                div()
+                    .px_2()
+                    .py_4()
+                    .text_color(theme.colors.muted)
+                    .child(t!("settings.shortcuts.no_match", query = query))
+                    .into_any_element(),
             );
         }
 

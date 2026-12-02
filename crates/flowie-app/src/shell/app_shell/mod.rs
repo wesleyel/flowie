@@ -39,7 +39,7 @@ use crate::shell::page_host::PageHost;
 use crate::shell::window::{Place, WindowState};
 use crate::tutorial::insert_tutorial;
 use crate::ui::styled::v_flex;
-use crate::ui::theme::{set_active_theme, Theme, UI_FONT};
+use crate::ui::theme::{set_active_theme, ThemeRegistry};
 
 enum PendingWindowOp {
     Navigate(ShellRoute),
@@ -151,6 +151,7 @@ impl AppShell {
         let file_service = cx.new(|cx| FileService::new(config_path, db_path.clone(), config.clone(), save_status_rx, cx));
 
         let initial_cfg = config.read(cx).config().clone();
+        ThemeRegistry::with_custom(&initial_cfg.themes).install(cx);
         session.update(cx, |s, _| {
             if s.ws.writer.is_some() && s.ws.tree.children(ROOT).is_empty() {
                 let _ = insert_tutorial(s, &initial_cfg, 0);
@@ -293,10 +294,9 @@ impl Render for AppShell {
         self.flush_pending_window_ops(window, cx);
         self.sync_window_title_and_menus(window, cx);
 
-        let base_theme = {
-            let cfg = self.config.read(cx).config();
-            Theme::build(window.appearance(), cfg.theme.forced_dark(), &cfg.accent)
-        };
+        let base_theme = ThemeRegistry::global(cx).resolve(&self.config.read(cx).config().theme_options(window.appearance()));
+        // Rem-based spacing follows the interface size, like zooming a web page.
+        window.set_rem_size(base_theme.rem_size());
         let theme = self.page_host.read(cx).resolve_theme(base_theme, cx);
         set_active_theme(theme, cx);
 
@@ -310,8 +310,13 @@ impl Render for AppShell {
         let key_ctx = self.build_key_context(cx);
 
         let plat = platform::host(cx);
-        let frame_style =
-            WindowFrameStyle { dark: theme.dark, bg: theme.bg, border: theme.border, divider: theme.divider, text: theme.text };
+        let frame_style = WindowFrameStyle {
+            dark: theme.dark,
+            bg: theme.colors.bg,
+            border: theme.colors.border,
+            divider: theme.colors.divider,
+            text: theme.colors.text,
+        };
 
         let content = v_flex()
             .key_context(key_ctx)
@@ -328,11 +333,11 @@ impl Render for AppShell {
                     this.handle_global_mouse_nav(ev.button, window, cx);
                 }),
             )
-            .font_family(UI_FONT)
+            .font_family(theme.fonts.ui)
             .relative()
             .size_full()
-            .bg(theme.bg)
-            .text_color(theme.text)
+            .bg(theme.colors.bg)
+            .text_color(theme.colors.text)
             .when_some(menu_bar, |this, bar| this.child(bar))
             .when_some(self.load_error.as_ref(), |this, err| this.child(Banner::danger(err.clone())))
             .when_some(self.save_error.as_ref(), |this, err| this.child(self.render_save_banner(err, cx)))

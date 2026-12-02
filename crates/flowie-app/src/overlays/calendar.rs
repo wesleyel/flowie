@@ -15,7 +15,7 @@ use crate::i18n::t;
 use crate::platform;
 use crate::services::session::DocumentSession;
 use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{ActiveTheme, R_MD, TEXT_XS};
+use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum CalendarEvent {
@@ -118,13 +118,13 @@ impl Render for CalendarOverlay {
                     .size(px(36.))
                     .items_center()
                     .justify_center()
-                    .rounded(px(R_MD))
+                    .rounded(theme.radius.md)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.hover))
-                    .when(is_today, |s| s.bg(theme.row_selected).font_weight(FontWeight::BOLD))
-                    .when(has_page, |s| s.border_1().border_color(theme.accent.opacity(0.6)))
+                    .hover(|s| s.bg(theme.colors.hover))
+                    .when(is_today, |s| s.bg(theme.colors.row_selected).font_weight(FontWeight::BOLD))
+                    .when(has_page, |s| s.border_1().border_color(theme.colors.accent.opacity(0.6)))
                     .child(d.to_string())
-                    .child(div().size(px(4.)).rounded_full().when(count > 0, |s| s.bg(theme.accent)))
+                    .child(div().size(px(4.)).rounded_full().when(count > 0, |s| s.bg(theme.colors.accent)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
@@ -150,10 +150,10 @@ impl Render for CalendarOverlay {
             t!("calendar.weekday.sun"),
         ]
         .into_iter()
-        .map(|w| div().w(px(36.)).flex().justify_center().text_size(px(TEXT_XS)).text_color(theme.muted).child(w));
+        .map(|w| div().w(px(36.)).flex().justify_center().text_size(theme.font_size.xs).text_color(theme.colors.muted).child(w));
 
         let nav = |icon: &'static str, delta: i32, cx: &mut Context<Self>| {
-            IconButton::new(icon, icon).color(theme.muted).on_left_mouse_down(cx.listener(move |this, _, _, cx| {
+            IconButton::new(icon, icon).color(theme.colors.muted).on_left_mouse_down(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.shift_month(delta, cx);
             }))
@@ -194,8 +194,8 @@ impl Render for CalendarOverlay {
                     .child(
                         div()
                             .pt_2()
-                            .text_size(px(TEXT_XS))
-                            .text_color(theme.muted)
+                            .text_size(theme.font_size.xs)
+                            .text_color(theme.colors.muted)
                             .child(t!("calendar.hint", alt = platform::modifier_name("alt"))),
                     ),
             )

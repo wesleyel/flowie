@@ -9,8 +9,8 @@ use crate::pages::PageEvent;
 use crate::platform;
 use crate::services::sync::SyncTone;
 use crate::ui::icons::{icon, MD};
-use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, R_LG, TEXT_CAPTION};
+use crate::ui::styled::{h_flex, v_flex, StyledExt, Surface};
+use crate::ui::theme::ActiveTheme;
 
 impl SettingsPage {
     pub(super) fn render_sync(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -57,7 +57,7 @@ impl SettingsPage {
             .pt_3()
             .pb_6()
             .child(h_flex().gap_2().pb_1().child(PageTitle::new(t!("settings.sync.title"))).child(Badge::new(t!("settings.sync.beta"))))
-            .child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).pb_3().child(t!("settings.sync.intro")))
+            .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).pb_3().child(t!("settings.sync.intro")))
             .child(v_flex().gap_3().pb_3().child(toggle).child(status))
             .when(on && !icloud, |d| {
                 d.child(
@@ -94,9 +94,9 @@ impl SettingsPage {
         let theme = cx.theme();
         let status = self.session.read(cx).sync_status(sync_cfg);
         let color = match status.tone {
-            SyncTone::Idle => theme.muted,
-            SyncTone::Active => theme.accent,
-            SyncTone::Problem => theme.danger,
+            SyncTone::Idle => theme.colors.muted,
+            SyncTone::Active => theme.colors.accent,
+            SyncTone::Problem => theme.colors.danger,
         };
         div()
             .flex()
@@ -104,8 +104,8 @@ impl SettingsPage {
             .gap_3()
             .px_3()
             .py_2p5()
-            .code_surface(&theme)
-            .rounded(px(R_LG))
+            .surface(&theme, Surface::Code)
+            .rounded(theme.radius.lg)
             .child(h_flex().flex_none().h(px(20.)).child(icon(status.icon, MD, color)))
             .child(
                 v_flex()
@@ -120,14 +120,16 @@ impl SettingsPage {
                             .child(
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if status.tone == SyncTone::Problem { theme.danger } else { theme.text })
+                                    .text_color(if status.tone == SyncTone::Problem { theme.colors.danger } else { theme.colors.text })
                                     .child(status.title),
                             )
                             .when_some(status.time, |d, time| {
-                                d.child(div().flex_none().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(time))
+                                d.child(div().flex_none().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(time))
                             }),
                     )
-                    .when_some(status.detail, |d, detail| d.child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(detail))),
+                    .when_some(status.detail, |d, detail| {
+                        d.child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(detail))
+                    }),
             )
             .into_any_element()
     }
@@ -157,7 +159,7 @@ impl SettingsPage {
                     .gap_1()
                     .py_2()
                     .divider_t(&theme)
-                    .child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).child(format!("{whose} · {when}")))
+                    .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(format!("{whose} · {when}")))
                     .child(CodeBlock::new().child(excerpt_long(&copy.value)))
                     .child(
                         div()
@@ -182,7 +184,7 @@ impl SettingsPage {
                 .pt_3()
                 .divider_t(&theme)
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(t!("settings.sync.lost.label")))
-                .child(div().text_size(px(TEXT_CAPTION)).text_color(theme.muted).pb_1().child(t!("settings.sync.lost.hint")))
+                .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).pb_1().child(t!("settings.sync.lost.hint")))
                 .children(rows)
                 .into_any_element(),
         )

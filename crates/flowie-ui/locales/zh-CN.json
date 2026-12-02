@@ -211,21 +211,60 @@
     "appearance": {
       "title": "外观",
       "theme": {
-        "label": "主题",
+        "label": "外观模式",
         "hint": "跟随 {os}，或始终使用浅色或深色。",
         "system": "跟随系统",
         "light": "浅色",
         "dark": "深色"
       },
+      "light_theme": {
+        "label": "浅色主题"
+      },
+      "dark_theme": {
+        "label": "深色主题"
+      },
+      "custom_themes": {
+        "hint": "可在 settings.json 的 \"themes\" 中添加自定义主题。",
+        "errors": "有些自定义主题无法加载："
+      },
       "accent": {
         "label": "强调色",
-        "hint": "光标、选区、链接和高亮。",
+        "hint": "光标、选区、链接和高亮。选“主题色”则使用主题自带的颜色。",
+        "theme": "主题色",
         "blue": "蓝色",
         "purple": "紫色",
         "green": "绿色",
         "orange": "橙色",
         "pink": "粉色",
         "graphite": "石墨色"
+      },
+      "font": {
+        "ui": {
+          "label": "界面字体",
+          "hint": "菜单、侧栏和设置。"
+        },
+        "content": {
+          "label": "大纲字体",
+          "hint": "条目、标题和备注。"
+        },
+        "mono": {
+          "label": "代码字体"
+        },
+        "default": "默认",
+        "system": "系统",
+        "search": "搜索字体",
+        "none": "没有匹配的字体"
+      },
+      "size": {
+        "ui": {
+          "label": "界面字号",
+          "hint": "整个应用的文字和控件。"
+        },
+        "content": {
+          "label": "大纲字号",
+          "hint": "正文字号，标题和备注随之缩放。"
+        },
+        "reset": "恢复默认"
       },
       "language": {
         "label": "语言",

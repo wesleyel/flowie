@@ -618,7 +618,9 @@ impl DocumentSession {
 
     /// Plain text and note of a node ("Untitled" for an empty text).
     pub fn plain_text_and_note(&self, id: NodeId) -> (String, String) {
-        let src = self.ws.tree.node(self.ws.tree.source(id));
+        let Some(src) = self.ws.tree.record(self.ws.tree.source(id)) else {
+            return (t!("common.untitled").into(), String::new());
+        };
         let text = markup::plain_text(&src.text);
         (if text.trim().is_empty() { t!("common.untitled").into() } else { text }, markup::plain_text(&src.note))
     }
@@ -627,7 +629,10 @@ impl DocumentSession {
         if id == ROOT {
             return t!("common.home").into();
         }
-        let text = markup::plain_text(&self.ws.tree.node(self.ws.tree.source(id)).text).replace(['\n', '\r'], " ");
+        let Some(src) = self.ws.tree.record(self.ws.tree.source(id)) else {
+            return t!("common.untitled").into();
+        };
+        let text = markup::plain_text(&src.text).replace(['\n', '\r'], " ");
         if text.trim().is_empty() {
             t!("common.untitled").into()
         } else {
@@ -639,7 +644,10 @@ impl DocumentSession {
         if id == ROOT {
             return t!("common.home").into();
         }
-        let txt = markup::plain_text(&self.ws.tree.node(self.ws.tree.source(id)).text);
+        let Some(src) = self.ws.tree.record(self.ws.tree.source(id)) else {
+            return t!("common.untitled").into();
+        };
+        let txt = markup::plain_text(&src.text);
         if txt.trim().is_empty() {
             t!("common.untitled").into()
         } else {
@@ -707,5 +715,24 @@ mod tests {
         }
         assert!(metas > 0 && prefs > 0, "found no set_meta/set_pref calls to check");
         assert!(LOCAL_META.contains(&crate::tutorial::TUTORIAL_META));
+    }
+
+    #[test]
+    fn missing_node_labels_fall_back_without_panicking() {
+        let mut tree = flowie_core::Tree::new();
+        let a = tree.create_at(flowie_core::ROOT, 0, "hello");
+        tree.take_journal();
+        let ws = flowie_doc::Workspace::new(tree);
+        let session = super::DocumentSession::new(ws, None, &[], None);
+        assert_eq!(session.node_label(a), "hello");
+
+        let mut ws2 = flowie_doc::Workspace::new(flowie_core::Tree::new());
+        let created = ws2.tree.create_at(flowie_core::ROOT, 0, "ephemeral");
+        ws2.commit_with_imports(None, None, None);
+        ws2.undo();
+        let session2 = super::DocumentSession::new(ws2, None, &[], None);
+        assert!(!session2.node_label(created).is_empty());
+        assert!(!session2.crumb_label(created).is_empty());
+        assert!(!session2.plain_text_and_note(created).0.is_empty());
     }
 }

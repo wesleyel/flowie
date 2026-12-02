@@ -265,7 +265,7 @@ impl NodePage {
     }
 
     fn block_roots_in_tree(&self, tree: &Tree) -> Vec<NodeId> {
-        let ids = self.block_ids();
+        let ids: Vec<NodeId> = self.block_ids().into_iter().filter(|id| tree.contains(*id)).collect();
         let set: HashSet<NodeId> = ids.iter().copied().collect();
         ids.into_iter().filter(|id| !tree.ancestors(*id).iter().any(|a| set.contains(a))).collect()
     }
@@ -280,16 +280,14 @@ impl NodePage {
     }
 
     pub(crate) fn targets(&self, cx: &App) -> Vec<NodeId> {
-        if self.block.is_some() {
-            return self.block_roots(cx).unwrap_or_default();
-        }
-        self.editing_node().filter(|id| *id != self.zoom).into_iter().collect()
+        let tree = &self.session.read(cx).ws.tree;
+        self.targets_in_tree(tree)
     }
 
     pub(super) fn targets_in_tree(&self, tree: &Tree) -> Vec<NodeId> {
         if self.block.is_some() {
             return self.block_roots_in_tree(tree);
         }
-        self.editing_node().filter(|id| *id != self.zoom).into_iter().collect()
+        self.editing_node().filter(|id| *id != self.zoom && tree.contains(*id)).into_iter().collect()
     }
 }

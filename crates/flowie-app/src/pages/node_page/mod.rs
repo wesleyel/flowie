@@ -126,6 +126,7 @@ pub struct NodePage {
     pub ephemeral: bool,
     pub root_title: Option<gpui::SharedString>,
     self_committing: bool,
+    skip_history_events: usize,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -170,6 +171,10 @@ impl NodePage {
                 this.on_external_tree_change(outcome, *animate, *follow, cx);
             }
             SessionEvent::HistoryApplied { caret, .. } => {
+                if this.skip_history_events > 0 {
+                    this.skip_history_events -= 1;
+                    return;
+                }
                 this.on_history_applied(*caret, cx);
             }
             SessionEvent::DisplayPrefChanged => {
@@ -243,6 +248,7 @@ impl NodePage {
             ephemeral: false,
             root_title: None,
             self_committing: false,
+            skip_history_events: 0,
             _subscriptions: vec![sub_search, sub_session, sub_config],
         };
         page.refresh_reset(cx);
@@ -306,9 +312,32 @@ impl NodePage {
     }
 
     fn on_external_tree_change(&mut self, outcome: &flowie_doc::Outcome, animate: bool, _follow: bool, cx: &mut Context<Self>) {
-        if let Some(e) = &self.edit {
-            if !self.session.read(cx).ws.tree.contains(e.target.node()) {
-                self.set_edit_only(None, cx);
+        let edit_state = self.edit.as_ref().map(|e| {
+            let s = self.session.read(cx);
+            let id = e.target.node();
+            if !s.ws.tree.contains(id) {
+                return None;
+            }
+            let src = s.ws.tree.node(s.ws.tree.source(id));
+            let text = match e.target {
+                Target::Text(_) => &src.text,
+                Target::Note(_) => &src.note,
+            };
+            let len = text.len();
+            let start = text.floor_char_boundary(e.sel.start.min(len));
+            let end = text.floor_char_boundary(e.sel.end.min(len));
+            let marked = e.marked.as_ref().map(|m| text.floor_char_boundary(m.start.min(len))..text.floor_char_boundary(m.end.min(len)));
+            Some((start..end, marked))
+        });
+        if let Some(state) = edit_state {
+            match state {
+                None => self.set_edit_only(None, cx),
+                Some((sel, marked)) => {
+                    if let Some(e) = self.edit.as_mut() {
+                        e.sel = sel;
+                        e.marked = marked.filter(|m| !m.is_empty());
+                    }
+                }
             }
         }
         if let Some(focus) = outcome.focus {
@@ -324,8 +353,12 @@ impl NodePage {
                 if let Some(z) = target_zoom {
                     self.zoom = z;
                 }
-                let len = self.session.read(cx).ws.tree.node(focus.node).text.len();
-                self.set_edit_only(Some(Edit::new(Target::Text(focus.node), focus.offset.min(len))), cx);
+                let off = {
+                    let s = self.session.read(cx);
+                    let text = &s.ws.tree.node(s.ws.tree.source(focus.node)).text;
+                    text.floor_char_boundary(focus.offset.min(text.len()))
+                };
+                self.set_edit_only(Some(Edit::new(Target::Text(focus.node), off)), cx);
                 self.anims.start(focus.node, crate::ui::anim::Channel::Flash, crate::ui::anim::FLASH);
             }
         }
@@ -337,19 +370,27 @@ impl NodePage {
     }
 
     fn on_history_applied(&mut self, caret: Option<Caret>, cx: &mut Context<Self>) {
+        let old_zoom = self.zoom;
         if let Some(c) = caret {
             if self.session.read(cx).ws.tree.contains(c.node) {
                 let zoom = self.zoom;
                 let needs_zoom = {
                     let s = self.session.read(cx);
-                    c.node != zoom && !s.ws.tree.is_ancestor(zoom, c.node)
+                    let zoom_src = if zoom == ROOT { ROOT } else { s.ws.tree.source(zoom) };
+                    c.node != zoom && s.ws.tree.resolve(c.node) != zoom_src && !s.ws.tree.is_ancestor(zoom_src, c.node)
                 };
                 if needs_zoom {
                     let parent = self.session.read(cx).ws.tree.parent(c.node);
                     self.zoom = parent;
                 }
-                let len = self.session.read(cx).ws.tree.node(c.node).text.len();
-                self.set_edit_only(Some(Edit::new(Target::Text(c.node), c.offset.min(len))), cx);
+                let (target_node, off) = {
+                    let s = self.session.read(cx);
+                    let target_node = if needs_zoom && c.node.is_virtual() { s.ws.tree.resolve(c.node) } else { c.node };
+                    let text = &s.ws.tree.node(s.ws.tree.source(target_node)).text;
+                    let off = text.floor_char_boundary(c.offset.min(text.len()));
+                    (target_node, off)
+                };
+                self.set_edit_only(Some(Edit::new(Target::Text(target_node), off)), cx);
             } else {
                 self.set_edit_only(None, cx);
             }
@@ -358,7 +399,11 @@ impl NodePage {
         }
         self.block = None;
         self.inline = None;
-        self.refresh(true, cx);
+        if self.zoom != old_zoom {
+            self.refresh_reset(cx);
+        } else {
+            self.refresh(true, cx);
+        }
         self.follow_edit();
         cx.notify();
     }
@@ -506,8 +551,8 @@ impl Page for NodePage {
                 let ids = self.targets(cx);
                 let checked = !ids.is_empty()
                     && ids.iter().all(|nid| {
-                        let t = &s.ws.tree.node(s.ws.tree.source(*nid)).text;
-                        let cs = flowie_core::markup::colors_in(t, 0..t.len());
+                        let Some(node) = s.ws.tree.get(s.ws.tree.source(*nid)) else { return false };
+                        let cs = flowie_core::markup::colors_in(&node.text, 0..node.text.len());
                         !cs.is_empty() && cs.iter().all(|c| *c == want)
                     });
                 CommandState { enabled: true, checked, label_override: None }
@@ -515,7 +560,8 @@ impl Page for NodePage {
             "format.block_kind" => {
                 let kind = args.get("kind").and_then(|v| v.as_str()).and_then(parse_block_kind);
                 let ids = self.targets(cx);
-                let checked = kind.is_some() && !ids.is_empty() && ids.iter().all(|nid| Some(s.ws.tree.node(*nid).kind) == kind);
+                let checked =
+                    kind.is_some() && !ids.is_empty() && ids.iter().all(|nid| s.ws.tree.get(*nid).is_some_and(|n| Some(n.kind) == kind));
                 CommandState { enabled: !ids.is_empty() || self.editing_node().is_some(), checked, label_override: None }
             }
             "edit.copy" | "edit.cut" => CommandState {
@@ -565,14 +611,16 @@ impl Page for NodePage {
             "edit.cut" => self.cut(cx),
             "edit.paste" => self.paste(cx),
             "edit.undo" => {
-                self.session.update(cx, |s, cx| {
-                    s.undo(cx);
-                });
+                if let Some(caret) = self.session.update(cx, |s, cx| s.undo(cx)) {
+                    self.skip_history_events += 1;
+                    self.on_history_applied(caret, cx);
+                }
             }
             "edit.redo" => {
-                self.session.update(cx, |s, cx| {
-                    s.redo(cx);
-                });
+                if let Some(caret) = self.session.update(cx, |s, cx| s.redo(cx)) {
+                    self.skip_history_events += 1;
+                    self.on_history_applied(caret, cx);
+                }
             }
             "format.wrap" => {
                 let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");

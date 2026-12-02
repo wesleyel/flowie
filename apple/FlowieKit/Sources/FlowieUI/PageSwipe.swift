@@ -44,8 +44,7 @@ struct PageSwipe: UIGestureRecognizerRepresentable {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view)
             let moved = pan.translation(in: pan.view)
-            let across = abs(velocity.x) > 0 ? velocity : moved
-            guard abs(across.x) > 2 * abs(across.y) else { return false }
+            guard abs(moved.x) > 2 * abs(moved.y) || abs(velocity.x) > 2 * abs(velocity.y) else { return false }
             // Not while a composition is open anywhere (its candidates are chosen with swipes).
             if let editor = UIResponder.first as? UITextView, editor.markedTextRange != nil {
                 return false

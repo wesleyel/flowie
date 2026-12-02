@@ -57,8 +57,8 @@ final class NavigationTests: XCTestCase {
         XCTAssertFalse(keyboard.exists)
 
         // Drag the pages back and forward through the same history as the toolbar buttons.
-        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.19, dy: 0.55))
-        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.81, dy: 0.55))
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.55))
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.55))
         left.press(forDuration: 0.05, thenDragTo: right, withVelocity: .slow, thenHoldForDuration: 0.1)
         XCTAssertTrue(app.buttons["Forward"].firstMatch.waitForExistence(timeout: 4))
         XCTAssertEqual(field.value as? String, marker)

@@ -80,6 +80,7 @@ impl NodePage {
 
         self.row_pos = new_rows.iter().enumerate().map(|(ix, r)| (r.id, ix)).collect();
         self.rows = new_rows;
+        self.rows_gen = self.rows_gen.wrapping_add(1);
         self.set_display(&old_display, new_display, reset_list, cx);
     }
 

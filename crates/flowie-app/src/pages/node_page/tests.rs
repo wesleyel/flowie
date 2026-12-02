@@ -218,3 +218,38 @@ fn move_to_a_new_page_is_one_step_or_nothing(cx: &mut TestAppContext) {
     assert_eq!(home(cx), before);
     h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.parent(h.a), h.zoomed));
 }
+
+/// Menu checkmarks come from a cache of the targets; it must follow tree edits, the block
+/// selection and the edited bullet without the page refreshing.
+#[gpui::test]
+fn menu_checkmarks_follow_the_tree_and_the_selection(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let h1 = |cx: &mut TestAppContext| {
+        h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("format.block_kind"), &json!({ "kind": "h1" }), cx).checked)
+    };
+    let red = |cx: &mut TestAppContext| {
+        h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("format.color"), &json!({ "color": "red" }), cx).checked)
+    };
+
+    h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.b }));
+    assert!(!h1(cx));
+    h.session.update(cx, |s, _| s.ws.tree.set_kind(h.a, flowie_core::BlockKind::H1));
+    assert!(!h1(cx), "only one of the two selected bullets is a heading");
+    h.session.update(cx, |s, _| s.ws.tree.set_kind(h.b, flowie_core::BlockKind::H1));
+    assert!(h1(cx), "a tree edit alone refreshes the cached answer");
+
+    h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.a }));
+    assert!(h1(cx));
+    assert!(!red(cx));
+    h.session.update(cx, |s, _| s.ws.tree.set_text(h.a, "{red}all red{/}"));
+    assert!(red(cx));
+    h.session.update(cx, |s, _| s.ws.tree.set_text(h.a, "{red}half{/} plain"));
+    assert!(!red(cx), "partly colored text is not checked");
+
+    // From a block selection to editing `b`: the target follows the edit.
+    h.page.update(cx, |p, _| p.block = None);
+    h.session.update(cx, |s, _| s.ws.tree.set_kind(h.b, flowie_core::BlockKind::Bullet));
+    h.edit(cx, Target::Text(h.b), 0..0);
+    assert_eq!(h.page.read_with(cx, |p, cx| p.targets(cx)), vec![h.b]);
+    assert!(!h1(cx));
+}

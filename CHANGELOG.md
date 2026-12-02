@@ -16,6 +16,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Shortcut macros**: a macro that opened What's New partway through no longer stops later edits from being saved until restart; undo and redo inside a macro step no longer mix its edits into an earlier step, and a macro that rolls back no longer leaves its removed bullets on screen.
 - **Outline after outside changes**: when sync, an AI assistant, or undo removes or shortens the bullet you are on, the outline now drops a stale selection, slash menu, drag target or hover card and keeps the text cursor inside the text, instead of acting on bullets that are gone or crashing.
 - **Move to / Mirror to a new page**: choosing a new page no longer leaves an empty page behind when nothing could be moved or mirrored, and moving a bullet that sync or an AI assistant deleted while the picker was open no longer crashes; the new page and the move undo together.
+- **Large selections**: with thousands of bullets selected, keeping the menu bar's checkmarks (color, block type) up to date no longer costs several milliseconds on every frame.
 
 ## [1.1.5] - 2026-12-02
 

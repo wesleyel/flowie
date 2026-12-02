@@ -131,6 +131,10 @@ pub struct NodePage {
     self_committing: bool,
     /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
     history_seen: u64,
+    /// Bumped whenever `rows` is rebuilt (`refresh`), for caches derived from it.
+    rows_gen: u64,
+    /// `targets()` for one state of the tree, rows and selection (`selection::TargetsKey`).
+    targets_cache: std::cell::RefCell<Option<selection::TargetsMemo>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -252,6 +256,8 @@ impl NodePage {
             root_title: None,
             self_committing: false,
             history_seen: 0,
+            rows_gen: 0,
+            targets_cache: Default::default(),
             _subscriptions: vec![sub_search, sub_session, sub_config],
         };
         page.refresh_reset(cx);
@@ -560,21 +566,15 @@ impl Page for NodePage {
                         flowie_core::markup::COLORS.iter().position(|c| *c == name).map(|i| i as u8)
                     }
                 });
-                let ids = self.targets(cx);
-                let checked = !ids.is_empty()
-                    && ids.iter().all(|nid| {
-                        let Some(node) = s.ws.tree.get(s.ws.tree.source(*nid)) else { return false };
-                        let cs = flowie_core::markup::colors_in(&node.text, 0..node.text.len());
-                        !cs.is_empty() && cs.iter().all(|c| *c == want)
-                    });
+                let checked = self.target_summary(cx).color == Some(want);
                 CommandState { enabled: true, checked, label_override: None }
             }
             "format.block_kind" => {
                 let kind = args.get("kind").and_then(|v| v.as_str()).and_then(parse_block_kind);
-                let ids = self.targets(cx);
-                let checked =
-                    kind.is_some() && !ids.is_empty() && ids.iter().all(|nid| s.ws.tree.get(*nid).is_some_and(|n| Some(n.kind) == kind));
-                CommandState { enabled: !ids.is_empty() || self.editing_node().is_some(), checked, label_override: None }
+                let summary = self.target_summary(cx);
+                let checked = kind.is_some() && summary.kind == kind;
+                let enabled = !self.targets(cx).is_empty() || self.editing_node().is_some();
+                CommandState { enabled, checked, label_override: None }
             }
             "edit.copy" | "edit.cut" => CommandState {
                 enabled: self.block.is_some() || self.edit.as_ref().is_some_and(|e| !e.sel.is_empty()),

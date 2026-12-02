@@ -10,6 +10,7 @@ pub mod controls;
 pub mod field;
 pub mod list;
 pub mod menu;
+pub mod prompt;
 pub mod segmented;
 pub mod surface;
 pub mod text;

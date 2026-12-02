@@ -13,6 +13,7 @@ use gpui::{px, size, App, AppContext, Bounds, Entity, Pixels, QuitMode, Size, Ti
 use crate::command_schema::DispatchTarget;
 use crate::commands::keymap::KeymapEngine;
 use crate::commands::{builtin::register_builtins, install_commands, CommandRegistry};
+use crate::components;
 #[cfg(feature = "screenshots")]
 use crate::dev::shots;
 use crate::i18n::{self, t};
@@ -21,7 +22,6 @@ use crate::platform::{self, desktop, Os};
 use crate::services::file_service::FileService;
 use crate::share::{is_package, path_from_url};
 use crate::shell::app_shell::AppShell;
-use crate::ui;
 use crate::{agent, Assets};
 
 /// The outline database: `FLOWIE_DB`, or `flowie.sqlite` in the platform's data folder.
@@ -255,7 +255,7 @@ pub fn run_desktop() {
     app.run(move |cx: &mut App| {
         cx.set_quit_mode(if platform::OS == Os::Mac { QuitMode::LastWindowClosed } else { QuitMode::Explicit });
         if platform::OS == Os::Linux {
-            ui::prompt::install(cx);
+            components::prompt::install(cx);
         }
 
         #[cfg(feature = "screenshots")]

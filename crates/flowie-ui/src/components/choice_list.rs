@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, App, ElementId, IntoElement, Pixels, SharedString, StyleRefinement, Window};
+use gpui::{div, prelude::*, px, App, ElementId, Hsla, IntoElement, Pixels, SharedString, StyleRefinement, Window};
 
 use crate::ui::icons::icon;
 use crate::ui::styled::{h_flex, v_flex};
@@ -17,15 +17,22 @@ pub struct Choice {
     pub label: SharedString,
     /// Draw the label in this family (a font picker previews each font).
     pub font: Option<SharedString>,
+    /// A color dot before the label (an accent picker).
+    pub swatch: Option<Hsla>,
 }
 
 impl Choice {
     pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { value: value.into(), label: label.into(), font: None }
+        Self { value: value.into(), label: label.into(), font: None, swatch: None }
     }
 
     pub fn font(mut self, family: impl Into<SharedString>) -> Self {
         self.font = Some(family.into());
+        self
+    }
+
+    pub fn swatch(mut self, color: Hsla) -> Self {
+        self.swatch = Some(color);
         self
     }
 }
@@ -123,6 +130,9 @@ impl RenderOnce for ChoiceList {
                 .hover(|s| s.bg(theme.colors.hover))
                 .when(on, |d| d.bg(theme.colors.row_selected))
                 .child(div().flex_none().w(px(check)).when(on, |d| d.child(icon("check", check, theme.colors.accent))))
+                .when_some(choice.swatch, |d, c| {
+                    d.child(div().flex_none().size(px(12.)).rounded_full().bg(c).border_1().border_color(theme.colors.border))
+                })
                 .child(
                     div()
                         .flex_1()

@@ -139,16 +139,22 @@
       "sync": "同步",
       "about": "关于"
     },
+    "nav": {
+      "options": "选项",
+      "integrations": "集成"
+    },
+    "search": {
+      "placeholder": "搜索设置…",
+      "no_match": "没有匹配的设置"
+    },
     "editor": {
-      "title": "编辑器",
       "paragraph_enter": {
         "label": "正文节点按回车",
-        "hint": "选择在正文节点中按回车时的行为。在空的正文节点按回车始终退回普通条目。",
-        "newline": "段内换行（连按两次新建）",
-        "split": "直接新建节点",
+        "newline": "段内换行",
+        "split": "新建节点",
         "desc": {
-          "newline": "第一次回车在当前正文内换行；在空行上再按一次回车触发新建下一个正文节点。",
-          "split": "按一次回车立即拆分当前正文并新建下一个正文节点。"
+          "newline": "回车在正文内换行，在空行上再按一次新建下一个正文节点。",
+          "split": "回车直接新建下一个正文节点。"
         }
       },
       "width": {
@@ -167,7 +173,6 @@
       }
     },
     "general": {
-      "title": "通用",
       "author_name": {
         "label": "作者名",
         "hint": "导出的分享包会带上这个名字。留空则使用 {os} 中你的名字。"
@@ -183,8 +188,7 @@
       },
       "whats_new": {
         "label": "新功能",
-        "hint": "Flowie 更新后显示一次更新说明。随时可从「帮助 → 新功能」打开。",
-        "toggle": "更新后显示"
+        "hint": "Flowie 更新后显示一次更新说明。随时可从「帮助 → 新功能」打开。"
       },
       "close_action": {
         "label": "关闭窗口时",
@@ -199,7 +203,6 @@
     "shortcuts": {
       "search": "搜索快捷键",
       "no_match": "没有与“{query}”匹配的快捷键",
-      "title": "键盘快捷键",
       "reset_all": "全部重置",
       "press_keys": "请按键…",
       "conflict": "冲突",
@@ -209,7 +212,6 @@
       "mouse_forward": "鼠标前进"
     },
     "appearance": {
-      "title": "外观",
       "theme": {
         "label": "外观模式",
         "hint": "跟随 {os}，或始终使用浅色或深色。",
@@ -266,25 +268,17 @@
         },
         "reset": "恢复默认"
       },
-      "language": {
-        "label": "语言",
-        "hint": "跟随 {os}，或始终使用某种语言。",
-        "system": "跟随系统"
-      },
-      "preview": {
-        "before_link": "一个带有",
-        "link": "链接",
-        "before_tag": "和",
-        "selected": "选中的文字"
+      "group": {
+        "text": "文字"
       }
     },
     "agent": {
-      "title": "Agent 访问",
       "intro": "AI Agent（Claude Code、Claude Desktop 及其他 MCP 客户端）可以通过 Flowie 的 MCP 服务器操作你的大纲。Flowie 未打开时会在后台启动。",
       "mode": {
         "off": "关闭",
         "read_only": "只读",
-        "read_write": "读写"
+        "read_write": "读写",
+        "label": "访问权限"
       },
       "desc": {
         "off": "Agent 无法连接。",
@@ -296,16 +290,17 @@
         "hint": "Agent 修改条目时自动跳转并滚动到改动位置。"
       },
       "other_clients": "其他 MCP 客户端",
-      "tools": "工具：current、search、read、starred、create、update、complete、move、delete、attach_image、journal、batch、open。"
+      "tools": "工具：current、search、read、starred、create、update、complete、move、delete、attach_image、journal、batch、open。",
+      "clients": "连接客户端"
     },
     "sync": {
-      "title": "同步",
       "beta": "测试版",
       "intro": "让这份大纲在你的各台设备上保持一致。每个条目单独同步，不同设备同时做的修改（包括离线时）都会保留下来。",
       "mode": {
         "off": "关闭",
         "icloud": "iCloud",
-        "server": "自己的服务器"
+        "server": "自己的服务器",
+        "label": "同步方式"
       },
       "status": {
         "off": "同步已关闭",
@@ -363,18 +358,32 @@
       "backup": "第一次同步前，Flowie 会在数据库旁边保留一份这份大纲的副本（flowie.sqlite.before-sync-<时间>）。"
     },
     "about": {
-      "tagline": "用列表思考的快速大纲工具。",
-      "version": "版本 {version}（{commit}）",
+      "version": "版本",
       "bullets": "条目",
       "data": "数据",
-      "device": "设备",
-      "settings": "设置",
+      "settings": "配置文件",
       "in_memory": "仅内存（不保存）",
-      "reveal": "在{manager}中显示数据",
+      "reveal": "在{manager}中显示",
       "file_manager_macos": "访达",
       "file_manager_windows": "文件资源管理器",
       "file_manager_other": "文件管理器",
-      "feedback": "发送反馈"
+      "feedback": "发送反馈",
+      "language": {
+        "label": "语言",
+        "hint": "跟随 {os}，或始终使用某种语言。",
+        "system": "跟随系统"
+      },
+      "settings_hint": "settings.json，自定义主题也写在这里。",
+      "open": "打开",
+      "data_hint": "大纲数据库和图片。",
+      "group": {
+        "stats": "统计",
+        "contact": "联系我们"
+      },
+      "feedback_hint": "通过邮件报告问题或提出建议。",
+      "write": "写邮件…",
+      "github": "GitHub 主页",
+      "github_hint": "源代码、问题和版本发布。"
     }
   },
   "menu": {

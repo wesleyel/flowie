@@ -99,40 +99,6 @@ impl RenderOnce for Toggle {
     }
 }
 
-/// A clickable toggle switch with an aligned label (`RenderOnce`).
-#[derive(IntoElement)]
-pub struct ToggleRow {
-    id: ElementId,
-    on: bool,
-    label: SharedString,
-    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
-}
-
-impl ToggleRow {
-    pub fn new(id: impl Into<ElementId>, on: bool, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), on, label: label.into(), on_click: None }
-    }
-
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Box::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for ToggleRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        h_flex()
-            .id(self.id)
-            .self_start()
-            .gap_2()
-            .cursor_pointer()
-            .child(Toggle::new(self.on))
-            .child(div().text_size(theme.font_size.body).text_color(theme.colors.text).child(self.label))
-            .when_some(self.on_click, |d, handler| d.on_click(handler))
-    }
-}
-
 /// A small outlined pill badge (e.g. Beta tag in Sync settings).
 #[derive(IntoElement)]
 pub struct Badge {

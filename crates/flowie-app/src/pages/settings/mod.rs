@@ -11,14 +11,17 @@ mod sync;
 
 use std::collections::HashMap;
 
-use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Render, ScrollHandle, Window};
+use gpui::{
+    div, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Render, ScrollHandle, SharedString,
+    Window,
+};
 
 use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::keymap;
 use crate::commands::{CommandState, SettingsTabId};
-use crate::components::{IconSlot, ListRow, ScrollArea, TextField, TextFieldEvent};
-use crate::config::{ConfigEvent, ConfigStore, FontRole};
-use crate::i18n::t;
+use crate::components::{Badge, Choice, NavItem, NavSection, ScrollArea, Select, TextField, TextFieldEvent};
+use crate::config::{ConfigEvent, ConfigStore};
+use crate::i18n::{self, t};
 use crate::pages::{
     header_side_pad, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute,
     PageViewState,
@@ -27,7 +30,6 @@ use crate::platform;
 use crate::services::file_service::FileService;
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::text::selectable::SelectableText;
-use crate::ui::icons::MD;
 use crate::ui::styled::v_flex;
 use crate::ui::theme::ActiveTheme;
 
@@ -46,8 +48,10 @@ pub struct SettingsPage {
     sync_server_field: Entity<TextField>,
     sync_token_field: Entity<TextField>,
     shortcut_search_field: Entity<TextField>,
-    /// The font slot whose picker is open on the Appearance tab.
-    font_picker: Option<FontRole>,
+    /// Filters the sidebar to the tabs whose text matches.
+    search_field: Entity<TextField>,
+    /// The dropdown (`Select`) that is open, by id.
+    pub(crate) open_select: Option<&'static str>,
     font_search_field: Entity<TextField>,
     /// Installed font families, read when a picker first opens.
     font_names: Option<std::rc::Rc<Vec<gpui::SharedString>>>,
@@ -74,19 +78,16 @@ impl SettingsPage {
             }
         };
 
-        let author_name_field = cx.new(|cx| {
-            TextField::new(cx).with_text(initial.author.name.clone()).with_placeholder(initial_author_placeholder).with_width(260.0)
-        });
-        let sync_server_field = cx.new(|cx| {
-            TextField::new(cx).with_text(initial.sync.server.clone()).with_placeholder("https://sync.example.com").with_width(340.0)
-        });
+        let author_name_field =
+            cx.new(|cx| TextField::new(cx).with_text(initial.author.name.clone()).with_placeholder(initial_author_placeholder));
+        let sync_server_field =
+            cx.new(|cx| TextField::new(cx).with_text(initial.sync.server.clone()).with_placeholder("https://sync.example.com"));
         let sync_token_field = cx.new(|cx| {
             TextField::new(cx)
                 .with_text(initial.sync.token.clone())
                 .with_placeholder(t!("settings.sync.token.placeholder"))
                 .with_secret(true)
                 .with_wrap(true)
-                .with_width(340.0)
         });
         let shortcut_search_field = cx.new(|cx| {
             TextField::new(cx)
@@ -96,17 +97,41 @@ impl SettingsPage {
                 .with_width(210.0)
         });
 
+        let search_field = cx.new(|cx| {
+            TextField::new(cx).with_placeholder(t!("settings.search.placeholder")).with_leading_icon("search").with_clear_button(true)
+        });
+        let sub_settings_search = cx.subscribe(&search_field, |this, _, event: &TextFieldEvent, cx| match event {
+            TextFieldEvent::Changed(_) | TextFieldEvent::Submitted(_) => {
+                // Keep the open tab among the matches, so typing shows a matching page.
+                let caps = platform::host(cx).capabilities().clone();
+                let query = this.search_field.read(cx).text().to_string();
+                let matches: Vec<SettingsTabId> = nav_sections(&caps)
+                    .into_iter()
+                    .flat_map(|(_, tabs)| tabs)
+                    .filter(|t| t.matches(&query, this, cx))
+                    .map(|t| t.id)
+                    .collect();
+                if !matches.contains(&this.tab) {
+                    if let Some(first) = matches.first() {
+                        this.set_tab(*first, cx);
+                    }
+                }
+                cx.notify();
+            }
+            TextFieldEvent::Escape => {
+                this.search_field.update(cx, |f, cx| f.set_text("", false, cx));
+                cx.notify();
+            }
+            TextFieldEvent::Blurred => {}
+        });
+
         let font_search_field = cx.new(|cx| {
-            TextField::new(cx)
-                .with_placeholder(t!("settings.appearance.font.search"))
-                .with_leading_icon("search")
-                .with_clear_button(true)
-                .with_width(260.0)
+            TextField::new(cx).with_placeholder(t!("settings.appearance.font.search")).with_leading_icon("search").with_clear_button(true)
         });
         let sub_font_search = cx.subscribe(&font_search_field, |this, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed(_) => cx.notify(),
             TextFieldEvent::Escape => {
-                this.font_picker = None;
+                this.open_select = None;
                 cx.notify();
             }
             TextFieldEvent::Submitted(_) | TextFieldEvent::Blurred => {}
@@ -180,11 +205,21 @@ impl SettingsPage {
             sync_server_field,
             sync_token_field,
             shortcut_search_field,
-            font_picker: None,
+            search_field,
+            open_select: None,
             font_search_field,
             font_names: None,
             labels: HashMap::new(),
-            _subscriptions: vec![sub_author, sub_server, sub_token, sub_search, sub_font_search, sub_config, sub_session],
+            _subscriptions: vec![
+                sub_author,
+                sub_server,
+                sub_token,
+                sub_search,
+                sub_settings_search,
+                sub_font_search,
+                sub_config,
+                sub_session,
+            ],
         }
     }
 
@@ -192,7 +227,7 @@ impl SettingsPage {
         if self.tab != tab {
             self.tab = tab;
             self.recording = None;
-            self.font_picker = None;
+            self.open_select = None;
             self.scroll = ScrollHandle::new();
             cx.notify();
         }
@@ -388,42 +423,189 @@ impl Page for SettingsPage {
     }
 }
 
+/// One sidebar entry: its tab, icon, label and the message keys its search covers.
+#[derive(Clone, Copy)]
+struct NavTab {
+    id: SettingsTabId,
+    icon: &'static str,
+    label: &'static str,
+    /// Every message under this prefix (labels, hints, choices) is searchable.
+    prefix: &'static str,
+}
+
+impl NavTab {
+    const fn new(id: SettingsTabId, icon: &'static str, label: &'static str, prefix: &'static str) -> Self {
+        Self { id, icon, label, prefix }
+    }
+
+    /// Whether every word of `query` appears in the tab's name or its text.
+    fn matches(&self, query: &str, page: &SettingsPage, cx: &App) -> bool {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        if words.is_empty() {
+            return true;
+        }
+        let mut haystack = self.label.to_string();
+        for text in i18n::texts_with_prefix(self.prefix) {
+            haystack.push(' ');
+            haystack.push_str(text);
+        }
+        let haystack = haystack.to_lowercase();
+        if words.iter().all(|w| haystack.contains(w.as_str())) {
+            return true;
+        }
+        // The shortcut list is searched by command name and key, like its own filter.
+        self.id == SettingsTabId::Shortcuts && {
+            let cfg = page.config.read(cx).config();
+            keymap::rows().iter().any(|row| shortcuts::matches_query(row, query, cfg))
+        }
+    }
+}
+
+/// The sidebar's categories, each with its tabs in order.
+fn nav_sections(caps: &platform::PlatformCapabilities) -> Vec<(&'static str, Vec<NavTab>)> {
+    let options = vec![
+        NavTab::new(SettingsTabId::About, "info", t!("settings.tab.about"), "settings.about."),
+        NavTab::new(SettingsTabId::General, "user", t!("settings.tab.general"), "settings.general."),
+        NavTab::new(SettingsTabId::Appearance, "sun-moon", t!("settings.tab.appearance"), "settings.appearance."),
+        NavTab::new(SettingsTabId::Editor, "notebook-pen", t!("settings.tab.editor"), "settings.editor."),
+        NavTab::new(SettingsTabId::Shortcuts, "command", t!("settings.tab.shortcuts"), "settings.shortcuts."),
+    ];
+    let mut integrations = Vec::new();
+    if caps.supports_local_mcp {
+        integrations.push(NavTab::new(SettingsTabId::Agent, "bot", t!("settings.tab.agent"), "settings.agent."));
+    }
+    integrations.push(NavTab::new(SettingsTabId::Sync, "cloud", t!("settings.tab.sync"), "settings.sync."));
+    vec![(t!("settings.nav.options"), options), (t!("settings.nav.integrations"), integrations)]
+}
+
+impl SettingsPage {
+    /// A dropdown wired to this page: it opens and closes through `open_select`,
+    /// and a pick runs `apply` and closes it.
+    fn select(
+        &self,
+        id: &'static str,
+        selected: impl Into<SharedString>,
+        choices: impl IntoIterator<Item = Choice>,
+        cx: &mut Context<Self>,
+        apply: impl Fn(&mut Self, &str, &mut Context<Self>) + 'static,
+    ) -> Select {
+        let page = cx.entity().downgrade();
+        let (toggle_page, dismiss_page) = (page.clone(), page.clone());
+        Select::new(id, selected)
+            .choices(choices)
+            .open(self.open_select == Some(id))
+            .on_toggle(move |window, cx| {
+                toggle_page.update(cx, |this, cx| this.toggle_select(id, window, cx)).ok();
+            })
+            .on_dismiss(move |_, cx| {
+                dismiss_page
+                    .update(cx, |this, cx| {
+                        this.open_select = None;
+                        cx.notify();
+                    })
+                    .ok();
+            })
+            .on_select(move |value, _, cx| {
+                page.update(cx, |this, cx| {
+                    this.open_select = None;
+                    apply(this, value, cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+    }
+
+    fn toggle_select(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_select == Some(id) {
+            self.open_select = None;
+        } else {
+            self.open_select = Some(id);
+            if id.starts_with("font-") {
+                // Font lists are long: start each one with an empty, focused search.
+                self.font_search_field.update(cx, |f, cx| f.set_text("", false, cx));
+                let handle = self.font_search_field.read(cx).focus_handle().clone();
+                window.focus(&handle, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// A tab's scrolling body: the page's padding and width around a column of groups.
+    fn tab_body(&self, id: &'static str, cx: &App, groups: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+        let theme = cx.theme();
+        let k = theme.ui_scale;
+        div()
+            .id(id)
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .px(px(32. * k))
+            .pt(px(24. * k))
+            .pb(px(40. * k))
+            .text_size(theme.font_size.body)
+            .child(v_flex().w_full().max_w(px(760. * k)).gap(px(28. * k)).children(groups))
+            .into_any_element()
+    }
+}
+
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let k = theme.ui_scale;
         let caps = platform::host(cx).capabilities().clone();
         let tab = self.tab;
-        let mut tabs = vec![
-            (SettingsTabId::General, t!("settings.tab.general"), "user"),
-            (SettingsTabId::Editor, t!("settings.tab.editor"), "notebook-pen"),
-            (SettingsTabId::Shortcuts, t!("settings.tab.shortcuts"), "keyboard"),
-            (SettingsTabId::Appearance, t!("settings.tab.appearance"), "sun-moon"),
-        ];
-        if caps.supports_local_mcp {
-            tabs.push((SettingsTabId::Agent, t!("settings.tab.agent"), "bot"));
+        let query = self.search_field.read(cx).text().to_string();
+
+        let mut nav: Vec<AnyElement> = Vec::new();
+        for (section, tabs) in nav_sections(&caps) {
+            let tabs: Vec<NavTab> = tabs.into_iter().filter(|t| t.matches(&query, self, cx)).collect();
+            if tabs.is_empty() {
+                continue;
+            }
+            nav.push(NavSection::new(section).into_any_element());
+            for t in tabs {
+                let t_id = t.id;
+                nav.push(
+                    NavItem::new(SharedString::from(format!("settings-tab-{}", t.prefix)), t.icon, t.label)
+                        .selected(t_id == tab)
+                        .when(t_id == SettingsTabId::Sync, |d| d.trailing(Badge::new(t!("settings.sync.beta"))))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_tab(t_id, cx)))
+                        .into_any_element(),
+                );
+            }
         }
-        tabs.extend([(SettingsTabId::Sync, t!("settings.tab.sync"), "cloud"), (SettingsTabId::About, t!("settings.tab.about"), "info")]);
+        if nav.is_empty() {
+            nav.push(
+                div()
+                    .px(px(8. * k))
+                    .py(px(12. * k))
+                    .text_size(theme.font_size.caption)
+                    .text_color(theme.colors.muted)
+                    .child(t!("settings.search.no_match"))
+                    .into_any_element(),
+            );
+        }
 
         let max_width = self.config.read(cx).config().content_width.max_px();
         let side_pad = header_side_pad(max_width, window);
         let sidebar = v_flex()
-            .w(px(190.))
+            .w(px(side_pad + 220. * k))
             .flex_none()
+            .h_full()
             .pl(px(side_pad))
-            .pr_4()
-            .py_3()
-            .gap_1()
             .border_r_1()
             .border_color(theme.colors.divider)
-            .children(tabs.into_iter().map(|(t_id, label, icon)| {
-                let on = t_id == tab;
-                ListRow::new(icon, on)
-                    .child(IconSlot::new(icon).size(MD).color(if on { theme.colors.on_accent } else { theme.colors.accent }))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_tab(t_id, cx);
-                    }))
-            }));
+            .child(div().pr(px(12. * k)).pt(px(8. * k)).pb(px(4. * k)).child(self.search_field.clone()))
+            .child(
+                div()
+                    .id("settings-nav")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pr(px(12. * k))
+                    .pb(px(12. * k))
+                    .child(v_flex().gap(px(2. * k)).children(nav)),
+            );
 
         let scroll = self.scroll.clone();
         let content = match tab {

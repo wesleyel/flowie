@@ -172,16 +172,22 @@
       "sync": "Sync",
       "about": "About"
     },
+    "nav": {
+      "options": "Options",
+      "integrations": "Integrations"
+    },
+    "search": {
+      "placeholder": "Search settings…",
+      "no_match": "No matching settings"
+    },
     "editor": {
-      "title": "Editor",
       "paragraph_enter": {
         "label": "Enter in paragraph",
-        "hint": "Choose what pressing Enter does inside a paragraph block. Pressing Enter on an empty paragraph always turns it back into a bullet.",
-        "newline": "New line (press twice for next)",
+        "newline": "New line",
         "split": "New paragraph",
         "desc": {
-          "newline": "First Enter inserts a line break inside the paragraph; pressing Enter again on the new empty line creates the next paragraph.",
-          "split": "Enter immediately splits the paragraph and creates the next paragraph."
+          "newline": "Enter adds a line break; press it again on an empty line for the next paragraph.",
+          "split": "Enter starts the next paragraph right away."
         }
       },
       "width": {
@@ -200,7 +206,6 @@
       }
     },
     "general": {
-      "title": "General",
       "author_name": {
         "label": "Author name",
         "hint": "Share packages you export carry this name. Empty uses your name from {os}."
@@ -216,8 +221,7 @@
       },
       "whats_new": {
         "label": "What's New",
-        "hint": "Show the release notes once after Flowie updates. Help → What's New always works.",
-        "toggle": "Show after updates"
+        "hint": "Show the release notes once after Flowie updates. Help → What's New always works."
       },
       "close_action": {
         "label": "When closing the window",
@@ -232,7 +236,6 @@
     "shortcuts": {
       "search": "Search shortcuts",
       "no_match": "No shortcut matches “{query}”",
-      "title": "Keyboard shortcuts",
       "reset_all": "Reset all",
       "press_keys": "Press keys…",
       "conflict": "conflict",
@@ -242,7 +245,6 @@
       "mouse_forward": "Mouse Forward"
     },
     "appearance": {
-      "title": "Appearance",
       "theme": {
         "label": "Mode",
         "hint": "Follow {os}, or always use light or dark.",
@@ -299,25 +301,17 @@
         },
         "reset": "Reset"
       },
-      "language": {
-        "label": "Language",
-        "hint": "Follow {os}, or always use one language.",
-        "system": "System"
-      },
-      "preview": {
-        "before_link": "A bullet with a ",
-        "link": "link",
-        "before_tag": " and a ",
-        "selected": "selected text"
+      "group": {
+        "text": "Text"
       }
     },
     "agent": {
-      "title": "Agent access",
       "intro": "AI agents (Claude Code, Claude Desktop, other MCP clients) can work with your outline through Flowie's MCP server. Flowie starts in the background if it isn't open.",
       "mode": {
         "off": "Off",
         "read_only": "Read only",
-        "read_write": "Read & write"
+        "read_write": "Read & write",
+        "label": "Access"
       },
       "desc": {
         "off": "Agents can't connect.",
@@ -329,16 +323,17 @@
         "hint": "Jump and scroll to bullets as an agent changes them."
       },
       "other_clients": "Other MCP clients",
-      "tools": "Tools: current, search, read, starred, create, update, complete, move, delete, attach_image, journal, batch, open."
+      "tools": "Tools: current, search, read, starred, create, update, complete, move, delete, attach_image, journal, batch, open.",
+      "clients": "Connect a client"
     },
     "sync": {
-      "title": "Sync",
       "beta": "Beta",
       "intro": "Keep this outline the same on all your devices. Each bullet syncs on its own, so edits made on different devices at once, even offline, all come through.",
       "mode": {
         "off": "Off",
         "icloud": "iCloud",
-        "server": "My own server"
+        "server": "My own server",
+        "label": "Sync with"
       },
       "status": {
         "off": "Sync is off",
@@ -396,18 +391,32 @@
       "backup": "Before the first sync, Flowie keeps a copy of this outline’s database beside it (flowie.sqlite.before-sync-<time>)."
     },
     "about": {
-      "tagline": "A fast outliner for thinking in lists.",
-      "version": "Version {version} ({commit})",
+      "version": "Version",
       "bullets": "Bullets",
       "data": "Data",
-      "device": "Device",
-      "settings": "Settings",
+      "settings": "Settings file",
       "in_memory": "In memory (not saved)",
-      "reveal": "Show data in {manager}",
+      "reveal": "Show in {manager}",
       "file_manager_macos": "Finder",
       "file_manager_windows": "Explorer",
       "file_manager_other": "File Manager",
-      "feedback": "Send feedback"
+      "feedback": "Send feedback",
+      "language": {
+        "label": "Language",
+        "hint": "Follow {os}, or always use one language.",
+        "system": "System"
+      },
+      "settings_hint": "settings.json, which also holds your custom themes.",
+      "open": "Open",
+      "data_hint": "The outline database and its images.",
+      "group": {
+        "stats": "Statistics",
+        "contact": "Contact"
+      },
+      "feedback_hint": "Report a problem or suggest an idea by email.",
+      "write": "Write…",
+      "github": "GitHub",
+      "github_hint": "Source code, issues and releases."
     }
   },
   "menu": {

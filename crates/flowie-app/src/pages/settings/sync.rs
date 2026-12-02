@@ -2,7 +2,7 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Window};
 
-use crate::components::{Badge, Button, CodeBlock, FieldDivider, PageTitle, Segment, Segmented, SettingField};
+use crate::components::{Button, CodeBlock, Segment, Segmented, SettingRow, SettingsGroup};
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::pages::PageEvent;
@@ -14,8 +14,6 @@ use crate::ui::theme::ActiveTheme;
 
 impl SettingsPage {
     pub(super) fn render_sync(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let scroll = self.scroll.clone();
         let supports_icloud = platform::host(cx).capabilities().supports_icloud;
         let cfg = self.config.read(cx).config().clone();
         let on = cfg.sync.enabled;
@@ -48,46 +46,38 @@ impl SettingsPage {
         let lost = self.render_lost(cx);
         let has_sync_session = self.session.read(cx).sync.session.is_some();
 
-        div()
-            .id("sync")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .px_4()
-            .pt_3()
-            .pb_6()
-            .child(h_flex().gap_2().pb_1().child(PageTitle::new(t!("settings.sync.title"))).child(Badge::new(t!("settings.sync.beta"))))
-            .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).pb_3().child(t!("settings.sync.intro")))
-            .child(v_flex().gap_3().pb_3().child(toggle).child(status))
-            .when(on && !icloud, |d| {
-                d.child(
-                    SettingField::new(server)
-                        .label(t!("settings.sync.server.label"))
-                        .hint(t!("settings.sync.server.hint"))
-                        .divider(FieldDivider::Top),
+        let mut connection = SettingsGroup::new()
+            .description(t!("settings.sync.intro"))
+            .child(SettingRow::new(t!("settings.sync.mode.label")).control(toggle))
+            .child(SettingRow::untitled().control(status).stacked());
+        if on && !icloud {
+            connection = connection
+                .child(
+                    SettingRow::new(t!("settings.sync.server.label"))
+                        .description(t!("settings.sync.server.hint"))
+                        .control(server)
+                        .stacked(),
                 )
                 .child(
-                    SettingField::new(token)
-                        .label(t!("settings.sync.token.label"))
-                        .hint(t!("settings.sync.token.hint"))
-                        .divider(FieldDivider::Top),
-                )
-            })
-            .when_some(lost, |d, l| d.child(l))
-            .when(has_sync_session && !icloud, |d| {
-                d.child(
-                    SettingField::new(
-                        div().child(
-                            Button::link("sync-start-over", t!("settings.sync.start_over.button"))
+                    SettingRow::new(t!("settings.sync.token.label")).description(t!("settings.sync.token.hint")).control(token).stacked(),
+                );
+        }
+
+        let mut groups = vec![connection.into_any_element()];
+        groups.extend(lost);
+        if has_sync_session && !icloud {
+            groups.push(
+                SettingsGroup::new()
+                    .child(
+                        SettingRow::new(t!("settings.sync.start_over.label")).description(t!("settings.sync.start_over.hint")).control(
+                            Button::secondary("sync-start-over", t!("settings.sync.start_over.button"))
                                 .on_click(cx.listener(|this, _, window, cx| this.confirm_start_over(window, cx))),
                         ),
                     )
-                    .label(t!("settings.sync.start_over.label"))
-                    .hint(t!("settings.sync.start_over.hint"))
-                    .divider(FieldDivider::Top),
-                )
-            })
-            .into_any_element()
+                    .into_any_element(),
+            );
+        }
+        self.tab_body("sync", cx, groups)
     }
 
     fn render_sync_status(&self, sync_cfg: &crate::config::SyncConfig, cx: &gpui::App) -> AnyElement {
@@ -135,7 +125,6 @@ impl SettingsPage {
     }
 
     fn render_lost(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme();
         let s = self.session.read(cx);
         let copies = s.ws.sync.lost();
         if copies.is_empty() {
@@ -155,11 +144,8 @@ impl SettingsPage {
                 let when = chrono::DateTime::from_timestamp_millis(copy.at)
                     .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
                     .unwrap_or_default();
-                v_flex()
-                    .gap_1()
-                    .py_2()
-                    .divider_t(&theme)
-                    .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(format!("{whose} · {when}")))
+                SettingRow::untitled()
+                    .description(format!("{whose} · {when}"))
                     .child(CodeBlock::new().child(excerpt_long(&copy.value)))
                     .child(
                         div()
@@ -180,11 +166,9 @@ impl SettingsPage {
             .collect::<Vec<_>>();
 
         Some(
-            v_flex()
-                .pt_3()
-                .divider_t(&theme)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(t!("settings.sync.lost.label")))
-                .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).pb_1().child(t!("settings.sync.lost.hint")))
+            SettingsGroup::new()
+                .title(t!("settings.sync.lost.label"))
+                .description(t!("settings.sync.lost.hint"))
                 .children(rows)
                 .into_any_element(),
         )

@@ -3,19 +3,18 @@
 use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 
 use crate::commands::keymap;
-use crate::components::{Button, CheckboxRow, PageTitle, Segment, Segmented, SettingField};
+use crate::components::{Button, Segment, Segmented, SettingRow, SettingsGroup, Switch};
 use crate::config::{Author, CloseAction};
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::pages::PageEvent;
 use crate::platform::{self, Os};
-use crate::ui::styled::{h_flex, v_flex};
+use crate::ui::styled::h_flex;
 use crate::ui::theme::ActiveTheme;
 
 impl SettingsPage {
     pub(super) fn render_general(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let scroll = self.scroll.clone();
         let host = platform::host(cx);
         let caps = host.capabilities().clone();
         let cfg = self.config.read(cx).config().clone();
@@ -41,13 +40,11 @@ impl SettingsPage {
             })));
 
         let on = cfg.whats_new_after_updates;
-        let whats_new = CheckboxRow::new("whats-new-after-updates", on, t!("settings.general.whats_new.toggle")).on_click(cx.listener(
-            move |this, _, _, cx| {
-                this.config.update(cx, |store, cx| {
-                    store.update_mut(cx, |c| c.whats_new_after_updates = !on);
-                });
-            },
-        ));
+        let whats_new = Switch::new("whats-new-after-updates", on).on_click(cx.listener(move |this, _, _, cx| {
+            this.config.update(cx, |store, cx| {
+                store.update_mut(cx, |c| c.whats_new_after_updates = !on);
+            });
+        }));
 
         let close_action_field = caps.supports_close_action_setting.then(|| {
             let current = cfg.close_action;
@@ -66,37 +63,32 @@ impl SettingsPage {
                 .next()
                 .map(|k| platform::key_text(&k))
                 .unwrap_or_else(|| platform::key_text("ctrl-q"));
-            let control = v_flex().gap_2().child(segmented).when(!tray_available, |d| {
-                let note = if caps.os == Os::Linux {
-                    t!("settings.general.close_action.tray_unavailable_linux")
-                } else {
-                    t!("settings.general.close_action.tray_unavailable")
-                };
-                d.child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(note))
-            });
-            SettingField::new(control)
-                .label(t!("settings.general.close_action.label"))
-                .hint(t!("settings.general.close_action.hint", shortcut = quit_shortcut))
+            let row = SettingRow::new(t!("settings.general.close_action.label"))
+                .description(t!("settings.general.close_action.hint", shortcut = quit_shortcut))
+                .control(segmented);
+            if tray_available {
+                row
+            } else if caps.os == Os::Linux {
+                row.description(t!("settings.general.close_action.tray_unavailable_linux"))
+            } else {
+                row.description(t!("settings.general.close_action.tray_unavailable"))
+            }
         });
 
-        div()
-            .id("general")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .px_4()
-            .pt_3()
-            .pb_6()
-            .child(PageTitle::new(t!("settings.general.title")).pb_1())
+        let group = SettingsGroup::new()
             .child(
-                SettingField::new(self.author_name_field.clone())
-                    .label(t!("settings.general.author_name.label"))
-                    .hint(t!("settings.general.author_name.hint", os = caps.os_display_name)),
+                SettingRow::new(t!("settings.general.author_name.label"))
+                    .description(t!("settings.general.author_name.hint", os = caps.os_display_name))
+                    .control(div().w(gpui::px(240. * theme.ui_scale)).child(self.author_name_field.clone())),
             )
-            .child(SettingField::new(id_row).label(t!("settings.general.author_id.label")).hint(t!("settings.general.author_id.hint")))
+            .child(SettingRow::new(t!("settings.general.author_id.label")).description(t!("settings.general.author_id.hint")).child(id_row))
             .when_some(close_action_field, |d, f| d.child(f))
-            .child(SettingField::new(whats_new).label(t!("settings.general.whats_new.label")).hint(t!("settings.general.whats_new.hint")))
-            .into_any_element()
+            .child(
+                SettingRow::new(t!("settings.general.whats_new.label"))
+                    .description(t!("settings.general.whats_new.hint"))
+                    .control(whats_new),
+            );
+        self.tab_body("general", cx, [group.into_any_element()])
     }
 
     fn apply_author_id_paste(&mut self, text: Option<String>, cx: &mut Context<Self>) {

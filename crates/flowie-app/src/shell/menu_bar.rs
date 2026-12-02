@@ -14,7 +14,6 @@ use crate::ui::styled::h_flex;
 use crate::ui::theme::Theme;
 
 const WEBSITE_URL: &str = "https://wesleyel.github.io/flowie/";
-const REPOSITORY_URL: &str = "https://github.com/wesleyel/flowie";
 const MENU_BAR_H: f32 = 28.0;
 const ROW: &str = "app-menu-row";
 
@@ -223,7 +222,7 @@ pub fn render_menu_bar(
             h_flex()
                 .gap(px(2.))
                 .child(mk_link("header-website", t!("common.website").to_string(), WEBSITE_URL, Box::new(on_w)))
-                .child(mk_link("header-github", github_label, REPOSITORY_URL, Box::new(on_g)))
+                .child(mk_link("header-github", github_label, crate::platform::REPOSITORY_URL, Box::new(on_g)))
         });
 
     let draws_buttons = left_buttons.is_some() || right_buttons.is_some() || web_links.is_some();

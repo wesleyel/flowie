@@ -16,6 +16,10 @@ Homebrew cask follows the newest version, including candidates.
 - **Fonts and text size**: choose the interface, outline and code fonts, and set the interface size (11–18 px) and outline size (12–24 px) separately. Headings, notes and code scale with the outline size.
 - **Accent color "Theme"**: a new first choice keeps the theme's own accent color.
 
+### Changed
+
+- **Settings**: the sidebar groups the tabs into Options and Integrations and has a search box that finds the tab holding a setting; each tab lays its settings out as cards of rows, with the control beside each one. Themes, accent color and fonts are picked from dropdowns, on/off settings use switches, and About now holds the version, language, settings file and data folder, outline statistics and contact links.
+
 ## [1.1.6] - 2026-12-03
 
 ### Changed

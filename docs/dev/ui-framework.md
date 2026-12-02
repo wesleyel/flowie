@@ -101,6 +101,16 @@ Problems (an unknown token, a bad color, a missing `extends` target) skip that e
 | `fonts.ui_size`, `fonts.content_size` | Base sizes in px; 0 means the default |
 | `themes` | User theme files, as above |
 
+## Settings pages
+
+The Settings page (`flowie-app/src/pages/settings/`) is built from the components in `components/settings.rs`:
+
+- The sidebar is a search field, then `NavSection` category labels (Options, Integrations), each over its `NavItem`s. The search filters the tabs: a tab matches when its name, or any message under its key prefix (`settings.<tab>.`) in the UI language or English, contains every word of the query. Shortcuts also match by command name and key.
+- A tab is a column of `SettingsGroup` cards (`SettingsPage::tab_body`). A group has an optional title, a description above the card and a footer below it, and draws a divider between its rows.
+- A `SettingRow` has a title and description on the left and its control on the right; `.stacked()` puts a wide control (a theme gallery, a code block, a text field) under the text, and `SettingRow::untitled()` holds a preview or status block. On/off settings use a `Switch`, and a choice from a list uses a `Select` (`components/select.rs`): a button naming the current choice that opens a floating list, with color swatches, per-row fonts or a search field when needed. `SettingsPage::select` wires one to the page's `open_select` state.
+
+To add a setting, add a row to the right group; to add a tab, add it to `nav_sections` with its icon and key prefix, so search covers its text.
+
 ## Adding things
 
 - **A color**: add one line to `color_tokens!` in the right group, with its derivation. It becomes settable from theme files automatically.

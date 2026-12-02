@@ -19,8 +19,17 @@ remained:
 - `CAChameleonLayer`: the blurred-background view no longer hides it. Flowie doesn't use
   blurred windows.
 
+## Changed files
+
+Checked against the pristine crate by `scripts/check-gpui-patches.sh --check`; keep this list in sync.
+
+- `src/window.rs`
+
 The top of `src/window.rs` allows the dead code this leaves. Reapply when upgrading gpui-kit, or drop this
 copy once upstream no longer needs it. To check a build, both of these must print nothing:
 
     nm -u <binary> | grep -E 'CGS|SLS'
     strings <binary> | grep -E '^_(opaqueRect|windowRestoration|zoomFill|windowResize)|CAChameleon'
+
+To see exactly what differs from upstream (and verify the list above), run
+`scripts/check-gpui-patches.sh [--check]` from the repository root.

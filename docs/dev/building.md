@@ -134,6 +134,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 scripts/check-formats.sh
 scripts/release-notes.sh --check
+# after a gpui-kit bump: diff third_party/gpui-pre-* against upstream, check FLOWIE-PATCH.md
+scripts/check-gpui-patches.sh --check
 # flowie-core's model, without its default `store` and `writer-thread` features, builds for the browser
 rustup target add wasm32-unknown-unknown
 cargo check -p flowie-core --no-default-features --target wasm32-unknown-unknown

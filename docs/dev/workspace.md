@@ -15,7 +15,7 @@ Flowie is a Rust Cargo workspace paired with a Swift package (`apple/`) for iOS 
 | `crates/flowie-wasm` | Browser core: `flowie_doc::api` and `flowie-sync` compiled to wasm with SQLite (`sqlite-wasm-rs` / OPFS), exposed through wasm-bindgen with JSON results. `scripts/wasm-check.sh` runs its tests under Node. |
 | `crates/flowie-math` | KaTeX-compatible math layout via RaTeX, plus a GPUI painting element (`element.rs`). |
 | `crates/flowie-app` | Desktop and browser (`gpui_web`) GPUI application (binary `flowie`, plus `flowie mcp`, and `wasm32` `cdylib` target). |
-| `third_party/gpui-pre-macos` | Excluded workspace crate patched via `[patch.crates-io]`: GPUI's macOS backend with private AppKit selectors removed for App Review (`FLOWIE-PATCH.md`). Keep the patch when bumping `gpui-kit`. |
+| `third_party/gpui-pre-macos` | Excluded workspace crate patched via `[patch.crates-io]`: GPUI's macOS backend with private AppKit selectors removed for App Review (`FLOWIE-PATCH.md`). Keep the patch when bumping `gpui-kit`: `scripts/check-gpui-patches.sh [--check]` diffs both patched crates (`gpui-pre-web` too) against their pristine crates.io sources. |
 | `third_party/gpui-pre-web` | Excluded workspace crate patched via `[patch.crates-io]`: GPUI's web backend (`FLOWIE-PATCH.md`). |
 
 ## Desktop and browser app (`crates/flowie-app/src`)

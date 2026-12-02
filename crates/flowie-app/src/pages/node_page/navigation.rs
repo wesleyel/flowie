@@ -325,14 +325,15 @@ impl NodePage {
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.wheel.stop();
+        self.follow_edit = 0;
         self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
         cx.notify();
     }
 
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.wheel.stop();
-        let last = self.display.len() + HEAD;
-        self.list.scroll_to_reveal_item(last);
+        self.follow_edit = 0;
+        self.list.scroll_to_end();
         cx.notify();
     }
 

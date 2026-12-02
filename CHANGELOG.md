@@ -22,6 +22,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Fixed
 
 - **What's New and Trash layout**: both pages now respect the **Content width** and **Line spacing** settings (including cycling content width with the keyboard shortcut while open).
+- **Empty page editing & scroll to bottom**: clicking the blank area below the title on an empty zoomed page reliably starts a new child bullet, scrolling to the bottom reaches the end of the page, and browser hash navigation dismisses open overlays cleanly.
 
 ## [1.1.4] - 2026-12-02
 

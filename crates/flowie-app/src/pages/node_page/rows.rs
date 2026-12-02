@@ -549,14 +549,15 @@ impl NodePage {
         }
         let max_width = self.config.read(cx).config().content_width.max_px();
         let side_pad = crate::pages::header_side_pad(max_width, window);
+        let min_h = if self.display.is_empty() { (f32::from(window.viewport_size().height) - 160.).max(240.) } else { 240. };
         div()
             .id("footer")
             .w_full()
-            .min_h(px(240.))
+            .min_h(px(min_h))
             .flex()
             .flex_col()
             .child(div().px(px(side_pad)).children(section))
-            .child(div().flex_1().min_h(px(200.)))
+            .child(div().flex_1().min_h(px((min_h - 40.).max(200.))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

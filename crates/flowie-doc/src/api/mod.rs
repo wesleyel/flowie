@@ -295,9 +295,10 @@ impl Outline {
     }
 
     /// Backspace with the caret at the start of a row's text, on the page at `root` (none:
-    /// Home), as on the desktop (`crate::keys::backspace_at_start`): the row joins the one
-    /// above, or goes if it is empty, and the focus goes where they meet. Nothing changes on
-    /// the first row. An undo step.
+    /// Home), as on the desktop (`crate::keys::backspace_at_start`): on an image row, removes its
+    /// image and turns it into a plain bullet; otherwise the row joins the one above, or goes
+    /// if it is empty, and the focus goes where they meet. Nothing changes on the first non-image
+    /// row. An undo step.
     pub fn backspace_at_start(&mut self, id: &str, root: Option<&str>) -> Result<EditOutcome, Error> {
         let root = root_of(root)?;
         let view = self.view(None);

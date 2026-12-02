@@ -86,19 +86,28 @@ pub fn enter_with(tree: &mut Tree, id: NodeId, sel: Range<usize>, zoom: NodeId, 
 /// page at `zoom`; `prev` is the row shown above it. Returns where the caret goes, or `None`
 /// when nothing changes.
 ///
+/// - On an image row (not a mirror), removes its image and turns it back into a plain bullet
+///   (keeping its caption text, note, and children), leaving the caret at the start.
 /// - An empty plain row (no note, image, mirror or children) goes away; the caret goes to the
 ///   end of the row above.
 /// - Otherwise the row's text joins the end of the row above (`Tree::merge_into`: its note
 ///   follows that row's note, its children follow that row's children). A row with children
-///   doesn't merge into its parent or into a row that has children of its own, and image and
-///   mirror rows don't merge.
+///   doesn't merge into its parent or into a row that has children of its own, and mirror rows
+///   don't merge.
 pub fn backspace_at_start(tree: &mut Tree, id: NodeId, prev: Option<NodeId>, zoom: NodeId) -> Option<Caret> {
     if id == zoom {
         return None;
     }
-    let prev = prev?;
     let real = tree.resolve(id);
     let node = tree.node(real);
+    if node.mirror == ROOT && node.kind == flowie_core::BlockKind::Image {
+        let mut updated = node.clone();
+        updated.kind = flowie_core::BlockKind::Bullet;
+        updated.image.clear();
+        tree.put(updated);
+        return Some(Caret { node: id, offset: 0 });
+    }
+    let prev = prev?;
     if node.mirror == ROOT && node.text.is_empty() && node.note.is_empty() && node.image.is_empty() && !tree.has_children(real) {
         tree.delete(real);
         let offset = tree.node(tree.source(prev)).text.len();
@@ -348,7 +357,7 @@ mod tests {
     fn backspace_does_nothing_where_the_desktop_does_nothing() {
         let mut ws = ws();
         let a = ws.tree.create_at(ROOT, 0, "a");
-        let a1 = ws.tree.create_at(a, 0, "a1");
+        ws.tree.create_at(a, 0, "a1");
         let b = ws.tree.create_at(ROOT, 1, "b");
         let b1 = ws.tree.create_at(b, 0, "b1");
         ws.tree.create_at(b1, 0, "c");
@@ -360,15 +369,47 @@ mod tests {
         // A row with children into a row with children of its own, or into its parent.
         assert_eq!(ws.backspace_at_start(b, Some(a), ROOT), None);
         assert_eq!(ws.backspace_at_start(b1, Some(b), ROOT), None);
-        // An image row.
-        let mut img = ws.tree.node(a1).clone();
-        img.kind = BlockKind::Image;
-        img.image = "0".repeat(64) + ".png";
-        ws.tree.put(img);
-        ws.commit_with_imports(None, None, None);
-        assert_eq!(ws.backspace_at_start(a1, Some(a), ROOT), None);
         assert_eq!(page(&ws.tree, ROOT), whole);
-        assert!(ws.undo().is_some(), "only the image change is a step");
+    }
+
+    #[test]
+    fn backspace_at_start_of_image_caption_removes_image_and_keeps_caption() {
+        let mut ws = ws();
+        let img = ws.tree.create_at(ROOT, 0, "diagram");
+        let child = ws.tree.create_at(img, 0, "detail");
+        ws.tree.set_note(img, "source note");
+        let image_name = "0".repeat(64) + ".png";
+        let mut node = ws.tree.node(img).clone();
+        node.kind = BlockKind::Image;
+        node.image = image_name.clone();
+        ws.tree.put(node);
+        ws.commit_with_imports(None, None, None);
+
+        // Even as the first row (`prev == None`), Backspace removes the image and converts to a bullet.
+        let caret = ws.backspace_at_start(img, None, ROOT).unwrap();
+        assert_eq!(caret, Caret { node: img, offset: 0 });
+        let after = ws.tree.node(img);
+        assert_eq!(after.kind, BlockKind::Bullet);
+        assert!(after.image.is_empty());
+        assert_eq!(after.text, "diagram");
+        assert_eq!(after.note, "source note");
+        assert_eq!(ws.tree.children(img), &[child]);
+
+        // Undo brings back the image and its kind.
+        assert_eq!(ws.undo(), Some(Some(Caret { node: img, offset: 0 })));
+        let restored = ws.tree.node(img);
+        assert_eq!(restored.kind, BlockKind::Image);
+        assert_eq!(restored.image, image_name);
+        assert_eq!(restored.text, "diagram");
+
+        // An image with an empty caption also converts to an empty bullet first instead of deleting the row.
+        ws.tree.set_text(img, "");
+        ws.commit_with_imports(None, None, None);
+        let caret = ws.backspace_at_start(img, None, ROOT).unwrap();
+        assert_eq!(caret, Caret { node: img, offset: 0 });
+        assert!(ws.tree.contains(img));
+        assert_eq!(ws.tree.node(img).kind, BlockKind::Bullet);
+        assert!(ws.tree.node(img).image.is_empty());
     }
 
     #[test]

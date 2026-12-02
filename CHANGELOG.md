@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **Image bullets**: pressing Backspace at the start of an image caption removes the image and converts the bullet back into a normal bullet.
+
 ### Fixed
 
 - **flowie-server CLI**: exit with status `0` and print usage to stdout when passed `-h` or `--help` (fixes the Docker PR smoke check).

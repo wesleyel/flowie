@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **flowie-server CLI**: exit with status `0` and print usage to stdout when passed `-h` or `--help` (fixes the Docker PR smoke check).
+
 ## [1.1.3] - 2026-12-01
 
 ### Added

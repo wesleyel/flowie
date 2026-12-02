@@ -2,48 +2,32 @@
 
 ## Desktop releases and Homebrew
 
-- **Test packages**: manually run **Desktop Packages** (`.github/workflows/release.yml`) against a branch or tag. Download the seven-day workflow artifacts. This does not publish a release.
-- **Releases**: push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag matching the workspace version in `Cargo.toml` and both changelogs (`CHANGELOG.md` and `CHANGELOG.zh-CN.md`). The package jobs build and smoke-test the macOS universal zip and the Windows x64 and Linux x86_64 preview packages. When all succeed, the workflow uploads the archives and SHA-256 files to a draft, then publishes it. A rerun does not overwrite an already published version. RCs are GitHub prereleases; Homebrew (`wesleyel/tap/flowie`) follows the newest published version, including RCs.
-  - **Optional macOS notarization**: if `APPLE_DEVELOPER_ID_CERTIFICATE_P12` (base64 `.p12`), `APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`, and `APPLE_NOTARY_API_KEY` (`.p8` PEM contents) are set as repository secrets, `release.yml` signs `Flowie.app` with Developer ID + hardened runtime, notarizes it via `xcrun notarytool`, and staples the ticket before zipping; otherwise it falls back to ad-hoc signing.
+- **Test packages**: run **Desktop Packages** (`.github/workflows/release.yml`) manually on a branch or tag; it uploads workflow artifacts and publishes nothing.
+- **Releases**: push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag that matches `Cargo.toml` and both changelogs. The workflow builds and smoke-tests the macOS universal zip and the Windows and Linux preview packages, then publishes the GitHub release (RCs as prereleases). Homebrew (`wesleyel/tap/flowie`) follows the newest version, RCs included.
+- **macOS signing**: with the `APPLE_DEVELOPER_ID_*` and `APPLE_NOTARY_*` repository secrets set, the app is Developer ID signed and notarized; without them it is ad-hoc signed.
 
 ## Docker image (`flowie-server`)
 
-The self-hosted sync server (`crates/flowie-server`) is published to GitHub Container Registry at **`ghcr.io/wesleyel/flowie-server`** via `.github/workflows/docker.yml`:
+`.github/workflows/docker.yml` publishes `ghcr.io/wesleyel/flowie-server` for `linux/amd64` and `linux/arm64`:
 
-- **Platforms**: multi-architecture `linux/amd64` and `linux/arm64` manifests built natively and merged via `docker buildx imagetools create`.
-- **Pull requests**: builds the `linux/amd64` image and runs `flowie-server --help` as a smoke test without pushing.
-- **Pushes to `main`** (affecting `Dockerfile`, `Cargo.toml`, `Cargo.lock`, `crates/flowie-server/**`, `crates/flowie-sync/**`, `crates/flowie-core/**`, or the workflow): publishes the `main` tag.
-- **Version tags (`v*`)**:
-  - Release candidate tags (`vX.Y.Z-rc.N`) publish `:X.Y.Z-rc.N` without updating `:latest` or major/minor tags.
-  - Stable tags (`vX.Y.Z`) publish `:X.Y.Z`, `:X.Y`, `:X`, and `:latest`.
+- Pull requests: build and smoke-test only.
+- Pushes to `main` that touch the server or its crates: the `main` tag.
+- `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X` and `latest`. `vX.Y.Z-rc.N`: only `X.Y.Z-rc.N`.
 
-## Website and hosted browser app
+## Website and browser app
 
-Changes under `website/` or `web/` (and its Rust crates) are built and link-checked on pull requests and deployed to GitHub Pages from `main` (<https://wesleyel.github.io/flowie/> and <https://wesleyel.github.io/flowie/app/>) by `.github/workflows/pages.yml`. The public [downloads page](https://wesleyel.github.io/flowie/download.html) lists desktop releases and Docker self-hosting instructions.
+`.github/workflows/pages.yml` builds `website/` and `web/` on pull requests and deploys them from `main` to <https://wesleyel.github.io/flowie/> and <https://wesleyel.github.io/flowie/app/>.
 
 ## Mac App Store build (coming soon)
 
-The App Store package is built and uploaded by the maintainer with fastlane; it needs the maintainer's signing certificates. See [`appstore/README.md`](../../appstore/README.md).
-`scripts/package-appstore.sh --local` makes the same sandboxed app, ad-hoc signed, for testing the sandbox on your own Mac.
+Built and uploaded by the maintainer with fastlane; see [`appstore/README.md`](../../appstore/README.md). `scripts/package-appstore.sh --local` makes an ad-hoc signed sandboxed build for local testing.
 
 ## iOS build & screenshots (coming soon)
 
-### App Store screenshots
-
-The App Store screenshots (iPhone 6.9" in portrait and iPad 13" in landscape, English and Simplified Chinese) come from one command:
-
 ```bash
-scripts/ios-screenshots.py
-scripts/ios-screenshots.py --device iphone --locale zh-Hans --only 03 search --no-build
-```
-
-It builds the Debug app for the Simulator, writes a demo outline per language (`cargo run -p flowie-ffi --example demo_outline`, where the demo text is), and takes each shot with a fresh copy of it, light appearance and a 9:41 status bar. Each device and language has a Simulator of its own (`Flowie Screenshots iPhone en-US` and so on, made on first use, set to that language), and they run at once (`--jobs N` for fewer); an unchanged build isn't reinstalled. `simctl` can't turn a Simulator, so the `ScreenshotTests` UI-test target (only that) turns the iPad to landscape. Launch arguments open each state: the launch rule's keys for the page, and, in debug builds, `-FlowieSearch <query>` and `-FlowieCapture <text>` (`ScreenshotArguments.swift`). Captures go to `appstore/fastlane/ios/screenshots-source/<locale>/`. Home also supplies the website's device images. The same command frames the captures with localized headlines in `appstore/fastlane/ios/screenshots/<locale>/`. To change just the artwork, run `scripts/ios-screenshots.py --frame-only` on macOS. The `fastlane ios screenshots` lane uploads the framed PNGs. See [iOS submission checklist](../../appstore/README.md#ios-submission-checklist).
-
-### Packaging and TestFlight upload
-
-```bash
+scripts/ios-screenshots.py         # App Store screenshots (iPhone and iPad, English and Chinese), framed
 scripts/package-ios.sh             # build/ios/appstore/Flowie-<version>-<build>.ipa
-scripts/package-ios.sh --upload    # the same, then upload it to App Store Connect (TestFlight)
+scripts/package-ios.sh --upload    # the same, then upload to TestFlight (needs a clean tree)
 ```
 
-It builds the Rust core, archives the Release configuration with the desktop's version (from `Cargo.toml`) and build number (the git commit count, or `FLOWIE_BUILD`), exports an App Store `.ipa` and checks it (production push and iCloud, versions of the app and the extensions, the App Group, privacy manifest, icon). Signing is automatic: with the App Store Connect API key in `appstore/fastlane/.env` (see `appstore/README.md`), `xcodebuild` makes the profiles itself; otherwise it uses the account signed in to Xcode. `--upload` needs a clean working tree.
+The version comes from `Cargo.toml` and the build number from the git commit count (or `FLOWIE_BUILD`). Signing and the App Store Connect key are covered in [`appstore/README.md`](../../appstore/README.md#ios-submission-checklist).

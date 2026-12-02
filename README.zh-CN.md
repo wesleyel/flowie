@@ -116,39 +116,11 @@ Flowie 只绘制屏幕上的行，其余每一行的高度都根据文字算出�
   <img src="website/images/08-dark-zh-Hans.jpg" width="640" alt="Flowie 深色主题与紫色强调色">
 </p>
 
-## 数据与同步
+## 文档与贡献
 
-- **默认本地优先：** 大纲保存在本地 SQLite 数据库（`flowie.sqlite`）及按内容寻址的图片目录中，版本升级前自动执行 `VACUUM INTO` 备份。
-- **自建同步后端（`flowie-server`）：** 在 `ghcr.io/wesleyel/flowie-server` 提供 `linux/amd64` 与 `linux/arm64` 多架构 Docker 镜像，可放在 Caddy / nginx 后通过 HTTPS 为桌面版与网页版提供按字段 LWW 合并与冲突副本管理。
-- **浏览器预览版（OPFS + PWA）：** [线上网页版](https://wesleyel.github.io/flowie/app/) 将 `flowie-app` 编译为 WebAssembly 运行在浏览器 OPFS 本地存储上，支持离线使用、安装为 PWA，并可连接自建 `flowie-server`（或由 `flowie-server --web` 直接托管）。
-- **Apple App Store 与 iCloud 同步（待上线）：** Mac、iPhone 与 iPad 的签名 App Store 版本将在上线后提供零配置私有 iCloud 数据库同步。
-
-详见[同步与自建指南](docs/guide/sync.md)与[数据保存位置](docs/guide/usage.md#where-data-lives)。
-
-## 开发与贡献
-
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked
-cargo test --workspace --locked
-scripts/check-formats.sh
-scripts/release-notes.sh --check
-```
-
-各平台构建依赖（macOS、Windows、Linux、iOS、浏览器）与 Playwright 测试见[编译指南](docs/dev/building.md)，CI、Docker 与桌面发版流程见[发布与打包](docs/dev/releases.md)。
-
-- 贡献流程与许可协议：[`CONTRIBUTING.md`](CONTRIBUTING.md)
-- 讨论与建议：[GitHub Discussions](https://github.com/wesleyel/flowie/discussions) · 问题反馈：[GitHub Issues](https://github.com/wesleyel/flowie/issues)
-- 安全漏洞私密报告：[`SECURITY.md`](SECURITY.md) / [GitHub Security Advisories](https://github.com/wesleyel/flowie/security/advisories/new)
-
-## 文档导航
-
-- [文档总览](docs/README.md)
-- [使用指南](docs/guide/usage.md)：快捷键、标记语法、搜索语法、导入导出与数据目录（英文）
-- [同步与自建指南](docs/guide/sync.md)：Docker（`ghcr.io/wesleyel/flowie-server`）、`flowie-server`、浏览器 OPFS 与 iCloud（英文）
-- [AI 助手（MCP）](docs/guide/mcp.md)：MCP 配置、工具清单、撤销与稳定性保证（英文）
-- [工作区结构](docs/dev/workspace.md) 与 [编译指南](docs/dev/building.md)
-- [发布与打包](docs/dev/releases.md) · [版本与兼容性](docs/dev/versioning.md) · [参与翻译](docs/dev/translations.md)
+- [文档总览](docs/README.md)：使用指南（快捷键与语法、同步与自建、MCP）和开发指南（编译、工作区结构、发布、版本兼容、翻译），均为英文。
+- [`CONTRIBUTING.md`](CONTRIBUTING.md)：提交 PR 前要跑的检查、更新日志规则与贡献许可。
+- 讨论与建议：[GitHub Discussions](https://github.com/wesleyel/flowie/discussions) · 问题反馈：[GitHub Issues](https://github.com/wesleyel/flowie/issues) · 安全漏洞：[`SECURITY.md`](SECURITY.md)
 - [更新日志](CHANGELOG.zh-CN.md) · [隐私政策](https://wesleyel.github.io/flowie/privacy.html) · [使用条款](https://wesleyel.github.io/flowie/terms.html) · [`llms.txt`](https://wesleyel.github.io/flowie/llms.txt)
 
 ## 致谢与许可证

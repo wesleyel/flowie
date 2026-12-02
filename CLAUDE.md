@@ -73,11 +73,12 @@ and long-term design summaries.
 
 - [docs/README.md](docs/README.md) — documentation index
 - [docs/guide/usage.md](docs/guide/usage.md) — user guide: shortcuts, import/export, search, markup, data paths
-- [docs/guide/sync.md](docs/guide/sync.md) — self-hosted sync server (`flowie-server` / Docker GHCR), browser sync, iCloud/CloudKit
+- [docs/guide/sync.md](docs/guide/sync.md) — self-hosted sync server (`flowie-server` / Docker GHCR), browser storage and sync, iCloud
 - [docs/guide/mcp.md](docs/guide/mcp.md) — MCP server tools and stability guarantees
 - [docs/dev/workspace.md](docs/dev/workspace.md) — workspace crates, desktop modules, Apple/web layers, data flow
 - [docs/dev/building.md](docs/dev/building.md) — platform toolchains, building, running, local checks
 - [docs/dev/releases.md](docs/dev/releases.md) — desktop releases, Docker GHCR image, website deployment, App Store packaging
+- [docs/dev/icloud.md](docs/dev/icloud.md) — CloudKit schema, image `Blob` records, schema deployment
 - [docs/dev/versioning.md](docs/dev/versioning.md) — SemVer, SQLite migrations, package/wire/MCP compatibility
 - [docs/dev/translations.md](docs/dev/translations.md) — UI localization and translation checks
 - [docs/dev/wiki.md](docs/dev/wiki.md) — roadmap wiki setup (`scripts/setup-wiki.sh`), `to` workflow, conventions

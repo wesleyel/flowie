@@ -1,33 +1,19 @@
-//! Agent settings tab: access mode, follow-edits toggle, copyable MCP client configs.
+//! Desktop agent settings tab: access mode, follow-edits toggle, copyable MCP client configs.
 
 use gpui::{div, prelude::*, AnyElement, Context};
-#[cfg(not(target_family = "wasm"))]
 use gpui::{px, FontWeight};
 
-#[cfg(not(target_family = "wasm"))]
 use crate::commands::keymap;
-#[cfg(not(target_family = "wasm"))]
 use crate::components::{CheckboxRow, CodeBlock, PageTitle, Segment, Segmented};
-#[cfg(not(target_family = "wasm"))]
 use crate::config::AgentMode;
-#[cfg(not(target_family = "wasm"))]
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
-#[cfg(not(target_family = "wasm"))]
 use crate::platform;
-#[cfg(not(target_family = "wasm"))]
 use crate::ui::styled::{v_flex, StyledExt};
-#[cfg(not(target_family = "wasm"))]
 use crate::ui::theme::{ActiveTheme, TEXT_CAPTION};
 
 impl SettingsPage {
-    #[cfg(target_family = "wasm")]
-    pub(super) fn render_agent(&mut self, _cx: &mut Context<Self>) -> AnyElement {
-        div().into_any_element()
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    pub(super) fn render_agent(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::pages::settings) fn render_agent(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let scroll = self.scroll.clone();
         let mono_font = platform::host(cx).capabilities().mono_font;

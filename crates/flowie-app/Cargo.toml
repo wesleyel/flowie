@@ -102,5 +102,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
+# `#[gpui::test]` / `TestAppContext` for page and session tests (no window server needed).
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+
 [lints]
 workspace = true

@@ -15,6 +15,8 @@ pub mod reconcile;
 pub mod rows;
 pub mod selection;
 pub mod structure;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::ops::Range;

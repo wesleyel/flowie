@@ -20,6 +20,10 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Settings**: the sidebar groups the tabs into Options and Integrations and has a search box that finds the tab holding a setting; each tab lays its settings out as cards of rows, with the control beside each one. Themes, accent color and fonts are picked from dropdowns, on/off settings use switches, and About now holds the version, language, settings file and data folder, outline statistics and contact links.
 
+### Fixed
+
+- **Menu bar flashing (macOS)**: selecting text or editing no longer makes the menu bar flash and the Window menu disappear for a moment; the menus are rebuilt only when a menu or label changes, and checkmarks update in place.
+
 ## [1.1.6] - 2026-12-03
 
 ### Changed

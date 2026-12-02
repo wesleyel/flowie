@@ -150,6 +150,12 @@ pub trait PlatformHost: 'static {
     fn title_bar_handlers(&self, bar: Stateful<Div>, window: &Window) -> Stateful<Div>;
     fn window_buttons(&self, left: bool, style: WindowFrameStyle, window: &Window, cx: &App) -> Option<AnyElement>;
     fn sync_native_menus(&self, menus: Vec<Menu>, cx: &mut App);
+    /// Updates the checkmarks of the installed native menus in place, without rebuilding
+    /// the menu bar (which makes it flash). Returns `false` when that isn't possible and
+    /// the caller should fall back to [`Self::sync_native_menus`].
+    fn update_native_menu_checks(&self, _menus: &[Menu], _cx: &mut App) -> bool {
+        false
+    }
     fn github_stars_text(&self) -> Option<String>;
 
     // Native file pickers & clipboard

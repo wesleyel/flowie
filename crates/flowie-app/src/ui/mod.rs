@@ -18,6 +18,7 @@ pub mod scrollbar;
 pub mod segmented;
 pub mod surface;
 pub mod text;
+pub mod text_field;
 
 pub(crate) mod anim;
 pub(crate) mod icons;

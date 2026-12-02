@@ -1,0 +1,192 @@
+//! Clipboard copy/cut/paste operations for bullets, subtrees, rich items, and images.
+
+use std::collections::HashSet;
+
+use flowie_core::{io, Item, NodeId};
+use gpui::{App, ClipboardItem, Context};
+
+use crate::i18n::t;
+use crate::pages::PageEvent;
+use crate::platform;
+
+use super::{BlockSel, Edit, NodePage, Target};
+
+fn items_to_clipboard(items: Vec<Item>, host: &dyn platform::PlatformHost) -> ClipboardItem {
+    let text = io::to_markdown(&items);
+    host.remember_copied_items(text.clone(), items.clone());
+    ClipboardItem::new_string_with_json_metadata(text, items)
+}
+
+impl NodePage {
+    fn editing_code_row(&self, cx: &App) -> Option<NodeId> {
+        let s = self.session.read(cx);
+        match self.edit_target() {
+            Some(Target::Text(id)) if id != self.zoom => {
+                let node = s.ws.tree.get(id)?;
+                (node.kind == flowie_core::BlockKind::Code && node.mirror == flowie_core::ROOT).then_some(id)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn filter_shown(&self, cx: &App) -> Option<HashSet<NodeId>> {
+        let s = self.session.read(cx);
+        self.view_options(cx).query.is_some().then(|| self.rows.iter().map(|r| s.ws.tree.resolve(r.id)).collect())
+    }
+
+    pub fn copy_items(&self, ids: &[NodeId], cx: &mut Context<Self>) {
+        let host = platform::host(cx);
+        let items = {
+            let s = self.session.read(cx);
+            match self.filter_shown(cx) {
+                Some(shown) => s.ws.tree.to_items_where(ids, &|id| shown.contains(&id)),
+                None => s.ws.tree.to_items(ids),
+            }
+        };
+        let clip = items_to_clipboard(items, host.as_ref());
+        host.write_clipboard(clip, cx);
+        if !ids.is_empty() {
+            cx.emit(PageEvent::Toast(t!("toast.copied", count = ids.len())));
+        }
+    }
+
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if self.copy_selected_image(cx) {
+            return;
+        }
+        if let Some(roots) = self.block_roots(cx) {
+            self.copy_items(&roots, cx);
+        } else if let Some(e) = &self.edit {
+            if !e.sel.is_empty() {
+                let text = self.edit_text(cx)[e.sel.clone()].to_string();
+                platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
+            }
+        }
+    }
+
+    pub fn cut(&mut self, cx: &mut Context<Self>) {
+        if let Some(roots) = self.block_roots(cx) {
+            if roots.is_empty() {
+                return;
+            }
+            let host = platform::host(cx);
+            let items = self.session.read(cx).ws.tree.to_items(&roots);
+            let clip = items_to_clipboard(items, host.as_ref());
+            host.write_clipboard(clip, cx);
+            self.delete_node(cx);
+            cx.emit(PageEvent::Toast(t!("toast.cut_kept_in_trash").to_string()));
+        } else if let Some(e) = &self.edit {
+            if !e.sel.is_empty() {
+                let r = e.sel.clone();
+                self.copy(cx);
+                self.replace_edit_text(r, "", false, cx);
+            }
+        }
+    }
+
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        let task = platform::host(cx).read_clipboard(cx);
+        cx.spawn(async move |page, cx| {
+            if let Some(item) = task.await {
+                let _ = page.update(cx, |this, cx| this.paste_clipboard_item(&item, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn paste_clipboard_item(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
+        if self.paste_images(item, cx) {
+            return;
+        }
+        let Some(text) = item.text() else { return };
+        let copied: Option<Vec<Item>> = item
+            .entries()
+            .iter()
+            .find_map(|e| match e {
+                gpui::ClipboardEntry::String(s) => s.metadata_json::<Vec<Item>>(),
+                _ => None,
+            })
+            .or_else(|| platform::host(cx).cached_copied_items(&text));
+
+        if let (None, Some(id), Some(sel)) = (&copied, self.editing_code_row(cx), self.edit.as_ref().map(|e| e.sel.clone())) {
+            if text.trim_end_matches(['\n', '\r']).contains(['\n', '\r']) {
+                let before = self.caret();
+                let (row, off) = self.session.update(cx, |s, _| s.ws.tree.paste_code_lines(id, sel, &text));
+                self.set_edit_only(Some(Edit::new(Target::Text(row), off)), cx);
+                self.commit_structure(before, false, cx);
+                return;
+            }
+        }
+
+        let mut items: Vec<Item> =
+            copied.unwrap_or_else(|| if text.trim_end_matches('\n').contains('\n') { io::parse_any(&text) } else { Vec::new() });
+        self.resolve_item_images(&mut items, None, cx);
+        let multiline = !items.is_empty();
+        match self.edit.as_ref().map(|e| (e.target, e.sel.clone())) {
+            Some((Target::Text(id), _)) if multiline && id != self.zoom => {
+                let before = self.caret();
+                let last = self.session.update(cx, |s, _| {
+                    let parent = s.ws.tree.parent(id);
+                    let empty = s.ws.tree.node(id).text.is_empty() && !s.ws.tree.has_children(id);
+                    let index = s.ws.tree.index_in_parent(id) + if empty { 0 } else { 1 };
+                    let top = s.ws.tree.insert_items(parent, index, &items);
+                    if empty {
+                        s.ws.tree.delete(id);
+                    }
+                    top.last().map(|&last| (last, s.ws.tree.node(last).text.len()))
+                });
+                if let Some((last, len)) = last {
+                    self.set_edit_only(Some(Edit::new(Target::Text(last), len)), cx);
+                }
+                self.commit_structure(before, false, cx);
+            }
+            Some((_, sel)) => self.replace_edit_text(sel, &text, false, cx),
+            None => {
+                if let Some(b) = self.block {
+                    let before = self.caret();
+                    let new_block = self.session.update(cx, |s, _| {
+                        let parent = s.ws.tree.parent(b.head);
+                        let index = s.ws.tree.index_in_parent(b.head) + 1;
+                        let top = if items.is_empty() {
+                            s.ws.tree.insert_indented_text(parent, index, &text)
+                        } else {
+                            s.ws.tree.insert_items(parent, index, &items)
+                        };
+                        top.first().zip(top.last()).map(|(a, h)| BlockSel { anchor: *a, head: *h })
+                    });
+                    self.set_block_only(new_block, cx);
+                    self.commit_structure(before, false, cx);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flowie_core::{BlockKind, Tree, ROOT};
+
+    #[test]
+    fn cut_image_clipboard_keeps_the_caption_and_subtree() {
+        let mut tree = Tree::new();
+        let image = tree.create_at(ROOT, 0, "caption");
+        let child = tree.create_at(image, 0, "child");
+        let mut node = tree.node(image).clone();
+        node.kind = BlockKind::Image;
+        node.image = "deadbeef.png".into();
+        tree.put(node);
+
+        let items = tree.to_items(&[image]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, BlockKind::Image);
+        assert_eq!(items[0].image, "deadbeef.png");
+        assert_eq!(items[0].text, "caption");
+        assert_eq!(items[0].children.len(), 1);
+        assert_eq!(items[0].children[0].text, "child");
+
+        tree.trash(image);
+        assert!(!tree.contains(image));
+        assert!(!tree.contains(child));
+        assert!(tree.trashed().contains(&image));
+    }
+}

@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::app::platform::Instant;
+use crate::platform::Instant;
 
 use gpui::{
     canvas, fill, point, prelude::*, px, size, Bounds, DispatchPhase, ElementId, Hsla, ListState, MouseButton, MouseDownEvent,

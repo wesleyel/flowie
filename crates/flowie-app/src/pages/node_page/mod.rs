@@ -1,0 +1,726 @@
+//! Main outline editing page (`NodePage`): zoomed subtree view, inline editor,
+//! block selection, virtualized height-mapped list, search filter, and drag-and-drop.
+
+pub mod blocks;
+pub mod clipboard;
+pub mod display;
+pub mod editing;
+pub mod editor_view;
+pub mod heights;
+pub mod images;
+pub mod inline;
+pub mod navigation;
+pub mod popover;
+pub mod rows;
+pub mod selection;
+pub mod structure;
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use flowie_core::{io, Caret, DisplayRow, Node, NodeId, Row, ROOT};
+use gpui::{
+    canvas, div, list, prelude::*, px, AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, HitboxBehavior,
+    KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, TextLayout,
+    Window,
+};
+
+use crate::commands::builtin::parse_block_kind;
+use crate::commands::schema::{CommandArgs, CommandId};
+use crate::commands::CommandState;
+use crate::config::{ConfigEvent, ConfigStore};
+use crate::i18n::t;
+use crate::pages::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
+use crate::services::session::{DocumentSession, SessionEvent};
+use crate::ui::anim::{Anims, Tween};
+use crate::ui::text_field::{TextField, TextFieldEvent};
+use crate::ui::theme::active_theme;
+
+use heights::Heights;
+use inline::Inline;
+use navigation::{PageScroll, WheelScroll};
+use popover::PopoverState;
+use structure::DropTarget;
+
+pub const HEAD: usize = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Text(NodeId),
+    Note(NodeId),
+}
+
+impl Target {
+    pub fn node(self) -> NodeId {
+        match self {
+            Target::Text(id) | Target::Note(id) => id,
+        }
+    }
+}
+
+pub struct Edit {
+    pub target: Target,
+    pub sel: Range<usize>,
+    pub reversed: bool,
+    pub marked: Option<Range<usize>>,
+    pub layout: Option<TextLayout>,
+    pub bounds: Option<Bounds<Pixels>>,
+    pub selecting_with_mouse: bool,
+}
+
+impl Edit {
+    pub fn new(target: Target, offset: usize) -> Edit {
+        Edit { target, sel: offset..offset, reversed: false, marked: None, layout: None, bounds: None, selecting_with_mouse: false }
+    }
+
+    pub fn caret(&self) -> usize {
+        if self.reversed {
+            self.sel.start
+        } else {
+            self.sel.end
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockSel {
+    pub anchor: NodeId,
+    pub head: NodeId,
+}
+
+pub struct NodePage {
+    pub session: Entity<DocumentSession>,
+    pub config: Entity<ConfigStore>,
+    pub focus: FocusHandle,
+    pub zoom: NodeId,
+    pub page_scrolls: HashMap<NodeId, PageScroll>,
+    pub query: String,
+    pub search_field: Entity<TextField>,
+    pub search_open: bool,
+    pub search_tween: Option<(Tween, f32)>,
+    pub rows: Vec<Row>,
+    pub display: Vec<DisplayRow>,
+    pub row_pos: HashMap<NodeId, usize>,
+    pub display_pos: HashMap<NodeId, usize>,
+    pub list: ListState,
+    pub edit: Option<Edit>,
+    pub block: Option<BlockSel>,
+    pub mouse_block: bool,
+    pub anims: Anims,
+    pub zoom_tween: Option<Tween>,
+    pub title_scroll: f32,
+    pub title_collapsed: f32,
+    pub title_settle: Option<gpui::Task<()>>,
+    pub drop: Option<DropTarget>,
+    pub highlight_terms: Vec<String>,
+    pub inline: Option<Inline>,
+    pub inline_entries_len: usize,
+    pub popup_scroll: ScrollHandle,
+    pub ghosts: HashMap<NodeId, Node>,
+    pub popover: PopoverState,
+    pub popover_scroll: ScrollHandle,
+    pub kill_buffer: String,
+    pub wheel: WheelScroll,
+    pub heights: Heights,
+    pub follow_edit: u8,
+    self_committing: bool,
+    _subscriptions: Vec<gpui::Subscription>,
+}
+
+impl NodePage {
+    pub fn new(
+        session: Entity<DocumentSession>,
+        config: Entity<ConfigStore>,
+        initial_zoom: NodeId,
+        initial_scrolls: HashMap<NodeId, PageScroll>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let find_shortcut = crate::commands::keymap::keys_for("find", config.read(cx).config()).into_iter().next().unwrap_or_default();
+        let search_field = cx.new(|cx| {
+            let _ = find_shortcut;
+            TextField::new(cx).with_placeholder(t!("common.search")).with_leading_icon("search").with_clear_button(true).with_width(240.)
+        });
+
+        let sub_search = cx.subscribe(&search_field, |this, _, event: &TextFieldEvent, cx| match event {
+            TextFieldEvent::Changed(next) => {
+                this.set_query(next.clone(), cx);
+            }
+            TextFieldEvent::Submitted(_) => {
+                if let Some(first) = this.rows.first().map(|r| r.id) {
+                    let len = this.session.read(cx).ws.tree.node(first).text.len();
+                    this.begin_edit(Target::Text(first), len, true, cx);
+                    cx.notify();
+                }
+            }
+            TextFieldEvent::Escape => {
+                this.set_query(String::new(), cx);
+                cx.emit(PageEvent::StateInvalidated);
+            }
+            TextFieldEvent::Blurred => {}
+        });
+
+        let sub_session = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| match event {
+            SessionEvent::TreeChanged { outcome, animate, follow } => {
+                if this.self_committing {
+                    return;
+                }
+                this.on_external_tree_change(outcome, *animate, *follow, cx);
+            }
+            SessionEvent::HistoryApplied { caret, .. } => {
+                this.on_history_applied(*caret, cx);
+            }
+            SessionEvent::DisplayPrefChanged => {
+                let hide = this.session.read(cx).hide_completed;
+                if hide {
+                    if let Some(id) = this.editing_node() {
+                        if this.session.read(cx).ws.tree.node(id).completed {
+                            this.set_edit_only(None, cx);
+                        }
+                    }
+                }
+                this.refresh(true, cx);
+                cx.notify();
+            }
+            SessionEvent::WorkspaceReset => {
+                this.ghosts.clear();
+                this.anims.clear();
+                this.zoom = ROOT;
+                this.block = None;
+                this.set_edit_only(None, cx);
+                this.query.clear();
+                this.search_field.update(cx, |f, cx| f.set_text("", false, cx));
+                this.refresh_reset(cx);
+                cx.notify();
+            }
+            _ => {}
+        });
+
+        let sub_config = cx.subscribe(&config, |this, _, event: &ConfigEvent, cx| {
+            if matches!(event, ConfigEvent::Changed { .. } | ConfigEvent::ReloadedFromDisk) {
+                this.heights.invalidate();
+                cx.notify();
+            }
+        });
+
+        let mut page = Self {
+            session,
+            config,
+            focus,
+            zoom: initial_zoom,
+            page_scrolls: initial_scrolls,
+            query: String::new(),
+            search_field,
+            search_open: false,
+            search_tween: None,
+            rows: Vec::new(),
+            display: Vec::new(),
+            row_pos: HashMap::new(),
+            display_pos: HashMap::new(),
+            list: ListState::new(0, ListAlignment::Top, px(200.)),
+            edit: None,
+            block: None,
+            mouse_block: false,
+            anims: Anims::default(),
+            zoom_tween: None,
+            title_scroll: 0.,
+            title_collapsed: 0.,
+            title_settle: None,
+            drop: None,
+            highlight_terms: Vec::new(),
+            inline: None,
+            inline_entries_len: 0,
+            popup_scroll: ScrollHandle::new(),
+            ghosts: HashMap::new(),
+            popover: PopoverState::default(),
+            popover_scroll: ScrollHandle::new(),
+            kill_buffer: String::new(),
+            wheel: WheelScroll::default(),
+            heights: Heights::default(),
+            follow_edit: 0,
+            self_committing: false,
+            _subscriptions: vec![sub_search, sub_session, sub_config],
+        };
+        page.refresh_reset(cx);
+        page.restore_scroll();
+        page
+    }
+
+    pub fn caret(&self) -> Option<Caret> {
+        self.edit.as_ref().map(|e| Caret { node: e.target.node(), offset: e.caret() })
+    }
+
+    pub fn set_edit_only(&mut self, edit: Option<Edit>, cx: &mut App) {
+        let node = edit.as_ref().map(|e| e.target.node());
+        self.edit = edit;
+        if self.edit.is_some() {
+            self.block = None;
+        }
+        self.session.update(cx, |s, _| s.set_editing_node(node));
+    }
+
+    pub fn set_block_only(&mut self, block: Option<BlockSel>, cx: &mut App) {
+        self.block = block;
+        if self.block.is_some() {
+            self.edit = None;
+            self.inline = None;
+            self.session.update(cx, |s, _| s.set_editing_node(None));
+        }
+    }
+
+    pub fn commit_structure(&mut self, before: Option<Caret>, keep_caret: bool, cx: &mut Context<Self>) {
+        let removed = self.session.update(cx, |s, _| s.ws.tree.journal_removed());
+        for n in removed {
+            self.ghosts.insert(n.id, n);
+        }
+        let after = self.caret();
+        let follow = after != before || (keep_caret && before.is_some_and(|c| self.row_on_screen(c.node)));
+        self.self_committing = true;
+        self.session.update(cx, |s, cx| s.commit_structure(before, after, None, true, follow, cx));
+        self.self_committing = false;
+        self.refresh(true, cx);
+        if follow {
+            self.follow_edit();
+        }
+        cx.notify();
+    }
+
+    pub fn commit_typing(&mut self, src: NodeId, before: Option<Caret>, cx: &mut Context<Self>) {
+        let after = self.caret();
+        self.self_committing = true;
+        self.session.update(cx, |s, cx| s.commit_typing(src, before, after, cx));
+        self.self_committing = false;
+        self.heights.invalidate();
+        self.reveal_edit();
+        cx.notify();
+    }
+
+    fn on_external_tree_change(&mut self, outcome: &flowie_doc::Outcome, animate: bool, _follow: bool, cx: &mut Context<Self>) {
+        if let Some(e) = &self.edit {
+            if !self.session.read(cx).ws.tree.contains(e.target.node()) {
+                self.set_edit_only(None, cx);
+            }
+        }
+        if let Some(focus) = outcome.focus {
+            if self.config.read(cx).config().agent_follow_edits && self.session.read(cx).ws.tree.contains(focus.node) {
+                let target_zoom = {
+                    let s = self.session.read(cx);
+                    if focus.node == self.zoom || s.ws.tree.is_ancestor(self.zoom, focus.node) {
+                        None
+                    } else {
+                        Some(s.ws.tree.parent(focus.node))
+                    }
+                };
+                if let Some(z) = target_zoom {
+                    self.zoom = z;
+                }
+                let len = self.session.read(cx).ws.tree.node(focus.node).text.len();
+                self.set_edit_only(Some(Edit::new(Target::Text(focus.node), focus.offset.min(len))), cx);
+                self.anims.start(focus.node, crate::ui::anim::Channel::Flash, crate::ui::anim::FLASH);
+            }
+        }
+        self.refresh(animate, cx);
+        if outcome.focus.is_some() && self.config.read(cx).config().agent_follow_edits {
+            self.follow_edit();
+        }
+        cx.notify();
+    }
+
+    fn on_history_applied(&mut self, caret: Option<Caret>, cx: &mut Context<Self>) {
+        if let Some(c) = caret {
+            if self.session.read(cx).ws.tree.contains(c.node) {
+                let zoom = self.zoom;
+                let needs_zoom = {
+                    let s = self.session.read(cx);
+                    c.node != zoom && !s.ws.tree.is_ancestor(zoom, c.node)
+                };
+                if needs_zoom {
+                    let parent = self.session.read(cx).ws.tree.parent(c.node);
+                    self.zoom = parent;
+                }
+                let len = self.session.read(cx).ws.tree.node(c.node).text.len();
+                self.set_edit_only(Some(Edit::new(Target::Text(c.node), c.offset.min(len))), cx);
+            } else {
+                self.set_edit_only(None, cx);
+            }
+        } else {
+            self.set_edit_only(None, cx);
+        }
+        self.block = None;
+        self.inline = None;
+        self.refresh(true, cx);
+        self.follow_edit();
+        cx.notify();
+    }
+
+    pub fn open_bullet_menu(&mut self, id: NodeId, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+        self.popover.close();
+        let selected = self.block_ids();
+        let (root, ids) = if selected.contains(&id) { (id, self.block_roots(cx).unwrap_or_else(|| vec![id])) } else { (id, vec![id]) };
+        cx.emit(PageEvent::OpenContextMenu { anchor, root, ids });
+    }
+
+    pub fn export_items(&self, opml: bool, cx: &App) -> (String, Vec<io::Item>) {
+        let s = self.session.read(cx);
+        let title = s.node_label(self.zoom);
+        let ids = self.targets(cx);
+        let ids = if !ids.is_empty() {
+            ids
+        } else if self.zoom != ROOT && !opml {
+            vec![self.zoom]
+        } else {
+            s.ws.tree.children(self.zoom).to_vec()
+        };
+        let items = match self.filter_shown(cx) {
+            Some(shown) => s.ws.tree.to_items_where(&ids, &|id| shown.contains(&id)),
+            None => s.ws.tree.to_items(&ids),
+        };
+        (title, items)
+    }
+
+    pub fn save_scroll_meta(&mut self, cx: &mut Context<Self>) {
+        self.remember_scroll();
+        if let Some(s) = self.page_scrolls.get(&self.zoom).copied() {
+            self.session.update(cx, |sess, _| sess.ws.set_meta("scroll", &s.encode(self.zoom)));
+        }
+    }
+
+    fn handle_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.button == MouseButton::Left {
+            self.popover.close();
+            self.inline = None;
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.is_some() {
+            if let Some(ch) = ev.keystroke.key_char.as_deref() {
+                if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt && ch == " " {
+                    if let Some(id) = self.editing_node() {
+                        if let Some(sel) = self.edit.as_ref().map(|e| e.sel.clone()) {
+                            let _ = id;
+                            self.replace_edit_text(sel, " ", false, cx);
+                            cx.stop_propagation();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if ev.keystroke.key == "space" && !ev.keystroke.modifiers.modified() && self.block.is_some() && self.preview_selected_image(cx) {
+            cx.stop_propagation();
+            let _ = window;
+        }
+    }
+}
+
+impl EventEmitter<PageEvent> for NodePage {}
+
+impl Page for NodePage {
+    fn route(&self) -> PageRoute {
+        PageRoute::Node(self.zoom)
+    }
+
+    fn title(&self, session: &DocumentSession) -> String {
+        if self.zoom == ROOT {
+            "Flowie".to_string()
+        } else {
+            format!("{} — Flowie", session.node_label(self.zoom))
+        }
+    }
+
+    fn key_contexts(&self, cx: &App) -> PageKeyContext {
+        let _ = cx;
+        let mut names = vec!["Outline"];
+        if self.edit.is_some() {
+            names.push("editing");
+        }
+        if self.block.is_some() {
+            names.push("selecting");
+        }
+        if self.inline.is_some() {
+            names.push("InlinePopup");
+        }
+        PageKeyContext::new(names).with_var("Page", "Node")
+    }
+
+    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_outline_top_bar(window, cx)
+    }
+
+    fn capture_view_state(&self, cx: &App) -> PageViewState {
+        let _ = cx;
+        PageViewState {
+            scroll_y: self.scroll_px(cx),
+            focus_node: self.edit.as_ref().map(|e| e.target.node()),
+            caret: self.edit.as_ref().map(Edit::caret),
+            ..Default::default()
+        }
+    }
+
+    fn restore_view_state(&mut self, state: &PageViewState, window: &mut Window, cx: &mut Context<Self>) {
+        self.heights.scroll_to_px(&self.list, state.scroll_y);
+        if let Some(node) = state.focus_node {
+            if self.session.read(cx).ws.tree.contains(node) {
+                self.begin_edit(Target::Text(node), state.caret.unwrap_or(0), false, cx);
+            }
+        }
+        self.focus_in(window, cx);
+    }
+
+    fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
+    fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.popover.close();
+        self.inline = None;
+        self.remember_scroll();
+        self.session.update(cx, |s, _| s.ws.history.seal());
+    }
+
+    fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {
+        let s = self.session.read(cx);
+        match id.as_str() {
+            "format.color" => {
+                let target_color = args.get("color").and_then(|v| v.as_str());
+                let want = target_color.and_then(|name| {
+                    if name == "none" {
+                        None
+                    } else {
+                        flowie_core::markup::COLORS.iter().position(|c| *c == name).map(|i| i as u8)
+                    }
+                });
+                let ids = self.targets(cx);
+                let checked = !ids.is_empty()
+                    && ids.iter().all(|nid| {
+                        let t = &s.ws.tree.node(s.ws.tree.source(*nid)).text;
+                        let cs = flowie_core::markup::colors_in(t, 0..t.len());
+                        !cs.is_empty() && cs.iter().all(|c| *c == want)
+                    });
+                CommandState { enabled: true, checked, label_override: None }
+            }
+            "format.block_kind" => {
+                let kind = args.get("kind").and_then(|v| v.as_str()).and_then(parse_block_kind);
+                let ids = self.targets(cx);
+                let checked = kind.is_some() && !ids.is_empty() && ids.iter().all(|nid| Some(s.ws.tree.node(*nid).kind) == kind);
+                CommandState { enabled: !ids.is_empty() || self.editing_node().is_some(), checked, label_override: None }
+            }
+            "edit.copy" | "edit.cut" => CommandState {
+                enabled: self.block.is_some() || self.edit.as_ref().is_some_and(|e| !e.sel.is_empty()),
+                ..CommandState::default()
+            },
+            "search.save" => CommandState {
+                enabled: !self.query.trim().is_empty(),
+                checked: !self.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.query.trim()),
+                label_override: None,
+            },
+            _ => CommandState::default(),
+        }
+    }
+
+    fn handle_command(&mut self, id: &CommandId, args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        match id.as_str() {
+            "edit.newline" => self.newline(window, cx),
+            "edit.note" => self.toggle_note(window, cx),
+            "edit.indent" => self.indent(window, cx),
+            "edit.outdent" => self.outdent(cx),
+            "edit.backspace" => self.backspace(cx),
+            "edit.delete" => self.delete(cx),
+            "edit.delete_word" => self.delete_word_left(cx),
+            "edit.kill_line" => self.kill_line(cx),
+            "edit.yank" => self.yank(cx),
+            "edit.left" => self.left(window, cx),
+            "edit.right" => self.right(window, cx),
+            "edit.up" => self.up(window, cx),
+            "edit.down" => self.down(window, cx),
+            "edit.word_left" => self.word_left(cx),
+            "edit.word_right" => self.word_right(cx),
+            "edit.select_left" => self.select_left(cx),
+            "edit.select_right" => self.select_right(cx),
+            "edit.select_word_left" => self.select_word_left(cx),
+            "edit.select_word_right" => self.select_word_right(cx),
+            "edit.select_up" => self.select_up(cx),
+            "edit.select_down" => self.select_down(cx),
+            "edit.select_page_up" => self.page_move(-1, true, cx),
+            "edit.select_page_down" => self.page_move(1, true, cx),
+            "edit.home" => self.move_to_line_edge(false, false, cx),
+            "edit.end" => self.move_to_line_edge(true, false, cx),
+            "edit.select_home" => self.move_to_line_edge(false, true, cx),
+            "edit.select_end" => self.move_to_line_edge(true, true, cx),
+            "edit.select_all" => self.select_all(cx),
+            "edit.copy" => self.copy(cx),
+            "edit.cut" => self.cut(cx),
+            "edit.paste" => self.paste(cx),
+            "edit.undo" => {
+                self.session.update(cx, |s, cx| {
+                    s.undo(cx);
+                });
+            }
+            "edit.redo" => {
+                self.session.update(cx, |s, cx| {
+                    s.redo(cx);
+                });
+            }
+            "format.wrap" => {
+                let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");
+                let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");
+                self.wrap(open, close, cx);
+            }
+            "format.color_cycle" => self.cycle_color(cx),
+            "format.color" => {
+                let color = args.get("color").and_then(|v| v.as_str()).and_then(|name| {
+                    if name == "none" {
+                        None
+                    } else {
+                        flowie_core::markup::COLORS.iter().position(|c| *c == name).map(|i| i as u8)
+                    }
+                });
+                self.set_color(color, cx);
+            }
+            "format.block_kind" => {
+                if let Some(kind) = args.get("kind").and_then(|v| v.as_str()).and_then(parse_block_kind) {
+                    self.set_kind_of_targets(kind, cx);
+                }
+            }
+            "outline.complete" => self.toggle_complete(window, cx),
+            "outline.collapse" => self.set_fold(true, cx),
+            "outline.expand" => self.set_fold(false, cx),
+            "outline.expand_all" => self.show_levels(usize::MAX, cx),
+            "outline.expand_level" => {
+                if let Some(level) = args.get("level").and_then(|v| v.as_u64()) {
+                    self.show_levels(level as usize, cx);
+                }
+            }
+            "outline.move_up" => self.move_up(cx),
+            "outline.move_down" => self.move_down(cx),
+            "outline.delete" => self.delete_node(cx),
+            "nav.zoom_in" => self.zoom_in(window, cx),
+            "nav.zoom_out" => self.zoom_out(window, cx),
+            "nav.scroll_top" => self.scroll_to_top(cx),
+            "nav.scroll_bottom" => self.scroll_to_bottom(cx),
+            "nav.page_up" => self.page_move(-1, false, cx),
+            "nav.page_down" => self.page_move(1, false, cx),
+            "search.find" => self.find(window, cx),
+            "search.next_match" => self.jump_match(1, window, cx),
+            "search.prev_match" => self.jump_match(-1, window, cx),
+            "search.escape" => self.escape(window, cx),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+impl Render for NodePage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tick(cx);
+        let theme = active_theme(cx);
+        self.wheel.step(&self.list);
+        self.watch_title_scroll(cx);
+        self.update_heights(window, cx);
+        let max_width = self.config.read(cx).config().content_width.max_px();
+
+        let entity = cx.entity();
+        let wheel_target = entity.clone();
+
+        let list_body = div()
+            .id("outline-scroll")
+            .size_full()
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                if this.popover.close() {
+                    cx.notify();
+                }
+            }))
+            .child(
+                list(self.list.clone(), move |ix, window, cx| {
+                    entity.update(cx, |this, cx| {
+                        let item = this.render_row(ix, window, cx);
+                        in_content_column(max_width, item)
+                    })
+                })
+                .size_full(),
+            );
+
+        let wheel_catcher = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || e.delta.precise() || !hitbox.should_handle_scroll(window) {
+                        return;
+                    }
+                    let dy = e.delta.pixel_delta(px(20.)).y;
+                    let taken = dy != Pixels::ZERO
+                        && wheel_target.update(cx, |this, cx| {
+                            if !this.config.read(cx).config().smooth_scroll {
+                                return false;
+                            }
+                            this.wheel.push(-dy);
+                            this.popover.close();
+                            cx.notify();
+                            true
+                        });
+                    if taken {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        let inline_el = self.render_inline(cx);
+        let popover_el = self.render_popover(window, cx);
+
+        let root = div()
+            .id("node-page")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .bg(theme.bg)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if let Some(e) = this.edit.as_mut() {
+                        e.selecting_with_mouse = false;
+                    }
+                    this.mouse_block = false;
+                }),
+            )
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                let images: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| crate::image::is_image_path(p)).cloned().collect();
+                if !images.is_empty() {
+                    this.insert_image_files(&images, None, cx);
+                }
+            }))
+            .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<structure::DragNode>, _, cx| {
+                if !this.rows.iter().any(|r| {
+                    this.list_item(r.id).and_then(|ix| this.list.bounds_for_item(ix)).is_some_and(|b| b.contains(&ev.event.position))
+                }) && this.drop.take().is_some()
+                {
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(|this, dragged: &structure::DragNode, _, cx| {
+                this.perform_drop(dragged.id, cx);
+            }))
+            .child(wheel_catcher)
+            .child(list_body)
+            .child(crate::ui::scrollbar::scrollbar("outline-bar", self.heights.scroll_model(&self.list), theme))
+            .child(self.render_top_fade(cx))
+            .children(inline_el)
+            .children(popover_el);
+
+        let is_anim = self.is_animating();
+        if is_anim {
+            window.request_animation_frame();
+        }
+        self.follow_edit_frame();
+        root
+    }
+}

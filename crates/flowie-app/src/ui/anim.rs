@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::app::platform::Instant;
+use crate::platform::Instant;
 
 use flowie_core::NodeId;
 

@@ -6,8 +6,6 @@
 //! draws the same sheet as the close dialog instead: the theme's colors, wrapped text, the
 //! cancel button on the left and the default action, in the accent color, on the right.
 
-use std::sync::Mutex;
-
 use gpui::{
     div, prelude::*, px, App, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, PromptButton, PromptHandle, PromptLevel,
     PromptResponse, RenderablePromptHandle, SharedString, Window,
@@ -15,20 +13,7 @@ use gpui::{
 
 use crate::ui::button::{button, Variant};
 use crate::ui::surface::{scrim, sheet};
-use crate::ui::theme::Theme;
-
-/// The window's current theme, kept by `apply_theme`: the builder only gets `&mut App`.
-static THEME: Mutex<Option<Theme>> = Mutex::new(None);
-
-pub fn set_theme(theme: Theme) {
-    if let Ok(mut current) = THEME.lock() {
-        *current = Some(theme);
-    }
-}
-
-fn theme() -> Theme {
-    THEME.lock().ok().and_then(|t| *t).unwrap_or_else(Theme::light)
-}
+use crate::ui::theme::active_theme;
 
 /// Use Flowie's sheet for every `window.prompt`. Only on Linux: elsewhere the platform's
 /// own alert is better, and a custom builder would replace it.
@@ -100,7 +85,7 @@ impl Focusable for Alert {
 
 impl Render for Alert {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme();
+        let theme = active_theme(cx);
         let default = self.default_index();
         let button_for = |ix: usize, action: &PromptButton, cx: &mut Context<Self>| {
             let variant = if Some(ix) == default { Variant::Primary } else { Variant::Secondary };

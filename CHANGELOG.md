@@ -14,6 +14,10 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Page navigation and line-edge selection**: added `PageUp` / `PageDown` and `Shift+PageUp` / `Shift+PageDown` shortcuts across the outline, search, picker popups, settings, and auxiliary pages, and added `Shift+Home` / `Shift+End` (plus `Ctrl+Shift+A` / `Ctrl+Shift+E` on macOS) and visual-line `Home` / `End` navigation in wrapped/multiline text, block selection, and single-line fields.
 
+### Changed
+
+- **Full-page Settings & unified keybindings**: Settings now opens as a full navigation page integrated with Back/Forward history, shortcuts migrate cleanly to unified rule-based `bindings` supporting multi-keystroke sequences and layered contexts, and save errors offer an inline **Retry** action plus an unsaved-changes confirmation prompt on quit.
+
 ### Fixed
 
 - **What's New and Trash layout**: both pages now respect the **Content width** and **Line spacing** settings (including cycling content width with the keyboard shortcut while open).

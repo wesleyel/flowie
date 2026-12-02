@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 pub use super::ipc::{claim, Claim, Listener};
 use super::AgentMode;
-use crate::outline::Outline;
+use crate::shell::app_shell::AppShell;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {
@@ -42,8 +42,8 @@ pub fn hand_off(running: LocalSocketStream, background: bool, open: Option<&std:
     }
 }
 
-/// Answer requests on `listener` for `outline`; `show` opens or focuses the window.
-pub fn start(listener: Listener, outline: Entity<Outline>, show: Rc<dyn Fn(&mut App)>, cx: &mut App) {
+/// Answer requests on `listener` for `shell`; `show` opens or focuses the window.
+pub fn start(listener: Listener, shell: Entity<AppShell>, show: Rc<dyn Fn(&mut App)>, cx: &mut App) {
     #[cfg(unix)]
     let path = listener.path.clone();
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Job>();
@@ -67,11 +67,11 @@ pub fn start(listener: Listener, outline: Entity<Outline>, show: Rc<dyn Fn(&mut 
                     if let Some(path) =
                         req.params.get("path").and_then(Value::as_str).map(std::path::Path::new).filter(|p| crate::share::is_package(p))
                     {
-                        outline.update(cx, |o, cx| o.open_package_file(path, cx));
+                        shell.update(cx, |s, cx| s.open_package_file(path, cx));
                     }
                     Ok("ok".to_string())
                 } else {
-                    outline.update(cx, |o, cx| o.handle_agent(&req.method, &req.params, cx))
+                    shell.update(cx, |s, cx| s.handle_agent(&req.method, &req.params, cx))
                 }
             });
             let _ = reply.send(result);
@@ -120,7 +120,7 @@ fn serve(stream: LocalSocketStream, tx: futures::channel::mpsc::UnboundedSender<
 
 const WRITES: [&str; 8] = ["create", "update", "move", "delete", "journal", "complete", "attach_image", "batch"];
 
-impl Outline {
+impl AppShell {
     pub fn handle_agent(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
         #[cfg(feature = "screenshots")]
         {
@@ -134,7 +134,7 @@ impl Outline {
                 return result;
             }
         }
-        match self.config.agent {
+        match self.config.read(cx).config().agent {
             AgentMode::Off => return Err("Agent access is turned off in Flowie → Settings → Agent.".into()),
             AgentMode::ReadOnly if WRITES.contains(&method) => {
                 return Err("Flowie is in read-only mode for agents. The user can allow edits in Flowie → Settings → Agent.".into())
@@ -142,10 +142,10 @@ impl Outline {
             _ => {}
         }
         let result = match method {
-            "current" => Ok(self.agent_current()),
-            "search" => self.agent_search(p),
-            "read" => self.agent_read(p),
-            "starred" => Ok(self.agent_starred()),
+            "current" => Ok(self.agent_current(cx)),
+            "search" => self.agent_search(p, cx),
+            "read" => self.agent_read(p, cx),
+            "starred" => Ok(self.agent_starred(cx)),
             "open" => self.agent_open(p, cx),
             "create" => self.agent_create(p, cx),
             "update" => self.agent_update(p, cx),

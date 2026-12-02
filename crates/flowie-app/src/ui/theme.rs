@@ -2,7 +2,21 @@
 //! (labels, separators, fills and system colors), as gpui-macos does; the
 //! controls built from them live in `crate::ui`.
 
-use gpui::{hsla, point, px, BoxShadow, Hsla, Pixels, WindowAppearance};
+use gpui::{hsla, point, px, App, BoxShadow, Global, Hsla, Pixels, WindowAppearance};
+
+/// Global active theme updated reactively by `AppShell` when config or window appearance changes.
+#[derive(Clone, Copy)]
+pub struct ActiveTheme(pub Theme);
+
+impl Global for ActiveTheme {}
+
+pub fn active_theme(cx: &App) -> Theme {
+    cx.try_global::<ActiveTheme>().map_or_else(Theme::light, |t| t.0)
+}
+
+pub fn set_active_theme(theme: Theme, cx: &mut App) {
+    cx.set_global(ActiveTheme(theme));
+}
 
 /// The UI font (San Francisco on macOS, Segoe UI on Windows; GPUI resolves
 /// `.SystemUIFont`). The code font is `platform::MONO_FONT`.
@@ -83,8 +97,8 @@ pub const ACCENTS: [(&str, u32, u32); 6] = [
 
 impl Theme {
     /// Theme for the window's appearance and the user's settings.
-    pub fn build(a: WindowAppearance, config: &crate::settings::Config) -> Theme {
-        use crate::settings::ThemeMode;
+    pub fn build(a: WindowAppearance, config: &crate::config::AppConfig) -> Theme {
+        use crate::config::ThemeMode;
         let dark = match config.theme {
             ThemeMode::Light => false,
             ThemeMode::Dark => true,

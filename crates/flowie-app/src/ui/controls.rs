@@ -2,7 +2,7 @@
 
 use gpui::{div, prelude::*, px, radians, AnyElement, Div, ElementId, Hsla, Stateful, Transformation};
 
-use crate::app::platform;
+use crate::platform;
 use crate::ui::icons::{icon, KEY};
 use crate::ui::theme::{Theme, R_MD, R_SM};
 

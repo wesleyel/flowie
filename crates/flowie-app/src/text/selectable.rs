@@ -9,7 +9,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::outline::{Copy, SelectAll};
+use crate::commands::schema::{BindingTarget, DispatchTarget};
 
 pub struct SelectableText {
     focus: FocusHandle,
@@ -58,15 +58,23 @@ impl SelectableText {
         ix..ix
     }
 
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.sel.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.sel.clone()].to_string()));
+    fn handle_dispatch(&mut self, action: &DispatchTarget, _: &mut Window, cx: &mut Context<Self>) {
+        let BindingTarget::Command { id, .. } = &action.target else {
+            cx.propagate();
+            return;
+        };
+        match id.as_str() {
+            "edit.copy" => {
+                if !self.sel.is_empty() {
+                    crate::platform::host(cx).write_clipboard(ClipboardItem::new_string(self.text[self.sel.clone()].to_string()), cx);
+                }
+            }
+            "edit.select_all" => {
+                self.sel = 0..self.text.len();
+                cx.notify();
+            }
+            _ => cx.propagate(),
         }
-    }
-
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.sel = 0..self.text.len();
-        cx.notify();
     }
 }
 
@@ -91,8 +99,7 @@ impl Render for SelectableText {
             .w_full()
             .relative()
             .cursor_text()
-            .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::handle_dispatch))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {

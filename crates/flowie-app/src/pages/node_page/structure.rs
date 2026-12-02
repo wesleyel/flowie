@@ -1,0 +1,304 @@
+//! Structural editing: Enter/Return split, indent/outdent, move/mirror, delete/trash, drag & drop.
+
+use flowie_core::{NodeId, ROOT};
+use gpui::{Bounds, Context, Pixels, Window};
+
+use crate::i18n::t;
+use crate::pages::{PageEvent, INDENT, PAD_X};
+use crate::ui::anim::{self, Channel};
+
+use super::{Edit, NodePage, Target};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DropTarget {
+    pub node: NodeId,
+    pub below: bool,
+    pub depth: u16,
+    pub parent: NodeId,
+    pub index: usize,
+}
+
+#[derive(Clone)]
+pub struct DragNode {
+    pub id: NodeId,
+    pub label: String,
+}
+
+impl NodePage {
+    pub fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline.is_some() && self.inline_confirm(None, window, cx) {
+            return;
+        }
+        if self.search_field.read(cx).is_focused(window) {
+            if let Some(first) = self.rows.first().map(|r| r.id) {
+                let len = self.session.read(cx).ws.tree.node(first).text.len();
+                self.start_edit(Target::Text(first), len, window, cx);
+            }
+            return;
+        }
+        match self.edit.as_ref().map(|e| (e.target, e.sel.clone())) {
+            Some((Target::Text(id), sel)) => {
+                let before = self.caret();
+                let zoom = self.zoom;
+                let para_enter = self.config.read(cx).config().paragraph_enter;
+                let caret = self.session.update(cx, |s, _| flowie_doc::keys::enter_with(&mut s.ws.tree, id, sel, zoom, para_enter));
+                self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
+                self.commit_structure(before, false, cx);
+            }
+            Some((Target::Note(_), sel)) => self.replace_edit_text(sel, "\n", false, cx),
+            None => self.enter_from_idle(window, cx),
+        }
+    }
+
+    pub fn enter_from_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = self.block {
+            let len = self.session.read(cx).ws.tree.node(b.head).text.len();
+            self.start_edit(Target::Text(b.head), len, window, cx);
+        } else if let Some(first) = self.rows.first().map(|r| r.id) {
+            self.start_edit(Target::Text(first), 0, window, cx);
+        } else {
+            self.append_child_and_edit(window, cx);
+        }
+    }
+
+    pub fn append_child_and_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reuse = {
+            let s = self.session.read(cx);
+            s.ws.tree
+                .children(self.zoom)
+                .last()
+                .copied()
+                .filter(|&last| s.ws.tree.node(last).text.is_empty() && !s.ws.tree.has_children(last))
+        };
+        if let Some(last) = reuse {
+            self.start_edit(Target::Text(last), 0, window, cx);
+            return;
+        }
+        let before = self.caret();
+        let zoom = self.zoom;
+        let id = self.session.update(cx, |s, _| {
+            let n = s.ws.tree.children(zoom).len();
+            s.ws.tree.create_at(zoom, n, "")
+        });
+        self.set_edit_only(Some(Edit::new(Target::Text(id), 0)), cx);
+        window.focus(&self.focus, cx);
+        self.commit_structure(before, false, cx);
+    }
+
+    pub fn indent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline.is_some() && self.inline_confirm(None, window, cx) {
+            return;
+        }
+        let before = self.caret();
+        if let Some(ids) = self.block_roots(cx) {
+            let ok = self.session.update(cx, |s, _| {
+                let mut ok = false;
+                for id in ids {
+                    ok |= s.ws.tree.indent(id);
+                }
+                ok
+            });
+            if ok {
+                self.commit_structure(before, false, cx);
+            }
+            return;
+        }
+        if let Some(Target::Text(id) | Target::Note(id)) = self.edit_target() {
+            if id != self.zoom && self.session.update(cx, |s, _| s.ws.tree.indent(id)) {
+                self.commit_structure(before, false, cx);
+            }
+        }
+    }
+
+    pub fn outdent(&mut self, cx: &mut Context<Self>) {
+        let before = self.caret();
+        let zoom = self.zoom;
+        if let Some(ids) = self.block_roots(cx) {
+            let ok = self.session.update(cx, |s, _| {
+                let mut ok = false;
+                for id in ids.into_iter().rev() {
+                    ok |= s.ws.tree.outdent(id, zoom);
+                }
+                ok
+            });
+            if ok {
+                self.commit_structure(before, false, cx);
+            }
+            return;
+        }
+        if let Some(Target::Text(id) | Target::Note(id)) = self.edit_target() {
+            if id != zoom && self.session.update(cx, |s, _| s.ws.tree.outdent(id, zoom)) {
+                self.commit_structure(before, false, cx);
+            }
+        }
+    }
+
+    pub fn move_nodes_to(&mut self, ids: &[NodeId], target: NodeId, cx: &mut Context<Self>) {
+        let fallback = ids.first().and_then(|f| {
+            let ix = self.row_index(*f)?;
+            ix.checked_sub(1).and_then(|i| self.rows.get(i)).map(|r| r.id)
+        });
+        let (moved, target_label, fallback_ok) = self.session.update(cx, |s, _| {
+            let mut moved = 0;
+            for &id in ids {
+                let n = s.ws.tree.children(target).len();
+                if s.ws.tree.move_to(id, target, n) {
+                    moved += 1;
+                }
+            }
+            if moved > 0 {
+                s.ws.tree.set_collapsed(target, false);
+            }
+            let fb = fallback.filter(|f| s.ws.tree.contains(*f));
+            (moved, s.node_label(target), fb)
+        });
+        if moved > 0 {
+            self.block = None;
+            self.set_edit_only(fallback_ok.map(|f| Edit::new(Target::Text(f), 0)), cx);
+            cx.emit(PageEvent::Toast(t!("toast.moved", count = moved, target = target_label)));
+            self.commit_structure(None, false, cx);
+        }
+    }
+
+    pub fn insert_mirror(&mut self, after: NodeId, source: NodeId, cx: &mut Context<Self>) {
+        let zoom = self.zoom;
+        let res = self.session.update(cx, |s, _| {
+            let (parent, index) = if after == zoom {
+                (zoom, s.ws.tree.children(zoom).len())
+            } else {
+                (s.ws.tree.parent(after), s.ws.tree.index_in_parent(after) + 1)
+            };
+            let created = s.ws.tree.create_mirror(source, parent, index)?;
+            if after != zoom
+                && s.ws.tree.node(after).text.is_empty()
+                && !s.ws.tree.has_children(after)
+                && s.ws.tree.node(after).mirror == ROOT
+            {
+                s.ws.tree.delete(after);
+            }
+            let len = s.ws.tree.node(source).text.len();
+            Some((created, len))
+        });
+        match res {
+            Some((m, len)) => {
+                self.set_edit_only(Some(Edit::new(Target::Text(m), len)), cx);
+                self.commit_structure(None, false, cx);
+            }
+            None => {
+                cx.emit(PageEvent::Toast(t!("toast.mirror_into_self").to_string()));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn move_up(&mut self, cx: &mut Context<Self>) {
+        let before = self.caret();
+        let zoom = self.zoom;
+        let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
+        let ok = self.session.update(cx, |s, _| {
+            let mut ok = false;
+            for id in ids {
+                ok |= s.ws.tree.move_up(id, zoom);
+            }
+            ok
+        });
+        if ok {
+            self.commit_structure(before, false, cx);
+        }
+    }
+
+    pub fn move_down(&mut self, cx: &mut Context<Self>) {
+        let before = self.caret();
+        let zoom = self.zoom;
+        let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
+        let ok = self.session.update(cx, |s, _| {
+            let mut ok = false;
+            for id in ids.into_iter().rev() {
+                ok |= s.ws.tree.move_down(id, zoom);
+            }
+            ok
+        });
+        if ok {
+            self.commit_structure(before, false, cx);
+        }
+    }
+
+    pub fn delete_node(&mut self, cx: &mut Context<Self>) {
+        let before = self.caret();
+        let zoom = self.zoom;
+        let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
+        let Some(&first) = ids.first() else { return };
+        let fallback = self.neighbor(first, -1).or_else(|| {
+            let last = *ids.last().unwrap();
+            let mut n = self.neighbor(last, 1);
+            let s = self.session.read(cx);
+            while let Some(x) = n {
+                if ids.iter().any(|d| *d == x || s.ws.tree.is_ancestor(*d, x)) {
+                    n = self.neighbor(x, 1);
+                } else {
+                    break;
+                }
+            }
+            n
+        });
+        let shown = self.filter_shown(cx);
+        let (hidden, fallback_edit) = self.session.update(cx, |s, _| {
+            let hidden = shown.as_ref().map_or(0, |shown| {
+                ids.iter().flat_map(|&id| s.ws.tree.descendants(s.ws.tree.resolve(id))).filter(|d| !shown.contains(d)).count()
+            });
+            for id in &ids {
+                s.ws.tree.trash(*id);
+            }
+            let fb = fallback.filter(|f| s.ws.tree.contains(*f)).map(|f| Edit::new(Target::Text(f), s.ws.tree.node(f).text.len()));
+            (hidden, fb)
+        });
+        if hidden > 0 {
+            cx.emit(PageEvent::Toast(t!("toast.deleted_hidden", count = hidden)));
+        }
+        self.block = None;
+        self.set_edit_only(fallback_edit, cx);
+        self.commit_structure(before, false, cx);
+    }
+
+    pub fn update_drop(&mut self, over: NodeId, bounds: Bounds<Pixels>, pos: gpui::Point<Pixels>, dragged: NodeId, cx: &mut Context<Self>) {
+        let Some(ix) = self.row_index(over) else { return };
+        let below_half = pos.y > bounds.center().y;
+        let gap = if below_half { ix + 1 } else { ix };
+        let above = gap.checked_sub(1).and_then(|i| self.rows.get(i)).copied();
+        let below = self.rows.get(gap).copied();
+        let x = f32::from(pos.x - bounds.left()) - PAD_X;
+        let want = (x / INDENT).floor().max(0.0) as u16;
+        let place = {
+            let s = self.session.read(cx);
+            flowie_doc::drop::place(&s.ws.tree, self.zoom, above.map(|a| (a.id, a.depth)), below.map(|b| b.depth), want, Some(dragged))
+        };
+        let target = place.map(|p| match below {
+            Some(b) if !below_half || above.is_none() => {
+                DropTarget { node: b.id, below: false, depth: p.depth, parent: p.parent, index: p.index }
+            }
+            _ => DropTarget { node: above.map_or(over, |a| a.id), below: true, depth: p.depth, parent: p.parent, index: p.index },
+        });
+        if self.drop != target {
+            self.drop = target;
+            cx.notify();
+        }
+    }
+
+    pub fn perform_drop(&mut self, dragged: NodeId, cx: &mut Context<Self>) {
+        let Some(t) = self.drop.take() else { return };
+        let before = self.caret();
+        let moved = self.session.update(cx, |s, _| {
+            if s.ws.tree.move_to(dragged, t.parent, t.index) {
+                s.ws.tree.set_collapsed(t.parent, false);
+                true
+            } else {
+                false
+            }
+        });
+        if moved {
+            self.anims.start(dragged, Channel::Enter, anim::ROW_IN);
+            self.commit_structure(before, false, cx);
+        }
+        cx.notify();
+    }
+}

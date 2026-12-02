@@ -1,0 +1,545 @@
+//! Caret movement, text editing, line edge / visual vertical navigation, wrapping, notes, and Escape.
+
+use std::ops::Range;
+
+use flowie_core::{BlockKind, NodeId, ROOT};
+use gpui::{App, Bounds, Context, Pixels, TextLayout, Window};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::config::ParagraphEnter;
+use crate::pages::PageEvent;
+use crate::text::rich::EditMap;
+
+use super::{BlockSel, Edit, NodePage, Target};
+
+impl NodePage {
+    pub fn edit_text(&self, cx: &App) -> String {
+        let s = self.session.read(cx);
+        match self.edit.as_ref().map(|e| e.target) {
+            Some(Target::Text(id)) => s.ws.tree.get(s.ws.tree.source(id)).map(|n| n.text.clone()).unwrap_or_default(),
+            Some(Target::Note(id)) => s.ws.tree.get(s.ws.tree.source(id)).map(|n| n.note.clone()).unwrap_or_default(),
+            None => String::new(),
+        }
+    }
+
+    pub fn edit_map(&self, cx: &App) -> EditMap {
+        let code = {
+            let s = self.session.read(cx);
+            match self.edit.as_ref().map(|e| e.target) {
+                Some(Target::Text(id)) => s.ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Code),
+                Some(Target::Note(_)) => false,
+                None => true,
+            }
+        };
+        EditMap::new(&self.edit_text(cx), code)
+    }
+
+    pub fn replace_edit_text(&mut self, range: Range<usize>, new: &str, mark: bool, cx: &mut Context<Self>) {
+        let Some(target) = self.edit.as_ref().map(|e| e.target) else { return };
+        let before = self.caret();
+        let old = self.edit_text(cx);
+        let range = range.start.min(old.len())..range.end.min(old.len());
+        let allow_newline = {
+            let para_enter = self.config.read(cx).config().paragraph_enter;
+            let s = self.session.read(cx);
+            match target {
+                Target::Note(_) => true,
+                Target::Text(id) if id != self.zoom => {
+                    para_enter == ParagraphEnter::Newline && s.ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Paragraph)
+                }
+                _ => false,
+            }
+        };
+        let new = if allow_newline { new.replace("\r\n", "\n").replace('\r', "\n") } else { new.replace(['\n', '\r'], " ") };
+        let text = format!("{}{}{}", &old[..range.start], new, &old[range.end..]);
+        let caret = range.start + new.len();
+        if let Some(e) = self.edit.as_mut() {
+            e.sel = caret..caret;
+            e.reversed = false;
+            e.marked = (mark && !new.is_empty()).then_some(range.start..caret);
+        }
+        match target {
+            Target::Text(id) => {
+                let src = self.session.update(cx, |s, _| {
+                    let src = s.ws.tree.source(id);
+                    s.ws.tree.set_text(src, &text);
+                    src
+                });
+                self.commit_typing(src, before, cx);
+                if !mark {
+                    self.check_inline(&new, cx);
+                }
+            }
+            Target::Note(id) => {
+                let src = self.session.update(cx, |s, _| {
+                    let src = s.ws.tree.source(id);
+                    s.ws.tree.set_note(src, &text);
+                    src
+                });
+                self.commit_typing(src, before, cx);
+            }
+        }
+    }
+
+    pub fn start_edit(&mut self, target: Target, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_edit(target, offset, true, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    pub fn begin_edit(&mut self, target: Target, offset: usize, reveal: bool, cx: &mut Context<Self>) {
+        if self.edit.as_ref().is_some_and(|e| e.target != target) {
+            self.session.update(cx, |s, _| s.ws.history.seal());
+        }
+        let id = match target {
+            Target::Text(id) | Target::Note(id) => Some(id),
+        };
+        self.block = None;
+        self.inline = None;
+        self.popover.close();
+        let len = {
+            let s = self.session.read(cx);
+            let n = s.ws.tree.node(s.ws.tree.source(target.node()));
+            if matches!(target, Target::Note(_)) {
+                n.note.len()
+            } else {
+                n.text.len()
+            }
+        };
+        let off = offset.min(len);
+        let edit = match self.edit.take() {
+            Some(mut prev) if prev.target == target => {
+                prev.sel = off..off;
+                prev.reversed = false;
+                prev.marked = None;
+                prev
+            }
+            _ => Edit::new(target, off),
+        };
+        self.edit = Some(edit);
+        self.session.update(cx, |s, _| s.set_editing_node(id));
+        if reveal {
+            if let Some(id) = id {
+                self.reveal(id);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn editing_node(&self) -> Option<NodeId> {
+        self.edit.as_ref().map(|e| e.target.node())
+    }
+
+    pub(super) fn edit_target(&self) -> Option<Target> {
+        self.edit.as_ref().map(|e| e.target)
+    }
+
+    pub(super) fn move_caret(&mut self, offset: usize, select: bool, cx: &mut Context<Self>) {
+        let len = self.edit_text(cx).len();
+        let map = self.edit_map(cx);
+        let Some(e) = self.edit.as_ref() else { return };
+        let offset = map.snap(offset.min(len), offset >= e.caret());
+        let Some(e) = self.edit.as_mut() else { return };
+        if select {
+            let anchor = if e.reversed { e.sel.end } else { e.sel.start };
+            e.reversed = offset < anchor;
+            e.sel = anchor.min(offset)..anchor.max(offset);
+        } else {
+            e.sel = offset..offset;
+            e.reversed = false;
+        }
+        e.marked = None;
+        self.inline = None;
+        cx.notify();
+    }
+
+    pub(super) fn prev_boundary(&self, offset: usize, cx: &App) -> usize {
+        let text = self.edit_text(cx);
+        let offset = offset.min(text.len());
+        let to = text[..offset].graphemes(true).next_back().map_or(0, |g| offset - g.len());
+        self.edit_map(cx).snap(to, false)
+    }
+
+    pub(super) fn next_boundary(&self, offset: usize, cx: &App) -> usize {
+        let text = self.edit_text(cx);
+        let offset = offset.min(text.len());
+        let to = text[offset..].graphemes(true).next().map_or(text.len(), |g| offset + g.len());
+        self.edit_map(cx).snap(to, true)
+    }
+
+    fn prev_word(&self, offset: usize, cx: &App) -> usize {
+        let text = self.edit_text(cx);
+        let mut i = offset.min(text.len());
+        while let Some(c) = text[..i].chars().next_back() {
+            if c.is_alphanumeric() {
+                break;
+            }
+            i -= c.len_utf8();
+        }
+        while let Some(c) = text[..i].chars().next_back() {
+            if !c.is_alphanumeric() {
+                break;
+            }
+            i -= c.len_utf8();
+        }
+        self.edit_map(cx).snap(i, false)
+    }
+
+    fn next_word(&self, offset: usize, cx: &App) -> usize {
+        let text = self.edit_text(cx);
+        let mut i = offset.min(text.len());
+        while let Some(c) = text[i..].chars().next() {
+            if c.is_alphanumeric() {
+                break;
+            }
+            i += c.len_utf8();
+        }
+        while let Some(c) = text[i..].chars().next() {
+            if !c.is_alphanumeric() {
+                break;
+            }
+            i += c.len_utf8();
+        }
+        self.edit_map(cx).snap(i, true)
+    }
+
+    pub fn toggle_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.edit.as_ref().map(|e| (e.target, e.caret())) {
+            Some((Target::Text(id), caret)) if id != self.zoom || self.zoom != ROOT => {
+                let before = self.caret();
+                let split = self.session.update(cx, |s, _| {
+                    let ok = flowie_doc::keys::split_to_note(&mut s.ws.tree, id, caret);
+                    let src = s.ws.tree.source(id);
+                    let note_len = s.ws.tree.node(src).note.len();
+                    (ok, note_len)
+                });
+                if split.0 {
+                    self.set_edit_only(Some(Edit::new(Target::Note(id), 0)), cx);
+                    self.commit_structure(before, false, cx);
+                } else {
+                    self.start_edit(Target::Note(id), split.1, window, cx);
+                }
+            }
+            Some((Target::Note(id), _)) => {
+                let len = {
+                    let s = self.session.read(cx);
+                    s.ws.tree.node(s.ws.tree.source(id)).text.len()
+                };
+                self.start_edit(Target::Text(id), len, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn backspace(&mut self, cx: &mut Context<Self>) {
+        if self.block.is_some() {
+            self.delete_node(cx);
+            return;
+        }
+        let Some(e) = self.edit.as_ref() else { return };
+        if !e.sel.is_empty() {
+            let r = e.sel.clone();
+            self.replace_edit_text(r, "", false, cx);
+            return;
+        }
+        let caret = e.caret();
+        if caret > 0 {
+            let start = self.prev_boundary(caret, cx);
+            self.replace_edit_text(start..caret, "", false, cx);
+            return;
+        }
+        match self.edit_target() {
+            Some(Target::Text(id)) => {
+                let before = self.caret();
+                let prev = self.neighbor(id, -1);
+                let zoom = self.zoom;
+                let merged = self.session.update(cx, |s, _| flowie_doc::keys::backspace_at_start(&mut s.ws.tree, id, prev, zoom));
+                if let Some(caret) = merged {
+                    self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
+                    self.commit_structure(before, false, cx);
+                }
+            }
+            Some(Target::Note(id)) => {
+                let (note_empty, len) = {
+                    let s = self.session.read(cx);
+                    let n = s.ws.tree.node(id);
+                    (n.note.is_empty(), n.text.len())
+                };
+                if note_empty {
+                    self.begin_edit(Target::Text(id), len, true, cx);
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub fn delete(&mut self, cx: &mut Context<Self>) {
+        if self.block.is_some() {
+            self.delete_node(cx);
+            return;
+        }
+        let Some(e) = self.edit.as_ref() else { return };
+        if !e.sel.is_empty() {
+            let r = e.sel.clone();
+            self.replace_edit_text(r, "", false, cx);
+            return;
+        }
+        let caret = e.caret();
+        let len = self.edit_text(cx).len();
+        if caret < len {
+            let end = self.next_boundary(caret, cx);
+            self.replace_edit_text(caret..end, "", false, cx);
+            return;
+        }
+        if let Some(Target::Text(id)) = self.edit_target() {
+            let Some(next) = self.neighbor(id, 1) else { return };
+            let before = self.caret();
+            let off = self.session.update(cx, |s, _| {
+                if s.ws.tree.has_children(next) {
+                    return None;
+                }
+                s.ws.tree.merge_into(next, id)
+            });
+            if let Some(off) = off {
+                self.set_edit_only(Some(Edit::new(Target::Text(id), off)), cx);
+                self.commit_structure(before, false, cx);
+            }
+        }
+    }
+
+    pub fn delete_word_left(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.edit.as_ref() else { return };
+        let caret = e.caret();
+        let start = if e.sel.is_empty() { self.prev_word(caret, cx) } else { e.sel.start };
+        let end = if e.sel.is_empty() { caret } else { e.sel.end };
+        self.replace_edit_text(start..end, "", false, cx);
+    }
+
+    pub fn kill_line(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.edit.as_ref() else { return };
+        let text = self.edit_text(cx);
+        let (start, len) = (e.sel.start, text.len());
+        if start >= len {
+            self.delete(cx);
+            return;
+        }
+        self.kill_buffer = text[start..].to_string();
+        self.replace_edit_text(start..len, "", false, cx);
+    }
+
+    pub fn yank(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.edit.as_ref() else { return };
+        if self.kill_buffer.is_empty() {
+            return;
+        }
+        let r = e.sel.clone();
+        let text = self.kill_buffer.clone();
+        self.replace_edit_text(r, &text, false, cx);
+    }
+
+    pub fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.edit.as_ref() else { return };
+        if !e.sel.is_empty() {
+            let s = e.sel.start;
+            self.move_caret(s, false, cx);
+            return;
+        }
+        let caret = e.caret();
+        if caret == 0 {
+            if let Some(Target::Text(id)) = self.edit_target() {
+                if let Some(prev) = self.neighbor(id, -1) {
+                    let len = self.session.read(cx).ws.tree.node(prev).text.len();
+                    self.start_edit(Target::Text(prev), len, window, cx);
+                }
+            }
+            return;
+        }
+        let to = self.prev_boundary(caret, cx);
+        self.move_caret(to, false, cx);
+    }
+
+    pub fn right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.edit.as_ref() else { return };
+        if !e.sel.is_empty() {
+            let s = e.sel.end;
+            self.move_caret(s, false, cx);
+            return;
+        }
+        let caret = e.caret();
+        if caret >= self.edit_text(cx).len() {
+            if let Some(Target::Text(id)) = self.edit_target() {
+                if let Some(next) = self.neighbor(id, 1) {
+                    self.start_edit(Target::Text(next), 0, window, cx);
+                }
+            }
+            return;
+        }
+        let to = self.next_boundary(caret, cx);
+        self.move_caret(to, false, cx);
+    }
+
+    pub fn word_left(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = &self.edit {
+            let to = self.prev_word(e.caret(), cx);
+            self.move_caret(to, false, cx);
+        }
+    }
+
+    pub fn word_right(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = &self.edit {
+            let to = self.next_word(e.caret(), cx);
+            self.move_caret(to, false, cx);
+        }
+    }
+
+    pub fn select_left(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = &self.edit {
+            let to = self.prev_boundary(e.caret(), cx);
+            self.move_caret(to, true, cx);
+        }
+    }
+
+    pub fn select_right(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = &self.edit {
+            let to = self.next_boundary(e.caret(), cx);
+            self.move_caret(to, true, cx);
+        }
+    }
+
+    pub fn select_word_left(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = &self.edit {
+            let to = self.prev_word(e.caret(), cx);
+            self.move_caret(to, true, cx);
+        }
+    }
+
+    pub fn select_word_right(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = &self.edit {
+            let to = self.next_word(e.caret(), cx);
+            self.move_caret(to, true, cx);
+        }
+    }
+
+    pub fn move_to_line_edge(&mut self, forward: bool, select: bool, cx: &mut Context<Self>) {
+        if let Some(e) = self.edit.as_ref() {
+            let caret = e.caret();
+            let layout = e.layout.clone();
+            let bounds = e.bounds;
+            let map = self.edit_map(cx);
+            let text = self.edit_text(cx);
+            let to = crate::text::editor::visual_line_edge(&text, caret, &map, layout.as_ref(), bounds, forward);
+            self.move_caret(to, select, cx);
+            return;
+        }
+        if self.block.is_some() {
+            self.select_block_edge(forward, select, cx);
+            return;
+        }
+        if !select {
+            if forward {
+                self.scroll_to_bottom(cx);
+            } else {
+                self.scroll_to_top(cx);
+            }
+        } else {
+            self.select_block_edge(forward, true, cx);
+        }
+    }
+
+    pub(super) fn vertical(&mut self, dir: isize, select: bool, cx: &mut Context<Self>) -> bool {
+        let Some(e) = self.edit.as_ref() else { return false };
+        let (Some(layout), Some(bounds)) = (e.layout.clone(), e.bounds) else { return false };
+        let offset_y = layout.line_height() * dir as f32;
+        self.move_in_layout_y(offset_y, select, &layout, bounds, cx)
+    }
+
+    pub(super) fn page_in_editor(&mut self, dir: isize, select: bool, page_step: f32, cx: &mut Context<Self>) -> bool {
+        if page_step <= 0. {
+            return false;
+        }
+        let Some(e) = self.edit.as_ref() else { return false };
+        let (Some(layout), Some(bounds)) = (e.layout.clone(), e.bounds) else { return false };
+        let offset_y = gpui::px(dir as f32 * page_step);
+        self.move_in_layout_y(offset_y, select, &layout, bounds, cx)
+    }
+
+    fn move_in_layout_y(
+        &mut self,
+        offset_y: Pixels,
+        select: bool,
+        layout: &TextLayout,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(e) = self.edit.as_ref() else { return false };
+        let map = self.edit_map(cx);
+        let text = self.edit_text(cx);
+        let Some(to) = crate::text::editor::layout_move_y(&text, e.caret(), offset_y, &map, layout, bounds) else {
+            return false;
+        };
+        self.move_caret(to, select, cx);
+        true
+    }
+
+    pub fn wrap(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
+        let Some(e) = self.edit.as_ref() else { return };
+        let text = self.edit_text(cx);
+        let edit = flowie_core::markup::toggle_wrap(&text, e.sel.clone(), open, close);
+        self.replace_edit_text(edit.range.clone(), &edit.insert, false, cx);
+        if let Some(e) = self.edit.as_mut() {
+            e.sel = edit.sel;
+        }
+        cx.notify();
+    }
+
+    pub fn insert_markdown_link(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.edit.as_ref() else { return };
+        let text = self.edit_text(cx);
+        let edit = flowie_core::markup::insert_link(&text, e.sel.clone());
+        self.replace_edit_text(edit.range.clone(), &edit.insert, false, cx);
+        if let Some(e) = self.edit.as_mut() {
+            e.sel = edit.sel;
+        }
+        cx.notify();
+    }
+
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popover.close() {
+            cx.notify();
+            return;
+        }
+        if self.inline.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.search_field.read(cx).is_focused(window) {
+            self.set_query(String::new(), cx);
+            window.focus(&self.focus, cx);
+            if let Some(first) = self.rows.first().map(|r| r.id) {
+                self.set_edit_only(Some(Edit::new(Target::Text(first), 0)), cx);
+            }
+            cx.notify();
+            return;
+        }
+        match self.edit_target() {
+            Some(Target::Note(id)) => {
+                let len = self.session.read(cx).ws.tree.node(id).text.len();
+                self.begin_edit(Target::Text(id), len, true, cx);
+            }
+            Some(Target::Text(id)) => {
+                if id != self.zoom {
+                    self.session.update(cx, |s, _| s.ws.history.seal());
+                    self.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
+                } else if !self.query.is_empty() {
+                    self.set_query(String::new(), cx);
+                }
+            }
+            None => {
+                if self.block.take().is_none() && !self.query.is_empty() {
+                    self.set_query(String::new(), cx);
+                }
+            }
+        }
+        cx.emit(PageEvent::StateInvalidated);
+        cx.notify();
+    }
+}

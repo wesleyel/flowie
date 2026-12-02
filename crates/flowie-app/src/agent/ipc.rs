@@ -34,7 +34,7 @@ pub fn socket_path(db: &Path) -> std::path::PathBuf {
     let uid = unsafe { libc::getuid() };
     let name = format!("flowie-{uid}-{:08x}.sock", hash_u32(db));
     // The sandbox can't use /tmp; its container has its own tmp.
-    if let Some(data) = crate::app::platform::sandbox_container() {
+    if let Some(data) = crate::platform::desktop::sandbox_container() {
         return data.join("tmp").join(name);
     }
     #[cfg(not(target_os = "macos"))]

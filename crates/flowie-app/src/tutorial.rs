@@ -1,0 +1,152 @@
+//! The tutorial outline: seeded on first launch and reopened from
+//! Help -> Flowie Tutorial. Written as Markdown lists in `tutorial/<locale>.md`
+//! with a few directives in `{{...}}` at the end of a line (`flowie_doc::tutorial`)
+//! and placeholders filled in before parsing:
+//!
+//! - `{{key:<shortcut id>}}`: that shortcut's current keys, as this platform writes them
+//! - `{{mod:<modifier>}}`: a modifier's name ("⌥" on macOS, "Alt" elsewhere)
+//! - `{{mcp-command}}`: the `claude mcp add` command for this install
+//! - `{{today}}`: today's date
+
+use std::collections::HashMap;
+
+use flowie_core::{NodeId, ROOT};
+pub use flowie_doc::tutorial::{SAVED_SEARCH, TUTORIAL_META};
+
+use crate::config::AppConfig;
+use crate::i18n;
+use crate::platform::{self, PlatformHost};
+use crate::services::session::DocumentSession;
+
+const TUTORIALS: &[(&str, &str)] = &[("en", include_str!("../tutorial/en.md")), ("zh-CN", include_str!("../tutorial/zh-CN.md"))];
+
+/// Pictures the tutorial shows, by `{{image <name>}}` name.
+const IMAGES: &[(&str, &[u8])] = &[("icon", include_bytes!("../../../assets/icon.png"))];
+
+fn source() -> &'static str {
+    let code = i18n::active();
+    TUTORIALS.iter().find(|(c, _)| *c == code).unwrap_or(&TUTORIALS[0]).1
+}
+
+/// Fill the placeholders of a tutorial source using custom key overrides (or `AppConfig`).
+/// Unknown placeholders are left intact for the directive pass.
+pub fn render(src: &str, config: &AppConfig, mcp_command: &str) -> String {
+    render_with_key_hint(src, &|id| crate::commands::keymap::hint(id, config), mcp_command)
+}
+
+pub fn render_with_key_hint(src: &str, key_hint: &impl Fn(&str) -> String, mcp_command: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start..].find("}}") else { break };
+        let inner = &rest[start + 2..start + len];
+        let value = match inner.split_once(':') {
+            Some(("key", id)) => Some(key_hint(id)),
+            Some(("mod", m)) => Some(platform::modifier_name(m).to_string()),
+            _ => match inner {
+                "mcp-command" => Some(mcp_command.to_string()),
+                "today" => Some(flowie_core::search::today()),
+                _ => None,
+            },
+        };
+        out.push_str(&rest[..start]);
+        match value {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&rest[start..start + len + 2]),
+        }
+        rest = &rest[start + len + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Insert the tutorial at `index` under Home inside `session`, returning its top bullet id.
+/// Does not commit an undo step on `session` so callers choose whether seeding or reopening
+/// is undoable.
+pub fn insert_tutorial(session: &mut DocumentSession, config: &AppConfig, host: &dyn PlatformHost, index: usize) -> NodeId {
+    let mcp_command = host.mcp_command(session.db_path.as_deref());
+    let text = render(source(), config, &mcp_command);
+    let stored: HashMap<&str, String> = IMAGES
+        .iter()
+        .filter(|(name, _)| text.contains(&format!("{{{{image {name}}}}}")))
+        .filter_map(|(name, bytes)| Some((*name, session.store_image_bytes(bytes).ok()?)))
+        .collect();
+    let root = flowie_doc::tutorial::insert(&mut session.ws, index, &text, |name| stored.get(name).cloned());
+    if !session.saved_searches.iter().any(|s| s == SAVED_SEARCH) {
+        session.saved_searches.push(SAVED_SEARCH.to_string());
+        session.save_searches_raw();
+    }
+    session.sync.tutorial_added(root);
+    root
+}
+
+/// Insert a fresh tutorial at the end of Home and commit it as one undo step.
+pub fn append_and_commit_tutorial(
+    session: &mut DocumentSession,
+    config: &AppConfig,
+    host: &dyn PlatformHost,
+    cx: &mut gpui::Context<DocumentSession>,
+) -> NodeId {
+    let index = session.ws.tree.children(ROOT).len();
+    let id = insert_tutorial(session, config, host, index);
+    session.commit_structure(None, None, None, true, true, cx);
+    id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TUTORIALS;
+    use crate::config::AppConfig;
+
+    #[test]
+    fn tutorials_are_well_formed() {
+        for (code, md) in TUTORIALS {
+            let items = flowie_core::io::parse_text(md);
+            assert_eq!(items.len(), 1, "{code}: one top bullet");
+            let names: Vec<&str> = md.match_indices("{{#").map(|(i, _)| &md[i + 3..i + 3 + md[i + 3..].find("}}").unwrap()]).collect();
+            for (i, _) in md.match_indices("(flowie:@") {
+                let rest = &md[i + 9..];
+                let name = &rest[..rest.find(')').unwrap()];
+                assert!(names.contains(&name), "{code}: link to unknown {name}");
+            }
+            for (i, _) in md.match_indices("{{image ") {
+                let rest = &md[i + 8..];
+                let name = &rest[..rest.find("}}").unwrap()];
+                assert!(super::IMAGES.iter().any(|(n, _)| *n == name), "{code}: unknown image {name}");
+            }
+            for (i, _) in md.match_indices("{{mirror ") {
+                let rest = &md[i + 9..];
+                let name = &rest[..rest.find("}}").unwrap()];
+                assert!(names.contains(&name), "{code}: mirror of unknown {name}");
+            }
+        }
+        assert_eq!(TUTORIALS[0].1.lines().count(), TUTORIALS[1].1.lines().count(), "translations have the same lines");
+    }
+
+    #[test]
+    fn placeholders_name_real_shortcuts_and_all_get_filled() {
+        let ids: std::collections::HashSet<&str> = crate::commands::keymap::DEFAULTS.iter().map(|b| b.shortcut_id).collect();
+        let cfg = AppConfig::default();
+        for (code, md) in TUTORIALS {
+            let mut rest = *md;
+            while let Some(at) = rest.find("{{key:") {
+                let id = &rest[at + 6..at + rest[at..].find("}}").unwrap()];
+                assert!(ids.contains(id), "{code}: unknown shortcut id {id:?}");
+                rest = &rest[at + 6..];
+            }
+            let text = super::render(md, &cfg, "claude mcp add flowie -- flowie mcp");
+            for leftover in ["{{key:", "{{mod:", "{{mcp-command}}", "{{today}}"] {
+                assert!(!text.contains(leftover), "{code}: {leftover} left unfilled");
+            }
+            assert!(!text.contains("Mac") && !text.contains("/Applications"), "{code}: macOS-only wording");
+        }
+    }
+
+    #[test]
+    fn render_fills_keys_from_overrides() {
+        let mut cfg = AppConfig::default();
+        cfg.set_shortcut_override("jump", vec!["f9".to_string()]);
+        assert_eq!(super::render("Press {{key:jump}}.", &cfg, ""), "Press F9.");
+        assert_eq!(super::render("{{collapsed}} stays", &cfg, ""), "{{collapsed}} stays");
+    }
+}

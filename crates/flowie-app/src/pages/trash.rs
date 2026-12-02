@@ -1,46 +1,214 @@
-//! The Trash page: deleted subtrees (`Tree::trashed`), restoring them, and deleting them for good.
+//! The Trash page: independent `Page` entity listing deleted subtrees,
+//! supporting restore (jumping to the restored bullet) and permanent purge.
 
 use flowie_core::{markup, NodeId, Tree, ROOT};
-use gpui::{div, prelude::*, px, AnyElement, Context, ScrollHandle, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
-use super::OutlineSelection;
-use crate::app::i18n::t;
-use crate::outline::{Outline, ShowTrash, Target, PAD_X};
+use crate::commands::schema::{CommandArgs, CommandId};
+use crate::commands::CommandState;
+use crate::config::{ConfigEvent, ConfigStore};
+use crate::i18n::t;
+use crate::pages::{
+    in_content_column, render_auxiliary_header, render_auxiliary_title, scroll_handle_edge, scroll_handle_page, Page, PageEvent,
+    PageKeyContext, PageRoute, PageViewState, PAD_X,
+};
+use crate::services::session::{ago, DocumentSession, SessionEvent};
+use crate::ui::button::{button, Variant};
+use crate::ui::theme::active_theme;
 
-/// One deleted subtree as the page lists it.
+#[derive(Clone, Debug)]
 struct TrashEntry {
     root: NodeId,
     label: String,
-    /// How many bullets restoring it brings back.
     count: usize,
     deleted_at: i64,
 }
 
-pub(crate) struct TrashPage {
+pub struct TrashPage {
+    session: Entity<DocumentSession>,
+    config: Entity<ConfigStore>,
     entries: Vec<TrashEntry>,
-    pub(crate) scroll: ScrollHandle,
-    selection: OutlineSelection,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+    _subscriptions: Vec<gpui::Subscription>,
 }
 
-/// What a deleted bullet is called in the Trash: its text (a mirror's source's, if that's
-/// still around), cut short.
-fn label(tree: &Tree, id: NodeId) -> String {
+use gpui::Entity;
+
+fn trash_label(tree: &Tree, id: NodeId) -> String {
     let node = tree.node(id);
     let shown = (node.mirror != ROOT).then(|| tree.record(node.mirror)).flatten().unwrap_or(node);
     markup::plain_text(&shown.text).chars().take(80).collect()
 }
 
-impl Outline {
-    pub(crate) fn render_trash(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::ui::button::{button, Variant};
-        let theme = self.theme;
-        let trash = self.trash.as_ref()?;
-        let ago = crate::overlays::context_menu::ago;
-        let spacing = self.config.line_spacing;
+impl TrashPage {
+    pub fn new(session: Entity<DocumentSession>, config: Entity<ConfigStore>, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let sub_session = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| match event {
+            SessionEvent::TreeChanged { .. } | SessionEvent::HistoryApplied { .. } | SessionEvent::WorkspaceReset => {
+                this.refresh(cx);
+            }
+            _ => {}
+        });
+        let sub_config = cx.subscribe(&config, |_, _, event: &ConfigEvent, cx| {
+            if matches!(event, ConfigEvent::Changed { .. } | ConfigEvent::ReloadedFromDisk) {
+                cx.notify();
+            }
+        });
+        let mut page = Self {
+            session,
+            config,
+            entries: Vec::new(),
+            scroll: ScrollHandle::new(),
+            focus,
+            _subscriptions: vec![sub_session, sub_config],
+        };
+        page.refresh(cx);
+        page
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, _| {
+            s.purge_expired();
+        });
+        let s = self.session.read(cx);
+        let tree = &s.ws.tree;
+        self.entries = tree
+            .trashed()
+            .into_iter()
+            .map(|root| TrashEntry {
+                root,
+                label: trash_label(tree, root),
+                count: tree.trashed_subtree(root).len(),
+                deleted_at: tree.node(root).deleted_at.unwrap_or_default(),
+            })
+            .collect();
+        cx.notify();
+    }
+
+    pub fn restore(&mut self, root: NodeId, cx: &mut Context<Self>) {
+        let Some(name) = self.entries.iter().find(|e| e.root == root).map(|e| e.label.clone()) else {
+            return;
+        };
+        let restored = self.session.update(cx, |s, cx| s.restore_trash(root, cx));
+        let Some(parent) = restored else {
+            return;
+        };
+        let display_name = if name.trim().is_empty() { t!("common.untitled").to_string() } else { name };
+        cx.emit(PageEvent::Toast(t!("toast.restored", name = display_name)));
+        cx.emit(PageEvent::FocusRestoreAndOpen { parent, focus_node: root });
+    }
+
+    pub fn confirm_purge(&mut self, root: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.entries.iter().find(|e| e.root == root) else {
+            return;
+        };
+        let name = if entry.label.trim().is_empty() { t!("common.untitled").to_string() } else { entry.label.clone() };
+        let detail = t!("trash.confirm_detail", count = entry.count);
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &t!("trash.confirm_title", name = name),
+            Some(&detail),
+            &[gpui::PromptButton::cancel(t!("trash.cancel")), gpui::PromptButton::new(t!("trash.delete_forever"))],
+            cx,
+        );
+        cx.spawn_in(window, async move |page, cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = page.update(cx, |page, cx| page.purge(root, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn purge(&mut self, root: NodeId, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| s.purge_trash(root, cx));
+        self.entries.retain(|e| e.root != root);
+        cx.notify();
+    }
+}
+
+impl EventEmitter<PageEvent> for TrashPage {}
+
+impl Page for TrashPage {
+    fn route(&self) -> PageRoute {
+        PageRoute::Trash
+    }
+
+    fn title(&self, _session: &DocumentSession) -> String {
+        t!("trash.title").to_string()
+    }
+
+    fn key_contexts(&self, _cx: &App) -> PageKeyContext {
+        PageKeyContext::new(["Trash"]).with_var("Page", "Trash")
+    }
+
+    fn render_header(&mut self, can_back: bool, can_forward: bool, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        render_auxiliary_header(t!("trash.title"), can_back, can_forward, cx)
+    }
+
+    fn capture_view_state(&self, _cx: &App) -> PageViewState {
+        PageViewState { scroll_y: -f32::from(self.scroll.offset().y), ..Default::default() }
+    }
+
+    fn restore_view_state(&mut self, state: &PageViewState, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.set_offset(gpui::point(px(0.), px(-state.scroll_y)));
+        self.focus_in(window, cx);
+    }
+
+    fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
+    fn command_state(&self, id: &CommandId, _args: &CommandArgs, _cx: &App) -> CommandState {
+        match id.as_str() {
+            "search.escape" | "nav.page_up" | "nav.page_down" | "nav.scroll_top" | "nav.scroll_bottom" => CommandState::default(),
+            _ => CommandState { enabled: false, checked: false, label_override: None },
+        }
+    }
+
+    fn handle_command(
+        &mut self,
+        id: &CommandId,
+        _args: &CommandArgs,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        match id.as_str() {
+            "search.escape" => {
+                cx.emit(PageEvent::GoBack);
+                Ok(true)
+            }
+            "nav.page_up" => {
+                scroll_handle_page(&self.scroll, -1);
+                Ok(true)
+            }
+            "nav.page_down" => {
+                scroll_handle_page(&self.scroll, 1);
+                Ok(true)
+            }
+            "nav.scroll_top" => {
+                scroll_handle_edge(&self.scroll, false);
+                Ok(true)
+            }
+            "nav.scroll_bottom" => {
+                scroll_handle_edge(&self.scroll, true);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+impl Render for TrashPage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = active_theme(cx);
+        let spacing = self.config.read(cx).config().line_spacing;
+        let max_width = self.config.read(cx).config().content_width.max_px();
         let row_line_h = spacing.line_h();
         let meta_line_h = spacing.scale_line_h(18.);
         let row_pad_y = 6. + spacing.extra_row_pad();
-        let rows = trash.entries.iter().enumerate().map(|(ix, e)| {
+
+        let rows = self.entries.iter().enumerate().map(|(ix, e)| {
             let root = e.root;
             div()
                 .flex()
@@ -67,109 +235,37 @@ impl Outline {
                     button(theme, ("restore", ix), Variant::Link)
                         .child(crate::ui::icons::icon("rotate-ccw", crate::ui::icons::SM, Variant::Link.fg(theme)))
                         .child(t!("trash.restore"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.restore_trash(root, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.restore(root, cx))),
                 )
                 .child(
                     button(theme, ("purge", ix), Variant::Destructive)
                         .child(crate::ui::icons::icon("trash-2", crate::ui::icons::SM, Variant::Destructive.fg(theme)))
                         .child(t!("trash.delete_forever"))
-                        .on_click(cx.listener(move |this, _, window, cx| this.confirm_purge_trash(root, window, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.confirm_purge(root, window, cx))),
                 )
         });
+
         let column = div()
             .w_full()
             .flex()
             .flex_col()
             .px(px(PAD_X + 24.))
             .pb_8()
-            .child(self.render_auxiliary_title(t!("trash.title"), "trash-back", cx))
+            .child(render_auxiliary_title(t!("trash.title"), "trash-back", theme, cx))
             .child(div().text_size(px(12.)).line_height(px(meta_line_h)).text_color(theme.muted).pb_2().child(t!("trash.retention")))
-            .when(trash.entries.is_empty(), |d| {
+            .when(self.entries.is_empty(), |d| {
                 d.child(div().py_4().line_height(px(row_line_h)).text_color(theme.muted).child(t!("trash.empty")))
             })
             .children(rows);
+
         let page = div()
             .id("trash")
+            .track_focus(&self.focus)
             .size_full()
             .overflow_y_scroll()
-            .track_scroll(&trash.scroll)
-            .child(self.in_content_column(column.into_any_element()));
-        Some(crate::ui::scrollbar::area("trash-bar", &trash.scroll, theme, page).size_full().into_any_element())
-    }
+            .track_scroll(&self.scroll)
+            .child(in_content_column(max_width, column.into_any_element()));
 
-    pub fn show_trash(&mut self, _: &ShowTrash, _: &mut Window, cx: &mut Context<Self>) {
-        self.close_auxiliary_page(true, cx);
-        // Entries past the retention period go now, as they do at launch.
-        self.ws.purge_expired();
-        let tree = &self.ws.tree;
-        let entries = tree
-            .trashed()
-            .into_iter()
-            .map(|root| TrashEntry {
-                root,
-                label: label(tree, root),
-                count: tree.trashed_subtree(root).len(),
-                deleted_at: tree.node(root).deleted_at.unwrap_or_default(),
-            })
-            .collect();
-        let selection = self.suspend_outline_selection();
-        self.trash = Some(TrashPage { entries, scroll: ScrollHandle::new(), selection });
-        cx.notify();
-    }
-
-    pub(super) fn close_trash(&mut self, restore: bool, cx: &mut Context<Self>) -> bool {
-        let Some(trash) = self.trash.take() else { return false };
-        self.finish_auxiliary_page(trash.selection, restore, cx);
-        true
-    }
-
-    /// Bring an entry back where it was (an undo step), and go to it.
-    pub fn restore_trash(&mut self, root: NodeId, cx: &mut Context<Self>) {
-        let Some(name) = self.trash.as_ref().and_then(|trash| trash.entries.iter().find(|e| e.root == root)).map(|e| e.label.clone())
-        else {
-            return;
-        };
-        if !self.ws.tree.untrash(root) {
-            return;
-        }
-        let name = if name.trim().is_empty() { t!("common.untitled").to_string() } else { name };
-        self.toast(t!("toast.restored", name = name));
-        self.close_trash(false, cx);
-        let parent = self.ws.tree.parent(root);
-        self.commit_structure(None, cx);
-        self.zoom_to(parent, cx);
-        let len = self.ws.tree.node(root).text.len();
-        self.start_edit(Target::Text(root), len, cx);
-    }
-
-    /// Ask first, then delete an entry for good: it can't be undone.
-    pub fn confirm_purge_trash(&mut self, root: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.trash.as_ref().and_then(|trash| trash.entries.iter().find(|e| e.root == root)) else {
-            return;
-        };
-        let name = if entry.label.trim().is_empty() { t!("common.untitled").to_string() } else { entry.label.clone() };
-        let detail = t!("trash.confirm_detail", count = entry.count);
-        let answer = window.prompt(
-            gpui::PromptLevel::Warning,
-            &t!("trash.confirm_title", name = name),
-            Some(&detail),
-            &[gpui::PromptButton::cancel(t!("trash.cancel")), gpui::PromptButton::new(t!("trash.delete_forever"))],
-            cx,
-        );
-        cx.spawn_in(window, async move |outline, cx| {
-            if matches!(answer.await, Ok(1)) {
-                let _ = outline.update(cx, |outline, cx| outline.purge_trash(root, cx));
-            }
-        })
-        .detach();
-    }
-
-    /// Delete an entry for good (not an undo step).
-    pub fn purge_trash(&mut self, root: NodeId, cx: &mut Context<Self>) {
-        self.ws.purge(root);
-        if let Some(page) = self.trash.as_mut() {
-            page.entries.retain(|e| e.root != root);
-        }
-        cx.notify();
+        crate::ui::scrollbar::area("trash-bar", &self.scroll, theme, page).size_full()
     }
 }

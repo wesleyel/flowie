@@ -1,5 +1,6 @@
-pub(crate) mod calendar;
-pub(crate) mod context_menu;
-pub(crate) mod format_menu;
-pub(crate) mod palette;
-pub(crate) mod popover;
+pub mod calendar;
+pub mod close_dialog;
+pub mod context_menu;
+pub mod format_menu;
+pub mod image_preview;
+pub mod palette;

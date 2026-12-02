@@ -127,7 +127,7 @@ impl AppShell {
             if method == "shot.idle" {
                 return self.handle_shot("idle", p, cx);
             }
-            crate::dev::shots::called();
+            crate::ui::probe::called();
             if let Some(m) = method.strip_prefix("shot.") {
                 let result = self.handle_shot(m, p, cx);
                 cx.notify();

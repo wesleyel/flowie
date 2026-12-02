@@ -1676,7 +1676,7 @@ impl Render for AppShell {
 
         // Note: let `dev/shots.rs::drew` mark frame painted for screenshot synchronization.
         #[cfg(feature = "screenshots")]
-        crate::dev::shots::drew();
+        crate::ui::probe::drew();
         plat.wrap_window_frame(content, frame_style, window)
     }
 }

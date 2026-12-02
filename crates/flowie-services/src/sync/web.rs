@@ -15,8 +15,8 @@ use http_client::http::Request;
 use http_client::{AsyncBody, HttpClient, Json};
 
 use super::{DriverStatus, SyncBackend, SyncStatus};
-use crate::config::SyncConfig;
-use crate::platform::web::images;
+use flowie_ui::config::SyncConfig;
+use flowie_ui::platform::web::images;
 
 const SYNC_BATCH: usize = 200;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);

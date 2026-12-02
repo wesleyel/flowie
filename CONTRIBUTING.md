@@ -31,7 +31,8 @@ advisories (`deny.toml`), which also limits which crates may depend on `gpui-kit
 
 See [docs/dev/workspace.md](docs/dev/workspace.md) for the crate map (`flowie-core`, `flowie-doc`,
 `flowie-sync`, `flowie-server`, `flowie-ffi`, `flowie-cloudkit`, `flowie-wasm`, `flowie-math`, `flowie-ui`,
-`flowie-app`), the `crates/flowie-ui/src` and `crates/flowie-app/src` module breakdowns, `apple/`, `web/`, and the
+`flowie-services`, `flowie-app`), the `crates/flowie-ui/src`, `crates/flowie-services/src` and
+`crates/flowie-app/src` module breakdowns, `apple/`, `web/`, and the
 edit/commit/render data flow. Keep a feature's state, actions, and rendering together, and avoid
 GPUI dependencies in core/document logic (`flowie-core`, `flowie-doc`).
 

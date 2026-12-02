@@ -1838,6 +1838,7 @@ dependencies = [
  "flowie-doc",
  "flowie-editor",
  "flowie-math",
+ "flowie-services",
  "flowie-sync",
  "flowie-ui",
  "futures",
@@ -1949,6 +1950,26 @@ dependencies = [
  "tower-http",
  "ureq",
  "uuid",
+]
+
+[[package]]
+name = "flowie-services"
+version = "1.1.5"
+dependencies = [
+ "chrono",
+ "flowie-cloudkit",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-sync",
+ "flowie-ui",
+ "futures",
+ "gpui-pre",
+ "gpui-pre-http-client",
+ "serde",
+ "serde_json",
+ "sqlite-wasm-rs",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

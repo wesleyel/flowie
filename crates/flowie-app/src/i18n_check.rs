@@ -1,4 +1,4 @@
-//! Cross-crate checks on UI text: the code of `flowie-app` and `flowie-ui` together must use
+//! Cross-crate checks on UI text: the code of `flowie-app`, `flowie-ui` and `flowie-services` together must use
 //! exactly the keys `flowie-ui/locales/en.json` defines, and keep raw English out of the UI.
 
 use std::collections::BTreeSet;
@@ -9,7 +9,7 @@ use crate::i18n::catalogs;
 /// The source trees whose `t!(…)` calls and literals are checked.
 fn source_dirs() -> Vec<PathBuf> {
     let app = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    vec![app.join("src"), app.join("../flowie-ui/src")]
+    vec![app.join("src"), app.join("../flowie-ui/src"), app.join("../flowie-services/src")]
 }
 
 /// Every key the code asks for is in en.json, and every English key is used.

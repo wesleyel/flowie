@@ -12,9 +12,9 @@ use flowie_doc::{ManualTx, Outcome, Workspace};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{Context, EventEmitter, ImageSource};
 
-use crate::config::SyncConfig;
-use crate::i18n::t;
-use crate::services::sync::{imp as sync_imp, DriverStatus, SyncRuntime, SyncSession, SyncStatus, IDLE_PUMP, ZONE};
+use crate::sync::{imp as sync_imp, DriverStatus, SyncRuntime, SyncSession, SyncStatus, IDLE_PUMP, ZONE};
+use flowie_ui::config::SyncConfig;
+use flowie_ui::i18n::t;
 
 const MISMATCHED_TX: &str = "transaction finished on a different document than it began on";
 
@@ -74,7 +74,7 @@ impl DocumentSession {
             }
         }
         if device_id.is_empty() {
-            device_id = crate::config::Author::new_id();
+            device_id = flowie_ui::config::Author::new_id();
             ws.set_meta("device", &device_id);
         }
         let saved_searches = Self::saved_searches_in(&ws);
@@ -407,7 +407,7 @@ impl DocumentSession {
         {
             match &self.ws.image_dir {
                 Some(dir) => dir.put(bytes).map_err(image_error),
-                None => crate::platform::web::images::store_bytes(bytes).map_err(image_error),
+                None => flowie_ui::platform::web::images::store_bytes(bytes).map_err(image_error),
             }
         }
     }
@@ -419,7 +419,7 @@ impl DocumentSession {
         }
         #[cfg(target_family = "wasm")]
         {
-            self.ws.image_dir.as_ref().is_some_and(|d| d.has(name)) || crate::platform::web::images::has_cached(name)
+            self.ws.image_dir.as_ref().is_some_and(|d| d.has(name)) || flowie_ui::platform::web::images::has_cached(name)
         }
     }
 
@@ -433,7 +433,7 @@ impl DocumentSession {
             if let Some(dir) = &self.ws.image_dir {
                 return dir.read(name).ok();
             }
-            crate::platform::web::images::read_cached(name)
+            flowie_ui::platform::web::images::read_cached(name)
         }
     }
 
@@ -454,7 +454,7 @@ impl DocumentSession {
         }
         #[cfg(target_family = "wasm")]
         {
-            crate::platform::web::images::source(&self.ws, name)
+            flowie_ui::platform::web::images::source(&self.ws, name)
         }
     }
 
@@ -629,14 +629,17 @@ impl DocumentSession {
         #[cfg(target_family = "wasm")]
         {
             self.ws.flush()?;
-            if !crate::platform::web::opfs::js_has_opfs() {
+            if !flowie_ui::platform::web::opfs::js_has_opfs() {
                 return Ok(());
             }
-            let util = crate::platform::web::opfs::mem_vfs()?;
+            let util = flowie_ui::platform::web::opfs::mem_vfs()?;
             use sqlite_wasm_rs::vfs::transfer::DbTransfer;
-            let bytes = util.export_db(crate::platform::web::opfs::DB_NAME).map_err(|e| e.to_string())?;
+            let bytes = util.export_db(flowie_ui::platform::web::opfs::DB_NAME).map_err(|e| e.to_string())?;
             let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            crate::platform::web::opfs::js_save_snapshot(&format!("{}.before-sync-{stamp}", crate::platform::web::opfs::DB_NAME), &bytes);
+            flowie_ui::platform::web::opfs::js_save_snapshot(
+                &format!("{}.before-sync-{stamp}", flowie_ui::platform::web::opfs::DB_NAME),
+                &bytes,
+            );
             Ok(())
         }
     }
@@ -724,39 +727,6 @@ pub fn ago(ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn meta_and_pref_keys_are_classified() {
-        use flowie_core::store::{LOCAL_META, PREFS};
-        fn keys(source: &str, call: &str) -> Vec<String> {
-            source.match_indices(call).filter_map(|(at, _)| source[at + call.len()..].split('"').next().map(String::from)).collect()
-        }
-        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push((path.display().to_string(), std::fs::read_to_string(&path).unwrap()));
-                }
-            }
-        }
-        let mut files = Vec::new();
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        let (mut metas, mut prefs) = (0, 0);
-        for (path, source) in &files {
-            for key in keys(source, "set_meta(\"") {
-                assert!(LOCAL_META.contains(&key.as_str()), "{path}: meta key {key:?} is not in store::LOCAL_META");
-                metas += 1;
-            }
-            for key in keys(source, "set_pref(\"") {
-                assert!(PREFS.contains(&key.as_str()), "{path}: pref key {key:?} is not in store::PREFS");
-                prefs += 1;
-            }
-        }
-        assert!(metas > 0 && prefs > 0, "found no set_meta/set_pref calls to check");
-        assert!(LOCAL_META.contains(&crate::tutorial::TUTORIAL_META));
-    }
-
     #[test]
     fn missing_node_labels_fall_back_without_panicking() {
         let mut tree = flowie_core::Tree::new();

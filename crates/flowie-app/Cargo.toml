@@ -26,6 +26,7 @@ screenshots = ["flowie-ui/screenshots"]
 [dependencies]
 gpui.workspace = true
 flowie-ui = { path = "../flowie-ui" }
+flowie-services = { path = "../flowie-services" }
 gpui_platform.workspace = true
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 flowie-doc = { path = "../flowie-doc", default-features = false }

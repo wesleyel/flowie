@@ -16,17 +16,18 @@ Flowie is a Rust Cargo workspace paired with a Swift package (`apple/`) for iOS 
 | `crates/flowie-wasm` | Browser core: `flowie_doc::api` and `flowie-sync` compiled to wasm with SQLite (`sqlite-wasm-rs` / OPFS), exposed through wasm-bindgen with JSON results. `scripts/wasm-check.sh` runs its tests under Node. |
 | `crates/flowie-math` | KaTeX-compatible math layout via RaTeX, plus a GPUI painting element (`element.rs`). |
 | `crates/flowie-ui` | The app's bottom layers, in a crate of their own so editing pages, services or the shell doesn't recompile them, and so they can't import those: `i18n` (`t!`, with `locales/` and `build.rs` embedding them), `platform` (desktop and browser glue), `command_schema`, `image`, `ui` (tokens and controls, with `assets/icons`), `text`, `components`, `config`. GPUI-based; depends on `flowie-core`, `flowie-doc` and `flowie-sync`. See [Module layering](#module-layering). |
-| `crates/flowie-app` | Desktop and browser (`gpui_web`) GPUI application on top of `flowie-ui` (binary `flowie`, plus `flowie mcp`, and `wasm32` `cdylib` target). |
+| `crates/flowie-services` | The app's service layer, in a crate of its own for the same reason: `session` (`DocumentSession`: transactions, undo/redo, search/unread state), `file_service` (`FileService`: config persistence/watcher, startup image GC, import/export IO, workspace snapshot/reset), and `sync/` (`SyncRuntime`, with `desktop.rs` and `web.rs` drivers, iCloud through `flowie-cloudkit`). GPUI-based; builds on `flowie-ui`, `flowie-core`, `flowie-doc` and `flowie-sync`, and knows nothing of commands, pages or the shell. |
+| `crates/flowie-app` | Desktop and browser (`gpui_web`) GPUI application on top of `flowie-ui` and `flowie-services` (binary `flowie`, plus `flowie mcp`, and `wasm32` `cdylib` target). |
 | `third_party/gpui-pre-macos` | Excluded workspace crate patched via `[patch.crates-io]`: GPUI's macOS backend with private AppKit selectors removed for App Review (`FLOWIE-PATCH.md`). Keep the patch when bumping `gpui-kit`: `scripts/check-gpui-patches.sh [--check]` diffs both patched crates (`gpui-pre-web` too) against their pristine crates.io sources. |
 | `third_party/gpui-pre-web` | Excluded workspace crate patched via `[patch.crates-io]`: GPUI's web backend (`FLOWIE-PATCH.md`). |
 
-## Desktop and browser app (`crates/flowie-ui/src` and `crates/flowie-app/src`)
+## Desktop and browser app (`crates/flowie-ui/src`, `crates/flowie-services/src` and `crates/flowie-app/src`)
 
-`flowie-ui` holds the bullets marked *(flowie-ui)* below; `flowie-app` re-exports their modules at its root (`pub use flowie_ui::{ui, components, …}`), so app code keeps writing `crate::ui::…`.
+`flowie-ui` holds the bullets marked *(flowie-ui)* below and `flowie-services` the one marked *(flowie-services)*; `flowie-app` re-exports their modules at its root (`pub use flowie_ui::{ui, components, …}`, `pub use flowie_services as services`), so app code keeps writing `crate::ui::…` and `crate::services::…`.
 
 - `shell/`: application shell (`AppShell` in `app_shell/`: `mod.rs` struct, constructor and render, with `impl` blocks by concern in `events.rs`, `window_ops.rs`, `overlays.rs`, `files.rs`, `status.rs`, and `command_host.rs`), platform entry hosts (`desktop_host.rs`, `web_host.rs`), `PageHost` (`page_host.rs`) with cross-page navigation history, `OverlayStack` (`overlay_stack.rs`), in-window `menu_bar.rs`, and `WindowState` (`window.rs`).
 - `pages/`: `Page` / `PageRoute` / `PageContext` (`mod.rs`) and full-page views: `node_page/` (`NodePage`, split by concern into `mod.rs`, `blocks`, `clipboard`, `display`, `editing`, `editor_view`, `footer`, `header`, `heights` (GPUI list glue over `flowie-editor`'s height map), `images`, `inline`, `navigation`, `popover`, `rows`, `selection`, `structure`), `settings/` (`mod.rs`, `general`, `appearance`, `editor`, `shortcuts`, `sync`, `agent`, `about`), `trash.rs`, and `whats_new.rs` (reusing `NodePage` over an ephemeral `DocumentSession`).
-- `services/`: reactive `DocumentSession` (`session.rs`: transactions, undo/redo, search/unread state), async `FileService` (`file_service.rs`: config persistence/watcher, startup image GC, import/export IO, workspace snapshot/reset), and `sync/` (`SyncRuntime` in `mod.rs`, with `desktop.rs` and `web.rs` drivers).
+- `services/` *(flowie-services)*: reactive `DocumentSession` (`session.rs`: transactions, undo/redo, search/unread state), async `FileService` (`file_service.rs`: config persistence/watcher, startup image GC, import/export IO, workspace snapshot/reset), and `sync/` (`SyncRuntime` in `mod.rs`, with `desktop.rs` and `web.rs` drivers).
 - `commands/`: unified command registry, schema, built-ins, keymap/multi-key sequence engine, dispatcher, macro runner, and script seam (`mod.rs`, `schema.rs`, `builtin/` (`mod.rs` plus `meta`, `editing`, `formatting`, `outline`, `navigation`, `search`, `app`), `keymap.rs`, `dispatcher.rs`, `macro_runner.rs`, `script_seam.rs`).
 - `config/` *(flowie-ui)*: typed reactive `AppConfig` and `ConfigStore` (`mod.rs`, migrating legacy `"keys"` maps into unified `bindings` rules).
 - `platform/` *(flowie-ui)*: `PlatformHost` and `PlatformCapabilities` (`mod.rs`), desktop glue (`desktop/`: `mod.rs`, `tray.rs`, `window_frame.rs`, `window_place.rs`), and browser glue (`web/`: `mod.rs`, `images.rs`, `opfs.rs`).
@@ -38,11 +39,11 @@ Flowie is a Rust Cargo workspace paired with a Swift package (`apple/`) for iOS 
 - `agent/`: MCP stdio server (`mcp.rs`), local IPC socket (`ipc.rs`), and request loop (`runtime.rs`); the outline operations it exposes run on `AppShell` in `shell/agent_tools.rs`. See [AI Assistants (MCP)](../guide/mcp.md).
 - `dev/`: screenshot tooling (`shots.rs`), behind the `screenshots` feature (`scripts/screenshots.py`).
 - `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: localization (`t!(…)`, `locales/<code>.json`), image decoding/caching, and the command/binding data types.
-- `tutorial.rs`, `lib.rs`, `main.rs`, `layering.rs` and `i18n_check.rs` (tests): built-in tutorial seeding, crate entry exports (`run_desktop` / `start_flowie`), CLI entry point (`flowie` GUI and `flowie mcp`), the layering guard, and the cross-crate check that `t!` keys match `en.json`.
+- `tutorial.rs`, `lib.rs`, `main.rs`, `layering.rs`, `i18n_check.rs` and `store_keys.rs` (tests): built-in tutorial seeding, crate entry exports (`run_desktop` / `start_flowie`), CLI entry point (`flowie` GUI and `flowie mcp`), the layering guard, and the cross-crate checks that `t!` keys match `en.json` and that every `set_meta` / `set_pref` key is classified in `flowie-core`'s store.
 
 ### Module layering
 
-Top-level modules form layers, listed here from the top down. A module may import (`crate::…`) only modules in its own row or in rows below it. The bottom three layers are the `flowie-ui` crate, so Cargo enforces them: a `flowie-ui` module cannot name `services`, `pages` and the rest at all. Within `flowie-app`, `layering.rs` (a unit test) fails when an import points up; `shell` importing `dev` is the one exception (it wires in the screenshot tooling). Any row can become a crate of its own the same way.
+Top-level modules form layers, listed here from the top down. A module may import (`crate::…`) only modules in its own row or in rows below it. The bottom layers are the `flowie-ui` and `flowie-services` crates, so Cargo enforces them: a `flowie-ui` module cannot name `services`, `pages` and the rest at all, and `services` cannot name `commands`, `pages` and the rest. Within `flowie-app`, `layering.rs` (a unit test) fails when an import points up; `shell` importing `dev` is the one exception (it wires in the screenshot tooling). Any row can become a crate of its own the same way.
 
 | Layer | Modules | Crate |
 |---|---|---|
@@ -51,7 +52,7 @@ Top-level modules form layers, listed here from the top down. A module may impor
 | 6 | `share` | `flowie-app` |
 | 5 | `pages`, `overlays` | `flowie-app` |
 | 4 | `commands`, `agent`, `tutorial` | `flowie-app` |
-| 3 | `services` | `flowie-app` |
+| 3 | `services` | `flowie-services` |
 | 2 | `components`, `config` | `flowie-ui` |
 | 1 | `ui`, `text` | `flowie-ui` |
 | 0 | `i18n`, `platform`, `command_schema`, `image` | `flowie-ui` |

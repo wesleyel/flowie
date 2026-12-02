@@ -6,8 +6,8 @@ use flowie_sync::http::HttpBackend;
 use gpui::App;
 
 use super::{DriverStatus, SyncBackend, SyncStatus, SyncTone};
-use crate::config::SyncConfig;
-use crate::i18n::t;
+use flowie_ui::config::SyncConfig;
+use flowie_ui::i18n::t;
 
 fn access_text(access: &Access) -> String {
     match access {

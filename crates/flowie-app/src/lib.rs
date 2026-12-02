@@ -1,7 +1,8 @@
 #[cfg(feature = "screenshots")]
 mod dev;
 
-// The lower layers live in `flowie-ui`; re-exported so `crate::ui::…` paths keep working.
+// The lower layers live in `flowie-ui` and `flowie-services`; re-exported so `crate::ui::…` paths keep working.
+pub use flowie_services as services;
 pub(crate) use flowie_ui::image;
 pub use flowie_ui::{command_schema, components, config, i18n, platform, text, ui};
 
@@ -13,9 +14,10 @@ mod i18n_check;
 mod layering;
 pub mod overlays;
 pub mod pages;
-pub mod services;
 pub mod share;
 pub mod shell;
+#[cfg(test)]
+mod store_keys;
 pub mod tutorial;
 
 use std::borrow::Cow;

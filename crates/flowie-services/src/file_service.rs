@@ -15,9 +15,9 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
 use gpui::{Context, Entity, EventEmitter, Task};
 
-use crate::config::{AppConfig, ConfigEvent, ConfigStore};
-use crate::i18n::t;
-use crate::platform::{PickedFile, SaveTarget};
+use flowie_ui::config::{AppConfig, ConfigEvent, ConfigStore};
+use flowie_ui::i18n::t;
+use flowie_ui::platform::{PickedFile, SaveTarget};
 
 /// Largest `.flowie` share package allowed on open.
 pub const MAX_PACKAGE_BYTES: u64 = 512 << 20;
@@ -422,7 +422,7 @@ impl FileService {
                 #[cfg(target_family = "wasm")]
                 SaveTarget::Download { file_name, mime } => {
                     let _ = extra_images;
-                    match crate::platform::web::download_bytes(&file_name, &bytes, mime) {
+                    match flowie_ui::platform::web::download_bytes(&file_name, &bytes, mime) {
                         Ok(()) => Ok(t!("toast.exported", path = file_name)),
                         Err(e) => Err(t!("toast.export_failed", error = e)),
                     }
@@ -508,7 +508,7 @@ mod imp {
     use flowie_doc::Workspace;
     use futures::channel::mpsc::UnboundedSender;
 
-    use crate::config::AppConfig;
+    use flowie_ui::config::AppConfig;
 
     pub fn load_config(path: &Path) -> AppConfig {
         std::fs::read_to_string(path).ok().and_then(|s| AppConfig::from_json_str(&s).ok()).unwrap_or_default()
@@ -577,8 +577,8 @@ mod imp {
     use sqlite_wasm_rs::vfs::transfer::DbTransfer;
     use sqlite_wasm_rs::vfs::VfsFilesManager;
 
-    use crate::config::AppConfig;
-    use crate::platform::web::{images, opfs};
+    use flowie_ui::config::AppConfig;
+    use flowie_ui::platform::web::{images, opfs};
 
     const CONFIG_STORAGE_KEY: &str = "flowie.config";
     const LEGACY_SYNC_STORAGE_KEY: &str = "flowie.sync";
@@ -656,7 +656,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{classify_import_selection, ImportSelection};
-    use crate::platform::PickedFile;
+    use flowie_ui::platform::PickedFile;
 
     #[test]
     fn packages_must_be_selected_alone_for_import() {

@@ -18,8 +18,8 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui::Task;
 use serde::{Deserialize, Serialize};
 
-use crate::config::SyncConfig;
-use crate::i18n::t;
+use flowie_ui::config::SyncConfig;
+use flowie_ui::i18n::t;
 
 /// How often sync polls while idle to release held edits or pick up agent writes.
 pub const IDLE_PUMP: Duration = Duration::from_secs(2);

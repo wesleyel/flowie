@@ -399,7 +399,7 @@ impl Outline {
     }
 
     /// Check image bytes for the next `insert_images`: their file name (`<sha256>.<ext>`),
-    /// under which the page stores them. Errors `unsupported` (not PNG, JPEG, GIF or WebP)
+    /// under which the page stores them. Errors `unsupported` (not PNG, JPEG, GIF, WebP or SVG)
     /// or `too_large`.
     pub fn stage_image(&mut self, bytes: &[u8]) -> Result<String, JsError> {
         use flowie_core::images::ImageError;

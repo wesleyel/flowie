@@ -19,6 +19,7 @@ fn image_format(mime: &str) -> ImageFormat {
         "image/jpeg" => ImageFormat::Jpeg,
         "image/gif" => ImageFormat::Gif,
         "image/webp" => ImageFormat::Webp,
+        "image/svg+xml" => ImageFormat::Svg,
         _ => ImageFormat::Png,
     }
 }

@@ -103,7 +103,7 @@ pub enum FileTaken {
     Unreadable(String),
     /// Larger than `images::MAX_BYTES` (its size).
     TooLarge(u64),
-    /// Not a PNG, JPEG, GIF or WebP image (its size).
+    /// Not a PNG, JPEG, GIF, WebP or SVG image (its size).
     NotAnImage(u64),
     /// Its contents are another file than its record names (the name they have).
     OtherName(String),
@@ -120,7 +120,7 @@ impl std::fmt::Display for FileTaken {
             FileTaken::NoImageFolder => write!(f, "dropped: no image folder"),
             FileTaken::Unreadable(error) => write!(f, "dropped: can't read the download: {error}"),
             FileTaken::TooLarge(size) => write!(f, "dropped: {size} bytes, larger than {} MB", images::MAX_BYTES >> 20),
-            FileTaken::NotAnImage(size) => write!(f, "dropped: {size} bytes, not a PNG, JPEG, GIF or WebP image"),
+            FileTaken::NotAnImage(size) => write!(f, "dropped: {size} bytes, not a PNG, JPEG, GIF, WebP or SVG image"),
             FileTaken::OtherName(name) => write!(f, "dropped: the file is {name}"),
             FileTaken::NotStored(error) => write!(f, "dropped: can't store it: {error}"),
         }

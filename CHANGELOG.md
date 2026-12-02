@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **SVG images**: `image` bullets now support `.svg` files (stored, sized, rendered, copied, and synced across devices).
+
 ### Changed
 
 - **Image bullets**: pressing Backspace at the start of an image caption removes the image and converts the bullet back into a normal bullet.

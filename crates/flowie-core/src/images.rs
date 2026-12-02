@@ -44,7 +44,7 @@ pub struct BlobInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageError {
-    /// Not PNG, JPEG, GIF or WebP.
+    /// Not PNG, JPEG, GIF, WebP or SVG.
     Unsupported,
     TooLarge,
     Io(String),
@@ -53,7 +53,7 @@ pub enum ImageError {
 impl std::fmt::Display for ImageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ImageError::Unsupported => write!(f, "not a PNG, JPEG, GIF or WebP image"),
+            ImageError::Unsupported => write!(f, "not a PNG, JPEG, GIF, WebP or SVG image"),
             ImageError::TooLarge => write!(f, "image larger than {} MB", MAX_BYTES >> 20),
             ImageError::Io(e) => write!(f, "{e}"),
         }
@@ -63,7 +63,8 @@ impl std::fmt::Display for ImageError {
 impl std::error::Error for ImageError {}
 
 /// The file types Flowie keeps: (extension, MIME type).
-const TYPES: [(&str, &str); 4] = [("png", "image/png"), ("jpg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp")];
+const TYPES: [(&str, &str); 5] =
+    [("png", "image/png"), ("jpg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp"), ("svg", "image/svg+xml")];
 
 /// Whether `name` is an image file name as stored: 64 hex digits and a known extension.
 pub fn is_name(name: &str) -> bool {
@@ -77,39 +78,12 @@ pub fn mime_of(name: &str) -> &'static str {
     TYPES.iter().find(|(e, _)| *e == ext).map_or("application/octet-stream", |(_, m)| m)
 }
 
-fn be16(b: &[u8], at: usize) -> Option<u32> {
-    Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?) as u32)
-}
-
-fn le16(b: &[u8], at: usize) -> Option<u32> {
-    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?) as u32)
-}
-
-fn le24(b: &[u8], at: usize) -> Option<u32> {
-    let s = b.get(at..at + 3)?;
-    Some(s[0] as u32 | (s[1] as u32) << 8 | (s[2] as u32) << 16)
-}
-
 /// The type and pixel size of an image, read from its header.
 pub fn sniff(b: &[u8]) -> Option<(&'static str, &'static str, u32, u32)> {
-    let (ext, w, h) = if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        ("png", u32::from_be_bytes(b.get(16..20)?.try_into().ok()?), u32::from_be_bytes(b.get(20..24)?.try_into().ok()?))
-    } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-        ("gif", le16(b, 6)?, le16(b, 8)?)
-    } else if b.starts_with(b"\xff\xd8") {
-        let (w, h) = jpeg_size(b)?;
-        ("jpg", w, h)
-    } else if b.get(0..4) == Some(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
-        let (w, h) = match b.get(12..16)? {
-            b"VP8 " => (le16(b, 26)? & 0x3fff, le16(b, 28)? & 0x3fff),
-            b"VP8L" => {
-                let s = b.get(21..25)?;
-                (1 + (s[0] as u32 | (s[1] as u32 & 0x3f) << 8), 1 + (s[1] as u32 >> 6 | (s[2] as u32) << 2 | (s[3] as u32 & 0xf) << 10))
-            }
-            b"VP8X" => (1 + le24(b, 24)?, 1 + le24(b, 27)?),
-            _ => return None,
-        };
-        ("webp", w, h)
+    let (ext, w, h) = if let Some((ext, w, h)) = raster_size(b) {
+        (ext, w, h)
+    } else if let Some((w, h)) = svg_size(b) {
+        ("svg", w, h)
     } else {
         return None;
     };
@@ -117,27 +91,101 @@ pub fn sniff(b: &[u8]) -> Option<(&'static str, &'static str, u32, u32)> {
     (w > 0 && h > 0).then_some((ext, mime, w, h))
 }
 
-/// A JPEG's size from its first start-of-frame segment.
-fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
-    let mut at = 2;
-    loop {
-        while *b.get(at)? != 0xff {
-            at += 1;
-        }
-        while *b.get(at)? == 0xff {
-            at += 1;
-        }
-        let marker = *b.get(at)?;
-        at += 1;
-        if matches!(marker, 0xd0..=0xd9 | 0x01) {
-            continue;
-        }
-        let len = be16(b, at)? as usize;
-        if matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
-            return Some((be16(b, at + 5)?, be16(b, at + 3)?));
-        }
-        at += len.max(2);
+fn raster_size(b: &[u8]) -> Option<(&'static str, u32, u32)> {
+    // `imagesize` reads a 12-byte prefix to detect the container, whereas minimal
+    // 10-byte GIF headers (6-byte signature + 4-byte screen size) appear in tests.
+    let mut padded = [0u8; 12];
+    let slice = if b.len() >= 10 && b.len() < 12 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
+        padded[..b.len()].copy_from_slice(b);
+        &padded[..]
+    } else {
+        b
+    };
+    let mut cursor = std::io::Cursor::new(slice);
+    let kind = imagesize::reader_type(&mut cursor).ok()?;
+    let ext = match kind {
+        imagesize::ImageType::Png => "png",
+        imagesize::ImageType::Jpeg => "jpg",
+        imagesize::ImageType::Gif => "gif",
+        imagesize::ImageType::Webp => "webp",
+        _ => return None,
+    };
+    let size = kind.reader_size(&mut cursor).ok()?;
+    Some((ext, u32::try_from(size.width).ok()?, u32::try_from(size.height).ok()?))
+}
+
+fn parse_svg_length(s: &str) -> Option<(f64, bool)> {
+    let l: svgtypes::Length = s.trim().parse().ok()?;
+    if !l.number.is_finite() || l.number < 0.0 {
+        return None;
     }
+    let px = match l.unit {
+        svgtypes::LengthUnit::Percent => return Some((l.number, true)),
+        svgtypes::LengthUnit::None | svgtypes::LengthUnit::Px => l.number,
+        svgtypes::LengthUnit::Pt => l.number * 96.0 / 72.0,
+        svgtypes::LengthUnit::Pc => l.number * 16.0,
+        svgtypes::LengthUnit::In => l.number * 96.0,
+        svgtypes::LengthUnit::Cm => l.number * 96.0 / 2.54,
+        svgtypes::LengthUnit::Mm => l.number * 96.0 / 25.4,
+        svgtypes::LengthUnit::Em => l.number * 16.0,
+        svgtypes::LengthUnit::Ex => l.number * 8.0,
+    };
+    Some((px, false))
+}
+
+/// Sniff an SVG document and return its logical size in CSS pixels.
+fn svg_size(b: &[u8]) -> Option<(u32, u32)> {
+    let text = std::str::from_utf8(b).ok()?;
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    if !trimmed.starts_with('<') {
+        return None;
+    }
+    let doc = roxmltree::Document::parse_with_options(trimmed, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "svg" || !matches!(root.tag_name().namespace(), None | Some("http://www.w3.org/2000/svg")) {
+        return None;
+    }
+    let width = root.attribute("width").and_then(parse_svg_length);
+    let height = root.attribute("height").and_then(parse_svg_length);
+    let view_box = root.attribute("viewBox").and_then(|s| s.trim().parse::<svgtypes::ViewBox>().ok()).map(|vb| (vb.w, vb.h));
+    let (w, h) = match (width, height, view_box) {
+        (Some((w, false)), Some((h, false)), _) => (w, h),
+        (_, _, Some((vb_w, vb_h))) => {
+            let w = match width {
+                Some((v, false)) => v,
+                Some((pct, true)) => vb_w * pct / 100.0,
+                None => match height {
+                    Some((h, false)) => h * (vb_w / vb_h),
+                    _ => vb_w,
+                },
+            };
+            let h = match height {
+                Some((v, false)) => v,
+                Some((pct, true)) => vb_h * pct / 100.0,
+                None => match width {
+                    Some((w, false)) => w * (vb_h / vb_w),
+                    _ => vb_h,
+                },
+            };
+            (w, h)
+        }
+        _ => (
+            match width {
+                Some((v, false)) => v,
+                Some((pct, true)) => pct,
+                None => 100.0,
+            },
+            match height {
+                Some((v, false)) => v,
+                Some((pct, true)) => pct,
+                None => 100.0,
+            },
+        ),
+    };
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    Some((w.round().max(1.0).min(u32::MAX as f64) as u32, h.round().max(1.0).min(u32::MAX as f64) as u32))
 }
 
 /// What storing `bytes` would record, without writing anything.
@@ -288,7 +336,20 @@ pub(crate) mod tests {
         webp.extend([99, 0, 0, 49, 0, 0]);
         assert_eq!(sniff(&webp), Some(("webp", "image/webp", 100, 50)));
         assert_eq!(sniff(b"hello"), None);
-        assert_eq!(info(b"<svg/>"), Err(ImageError::Unsupported));
+        assert_eq!(info(b"<html/>"), Err(ImageError::Unsupported));
+        assert_eq!(info(b"<svg width=\"0\" height=\"10\"/>"), Err(ImageError::Unsupported));
+        assert_eq!(info(b"<svg"), Err(ImageError::Unsupported));
+        assert_eq!(sniff(b"<svg/>"), Some(("svg", "image/svg+xml", 100, 100)));
+        assert_eq!(
+            sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"120\"/>"),
+            Some(("svg", "image/svg+xml", 240, 120))
+        );
+        assert_eq!(
+            sniff(b"<?xml version=\"1.0\"?><svg viewBox=\"0 0 320 180\" width=\"100%\" height=\"100%\"/>"),
+            Some(("svg", "image/svg+xml", 320, 180))
+        );
+        assert_eq!(sniff(b"<svg viewBox=\"0, 0, 200, 100\" width=\"400px\"/>"), Some(("svg", "image/svg+xml", 400, 200)));
+        assert_eq!(sniff(b"<svg width=\"72pt\" height=\"1in\"/>"), Some(("svg", "image/svg+xml", 96, 96)));
     }
 
     #[cfg(feature = "store")]

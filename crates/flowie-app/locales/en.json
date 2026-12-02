@@ -712,7 +712,7 @@
   "image": {
     "prompt": "Insert",
     "no_folder": "Images need a saved outline",
-    "unsupported": "Flowie shows PNG, JPEG, GIF and WebP images",
+    "unsupported": "Flowie shows PNG, JPEG, GIF, WebP and SVG images",
     "too_large": "That image is larger than 50 MB",
     "missing": "Image file missing",
     "preview_hint": "Esc or click to close",

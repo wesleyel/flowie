@@ -652,7 +652,7 @@
   "image": {
     "prompt": "插入",
     "no_folder": "需要已保存的大纲才能插入图片",
-    "unsupported": "Flowie 支持 PNG、JPEG、GIF 和 WebP 图片",
+    "unsupported": "Flowie 支持 PNG、JPEG、GIF、WebP 和 SVG 图片",
     "too_large": "图片超过 50 MB",
     "missing": "图片文件丢失",
     "preview_hint": "按 Esc 或点击关闭",

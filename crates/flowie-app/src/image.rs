@@ -18,7 +18,9 @@ const MAX_H: f32 = 360.;
 
 /// Files whose extension says image.
 pub fn is_image_path(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp"].contains(&e.to_ascii_lowercase().as_str()))
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp", "svg"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 pub(crate) fn image_error(error: images::ImageError) -> String {
@@ -146,7 +148,7 @@ impl Outline {
         });
         host::files::pick(
             OpenSpec {
-                accept: "image/png,image/jpeg,image/gif,image/webp,.png,.jpg,.jpeg,.gif,.webp",
+                accept: "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,.png,.jpg,.jpeg,.gif,.webp,.svg",
                 prompt: t!("image.prompt"),
                 multiple: true,
             },
@@ -203,10 +205,13 @@ impl Outline {
         host::images::source(&self.ws, &n.image).map(|src| (src, info))
     }
 
-    /// The size an image shows at in a row (points): its pixel size at 2×,
-    /// scaled down to fit.
+    /// The size an image shows at in a row (points): raster pixel size at 2×
+    /// (SVG in logical pixels at 1×), scaled down to fit.
     pub fn image_box(info: Option<&BlobInfo>) -> (f32, f32) {
-        let (w, h) = info.map_or((MAX_W, MAX_H * 0.6), |b| (b.width as f32 / 2., b.height as f32 / 2.));
+        let (w, h) = info.map_or((MAX_W, MAX_H * 0.6), |b| {
+            let scale = if b.mime == "image/svg+xml" { 1. } else { 2. };
+            (b.width as f32 / scale, b.height as f32 / scale)
+        });
         let scale = (MAX_W / w).min(MAX_H / h).min(1.0);
         ((w * scale).max(16.), (h * scale).max(16.))
     }
@@ -336,6 +341,7 @@ impl Outline {
             "image/jpeg" => gpui::ImageFormat::Jpeg,
             "image/gif" => gpui::ImageFormat::Gif,
             "image/webp" => gpui::ImageFormat::Webp,
+            "image/svg+xml" => gpui::ImageFormat::Svg,
             _ => gpui::ImageFormat::Png,
         };
         cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes)));
@@ -408,10 +414,12 @@ mod tests {
 
     #[test]
     fn image_boxes_fit_the_column() {
-        let info = |w, h| BlobInfo { name: String::new(), mime: String::new(), width: w, height: h, size: 0 };
-        assert_eq!(Outline::image_box(Some(&info(400, 200))), (200., 100.));
-        assert_eq!(Outline::image_box(Some(&info(4000, 1000))), (560., 140.));
-        assert_eq!(Outline::image_box(Some(&info(1000, 4000))), (90., 360.));
-        assert!(is_image_path(Path::new("a/B.JPG")) && !is_image_path(Path::new("a.svg")));
+        let info = |w, h, mime: &str| BlobInfo { name: String::new(), mime: mime.into(), width: w, height: h, size: 0 };
+        assert_eq!(Outline::image_box(Some(&info(400, 200, "image/png"))), (200., 100.));
+        assert_eq!(Outline::image_box(Some(&info(4000, 1000, "image/png"))), (560., 140.));
+        assert_eq!(Outline::image_box(Some(&info(1000, 4000, "image/png"))), (90., 360.));
+        assert_eq!(Outline::image_box(Some(&info(200, 100, "image/svg+xml"))), (200., 100.));
+        assert_eq!(Outline::image_box(Some(&info(1120, 560, "image/svg+xml"))), (560., 280.));
+        assert!(is_image_path(Path::new("a/B.JPG")) && is_image_path(Path::new("a.svg")) && !is_image_path(Path::new("a.txt")));
     }
 }

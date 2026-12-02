@@ -71,7 +71,7 @@ fn tools() -> Value {
         },
         {
             "name": "attach_image",
-            "description": "Add an image bullet: PNG, JPEG, GIF or WebP bytes as base64 in `data`, with an optional caption, under `parent` (default Home) at `index` (default end), or right after `after`.",
+            "description": "Add an image bullet: PNG, JPEG, GIF, WebP or SVG bytes as base64 in `data`, with an optional caption, under `parent` (default Home) at `index` (default end), or right after `after`.",
             "inputSchema": {"type": "object", "properties": {"data": {"type": "string", "description": "base64 image bytes"}, "caption": {"type": "string"}, "parent": id, "index": {"type": "integer"}, "after": id}, "required": ["data"]}
         },
         {

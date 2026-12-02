@@ -6,6 +6,8 @@ pub mod clipboard;
 pub mod display;
 pub mod editing;
 pub mod editor_view;
+pub mod footer;
+pub mod header;
 pub mod heights;
 pub mod images;
 pub mod inline;

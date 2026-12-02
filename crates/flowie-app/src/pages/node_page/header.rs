@@ -1,0 +1,425 @@
+//! Page header: path breadcrumbs, outline top bar, collapsing page title, and top fade.
+
+use flowie_core::{BlockKind, NodeId, ROOT};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, FontWeight, MouseButton, Window};
+
+use crate::commands::OverlayRequest;
+use crate::components::IconButton;
+use crate::i18n::t;
+use crate::pages::{in_content_column, row_metrics_with, PageEvent, NOTE_FONT_SIZE, NOTE_LINE_H, PAD_X};
+use crate::ui::theme::ActiveTheme;
+
+use super::navigation::{SEARCH_CLOSED_W, SEARCH_OPEN_W};
+use super::popover::PopoverKind;
+use super::{NodePage, Target, HEAD};
+
+const TITLE_COLLAPSE: f32 = 44.0;
+
+impl NodePage {
+    pub(crate) fn render_path(&self, id: NodeId, width: f32, popovers: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut levels = vec![ROOT];
+        levels.extend(self.session.read(cx).ws.tree.ancestors(id));
+        let color = cx.theme().muted;
+        self.render_crumbs(&levels, "path-part", color, width, popovers, false, window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_crumbs(
+        &self,
+        levels: &[NodeId],
+        key: &'static str,
+        color: gpui::Hsla,
+        width: f32,
+        popovers: bool,
+        home_icon: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        const MAX: f32 = 180.;
+        const ICON_W: f32 = crate::ui::icons::SM + 8.;
+        let home_icon = home_icon && levels.first() == Some(&ROOT);
+        const SEP: f32 = 18.;
+        const ELLIPSIS: f32 = 44.;
+        let theme = cx.theme();
+        let session = self.session.read(cx);
+        let labels: Vec<String> = levels
+            .iter()
+            .map(|&l| {
+                if l == ROOT {
+                    self.root_title.as_deref().map(str::to_string).unwrap_or_else(|| session.crumb_label(l))
+                } else {
+                    session.crumb_label(l)
+                }
+            })
+            .collect();
+        let font = window.text_style().font();
+        let widths: Vec<f32> = labels
+            .iter()
+            .map(|t| {
+                let run =
+                    gpui::TextRun { len: t.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+                f32::from(window.text_system().shape_line(t.clone().into(), px(13.), &[run], None).width) + 8.
+            })
+            .collect();
+        let mut widths = widths;
+        if home_icon && !widths.is_empty() {
+            widths[0] = ICON_W;
+        }
+        let width = width.max(80.);
+        let full = widths.iter().sum::<f32>() + SEP * (levels.len().saturating_sub(1)) as f32;
+        let fits = full <= width;
+        let mut tail = 1;
+        let mut used = widths[0];
+        for ix in (1..levels.len()).rev() {
+            if fits {
+                tail = 1;
+                break;
+            }
+            let reserve = if ix > 1 { ELLIPSIS } else { 0. };
+            if ix == levels.len() - 1 || used + widths[ix].min(MAX) + SEP + reserve <= width {
+                used += widths[ix].min(MAX) + SEP;
+                tail = ix;
+            } else {
+                break;
+            }
+        }
+        let mut slots: Vec<(Option<NodeId>, String, f32, Option<Vec<NodeId>>)> = vec![(Some(ROOT), labels[0].clone(), MAX, None)];
+        if tail > 1 {
+            slots.push((None, "…".into(), ELLIPSIS, Some(levels[1..tail].to_vec())));
+        }
+        let last_max = (width - 58. - if tail > 1 { ELLIPSIS } else { 0. }).clamp(24., MAX);
+        for ix in tail..levels.len() {
+            let max = if fits {
+                widths[ix] + 1.
+            } else if ix + 1 == levels.len() && levels.len() > 1 {
+                last_max
+            } else {
+                MAX
+            };
+            let truncated = widths[ix] > max;
+            slots.push((Some(levels[ix]), labels[ix].clone(), max, truncated.then(|| vec![levels[ix]])));
+        }
+        let count = slots.len();
+        let children: Vec<AnyElement> = slots
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (target, label, max, hidden))| {
+                let mut crumb = div()
+                    .id((key, ix))
+                    .min_w_0()
+                    .max_w(px(max))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .hover(|s| s.bg(theme.hover).text_color(theme.text));
+                crumb = if ix == 0 && home_icon {
+                    crumb.w(px(18.)).h(px(20.)).flex().items_center().justify_center().child(crate::ui::icons::icon(
+                        "house",
+                        crate::ui::icons::SM,
+                        theme.muted,
+                    ))
+                } else {
+                    crumb.px_1().child(label)
+                };
+                if let (true, Some(levels)) = (popovers, hidden) {
+                    crumb = self.popover_anchor(crumb, PopoverKind::Path(levels), target.is_none(), cx);
+                }
+                if let Some(target) = target {
+                    crumb = crumb.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.zoom_to(target, window, cx);
+                        },
+                    ));
+                }
+                let level = div().min_w_0().flex().items_center().gap_1();
+                if ix + 1 < count {
+                    level
+                        .flex_none()
+                        .child(crumb)
+                        .child(crate::ui::icons::icon("chevron-right", crate::ui::icons::SM, theme.faint))
+                        .into_any_element()
+                } else {
+                    level.flex_1().child(crumb).into_any_element()
+                }
+            })
+            .collect();
+        div()
+            .min_w_0()
+            .w_full()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .text_color(color)
+            .children(children)
+            .into_any_element()
+    }
+
+    pub(crate) fn render_outline_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let collapse = self.title_collapse(cx);
+        self.title_collapsed = collapse;
+        let ephemeral = self.ephemeral;
+        let (has_references, starred, saved, sync_enabled, sync_status) = {
+            let s = self.session.read(cx);
+            let cfg = self.config.read(cx).config();
+            let refs = (collapse > 0.).then(|| s.ws.tree.link_count(s.ws.tree.source(self.zoom))).filter(|&c| c > 0);
+            let starred = !ephemeral && self.zoom != ROOT && s.ws.tree.is_starred(self.zoom);
+            let saved = !ephemeral && !self.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.query.trim());
+            let sync_enabled = !ephemeral && cfg.sync.enabled;
+            let sync_status = sync_enabled.then(|| s.sync_status(&cfg.sync));
+            (refs, starred, saved, sync_enabled, sync_status)
+        };
+        let references = (collapse > 0.).then(|| self.render_reference_count(self.zoom, cx)).flatten();
+        let search_open = self.search_openness(window, cx);
+        let tool = |id: &'static str, icon: &'static str, color: gpui::Hsla| IconButton::tool(id, icon).color(color);
+
+        let tools = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(references.map(|r| div().opacity(collapse).child(r)))
+            .when(!ephemeral && self.zoom != ROOT, |d| {
+                d.child(tool("star", "star", if starred { theme.star } else { theme.muted }).on_click(cx.listener(|this, _, _, cx| {
+                    let z = this.zoom;
+                    let shortcut = crate::commands::keymap::hint("jump", this.config.read(cx).config());
+                    this.session.update(cx, |s, cx| {
+                        let next = !s.ws.tree.is_starred(z);
+                        s.set_starred(z, next, &shortcut, cx);
+                    });
+                })))
+            })
+            .when(!ephemeral && !self.query.trim().is_empty(), |d| {
+                d.child(
+                    tool("save-search", if saved { "bookmark-check" } else { "bookmark" }, if saved { theme.accent } else { theme.muted })
+                        .on_click(cx.listener(|this, _, _, cx| this.save_search(cx))),
+                )
+            })
+            .when_some(sync_status, |d, status| {
+                let color = if status.tone == crate::services::sync::SyncTone::Problem { theme.danger } else { theme.muted };
+                d.child(tool("sync", status.icon, color).on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(PageEvent::Navigate(crate::pages::PageRoute::Settings(crate::commands::SettingsTabId::Sync)));
+                })))
+            })
+            .when(!ephemeral, |d| {
+                d.child(tool("calendar", "calendar", theme.muted).on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(PageEvent::OpenOverlay(OverlayRequest::Calendar));
+                })))
+            })
+            .when(search_open > 0., |d| d.child(div().w(px(6. * search_open))))
+            .child(self.render_search(search_open, window, cx));
+
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let side_pad = crate::pages::header_side_pad(max_width, window);
+        let left_pad = if self.root_title.is_none() { PAD_X } else { side_pad };
+        let path_width = {
+            const TOOL: f32 = 28.;
+            const GAP: f32 = 4.;
+            let mut widths = Vec::new();
+            if !ephemeral {
+                widths.push(TOOL);
+            }
+            if sync_enabled {
+                widths.push(TOOL);
+            }
+            if !ephemeral && self.zoom != ROOT {
+                widths.push(TOOL);
+            }
+            if !ephemeral && !self.query.trim().is_empty() {
+                widths.push(TOOL);
+            }
+            if let Some(count) = has_references {
+                widths.push(8. + 8. + crate::ui::icons::SM + 4. + 8. * count.to_string().len() as f32);
+            }
+            if search_open > 0. {
+                widths.push(6. * search_open);
+            }
+            widths.push(SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * search_open);
+            let tools_w: f32 = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
+            self.content_width(window, cx) - left_pad - side_pad - 12. - tools_w
+        };
+
+        let bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl(px(left_pad))
+            .pr(px(side_pad))
+            .pt(px(10.))
+            .pb(px(6.))
+            .gap_3()
+            .child(div().flex_1().min_w_0().child(self.render_header_path(collapse, path_width, window, cx)))
+            .child(tools.flex_none())
+            .into_any_element();
+        in_content_column(max_width, bar)
+    }
+
+    pub(super) fn render_page_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let side_pad = crate::pages::header_side_pad(max_width, window);
+        let title = self.render_title(window, cx).or_else(|| {
+            self.root_title
+                .as_ref()
+                .map(|t| div().px(px(side_pad)).child(crate::pages::render_auxiliary_title(t.clone())).into_any_element())
+        });
+        let empty_hint = (self.rows.is_empty() && !self.query.is_empty())
+            .then(|| div().px(px(side_pad)).py_4().text_color(theme.muted).child(t!("outline.no_match", query = self.query)));
+        div().children(title).children(empty_hint).into_any_element()
+    }
+
+    pub(super) fn title_collapse(&self, cx: &App) -> f32 {
+        if self.zoom == ROOT {
+            return 0.;
+        }
+        (self.scroll_px(cx) / TITLE_COLLAPSE).clamp(0., 1.)
+    }
+
+    pub(super) fn render_top_fade(&self, cx: &App) -> AnyElement {
+        const FADE: f32 = 24.;
+        let theme = cx.theme();
+        let shown = (self.scroll_px(cx) / FADE).clamp(0., 1.);
+        let mut clear = theme.bg;
+        clear.a = 0.;
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(FADE))
+            .opacity(shown)
+            .bg(gpui::linear_gradient(180., gpui::linear_color_stop(theme.bg, 0.), gpui::linear_color_stop(clear, 1.)))
+            .into_any_element()
+    }
+
+    pub(super) fn scroll_px(&self, cx: &App) -> f32 {
+        let _ = cx;
+        self.heights.scroll_top(&self.list, self.zoom).unwrap_or_else(|| f32::from(-self.list.scroll_px_offset_for_scrollbar().y).max(0.))
+    }
+
+    pub(super) fn watch_title_scroll(&mut self, cx: &mut Context<Self>) {
+        let s = self.scroll_px(cx);
+        if (s - self.title_scroll).abs() < 0.5 {
+            return;
+        }
+        self.title_scroll = s;
+        if self.zoom == ROOT || s <= 0. || s >= TITLE_COLLAPSE {
+            self.title_settle = None;
+            return;
+        }
+        self.title_settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+            this.update(cx, |this, cx| this.settle_title(cx)).ok();
+        }));
+    }
+
+    pub(super) fn settle_title(&mut self, cx: &mut Context<Self>) {
+        self.title_settle = None;
+        let s = self.scroll_px(cx);
+        if self.zoom == ROOT || self.wheel.running() || s <= 0. || s >= TITLE_COLLAPSE {
+            return;
+        }
+        let target = if s < TITLE_COLLAPSE / 2. { 0. } else { TITLE_COLLAPSE };
+        if self.config.read(cx).config().smooth_scroll {
+            self.wheel.push(px(target - s));
+        } else {
+            self.list.set_offset_from_scrollbar(gpui::point(gpui::Pixels::ZERO, px(-target)));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_header_path(&self, collapse: f32, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let color = cx.theme().text;
+        let home_icon = self.root_title.is_none();
+        let mut levels = vec![ROOT];
+        levels.extend(self.session.read(cx).ws.tree.ancestors(self.zoom));
+        let full = (collapse < 1.).then(|| self.render_crumbs(&levels, "path-part", color, width, true, home_icon, window, cx));
+        let collapsed = (collapse > 0.).then(|| {
+            levels.push(self.zoom);
+            levels.extend(self.top_row_path(cx));
+            self.render_crumbs(&levels, "title-path-part", color, width, true, home_icon, window, cx)
+        });
+        let overlap = full.is_some();
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .font_weight(FontWeight::MEDIUM)
+            .children(full.map(|p| div().opacity(1. - collapse).child(p)))
+            .children(collapsed.map(|p| {
+                let layer = div().opacity(collapse).child(p);
+                if overlap {
+                    layer.absolute().top_0().left_0().right_0()
+                } else {
+                    layer
+                }
+            }))
+            .into_any_element()
+    }
+
+    pub(super) fn top_row_path(&self, cx: &App) -> Vec<NodeId> {
+        let view = self.list.viewport_bounds();
+        let first = self.list.logical_scroll_top().item_ix.saturating_sub(HEAD);
+        let s = self.session.read(cx);
+        let top_row = (first..self.display.len().min(first + 8))
+            .find(|&ix| self.list.bounds_for_item(ix + HEAD).is_some_and(|b| b.bottom() > view.top()))
+            .map(|ix| s.ws.tree.resolve(self.display[ix].row.id))
+            .filter(|r| s.ws.tree.contains(*r));
+        let Some(row) = top_row else { return Vec::new() };
+        let chain = s.ws.tree.ancestors(row);
+        match chain.iter().position(|&a| a == self.zoom) {
+            Some(at) => chain[at + 1..].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    pub(super) fn render_title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.zoom == ROOT {
+            return None;
+        }
+        let id = self.zoom;
+        let theme = cx.theme();
+        let spacing = self.config.read(cx).config().line_spacing;
+        let (kind, has_note) = {
+            let s = self.session.read(cx);
+            let kind = s.ws.tree.node(id).kind;
+            let has_note =
+                !s.ws.tree.node(s.ws.tree.source(id)).note.is_empty() || self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
+            (kind, has_note)
+        };
+        let (font_size, line_h, _) = row_metrics_with(kind, spacing);
+        let note_line_h = spacing.scale_line_h(NOTE_LINE_H);
+        let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
+        let text = self.render_text(id, false, window, cx);
+        let references = self.render_reference_count(id, cx);
+        let note = has_note.then(|| self.render_text(id, true, window, cx));
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let side_pad = crate::pages::header_side_pad(max_width, window);
+        Some(
+            div()
+                .px(px(side_pad))
+                .pt_2()
+                .pb_3()
+                .child(
+                    div()
+                        .opacity(1.0 - self.title_collapsed)
+                        .text_size(px(font_size))
+                        .line_height(px(line_h))
+                        .when(heading, |d| d.font_weight(FontWeight::BOLD))
+                        .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.quote_bar).pl(px(10.)))
+                        .when(kind == BlockKind::Code, |d| d.bg(theme.code_bg).rounded_md().px_2().py(px(4.)))
+                        .flex()
+                        .items_start()
+                        .child(div().flex_1().min_w_0().child(text))
+                        .children(references),
+                )
+                .children(note.map(|n| div().pt_1().text_size(px(NOTE_FONT_SIZE)).line_height(px(note_line_h)).child(n)))
+                .into_any_element(),
+        )
+    }
+}

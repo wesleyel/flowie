@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Fixed
 
 - **Undo/Redo crash (`Cmd+Z`)**: fixed a crash when undoing or redoing operations that remove or change the currently edited/selected/zoomed bullet, by applying history updates to the outline page immediately before syncing native menus and window state, and clamping restored caret offsets safely.
+- **Shortcut macros**: a macro that opened What's New partway through no longer stops later edits from being saved until restart; undo and redo inside a macro step no longer mix its edits into an earlier step, and a macro that rolls back no longer leaves its removed bullets on screen.
 
 ## [1.1.5] - 2026-12-02
 

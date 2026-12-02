@@ -8,13 +8,15 @@ use std::path::PathBuf;
 use flowie_core::images::{self, BlobInfo};
 use flowie_core::store::{ImportRecord, ImportState};
 use flowie_core::{journal, markup, Caret, NodeId, Query, ShortIds, ViewOptions, ROOT};
-use flowie_doc::{Outcome, Workspace};
+use flowie_doc::{ManualTx, Outcome, Workspace};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{Context, EventEmitter, ImageSource};
 
 use crate::config::SyncConfig;
 use crate::i18n::t;
 use crate::services::sync::{imp as sync_imp, DriverStatus, SyncRuntime, SyncSession, SyncStatus, IDLE_PUMP, ZONE};
+
+const MISMATCHED_TX: &str = "transaction finished on a different document than it began on";
 
 #[derive(Clone, Debug)]
 pub enum SessionEvent {
@@ -150,34 +152,51 @@ impl DocumentSession {
         Ok(res)
     }
 
-    pub fn begin_transaction(&mut self) -> (usize, Option<(ImportState, ImportState)>) {
+    pub fn begin_transaction(&mut self) -> ManualTx {
         self.ws.begin_manual_transaction()
     }
 
+    /// Finish a transaction from [`Self::begin_transaction`] on this same session. `Err` when
+    /// `tx` is not this session's innermost open transaction; nothing changes then.
     pub fn finish_transaction(
         &mut self,
-        token: (usize, Option<(ImportState, ImportState)>),
+        tx: ManualTx,
         rollback: bool,
         before: Option<Caret>,
         after: Option<Caret>,
         animate: bool,
         follow: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         if rollback {
-            self.ws.finish_manual_transaction(token, true, before, after);
+            let changed = self.ws.tree.journal_mark() != tx.mark();
+            if !self.ws.finish_manual_transaction(tx, true, before, after) {
+                return Err(MISMATCHED_TX.into());
+            }
+            // Pages refreshed their rows during the steps; tell them the nodes are gone again.
+            if changed && !self.ws.in_transaction() {
+                cx.emit(SessionEvent::TreeChanged {
+                    outcome: Outcome { structure_changed: true, ..Default::default() },
+                    animate: false,
+                    follow: false,
+                });
+            }
             cx.notify();
-            return;
+            return Ok(());
         }
-        let was_outer = self.ws.in_transaction();
+        let mut finished = false;
         let (_, outcome) = self.ws.tracked(|ws| {
-            ws.finish_manual_transaction(token, false, before, after);
+            finished = ws.finish_manual_transaction(tx, false, before, after);
         });
-        if was_outer && !self.ws.in_transaction() && !outcome.is_empty() {
+        if !finished {
+            return Err(MISMATCHED_TX.into());
+        }
+        if !self.ws.in_transaction() && !outcome.is_empty() {
             cx.emit(SessionEvent::TreeChanged { outcome, animate, follow });
             self.pump_sync(cx);
             cx.notify();
         }
+        Ok(())
     }
 
     pub fn commit_structure(
@@ -495,7 +514,9 @@ impl DocumentSession {
     }
 
     pub fn pump_sync(&mut self, cx: &mut Context<Self>) {
-        if self.sync.session.is_none() {
+        // Remote changes applied inside an open transaction would join its undo step, or be
+        // dropped with it on rollback; the next pump after it finishes picks them up.
+        if self.sync.session.is_none() || self.ws.in_transaction() {
             return;
         }
         let editing = self.editing_node.map(|id| self.ws.tree.source(id));

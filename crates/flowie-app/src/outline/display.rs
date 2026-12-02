@@ -241,7 +241,7 @@ impl Outline {
 
     /// Whether the row of `id` is (at least partly) in the viewport.
     /// The list item showing `id`: its row, or the page header for the zoomed node (its title).
-    fn list_item(&self, id: NodeId) -> Option<usize> {
+    pub(super) fn list_item(&self, id: NodeId) -> Option<usize> {
         if id == self.zoom && id != ROOT {
             return Some(0);
         }

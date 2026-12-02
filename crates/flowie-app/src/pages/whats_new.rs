@@ -136,7 +136,7 @@ pub fn on_launch(seen: Option<&str>, running: &str) -> OnLaunch {
 
 pub(crate) struct VolatilePage {
     notes: WhatsNewPage,
-    scroll: ScrollHandle,
+    pub(crate) scroll: ScrollHandle,
     selection: OutlineSelection,
 }
 

@@ -18,7 +18,7 @@ struct TrashEntry {
 
 pub(crate) struct TrashPage {
     entries: Vec<TrashEntry>,
-    scroll: ScrollHandle,
+    pub(crate) scroll: ScrollHandle,
     selection: OutlineSelection,
 }
 

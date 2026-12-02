@@ -86,14 +86,20 @@ pub static BINDINGS: &[Binding] = &[
     b!("select-word-right", "editing", mac "alt-shift-right", other "ctrl-shift-right", E, SelectWordRight),
     b!("select-up", "editing", "shift-up", O, SelectUp),
     b!("select-down", "editing", "shift-down", O, SelectDown),
-    b!("home", "editing", mac "cmd-left", other "", E, Home),
-    b!("home", "editing", "home", E, Home),
-    b!("end", "editing", mac "cmd-right", other "", E, End),
-    b!("end", "editing", "end", E, End),
-    b!("home", "editing", mac "ctrl-a", other "", E, Home),
-    b!("end", "editing", mac "ctrl-e", other "", E, End),
-    b!("select-home", "editing", mac "cmd-shift-left", other "shift-home", E, SelectHome),
-    b!("select-end", "editing", mac "cmd-shift-right", other "shift-end", E, SelectEnd),
+    b!("select-page-up", "editing", "shift-pageup", O, SelectPageUp),
+    b!("select-page-down", "editing", "shift-pagedown", O, SelectPageDown),
+    b!("home", "editing", mac "cmd-left", other "", O, Home),
+    b!("home", "editing", "home", O, Home),
+    b!("end", "editing", mac "cmd-right", other "", O, End),
+    b!("end", "editing", "end", O, End),
+    b!("home", "editing", mac "ctrl-a", other "", O, Home),
+    b!("end", "editing", mac "ctrl-e", other "", O, End),
+    b!("select-home", "editing", mac "cmd-shift-left", other "", O, SelectHome),
+    b!("select-home", "editing", "shift-home", O, SelectHome),
+    b!("select-home", "editing", mac "ctrl-shift-a", other "", O, SelectHome),
+    b!("select-end", "editing", mac "cmd-shift-right", other "", O, SelectEnd),
+    b!("select-end", "editing", "shift-end", O, SelectEnd),
+    b!("select-end", "editing", mac "ctrl-shift-e", other "", O, SelectEnd),
     b!("select-all", "editing", primary "a", O, SelectAll),
     b!("copy", "editing", primary "c", O, Copy),
     b!("cut", "editing", primary "x", O, Cut),
@@ -156,6 +162,8 @@ pub static BINDINGS: &[Binding] = &[
     b!("home-page", "navigation", primary "shift-h", O, ZoomHome),
     b!("scroll-top", "navigation", mac "cmd-alt-up", other "ctrl-home", O, ScrollToTop),
     b!("scroll-bottom", "navigation", mac "cmd-alt-down", other "ctrl-end", O, ScrollToBottom),
+    b!("page-up", "navigation", "pageup", O, PageUp),
+    b!("page-down", "navigation", "pagedown", O, PageDown),
     b!("jump", "navigation", primary "p", O, Jump),
     b!("star", "navigation", primary "shift-s", O, ToggleStar),
     b!("today", "navigation", primary "shift-d", O, Today),
@@ -591,5 +599,21 @@ mod tests {
                 assert_eq!(ids.iter().filter(|i| **i == id).count(), 1, "{os:?}: {id} should appear once");
             }
         }
+    }
+
+    #[test]
+    fn navigation_and_selection_keys_are_bound_on_every_platform() {
+        for os in ALL_OS {
+            for id in ["home", "end", "select-home", "select-end", "page-up", "page-down", "select-page-up", "select-page-down"] {
+                let keys = keys_on(os, id, &HashMap::new());
+                assert!(!keys.is_empty(), "{os:?}: {id} should have default keys");
+            }
+            assert!(keys_on(os, "select-home", &HashMap::new()).iter().any(|k| k == "shift-home"));
+            assert!(keys_on(os, "select-end", &HashMap::new()).iter().any(|k| k == "shift-end"));
+            assert!(keys_on(os, "select-page-up", &HashMap::new()).iter().any(|k| k == "shift-pageup"));
+            assert!(keys_on(os, "select-page-down", &HashMap::new()).iter().any(|k| k == "shift-pagedown"));
+        }
+        assert!(keys_on(Os::Mac, "select-home", &HashMap::new()).iter().any(|k| k == "ctrl-shift-a"));
+        assert!(keys_on(Os::Mac, "select-end", &HashMap::new()).iter().any(|k| k == "ctrl-shift-e"));
     }
 }

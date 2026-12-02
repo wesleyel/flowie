@@ -28,6 +28,8 @@ In the [browser version](sync.md#in-a-browser-preview) (<https://wesleyel.github
 | ⌘⇧↑ / ⌘⇧↓ | Move bullet |
 | ⌘⇧Backspace | Delete bullet (kept in Trash for 30 days) |
 | Esc | Select whole bullets; Shift-↑/↓ or dragging across rows extends |
+| Home / End (macOS also ⌘← / ⌘→, ⌃A / ⌃E) | Jump to line start / end (Shift extends selection) |
+| PgUp / PgDn (Shift extends selection) | Scroll or jump by one page |
 | `/` (or `、` from a Chinese input method) | Command menu: block types, colors, highlight, math, date, link, mirror, move |
 | `#` / `@` | Tag / mention completion |
 | ⌘⌥0–8 | Bullet, H1, H2, H3, text, to-do, numbered, quote, code block |

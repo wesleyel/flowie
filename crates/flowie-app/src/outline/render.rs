@@ -196,7 +196,7 @@ impl Outline {
             .into_any_element()
     }
 
-    fn scroll_px(&self) -> f32 {
+    pub(super) fn scroll_px(&self) -> f32 {
         self.heights.scroll_top(&self.list, self.zoom).unwrap_or_else(|| f32::from(-self.list.scroll_px_offset_for_scrollbar().y).max(0.))
     }
 
@@ -558,6 +558,10 @@ impl Render for Outline {
                     .on_action(cx.listener(Self::select_word_right))
                     .on_action(cx.listener(Self::select_up))
                     .on_action(cx.listener(Self::select_down))
+                    .on_action(cx.listener(Self::page_up))
+                    .on_action(cx.listener(Self::page_down))
+                    .on_action(cx.listener(Self::select_page_up))
+                    .on_action(cx.listener(Self::select_page_down))
                     .on_action(cx.listener(Self::home))
                     .on_action(cx.listener(Self::end))
                     .on_action(cx.listener(Self::select_home))
@@ -637,6 +641,14 @@ impl Render for Outline {
                 let page = page
                     .on_action(cx.listener(Self::escape))
                     .on_action(cx.listener(Self::page_back))
+                    .on_action(cx.listener(Self::page_up))
+                    .on_action(cx.listener(Self::page_down))
+                    .on_action(cx.listener(Self::home))
+                    .on_action(cx.listener(Self::end))
+                    .on_action(cx.listener(Self::select_home))
+                    .on_action(cx.listener(Self::select_end))
+                    .on_action(cx.listener(Self::scroll_to_top))
+                    .on_action(cx.listener(Self::scroll_to_bottom))
                     .on_action(cx.listener(Self::find))
                     .on_action(cx.listener(Self::show_calendar))
                     .on_action(cx.listener(Self::whats_new))

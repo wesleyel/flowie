@@ -138,6 +138,28 @@ impl HeightMap {
             }
         }
     }
+
+    fn scroll_px(&self, list: &ListState) -> f32 {
+        let top = list.logical_scroll_top();
+        (self.sums.prefix(top.item_ix) as f32 + f32::from(top.offset_in_item)).max(0.)
+    }
+
+    fn max_scroll(&self, list: &ListState) -> f32 {
+        let view = f32::from(list.viewport_bounds().size.height);
+        (self.sums.total() as f32 - view).max(0.)
+    }
+
+    fn scroll_to_px(&self, list: &ListState, top_px: f32) {
+        let max = self.max_scroll(list);
+        let top_px = top_px.clamp(0., max);
+        if max > 0. && top_px >= max - 0.5 {
+            // The end, laid out back from the last item however tall it turns out.
+            list.scroll_to_end();
+            return;
+        }
+        let (item_ix, into) = self.sums.find(f64::from(top_px));
+        list.scroll_to(ListOffset { item_ix, offset_in_item: px(into as f32) });
+    }
 }
 
 /// How many lines `text` takes in `width` with glyphs as wide as `advance` says, broken
@@ -306,8 +328,59 @@ impl Heights {
         if map.sums.len() == 0 {
             return None;
         }
-        let top = list.logical_scroll_top();
-        Some((map.sums.prefix(top.item_ix) as f32 + f32::from(top.offset_in_item)).max(0.))
+        Some(map.scroll_px(list))
+    }
+
+    /// Viewport height in pixels, or `0` if not laid out yet.
+    pub(super) fn viewport_height(list: &ListState) -> f32 {
+        f32::from(list.viewport_bounds().size.height).max(0.)
+    }
+
+    /// Distance for one PageUp / PageDown step, leaving `overlap` context pixels.
+    pub(super) fn page_step(list: &ListState, overlap: f32) -> f32 {
+        let view = Self::viewport_height(list);
+        if view <= 0. {
+            return 0.;
+        }
+        (view - overlap).max(overlap).max(40.)
+    }
+
+    /// `(top_px, height_px)` of list item `item_ix` in the height map.
+    pub(super) fn item_span(&self, item_ix: usize) -> Option<(f32, f32)> {
+        let map = self.map.borrow();
+        (item_ix < map.sums.len()).then(|| (map.sums.prefix(item_ix) as f32, map.sums.get(item_ix) as f32))
+    }
+
+    /// List item index covering pixel offset `y_px`.
+    pub(super) fn item_at_px(&self, y_px: f32) -> Option<usize> {
+        let map = self.map.borrow();
+        (map.sums.len() > 0).then(|| map.sums.find(f64::from(y_px.max(0.))).0)
+    }
+
+    /// Maximum scrollable pixel offset.
+    pub(super) fn max_scroll(&self, list: &ListState) -> f32 {
+        self.map.borrow().max_scroll(list)
+    }
+
+    /// Scroll `list` to `top_px` (clamped) using this height map.
+    pub(super) fn scroll_to_px(&self, list: &ListState, top_px: f32) -> bool {
+        let map = self.map.borrow();
+        if map.sums.len() == 0 {
+            return false;
+        }
+        map.scroll_to_px(list, top_px);
+        true
+    }
+
+    /// Scroll `list` by `delta_px` and return the clamped target pixel offset.
+    pub(super) fn scroll_by_px(&self, list: &ListState, delta_px: f32) -> Option<f32> {
+        let map = self.map.borrow();
+        if map.sums.len() == 0 {
+            return None;
+        }
+        let target = (map.scroll_px(list) + delta_px).clamp(0., map.max_scroll(list));
+        map.scroll_to_px(list, target);
+        Some(target)
     }
 
     /// What the scrollbar shows and moves: the list, placed by this map.
@@ -323,24 +396,15 @@ struct MappedScroll {
 
 impl crate::ui::scrollbar::ScrollModel for MappedScroll {
     fn top(&self) -> Pixels {
-        let top = self.list.logical_scroll_top();
-        px((self.map.borrow().sums.prefix(top.item_ix) as f32 + f32::from(top.offset_in_item)).max(0.))
+        px(self.map.borrow().scroll_px(&self.list))
     }
 
     fn max(&self) -> Pixels {
-        let view = f32::from(self.list.viewport_bounds().size.height);
-        px((self.map.borrow().sums.total() as f32 - view).max(0.))
+        px(self.map.borrow().max_scroll(&self.list))
     }
 
     fn set_top(&self, top: Pixels) {
-        let max = self.max();
-        if top >= max - px(0.5) {
-            // The end, laid out back from the last item however tall it turns out.
-            self.list.scroll_to_end();
-            return;
-        }
-        let (item_ix, into) = self.map.borrow().sums.find(f64::from(f32::from(top.max(Pixels::ZERO))));
-        self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(into as f32) });
+        self.map.borrow().scroll_to_px(&self.list, f32::from(top));
     }
 
     fn drag(&self, on: bool) {
@@ -646,5 +710,22 @@ mod tests {
         assert!(deep_w >= MIN_TEXT_WIDTH);
         assert!(row_text_width(100., 0, BlockKind::Code) >= MIN_TEXT_WIDTH);
         assert!(wrap_lines("deeply nested paragraph text", deep_w, |_| 8.) > 1);
+    }
+
+    #[test]
+    fn item_span_and_item_at_px_resolve_page_offsets() {
+        let h = Heights::default();
+        assert_eq!(h.item_span(0), None);
+        assert_eq!(h.item_at_px(10.), None);
+
+        h.map.borrow_mut().reset(vec![64., 30., 50., 20.]);
+        assert_eq!(h.item_span(0), Some((0., 64.)));
+        assert_eq!(h.item_span(2), Some((94., 50.)));
+        assert_eq!(h.item_span(4), None);
+
+        assert_eq!(h.item_at_px(-10.), Some(0));
+        assert_eq!(h.item_at_px(64.), Some(1));
+        assert_eq!(h.item_at_px(100.), Some(2));
+        assert_eq!(h.item_at_px(999.), Some(3));
     }
 }

@@ -56,6 +56,7 @@
       - [ ] Move a bullet with {{key:move-up}} / {{key:move-down}}, or drag it by its dot
       - [ ] Press Esc to select whole bullets, then Shift-↑ / Shift-↓ to select more
         Selected bullets can be indented, moved, copied, cut, completed or deleted together. You can also drag across rows to select them.
+      - [ ] Use {{key:home}} / {{key:end}} (and {{key:select-home}} / {{key:select-end}}) to jump or select to the line edges, and {{key:page-up}} / {{key:page-down}} ({{key:select-page-up}} / {{key:select-page-down}}) to move by a page
       - [ ] Press {{key:redo}} to redo what you undid
     - ## Pages and zooming {{#zoom}} {{collapsed}}
       - [ ] Press {{key:zoom-in}} to zoom into the bullet with the caret, {{key:home-page}} to go Home

@@ -177,19 +177,25 @@ impl Outline {
 
     /// Keystrokes while the settings panel is open: record a shortcut or close.
     pub fn settings_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ui) = self.settings.as_mut() else { return };
+        let Some(recording) = self.settings.as_ref().map(|ui| ui.recording) else { return };
         let ks = &ev.keystroke;
-        match ui.recording {
+        match recording {
             Some(recording) => {
                 let m = &ks.modifiers;
                 let plain = !(m.platform || m.control || m.alt || m.shift);
                 if plain && ks.key == "escape" {
-                    ui.recording = None;
+                    if let Some(ui) = self.settings.as_mut() {
+                        ui.recording = None;
+                    }
                 } else if plain && ks.key == "backspace" {
-                    ui.recording = None;
+                    if let Some(ui) = self.settings.as_mut() {
+                        ui.recording = None;
+                    }
                     self.finish_recording(recording, None, cx);
                 } else if !["shift", "control", "alt", "platform", "function", "fn"].contains(&ks.key.as_str()) {
-                    ui.recording = None;
+                    if let Some(ui) = self.settings.as_mut() {
+                        ui.recording = None;
+                    }
                     let mut stroke = String::new();
                     if m.control {
                         stroke.push_str("ctrl-");
@@ -216,6 +222,16 @@ impl Outline {
                     cx.stop_propagation();
                 } else if ks.key == "escape" && !ks.modifiers.modified() {
                     self.close_settings(window, cx);
+                    cx.stop_propagation();
+                } else if !ks.modifiers.modified() {
+                    let Some(ui) = self.settings.as_ref() else { return };
+                    match ks.key.as_str() {
+                        "pageup" => crate::outline::scroll_handle_page(&ui.scroll, -1),
+                        "pagedown" => crate::outline::scroll_handle_page(&ui.scroll, 1),
+                        "home" => crate::outline::scroll_handle_edge(&ui.scroll, false),
+                        "end" => crate::outline::scroll_handle_edge(&ui.scroll, true),
+                        _ => return,
+                    }
                     cx.stop_propagation();
                 }
             }

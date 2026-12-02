@@ -305,6 +305,30 @@ impl Outline {
         false
     }
 
+    /// Move by one page (clamped, no wrap-around) in an open palette or inline menu.
+    pub fn palette_page(&mut self, dir: isize, cx: &mut Context<Self>) -> bool {
+        const PAGE: isize = 8;
+        if let Some(p) = self.palette.as_mut() {
+            if !p.entries.is_empty() {
+                let max = p.entries.len() as isize - 1;
+                p.selected = (p.selected as isize + dir * PAGE).clamp(0, max) as usize;
+                self.popup_scroll.scroll_to_item(p.selected);
+            }
+            cx.notify();
+            return true;
+        }
+        if let Some(i) = self.inline.as_mut() {
+            if self.inline_entries_len > 0 {
+                let max = self.inline_entries_len as isize - 1;
+                i.selected = (i.selected as isize + dir * PAGE).clamp(0, max) as usize;
+                self.popup_scroll.scroll_to_item(i.selected);
+            }
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub fn palette_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(p) = self.palette.as_ref() {
             let Some(entry) = p.entries.get(p.selected).cloned() else {

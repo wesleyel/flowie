@@ -377,40 +377,80 @@ impl Outline {
         }
     }
 
-    pub fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_caret(0, false, cx);
+    pub fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to_line_edge(false, false, window, cx);
     }
 
-    pub fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        let len = self.edit_text().len();
-        self.move_caret(len, false, cx);
+    pub fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to_line_edge(true, false, window, cx);
     }
 
-    pub fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_caret(0, true, cx);
+    pub fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to_line_edge(false, true, window, cx);
     }
 
-    pub fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
-        let len = self.edit_text().len();
-        self.move_caret(len, true, cx);
+    pub fn select_end(&mut self, _: &SelectEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to_line_edge(true, true, window, cx);
+    }
+
+    fn move_to_line_edge(&mut self, forward: bool, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.edit.as_ref() {
+            let caret = e.caret();
+            let layout = e.layout.clone();
+            let bounds = e.bounds;
+            let map = self.edit_map();
+            let to = crate::text::editor::visual_line_edge(self.edit_text(), caret, &map, layout.as_ref(), bounds, forward);
+            self.move_caret(to, select, cx);
+            return;
+        }
+        if self.block.is_some() {
+            self.select_block_edge(forward, select, cx);
+            return;
+        }
+        if !select {
+            if forward {
+                self.scroll_to_bottom(&ScrollToBottom, window, cx);
+            } else {
+                self.scroll_to_top(&ScrollToTop, window, cx);
+            }
+        } else {
+            self.select_block_edge(forward, true, cx);
+        }
     }
 
     /// Visual line movement inside the editor; leaves the row at its edges.
     pub(super) fn vertical(&mut self, dir: isize, select: bool, cx: &mut Context<Self>) -> bool {
         let Some(e) = self.edit.as_ref() else { return false };
         let (Some(layout), Some(bounds)) = (e.layout.clone(), e.bounds) else { return false };
-        let map = self.edit_map();
-        let caret = map.to_display(e.caret().min(self.edit_text().len()));
-        let Some(pos) = layout.position_for_index(caret) else { return false };
-        let lh = layout.line_height();
-        let target_y = if dir < 0 { pos.y - lh * 0.5 } else { pos.y + lh * 1.5 };
-        if target_y < bounds.top() || target_y > bounds.bottom() {
+        let offset_y = layout.line_height() * dir as f32;
+        self.move_in_layout_y(offset_y, select, &layout, bounds, cx)
+    }
+
+    /// Page-distance vertical movement inside a single tall editor (note or multiline paragraph).
+    pub(super) fn page_in_editor(&mut self, dir: isize, select: bool, page_step: f32, cx: &mut Context<Self>) -> bool {
+        if page_step <= 0. {
             return false;
         }
-        let ix = match layout.index_for_position(gpui::point(pos.x, target_y)) {
-            Ok(i) | Err(i) => i,
+        let Some(e) = self.edit.as_ref() else { return false };
+        let (Some(layout), Some(bounds)) = (e.layout.clone(), e.bounds) else { return false };
+        let offset_y = px(dir as f32 * page_step);
+        self.move_in_layout_y(offset_y, select, &layout, bounds, cx)
+    }
+
+    fn move_in_layout_y(
+        &mut self,
+        offset_y: gpui::Pixels,
+        select: bool,
+        layout: &gpui::TextLayout,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(e) = self.edit.as_ref() else { return false };
+        let map = self.edit_map();
+        let Some(to) = crate::text::editor::layout_move_y(self.edit_text(), e.caret(), offset_y, &map, layout, bounds) else {
+            return false;
         };
-        self.move_caret(map.to_raw(ix).min(self.edit_text().len()), select, cx);
+        self.move_caret(to, select, cx);
         true
     }
 

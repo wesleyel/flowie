@@ -56,6 +56,7 @@
       - [ ] 用 {{key:move-up}} / {{key:move-down}} 移动条目，或拖动它的圆点
       - [ ] 按 Esc 选中整条，再用 Shift-↑ / Shift-↓ 扩大选择
         选中的多个条目可以一起缩进、移动、复制、剪切、完成或删除。也可以用鼠标拖过多行来选中。
+      - [ ] 用 {{key:home}} / {{key:end}}（或 {{key:select-home}} / {{key:select-end}}）跳到或选中到行首/行尾，用 {{key:page-up}} / {{key:page-down}}（{{key:select-page-up}} / {{key:select-page-down}}）按页移动或选择
       - [ ] 按 {{key:redo}} 重做被撤销的操作
     - ## 页面与缩放 {{#zoom}} {{collapsed}}
       - [ ] 按 {{key:zoom-in}} 进入光标所在的条目，{{key:home-page}} 回到主页

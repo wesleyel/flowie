@@ -6,6 +6,10 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+### 新增
+
+- **翻页与行首/行尾选区快捷键**：为大纲编辑、块选区、命令面板、设置与辅助页面新增 `PageUp` / `PageDown` 与 `Shift+PageUp` / `Shift+PageDown` 翻页及选区支持；补全全平台 `Shift+Home` / `Shift+End`（以及 macOS 下的 `⌃⇧A` / `⌃⇧E`）选区控制，并支持在自动换行与多行文本、块选区及单行输入框中使用 `Home` / `End` 与选区扩展。
+
 ## [1.1.4] - 2026-12-02
 
 ### 新增

@@ -122,6 +122,133 @@ impl Outline {
         self.extend_block(1, cx);
     }
 
+    pub fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.page_move(-1, false, cx);
+    }
+
+    pub fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.page_move(1, false, cx);
+    }
+
+    pub fn select_page_up(&mut self, _: &SelectPageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.page_move(-1, true, cx);
+    }
+
+    pub fn select_page_down(&mut self, _: &SelectPageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.page_move(1, true, cx);
+    }
+
+    /// Jump/extend selection to the first (`forward = false`) or last (`forward = true`) row.
+    pub(super) fn select_block_edge(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        let Some(target) = (if forward { self.rows.last() } else { self.rows.first() }).map(|r| r.id) else {
+            return;
+        };
+        let anchor = if extend { self.block.map(|b| b.anchor).or_else(|| self.top_visible_row()).unwrap_or(target) } else { target };
+        self.block = Some(BlockSel { anchor, head: target });
+        self.edit = None;
+        self.reveal(target);
+        cx.notify();
+    }
+
+    fn page_move(&mut self, dir: isize, select: bool, cx: &mut Context<Self>) {
+        if self.scroll_auxiliary_page(dir) {
+            cx.notify();
+            return;
+        }
+        if !select && self.palette_page(dir, cx) {
+            return;
+        }
+        if let Some(b) = self.block {
+            let Some(target) = self.page_target_row(b.head, dir) else { return };
+            let anchor = if select { b.anchor } else { target };
+            self.block = Some(BlockSel { anchor, head: target });
+            self.scroll_page_to_row(dir, target);
+            cx.notify();
+            return;
+        }
+        let step = self.outline_page_step();
+        if self.page_in_editor(dir, select, step, cx) {
+            if dir != 0 && step > 0. {
+                self.scroll_outline_page(dir);
+            }
+            return;
+        }
+        let Some(e) = self.edit.as_ref() else {
+            if select {
+                if let Some(anchor) = self.top_visible_row() {
+                    let head = self.page_target_row(anchor, dir).unwrap_or(anchor);
+                    self.block = Some(BlockSel { anchor, head });
+                    self.scroll_page_to_row(dir, head);
+                    cx.notify();
+                    return;
+                }
+            }
+            self.scroll_outline_page(dir);
+            cx.notify();
+            return;
+        };
+        match e.target {
+            Target::Note(id) => {
+                if select {
+                    let to = if dir < 0 { 0 } else { self.edit_text().len() };
+                    self.move_caret(to, true, cx);
+                    return;
+                }
+                let Some(target) = self.page_target_row(id, dir) else { return };
+                self.scroll_page_to_row(dir, target);
+                self.begin_edit(Target::Text(target), 0, false, cx);
+            }
+            Target::Text(id) => {
+                if id == self.zoom {
+                    if select || dir < 0 {
+                        let to = if dir < 0 { 0 } else { self.edit_text().len() };
+                        self.move_caret(to, select, cx);
+                        return;
+                    }
+                    let Some(first) = self.rows.first().map(|r| r.id) else { return };
+                    let target = self.page_target_row(first, dir).unwrap_or(first);
+                    let off = self.offset_for_col(target, self.char_col());
+                    self.scroll_page_to_row(dir, target);
+                    self.begin_edit(Target::Text(target), off, false, cx);
+                    return;
+                }
+                let target = self.page_target_row(id, dir);
+                if target.is_none() || target == Some(id) {
+                    if !select && dir < 0 && self.zoom != ROOT {
+                        let off = self.offset_for_col(self.zoom, self.char_col());
+                        self.scroll_page_to_row(dir, self.zoom);
+                        self.begin_edit(Target::Text(self.zoom), off, false, cx);
+                    } else {
+                        let to = if dir < 0 { 0 } else { self.edit_text().len() };
+                        self.move_caret(to, select, cx);
+                    }
+                    return;
+                }
+                let target = target.unwrap();
+                if select {
+                    self.block = Some(BlockSel { anchor: id, head: target });
+                    self.edit = None;
+                    self.scroll_page_to_row(dir, target);
+                    cx.notify();
+                } else {
+                    let off = self.offset_for_col(target, self.char_col());
+                    self.scroll_page_to_row(dir, target);
+                    self.begin_edit(Target::Text(target), off, false, cx);
+                }
+            }
+            Target::Search => {
+                if !select {
+                    if let Some(first) = self.rows.first().map(|r| r.id) {
+                        let target = self.page_target_row(first, dir).unwrap_or(first);
+                        self.scroll_page_to_row(dir, target);
+                        self.begin_edit(Target::Text(target), 0, false, cx);
+                    }
+                }
+            }
+            Target::Palette | Target::Field(_) => {}
+        }
+    }
+
     fn extend_block(&mut self, dir: isize, cx: &mut Context<Self>) {
         if let Some(b) = self.block {
             if let Some(n) = self.neighbor(b.head, dir) {

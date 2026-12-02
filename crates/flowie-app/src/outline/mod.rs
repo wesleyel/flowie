@@ -30,6 +30,7 @@ use crate::ui::{
 use navigation::{PageLocation, PageScroll, WheelScroll};
 use structure::DropTarget;
 
+pub(crate) use navigation::{scroll_handle_edge, scroll_handle_page};
 pub(crate) use render::TITLE_SIZE;
 pub(crate) use rows::{
     bullet_dot, bullet_row, indent_guides, row_metrics, row_metrics_with, FONT_SIZE, LINE_H, NOTE_FONT_SIZE, NOTE_LINE_H,
@@ -59,6 +60,10 @@ actions!(
         SelectWordRight,
         SelectUp,
         SelectDown,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
         Home,
         End,
         SelectHome,

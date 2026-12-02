@@ -143,6 +143,65 @@ impl Outline {
     }
 }
 
+/// Start or end byte offset of the `\n`-delimited logical line containing `caret`.
+pub(crate) fn logical_line_edge(text: &str, caret: usize, forward: bool) -> usize {
+    let caret = caret.min(text.len());
+    if forward {
+        text[caret..].find('\n').map_or(text.len(), |n| caret + n)
+    } else {
+        text[..caret].rfind('\n').map_or(0, |n| n + 1)
+    }
+}
+
+/// Start or end raw byte offset of the visual line containing `caret` (falling
+/// back to the logical line when no `TextLayout` has painted yet).
+pub(crate) fn visual_line_edge(
+    text: &str,
+    caret: usize,
+    map: &crate::text::rich::EditMap,
+    layout: Option<&TextLayout>,
+    bounds: Option<Bounds<Pixels>>,
+    forward: bool,
+) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    if let (Some(layout), Some(bounds)) = (layout, bounds) {
+        let disp = map.to_display(caret.min(text.len()));
+        if let Some(pos) = layout.position_for_index(disp) {
+            let lh = layout.line_height();
+            let x = if forward { bounds.right() + px(1.) } else { bounds.left() - px(1.) };
+            let ix = match layout.index_for_position(point(x, pos.y + lh * 0.5)) {
+                Ok(i) | Err(i) => i,
+            };
+            return map.to_raw(ix).min(text.len());
+        }
+    }
+    map.snap(logical_line_edge(text, caret, forward), forward)
+}
+
+/// Move `caret` vertically by `offset_y` pixels inside `layout`; returns `None`
+/// when `offset_y` leaves `bounds` vertically.
+pub(crate) fn layout_move_y(
+    text: &str,
+    caret: usize,
+    offset_y: Pixels,
+    map: &crate::text::rich::EditMap,
+    layout: &TextLayout,
+    bounds: Bounds<Pixels>,
+) -> Option<usize> {
+    let disp = map.to_display(caret.min(text.len()));
+    let pos = layout.position_for_index(disp)?;
+    let target_y = pos.y + layout.line_height() * 0.5 + offset_y;
+    if target_y < bounds.top() || target_y > bounds.bottom() {
+        return None;
+    }
+    let ix = match layout.index_for_position(point(pos.x, target_y)) {
+        Ok(i) | Err(i) => i,
+    };
+    Some(map.to_raw(ix).min(text.len()))
+}
+
 /// Like `TextLayout::index_for_position`, but a point past the middle of a
 /// glyph snaps to the boundary after it, as macOS text views do. GPUI's own
 /// version always returns the boundary before the glyph under the point, so a
@@ -264,5 +323,38 @@ impl EntityInputHandler for Outline {
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         let ix = self.char_index_for_point(p)?;
         Some(to_utf16(self.edit_text(), ix))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::rich::EditMap;
+
+    #[test]
+    fn logical_line_edge_handles_single_and_multiline_text() {
+        let s = "alpha\nbeta gamma\ndelta";
+        // Middle of first line
+        assert_eq!(logical_line_edge(s, 2, false), 0);
+        assert_eq!(logical_line_edge(s, 2, true), 5);
+        // Middle of second line ("beta gamma")
+        assert_eq!(logical_line_edge(s, 9, false), 6);
+        assert_eq!(logical_line_edge(s, 9, true), 16);
+        // Start and end of second line
+        assert_eq!(logical_line_edge(s, 6, false), 6);
+        assert_eq!(logical_line_edge(s, 16, true), 16);
+        // Last line
+        assert_eq!(logical_line_edge(s, 18, false), 17);
+        assert_eq!(logical_line_edge(s, 18, true), s.len());
+    }
+
+    #[test]
+    fn visual_line_edge_fallback_snaps_out_of_internal_links() {
+        let id = flowie_core::NodeId::random();
+        let raw = format!("see [page](flowie:{id}) here");
+        let map = EditMap::new(&raw, false);
+        assert_eq!(visual_line_edge(&raw, 10, &map, None, None, false), 0);
+        assert_eq!(visual_line_edge(&raw, 10, &map, None, None, true), raw.len());
+        assert_eq!(visual_line_edge("", 0, &EditMap::new("", false), None, None, true), 0);
     }
 }

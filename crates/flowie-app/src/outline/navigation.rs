@@ -409,6 +409,10 @@ impl Outline {
 impl Outline {
     /// Show the top of the page (its title).
     pub fn scroll_to_top(&mut self, _: &ScrollToTop, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_auxiliary_edge(false) {
+            cx.notify();
+            return;
+        }
         self.wheel.stop();
         self.follow_edit = 0;
         self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: Pixels::ZERO });
@@ -418,11 +422,137 @@ impl Outline {
     /// Show the end of the page. The list lays out back from its last row, so
     /// this lands at the very end however tall the rows not drawn yet turn out.
     pub fn scroll_to_bottom(&mut self, _: &ScrollToBottom, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_auxiliary_edge(true) {
+            cx.notify();
+            return;
+        }
         self.wheel.stop();
         self.follow_edit = 0;
         self.list.scroll_to_end();
         cx.notify();
     }
+
+    /// Height in pixels of one page jump in the outline viewport.
+    pub(super) fn outline_page_step(&self) -> f32 {
+        let overlap = self.config.line_spacing.line_h();
+        super::heights::Heights::page_step(&self.list, overlap)
+    }
+
+    /// Scroll the outline viewport by one page in `dir` (-1 = up, 1 = down).
+    pub(super) fn scroll_outline_page(&mut self, dir: isize) {
+        let step = self.outline_page_step();
+        if step <= 0. {
+            return;
+        }
+        self.wheel.stop();
+        self.follow_edit = 0;
+        self.heights.scroll_by_px(&self.list, dir as f32 * step);
+    }
+
+    /// Find the live row roughly one viewport page away from `from` in `dir`.
+    pub(super) fn page_target_row(&self, from: NodeId, dir: isize) -> Option<NodeId> {
+        const FALLBACK_PAGE_ROWS: usize = 12;
+        if self.rows.is_empty() {
+            return None;
+        }
+        let step = self.outline_page_step();
+        let target = if step > 0. { self.page_row_by_height(from, dir, step) } else { None }.unwrap_or_else(|| {
+            let ix = self.row_index(from).unwrap_or(0);
+            let next = (ix as isize + dir * FALLBACK_PAGE_ROWS as isize).clamp(0, self.rows.len() as isize - 1) as usize;
+            self.rows[next].id
+        });
+        if target == from {
+            self.neighbor(from, dir).or(Some(from))
+        } else {
+            Some(target)
+        }
+    }
+
+    fn page_row_by_height(&self, from: NodeId, dir: isize, step: f32) -> Option<NodeId> {
+        let from_ix = self.list_item(from)?;
+        let (from_top, _) = self.heights.item_span(from_ix)?;
+        let first_id = self.rows.first()?.id;
+        let last_id = self.rows.last()?.id;
+        let first_top = self.heights.item_span(self.list_item(first_id)?)?.0;
+        let last_top = self.heights.item_span(self.list_item(last_id)?)?.0;
+        let target_y = (from_top + dir as f32 * step).clamp(first_top, last_top);
+        let item_ix = self.heights.item_at_px(target_y)?;
+        if item_ix < HEAD {
+            return Some(first_id);
+        }
+        let d_ix = (item_ix - HEAD).min(self.display.len().saturating_sub(1));
+        if dir >= 0 {
+            self.display[d_ix..].iter().find(|d| !d.leaving).map(|d| d.row.id).or(Some(last_id))
+        } else {
+            self.display[..=d_ix].iter().rev().find(|d| !d.leaving).map(|d| d.row.id).or(Some(first_id))
+        }
+    }
+
+    /// Scroll by ~one page in `dir` while keeping `target` inside the viewport.
+    pub(super) fn scroll_page_to_row(&mut self, dir: isize, target: NodeId) {
+        let step = self.outline_page_step();
+        let Some(item_ix) = self.list_item(target) else { return };
+        if step <= 0. {
+            self.reveal(target);
+            return;
+        }
+        let Some((row_top, row_h)) = self.heights.item_span(item_ix) else {
+            self.reveal(target);
+            return;
+        };
+        let view_h = super::heights::Heights::viewport_height(&self.list);
+        let max_scroll = self.heights.max_scroll(&self.list);
+        let mut top = (self.scroll_px() + dir as f32 * step).clamp(0., max_scroll);
+        if row_h <= view_h {
+            top = top.max(row_top + row_h - view_h).min(row_top);
+        } else {
+            top = row_top;
+        }
+        self.wheel.stop();
+        self.follow_edit = 0;
+        if !self.heights.scroll_to_px(&self.list, top) {
+            self.reveal(target);
+        }
+    }
+
+    /// Topmost visible row in the current viewport, for starting page selection when idle.
+    pub(super) fn top_visible_row(&self) -> Option<NodeId> {
+        let first = self.list.logical_scroll_top().item_ix.saturating_sub(HEAD);
+        self.display.get(first..)?.iter().find(|d| !d.leaving).map(|d| d.row.id)
+    }
+
+    fn auxiliary_scroll(&self) -> Option<&gpui::ScrollHandle> {
+        self.volatile_page.as_ref().map(|p| &p.scroll).or_else(|| self.trash.as_ref().map(|t| &t.scroll))
+    }
+
+    pub(super) fn scroll_auxiliary_page(&self, dir: isize) -> bool {
+        let Some(scroll) = self.auxiliary_scroll() else { return false };
+        scroll_handle_page(scroll, dir);
+        true
+    }
+
+    pub(super) fn scroll_auxiliary_edge(&self, forward: bool) -> bool {
+        let Some(scroll) = self.auxiliary_scroll() else { return false };
+        scroll_handle_edge(scroll, forward);
+        true
+    }
+}
+
+/// Scroll a `ScrollHandle` container by one viewport page (`dir`: -1 = up, 1 = down).
+pub(crate) fn scroll_handle_page(scroll: &gpui::ScrollHandle, dir: isize) {
+    let top = (-f32::from(scroll.offset().y)).max(0.);
+    let max = f32::from(scroll.max_offset().y).max(0.);
+    let view = f32::from(scroll.bounds().size.height).max(0.);
+    let step = (view - 24.).max(40.);
+    let target = (top + dir as f32 * step).clamp(0., max);
+    scroll.set_offset(gpui::point(scroll.offset().x, px(-target)));
+}
+
+/// Scroll a `ScrollHandle` container to the top (`forward = false`) or bottom (`forward = true`).
+pub(crate) fn scroll_handle_edge(scroll: &gpui::ScrollHandle, forward: bool) {
+    let max = f32::from(scroll.max_offset().y).max(0.);
+    let target = if forward { max } else { 0. };
+    scroll.set_offset(gpui::point(scroll.offset().x, px(-target)));
 }
 
 use crate::app::platform::Instant;

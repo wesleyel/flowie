@@ -16,7 +16,7 @@ use gpui::{
 
 use crate::commands::builtin::parse_block_kind;
 use crate::commands::dispatcher::CommandDispatcher;
-use crate::commands::keymap::{self, KeymapEngine};
+use crate::commands::keymap::{self, KeymapEngine, NativeMenuSignature};
 use crate::commands::schema::{BindingTarget, CommandArgs, CommandId, ContextSnapshot, DispatchTarget};
 use crate::commands::{
     commands, ActiveRouteKind, CommandHost, CommandState, ExportKind, OverlayRequest, PaletteRequest, SettingsTabId, ShellRoute,
@@ -107,6 +107,7 @@ pub struct AppShell {
     pub load_error: Option<String>,
     pub save_error: Option<String>,
     last_title: String,
+    last_menu_signature: Option<NativeMenuSignature>,
     cached_route: PageRoute,
     cached_zoom: NodeId,
     cached_can_back: bool,
@@ -237,6 +238,7 @@ impl AppShell {
             load_error,
             save_error: None,
             last_title: String::new(),
+            last_menu_signature: None,
             cached_route,
             cached_zoom,
             cached_can_back,
@@ -544,6 +546,16 @@ impl AppShell {
         cx.notify();
     }
 
+    fn sync_native_menus_if_needed(&mut self, cx: &mut App) {
+        let plat = platform::host(cx);
+        let reg = commands(cx);
+        let (menus, sig) = KeymapEngine::build_native_menus(plat.as_ref(), &reg, Some(self), cx);
+        if self.last_menu_signature.as_ref() != Some(&sig) {
+            self.last_menu_signature = Some(sig);
+            plat.sync_native_menus(menus, cx);
+        }
+    }
+
     fn sync_window_title_and_menus(&mut self, window: &mut Window, cx: &mut App) {
         self.sync_cached_page_state(cx);
         let title = self.page_host.read(cx).title(cx);
@@ -551,9 +563,7 @@ impl AppShell {
             self.last_title = title.clone();
             window.set_window_title(&title);
         }
-        let plat = platform::host(cx);
-        let reg = commands(cx);
-        KeymapEngine::sync_native_menus(plat.as_ref(), &reg, Some(self), cx);
+        self.sync_native_menus_if_needed(cx);
     }
 
     fn handle_config_event(&mut self, ev: &ConfigEvent, cx: &mut Context<Self>) {
@@ -566,11 +576,14 @@ impl AppShell {
         if language_changed {
             i18n::set(&cfg.language);
             self.window_state.refresh_tray_labels();
+            self.last_menu_signature = None;
         }
         if bindings_changed {
             KeymapEngine::install(&cfg, plat.as_ref(), cx);
-            let reg = commands(cx);
-            KeymapEngine::sync_native_menus(plat.as_ref(), &reg, Some(self), cx);
+            self.last_menu_signature = None;
+        }
+        if language_changed || bindings_changed {
+            self.sync_native_menus_if_needed(cx);
         }
         if sync_changed {
             let locked = self.is_sync_editing_locked(cx);

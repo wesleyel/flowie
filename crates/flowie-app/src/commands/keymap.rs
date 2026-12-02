@@ -5,11 +5,11 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem};
+use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SharedString};
 
 use crate::commands::builtin::{color_target, expand_level_target, kind_target, wrap_target};
 use crate::commands::schema::{BindingTarget, ContextSnapshot, DispatchTarget, MouseNavButton, TriggerChord, WhenExpr};
-use crate::commands::{CommandHost, CommandRegistry};
+use crate::commands::{CommandHost, CommandRegistry, CommandState};
 use crate::config::AppConfig;
 use crate::i18n::{self, t};
 use crate::platform::{self, Os};
@@ -397,6 +397,16 @@ pub fn resolve_mouse_target(button: MouseNavButton, config: &AppConfig, snapshot
     best.map(|(_, target)| target)
 }
 
+/// Snapshot of the evaluated native menu labels and states used to skip redundant `set_menus` calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeMenuSignature(Vec<(SharedString, Vec<NativeMenuItemSignature>)>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NativeMenuItemSignature {
+    Action { name: SharedString, checked: bool, disabled: bool },
+    Separator,
+}
+
 pub struct KeymapEngine;
 
 impl KeymapEngine {
@@ -440,38 +450,52 @@ impl KeymapEngine {
         cx.bind_keys(out);
     }
 
-    pub fn sync_native_menus(
+    pub fn build_native_menus(
         host_platform: &dyn platform::PlatformHost,
         registry: &CommandRegistry,
         cmd_host: Option<&dyn CommandHost>,
-        cx: &mut App,
-    ) {
-        let menus: Vec<Menu> = app_menus_for(host_platform.capabilities().os)
-            .into_iter()
-            .map(|m| Menu {
-                disabled: false,
-                name: m.name.into(),
-                items: m
-                    .items
-                    .into_iter()
-                    .map(|it| match it {
-                        AppMenuItem::Action { label, target, .. } => {
-                            let bt = target();
-                            let state = cmd_host.map(|h| registry.evaluate(&bt, h, cx)).unwrap_or_default();
-                            MenuItem::Action {
-                                name: state.label_override.unwrap_or_else(|| label.to_string()).into(),
-                                action: Box::new(DispatchTarget::new(bt)),
-                                os_action: None,
-                                checked: state.checked,
-                                disabled: !state.enabled,
-                            }
-                        }
-                        AppMenuItem::Separator => MenuItem::separator(),
-                    })
-                    .collect(),
-            })
-            .collect();
-        host_platform.sync_native_menus(menus, cx);
+        cx: &App,
+    ) -> (Vec<Menu>, NativeMenuSignature) {
+        Self::build_native_menus_with(host_platform.capabilities().os, |bt| {
+            cmd_host.map(|h| registry.evaluate(bt, h, cx)).unwrap_or_default()
+        })
+    }
+
+    fn build_native_menus_with(os: Os, mut evaluate: impl FnMut(&BindingTarget) -> CommandState) -> (Vec<Menu>, NativeMenuSignature) {
+        let app_menus = app_menus_for(os);
+        let mut menus = Vec::with_capacity(app_menus.len());
+        let mut sig_menus = Vec::with_capacity(app_menus.len());
+        for m in app_menus {
+            let menu_name: SharedString = m.name.into();
+            let mut items = Vec::with_capacity(m.items.len());
+            let mut sig_items = Vec::with_capacity(m.items.len());
+            for it in m.items {
+                match it {
+                    AppMenuItem::Action { label, target, .. } => {
+                        let bt = target();
+                        let state = evaluate(&bt);
+                        let name: SharedString = state.label_override.unwrap_or_else(|| label.to_string()).into();
+                        let checked = state.checked;
+                        let disabled = !state.enabled;
+                        sig_items.push(NativeMenuItemSignature::Action { name: name.clone(), checked, disabled });
+                        items.push(MenuItem::Action {
+                            name,
+                            action: Box::new(DispatchTarget::new(bt)),
+                            os_action: None,
+                            checked,
+                            disabled,
+                        });
+                    }
+                    AppMenuItem::Separator => {
+                        sig_items.push(NativeMenuItemSignature::Separator);
+                        items.push(MenuItem::separator());
+                    }
+                }
+            }
+            sig_menus.push((menu_name.clone(), sig_items));
+            menus.push(Menu { disabled: false, name: menu_name, items });
+        }
+        (menus, NativeMenuSignature(sig_menus))
     }
 }
 
@@ -761,5 +785,30 @@ mod tests {
         cfg.set_shortcut_override("jump", Vec::new());
         assert!(keys_on(Os::Mac, "jump", &cfg).is_empty());
         assert!(keys_on(Os::Linux, "jump", &cfg).is_empty());
+    }
+
+    #[test]
+    fn native_menu_signature_tracks_checked_disabled_and_label_changes() {
+        let (_, base_a) = KeymapEngine::build_native_menus_with(Os::Mac, |_| CommandState::default());
+        let (_, base_b) = KeymapEngine::build_native_menus_with(Os::Mac, |_| CommandState::default());
+        assert_eq!(base_a, base_b);
+
+        let (_, checked) = KeymapEngine::build_native_menus_with(Os::Mac, |bt| CommandState {
+            checked: bt.simple_command_id() == Some("outline.toggle_completed"),
+            ..CommandState::default()
+        });
+        assert_ne!(base_a, checked);
+
+        let (_, disabled) = KeymapEngine::build_native_menus_with(Os::Mac, |bt| CommandState {
+            enabled: bt.simple_command_id() != Some("edit.undo"),
+            ..CommandState::default()
+        });
+        assert_ne!(base_a, disabled);
+
+        let (_, relabeled) = KeymapEngine::build_native_menus_with(Os::Mac, |bt| CommandState {
+            label_override: (bt.simple_command_id() == Some("edit.undo")).then(|| "Undo Typing".to_string()),
+            ..CommandState::default()
+        });
+        assert_ne!(base_a, relabeled);
     }
 }

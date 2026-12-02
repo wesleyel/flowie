@@ -9,10 +9,15 @@ publish.workspace = true
 [lib]
 name = "flowie_app"
 path = "src/lib.rs"
+# No runnable doctests (the one example is `ignore`); skipping them spares `cargo test` a
+# second, non-test build of this crate.
+doctest = false
 
 [[bin]]
 name = "flowie"
 path = "src/main.rs"
+# main.rs only calls into the lib; its test binary would be empty but still compiled.
+test = false
 
 [features]
 # `shot.*` agent methods and a fixed window size, for scripts/screenshots.py. Not for releases.

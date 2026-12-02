@@ -37,6 +37,11 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 
+# Line tables keep backtraces readable at a fraction of full debuginfo's codegen and link time.
+# For stepping in lldb, override locally: CARGO_PROFILE_DEV_DEBUG=true.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
 

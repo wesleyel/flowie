@@ -8,10 +8,12 @@ In the [browser version](sync.md#in-a-browser-preview) (<https://wesleyel.github
 
 ## Keyboard shortcuts
 
+Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys that Ctrl would clash with differ (for example ⌘⌥0–8 is Ctrl+Shift+0–8, colors are Alt+1–7, back and forward are Alt+← / Alt+→); **Settings → Shortcuts** lists every binding for your platform.
+
 | Key | Action |
 |---|---|
 | Enter | New bullet (splits at the caret; in paragraphs, inserts a newline unless configured otherwise in Settings → Editor) |
-| Shift-Enter | Edit / leave the note |
+| Shift-Enter | Edit / leave the note (from the middle of a bullet, the text after the caret moves into the note) |
 | Tab / Shift-Tab | Indent / outdent |
 | Backspace at start | Merge into the bullet above |
 | ⌘Enter | Complete (or check a to-do) |
@@ -34,6 +36,8 @@ In the [browser version](sync.md#in-a-browser-preview) (<https://wesleyel.github
 | `#` / `@` | Tag / mention completion |
 | ⌘⌥0–8 | Bullet, H1, H2, H3, text, to-do, numbered, quote, code block |
 | ⌘B ⌘I ⌘E ⌘M ⌘K ⌘⇧Y | Bold, italic, code, math, link, highlight |
+| ⌘⌃1–7 / ⌘⌃0, ⌘⌃C | Text color (red … gray) / no color, cycle colors |
+| ⌘⌥I | Insert an image (PNG, JPEG, GIF, WebP or SVG) |
 | ⌘F, ⌘G / ⌘⇧G | Search, next / previous match |
 | ⌘⇧D | Today's journal page |
 | ⌘⇧C | Calendar (click a day: its journal page; ⌥-click: bullets dated that day) |
@@ -41,7 +45,9 @@ In the [browser version](sync.md#in-a-browser-preview) (<https://wesleyel.github
 | ⌃⌘W | Content width: narrow, medium or full (cycles) |
 | ⌘Z / ⌘⇧Z | Undo / redo |
 | ⌘⇧I / ⌘⇧E | Import (OPML, Markdown, text — Workflowy exports work) / export Markdown |
-| ⌘, | Settings: rebind any shortcut, theme (system / light / dark), accent color, language, about |
+| ⌘⌥E | Export a `.flowie` share package |
+| ⌘⇧⌦ | Trash |
+| ⌘, | Settings |
 
 ## Import, export and Trash
 
@@ -67,7 +73,7 @@ Search terms: words, `"phrases"`, `-exclude`, `#tag`, `@person`, `is:done`, `is:
 | Mac App Store / TestFlight | `~/Library/Containers/flowie.spokey.cn/Data/Library/Application Support/Flowie/` |
 | Windows | `%LOCALAPPDATA%\Flowie\` (`flowie.sqlite`, `settings.json`) |
 | Linux | `$XDG_DATA_HOME/flowie/` or `~/.local/share/flowie/` |
-| Browser | Origin private file system (OPFS) per site origin (`flowie.sqlite`, `images/`), plus `localStorage` (`flowie.*`) |
+| Browser | The site's origin private file system (OPFS), folder `flowie/` (`flowie.sqlite`, `images/`), plus `localStorage` (`flowie.config`) |
 
 `FLOWIE_DB=/path/file.sqlite` uses another database. `--stress 50000` opens an in-memory outline of 50,000 bullets (not saved) and logs timings.
 

@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-03
+
 ### Added
 
 - **Themes**: pick a light and a dark theme in Settings → Appearance. Flowie Light and Flowie Dark look as before; Paper, Midnight and Black are new, and you can make your own: **New Theme…** copies the current theme into `settings.json` with every color, radius and font written out, ready to edit (see the [UI framework guide](docs/dev/ui-framework.md)).
@@ -364,7 +366,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.6...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.7...HEAD
+[1.1.7]: https://github.com/wesleyel/flowie/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/wesleyel/flowie/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/wesleyel/flowie/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/wesleyel/flowie/compare/v1.1.3...v1.1.4

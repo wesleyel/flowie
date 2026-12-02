@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-03
+
 ### 新增
 
 - **主题**：在「设置 → 外观」中分别选择浅色和深色主题。Flowie 浅色和深色与以前一致，新增 Paper、Midnight 和 Black，也可以自己做主题：「新建主题…」会把当前主题复制到 `settings.json`，写出全部颜色、圆角和字体，直接修改即可（见 [UI 框架文档](docs/dev/ui-framework.md)）。
@@ -360,7 +362,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.6...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.7...HEAD
+[1.1.7]: https://github.com/wesleyel/flowie/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/wesleyel/flowie/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/wesleyel/flowie/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/wesleyel/flowie/compare/v1.1.3...v1.1.4

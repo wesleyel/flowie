@@ -90,7 +90,7 @@ pub fn releases(code: &str) -> Vec<Release> {
     let local = translation(code).map(sections).unwrap_or_default();
     sections(CHANGELOG)
         .into_iter()
-        .filter(|r| cfg!(debug_assertions) || compare(&r.version, "0.0.0").is_some())
+        .filter(|r| (cfg!(debug_assertions) && !r.body.is_empty()) || compare(&r.version, "0.0.0").is_some())
         .map(|r| {
             local
                 .iter()

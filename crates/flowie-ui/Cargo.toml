@@ -1,0 +1,91 @@
+[package]
+name = "flowie-ui"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The app's bottom layers (see docs/dev/workspace.md, "Module layering"): localization, the
+# platform seam, UI tokens, text and components, and typed config. Everything flowie-app builds
+# on, in a crate of its own so editing the pages, services and shell doesn't recompile it, and
+# so it cannot import them.
+[lib]
+doctest = false
+
+[features]
+# Screenshot tooling hooks (`ui::probe`); forwarded from flowie-app's feature of the same name.
+screenshots = []
+
+[dependencies]
+gpui.workspace = true
+flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
+flowie-doc = { path = "../flowie-doc", default-features = false }
+flowie-sync.workspace = true
+unicode-segmentation = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+sys-locale = "0.3"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["font-kit", "wayland", "x11", "windows-manifest"] }
+flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
+flowie-doc = { path = "../flowie-doc", default-features = false, features = ["native"] }
+dirs = "5"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlAnchorElement",
+    "File",
+    "FileList",
+    "Blob",
+    "BlobPropertyBag",
+    "Url",
+    "Storage",
+    "Location",
+    "Navigator",
+    "StorageManager",
+    "Event",
+    "EventTarget",
+    "DragEvent",
+    "DataTransfer",
+    "History",
+    "console",
+] }
+uuid = { version = "1", features = ["v4", "js"] }
+web-time = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+windows-version = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# `#[gpui::test]` / `TestAppContext` for component tests (no window server needed).
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+
+[lints]
+workspace = true

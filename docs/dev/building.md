@@ -1,6 +1,6 @@
 # Building Flowie from Source
 
-Flowie is written in Rust on [GPUI](https://gpui.rs), Zed's GPU UI framework, taken through [gpui-kit](https://crates.io/crates/gpui-kit)'s snapshots of Zed's GPUI, with [RaTeX](https://github.com/erweixin/RaTeX) for KaTeX-compatible math. Its controls (`crates/flowie-app/src/ui`) are its own, drawn in the macOS style.
+Flowie is written in Rust on [GPUI](https://gpui.rs), Zed's GPU UI framework, taken through [gpui-kit](https://crates.io/crates/gpui-kit)'s snapshots of Zed's GPUI, with [RaTeX](https://github.com/erweixin/RaTeX) for KaTeX-compatible math. Its controls (`crates/flowie-ui/src/ui`) are its own, drawn in the macOS style.
 
 For user data locations, see [Using Flowie](../guide/usage.md#where-data-lives). For CI, packaging, Docker GHCR publishing, and App Store workflows, see [Releases & Packaging](releases.md).
 
@@ -156,5 +156,5 @@ Handy extras:
 
 ```bash
 cargo run -p flowie-math --example math_demo      # formula rendering playground
-cargo test -p flowie-app i18n -- --nocapture       # translation coverage report
+cargo test -p flowie-ui -p flowie-app i18n -- --nocapture       # translation coverage report
 ```

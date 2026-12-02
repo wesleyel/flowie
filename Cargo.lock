@@ -1833,13 +1833,13 @@ name = "flowie-app"
 version = "1.1.5"
 dependencies = [
  "chrono",
- "dirs",
  "flowie-cloudkit",
  "flowie-core",
  "flowie-doc",
  "flowie-editor",
  "flowie-math",
  "flowie-sync",
+ "flowie-ui",
  "futures",
  "gpui-pre",
  "gpui-pre-http-client",
@@ -1848,24 +1848,14 @@ dependencies = [
  "interprocess",
  "js-sys",
  "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "png 0.18.1",
  "serde",
  "serde_json",
  "sqlite-wasm-rs",
- "sys-locale",
  "unicode-segmentation",
- "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "web-time",
- "windows-sys 0.61.2",
- "windows-version",
  "winresource",
- "zbus 5.19.0",
 ]
 
 [[package]]
@@ -1970,6 +1960,38 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "flowie-ui"
+version = "1.1.5"
+dependencies = [
+ "dirs",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-sync",
+ "futures",
+ "gpui-pre",
+ "gpui-pre-http-client",
+ "js-sys",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "png 0.18.1",
+ "serde",
+ "serde_json",
+ "sqlite-wasm-rs",
+ "sys-locale",
+ "unicode-segmentation",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "windows-sys 0.61.2",
+ "windows-version",
+ "zbus 5.19.0",
 ]
 
 [[package]]

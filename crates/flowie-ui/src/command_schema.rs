@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use gpui::{Action, NavigationDirection, Result as GpuiResult};
 use serde::{Deserialize, Serialize};
 
-/// Stable identifier of a command in [`crate::commands::CommandRegistry`].
+/// Stable identifier of a command in `CommandRegistry` (flowie-app's `commands`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CommandId(pub String);
@@ -155,7 +155,7 @@ pub struct MacroStep {
     pub bind_output: Option<String>,
 }
 
-/// Composable sequence of commands executed through [`crate::commands::macro_runner`].
+/// Composable sequence of commands executed through `commands::macro_runner` in flowie-app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacroSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]

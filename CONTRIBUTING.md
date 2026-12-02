@@ -22,16 +22,16 @@ advisories (`deny.toml`), which also limits which crates may depend on `gpui-kit
   ([Keep a Changelog](https://keepachangelog.com/en/1.1.0/)); it becomes the release notes.
   Add the same entry in Chinese to `CHANGELOG.zh-CN.md` (新增/变更/修复), which What's New
   shows when the app is in Chinese; if you can't write Chinese, say so in the pull request.
-- UI text goes through `t!(…)` with keys in `crates/flowie-app/locales/en.json`
-  (and `zh-CN.json` when you can); `cargo test -p flowie-app i18n` checks both.
+- UI text goes through `t!(…)` with keys in `crates/flowie-ui/locales/en.json`
+  (and `zh-CN.json` when you can); `cargo test -p flowie-ui -p flowie-app i18n` checks both.
 - New features belong in the first-launch tutorial too
   (`crates/flowie-app/tutorial/<locale>.md`).
 
 ## Project layout
 
 See [docs/dev/workspace.md](docs/dev/workspace.md) for the crate map (`flowie-core`, `flowie-doc`,
-`flowie-sync`, `flowie-server`, `flowie-ffi`, `flowie-cloudkit`, `flowie-wasm`, `flowie-math`,
-`flowie-app`), the `crates/flowie-app/src` module breakdown, `apple/`, `web/`, and the
+`flowie-sync`, `flowie-server`, `flowie-ffi`, `flowie-cloudkit`, `flowie-wasm`, `flowie-math`, `flowie-ui`,
+`flowie-app`), the `crates/flowie-ui/src` and `crates/flowie-app/src` module breakdowns, `apple/`, `web/`, and the
 edit/commit/render data flow. Keep a feature's state, actions, and rendering together, and avoid
 GPUI dependencies in core/document logic (`flowie-core`, `flowie-doc`).
 

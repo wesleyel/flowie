@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/flowie-core", "crates/flowie-doc", "crates/flowie-sync", "crates/flowie-editor", "crates/flowie-server", "crates/flowie-ffi", "crates/flowie-cloudkit", "crates/flowie-wasm", "crates/flowie-math", "crates/flowie-app"]
+members = ["crates/flowie-core", "crates/flowie-doc", "crates/flowie-sync", "crates/flowie-editor", "crates/flowie-server", "crates/flowie-ffi", "crates/flowie-cloudkit", "crates/flowie-wasm", "crates/flowie-math", "crates/flowie-ui", "crates/flowie-app"]
 exclude = ["third_party/gpui-pre-macos", "third_party/gpui-pre-web"]
 
 [workspace.package]
@@ -18,7 +18,7 @@ large_enum_variant = "allow"
 
 [workspace.dependencies]
 # Zed's GPUI (`gpui-pre` snapshots, matching `gpui-kit` 0.11.0), core only: Flowie draws
-# its own controls (crates/flowie-app/src/ui). Using `gpui-pre` + `gpui-pre-platform` +
+# its own controls (crates/flowie-ui/src/ui). Using `gpui-pre` + `gpui-pre-platform` +
 # `gpui-pre-web` directly lets wasm builds disable `multithreaded` (`wasm_thread`) on stable Rust.
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }

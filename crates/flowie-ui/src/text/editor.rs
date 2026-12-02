@@ -3,7 +3,7 @@
 use gpui::{fill, point, px, Bounds, Hsla, Pixels, Point, TextLayout, Window};
 
 /// Start or end byte offset of the `\n`-delimited logical line containing `caret`.
-pub(crate) fn logical_line_edge(text: &str, caret: usize, forward: bool) -> usize {
+pub fn logical_line_edge(text: &str, caret: usize, forward: bool) -> usize {
     let caret = caret.min(text.len());
     if forward {
         text[caret..].find('\n').map_or(text.len(), |n| caret + n)
@@ -14,7 +14,7 @@ pub(crate) fn logical_line_edge(text: &str, caret: usize, forward: bool) -> usiz
 
 /// Start or end raw byte offset of the visual line containing `caret` (falling
 /// back to the logical line when no `TextLayout` has painted yet).
-pub(crate) fn visual_line_edge(
+pub fn visual_line_edge(
     text: &str,
     caret: usize,
     map: &crate::text::rich::EditMap,
@@ -41,7 +41,7 @@ pub(crate) fn visual_line_edge(
 
 /// Move `caret` vertically by `offset_y` pixels inside `layout`; returns `None`
 /// when `offset_y` leaves `bounds` vertically.
-pub(crate) fn layout_move_y(
+pub fn layout_move_y(
     text: &str,
     caret: usize,
     offset_y: Pixels,
@@ -63,7 +63,7 @@ pub(crate) fn layout_move_y(
 
 /// Like `TextLayout::index_for_position`, but a point past the middle of a
 /// glyph snaps to the boundary after it, as macOS text views do.
-pub(crate) fn caret_index_for_position(layout: &TextLayout, p: Point<Pixels>) -> Result<usize, usize> {
+pub fn caret_index_for_position(layout: &TextLayout, p: Point<Pixels>) -> Result<usize, usize> {
     let hit = layout.index_for_position(p);
     let Ok(ix) = hit else { return hit };
     let (Some(line), Some(left)) = (layout.line_layout_for_index(ix), layout.position_for_index(ix)) else {
@@ -83,7 +83,7 @@ pub(crate) fn caret_index_for_position(layout: &TextLayout, p: Point<Pixels>) ->
     }
 }
 
-pub(crate) fn paint_selection(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+pub fn paint_selection(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
     if (a.y - b.y).abs() < px(1.) {
         window.paint_quad(fill(Bounds::from_corners(a, point(b.x, b.y + lh)), color));
         return;

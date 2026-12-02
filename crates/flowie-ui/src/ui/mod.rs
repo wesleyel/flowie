@@ -7,6 +7,6 @@ pub mod probe;
 pub mod scrollbar;
 pub mod styled;
 
-pub(crate) mod anim;
-pub(crate) mod icons;
-pub(crate) mod theme;
+pub mod anim;
+pub mod icons;
+pub mod theme;

@@ -15,7 +15,7 @@ pub fn is_image_path(p: &Path) -> bool {
         .is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp", "svg"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
-pub(crate) fn image_box(info: Option<&flowie_core::images::BlobInfo>) -> (f32, f32) {
+pub fn image_box(info: Option<&flowie_core::images::BlobInfo>) -> (f32, f32) {
     let Some(info) = info.filter(|b| b.width > 0 && b.height > 0) else {
         return (240., 160.);
     };
@@ -24,7 +24,7 @@ pub(crate) fn image_box(info: Option<&flowie_core::images::BlobInfo>) -> (f32, f
     ((w * scale).round().max(1.), (h * scale).round().max(1.))
 }
 
-pub(crate) fn image_slot_for(
+pub fn image_slot_for(
     tree: &flowie_core::Tree,
     editing: Option<NodeId>,
     last_selected: Option<NodeId>,
@@ -43,7 +43,7 @@ pub(crate) fn image_slot_for(
     (zoom, tree.children(zoom).len(), None)
 }
 
-pub(crate) fn insert_image_nodes(
+pub fn insert_image_nodes(
     tree: &mut flowie_core::Tree,
     parent: NodeId,
     mut index: usize,

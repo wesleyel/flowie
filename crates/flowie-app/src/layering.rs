@@ -1,15 +1,16 @@
 //! Guards the module layering documented in `docs/dev/workspace.md` ("Module layering"):
 //! a module may import only modules on its own layer or below, so each can later move
-//! into a crate of its own. Scans the sources textually, skipping comments and test code.
+//! into a crate of its own. The bottom layers (`i18n`, `platform`, `command_schema`, `image`,
+//! `ui`, `text`, `components`, `config`) already are one: `flowie-ui`, whose crate boundary
+//! keeps it from importing anything here. This scans the layers that remain in this crate,
+//! textually, skipping comments and test code.
 
 use std::fs;
 use std::path::Path;
 
-/// Layers from the bottom up; a module imports its own layer and the ones before it.
+/// Layers from the bottom up; a module imports its own layer and the ones before it (and,
+/// below them all, `flowie-ui`'s modules, re-exported at this crate's root).
 const LAYERS: &[&[&str]] = &[
-    &["i18n", "platform", "command_schema", "image"],
-    &["ui", "text"],
-    &["components", "config"],
     &["services"],
     &["commands", "agent", "tutorial"],
     &["pages", "overlays"],

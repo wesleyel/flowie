@@ -20,20 +20,7 @@ use crate::ui::theme::{ActiveTheme, TEXT_XS};
 
 use super::{NodePage, Target};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InlineKind {
-    Slash(char),
-    Tag(char),
-    Link,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Inline {
-    pub kind: InlineKind,
-    pub node: NodeId,
-    pub start: usize,
-    pub selected: usize,
-}
+pub use flowie_editor::{Inline, InlineKind};
 
 #[derive(Clone, Debug)]
 pub enum InlineExec {

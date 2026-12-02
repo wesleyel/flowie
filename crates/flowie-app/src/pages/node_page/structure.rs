@@ -9,14 +9,7 @@ use crate::ui::anim::{self, Channel};
 
 use super::{Edit, NodePage, Target};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DropTarget {
-    pub node: NodeId,
-    pub below: bool,
-    pub depth: u16,
-    pub parent: NodeId,
-    pub index: usize,
-}
+pub use flowie_editor::DropTarget;
 
 /// Where "Move to…" sends bullets: an existing bullet, or a new page at the end of Home that
 /// exists only if something is actually moved into it.

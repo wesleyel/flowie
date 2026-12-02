@@ -1837,6 +1837,7 @@ dependencies = [
  "flowie-cloudkit",
  "flowie-core",
  "flowie-doc",
+ "flowie-editor",
  "flowie-math",
  "flowie-sync",
  "futures",
@@ -1905,6 +1906,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "flowie-editor"
+version = "1.1.5"
+dependencies = [
+ "flowie-core",
 ]
 
 [[package]]

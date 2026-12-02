@@ -13,7 +13,6 @@ pub mod images;
 pub mod inline;
 pub mod navigation;
 pub mod popover;
-pub mod reconcile;
 pub mod rows;
 pub mod selection;
 pub mod structure;
@@ -41,6 +40,8 @@ use crate::services::session::{DocumentSession, SessionEvent};
 use crate::ui::anim::{Anims, Tween};
 use crate::ui::theme::ActiveTheme;
 
+use flowie_editor::reconcile::{self, EditSpan};
+pub use flowie_editor::{BlockSel, Target};
 use heights::Heights;
 use inline::Inline;
 use navigation::{PageScroll, WheelScroll};
@@ -48,20 +49,6 @@ use popover::PopoverState;
 use structure::DropTarget;
 
 pub const HEAD: usize = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Text(NodeId),
-    Note(NodeId),
-}
-
-impl Target {
-    pub fn node(self) -> NodeId {
-        match self {
-            Target::Text(id) | Target::Note(id) => id,
-        }
-    }
-}
 
 pub struct Edit {
     pub target: Target,
@@ -85,12 +72,6 @@ impl Edit {
             self.sel.end
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BlockSel {
-    pub anchor: NodeId,
-    pub head: NodeId,
 }
 
 pub struct NodePage {
@@ -339,7 +320,7 @@ impl NodePage {
             &session.read(cx).ws.tree,
             reconcile::PageIds {
                 zoom: &mut self.zoom,
-                edit: &mut self.edit,
+                edit: self.edit.as_mut().map(|e| EditSpan { target: e.target, sel: &mut e.sel, marked: &mut e.marked }),
                 block: &mut self.block,
                 inline: &mut self.inline,
                 drop: &mut self.drop,

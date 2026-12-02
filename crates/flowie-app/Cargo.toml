@@ -30,6 +30,7 @@ flowie-core = { path = "../flowie-core", default-features = false, features = ["
 flowie-doc = { path = "../flowie-doc", default-features = false }
 flowie-math.workspace = true
 flowie-sync.workspace = true
+flowie-editor.workspace = true
 unicode-segmentation = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }

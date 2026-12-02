@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Menu bar flashing (macOS)**: selecting text or editing no longer makes the menu bar flash and the Window menu disappear for a moment; the menus are rebuilt only when a menu or label changes, and checkmarks update in place.
+
 ## [1.1.6] - 2026-12-03
 
 ### Changed

@@ -111,6 +111,10 @@ impl PlatformHost for DesktopPlatform {
         install_window_menu();
     }
 
+    fn update_native_menu_checks(&self, menus: &[Menu], _cx: &mut App) -> bool {
+        update_menu_checks(menus)
+    }
+
     fn github_stars_text(&self) -> Option<String> {
         None
     }
@@ -327,3 +331,36 @@ pub fn install_window_menu() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn install_window_menu() {}
+
+/// Sets each action item's checkmark in the installed main menu to match `menus`.
+/// Bails out (returning `false`) as soon as the installed items stop matching.
+#[cfg(target_os = "macos")]
+fn update_menu_checks(menus: &[Menu]) -> bool {
+    use gpui::MenuItem;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSControlStateValueOff, NSControlStateValueOn};
+
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else { return false };
+    for menu in menus {
+        let submenu = (0..bar.numberOfItems())
+            .filter_map(|i| bar.itemAtIndex(i))
+            .find(|item| item.title().to_string() == menu.name.as_ref())
+            .and_then(|item| item.submenu());
+        let Some(submenu) = submenu else { return false };
+        for (ix, item) in menu.items.iter().enumerate() {
+            let MenuItem::Action { name, checked, .. } = item else { continue };
+            let Some(native) = submenu.itemAtIndex(ix as isize) else { return false };
+            if native.title().to_string() != name.as_ref() {
+                return false;
+            }
+            native.setState(if *checked { NSControlStateValueOn } else { NSControlStateValueOff });
+        }
+    }
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+fn update_menu_checks(_menus: &[Menu]) -> bool {
+    false
+}

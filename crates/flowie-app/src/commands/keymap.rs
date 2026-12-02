@@ -397,14 +397,23 @@ pub fn resolve_mouse_target(button: MouseNavButton, config: &AppConfig, snapshot
     best.map(|(_, target)| target)
 }
 
-/// Snapshot of the evaluated native menu labels and states used to skip redundant `set_menus` calls.
+/// Snapshot of the evaluated native menus, used to skip redundant `set_menus` calls.
+///
+/// Enabled state is left out: macOS validates every item live when a menu opens, so it
+/// never needs a rebuild. Checkmarks are kept apart from the layout because they can be
+/// updated in place, while a layout change (a menu or label) needs the whole menu bar
+/// rebuilt, which makes it flash.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NativeMenuSignature(Vec<(SharedString, Vec<NativeMenuItemSignature>)>);
+pub struct NativeMenuSignature {
+    layout: Vec<(SharedString, Vec<Option<SharedString>>)>,
+    checked: Vec<bool>,
+}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum NativeMenuItemSignature {
-    Action { name: SharedString, checked: bool, disabled: bool },
-    Separator,
+impl NativeMenuSignature {
+    /// Same menus and labels; at most the checkmarks differ.
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.layout == other.layout
+    }
 }
 
 pub struct KeymapEngine;
@@ -464,7 +473,8 @@ impl KeymapEngine {
     fn build_native_menus_with(os: Os, mut evaluate: impl FnMut(&BindingTarget) -> CommandState) -> (Vec<Menu>, NativeMenuSignature) {
         let app_menus = app_menus_for(os);
         let mut menus = Vec::with_capacity(app_menus.len());
-        let mut sig_menus = Vec::with_capacity(app_menus.len());
+        let mut layout = Vec::with_capacity(app_menus.len());
+        let mut checks = Vec::new();
         for m in app_menus {
             let menu_name: SharedString = m.name.into();
             let mut items = Vec::with_capacity(m.items.len());
@@ -477,7 +487,8 @@ impl KeymapEngine {
                         let name: SharedString = state.label_override.unwrap_or_else(|| label.to_string()).into();
                         let checked = state.checked;
                         let disabled = !state.enabled;
-                        sig_items.push(NativeMenuItemSignature::Action { name: name.clone(), checked, disabled });
+                        sig_items.push(Some(name.clone()));
+                        checks.push(checked);
                         items.push(MenuItem::Action {
                             name,
                             action: Box::new(DispatchTarget::new(bt)),
@@ -487,15 +498,15 @@ impl KeymapEngine {
                         });
                     }
                     AppMenuItem::Separator => {
-                        sig_items.push(NativeMenuItemSignature::Separator);
+                        sig_items.push(None);
                         items.push(MenuItem::separator());
                     }
                 }
             }
-            sig_menus.push((menu_name.clone(), sig_items));
+            layout.push((menu_name.clone(), sig_items));
             menus.push(Menu { disabled: false, name: menu_name, items });
         }
-        (menus, NativeMenuSignature(sig_menus))
+        (menus, NativeMenuSignature { layout, checked: checks })
     }
 }
 
@@ -818,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn native_menu_signature_tracks_checked_disabled_and_label_changes() {
+    fn native_menu_signature_tracks_checked_and_label_changes() {
         let (_, base_a) = KeymapEngine::build_native_menus_with(Os::Mac, |_| CommandState::default());
         let (_, base_b) = KeymapEngine::build_native_menus_with(Os::Mac, |_| CommandState::default());
         assert_eq!(base_a, base_b);
@@ -828,17 +839,20 @@ mod tests {
             ..CommandState::default()
         });
         assert_ne!(base_a, checked);
+        assert!(base_a.same_layout(&checked));
 
+        // Enabled state is validated live by macOS, so it must not force a rebuild.
         let (_, disabled) = KeymapEngine::build_native_menus_with(Os::Mac, |bt| CommandState {
             enabled: bt.simple_command_id() != Some("edit.undo"),
             ..CommandState::default()
         });
-        assert_ne!(base_a, disabled);
+        assert_eq!(base_a, disabled);
 
         let (_, relabeled) = KeymapEngine::build_native_menus_with(Os::Mac, |bt| CommandState {
             label_override: (bt.simple_command_id() == Some("edit.undo")).then(|| "Undo Typing".to_string()),
             ..CommandState::default()
         });
         assert_ne!(base_a, relabeled);
+        assert!(!base_a.same_layout(&relabeled));
     }
 }

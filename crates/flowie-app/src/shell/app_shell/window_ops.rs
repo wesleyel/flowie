@@ -110,10 +110,13 @@ impl AppShell {
         let plat = platform::host(cx);
         let reg = commands(cx);
         let (menus, sig) = KeymapEngine::build_native_menus(plat.as_ref(), &reg, Some(self), cx);
-        if self.last_menu_signature.as_ref() != Some(&sig) {
-            self.last_menu_signature = Some(sig);
-            plat.sync_native_menus(menus, cx);
+        match &self.last_menu_signature {
+            Some(last) if *last == sig => return,
+            // Only checkmarks changed: flip them in place so the menu bar doesn't flash.
+            Some(last) if last.same_layout(&sig) && plat.update_native_menu_checks(&menus, cx) => {}
+            _ => plat.sync_native_menus(menus, cx),
         }
+        self.last_menu_signature = Some(sig);
     }
 
     pub(super) fn sync_window_title_and_menus(&mut self, window: &mut Window, cx: &mut App) {

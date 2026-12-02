@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-02
+
 ### Added
 
 - **Page navigation and line-edge selection**: added `PageUp` / `PageDown` and `Shift+PageUp` / `Shift+PageDown` shortcuts across the outline, search, picker popups, settings, and auxiliary pages, and added `Shift+Home` / `Shift+End` (plus `Ctrl+Shift+A` / `Ctrl+Shift+E` on macOS) and visual-line `Home` / `End` navigation in wrapped/multiline text, block selection, and single-line fields.
@@ -334,7 +336,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.5...HEAD
+[1.1.5]: https://github.com/wesleyel/flowie/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/wesleyel/flowie/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/wesleyel/flowie/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/wesleyel/flowie/compare/v1.1.1...v1.1.2

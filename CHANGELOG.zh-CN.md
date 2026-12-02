@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-02
+
 ### 新增
 
 - **翻页与行首/行尾选区快捷键**：为大纲编辑、块选区、命令面板、设置与辅助页面新增 `PageUp` / `PageDown` 与 `Shift+PageUp` / `Shift+PageDown` 翻页及选区支持；补全全平台 `Shift+Home` / `Shift+End`（以及 macOS 下的 `⌃⇧A` / `⌃⇧E`）选区控制，并支持在自动换行与多行文本、块选区及单行输入框中使用 `Home` / `End` 与选区扩展。
@@ -330,7 +332,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.5...HEAD
+[1.1.5]: https://github.com/wesleyel/flowie/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/wesleyel/flowie/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/wesleyel/flowie/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/wesleyel/flowie/compare/v1.1.1...v1.1.2

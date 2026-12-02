@@ -31,6 +31,7 @@ use crate::overlays::format_menu::FormatMenu;
 use crate::overlays::image_preview::ImagePreviewModal;
 use crate::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
 use crate::pages::node_page::navigation::PageScroll;
+use crate::pages::node_page::structure::MoveTarget;
 use crate::pages::node_page::Target;
 use crate::pages::whats_new::{self, OnLaunch};
 use crate::pages::{PageEvent, PageRoute};
@@ -949,13 +950,9 @@ impl AppShell {
                 }
             },
             PaletteMode::MoveTo(ids) => {
-                let sess = self.page_host.read(cx).active_session(cx);
                 let target = match choice {
-                    PaletteChoice::Node(id) => id,
-                    PaletteChoice::NewPage(title) => sess.update(cx, |s, _| {
-                        let idx = s.ws.tree.children(ROOT).len();
-                        s.ws.tree.create_at(ROOT, idx, &title)
-                    }),
+                    PaletteChoice::Node(id) => MoveTarget::Node(id),
+                    PaletteChoice::NewPage(title) => MoveTarget::NewPage(title),
                     PaletteChoice::Search(_) => return,
                 };
                 if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
@@ -965,29 +962,32 @@ impl AppShell {
             PaletteMode::MirrorTo(ids) => {
                 let sess = self.page_host.read(cx).active_session(cx);
                 let target = match choice {
-                    PaletteChoice::Node(id) => id,
-                    PaletteChoice::NewPage(title) => sess.update(cx, |s, _| {
-                        let idx = s.ws.tree.children(ROOT).len();
-                        s.ws.tree.create_at(ROOT, idx, &title)
-                    }),
+                    PaletteChoice::Node(id) => MoveTarget::Node(id),
+                    PaletteChoice::NewPage(title) => MoveTarget::NewPage(title),
                     PaletteChoice::Search(_) => return,
                 };
-                let count = ids.len();
                 let before = self.page_host.read(cx).active_node_page(cx).and_then(|np| np.read(cx).caret());
-                sess.update(cx, |s, cx| {
+                let done = sess.update(cx, |s, cx| {
+                    let mark = s.ws.tree.journal_mark();
+                    let target = target.resolve(&mut s.ws.tree);
                     let mut idx = s.ws.tree.children(target).len();
+                    let mut count = 0;
                     for &src in &ids {
                         let source = s.ws.tree.source(src);
-                        if !s.ws.tree.contains(source) {
-                            continue;
+                        if s.ws.tree.contains(source) && s.ws.tree.create_mirror(source, target, idx).is_some() {
+                            idx += 1;
+                            count += 1;
                         }
-                        s.ws.tree.create_mirror(source, target, idx);
-                        idx += 1;
+                    }
+                    if count == 0 {
+                        // Nothing to mirror: no new page either.
+                        s.ws.tree.rollback_to(mark);
+                        return None;
                     }
                     s.commit_structure(before, ids.first().copied().map(|node| Caret { node, offset: 0 }), None, false, true, cx);
+                    Some((count, s.node_label(target)))
                 });
-                if count > 0 {
-                    let target_label = sess.read(cx).node_label(target);
+                if let Some((count, target_label)) = done {
                     self.show_toast(t!("toast.mirrored", count = count, target = target_label), cx);
                 }
             }

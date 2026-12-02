@@ -180,3 +180,41 @@ fn history_events_apply_once_each(cx: &mut TestAppContext) {
         assert_eq!(p.history_seen, seen + 1);
     });
 }
+
+/// "Move to → new page" creates the page only when something moves into it, and the page plus
+/// the move are one undo step.
+#[gpui::test]
+fn move_to_a_new_page_is_one_step_or_nothing(cx: &mut TestAppContext) {
+    use super::structure::MoveTarget;
+
+    let h = Harness::new(cx);
+    let home = |cx: &mut TestAppContext| h.session.read_with(cx, |s, _| s.ws.tree.children(ROOT).to_vec());
+    let before = home(cx);
+
+    // A bullet that is gone can't move: no page appears and nothing waits in the journal.
+    let gone = h.session.update(cx, |s, cx| {
+        let id = s.ws.tree.create_at(h.zoomed, 2, "gone");
+        s.commit_structure(None, None, None, false, false, cx);
+        s.ws.tree.delete(id);
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    let moved = h.page.update(cx, |p, cx| p.move_nodes_to(&[gone], MoveTarget::NewPage("Inbox".into()), cx));
+    assert_eq!(moved, 0);
+    assert_eq!(home(cx), before);
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.journal_mark()), 0);
+
+    let moved = h.page.update(cx, |p, cx| p.move_nodes_to(&[h.a], MoveTarget::NewPage("Inbox".into()), cx));
+    cx.run_until_parked();
+    assert_eq!(moved, 1);
+    let inbox = *home(cx).last().unwrap();
+    h.session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(inbox).text, "Inbox");
+        assert_eq!(s.ws.tree.parent(h.a), inbox);
+    });
+
+    h.session.update(cx, |s, cx| s.undo(cx));
+    cx.run_until_parked();
+    assert_eq!(home(cx), before);
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.parent(h.a), h.zoomed));
+}

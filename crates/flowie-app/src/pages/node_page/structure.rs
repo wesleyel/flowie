@@ -18,6 +18,27 @@ pub struct DropTarget {
     pub index: usize,
 }
 
+/// Where "Move to…" sends bullets: an existing bullet, or a new page at the end of Home that
+/// exists only if something is actually moved into it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MoveTarget {
+    Node(NodeId),
+    NewPage(String),
+}
+
+impl MoveTarget {
+    /// The target bullet, creating the new page (uncommitted) when needed.
+    pub fn resolve(self, tree: &mut flowie_core::Tree) -> NodeId {
+        match self {
+            MoveTarget::Node(id) => id,
+            MoveTarget::NewPage(title) => {
+                let index = tree.children(ROOT).len();
+                tree.create_at(ROOT, index, &title)
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DragNode {
     pub id: NodeId,
@@ -133,22 +154,32 @@ impl NodePage {
         }
     }
 
-    pub fn move_nodes_to(&mut self, ids: &[NodeId], target: NodeId, cx: &mut Context<Self>) {
+    /// Move `ids` to the end of `target` as one undo step; returns how many moved. When none can
+    /// move, nothing changes (a new page is not created either).
+    pub fn move_nodes_to(&mut self, ids: &[NodeId], target: MoveTarget, cx: &mut Context<Self>) -> usize {
         let fallback = ids.first().and_then(|f| {
             let ix = self.row_index(*f)?;
             ix.checked_sub(1).and_then(|i| self.rows.get(i)).map(|r| r.id)
         });
         let (moved, target_label, fallback_ok) = self.session.update(cx, |s, _| {
+            let mark = s.ws.tree.journal_mark();
+            let target = target.resolve(&mut s.ws.tree);
             let mut moved = 0;
             for &id in ids {
+                // The palette may have stayed open while sync or an agent removed a bullet.
+                if !s.ws.tree.contains(id) {
+                    continue;
+                }
                 let n = s.ws.tree.children(target).len();
                 if s.ws.tree.move_to(id, target, n) {
                     moved += 1;
                 }
             }
-            if moved > 0 {
-                s.ws.tree.set_collapsed(target, false);
+            if moved == 0 {
+                s.ws.tree.rollback_to(mark);
+                return (0, String::new(), None);
             }
+            s.ws.tree.set_collapsed(target, false);
             let fb = fallback.filter(|f| s.ws.tree.contains(*f));
             (moved, s.node_label(target), fb)
         });
@@ -158,6 +189,7 @@ impl NodePage {
             cx.emit(PageEvent::Toast(t!("toast.moved", count = moved, target = target_label)));
             self.commit_structure(None, false, cx);
         }
+        moved
     }
 
     pub fn insert_mirror(&mut self, after: NodeId, source: NodeId, cx: &mut Context<Self>) {

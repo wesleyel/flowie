@@ -176,7 +176,7 @@ impl Outline {
         if note || (kind == BlockKind::Quote && !completed) {
             color = self.theme.muted;
         }
-        let spacing = if temporary { crate::settings::LineSpacing::Normal } else { self.config.line_spacing };
+        let spacing = self.config.line_spacing;
         let (font_size, line_h) = if note {
             (NOTE_FONT_SIZE, spacing.scale_line_h(NOTE_LINE_H))
         } else {

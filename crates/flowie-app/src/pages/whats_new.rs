@@ -280,13 +280,18 @@ impl Outline {
         }
         let scroll = page.scroll.clone();
         let rows = flatten(&page.notes.tree, ROOT, &Default::default());
+        let column = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(div().px(px(PAD_X + 24.)).child(self.render_auxiliary_title(t!("whats_new.title"), "whats-new-back", cx)))
+            .child(div().pb_8().children(rows.into_iter().map(|row| self.render_whats_new_row(row, window, cx))));
         let content = div()
             .id("whats-new")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .child(div().px(px(PAD_X + 24.)).child(self.render_auxiliary_title(t!("whats_new.title"), "whats-new-back", cx)))
-            .child(div().pb_8().children(rows.into_iter().map(|row| self.render_whats_new_row(row, window, cx))));
+            .child(self.in_content_column(column.into_any_element()));
         Some(crate::ui::scrollbar::area("whats-new-bar", &scroll, theme, content).size_full().into_any_element())
     }
 
@@ -296,7 +301,9 @@ impl Outline {
         let tree = &self.notes_page().unwrap().tree;
         let node = tree.node(id);
         let collapsed = node.collapsed;
-        let (font_size, line_h, top_pad) = crate::outline::row_metrics(node.kind);
+        let spacing = self.config.line_spacing;
+        let (font_size, line_h, top_pad) = crate::outline::row_metrics_with(node.kind, spacing);
+        let bottom_pad = 3.0 + spacing.extra_row_pad();
         let has_children = tree.has_children(id);
         let toggle = move |this: &mut Outline, _: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut Context<Outline>| {
             let Some(page) = this.notes_page_mut() else { return };
@@ -317,7 +324,7 @@ impl Outline {
             .when(has_children, |marker| marker.cursor_pointer().on_click(cx.listener(toggle)));
         let target = Target::Field(crate::outline::Field::WhatsNew(id));
         let editing = self.edit.as_ref().is_some_and(|edit| edit.target == target);
-        crate::outline::bullet_row(row.depth, top_pad)
+        crate::outline::bullet_row_with(row.depth, top_pad, bottom_pad)
             .group("notes-row")
             .when(has_children, |row_el| {
                 row_el.child(

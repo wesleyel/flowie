@@ -68,7 +68,7 @@ impl Outline {
             .justify_between()
             .pt_2()
             .pb_3()
-            .child(div().text_size(px(TITLE_SIZE)).font_weight(FontWeight::BOLD).child(title))
+            .child(div().text_size(px(TITLE_SIZE)).line_height(px(TITLE_SIZE * 1.35)).font_weight(FontWeight::BOLD).child(title))
             .child(
                 button(theme, back_id, Variant::Plain)
                     .child(crate::ui::icons::icon("arrow-left", crate::ui::icons::SM, Variant::Plain.fg(theme)))

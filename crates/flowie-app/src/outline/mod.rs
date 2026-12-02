@@ -32,9 +32,7 @@ use structure::DropTarget;
 
 pub(crate) use navigation::{scroll_handle_edge, scroll_handle_page};
 pub(crate) use render::TITLE_SIZE;
-pub(crate) use rows::{
-    bullet_dot, bullet_row, indent_guides, row_metrics, row_metrics_with, FONT_SIZE, LINE_H, NOTE_FONT_SIZE, NOTE_LINE_H,
-};
+pub(crate) use rows::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, FONT_SIZE, LINE_H, NOTE_FONT_SIZE, NOTE_LINE_H};
 
 actions!(
     flowie,

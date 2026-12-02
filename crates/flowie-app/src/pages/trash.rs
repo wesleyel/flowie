@@ -36,21 +36,29 @@ impl Outline {
         let theme = self.theme;
         let trash = self.trash.as_ref()?;
         let ago = crate::overlays::context_menu::ago;
+        let spacing = self.config.line_spacing;
+        let row_line_h = spacing.line_h();
+        let meta_line_h = spacing.scale_line_h(18.);
+        let row_pad_y = 6. + spacing.extra_row_pad();
         let rows = trash.entries.iter().enumerate().map(|(ix, e)| {
             let root = e.root;
             div()
                 .flex()
                 .items_center()
                 .gap_3()
-                .py(px(6.))
+                .py(px(row_pad_y))
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(if e.label.trim().is_empty() {
-                    t!("common.untitled").to_string()
-                } else {
-                    e.label.clone()
-                }))
-                .child(div().text_size(px(12.)).text_color(theme.muted).whitespace_nowrap().child(t!(
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .line_height(px(row_line_h))
+                        .child(if e.label.trim().is_empty() { t!("common.untitled").to_string() } else { e.label.clone() }),
+                )
+                .child(div().text_size(px(12.)).line_height(px(meta_line_h)).text_color(theme.muted).whitespace_nowrap().child(t!(
                     "trash.entry",
                     count = e.count,
                     ago = ago(e.deleted_at)
@@ -68,16 +76,24 @@ impl Outline {
                         .on_click(cx.listener(move |this, _, window, cx| this.confirm_purge_trash(root, window, cx))),
                 )
         });
+        let column = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .px(px(PAD_X + 24.))
+            .pb_8()
+            .child(self.render_auxiliary_title(t!("trash.title"), "trash-back", cx))
+            .child(div().text_size(px(12.)).line_height(px(meta_line_h)).text_color(theme.muted).pb_2().child(t!("trash.retention")))
+            .when(trash.entries.is_empty(), |d| {
+                d.child(div().py_4().line_height(px(row_line_h)).text_color(theme.muted).child(t!("trash.empty")))
+            })
+            .children(rows);
         let page = div()
             .id("trash")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&trash.scroll)
-            .px(px(PAD_X + 24.))
-            .child(self.render_auxiliary_title(t!("trash.title"), "trash-back", cx))
-            .child(div().text_size(px(12.)).text_color(theme.muted).pb_2().child(t!("trash.retention")))
-            .when(trash.entries.is_empty(), |d| d.child(div().py_4().text_color(theme.muted).child(t!("trash.empty"))))
-            .children(rows);
+            .child(self.in_content_column(column.into_any_element()));
         Some(crate::ui::scrollbar::area("trash-bar", &trash.scroll, theme, page).size_full().into_any_element())
     }
 

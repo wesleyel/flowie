@@ -650,6 +650,7 @@ impl Render for Outline {
                     .on_action(cx.listener(Self::scroll_to_top))
                     .on_action(cx.listener(Self::scroll_to_bottom))
                     .on_action(cx.listener(Self::find))
+                    .on_action(cx.listener(Self::cycle_content_width))
                     .on_action(cx.listener(Self::show_calendar))
                     .on_action(cx.listener(Self::whats_new))
                     .on_action(cx.listener(Self::show_trash))

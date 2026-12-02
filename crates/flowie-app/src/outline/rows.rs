@@ -28,16 +28,8 @@ pub(crate) fn row_metrics_with(kind: BlockKind, spacing: crate::settings::LineSp
     (fs, spacing.scale_line_h(base_lh), base_top + spacing.extra_row_pad())
 }
 
-pub(crate) fn row_metrics(kind: BlockKind) -> (f32, f32, f32) {
-    row_metrics_with(kind, crate::settings::LineSpacing::Normal)
-}
-
 pub(crate) fn bullet_row_with(depth: u16, top_pad: f32, bottom_pad: f32) -> gpui::Div {
     div().relative().flex().items_start().pl(px(PAD_X + depth as f32 * INDENT)).pr(px(PAD_X)).pt(px(top_pad)).pb(px(bottom_pad))
-}
-
-pub(crate) fn bullet_row(depth: u16, top_pad: f32) -> gpui::Div {
-    bullet_row_with(depth, top_pad, 3.)
 }
 
 pub(crate) fn indent_guides(depth: u16, theme: crate::ui::theme::Theme) -> impl Iterator<Item = gpui::Div> {

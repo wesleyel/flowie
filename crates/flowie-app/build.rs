@@ -1,14 +1,29 @@
-// - Record the git commit for the About panel.
+// - Record the commit hash for the About panel (release builds only; dev shows "dev").
 // - Embed every SVG in assets/icons (Lucide, ISC license) as `icons/<name>.svg`.
 // - Embed every locales/<code>.json (English first: the source and fallback).
 use std::fmt::Write;
 
+fn repo_query(args: &[&str]) -> Option<String> {
+    let o = std::process::Command::new("git").args(args).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
 fn main() {
-    let out = std::process::Command::new("git").args(["rev-parse", "--short", "HEAD"]).output();
-    if let Ok(o) = out {
-        if o.status.success() {
-            let hash = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    // Dev builds don't look at the repository, so a commit never invalidates this crate (the
+    // About panel and the feedback mail fall back to "dev"). Release builds, or
+    // FLOWIE_EMBED_GIT=1, embed the hash.
+    println!("cargo:rerun-if-env-changed=FLOWIE_EMBED_GIT");
+    let embed =
+        std::env::var("PROFILE").as_deref() == Ok("release") || std::env::var("FLOWIE_EMBED_GIT").is_ok_and(|v| !v.is_empty() && v != "0");
+    if embed {
+        if let Some(hash) = repo_query(&["rev-parse", "--short", "HEAD"]) {
             println!("cargo:rustc-env=FLOWIE_COMMIT={hash}");
+        }
+        // `--git-path` resolves the real location, also in a worktree where `.git` is a file.
+        for p in ["HEAD", "refs/heads"] {
+            if let Some(path) = repo_query(&["rev-parse", "--git-path", p]) {
+                println!("cargo:rerun-if-changed={path}");
+            }
         }
     }
     // flowie-cloudkit's Swift code needs the Swift runtime, which macOS keeps in /usr/lib/swift.
@@ -16,8 +31,6 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     }
-    println!("cargo:rerun-if-changed=../../.git/HEAD");
-    println!("cargo:rerun-if-changed=../../.git/refs/heads");
 
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
     println!("cargo:rerun-if-changed={}", dir.display());

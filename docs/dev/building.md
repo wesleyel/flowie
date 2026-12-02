@@ -124,6 +124,8 @@ Launching Flowie again while it is open brings the open window forward instead o
 
 ## Local checks
 
+Dev builds don't embed the git commit (About shows `dev`), so committing never recompiles `flowie-app`; `--release` builds, or `FLOWIE_EMBED_GIT=1`, embed the short hash.
+
 CI (`.github/workflows/ci.yml`) checks pull requests and pushes to `main` across macOS, Windows, and Linux. It checks both changelogs, checks SQLite format snapshots, runs the `flowie-wasm` Node test suite (`scripts/wasm-check.sh`), builds the browser version (`scripts/build-web.sh`), runs the Playwright end-to-end suite (`npm run e2e`), and runs `cargo deny check`.
 
 ```bash

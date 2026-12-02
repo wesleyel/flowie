@@ -283,7 +283,7 @@ pub fn run_desktop() {
         let shell =
             cx.new(|cx| AppShell::new(ws, db_path, meta, config_path, config, load_error, Some(save_err_tx), save_err_rx, background, cx));
         shell.update(cx, |s, cx| {
-            s.window_state.set_tray(tray_handle);
+            s.window_state.tray.set(tray_handle);
             let avail = s.window_state.tray_available();
             s.set_tray_available(avail, cx);
         });
@@ -351,7 +351,7 @@ pub fn run_desktop() {
 
         cx.on_app_quit(move |cx| {
             shell.update(cx, |s, cx| {
-                s.window_state.remove_tray();
+                s.window_state.tray.clear();
                 if let Err(error) = s.flush(cx) {
                     eprintln!("flowie: could not save before application shutdown: {error}");
                 }

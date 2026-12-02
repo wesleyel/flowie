@@ -18,13 +18,12 @@ use crate::components::Button;
 use crate::config::LineSpacing;
 use crate::i18n::t;
 use crate::services::session::DocumentSession;
-use crate::ui::icons::MD;
-use crate::ui::styled::{h_flex, StyledExt};
+use crate::ui::styled::h_flex;
 use crate::ui::theme::{ActiveTheme, Theme};
 
 pub const HEADER_H: f32 = 44.0;
 pub const TITLE_SIZE: f32 = 26.0;
-pub const PAD_X: f32 = 36.0;
+pub const PAD_X: f32 = 20.0;
 pub const INDENT: f32 = 24.0;
 pub const FONT_SIZE: f32 = 15.0;
 pub const LINE_H: f32 = 24.0;
@@ -264,45 +263,34 @@ pub fn in_content_column(max_width_px: Option<f32>, item: AnyElement) -> AnyElem
     }
 }
 
+pub fn header_side_pad(max_width: Option<f32>, window: &Window) -> f32 {
+    let viewport_w = f32::from(window.viewport_size().width);
+    let outer_gap = max_width.map_or(0., |max| ((viewport_w - max) * 0.5).max(0.));
+    (16.0 - outer_gap).max(0.)
+}
+
 pub fn render_auxiliary_header<P: Page>(
     title: impl Into<SharedString>,
-    can_back: bool,
-    can_forward: bool,
+    left_pad: f32,
+    right_pad: f32,
     max_width: Option<f32>,
     cx: &Context<P>,
 ) -> AnyElement {
     let theme = cx.theme();
     let inner = h_flex()
-        .h(px(HEADER_H))
         .w_full()
-        .px_3()
+        .pl(px(left_pad))
+        .pr(px(right_pad))
+        .pt(px(10.))
+        .pb(px(6.))
         .gap_2()
-        .child(
-            Button::plain("page-back", "")
-                .w(px(26.))
-                .h(px(26.))
-                .disabled(!can_back)
-                .child(crate::ui::icons::icon("chevron-left", MD, if can_back { theme.text } else { theme.faint }))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(PageEvent::GoBack);
-                })),
-        )
-        .child(
-            Button::plain("page-forward", "")
-                .w(px(26.))
-                .h(px(26.))
-                .disabled(!can_forward)
-                .child(crate::ui::icons::icon("chevron-right", MD, if can_forward { theme.text } else { theme.faint }))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(PageEvent::GoForward);
-                })),
-        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(14.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -313,7 +301,7 @@ pub fn render_auxiliary_header<P: Page>(
         })))
         .into_any_element();
 
-    div().w_full().flex_none().divider_b(&theme).child(in_content_column(max_width, inner)).into_any_element()
+    div().w_full().flex_none().child(in_content_column(max_width, inner)).into_any_element()
 }
 
 pub fn render_auxiliary_title(title: impl Into<SharedString>) -> Div {

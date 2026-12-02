@@ -137,7 +137,6 @@ impl NodePage {
                     .id((key, ix))
                     .min_w_0()
                     .max_w(px(max))
-                    .px_1()
                     .rounded_sm()
                     .cursor_pointer()
                     .overflow_hidden()
@@ -145,9 +144,13 @@ impl NodePage {
                     .text_ellipsis()
                     .hover(|s| s.bg(theme.hover).text_color(theme.text));
                 crumb = if ix == 0 && home_icon {
-                    crumb.flex().items_center().h(px(20.)).child(crate::ui::icons::icon("house", crate::ui::icons::SM, color))
+                    crumb.w(px(18.)).h(px(20.)).flex().items_center().justify_center().child(crate::ui::icons::icon(
+                        "house",
+                        crate::ui::icons::SM,
+                        theme.muted,
+                    ))
                 } else {
-                    crumb.child(label)
+                    crumb.px_1().child(label)
                 };
                 if let (true, Some(levels)) = (popovers, hidden) {
                     crumb = self.popover_anchor(crumb, PopoverKind::Path(levels), target.is_none(), cx);
@@ -240,6 +243,9 @@ impl NodePage {
             .when(search_open > 0., |d| d.child(div().w(px(6. * search_open))))
             .child(self.render_search(search_open, window, cx));
 
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let side_pad = crate::pages::header_side_pad(max_width, window);
+        let left_pad = if self.root_title.is_none() { PAD_X } else { side_pad };
         let path_width = {
             const TOOL: f32 = 28.;
             const GAP: f32 = 4.;
@@ -264,16 +270,15 @@ impl NodePage {
             }
             widths.push(SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * search_open);
             let tools_w: f32 = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
-            self.content_width(window, cx) - (PAD_X + 20.) - PAD_X - 12. - tools_w
+            self.content_width(window, cx) - left_pad - side_pad - 12. - tools_w
         };
 
-        let max_width = self.config.read(cx).config().content_width.max_px();
         let bar = div()
             .flex()
             .items_center()
             .justify_between()
-            .pl(px(PAD_X + 20.))
-            .pr(px(PAD_X))
+            .pl(px(left_pad))
+            .pr(px(side_pad))
             .pt(px(10.))
             .pb(px(6.))
             .gap_3()
@@ -285,13 +290,15 @@ impl NodePage {
 
     pub(super) fn render_page_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let side_pad = crate::pages::header_side_pad(max_width, window);
         let title = self.render_title(window, cx).or_else(|| {
             self.root_title
                 .as_ref()
-                .map(|t| div().px(px(PAD_X + 24.)).child(crate::pages::render_auxiliary_title(t.clone())).into_any_element())
+                .map(|t| div().px(px(side_pad)).child(crate::pages::render_auxiliary_title(t.clone())).into_any_element())
         });
         let empty_hint = (self.rows.is_empty() && !self.query.is_empty())
-            .then(|| div().px(px(PAD_X + 24.)).py_4().text_color(theme.muted).child(t!("outline.no_match", query = self.query)));
+            .then(|| div().px(px(side_pad)).py_4().text_color(theme.muted).child(t!("outline.no_match", query = self.query)));
         div().children(title).children(empty_hint).into_any_element()
     }
 
@@ -357,13 +364,14 @@ impl NodePage {
 
     fn render_header_path(&self, collapse: f32, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let color = cx.theme().text;
+        let home_icon = self.root_title.is_none();
         let mut levels = vec![ROOT];
         levels.extend(self.session.read(cx).ws.tree.ancestors(self.zoom));
-        let full = (collapse < 1.).then(|| self.render_crumbs(&levels, "path-part", color, width, true, false, window, cx));
+        let full = (collapse < 1.).then(|| self.render_crumbs(&levels, "path-part", color, width, true, home_icon, window, cx));
         let collapsed = (collapse > 0.).then(|| {
             levels.push(self.zoom);
             levels.extend(self.top_row_path(cx));
-            self.render_crumbs(&levels, "title-path-part", color, width, true, true, window, cx)
+            self.render_crumbs(&levels, "title-path-part", color, width, true, home_icon, window, cx)
         });
         let overlap = full.is_some();
         div()
@@ -419,9 +427,11 @@ impl NodePage {
         let text = self.render_text(id, false, window, cx);
         let references = self.render_reference_count(id, cx);
         let note = has_note.then(|| self.render_text(id, true, window, cx));
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let side_pad = crate::pages::header_side_pad(max_width, window);
         Some(
             div()
-                .px(px(PAD_X + 24.))
+                .px(px(side_pad))
                 .pt_2()
                 .pb_3()
                 .child(
@@ -537,13 +547,15 @@ impl NodePage {
                 );
             }
         }
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let side_pad = crate::pages::header_side_pad(max_width, window);
         div()
             .id("footer")
             .w_full()
             .min_h(px(240.))
             .flex()
             .flex_col()
-            .child(div().px(px(PAD_X + 24.)).children(section))
+            .child(div().px(px(side_pad)).children(section))
             .child(div().flex_1().min_h(px(200.)))
             .on_mouse_down(
                 MouseButton::Left,

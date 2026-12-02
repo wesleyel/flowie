@@ -10,8 +10,8 @@ use crate::components::{Button, ScrollArea};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::t;
 use crate::pages::{
-    in_content_column, render_auxiliary_header, render_auxiliary_title, scroll_handle_edge, scroll_handle_page, Page, PageEvent,
-    PageKeyContext, PageRoute, PageViewState, PAD_X,
+    header_side_pad, in_content_column, render_auxiliary_header, render_auxiliary_title, scroll_handle_edge, scroll_handle_page, Page,
+    PageEvent, PageKeyContext, PageRoute, PageViewState,
 };
 use crate::services::session::{ago, DocumentSession, SessionEvent};
 use crate::ui::styled::{h_flex, v_flex};
@@ -143,9 +143,10 @@ impl Page for TrashPage {
         PageKeyContext::new(["Trash"]).with_var("Page", "Trash")
     }
 
-    fn render_header(&mut self, can_back: bool, can_forward: bool, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let max_width = self.config.read(cx).config().content_width.max_px();
-        render_auxiliary_header(t!("trash.title"), can_back, can_forward, max_width, cx)
+        let side_pad = header_side_pad(max_width, window);
+        render_auxiliary_header(t!("trash.title"), side_pad, side_pad, max_width, cx)
     }
 
     fn capture_view_state(&self, _cx: &App) -> PageViewState {
@@ -202,10 +203,11 @@ impl Page for TrashPage {
 }
 
 impl Render for TrashPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let spacing = self.config.read(cx).config().line_spacing;
         let max_width = self.config.read(cx).config().content_width.max_px();
+        let side_pad = header_side_pad(max_width, window);
         let row_line_h = spacing.line_h();
         let meta_line_h = spacing.scale_line_h(18.);
         let row_pad_y = 6. + spacing.extra_row_pad();
@@ -247,7 +249,7 @@ impl Render for TrashPage {
 
         let column = v_flex()
             .w_full()
-            .px(px(PAD_X + 24.))
+            .px(px(side_pad))
             .pb_8()
             .child(render_auxiliary_title(t!("trash.title")))
             .child(

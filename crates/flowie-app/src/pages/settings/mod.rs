@@ -20,7 +20,8 @@ use crate::components::{IconSlot, ListRow, ScrollArea, TextField, TextFieldEvent
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::t;
 use crate::pages::{
-    render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute, PageViewState,
+    header_side_pad, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute,
+    PageViewState,
 };
 use crate::platform;
 use crate::services::file_service::FileService;
@@ -289,9 +290,11 @@ impl Page for SettingsPage {
         }
     }
 
-    fn render_header(&mut self, can_back: bool, can_forward: bool, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let max_width = self.config.read(cx).config().content_width.max_px();
-        render_auxiliary_header(t!("settings.heading"), can_back, can_forward, max_width, cx)
+        let side_pad = header_side_pad(max_width, window);
+        // Align the header title with the tab icons inside `ListRow` (`px_2` = 8px inset).
+        render_auxiliary_header(t!("settings.heading"), side_pad + 8., side_pad, max_width, cx)
     }
 
     fn capture_view_state(&self, _cx: &App) -> PageViewState {
@@ -376,20 +379,22 @@ impl Render for SettingsPage {
         }
         tabs.extend([(SettingsTabId::Sync, t!("settings.tab.sync"), "cloud"), (SettingsTabId::About, t!("settings.tab.about"), "info")]);
 
-        let sidebar = v_flex().w(px(190.)).flex_none().p_3().gap_1().border_r_1().border_color(theme.divider).children(
-            tabs.into_iter().map(|(t_id, label, icon)| {
-                let on = t_id == tab;
-                ListRow::new(icon, on)
-                    .child(IconSlot::new(icon).size(MD).color(if on { theme.on_accent } else { theme.accent }))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_tab(t_id, cx);
-                    }))
-            }),
-        );
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let side_pad = header_side_pad(max_width, window);
+        let sidebar =
+            v_flex().w(px(190.)).flex_none().pl(px(side_pad)).pr_4().py_3().gap_1().border_r_1().border_color(theme.divider).children(
+                tabs.into_iter().map(|(t_id, label, icon)| {
+                    let on = t_id == tab;
+                    ListRow::new(icon, on)
+                        .child(IconSlot::new(icon).size(MD).color(if on { theme.on_accent } else { theme.accent }))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_tab(t_id, cx);
+                        }))
+                }),
+            );
 
         let scroll = self.scroll.clone();
-        let max_width = self.config.read(cx).config().content_width.max_px();
         let content = match tab {
             SettingsTabId::General => self.render_general(window, cx),
             SettingsTabId::Editor => self.render_editor(cx),
@@ -416,7 +421,7 @@ impl Render for SettingsPage {
             .child(
                 div()
                     .w_full()
-                    .when_some(max_width, |d, max| d.max_w(px(max)).border_x_1().border_color(theme.divider))
+                    .when_some(max_width, |d, max| d.max_w(px(max)))
                     .h_full()
                     .flex()
                     .child(sidebar)

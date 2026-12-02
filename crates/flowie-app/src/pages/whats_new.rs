@@ -13,7 +13,7 @@ use crate::commands::CommandState;
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::{self, t};
 use crate::pages::node_page::NodePage;
-use crate::pages::{render_auxiliary_header, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
+use crate::pages::{header_side_pad, render_auxiliary_header, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
 use crate::services::session::{DocumentSession, SessionEvent};
 
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
@@ -240,11 +240,12 @@ impl Page for WhatsNewPage {
         self.node_page.read(cx).key_contexts(cx)
     }
 
-    fn render_header(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let np = self.node_page.read(cx);
         if np.zoom == ROOT && !np.search_open {
             let max_width = self.config.read(cx).config().content_width.max_px();
-            render_auxiliary_header(t!("whats_new.title"), can_back, can_forward, max_width, cx)
+            let side_pad = header_side_pad(max_width, window);
+            render_auxiliary_header(t!("whats_new.title"), side_pad, side_pad, max_width, cx)
         } else {
             self.node_page.update(cx, |np, cx| np.render_outline_top_bar(window, cx))
         }

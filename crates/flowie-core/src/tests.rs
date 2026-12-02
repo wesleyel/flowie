@@ -761,6 +761,20 @@ fn markup_dates_colors_highlight() {
 }
 
 #[test]
+fn markup_markers_exclude_own_span_styles() {
+    let s = "**b** *i* ~~s~~ ==h== {red}c{/}";
+    let runs = markup::parse(s);
+    for r in runs.iter().filter(|r| r.kind == Kind::Marker) {
+        assert!(
+            !r.bold && !r.italic && !r.strike && !r.highlight && r.color.is_none(),
+            "marker {:?} kept style: {:?}",
+            &s[r.range.clone()],
+            r
+        );
+    }
+}
+
+#[test]
 fn search_operators() {
     let (mut t, [a, b, c, d]) = sample();
     t.set_text(a, "ship 2026-11-20");

@@ -1,112 +1,110 @@
-//! Right-click menu on text in the bullet being edited: cut / copy / paste,
-//! inline styles (with their shortcuts) and a row of text colors. Style
-//! entries toggle, like the shortcuts: applying one to already-styled text
-//! removes it. Whole-bullet commands live in the bullet menu (`menu.rs`).
+//! Standalone right-click text format menu driven directly by `BindingTarget` + `ConfigStore`.
 
 use flowie_core::markup::COLORS;
-use gpui::{div, prelude::*, AnyElement, Context, MouseDownEvent, Pixels, Point, Window};
+use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels, Point, Render, ScrollHandle, Window};
 
-use crate::app::i18n::{t, text};
-use crate::outline::{Copy, Cut, InsertLink, Outline, Paste};
-use crate::overlays::context_menu::{card, heading, place_menu, row, separator, ContextMenu};
+use crate::commands::builtin::wrap_target;
+use crate::commands::keymap;
+use crate::commands::schema::BindingTarget;
+use crate::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuHeading, MenuItem, MenuSeparator};
+use crate::config::ConfigStore;
+use crate::i18n::{t, text};
+use crate::ui::theme::ActiveTheme;
 
-#[derive(Clone, Copy)]
-enum Item {
-    Cut,
-    Copy,
-    Paste,
-    Wrap(&'static str, &'static str),
-    Link,
+#[derive(Clone, Debug)]
+pub enum FormatMenuEvent {
+    Run(BindingTarget),
+    Close,
 }
 
-/// (label key, icon, shortcut id, what it does).
-const CLIPBOARD: &[(&str, &str, &str, Item)] = &[
-    ("shortcut.cut", "scissors", "cut", Item::Cut),
-    ("shortcut.copy", "copy", "copy", Item::Copy),
-    ("shortcut.paste", "corner-down-left", "paste", Item::Paste),
+const CLIPBOARD: &[(&str, &str, &str, &str)] = &[
+    ("shortcut.cut", "scissors", "cut", "edit.cut"),
+    ("shortcut.copy", "copy", "copy", "edit.copy"),
+    ("shortcut.paste", "corner-down-left", "paste", "edit.paste"),
 ];
 
-const STYLES: &[(&str, &str, Option<&str>, Item)] = &[
-    ("slash.bold", "bold", Some("bold"), Item::Wrap("**", "**")),
-    ("slash.italic", "italic", Some("italic"), Item::Wrap("*", "*")),
-    ("slash.strikethrough", "strikethrough", None, Item::Wrap("~~", "~~")),
-    ("slash.highlight", "highlighter", Some("highlight"), Item::Wrap("==", "==")),
-    ("slash.inline_code", "code", Some("code"), Item::Wrap("`", "`")),
-    ("slash.math", "sigma", Some("math"), Item::Wrap("$", "$")),
-    ("shortcut.link", "link", Some("link"), Item::Link),
+const STYLES: &[(&str, &str, Option<&str>, fn() -> BindingTarget)] = &[
+    ("slash.bold", "bold", Some("bold"), || wrap_target("**", "**")),
+    ("slash.italic", "italic", Some("italic"), || wrap_target("*", "*")),
+    ("slash.strikethrough", "strikethrough", None, || wrap_target("~~", "~~")),
+    ("slash.highlight", "highlighter", Some("highlight"), || wrap_target("==", "==")),
+    ("slash.inline_code", "code", Some("code"), || wrap_target("`", "`")),
+    ("slash.math", "sigma", Some("math"), || wrap_target("$", "$")),
+    ("shortcut.link", "link", Some("link"), || BindingTarget::simple("format.link")),
 ];
 
-impl Outline {
-    /// Open the menu at `at` for the edited bullet's text.
-    pub fn open_format_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.close_menu();
-        self.inline = None;
-        self.popover.close();
-        self.menu = Some(ContextMenu::Text { at });
-        self.menu_scroll = gpui::ScrollHandle::new();
-        cx.notify();
+pub struct FormatMenu {
+    config: Entity<ConfigStore>,
+    pub at: Point<Pixels>,
+    pub has_selection: bool,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<FormatMenuEvent> for FormatMenu {}
+
+impl FormatMenu {
+    pub fn new(config: Entity<ConfigStore>, at: Point<Pixels>, has_selection: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self { config, at, has_selection, scroll: ScrollHandle::new(), focus }
     }
 
-    fn run_format_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        match item {
-            Item::Cut => self.cut(&Cut, window, cx),
-            Item::Copy => self.copy(&Copy, window, cx),
-            Item::Paste => self.paste(&Paste, window, cx),
-            Item::Wrap(open, close) => self.wrap(open, close, cx),
-            Item::Link => self.insert_link(&InsertLink, window, cx),
-        }
-        cx.notify();
+    pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.focus, cx);
     }
 
-    fn run_format_color(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.menu = None;
-        self.wrap(&format!("{{{name}}}"), "{/}", cx);
-        cx.notify();
+    pub fn focus_handle(&self) -> gpui::FocusHandle {
+        self.focus.clone()
     }
+}
 
-    pub fn render_format_menu(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // Only while a bullet is being edited.
-        let Some(edit) =
-            self.edit.as_ref().filter(|e| matches!(e.target, crate::outline::Target::Text(_) | crate::outline::Target::Note(_)))
-        else {
-            self.menu = None;
-            return None;
-        };
-        let has_sel = !edit.sel.is_empty();
-        let theme = self.theme;
-        let keys = &self.config.keys;
-        let chip = |id: &str| crate::app::keymap::keys_for(id, keys).into_iter().next();
+impl Render for FormatMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let cfg = self.config.read(cx).config();
+        let chip = |id: &str| keymap::keys_for(id, cfg).into_iter().next();
 
-        // Without a selection only Paste applies.
-        let clipboard =
-            CLIPBOARD.iter().enumerate().filter(|(_, c)| has_sel || matches!(c.3, Item::Paste)).map(|(i, &(label, icon, keys, item))| {
-                row(theme, ("format-clip", i), icon, text(label).into(), chip(keys), false)
-                    .on_click(cx.listener(move |this, _, window, cx| this.run_format_item(item, window, cx)))
-            });
-        let mut c = card(theme, "format-menu")
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                if this.close_menu() {
-                    cx.notify();
+        let clipboard = CLIPBOARD.iter().enumerate().filter(|(_, c)| self.has_selection || c.3 == "edit.paste").map(
+            |(i, &(label, icon, key_id, cmd_id))| {
+                MenuItem::new(("format-clip", i), icon, text(label))
+                    .shortcut(chip(key_id))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(BindingTarget::simple(cmd_id)))))
+            },
+        );
+
+        let mut c = MenuCard::new("format-menu")
+            .track_focus(&self.focus)
+            .scrollable("menu-bar", &self.scroll, max_menu_height(window))
+            .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(FormatMenuEvent::Close)))
+            .on_key_down(cx.listener(|_, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    cx.emit(FormatMenuEvent::Close);
                 }
             }))
             .children(clipboard);
-        if has_sel {
-            let styles = STYLES.iter().enumerate().map(|(i, &(label, icon, keys, item))| {
-                row(theme, ("format-item", i), icon, text(label).into(), keys.and_then(chip), false)
-                    .on_click(cx.listener(move |this, _, window, cx| this.run_format_item(item, window, cx)))
+
+        if self.has_selection {
+            let styles = STYLES.iter().enumerate().map(|(i, &(label, icon, key_id, make_target))| {
+                MenuItem::new(("format-item", i), icon, text(label))
+                    .shortcut(key_id.and_then(chip))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(make_target()))))
             });
             let swatches = COLORS.iter().enumerate().map(|(i, &name)| {
-                crate::ui::menu::swatch(theme, ("format-color", i), theme.colors[i])
-                    .on_click(cx.listener(move |this, _, _, cx| this.run_format_color(name, cx)))
+                let open = format!("{{{name}}}");
+                ColorSwatch::new(("format-color", i), theme.colors[i]).on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(FormatMenuEvent::Run(wrap_target(&open, "{/}")));
+                }))
             });
             c = c
-                .child(separator(theme))
+                .child(MenuSeparator::new())
                 .children(styles)
-                .child(separator(theme))
-                .child(heading(theme, t!("format_menu.color").into()))
+                .child(MenuSeparator::new())
+                .child(MenuHeading::new(t!("format_menu.color")))
                 .child(div().flex().justify_between().px_1().py_1().children(swatches));
         }
-        Some(place_menu(at, c, &self.menu_scroll, theme, window))
+
+        place(self.at, c)
     }
 }

@@ -7,14 +7,14 @@
 
 use std::time::Duration;
 
-use crate::app::platform::Instant;
+use crate::platform::Instant;
 
 use gpui::{
-    canvas, fill, point, prelude::*, px, size, Bounds, DispatchPhase, ElementId, Hsla, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle,
+    canvas, div, fill, point, prelude::*, px, size, AnyElement, App, Bounds, DispatchPhase, ElementId, Hsla, IntoElement, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, StyleRefinement, Window,
 };
 
-use crate::ui::theme::Theme;
+use crate::ui::theme::{ActiveTheme, Theme};
 
 /// A scroll position the caller keeps itself (the outline's height map), for content
 /// whose full height the scrolling element can't know.
@@ -265,8 +265,32 @@ pub fn scrollbar(id: impl Into<ElementId>, source: impl Into<Source>, theme: The
     .w(px(STRIP))
 }
 
-/// A `relative` box holding `scroller` and its bar. Style the box to take
-/// the scroller's place; the scroller fills it (or sets its own max height).
-pub fn area(id: impl Into<ElementId>, source: impl Into<Source>, theme: Theme, scroller: impl IntoElement) -> gpui::Div {
-    gpui::div().relative().child(scroller).child(scrollbar(id, source, theme))
+/// A `relative` box holding `scroller` and its overlay scrollbar (`RenderOnce`).
+#[derive(IntoElement)]
+pub struct ScrollArea {
+    id: ElementId,
+    source: Source,
+    scroller: AnyElement,
+    style: StyleRefinement,
+}
+
+impl ScrollArea {
+    pub fn new(id: impl Into<ElementId>, source: impl Into<Source>, scroller: impl IntoElement) -> Self {
+        Self { id: id.into(), source: source.into(), scroller: scroller.into_any_element(), style: StyleRefinement::default() }
+    }
+}
+
+impl Styled for ScrollArea {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for ScrollArea {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut base = div().relative().child(self.scroller).child(scrollbar(self.id, self.source, theme));
+        base.style().refine(&self.style);
+        base
+    }
 }

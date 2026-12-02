@@ -100,7 +100,7 @@ impl Setup {
         let exe = if cfg!(feature = "screenshots") {
             "/Applications/Flowie.app/Contents/MacOS/Flowie".to_string()
         } else {
-            crate::app::platform::executable().map(|p| p.display().to_string()).unwrap_or_else(|_| "flowie".into())
+            crate::platform::desktop::executable().map(|p| p.display().to_string()).unwrap_or_else(|_| "flowie".into())
         };
         let db = db.filter(|p| *p != crate::data_path()).map(|p| p.display().to_string());
         Setup { exe, db }
@@ -108,7 +108,7 @@ impl Setup {
 
     /// `claude mcp add …`, quoted for the shell the user pastes it into.
     pub fn claude_command(&self) -> String {
-        let quote = crate::app::platform::shell_quote;
+        let quote = crate::platform::shell_quote;
         let env = self.db.as_ref().map(|db| format!("-e {} ", quote(&format!("FLOWIE_DB={db}")))).unwrap_or_default();
         format!("claude mcp add flowie {env}-- {} mcp", quote(&self.exe))
     }
@@ -129,7 +129,7 @@ fn connect(db: &Path) -> Result<LocalSocketStream, String> {
     if let Ok(s) = LocalSocketStream::connect(name.clone()) {
         return Ok(s);
     }
-    let exe = crate::app::platform::executable().map_err(|e| e.to_string())?;
+    let exe = crate::platform::desktop::executable().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("--background").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(unix)]

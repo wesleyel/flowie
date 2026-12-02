@@ -729,5 +729,8 @@
   },
   "sync": {
     "snapshot_failed": "Sync didn’t start: couldn’t back up the outline first ({error})"
+  },
+  "command": {
+    "script_disabled": "Scripting is disabled in this version"
   }
 }

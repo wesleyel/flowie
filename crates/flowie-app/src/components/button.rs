@@ -1,0 +1,261 @@
+//! Buttons: stateless `Button` and `IconButton` components (`RenderOnce`).
+
+use gpui::{
+    div, prelude::*, px, AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent, SharedString,
+    StyleRefinement, Window,
+};
+
+use crate::ui::icons::{icon, MD, SM};
+use crate::ui::styled::h_flex;
+use crate::ui::theme::{ActiveTheme, Theme, BTN_H, ICON_BTN_SIZE, R_MD, TEXT_BODY, TOOL_BTN_SIZE};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Variant {
+    /// The accent-filled default button of a dialog (Export).
+    Primary,
+    /// A bordered push button (About's Reveal / Send Feedback).
+    #[default]
+    Secondary,
+    /// Accent text, no fill until hovered (Restore, Reset All, +).
+    Link,
+    /// Secondary text, no fill until hovered (Back).
+    Plain,
+    /// Red text, no fill until hovered (Delete Forever).
+    Destructive,
+}
+
+impl Variant {
+    /// The label and icon color.
+    pub fn fg(self, theme: Theme) -> Hsla {
+        match self {
+            Variant::Primary => theme.on_accent,
+            Variant::Secondary => theme.text,
+            Variant::Link => theme.link,
+            Variant::Plain => theme.muted,
+            Variant::Destructive => theme.danger,
+        }
+    }
+}
+
+/// Stateless push button (`RenderOnce`) supporting variants, leading icon, label, disabled state, and `Styled`.
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    variant: Variant,
+    label: Option<SharedString>,
+    icon: Option<&'static str>,
+    children: Vec<AnyElement>,
+    disabled: bool,
+    style: StyleRefinement,
+    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            variant: Variant::Secondary,
+            label: None,
+            icon: None,
+            children: Vec::new(),
+            disabled: false,
+            style: StyleRefinement::default(),
+            on_click: None,
+        }
+    }
+
+    pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id).variant(Variant::Primary).label(label)
+    }
+
+    pub fn secondary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id).variant(Variant::Secondary).label(label)
+    }
+
+    pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id).variant(Variant::Link).label(label)
+    }
+
+    pub fn plain(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id).variant(Variant::Plain).label(label)
+    }
+
+    pub fn destructive(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id).variant(Variant::Destructive).label(label)
+    }
+
+    pub fn variant(mut self, variant: Variant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl ParentElement for Button {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let fg = if self.disabled { theme.faint } else { self.variant.fg(theme) };
+        let px_pad = if matches!(self.variant, Variant::Primary | Variant::Secondary) { 12. } else { 8. };
+
+        let mut base = div()
+            .id(self.id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .h(px(BTN_H))
+            .px(px(px_pad))
+            .rounded(px(R_MD))
+            .text_size(px(TEXT_BODY))
+            .text_color(fg)
+            .whitespace_nowrap()
+            .when(!self.disabled, |d| d.cursor_pointer())
+            .when(self.disabled, |d| d.cursor_default());
+
+        if !self.disabled {
+            base = match self.variant {
+                Variant::Primary => base
+                    .bg(theme.accent)
+                    .shadow(theme.control_shadow())
+                    .hover(|s| s.bg(theme.accent.opacity(0.9)))
+                    .active(|s| s.bg(theme.accent.opacity(0.8))),
+                Variant::Secondary => base
+                    .bg(theme.control_selected)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow(theme.control_shadow())
+                    .hover(|s| s.bg(theme.control_selected.blend(theme.hover)))
+                    .active(|s| s.bg(theme.control_selected.blend(theme.pressed))),
+                _ => base.hover(|s| s.bg(theme.hover)).active(|s| s.bg(theme.pressed)),
+            };
+        }
+
+        base.style().refine(&self.style);
+
+        base.when_some(self.icon, |d, name| d.child(icon(name, SM, fg)))
+            .when_some(self.label, |d, label| d.child(label))
+            .children(self.children)
+            .when(!self.disabled, |d| d.when_some(self.on_click, |d, handler| d.on_click(handler)))
+    }
+}
+
+/// Stateless square icon button (`RenderOnce`): 24px standard or 28px toolbar variant.
+#[derive(IntoElement)]
+pub struct IconButton {
+    id: ElementId,
+    icon: &'static str,
+    size: f32,
+    icon_size: f32,
+    color: Option<Hsla>,
+    disabled: bool,
+    style: StyleRefinement,
+    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+    on_left_mouse_down: Option<Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl IconButton {
+    /// A square icon button: 24px with a 14px glyph.
+    pub fn new(id: impl Into<ElementId>, icon: &'static str) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            size: ICON_BTN_SIZE,
+            icon_size: 14.,
+            color: None,
+            disabled: false,
+            style: StyleRefinement::default(),
+            on_click: None,
+            on_left_mouse_down: None,
+        }
+    }
+
+    /// A toolbar button: 28px with a 16px glyph, matching the search field.
+    pub fn tool(id: impl Into<ElementId>, icon: &'static str) -> Self {
+        Self { size: TOOL_BTN_SIZE, icon_size: MD, ..Self::new(id, icon) }
+    }
+
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    pub fn on_left_mouse_down(mut self, handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_left_mouse_down = Some(Box::new(handler));
+        self
+    }
+}
+
+impl Styled for IconButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let color = if self.disabled { theme.faint } else { self.color.unwrap_or(theme.muted) };
+
+        let mut base = h_flex()
+            .id(self.id)
+            .flex_none()
+            .size(px(self.size))
+            .justify_center()
+            .rounded(px(R_MD))
+            .when(!self.disabled, |d| d.cursor_pointer().hover(|s| s.bg(theme.hover)).active(|s| s.bg(theme.pressed)))
+            .when(self.disabled, |d| d.cursor_default())
+            .child(icon(self.icon, self.icon_size, color));
+
+        base.style().refine(&self.style);
+
+        if !self.disabled {
+            base = base
+                .when_some(self.on_click, |d, handler| d.on_click(handler))
+                .when_some(self.on_left_mouse_down, |d, handler| d.on_mouse_down(MouseButton::Left, handler));
+        }
+
+        base
+    }
+}

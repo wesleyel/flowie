@@ -2,9 +2,9 @@
 
 The first launch opens a tutorial outline in three parts: Getting started (a few minutes), Examples (a project, a to-do list and reading notes to adapt) and a Manual covering every feature, its lessons collapsed. **Help → Flowie Tutorial** adds a fresh copy. Its text lives in `crates/flowie-app/tutorial/<locale>.md`.
 
-Settings (`⌘,`) hold the theme (system / light / dark), accent color, content width (narrow / medium / full), editor Enter behavior, language and shortcuts. Click a shortcut to replace it, use `+` to add another keyboard or mouse side-button binding, and press Backspace while recording to remove that binding.
+Settings (`⌘,`) open as a full navigation page and hold the theme (system / light / dark), accent color, content width (narrow / medium / full), line spacing (normal / wide / relaxed), editor Enter behavior, language and shortcuts. Click a shortcut to replace it, use `+` to add another keyboard or mouse side-button binding, and press Backspace while recording to remove that binding.
 
-In the [browser version](sync.md#in-a-browser-preview) (<https://wesleyel.github.io/flowie/app/>, or hosted on your own HTTPS site / `flowie-server --web`), the `☰` menu in the top bar lists every command and its shortcut in place of the desktop menu bar. Keys that browsers reserve for tabs or browsing history use alternatives by default (`⌃⌘←` / `⌃⌘→` or `Alt+←` / `Alt+→` for back and forward alongside mouse side buttons, and `⌘⇧⌥T` / `Ctrl+Shift+Alt+T` for Recently Deleted), and can be rebound in **Settings → Shortcuts**.
+In the [browser version](sync.md#in-a-browser-preview) (<https://wesleyel.github.io/flowie/app/>, or hosted on your own HTTPS site / `flowie-server --web`), the in-window top menu bar lists every command and its shortcut just like on the desktop. Keys that browsers reserve for tabs or browsing history use alternatives by default (`⌃⌘←` / `⌃⌘→` or `Alt+←` / `Alt+→` for back and forward alongside mouse side buttons, and `⌘⇧⌥T` / `Ctrl+Shift+Alt+T` for Recently Deleted), and can be rebound in **Settings → Shortcuts**.
 
 ## Keyboard shortcuts
 

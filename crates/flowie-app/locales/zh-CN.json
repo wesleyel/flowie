@@ -669,5 +669,8 @@
   },
   "sync": {
     "snapshot_failed": "同步没有开始：无法先备份大纲（{error}）"
+  },
+  "command": {
+    "script_disabled": "此版本尚未启用脚本扩展"
   }
 }

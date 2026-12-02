@@ -2,18 +2,60 @@
 //! (labels, separators, fills and system colors), as gpui-macos does; the
 //! controls built from them live in `crate::ui`.
 
-use gpui::{hsla, point, px, BoxShadow, Hsla, Pixels, WindowAppearance};
+use gpui::{hsla, point, px, App, BoxShadow, Global, Hsla, Pixels, WindowAppearance};
+
+/// Global active theme updated reactively by `AppShell` when config or window appearance changes.
+#[derive(Clone, Copy)]
+struct GlobalTheme(Theme);
+
+impl Global for GlobalTheme {}
+
+/// Extension trait giving any `App` (and `Context<T>` via `Deref`) direct access to `cx.theme()`.
+pub trait ActiveTheme {
+    fn theme(&self) -> Theme;
+}
+
+impl ActiveTheme for App {
+    fn theme(&self) -> Theme {
+        active_theme(self)
+    }
+}
+
+pub fn active_theme(cx: &App) -> Theme {
+    cx.try_global::<GlobalTheme>().map_or_else(Theme::light, |t| t.0)
+}
+
+pub fn set_active_theme(theme: Theme, cx: &mut App) {
+    cx.set_global(GlobalTheme(theme));
+}
 
 /// The UI font (San Francisco on macOS, Segoe UI on Windows; GPUI resolves
 /// `.SystemUIFont`). The code font is `platform::MONO_FONT`.
 pub const UI_FONT: &str = ".SystemUIFont";
 
-/// Corner radii: key caps and checkboxes; rows, buttons and fields; sheets'
-/// inner cards; menus, popovers and sheets.
+/// Corner radii: key caps and checkboxes; rows, buttons and fields; toasts and
+/// cards; menus, popovers and sheets.
 pub const R_SM: f32 = 4.;
 pub const R_MD: f32 = 6.;
 pub const R_LG: f32 = 10.;
 pub const R_XL: f32 = 12.;
+
+/// Typography scale tokens (in logical px) shared across controls and panels.
+pub const TEXT_XS: f32 = 11.;
+pub const TEXT_CAPTION: f32 = 12.;
+pub const TEXT_SUB: f32 = 12.5;
+pub const TEXT_BODY: f32 = 13.;
+pub const TEXT_TITLE: f32 = 16.;
+
+/// Shared control heights and hit sizes.
+pub const BTN_H: f32 = 24.;
+pub const ROW_H: f32 = 28.;
+pub const FIELD_H: f32 = 28.;
+pub const ICON_BTN_SIZE: f32 = 24.;
+pub const TOOL_BTN_SIZE: f32 = 28.;
+pub const TOAST_BOTTOM: f32 = 18.;
+pub const TOAST_RIGHT: f32 = 20.;
+pub const TOAST_RADIUS: f32 = 8.;
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -83,8 +125,8 @@ pub const ACCENTS: [(&str, u32, u32); 6] = [
 
 impl Theme {
     /// Theme for the window's appearance and the user's settings.
-    pub fn build(a: WindowAppearance, config: &crate::settings::Config) -> Theme {
-        use crate::settings::ThemeMode;
+    pub fn build(a: WindowAppearance, config: &crate::config::AppConfig) -> Theme {
+        use crate::config::ThemeMode;
         let dark = match config.theme {
             ThemeMode::Light => false,
             ThemeMode::Dark => true,

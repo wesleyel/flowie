@@ -43,7 +43,11 @@ pub struct Style<'a> {
 }
 
 fn code_font() -> Font {
-    gpui::font(crate::app::platform::MONO_FONT)
+    gpui::font(crate::platform::MONO_FONT)
+}
+
+fn inline_code_font() -> Font {
+    gpui::font(crate::platform::INLINE_CODE_FONT)
 }
 
 struct Builder<'a> {
@@ -287,7 +291,7 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
                 }
             }
             Kind::Code => {
-                t.font = code_font();
+                t.font = inline_code_font();
                 t.background_color = Some(theme.code_bg);
                 b.push(run.range, &t, None);
             }

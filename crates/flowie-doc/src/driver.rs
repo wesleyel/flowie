@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flowie_core::images::{BlobInfo, ImageDir};
-use flowie_sync::{blob_name, Backend, ChangeBatch, Engine, Envelope, RecordStore, SaveResult};
+use flowie_sync::{blob_name, Backend, ChangeBatch, Engine, Envelope, SaveResult};
 
 use crate::{SyncPhase, Workspace};
 

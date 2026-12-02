@@ -255,6 +255,17 @@ impl<'a> Parser<'a> {
         self.text_start = end;
     }
 
+    fn emit_toggle(&mut self, at: usize, len: usize, flag: fn(&mut Self) -> &mut bool) {
+        if *flag(self) {
+            self.flush(at);
+            *flag(self) = false;
+            self.emit(at, at..at + len, Kind::Marker);
+        } else {
+            self.emit(at, at..at + len, Kind::Marker);
+            *flag(self) = true;
+        }
+    }
+
     fn prev_char(&self, i: usize) -> Option<char> {
         self.s[..i].chars().next_back()
     }
@@ -341,15 +352,15 @@ pub fn parse(s: &str) -> Vec<Run> {
             }
         }
         if rest.starts_with("==") && (p.highlight || rest[2..].contains("==")) {
-            p.emit(i, i..i + 2, Kind::Marker);
-            p.highlight = !p.highlight;
+            p.emit_toggle(i, 2, |p| &mut p.highlight);
             i += 2;
             continue;
         }
         if c == '{' {
             if p.color.is_some() && rest.starts_with("{/}") {
-                p.emit(i, i..i + 3, Kind::Marker);
+                p.flush(i);
                 p.color = None;
+                p.emit(i, i..i + 3, Kind::Marker);
                 i += 3;
                 continue;
             }
@@ -375,14 +386,12 @@ pub fn parse(s: &str) -> Vec<Run> {
             }
         }
         if rest.starts_with("**") && (p.bold || rest[2..].contains("**")) {
-            p.emit(i, i..i + 2, Kind::Marker);
-            p.bold = !p.bold;
+            p.emit_toggle(i, 2, |p| &mut p.bold);
             i += 2;
             continue;
         }
         if rest.starts_with("~~") && (p.strike || rest[2..].contains("~~")) {
-            p.emit(i, i..i + 2, Kind::Marker);
-            p.strike = !p.strike;
+            p.emit_toggle(i, 2, |p| &mut p.strike);
             i += 2;
             continue;
         }
@@ -395,8 +404,7 @@ pub fn parse(s: &str) -> Vec<Run> {
                 && rest[1..].contains(c);
             let can_close = p.italic && prev.is_some_and(|ch| !ch.is_whitespace()) && (c == '*' || next.is_none_or(|ch| !is_word_char(ch)));
             if can_open || can_close {
-                p.emit(i, i..i + 1, Kind::Marker);
-                p.italic = !p.italic;
+                p.emit_toggle(i, 1, |p| &mut p.italic);
                 i += 1;
                 continue;
             }

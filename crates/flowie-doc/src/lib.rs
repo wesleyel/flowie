@@ -46,6 +46,10 @@ pub struct Workspace {
     pub sync: SyncState,
     /// What the edit being tracked changed so far (`Workspace::tracked`).
     tracker: Option<outcome::Tracker>,
+    /// Nesting depth of active reentrant editing transactions (`Workspace::try_transaction`).
+    tx_depth: usize,
+    /// Import state updates deferred until the outermost transaction commits.
+    pending_tx_imports: Option<(ImportState, ImportState)>,
 }
 
 impl Workspace {
@@ -62,6 +66,8 @@ impl Workspace {
             prefs_at: HashMap::new(),
             sync: SyncState::default(),
             tracker: None,
+            tx_depth: 0,
+            pending_tx_imports: None,
         }
     }
 
@@ -82,7 +88,6 @@ impl Workspace {
             store::load_purged(&conn)?,
         );
         let sync = store::load_sync(&conn)?;
-        collect_images(db);
         let writer = Writer::spawn_with_error_hook(conn, on_save_status);
         let mut tree = Tree::from_nodes(nodes);
         tree.set_purged(purged);
@@ -97,6 +102,8 @@ impl Workspace {
             prefs_at: prefs.into_iter().map(|(k, _, at)| (k, at)).collect(),
             sync: SyncState::load(sync),
             tracker: None,
+            tx_depth: 0,
+            pending_tx_imports: None,
         };
         let actor = meta.iter().find(|(k, _)| k == "actor.app").and_then(|(_, v)| v.parse::<u64>().ok()).filter(|a| *a != 0);
         let actor = actor.unwrap_or_else(|| {
@@ -179,6 +186,10 @@ impl Workspace {
         self.writer.as_ref().map_or(Ok(()), |writer| writer.flush())
     }
 
+    pub fn cursor(&self) -> Option<String> {
+        flowie_sync::RecordStore::cursor(self)
+    }
+
     pub fn set_import_state(&mut self, state: ImportState) {
         for root in &state.roots {
             self.imports.remove(root);
@@ -186,10 +197,111 @@ impl Workspace {
         self.imports.extend(state.records.iter().map(|record| (record.root, record.clone())));
     }
 
+    /// Whether a reentrant editing transaction is currently active.
+    pub fn in_transaction(&self) -> bool {
+        self.tx_depth > 0
+    }
+
+    /// Run `edit` inside a reentrant editing transaction.
+    ///
+    /// Nested transactions defer their commits to the outermost transaction so multi-step
+    /// commands and macros produce a single undo step and a single SQLite write batch.
+    /// If `edit` returns `Err`, every tree mutation made since this transaction began is rolled
+    /// back via [`Tree::rollback_to`].
+    pub fn try_transaction<R, E>(
+        &mut self,
+        before: Option<Caret>,
+        after: impl FnOnce(&Workspace) -> Option<Caret>,
+        edit: impl FnOnce(&mut Workspace) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let mark = self.tree.journal_mark();
+        let outer_imports = if self.tx_depth == 0 { self.pending_tx_imports.take() } else { None };
+        let prev_imports = self.pending_tx_imports.clone();
+        self.tx_depth += 1;
+        let result = edit(self);
+        self.tx_depth -= 1;
+        match result {
+            Err(err) => {
+                self.tree.rollback_to(mark);
+                self.pending_tx_imports = if self.tx_depth == 0 { None } else { prev_imports };
+                Err(err)
+            }
+            Ok(val) => {
+                if self.tx_depth == 0 {
+                    let imports = self.pending_tx_imports.take().or(outer_imports);
+                    if self.tree.journal_mark() != mark || imports.is_some() {
+                        let after = after(self);
+                        self.commit_with_imports(before, after, imports);
+                    }
+                }
+                Ok(val)
+            }
+        }
+    }
+
+    /// Infallible convenience wrapper around [`Workspace::try_transaction`].
+    pub fn with_transaction<R>(
+        &mut self,
+        before: Option<Caret>,
+        after: impl FnOnce(&Workspace) -> Option<Caret>,
+        edit: impl FnOnce(&mut Workspace) -> R,
+    ) -> R {
+        self.try_transaction(before, after, |ws| Ok::<R, std::convert::Infallible>(edit(ws))).unwrap()
+    }
+
+    /// Begin a reentrant transaction spanning separate mutable borrows (e.g. macro steps across GPUI updates).
+    /// Callers must pair every [`Self::begin_manual_transaction`] with [`Self::finish_manual_transaction`].
+    pub fn begin_manual_transaction(&mut self) -> (usize, Option<(ImportState, ImportState)>) {
+        let mark = self.tree.journal_mark();
+        let outer_imports = if self.tx_depth == 0 { self.pending_tx_imports.take() } else { None };
+        let prev_imports = self.pending_tx_imports.clone();
+        self.tx_depth += 1;
+        (mark, if self.tx_depth == 1 { outer_imports } else { prev_imports })
+    }
+
+    /// Complete a transaction started by [`Self::begin_manual_transaction`], committing or rolling back.
+    pub fn finish_manual_transaction(
+        &mut self,
+        token: (usize, Option<(ImportState, ImportState)>),
+        rollback: bool,
+        before: Option<Caret>,
+        after: Option<Caret>,
+    ) {
+        let (mark, saved_imports) = token;
+        if self.tx_depth == 0 {
+            return;
+        }
+        self.tx_depth -= 1;
+        if rollback {
+            self.tree.rollback_to(mark);
+            self.pending_tx_imports = if self.tx_depth == 0 { None } else { saved_imports };
+        } else if self.tx_depth == 0 {
+            let imports = self.pending_tx_imports.take().or(saved_imports);
+            if self.tree.journal_mark() != mark || imports.is_some() {
+                self.commit_with_imports(before, after, imports);
+            }
+        }
+    }
+
     /// Record a structural command as one undo step and save it, together with the
     /// import state it changes (before, after). Moving to and from the Trash is part of the
     /// command's tree changes (`Tree::trash`, `Tree::untrash`).
     pub fn commit_with_imports(&mut self, before: Option<Caret>, after: Option<Caret>, imports: Option<(ImportState, ImportState)>) {
+        if self.tx_depth > 0 {
+            if let Some(next) = imports {
+                self.pending_tx_imports = Some(match self.pending_tx_imports.take() {
+                    Some((mut prev_b, mut prev_a)) => {
+                        prev_b.roots.extend(next.0.roots);
+                        prev_b.records.extend(next.0.records);
+                        prev_a.roots.extend(next.1.roots);
+                        prev_a.records.extend(next.1.records);
+                        (prev_b, prev_a)
+                    }
+                    None => next,
+                });
+            }
+            return;
+        }
         self.track_journal();
         self.history.commit_with_imports(&mut self.tree, HistoryKind::Structure, before, after, imports.clone());
         let dirty = self.take_dirty();
@@ -232,6 +344,9 @@ impl Workspace {
 
     /// Record typing in `id` (merged into the previous typing step when recent) and save it.
     pub fn commit_typing(&mut self, id: NodeId, before: Option<Caret>, after: Option<Caret>) {
+        if self.tx_depth > 0 {
+            return;
+        }
         self.track_journal();
         self.history.commit(&mut self.tree, HistoryKind::Typing(id), before, after);
         self.persist();
@@ -274,25 +389,16 @@ impl Workspace {
     }
 }
 
-/// Delete image files no bullet (in the outline or the Trash) uses any more. Runs once at launch,
-/// off the calling thread, before this session adds any.
+/// Delete image files no bullet (in the outline or the Trash) uses any more.
+/// Intended to be invoked once at launch on a background executor by the host.
 #[cfg(not(feature = "native"))]
-fn collect_images(_db: &Path) {}
+pub fn collect_unused_images(_db: &Path) -> Vec<String> {
+    Vec::new()
+}
 
 #[cfg(feature = "native")]
-fn collect_images(db: &Path) {
-    let db = db.to_path_buf();
-    std::thread::Builder::new()
-        .name("flowie-images".into())
-        .spawn(move || {
-            if let Ok(removed) = store::collect_unused_images(&db, std::time::Duration::from_secs(3600)) {
-                if removed.is_empty() {
-                    return;
-                }
-                eprintln!("flowie: removed {} unused image files", removed.len());
-            }
-        })
-        .ok();
+pub fn collect_unused_images(db: &Path) -> Vec<String> {
+    store::collect_unused_images(db, std::time::Duration::from_secs(3600)).unwrap_or_default()
 }
 
 /// A new actor id for this process's writes (per-node-sync.md §3.1): random, never 0, which
@@ -549,5 +655,63 @@ mod tests {
         drop(ws);
         let (ws, _) = Workspace::open(&db, ImageDir::beside(&db), |_| {}).unwrap();
         assert_eq!(ws.tree.records().count(), 1);
+    }
+
+    #[test]
+    fn nested_transactions_collapse_into_single_undo_and_rollback_cleanly() {
+        let mut ws = Workspace::new(Tree::new());
+        let first = ws.tree.create_at(ROOT, 0, "seed");
+        ws.commit_with_imports(None, None, None);
+
+        // Nested commits produce exactly one undo step.
+        ws.with_transaction(
+            None,
+            |_| None,
+            |ws| {
+                let page = ws.tree.create_at(ROOT, 1, "New Page");
+                ws.commit_with_imports(None, None, None);
+                ws.with_transaction(
+                    None,
+                    |_| None,
+                    |ws| {
+                        ws.tree.set_text(first, &format!("seed [New Page](flowie:{page})"));
+                        ws.commit_typing(first, None, None);
+                    },
+                );
+            },
+        );
+        assert_eq!(ws.tree.children(ROOT).len(), 2);
+        assert!(ws.undo().is_some());
+        assert_eq!(ws.tree.children(ROOT), &[first]);
+        assert_eq!(ws.tree.node(first).text, "seed");
+        // Only the initial seed commit remains on the undo stack.
+        assert!(ws.undo().is_some());
+        assert!(ws.undo().is_none());
+        assert!(ws.redo().is_some());
+        assert!(ws.redo().is_some());
+        assert!(!ws.history.can_redo());
+        assert_eq!(ws.tree.children(ROOT).len(), 2);
+
+        // Error in nested step rolls back the entire outer transaction without touching history.
+        let res: Result<(), &str> = ws.try_transaction(
+            None,
+            |_| None,
+            |ws| {
+                ws.tree.create_at(ROOT, 2, "transient");
+                ws.commit_with_imports(None, None, None);
+                ws.try_transaction(
+                    None,
+                    |_| None,
+                    |ws| {
+                        ws.tree.set_text(first, "mutated");
+                        Err("boom")
+                    },
+                )
+            },
+        );
+        assert_eq!(res, Err("boom"));
+        assert_eq!(ws.tree.children(ROOT).len(), 2);
+        assert_eq!(ws.tree.node(first).text, "seed [New Page](flowie:".to_string() + &ws.tree.children(ROOT)[1].to_string() + ")");
+        assert!(!ws.history.can_redo());
     }
 }

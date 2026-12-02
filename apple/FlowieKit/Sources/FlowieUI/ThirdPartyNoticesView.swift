@@ -38,6 +38,8 @@ struct ThirdPartyNoticesView: View {
             }
         }
         .navigationTitle(NSLocalizedString("Open-Source Notices", comment: "Settings row"))
+        #if canImport(UIKit)
         .navigationBarTitleDisplayMode(.inline)
+        #endif
     }
 }

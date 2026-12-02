@@ -1,31 +1,31 @@
-//! What's New: a temporary editable view built from the release notes
-//! compiled into the app. `CHANGELOG.md` is the English source; translations
-//! live in the root `CHANGELOG.zh-CN.md` with the same `## [x.y.z] - date`
-//! sections. Each version shows in the UI language when translated, else in
-//! English.
+//! What's New: an ephemeral `NodePage` backed by an in-memory `DocumentSession`
+//! built from the release notes bundled into `CHANGELOG.md` and `CHANGELOG.zh-CN.md`.
 
-use flowie_core::{flatten, BlockKind, Item, Tree, ROOT};
-use gpui::{div, prelude::*, px, AnyElement, Context, ScrollHandle};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
-use super::OutlineSelection;
-use crate::app::i18n::{self, t};
-use crate::outline::{Outline, Target, WhatsNew as WhatsNewAction, PAD_X};
+use flowie_core::{Item, Tree, ROOT};
+use flowie_doc::Workspace;
+use gpui::{prelude::*, AnyElement, App, Context, Entity, EventEmitter, Render, Window};
+
+use crate::commands::schema::{CommandArgs, CommandId};
+use crate::commands::CommandState;
+use crate::config::{ConfigEvent, ConfigStore};
+use crate::i18n::{self, t};
+use crate::pages::node_page::NodePage;
+use crate::pages::{header_side_pad, render_auxiliary_header, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
+use crate::services::session::{DocumentSession, SessionEvent};
 
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 const CHANGELOG_ZH: &str = include_str!("../../../../CHANGELOG.zh-CN.md");
 
-/// One version's notes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
-    /// "1.0.0-rc.3", or "Unreleased".
     pub version: String,
     pub date: String,
     pub body: String,
 }
 
-/// The `## [version] - date` sections of a changelog, in file order (newest
-/// first). Link definitions at the end are left out.
 fn sections(md: &str) -> Vec<Release> {
     let mut out: Vec<Release> = Vec::new();
     for line in md.lines() {
@@ -37,7 +37,6 @@ fn sections(md: &str) -> Vec<Release> {
             }
         }
         let Some(r) = out.last_mut() else { continue };
-        // `[1.0.0]: https://…` link definitions end the file.
         if line.starts_with('[') && line.contains("]: ") {
             continue;
         }
@@ -50,8 +49,6 @@ fn sections(md: &str) -> Vec<Release> {
     out
 }
 
-/// Semantic version order: 1.0.0-rc.2 < 1.0.0-rc.10 < 1.0.0 < 1.1.0. `None`
-/// for something that isn't a version ("Unreleased").
 pub fn compare(a: &str, b: &str) -> Option<Ordering> {
     fn parse(v: &str) -> Option<([u64; 3], Option<Vec<String>>)> {
         let v = v.trim().trim_start_matches('v');
@@ -85,13 +82,10 @@ pub fn compare(a: &str, b: &str) -> Option<Ordering> {
     }))
 }
 
-/// The translation for a locale code, if bundled.
 fn translation(code: &str) -> Option<&'static str> {
     (code == "zh-CN").then_some(CHANGELOG_ZH)
 }
 
-/// The releases to show, newest first, each in `code`'s language when
-/// translated. `[Unreleased]` only in development builds.
 pub fn releases(code: &str) -> Vec<Release> {
     let local = translation(code).map(sections).unwrap_or_default();
     sections(CHANGELOG)
@@ -107,13 +101,9 @@ pub fn releases(code: &str) -> Vec<Release> {
         .collect()
 }
 
-/// What updating from `seen` to `running` means for the page.
 #[derive(Debug, PartialEq, Eq)]
 pub enum OnLaunch {
-    /// Show it: there are notes for a version after `seen`.
     Show,
-    /// Record `running` without showing anything (first launch, a downgrade,
-    /// the same version, or no notes in between).
     Record,
 }
 
@@ -134,18 +124,19 @@ pub fn on_launch(seen: Option<&str>, running: &str) -> OnLaunch {
     }
 }
 
-pub(crate) struct VolatilePage {
-    notes: WhatsNewPage,
-    pub(crate) scroll: ScrollHandle,
-    selection: OutlineSelection,
+pub fn running_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| release_for(env!("CARGO_PKG_VERSION"), CHANGELOG))
 }
 
-/// The open What's New page.
-pub struct WhatsNewPage {
-    /// Versions after this are marked New (the version seen before this update).
-    pub new_after: Option<String>,
-    pub tree: Tree,
-    locale: &'static str,
+fn release_for(cargo: &str, changelog: &str) -> String {
+    let core = |v: &str| v.split('-').next().unwrap_or(v).to_string();
+    sections(changelog)
+        .into_iter()
+        .map(|r| r.version)
+        .filter(|v| compare(v, "0.0.0").is_some() && core(v) == core(cargo))
+        .max_by(|a, b| compare(a, b).unwrap_or(Ordering::Equal))
+        .unwrap_or_else(|| cargo.to_string())
 }
 
 fn notes_tree(locale: &str, new_after: Option<&str>) -> Tree {
@@ -167,11 +158,11 @@ fn notes_tree(locale: &str, new_after: Option<&str>) -> Tree {
             match block {
                 Block::Heading(text) => {
                     group = Some(version.children.len());
-                    version.children.push(Item { kind: BlockKind::H2, ..Item::new(&text) });
+                    version.children.push(Item::new(&text));
                 }
                 Block::Para(text) | Block::Item(text) => {
                     let children = match group {
-                        Some(index) => &mut version.children[index].children,
+                        Some(idx) => &mut version.children[idx].children,
                         None => &mut version.children,
                     };
                     children.push(Item::new(&text));
@@ -184,180 +175,125 @@ fn notes_tree(locale: &str, new_after: Option<&str>) -> Tree {
     tree
 }
 
-/// The version this build is: Cargo.toml stays at `X.Y.Z` through the
-/// release candidates, so it is the newest changelog section for `X.Y.Z`
-/// (a release commit moves its notes under `## [X.Y.Z-rc.N]`).
-pub fn running_version() -> &'static str {
-    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    VERSION.get_or_init(|| release_for(env!("CARGO_PKG_VERSION"), CHANGELOG))
+pub struct WhatsNewPage {
+    config: Entity<ConfigStore>,
+    pub new_after: Option<String>,
+    pub session: Entity<DocumentSession>,
+    pub node_page: Entity<NodePage>,
+    locale: &'static str,
+    _subscriptions: Vec<gpui::Subscription>,
 }
 
-fn release_for(cargo: &str, changelog: &str) -> String {
-    let core = |v: &str| v.split('-').next().unwrap_or(v).to_string();
-    sections(changelog)
-        .into_iter()
-        .map(|r| r.version)
-        .filter(|v| compare(v, "0.0.0").is_some() && core(v) == core(cargo))
-        .max_by(|a, b| compare(a, b).unwrap_or(Ordering::Equal))
-        .unwrap_or_else(|| cargo.to_string())
-}
-
-impl Outline {
-    pub fn notes_page(&self) -> Option<&WhatsNewPage> {
-        self.volatile_page.as_ref().map(|page| &page.notes)
-    }
-
-    pub fn notes_page_mut(&mut self) -> Option<&mut WhatsNewPage> {
-        self.volatile_page.as_mut().map(|page| &mut page.notes)
-    }
-
-    pub fn whats_new(&mut self, _: &WhatsNewAction, _: &mut gpui::Window, cx: &mut Context<Self>) {
-        let new_after = self.config.seen_version.clone();
-        self.open_whats_new(new_after, cx);
-    }
-
-    /// Show the page; versions after `new_after` are marked New.
-    pub fn open_whats_new(&mut self, new_after: Option<String>, cx: &mut Context<Self>) {
-        if self.volatile_page.is_some() {
-            return;
-        }
-        self.close_trash(true, cx);
+impl WhatsNewPage {
+    pub fn new(config: Entity<ConfigStore>, new_after: Option<String>, cx: &mut Context<Self>) -> Self {
         let locale = i18n::active();
-        let tree = notes_tree(locale, new_after.as_deref());
-        let selection = self.suspend_outline_selection();
-        self.volatile_page = Some(VolatilePage { notes: WhatsNewPage { new_after, locale, tree }, scroll: ScrollHandle::new(), selection });
-        // Written when shown, not when closed: a crash while it's open doesn't show it again.
-        self.mark_whats_new_seen();
-        cx.notify();
-    }
+        let ws = Workspace::new(notes_tree(locale, new_after.as_deref()));
+        let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+        let node_page =
+            cx.new(|cx| NodePage::new(session.clone(), config.clone(), ROOT, HashMap::new(), cx).with_ephemeral(t!("whats_new.title")));
 
-    pub(super) fn close_whats_new(&mut self, restore: bool, cx: &mut Context<Self>) -> bool {
-        let Some(page) = self.volatile_page.take() else { return false };
-        self.finish_auxiliary_page(page.selection, restore, cx);
-        true
-    }
-
-    pub fn mark_whats_new_seen(&mut self) {
-        if self.config.seen_version.as_deref() != Some(running_version()) {
-            self.config.seen_version = Some(running_version().to_string());
-            self.config.save(&self.config_path);
-        }
-    }
-
-    /// At launch: open the page after an update, or just record the version.
-    pub fn whats_new_on_launch(&mut self, background: bool, cx: &mut Context<Self>) {
-        match on_launch(self.config.seen_version.as_deref(), running_version()) {
-            OnLaunch::Show if self.config.whats_new_after_updates => {
-                let seen = self.config.seen_version.clone();
-                if background {
-                    // Nobody is looking: show it the first time the window is.
-                    self.whats_new_pending = Some(seen);
-                } else {
-                    self.open_whats_new(seen, cx);
+        let sub_page = cx.subscribe(&node_page, |_, _, ev: &PageEvent, cx| {
+            cx.emit(ev.clone());
+        });
+        let sub_session = cx.subscribe(&session, |_, _, ev: &SessionEvent, cx| {
+            if matches!(ev, SessionEvent::TreeChanged { .. } | SessionEvent::HistoryApplied { .. } | SessionEvent::DisplayPrefChanged) {
+                cx.emit(PageEvent::StateInvalidated);
+            }
+        });
+        let sub_config = cx.subscribe(&config, |this, _, event: &ConfigEvent, cx| {
+            if matches!(event, ConfigEvent::Changed { .. } | ConfigEvent::ReloadedFromDisk) {
+                let active_loc = i18n::active();
+                if this.locale != active_loc {
+                    this.reset_notes(active_loc, cx);
                 }
+                cx.notify();
             }
-            _ => self.mark_whats_new_seen(),
+        });
+        Self { config, new_after, session, node_page, locale, _subscriptions: vec![sub_page, sub_session, sub_config] }
+    }
+
+    fn reset_notes(&mut self, locale: &'static str, cx: &mut Context<Self>) {
+        self.locale = locale;
+        let tree = notes_tree(locale, self.new_after.as_deref());
+        self.node_page.update(cx, |np, _| {
+            np.root_title = Some(t!("whats_new.title").into());
+        });
+        self.session.update(cx, |s, cx| {
+            s.ws = Workspace::new(tree);
+            cx.emit(SessionEvent::WorkspaceReset);
+        });
+    }
+}
+
+impl EventEmitter<PageEvent> for WhatsNewPage {}
+
+impl Page for WhatsNewPage {
+    fn route(&self) -> PageRoute {
+        PageRoute::WhatsNew
+    }
+
+    fn title(&self, _session: &DocumentSession) -> String {
+        t!("whats_new.title").to_string()
+    }
+
+    fn key_contexts(&self, cx: &App) -> PageKeyContext {
+        self.node_page.read(cx).key_contexts(cx)
+    }
+
+    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let np = self.node_page.read(cx);
+        if np.zoom == ROOT && !np.search_open {
+            let max_width = self.config.read(cx).config().content_width.max_px();
+            let side_pad = header_side_pad(max_width, window);
+            render_auxiliary_header(t!("whats_new.title"), side_pad, side_pad, max_width, cx)
+        } else {
+            self.node_page.update(cx, |np, cx| np.render_outline_top_bar(window, cx))
         }
     }
 
-    /// The window was shown or activated: a page held back by a background launch opens now.
-    pub fn whats_new_window_shown(&mut self, cx: &mut Context<Self>) {
-        if let Some(seen) = self.whats_new_pending.take() {
-            self.open_whats_new(seen, cx);
-        }
+    fn capture_view_state(&self, cx: &App) -> PageViewState {
+        self.node_page.read(cx).capture_view_state(cx)
     }
 
-    pub(crate) fn render_whats_new(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = self.theme;
-        let page = self.volatile_page.as_mut()?;
-        let locale = i18n::active();
-        if page.notes.locale != locale {
-            page.notes.locale = locale;
-            page.notes.tree = notes_tree(locale, page.notes.new_after.as_deref());
-            if self.edit.as_ref().is_some_and(|edit| matches!(edit.target, Target::Field(crate::outline::Field::WhatsNew(_)))) {
-                self.edit = None;
+    fn restore_view_state(&mut self, state: &PageViewState, window: &mut Window, cx: &mut Context<Self>) {
+        self.node_page.update(cx, |np, cx| np.restore_view_state(state, window, cx));
+    }
+
+    fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.node_page.update(cx, |np, cx| np.focus_in(window, cx));
+    }
+
+    fn on_deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.node_page.update(cx, |np, cx| np.on_deactivate(window, cx));
+    }
+
+    fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {
+        self.node_page.read(cx).command_state(id, args, cx)
+    }
+
+    fn handle_command(&mut self, id: &CommandId, args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        if id.as_str() == "search.escape" {
+            let idle = {
+                let np = self.node_page.read(cx);
+                !np.popover.any_open()
+                    && np.inline.is_none()
+                    && !np.search_field.read(cx).is_focused(window)
+                    && np.edit.is_none()
+                    && np.block.is_none()
+                    && np.query.is_empty()
+            };
+            if idle {
+                cx.emit(PageEvent::GoBack);
+                return Ok(true);
             }
         }
-        let scroll = page.scroll.clone();
-        let rows = flatten(&page.notes.tree, ROOT, &Default::default());
-        let column = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(div().px(px(PAD_X + 24.)).child(self.render_auxiliary_title(t!("whats_new.title"), "whats-new-back", cx)))
-            .child(div().pb_8().children(rows.into_iter().map(|row| self.render_whats_new_row(row, window, cx))));
-        let content = div()
-            .id("whats-new")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .child(self.in_content_column(column.into_any_element()));
-        Some(crate::ui::scrollbar::area("whats-new-bar", &scroll, theme, content).size_full().into_any_element())
+        self.node_page.update(cx, |np, cx| np.handle_command(id, args, window, cx))
     }
+}
 
-    fn render_whats_new_row(&mut self, row: flowie_core::Row, window: &mut gpui::Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme;
-        let id = row.id;
-        let tree = &self.notes_page().unwrap().tree;
-        let node = tree.node(id);
-        let collapsed = node.collapsed;
-        let spacing = self.config.line_spacing;
-        let (font_size, line_h, top_pad) = crate::outline::row_metrics_with(node.kind, spacing);
-        let bottom_pad = 3.0 + spacing.extra_row_pad();
-        let has_children = tree.has_children(id);
-        let toggle = move |this: &mut Outline, _: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut Context<Outline>| {
-            let Some(page) = this.notes_page_mut() else { return };
-            page.tree.set_collapsed(id, !collapsed);
-            page.tree.take_journal();
-            this.end_field_edit();
-            cx.notify();
-        };
-        let marker = div()
-            .id(("whats-new-marker", id.as_usize()))
-            .w(px(18.))
-            .h(px(line_h))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(crate::outline::bullet_dot(theme, collapsed, false, false))
-            .when(has_children, |marker| marker.cursor_pointer().on_click(cx.listener(toggle)));
-        let target = Target::Field(crate::outline::Field::WhatsNew(id));
-        let editing = self.edit.as_ref().is_some_and(|edit| edit.target == target);
-        crate::outline::bullet_row_with(row.depth, top_pad, bottom_pad)
-            .group("notes-row")
-            .when(has_children, |row_el| {
-                row_el.child(
-                    div()
-                        .id(("notes-fold", id.as_usize()))
-                        .absolute()
-                        .left(px(crate::outline::PAD_X + row.depth as f32 * crate::outline::INDENT - 20.))
-                        .top(px(top_pad))
-                        .w(px(18.))
-                        .h(px(line_h))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .opacity(if collapsed { 1. } else { 0. })
-                        .group_hover("notes-row", |style| style.opacity(1.))
-                        .child(crate::ui::icons::icon(if collapsed { "chevron-right" } else { "chevron-down" }, 10., theme.muted))
-                        .on_click(cx.listener(toggle)),
-                )
-            })
-            .children(crate::outline::indent_guides(row.depth, theme))
-            .when(editing, |row| row.bg(theme.row_selected.opacity(0.45)))
-            .child(marker)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pl(px(6.))
-                    .text_size(px(font_size))
-                    .line_height(px(line_h))
-                    .child(self.render_node_text(id, target, window, cx)),
-            )
-            .into_any_element()
+impl Render for WhatsNewPage {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.node_page.clone()
     }
 }
 
@@ -368,7 +304,6 @@ enum Block {
     Para(String),
 }
 
-/// Join a wrapped line: with a space, except between two CJK characters.
 fn join(s: &mut String, next: &str) {
     let wide = |c: char| c as u32 >= 0x2E80;
     if !(s.chars().next_back().is_some_and(wide) && next.chars().next().is_some_and(wide)) {
@@ -377,7 +312,6 @@ fn join(s: &mut String, next: &str) {
     s.push_str(next);
 }
 
-/// A section's Markdown as headings, list items (wrapped lines joined) and paragraphs.
 fn blocks(body: &str) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     for line in body.lines() {
@@ -422,7 +356,6 @@ mod tests {
         let all = sections(CHANGELOG);
         assert!(all.iter().any(|r| r.version == "1.0.0-rc.1" && r.date == "2026-11-18" && r.body.contains("###")));
         assert!(all.iter().all(|r| !r.body.contains("]: https://github.com")));
-        // Newest first.
         let released: Vec<&Release> = all.iter().filter(|r| compare(&r.version, "0.0.0").is_some()).collect();
         assert!(released.windows(2).all(|w| compare(&w[0].version, &w[1].version) == Some(Ordering::Greater)));
     }
@@ -456,16 +389,23 @@ mod tests {
         assert_eq!(on_launch(Some("1.0.0-rc.3"), "1.0.0-rc.3"), OnLaunch::Record);
         assert_eq!(on_launch(Some("1.0.0-rc.3"), "1.0.0-rc.2"), OnLaunch::Record);
         assert_eq!(on_launch(Some("1.0.0-rc.1"), "1.0.0-rc.3"), OnLaunch::Show);
-        // Nothing written for the versions in between.
         assert_eq!(on_launch(Some("1.0.0-rc.3"), "1.0.0-rc.3.1"), OnLaunch::Record);
     }
 
     #[test]
     fn translations_fall_back_per_version() {
-        // Every version shows, in some language.
         assert_eq!(releases("zh-CN").len(), releases("en").len());
         assert_eq!(releases("xx").iter().map(|r| &r.body).collect::<Vec<_>>(), releases("en").iter().map(|r| &r.body).collect::<Vec<_>>());
         let headings = |md| sections(md).into_iter().map(|release| (release.version, release.date)).collect::<Vec<_>>();
         assert_eq!(headings(CHANGELOG), headings(CHANGELOG_ZH));
+    }
+
+    #[test]
+    fn notes_tree_uses_regular_bullets_for_sections() {
+        let tree = notes_tree("en", None);
+        let first_release = tree.children(ROOT)[0];
+        let sections = tree.children(first_release);
+        assert!(!sections.is_empty());
+        assert!(sections.iter().all(|&id| tree.node(id).kind == flowie_core::BlockKind::Bullet));
     }
 }

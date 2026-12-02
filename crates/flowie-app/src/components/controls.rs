@@ -1,0 +1,335 @@
+//! Small stateless controls (`RenderOnce`): checkboxes, toggle switches, key caps, badges, and search frame.
+
+use gpui::{
+    div, prelude::*, px, radians, AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, IntoElement, SharedString, Stateful,
+    StyleRefinement, Transformation, Window,
+};
+
+use crate::platform;
+use crate::ui::icons::{icon, KEY};
+use crate::ui::styled::h_flex;
+use crate::ui::theme::{ActiveTheme, Theme, FIELD_H, R_MD, R_SM, TEXT_BODY, TEXT_XS};
+
+/// A 16px macOS checkbox (`RenderOnce`).
+#[derive(IntoElement)]
+pub struct Checkbox {
+    checked: bool,
+}
+
+impl Checkbox {
+    pub fn new(checked: bool) -> Self {
+        Self { checked }
+    }
+}
+
+impl RenderOnce for Checkbox {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .flex_none()
+            .size(px(16.))
+            .rounded(px(R_SM))
+            .justify_center()
+            .when(self.checked, |d| d.bg(theme.accent).child(icon("check", 12., theme.on_accent)))
+            .when(!self.checked, |d| d.bg(theme.control_selected).border_1().border_color(theme.faint).shadow(theme.control_shadow()))
+    }
+}
+
+/// A clickable checkbox row with an aligned label (`RenderOnce`).
+#[derive(IntoElement)]
+pub struct CheckboxRow {
+    id: ElementId,
+    checked: bool,
+    label: SharedString,
+    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl CheckboxRow {
+    pub fn new(id: impl Into<ElementId>, checked: bool, label: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), checked, label: label.into(), on_click: None }
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for CheckboxRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .id(self.id)
+            .gap_2()
+            .cursor_pointer()
+            .text_size(px(TEXT_BODY))
+            .text_color(theme.text)
+            .child(Checkbox::new(self.checked))
+            .child(self.label)
+            .when_some(self.on_click, |d, handler| d.on_click(handler))
+    }
+}
+
+/// A macOS-style pill toggle switch (`RenderOnce`).
+#[derive(IntoElement)]
+pub struct Toggle {
+    on: bool,
+}
+
+impl Toggle {
+    pub fn new(on: bool) -> Self {
+        Self { on }
+    }
+}
+
+impl RenderOnce for Toggle {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .flex_none()
+            .w(px(32.))
+            .h(px(18.))
+            .p(px(2.))
+            .rounded_full()
+            .when(self.on, |d| d.justify_end().bg(theme.accent))
+            .when(!self.on, |d| d.justify_start().bg(theme.control_fill))
+            .child(div().size(px(14.)).rounded_full().bg(theme.on_accent).shadow(theme.control_shadow()))
+    }
+}
+
+/// A clickable toggle switch with an aligned label (`RenderOnce`).
+#[derive(IntoElement)]
+pub struct ToggleRow {
+    id: ElementId,
+    on: bool,
+    label: SharedString,
+    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl ToggleRow {
+    pub fn new(id: impl Into<ElementId>, on: bool, label: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), on, label: label.into(), on_click: None }
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for ToggleRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .id(self.id)
+            .self_start()
+            .gap_2()
+            .cursor_pointer()
+            .child(Toggle::new(self.on))
+            .child(div().text_size(px(TEXT_BODY)).text_color(theme.text).child(self.label))
+            .when_some(self.on_click, |d, handler| d.on_click(handler))
+    }
+}
+
+/// A small outlined pill badge (e.g. Beta tag in Sync settings).
+#[derive(IntoElement)]
+pub struct Badge {
+    label: SharedString,
+    color: Option<Hsla>,
+    style: StyleRefinement,
+}
+
+impl Badge {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self { label: label.into(), color: None, style: StyleRefinement::default() }
+    }
+
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+}
+
+impl Styled for Badge {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for Badge {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let color = self.color.unwrap_or(theme.accent);
+        let mut el = div()
+            .px_1p5()
+            .rounded_sm()
+            .border_1()
+            .border_color(color)
+            .text_color(color)
+            .text_size(px(10.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(self.label);
+        el.style().refine(&self.style);
+        el
+    }
+}
+
+/// One token of a shortcut: an icon name (key glyph) or a text label.
+enum KeyToken {
+    Icon(&'static str, f32),
+    Text(String),
+}
+
+/// The pieces of one keystroke: macOS's key glyphs as icons there, the
+/// platform's key names elsewhere (see `platform::key_name`).
+fn tokens(stroke: &str) -> Vec<KeyToken> {
+    use KeyToken::{Icon, Text};
+    if stroke.starts_with("mouse-") {
+        return vec![Text(platform::key_name(stroke))];
+    }
+    let mac = platform::is_mac_like();
+    let (mods, key) = platform::split_stroke(stroke);
+    let mut out: Vec<KeyToken> = mods
+        .iter()
+        .map(|m| match (mac, *m) {
+            (true, "ctrl") => Icon("chevron-up", 0.0),
+            (true, "alt") => Icon("option", 0.0),
+            (true, "shift") => Icon("arrow-big-up", 0.0),
+            (true, "cmd") => Icon("command", 0.0),
+            (_, m) => Text(platform::modifier_name(m).into()),
+        })
+        .collect();
+    out.push(match (mac, key) {
+        (_, "up") => Icon("arrow-up", 0.0),
+        (_, "down") => Icon("arrow-down", 0.0),
+        (_, "left") => Icon("arrow-left", 0.0),
+        (_, "right") => Icon("arrow-right", 0.0),
+        (true, "enter") => Icon("corner-down-left", 0.0),
+        (true, "backspace") => Icon("delete", 0.0),
+        (true, "delete") => Icon("delete", 180.0),
+        (true, "tab") => Icon("arrow-right-to-line", 0.0),
+        (true, "space") => Icon("space", 0.0),
+        (true, "escape") => Text("esc".into()),
+        (true, k) if k.len() > 1 => Text(k.to_string()),
+        (_, k) => Text(platform::key_name(k)),
+    });
+    out
+}
+
+/// A shortcut ("cmd-shift-up") as the platform writes it: bare glyphs on
+/// macOS, as menus show it; "Ctrl + Shift + ↑" elsewhere (`RenderOnce`).
+#[derive(IntoElement)]
+pub struct Shortcut {
+    keys: SharedString,
+    color: Hsla,
+    hover: Option<(&'static str, Hsla)>,
+}
+
+impl Shortcut {
+    pub fn new(keys: impl Into<SharedString>, color: Hsla) -> Self {
+        Self { keys: keys.into(), color, hover: None }
+    }
+
+    pub fn hover_in(mut self, group: &'static str, color: Hsla) -> Self {
+        self.hover = Some((group, color));
+        self
+    }
+}
+
+impl RenderOnce for Shortcut {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let color = self.color;
+        let hover = self.hover;
+        let strokes = self.keys.split_whitespace().map(|stroke| {
+            let items = tokens(stroke);
+            let sep = !platform::is_mac_like();
+            let mut children: Vec<AnyElement> = Vec::with_capacity(items.len() * 2);
+            for (ix, t) in items.into_iter().enumerate() {
+                if sep && ix > 0 {
+                    children.push(
+                        div()
+                            .flex_none()
+                            .text_size(px(TEXT_XS))
+                            .line_height(px(KEY + 2.0))
+                            .text_color(color.opacity(0.6))
+                            .when_some(hover, |d, (group, c)| d.group_hover(group, |s| s.text_color(c)))
+                            .child("+")
+                            .into_any_element(),
+                    );
+                }
+                children.push(match t {
+                    KeyToken::Icon(name, angle) => {
+                        let mut glyph = icon(name, KEY, color).with_transformation(Transformation::rotate(radians(angle.to_radians())));
+                        if let Some((group, c)) = hover {
+                            glyph = glyph.group_hover(group, |s| s.text_color(c));
+                        }
+                        h_flex().flex_none().size(px(KEY + 2.0)).justify_center().child(glyph).into_any_element()
+                    }
+                    KeyToken::Text(t) => div()
+                        .flex_none()
+                        .min_w(px(KEY + 2.0))
+                        .flex()
+                        .justify_center()
+                        .text_size(px(if sep { TEXT_XS } else { 12. }))
+                        .line_height(px(KEY + 2.0))
+                        .text_color(color)
+                        .when_some(hover, |d, (group, c)| d.group_hover(group, |s| s.text_color(c)))
+                        .child(t)
+                        .into_any_element(),
+                });
+            }
+            h_flex().gap(px(if sep { 2. } else { 1. })).children(children)
+        });
+        h_flex().flex_none().gap(px(4.)).children(strokes)
+    }
+}
+
+/// A key cap (`RenderOnce`): the shortcut's glyphs on an inset cap.
+/// `border` marks a state (recording, conflict); `None` uses `theme.border`.
+#[derive(IntoElement)]
+pub struct Keycap {
+    keys: SharedString,
+    border: Option<Hsla>,
+}
+
+impl Keycap {
+    pub fn new(keys: impl Into<SharedString>) -> Self {
+        Self { keys: keys.into(), border: None }
+    }
+
+    pub fn border_color(mut self, border: Option<Hsla>) -> Self {
+        self.border = border;
+        self
+    }
+}
+
+impl RenderOnce for Keycap {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .flex_none()
+            .h(px(20.))
+            .px(px(4.))
+            .rounded(px(R_SM))
+            .bg(theme.input_bg)
+            .border_1()
+            .border_color(self.border.unwrap_or(theme.border))
+            .child(Shortcut::new(self.keys, theme.text.opacity(0.85)))
+    }
+}
+
+/// The search field's frame; `focused` adds the accent border and ring.
+pub fn search_field(theme: Theme, id: impl Into<ElementId>, focused: bool) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .h(px(FIELD_H))
+        .gap_2()
+        .px_2()
+        .rounded(px(R_MD))
+        .bg(theme.input_bg)
+        .border_1()
+        .text_size(px(TEXT_BODY))
+        .cursor_text()
+        .when(focused, |d| d.border_color(theme.accent).shadow(theme.focus_ring()))
+        .when(!focused, |d| d.border_color(theme.border))
+}

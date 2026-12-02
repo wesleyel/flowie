@@ -6,29 +6,15 @@
 //! draws the same sheet as the close dialog instead: the theme's colors, wrapped text, the
 //! cancel button on the left and the default action, in the accent color, on the right.
 
-use std::sync::Mutex;
-
 use gpui::{
     div, prelude::*, px, App, Context, FocusHandle, Focusable, FontWeight, KeyDownEvent, PromptButton, PromptHandle, PromptLevel,
     PromptResponse, RenderablePromptHandle, SharedString, Window,
 };
 
-use crate::ui::button::{button, Variant};
-use crate::ui::surface::{scrim, sheet};
-use crate::ui::theme::Theme;
-
-/// The window's current theme, kept by `apply_theme`: the builder only gets `&mut App`.
-static THEME: Mutex<Option<Theme>> = Mutex::new(None);
-
-pub fn set_theme(theme: Theme) {
-    if let Ok(mut current) = THEME.lock() {
-        *current = Some(theme);
-    }
-}
-
-fn theme() -> Theme {
-    THEME.lock().ok().and_then(|t| *t).unwrap_or_else(Theme::light)
-}
+use crate::components::button::{Button, Variant};
+use crate::components::surface::{Scrim, Sheet};
+use crate::ui::styled::{h_flex, v_flex};
+use crate::ui::theme::{ActiveTheme, TEXT_BODY};
 
 /// Use Flowie's sheet for every `window.prompt`. Only on Linux: elsewhere the platform's
 /// own alert is better, and a custom builder would replace it.
@@ -100,11 +86,11 @@ impl Focusable for Alert {
 
 impl Render for Alert {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme();
+        let theme = cx.theme();
         let default = self.default_index();
         let button_for = |ix: usize, action: &PromptButton, cx: &mut Context<Self>| {
             let variant = if Some(ix) == default { Variant::Primary } else { Variant::Secondary };
-            button(theme, ("prompt-button", ix), variant).child(action.label().clone()).on_click(cx.listener(move |_, _, _, cx| {
+            Button::new(("prompt-button", ix)).variant(variant).label(action.label().clone()).on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(PromptResponse(ix));
                 cx.stop_propagation();
             }))
@@ -113,7 +99,7 @@ impl Render for Alert {
         let left: Vec<_> = cancel.into_iter().map(|(ix, a)| button_for(ix, a, cx)).collect();
         let right: Vec<_> = others.into_iter().map(|(ix, a)| button_for(ix, a, cx)).collect();
 
-        let body = sheet(theme, "prompt")
+        let body = Sheet::new("prompt")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .w(px(400.))
@@ -122,18 +108,14 @@ impl Render for Alert {
             .flex_col()
             .gap_3()
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(self.message.clone()))
-            .children(self.detail.clone().map(|d| div().text_size(px(13.)).text_color(theme.muted).line_height(px(19.)).child(d)))
+            .when_some(self.detail.clone(), |d, detail| {
+                d.child(div().text_size(px(TEXT_BODY)).text_color(theme.muted).line_height(px(19.)).child(detail))
+            })
             .child(
-                div()
-                    .pt_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(div().flex().items_center().gap_2().children(left))
-                    .child(div().flex().items_center().gap_2().children(right)),
+                h_flex().pt_2().justify_between().gap_2().child(h_flex().gap_2().children(left)).child(h_flex().gap_2().children(right)),
             );
         // Clicks on the scrim do nothing: an alert needs an answer.
-        div().size_full().child(scrim(theme).items_center().child(body))
+        let _ = v_flex();
+        div().size_full().child(Scrim::new().items_center().child(body))
     }
 }

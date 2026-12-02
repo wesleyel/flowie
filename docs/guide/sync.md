@@ -9,7 +9,7 @@ An outline syncs with one backend at a time.
 
 ## Sync with your own server
 
-`flowie-server` stores encrypted-in-transit envelopes without inspecting them, and every device merges changes field by field using hybrid logical clocks, so concurrent or offline edits on different devices all reconcile cleanly.
+`flowie-server` stores each device's records as opaque envelopes without reading them; the devices merge changes field by field (last writer wins, ordered by hybrid logical clocks), so concurrent or offline edits on different devices all come through.
 
 ### Run with Docker (recommended)
 
@@ -67,7 +67,7 @@ Then serve:
 | `--db PATH` | `flowie-server.sqlite` | SQLite database for sync records and device tokens |
 | `--blobs DIR` | `blobs` | Directory for image files |
 | `--listen ADDR` | `127.0.0.1:8787` | Socket address to bind |
-| `--web DIR` | *(none)* | Optional directory containing `web/dist` to serve the browser app |
+| `--web DIR` | *(none)* | Also serve a browser build from this directory (`web/dist`, built by `scripts/build-web.sh`) |
 
 `flowie-server token list` shows issued devices, and `flowie-server token revoke NAME` locks one out. The server speaks plain HTTP: put it behind a reverse proxy that terminates TLS (Caddy, nginx), and configure devices with the `https://` address. Every token can read and write the whole outline, so issue them only to your own devices.
 
@@ -84,14 +84,14 @@ scripts/build-web.sh
 ./target/release/flowie-server serve --web web/dist
 ```
 
-Opening the server's address pre-fills that server when you turn sync on in **Settings → Sync**.
+Open the server's `https://` address, then turn on sync in **Settings → Sync** with that same address and a device token.
 
 A service worker caches the app's own files (fixing `.wasm` MIME types if a static host mislabels them), so Flowie opens offline and can be installed as an app. When a new build is deployed, the service worker installs it in the background so it is ready on the next visit instead of reloading while you type.
 
-**Browser compatibility and storage**:
-- SQLite runs over OPFS synchronous access handles (`sahpool` in a dedicated Web Worker), supported in Chromium 108+, Firefox 111+, and Safari 16.4+.
-- Flowie requests persistent storage (`navigator.storage.persist()`) on startup and shows the current storage mode in **Settings → General**. If the browser keeps storage as best-effort (or in Safari, when an uninstalled site isn't opened for 7 days), export a `.flowie` or OPML backup from time to time, or install Flowie as an app / turn on sync.
-- Where OPFS isn't available (such as Safari Private Browsing or older browsers), Flowie falls back to an in-memory outline for that tab and notes it on the status indicator and in Settings.
+**Storage**:
+- The outline runs in SQLite in memory inside the page; a storage worker writes each save, and the images, into the site's origin private file system (OPFS), so they are there on the next visit.
+- Browsers may clear a site's storage when space runs low, and Safari clears it for a site that isn't installed and isn't opened for 7 days. Install Flowie as an app, turn on sync, or export a `.flowie` or OPML backup from time to time.
+- Where OPFS isn't available (such as Safari Private Browsing), the outline lives only in memory for that tab, and **Settings → About** shows it as *In memory (not saved)*.
 
 ### Turn it on in Flowie
 

@@ -93,6 +93,9 @@ impl RenderOnce for ChoiceList {
             .id(self.id)
             .max_h(self.max_height)
             .overflow_y_scroll()
+            // GPUI scrolls every scroll container under the cursor; blocking the
+            // ancestors' hitboxes keeps the surrounding page still while the list scrolls.
+            .occlude()
             .p(px(3.))
             .rounded(theme.radius.md)
             .border_1()

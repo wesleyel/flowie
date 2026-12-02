@@ -264,6 +264,7 @@ impl ImageDir {
         let written = (|| {
             file.write_all(bytes)?;
             file.sync_all()?;
+            #[cfg_attr(target_family = "wasm", allow(clippy::drop_non_drop))]
             drop(file);
             let _guard = FILE_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             match std::fs::rename(&tmp, &path) {

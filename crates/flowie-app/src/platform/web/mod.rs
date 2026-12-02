@@ -69,6 +69,12 @@ pub struct WebPlatformHost {
     caps: PlatformCapabilities,
 }
 
+impl Default for WebPlatformHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WebPlatformHost {
     pub fn new() -> Self {
         let caps = PlatformCapabilities {

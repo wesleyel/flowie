@@ -138,7 +138,6 @@ pub trait PlatformHost: 'static {
     fn capabilities(&self) -> &PlatformCapabilities;
     fn os_version(&self) -> String;
     fn full_user_name(&self) -> String;
-    fn mcp_command(&self, db_path: Option<&Path>) -> String;
     fn binding_context(&self, id: &str, default_ctx: Option<&str>) -> Option<std::borrow::Cow<'static, str>>;
 
     // Window & menu integration

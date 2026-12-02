@@ -78,10 +78,6 @@ impl PlatformHost for DesktopPlatform {
         full_user_name()
     }
 
-    fn mcp_command(&self, db_path: Option<&Path>) -> String {
-        crate::agent::mcp::Setup::new(db_path).claude_command()
-    }
-
     fn binding_context(&self, _id: &str, default_ctx: Option<&str>) -> Option<std::borrow::Cow<'static, str>> {
         default_ctx.map(|s| std::borrow::Cow::Owned(s.to_string()))
     }

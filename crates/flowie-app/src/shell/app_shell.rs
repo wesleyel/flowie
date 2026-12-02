@@ -157,11 +157,10 @@ impl AppShell {
         let session = cx.new(|_| DocumentSession::new(ws, db_path.clone(), &meta, save_status_tx.clone()));
         let file_service = cx.new(|cx| FileService::new(config_path, db_path.clone(), config.clone(), save_status_rx, cx));
 
-        let plat = platform::host(cx);
         let initial_cfg = config.read(cx).config().clone();
         session.update(cx, |s, _| {
             if s.ws.writer.is_some() && s.ws.tree.children(ROOT).is_empty() {
-                let _ = insert_tutorial(s, &initial_cfg, plat.as_ref(), 0);
+                let _ = insert_tutorial(s, &initial_cfg, 0);
                 s.ws.tree.take_journal();
                 s.ws.persist();
             }
@@ -1523,8 +1522,7 @@ impl CommandHost for AppShell {
 
     fn open_tutorial(&mut self, window: &mut Window, cx: &mut App) {
         let cfg = self.config.read(cx).config().clone();
-        let plat = platform::host(cx);
-        let id = self.session.update(cx, |s, cx| append_and_commit_tutorial(s, &cfg, plat.as_ref(), cx));
+        let id = self.session.update(cx, |s, cx| append_and_commit_tutorial(s, &cfg, cx));
         self.navigate(ShellRoute::Node(id), window, cx);
     }
 

@@ -120,10 +120,6 @@ impl PlatformHost for WebPlatformHost {
         String::new()
     }
 
-    fn mcp_command(&self, _db_path: Option<&Path>) -> String {
-        "claude mcp add flowie -- flowie mcp".to_string()
-    }
-
     fn binding_context(&self, id: &str, default_ctx: Option<&str>) -> Option<std::borrow::Cow<'static, str>> {
         if id == "paste" && default_ctx == Some("Outline") {
             Some(std::borrow::Cow::Borrowed("Outline && !editing"))

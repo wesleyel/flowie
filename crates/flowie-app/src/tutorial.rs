@@ -15,7 +15,7 @@ pub use flowie_doc::tutorial::{SAVED_SEARCH, TUTORIAL_META};
 
 use crate::config::AppConfig;
 use crate::i18n;
-use crate::platform::{self, PlatformHost};
+use crate::platform;
 use crate::services::session::DocumentSession;
 
 const TUTORIALS: &[(&str, &str)] = &[("en", include_str!("../tutorial/en.md")), ("zh-CN", include_str!("../tutorial/zh-CN.md"))];
@@ -60,11 +60,23 @@ pub fn render_with_key_hint(src: &str, key_hint: &impl Fn(&str) -> String, mcp_c
     out
 }
 
+/// The shell command that registers `flowie mcp` with Claude Code. The browser build has
+/// no `agent` module and shows the generic command.
+fn mcp_command(db_path: Option<&std::path::Path>) -> String {
+    #[cfg(not(target_family = "wasm"))]
+    return crate::agent::mcp::Setup::new(db_path).claude_command();
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = db_path;
+        "claude mcp add flowie -- flowie mcp".to_string()
+    }
+}
+
 /// Insert the tutorial at `index` under Home inside `session`, returning its top bullet id.
 /// Does not commit an undo step on `session` so callers choose whether seeding or reopening
 /// is undoable.
-pub fn insert_tutorial(session: &mut DocumentSession, config: &AppConfig, host: &dyn PlatformHost, index: usize) -> NodeId {
-    let mcp_command = host.mcp_command(session.db_path.as_deref());
+pub fn insert_tutorial(session: &mut DocumentSession, config: &AppConfig, index: usize) -> NodeId {
+    let mcp_command = mcp_command(session.db_path.as_deref());
     let text = render(source(), config, &mcp_command);
     let stored: HashMap<&str, String> = IMAGES
         .iter()
@@ -81,14 +93,9 @@ pub fn insert_tutorial(session: &mut DocumentSession, config: &AppConfig, host: 
 }
 
 /// Insert a fresh tutorial at the end of Home and commit it as one undo step.
-pub fn append_and_commit_tutorial(
-    session: &mut DocumentSession,
-    config: &AppConfig,
-    host: &dyn PlatformHost,
-    cx: &mut gpui::Context<DocumentSession>,
-) -> NodeId {
+pub fn append_and_commit_tutorial(session: &mut DocumentSession, config: &AppConfig, cx: &mut gpui::Context<DocumentSession>) -> NodeId {
     let index = session.ws.tree.children(ROOT).len();
-    let id = insert_tutorial(session, config, host, index);
+    let id = insert_tutorial(session, config, index);
     session.commit_structure(None, None, None, true, true, cx);
     id
 }

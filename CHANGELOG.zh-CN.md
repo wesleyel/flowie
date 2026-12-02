@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-02
+
 ### 新增
 
 - **SVG 图片支持**：`image` 类型节点现已支持 `.svg` 图片（支持存储、尺寸识别、渲染、复制与多端同步）。
@@ -314,7 +316,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/wesleyel/flowie/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/wesleyel/flowie/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/wesleyel/flowie/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/wesleyel/flowie/compare/v1.1.0...v1.1.1

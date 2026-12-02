@@ -30,7 +30,7 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 - `commands/`: command registry and keymap.
 - `agent/`: the MCP server ([AI Assistants](../guide/mcp.md)); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
 - `overlays/`, `share/`: floating overlays and modals, `.flowie` import/export.
-- `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations.
+- `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations. Themes, fonts and sizes are described in [UI Framework](ui-framework.md).
 
 An edit goes through `DocumentSession` into `Workspace`, which records undo, queues the database write and marks sync state; the page then re-renders.
 

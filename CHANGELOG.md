@@ -10,6 +10,12 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Themes**: pick a light and a dark theme in Settings → Appearance. Flowie Light and Flowie Dark look as before; Paper, Midnight and Black are new, and you can add your own under `themes` in `settings.json` (see the [UI framework guide](docs/dev/ui-framework.md)).
+- **Fonts and text size**: choose the interface, outline and code fonts, and set the interface size (11–18 px) and outline size (12–24 px) separately. Headings, notes and code scale with the outline size.
+- **Accent color "Theme"**: a new first choice keeps the theme's own accent color.
+
 ## [1.1.6] - 2026-12-03
 
 ### Changed

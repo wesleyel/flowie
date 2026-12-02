@@ -534,7 +534,7 @@ impl Render for Outline {
             .text_color(theme.text)
             .font_family(crate::ui::theme::UI_FONT)
             .text_size(px(FONT_SIZE))
-            .line_height(px(LINE_H))
+            .line_height(px(self.config.line_spacing.line_h()))
             .when(!overlay, |outline| {
                 outline
                     .on_action(cx.listener(Self::newline))

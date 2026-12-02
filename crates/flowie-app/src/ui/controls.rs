@@ -1,4 +1,4 @@
-//! Small controls: the to-do checkbox, key caps and the search field.
+//! Small controls: the to-do checkbox, toggle switch, key caps and the search field.
 
 use gpui::{div, prelude::*, px, radians, AnyElement, Div, ElementId, Hsla, Stateful, Transformation};
 
@@ -17,6 +17,21 @@ pub fn checkbox(theme: Theme, checked: bool) -> Div {
         .justify_center()
         .when(checked, |d| d.bg(theme.accent).child(icon("check", 12., theme.on_accent)))
         .when(!checked, |d| d.bg(theme.control_selected).border_1().border_color(theme.faint).shadow(theme.control_shadow()))
+}
+
+/// A macOS-style pill toggle switch.
+pub fn toggle(theme: Theme, on: bool) -> Div {
+    div()
+        .flex_none()
+        .w(px(32.))
+        .h(px(18.))
+        .p(px(2.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .when(on, |d| d.justify_end().bg(theme.accent))
+        .when(!on, |d| d.justify_start().bg(theme.control_fill))
+        .child(div().size(px(14.)).rounded_full().bg(theme.on_accent).shadow(theme.control_shadow()))
 }
 
 /// One token of a shortcut: an icon name (key glyph) or a text label.

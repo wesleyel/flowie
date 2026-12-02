@@ -25,7 +25,7 @@ use std::rc::Rc;
 use flowie_core::{markup, BlockKind, NodeId, Tree, ROOT};
 use gpui::{px, ListOffset, ListState, Pixels, Window};
 
-use super::{row_metrics, Outline, HEAD, INDENT, PAD_X};
+use super::{row_metrics_with, Outline, HEAD, INDENT, NOTE_FONT_SIZE, NOTE_LINE_H, PAD_X};
 use crate::ui::anim::Channel;
 
 /// Prefix sums over item heights.
@@ -258,6 +258,8 @@ pub struct Heights {
     glyphs: HashMap<(char, u32, bool, bool), f32>,
     /// The text column's width the cached heights are for.
     column: f32,
+    /// The line spacing the cached heights are for.
+    line_spacing: crate::settings::LineSpacing,
 }
 
 impl Heights {
@@ -357,8 +359,9 @@ impl Outline {
         let column = self.config.content_width.max_px().map_or(list_w, |max| list_w.min(max));
         let empty_hint = self.rows.is_empty() && !self.query.is_empty();
         let mut stale_bounds = self.heights.sync_zoom(self.zoom, empty_hint);
-        if (column - self.heights.column).abs() >= 1. {
+        if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != self.config.line_spacing {
             self.heights.column = column;
+            self.heights.line_spacing = self.config.line_spacing;
             self.heights.rows.clear();
             self.heights.edges = (None, None);
             self.heights.dirty = true;
@@ -444,7 +447,10 @@ impl Outline {
         let tree = &self.ws.tree;
         let kind = tree.node(id).kind;
         let src = tree.node(tree.source(id));
-        let (font_size, line_h, top_pad) = row_metrics(kind);
+        let spacing = self.config.line_spacing;
+        let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing);
+        let bottom_pad = 3.0 + spacing.extra_row_pad();
+        let note_line_h = spacing.scale_line_h(NOTE_LINE_H);
         let code = kind == BlockKind::Code;
         let width = row_text_width(self.heights.column, depth, kind);
         let text = if code { src.text.clone() } else { markup::plain_text(&src.text) };
@@ -452,12 +458,12 @@ impl Outline {
         let image = image_box.map_or(0., |(_, h)| h + 6.);
         let bold = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
         let lines = self.count_lines(&text, width, font_size, bold, code, window);
-        let mut h = top_pad + 3. + lines as f32 * line_h + image;
+        let mut h = top_pad + bottom_pad + lines as f32 * line_h + image;
         if code {
             h += 8.;
         }
         if let Some(note) = note {
-            h += self.count_lines(&note, width, 13., false, false, window) as f32 * 20.;
+            h += self.count_lines(&note, width, NOTE_FONT_SIZE, false, false, window) as f32 * note_line_h;
         }
         f64::from(h)
     }

@@ -241,7 +241,10 @@ struct Cached {
 #[derive(Default)]
 pub struct Heights {
     map: Rc<RefCell<HeightMap>>,
-    dirty: bool,
+    pub(super) dirty: bool,
+    /// Source nodes whose own text, note or image changed since the last prepaint. Cheaper than
+    /// `dirty`: only the display rows showing them are recomputed.
+    dirty_sources: Vec<NodeId>,
     rows: HashMap<NodeId, Cached>,
     zoom: Option<(NodeId, bool)>,
     edges: (Option<f64>, Option<f64>),
@@ -253,6 +256,14 @@ pub struct Heights {
 impl Heights {
     pub fn invalidate(&mut self) {
         self.dirty = true;
+    }
+
+    /// Mark one source node's content as changed (typing). Display rows showing it are
+    /// re-predicted on the next prepaint; every other row keeps its cached height.
+    pub fn invalidate_row(&mut self, src: NodeId) {
+        if !self.dirty && !self.dirty_sources.contains(&src) {
+            self.dirty_sources.push(src);
+        }
     }
 
     fn sync_zoom(&mut self, zoom: NodeId, empty_hint: bool) -> bool {
@@ -354,16 +365,23 @@ impl crate::ui::scrollbar::ScrollModel for MappedScroll {
 impl NodePage {
     pub(super) fn update_heights(&mut self, window: &Window, cx: &App) {
         let list_w = f32::from(self.list.viewport_bounds().size.width);
+        self.sync_heights(list_w, window, cx);
+    }
+
+    pub(super) fn sync_heights(&mut self, list_w: f32, window: &Window, cx: &App) {
         if list_w <= 0. {
             return;
         }
-        let cfg = self.config.read(cx).config().clone();
-        let column = cfg.content_width.max_px().map_or(list_w, |max| list_w.min(max));
+        let (max_width, line_spacing) = {
+            let cfg = self.config.read(cx).config();
+            (cfg.content_width.max_px(), cfg.line_spacing)
+        };
+        let column = max_width.map_or(list_w, |max| list_w.min(max));
         let has_header = (self.rows.is_empty() && !self.query.is_empty()) || (self.zoom == ROOT && self.root_title.is_some());
         let mut stale_bounds = self.heights.sync_zoom(self.zoom, has_header);
-        if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != cfg.line_spacing {
+        if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != line_spacing {
             self.heights.column = column;
-            self.heights.line_spacing = cfg.line_spacing;
+            self.heights.line_spacing = line_spacing;
             self.heights.rows.clear();
             self.heights.edges = (None, None);
             self.heights.dirty = true;
@@ -378,13 +396,35 @@ impl NodePage {
             let mut values = Vec::with_capacity(self.display.len() + HEAD + 1);
             values.push(self.heights.header_height(self.zoom, has_header));
             for ix in 0..self.display.len() {
-                values.push(self.row_height(ix, cfg.line_spacing, window, cx));
+                values.push(self.row_height(ix, line_spacing, window, cx));
             }
             values.push(self.heights.edges.1.unwrap_or(40.));
+            self.heights.dirty_sources.clear();
             self.heights.map.borrow_mut().reset(values);
+        } else if !self.heights.dirty_sources.is_empty() {
+            self.refresh_dirty_rows(line_spacing, window, cx);
         }
         if !stale_bounds {
             self.measure_drawn_items(cx);
+        }
+    }
+
+    /// Recompute only the display rows whose source node was edited, updating the height map in
+    /// place so unrelated rows and the scroll position are untouched.
+    fn refresh_dirty_rows(&mut self, spacing: LineSpacing, window: &Window, cx: &App) {
+        let sources = std::mem::take(&mut self.heights.dirty_sources);
+        let hits: Vec<usize> = {
+            let tree = &self.session.read(cx).ws.tree;
+            (0..self.display.len())
+                .filter(|&ix| {
+                    let id = self.display[ix].row.id;
+                    sources.contains(&id) || (tree.contains(id) && sources.contains(&tree.source(id)))
+                })
+                .collect()
+        };
+        for ix in hits {
+            let h = self.row_height(ix, spacing, window, cx);
+            self.heights.map.borrow_mut().set(ix + HEAD, h);
         }
     }
 
@@ -591,6 +631,36 @@ mod tests {
         h.edges.0 = Some(0.);
         assert!(h.sync_zoom(ROOT, true));
         assert_eq!(h.edges, (None, None));
+    }
+
+    #[test]
+    fn invalidate_row_queues_once_and_yields_to_full_invalidation() {
+        let mut h = Heights::default();
+        let (a, b) = (NodeId::random(), NodeId::random());
+        h.invalidate_row(a);
+        h.invalidate_row(a);
+        h.invalidate_row(b);
+        assert_eq!(h.dirty_sources, vec![a, b]);
+        assert!(!h.dirty);
+        h.invalidate();
+        h.invalidate_row(NodeId::random());
+        assert_eq!(h.dirty_sources.len(), 2, "a full rebuild is already pending");
+    }
+
+    #[test]
+    fn single_row_update_moves_only_that_row_and_the_prefix_after_it() {
+        let mut m = HeightMap::default();
+        m.reset(vec![0., 20., 20., 20., 40.]);
+        m.set(2, 60.);
+        assert_eq!((m.sums.prefix(2), m.sums.get(1), m.sums.get(3)), (20., 20., 20.));
+        assert_eq!((m.sums.prefix(3), m.sums.total()), (80., 140.));
+        m.set(2, 60.2);
+        assert_eq!(m.sums.get(2), 60., "sub-half-pixel drift is ignored");
+        m.freeze(true);
+        m.set(2, 20.);
+        assert_eq!(m.sums.total(), 140.);
+        m.freeze(false);
+        assert_eq!(m.sums.total(), 100.);
     }
 
     #[test]

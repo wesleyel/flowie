@@ -253,3 +253,42 @@ fn menu_checkmarks_follow_the_tree_and_the_selection(cx: &mut TestAppContext) {
     assert_eq!(h.page.read_with(cx, |p, cx| p.targets(cx)), vec![h.b]);
     assert!(!h1(cx));
 }
+
+#[gpui::test]
+fn typing_in_one_row_leaves_other_row_heights_and_scroll_alone(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let kids: Vec<NodeId> = h.session.update(cx, |s, cx| {
+        let kids = (0..200).map(|i| s.ws.tree.create_at(h.zoomed, 2 + i, &format!("row {i}"))).collect();
+        s.commit_structure(None, None, None, false, false, cx);
+        kids
+    });
+    h.page.update(cx, |p, cx| p.refresh(true, cx));
+    let sync = |cx: &mut TestAppContext| {
+        let page = h.page.clone();
+        h.window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.sync_heights(600., window, cx))).unwrap();
+    };
+    sync(cx);
+    let cached = |cx: &mut TestAppContext, id: NodeId| h.page.read_with(cx, |p, _| p.heights.cached_height(id, 0));
+    let total =
+        |cx: &mut TestAppContext| h.page.read_with(cx, |p, _| p.heights.item_span(p.display.len() + super::HEAD).map(|(top, _)| top));
+    let before_other = cached(cx, kids[150]);
+    let before_total = total(cx);
+    assert!(before_other.is_some());
+    let scroll = h.page.update(cx, |p, _| {
+        p.list.scroll_to(gpui::ListOffset { item_ix: 100, offset_in_item: gpui::px(3.) });
+        p.list.logical_scroll_top()
+    });
+
+    // Typing a long, wrapping line into row 10 only changes that row's height.
+    let long = "word ".repeat(200);
+    h.session.update(cx, |s, _| s.ws.tree.set_text(kids[10], &long));
+    h.page.update(cx, |p, cx| p.commit_typing(kids[10], None, cx));
+    assert!(h.page.read_with(cx, |p, _| !p.heights.dirty), "typing must not invalidate the whole table");
+    sync(cx);
+
+    assert_eq!(cached(cx, kids[150]), before_other);
+    assert!(cached(cx, kids[10]).unwrap() > 100., "the typed row was re-predicted");
+    assert!(total(cx).unwrap() > before_total.unwrap());
+    let after = h.page.update(cx, |p, _| p.list.logical_scroll_top());
+    assert_eq!((after.item_ix, after.offset_in_item), (scroll.item_ix, scroll.offset_in_item));
+}

@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **Typing in large outlines is smoother**: typing a character now re-measures only the bullet you are editing instead of every bullet in the outline.
+
 ### Fixed
 
 - **Undo/Redo crash (`Cmd+Z`)**: fixed a crash when undoing or redoing operations that remove or change the currently edited/selected/zoomed bullet, by applying history updates to the outline page immediately before syncing native menus and window state, and clamping restored caret offsets safely.

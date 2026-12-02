@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-03
+
 ### Changed
 
 - **Typing in large outlines is smoother**: typing a character now re-measures only the bullet you are editing instead of every bullet in the outline.
@@ -348,7 +350,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.6...HEAD
+[1.1.6]: https://github.com/wesleyel/flowie/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/wesleyel/flowie/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/wesleyel/flowie/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/wesleyel/flowie/compare/v1.1.2...v1.1.3

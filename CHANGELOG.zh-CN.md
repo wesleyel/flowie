@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-03
+
 ### 变更
 
 - **大纲打字更流畅**：输入文字时只重新测量正在编辑的条目，不再重新测量整份大纲里的每个条目。
@@ -344,7 +346,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.6...HEAD
+[1.1.6]: https://github.com/wesleyel/flowie/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/wesleyel/flowie/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/wesleyel/flowie/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/wesleyel/flowie/compare/v1.1.2...v1.1.3

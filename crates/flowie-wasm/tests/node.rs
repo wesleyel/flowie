@@ -307,7 +307,7 @@ fn images_are_staged_inserted_synced_and_packaged() {
     let rows = page(&mut o, None);
     assert_eq!(
         (rows[2]["text"].as_str(), rows[2]["kind"].as_str(), rows[2]["image"].as_str()),
-        (Some("vector caption"), Some("bullet"), None)
+        (Some("vector caption"), Some("bullet"), Some(""))
     );
     o.delete(&text_id).unwrap();
     let second_id = rows[1]["id"].as_str().unwrap().to_string();

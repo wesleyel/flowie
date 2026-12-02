@@ -8,6 +8,8 @@ pub mod components;
 pub mod config;
 pub mod i18n;
 mod image;
+#[cfg(test)]
+mod layering;
 pub mod overlays;
 pub mod pages;
 pub mod platform;

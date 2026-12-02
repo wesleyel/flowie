@@ -35,6 +35,24 @@ Flowie is a Rust Cargo workspace paired with a Swift package (`apple/`) for iOS 
 - `dev/`: screenshot tooling (`shots.rs`), behind the `screenshots` feature (`scripts/screenshots.py`).
 - `i18n.rs`, `image.rs`, `tutorial.rs`, `lib.rs`, `main.rs`: localization (`t!(…)`), image decoding/caching, built-in tutorial seeding, crate entry exports (`run_desktop` / `start_flowie`), and CLI entry point (`flowie` GUI and `flowie mcp`).
 
+### Module layering
+
+Top-level modules form layers, listed here from the top down. A module may import (`crate::…`) only modules in its own row or in rows below it, so any of them can later become a crate of its own. `layering.rs` (a unit test) fails when an import points up; `shell` importing `dev` is the one exception (it wires in the screenshot tooling).
+
+| Layer | Modules |
+|---|---|
+| 8 | `dev` (screenshots feature) |
+| 7 | `shell` (also hosts the agent's tool handlers in `agent_tools.rs`) |
+| 6 | `share` |
+| 5 | `pages`, `overlays` |
+| 4 | `commands`, `agent`, `tutorial` |
+| 3 | `services` |
+| 2 | `components`, `config` |
+| 1 | `ui`, `text` |
+| 0 | `i18n`, `platform`, `command_schema`, `image` |
+
+Rules of thumb: pure shared data (`command_schema`'s `BindingTarget`/`KeybindingRule`, `config`'s `AgentMode`/`ThemeMode`) sits at or below its lowest user; a low layer that must call up takes a callback or plain data (`Theme::build` takes the resolved dark override and accent, `agent::start` takes a request handler) rather than importing the higher type. Test code and comments are exempt.
+
 ### Data flow
 
 Edits run in `NodePage` (or MCP tool handlers / browser listeners) through `DocumentSession` (`transact` / `commit_structure` / `commit_typing`), mutate `ws.tree`, and commit through `Workspace` (recording `History`, queuing writes on `Writer`, and marking sync state). `DocumentSession` emits `SessionEvent`s (`TreeChanged`, `HistoryApplied`, etc.), which refresh `NodePage` (`flatten` and Fenwick height tables), wake `SyncRuntime`, and trigger GPUI re-renders.

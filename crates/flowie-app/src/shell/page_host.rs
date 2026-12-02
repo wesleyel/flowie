@@ -470,7 +470,10 @@ impl Render for PageHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_pending_restore(window, cx);
 
-        let base = Theme::build(window.appearance(), self.config.read(cx).config());
+        let base = {
+            let cfg = self.config.read(cx).config();
+            Theme::build(window.appearance(), cfg.theme.forced_dark(), &cfg.accent)
+        };
         let scoped = self.resolve_theme(base, cx);
         set_active_theme(scoped, cx);
 

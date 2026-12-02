@@ -7,10 +7,6 @@
 //! `ipc.rs` owns the socket, which also keeps Flowie to one instance per
 //! database; `flowie mcp` (see `mcp.rs`) bridges it to MCP over stdio.
 
-mod mode;
-
-pub use mode::AgentMode;
-
 #[cfg(not(target_family = "wasm"))]
 mod ipc;
 #[cfg(not(target_family = "wasm"))]

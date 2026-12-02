@@ -5,11 +5,11 @@ use gpui::{div, prelude::*, AnyElement, Context};
 use gpui::{px, FontWeight};
 
 #[cfg(not(target_family = "wasm"))]
-use crate::agent::AgentMode;
-#[cfg(not(target_family = "wasm"))]
 use crate::commands::keymap;
 #[cfg(not(target_family = "wasm"))]
 use crate::components::{CheckboxRow, CodeBlock, PageTitle, Segment, Segmented};
+#[cfg(not(target_family = "wasm"))]
+use crate::config::AgentMode;
 #[cfg(not(target_family = "wasm"))]
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;

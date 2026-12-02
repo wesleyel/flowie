@@ -124,20 +124,16 @@ pub const ACCENTS: [(&str, u32, u32); 6] = [
 ];
 
 impl Theme {
-    /// Theme for the window's appearance and the user's settings.
-    pub fn build(a: WindowAppearance, config: &crate::config::AppConfig) -> Theme {
-        use crate::config::ThemeMode;
-        let dark = match config.theme {
-            ThemeMode::Light => false,
-            ThemeMode::Dark => true,
-            ThemeMode::System => match std::env::var("FLOWIE_THEME").as_deref() {
-                Ok("dark") => true,
-                Ok("light") => false,
-                _ => matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark),
-            },
-        };
+    /// Theme for the window's appearance and the user's settings: `forced_dark` is the
+    /// theme setting when it overrides the appearance, `accent` the accent's name.
+    pub fn build(a: WindowAppearance, forced_dark: Option<bool>, accent: &str) -> Theme {
+        let dark = forced_dark.unwrap_or_else(|| match std::env::var("FLOWIE_THEME").as_deref() {
+            Ok("dark") => true,
+            Ok("light") => false,
+            _ => matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark),
+        });
         let mut t = if dark { Theme::dark() } else { Theme::light() };
-        if let Some((_, l, d)) = ACCENTS.iter().find(|(n, _, _)| *n == config.accent) {
+        if let Some((_, l, d)) = ACCENTS.iter().find(|(n, _, _)| *n == accent) {
             t.set_accent(rgb(if dark { *d } else { *l }));
         }
         t

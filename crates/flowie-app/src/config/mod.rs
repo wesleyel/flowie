@@ -23,6 +23,27 @@ pub enum ThemeMode {
     Dark,
 }
 
+impl ThemeMode {
+    /// `Some(dark)` when the setting overrides the window's appearance, `None` to follow it.
+    pub fn forced_dark(self) -> Option<bool> {
+        match self {
+            Self::System => None,
+            Self::Light => Some(false),
+            Self::Dark => Some(true),
+        }
+    }
+}
+
+/// How much of the outline the local agent socket (MCP) may touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentMode {
+    Off,
+    #[default]
+    ReadOnly,
+    ReadWrite,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ContentWidth {
@@ -234,7 +255,7 @@ pub struct AppConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     keys: HashMap<String, Vec<String>>,
     pub author: Author,
-    pub agent: crate::agent::AgentMode,
+    pub agent: AgentMode,
     pub agent_follow_edits: bool,
     pub content_width: ContentWidth,
     pub line_spacing: LineSpacing,
@@ -255,7 +276,7 @@ impl Default for AppConfig {
             bindings: Vec::new(),
             keys: HashMap::new(),
             author: Author::default(),
-            agent: crate::agent::AgentMode::default(),
+            agent: AgentMode::default(),
             agent_follow_edits: true,
             content_width: ContentWidth::default(),
             line_spacing: LineSpacing::default(),

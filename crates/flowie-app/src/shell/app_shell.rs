@@ -1626,7 +1626,10 @@ impl Render for AppShell {
         self.flush_pending_window_ops(window, cx);
         self.sync_window_title_and_menus(window, cx);
 
-        let base_theme = Theme::build(window.appearance(), self.config.read(cx).config());
+        let base_theme = {
+            let cfg = self.config.read(cx).config();
+            Theme::build(window.appearance(), cfg.theme.forced_dark(), &cfg.accent)
+        };
         let theme = self.page_host.read(cx).resolve_theme(base_theme, cx);
         set_active_theme(theme, cx);
 

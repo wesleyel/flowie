@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub use super::ipc::{claim, Claim, Listener};
-use super::AgentMode;
+use crate::config::AgentMode;
 use crate::shell::app_shell::AppShell;
 
 #[derive(Debug, Deserialize)]

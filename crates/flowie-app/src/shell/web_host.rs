@@ -141,10 +141,12 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
     let hashchange = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
         if let Some(id) = zoom_from_location_hash() {
             let _ = shell_hash.update(&mut cx_hash, |s, cx| {
+                s.overlays.update(cx, |ov, cx| ov.clear(None, cx));
                 s.page_host.update(cx, |ph, cx| {
                     ph.navigate(crate::pages::PageRoute::Node(id), None, cx);
                 });
                 s.sync_cached_page_state(cx);
+                cx.notify();
             });
         }
     });

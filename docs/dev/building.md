@@ -142,6 +142,8 @@ scripts/build-web.sh
 (cd web && npx playwright install chromium && npm run e2e)   # FLOWIE_E2E_ALL=1 adds Firefox and WebKit
 ```
 
+CI runs the tests with [`cargo nextest run --workspace`](https://nexte.st), which runs the test binaries in parallel (`cargo test --workspace` checks the same tests).
+
 Dev builds keep only line tables for debuginfo, enough for backtraces; set `CARGO_PROFILE_DEV_DEBUG=true` to step through code in lldb.
 
 `npm run check` and `npm run build` in `web/` type-check and bundle against an existing `web/pkg`.

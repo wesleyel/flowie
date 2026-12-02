@@ -128,4 +128,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked
-      - run: cargo test --workspace --locked
+      - uses: taiki-e/install-action@nextest
+      # Test binaries run in parallel; the workspace has no runnable doctests to miss.
+      - run: cargo nextest run --workspace --locked

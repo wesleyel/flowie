@@ -267,8 +267,7 @@
         "content": {
           "label": "大纲字号",
           "hint": "正文字号，标题和备注随之缩放。"
-        },
-        "reset": "恢复默认"
+        }
       },
       "group": {
         "text": "文字"
@@ -293,7 +292,8 @@
       },
       "other_clients": "其他 MCP 客户端",
       "tools": "工具：current、search、read、starred、create、update、complete、move、delete、attach_image、journal、batch、open。",
-      "clients": "连接客户端"
+      "clients": "连接客户端",
+      "copied": "已复制"
     },
     "sync": {
       "beta": "测试版",

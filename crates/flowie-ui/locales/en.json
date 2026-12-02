@@ -300,8 +300,7 @@
         "content": {
           "label": "Outline size",
           "hint": "Body text; headings and notes scale with it."
-        },
-        "reset": "Reset"
+        }
       },
       "group": {
         "text": "Text"
@@ -326,7 +325,8 @@
       },
       "other_clients": "Other MCP clients",
       "tools": "Tools: current, search, read, starred, create, update, complete, move, delete, attach_image, journal, batch, open.",
-      "clients": "Connect a client"
+      "clients": "Connect a client",
+      "copied": "Copied"
     },
     "sync": {
       "beta": "Beta",

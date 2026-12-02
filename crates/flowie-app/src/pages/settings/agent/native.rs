@@ -1,12 +1,13 @@
 //! Desktop agent settings tab: access mode, follow-edits toggle, copyable MCP client configs.
 
-use gpui::{prelude::*, AnyElement, Context};
+use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, SharedString};
 
 use crate::commands::keymap;
-use crate::components::{CodeBlock, Segment, Segmented, SettingRow, SettingsGroup, Switch};
+use crate::components::{CodeBlock, IconButton, Segment, Segmented, SettingRow, SettingsGroup, Switch};
 use crate::config::AgentMode;
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
+use crate::pages::PageEvent;
 use crate::platform;
 
 impl SettingsPage {
@@ -31,9 +32,19 @@ impl SettingsPage {
 
         let setup = crate::agent::mcp::Setup::new(db_path.as_deref());
         let (claude, json_cfg) = (setup.claude_command(), setup.client_config());
-        let claude_label = self.label("mcp-claude", claude, cx);
-        let json_label = self.label("mcp-json", json_cfg, cx);
-        let block = |label| CodeBlock::new().font_family(mono_font).child(label);
+        let claude_label = self.label("mcp-claude", claude.clone(), cx);
+        let json_label = self.label("mcp-json", json_cfg.clone(), cx);
+        // A code block with a copy button in its top-right corner.
+        let block = |id: &'static str, label, text: String| {
+            let copy = IconButton::new(SharedString::from(format!("{id}-copy")), "copy").on_click(cx.listener(move |_, _, _, cx| {
+                platform::host(cx).write_clipboard(ClipboardItem::new_string(text.clone()), cx);
+                cx.emit(PageEvent::Toast(t!("settings.agent.copied").to_string()));
+            }));
+            div()
+                .relative()
+                .child(CodeBlock::new().font_family(mono_font).pr(px(36.)).child(label))
+                .child(div().absolute().top(px(4.)).right(px(4.)).child(copy))
+        };
         let desc = match mode {
             AgentMode::Off => t!("settings.agent.desc.off").to_string(),
             AgentMode::ReadOnly => t!("settings.agent.desc.read_only").to_string(),
@@ -58,8 +69,8 @@ impl SettingsPage {
         let clients = SettingsGroup::new()
             .title(t!("settings.agent.clients"))
             .footer(t!("settings.agent.tools"))
-            .child(SettingRow::new("Claude Code").control(block(claude_label)).stacked())
-            .child(SettingRow::new(t!("settings.agent.other_clients")).control(block(json_label)).stacked());
+            .child(SettingRow::new("Claude Code").control(block("mcp-claude", claude_label, claude)).stacked())
+            .child(SettingRow::new(t!("settings.agent.other_clients")).control(block("mcp-json", json_label, json_cfg)).stacked());
         self.tab_body("agent", cx, [access.into_any_element(), clients.into_any_element()])
     }
 }

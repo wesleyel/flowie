@@ -46,6 +46,7 @@ impl SettingsPage {
         };
 
         let app = SettingsGroup::new()
+            .title("Flowie")
             .child(SettingRow::new(t!("settings.about.version")).control(value(version_label.into_any_element())))
             .child(
                 SettingRow::new(t!("settings.about.language.label"))

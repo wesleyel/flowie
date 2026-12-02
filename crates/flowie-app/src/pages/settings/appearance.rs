@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, AnyElement, App, Context, SharedString, Window};
 
-use crate::components::{Button, Choice, Select, SettingRow, SettingsGroup, Stepper};
+use crate::components::{Button, Choice, IconButton, Select, SettingRow, SettingsGroup, Stepper};
 use crate::config::{AppConfig, FontRole, ThemeMode};
 use crate::i18n::{self, t};
 use crate::pages::settings::SettingsPage;
@@ -95,7 +95,7 @@ impl SettingsPage {
             .child(
                 SettingRow::new(t!("settings.appearance.font.ui.label"))
                     .description(t!("settings.appearance.font.ui.hint"))
-                    .control(self.font_select(FontRole::Ui, &cfg.fonts.ui, theme.fonts.ui, cx)),
+                    .control(self.font_with_reset(FontRole::Ui, &cfg.fonts.ui, theme.fonts.ui, cx)),
             )
             .child(
                 SettingRow::new(t!("settings.appearance.size.ui.label"))
@@ -105,7 +105,7 @@ impl SettingsPage {
             .child(
                 SettingRow::new(t!("settings.appearance.font.content.label"))
                     .description(t!("settings.appearance.font.content.hint"))
-                    .control(self.font_select(FontRole::Content, &cfg.fonts.content, theme.fonts.content, cx)),
+                    .control(self.font_with_reset(FontRole::Content, &cfg.fonts.content, theme.fonts.content, cx)),
             )
             .child(
                 SettingRow::new(t!("settings.appearance.size.content.label"))
@@ -119,7 +119,7 @@ impl SettingsPage {
                         cx,
                     )),
             )
-            .child(SettingRow::new(t!("settings.appearance.font.mono.label")).control(self.font_select(
+            .child(SettingRow::new(t!("settings.appearance.font.mono.label")).control(self.font_with_reset(
                 FontRole::Mono,
                 &cfg.fonts.mono,
                 theme.fonts.mono,
@@ -233,6 +233,16 @@ impl SettingsPage {
         select
     }
 
+    fn font_with_reset(&mut self, role: FontRole, chosen: &str, resolved: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let select = self.font_select(role, chosen, resolved, cx);
+        let id = match role {
+            FontRole::Ui => "font-ui",
+            FontRole::Content => "font-content",
+            FontRole::Mono => "font-mono",
+        };
+        self.with_reset(id, !chosen.is_empty(), select, move |c| c.fonts.set_family(role, String::new()), cx)
+    }
+
     fn installed_fonts(&mut self, cx: &App) -> Rc<Vec<SharedString>> {
         self.font_names
             .get_or_insert_with(|| {
@@ -267,15 +277,24 @@ impl SettingsPage {
             .can_increment(shown < hi)
             .on_decrement(step(-1))
             .on_increment(step(1));
-        h_flex()
-            .gap_2()
-            .when(stored != 0, |d| {
-                d.child(Button::link(SharedString::from(format!("{id}-reset")), t!("settings.appearance.size.reset")).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.config.update(cx, |store, cx| store.update_mut(cx, |c| set(c, 0)));
-                    }),
-                ))
-            })
-            .child(stepper)
+        self.with_reset(id, stored != 0, stepper, move |c| set(c, 0), cx)
+    }
+
+    /// A control with a ↺ button after it that puts the setting back to its default.
+    /// The button is always there, so the row doesn't shift, and inactive at the default.
+    fn with_reset(
+        &self,
+        id: &'static str,
+        changed: bool,
+        control: impl IntoElement,
+        reset: impl Fn(&mut AppConfig) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let button = IconButton::new(SharedString::from(format!("{id}-reset")), "rotate-ccw").disabled(!changed).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.config.update(cx, |store, cx| store.update_mut(cx, |c| reset(c)));
+            },
+        ));
+        h_flex().gap_1().child(control).child(button)
     }
 }

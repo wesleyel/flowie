@@ -1,0 +1,158 @@
+//! Outline structure commands: indent, move, fold, complete, mirror and similar.
+
+use crate::command_schema::{CommandCapability, CommandCategory, CommandId, CommandUndoPolicy};
+use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState, PaletteRequest};
+
+use super::eval_node_only;
+
+pub(super) fn register(reg: &mut CommandRegistry) {
+    let edit_cap = CommandCapability::TREE_MUTATING | CommandCapability::SCRIPT_SAFE;
+    let _nav_cap = CommandCapability::NAVIGATION | CommandCapability::READ_ONLY | CommandCapability::SCRIPT_SAFE;
+    let ui_cap = CommandCapability::UI_ONLY;
+
+    // ------------------------------------------------------------------ outline
+    page_cmd!(
+        reg,
+        "outline.complete",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::SingleAction,
+        "menu.outline.complete",
+        Some("Outline"),
+        None
+    );
+    page_cmd!(
+        reg,
+        "outline.collapse",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::None,
+        "menu.outline.collapse",
+        Some("Outline"),
+        None
+    );
+    page_cmd!(
+        reg,
+        "outline.expand",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::None,
+        "menu.outline.expand",
+        Some("Outline"),
+        None
+    );
+    page_cmd!(
+        reg,
+        "outline.expand_all",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::None,
+        "menu.outline.expand_all",
+        Some("Outline"),
+        None
+    );
+    page_cmd!(
+        reg,
+        "outline.expand_level",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::None,
+        "menu.outline.expand_all",
+        Some("Outline"),
+        None
+    );
+    page_cmd!(
+        reg,
+        "outline.move_up",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::SingleAction,
+        "menu.outline.move_up",
+        Some("Outline"),
+        None
+    );
+    page_cmd!(
+        reg,
+        "outline.move_down",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::SingleAction,
+        "menu.outline.move_down",
+        Some("Outline"),
+        None
+    );
+    page_cmd!(
+        reg,
+        "outline.delete",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::SingleAction,
+        "menu.outline.delete",
+        Some("Outline"),
+        Some("trash-2")
+    );
+
+    reg.register(CommandSpec {
+        id: CommandId::new("outline.move_to"),
+        category: CommandCategory::Outline,
+        capability: edit_cap,
+        undo: CommandUndoPolicy::SingleAction,
+        title_key: "menu.outline.move_to",
+        default_when: Some("Outline"),
+        icon: Some("corner-down-right"),
+        evaluate: eval_node_only,
+        run: |host, _, window, cx| {
+            host.open_palette(PaletteRequest::Move, window, cx);
+            Ok(CommandOutput::Void)
+        },
+    });
+
+    reg.register(CommandSpec {
+        id: CommandId::new("outline.mirror"),
+        category: CommandCategory::Outline,
+        capability: edit_cap,
+        undo: CommandUndoPolicy::SingleAction,
+        title_key: "menu.outline.mirror",
+        default_when: Some("Outline"),
+        icon: Some("copy"),
+        evaluate: eval_node_only,
+        run: |host, _, window, cx| {
+            host.open_palette(PaletteRequest::Mirror, window, cx);
+            Ok(CommandOutput::Void)
+        },
+    });
+
+    reg.register(CommandSpec {
+        id: CommandId::new("outline.toggle_completed"),
+        category: CommandCategory::Outline,
+        capability: ui_cap,
+        undo: CommandUndoPolicy::None,
+        title_key: "menu.outline.toggle_completed",
+        default_when: Some("Outline"),
+        icon: None,
+        evaluate: |host, _, cx| CommandState {
+            enabled: true,
+            checked: host.active_session(cx).read(cx).hide_completed,
+            label_override: None,
+        },
+        run: |host, _, window, cx| {
+            host.toggle_completed_visibility(window, cx);
+            Ok(CommandOutput::Void)
+        },
+    });
+
+    reg.register(CommandSpec {
+        id: CommandId::new("outline.content_width"),
+        category: CommandCategory::Outline,
+        capability: ui_cap,
+        undo: CommandUndoPolicy::None,
+        title_key: "menu.outline.content_width",
+        default_when: Some("Outline"),
+        icon: None,
+        evaluate: |_, _, _| CommandState::default(),
+        run: |host, _, window, cx| {
+            host.cycle_content_width(window, cx);
+            Ok(CommandOutput::Void)
+        },
+    });
+}

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from appstore_style import INK, PALETTES, SECONDARY, typefaces
 
@@ -46,6 +46,30 @@ COPY = {
     },
 }
 
+# Key symbols the headline fonts (Avenir Next, Hiragino Sans GB) don't have; drawn in SF.
+KEY_SYMBOLS = set("⌘⌥⇧⌃↩⌫")
+SYMBOL_FONT = "/System/Library/Fonts/SFNS.ttf"
+
+
+def draw_centered(draw: ImageDraw.ImageDraw, center: int, top: int, text: str, font, fill) -> None:
+    """`text` centered on `center`, its ascender at `top`, with key symbols in SF so they
+    don't show as missing-glyph boxes."""
+    symbols = ImageFont.truetype(SYMBOL_FONT, font.size)
+    runs: list[tuple[str, object]] = []
+    for ch in text:
+        face = symbols if ch in KEY_SYMBOLS else font
+        if runs and runs[-1][1] is face:
+            runs[-1] = (runs[-1][0] + ch, face)
+        else:
+            runs.append((ch, face))
+    width = sum(face.getlength(run) for run, face in runs)
+    x = center - width / 2
+    baseline = top + font.getmetrics()[0]
+    for run, face in runs:
+        draw.text((x, baseline), run, font=face, fill=fill, anchor="ls")
+        x += face.getlength(run)
+
+
 def rounded_window(image: Image.Image, dark: bool, width: int) -> Image.Image:
     """The capture scaled to `width`, with rounded corners and a hairline edge."""
     height = round(image.height * width / image.width)
@@ -77,7 +101,7 @@ def compose(source: Path, destination: Path, locale: str, key: str, index: int) 
     center = SIZE[0] // 2
     draw.text((center, 120), title_a, font=display, fill=ink, anchor="ma")
     draw.text((center, 240), title_b, font=display, fill=accent, anchor="ma")
-    draw.text((center, 384), subtitle, font=detail, fill=secondary, anchor="ma")
+    draw_centered(draw, center, 384, subtitle, detail, secondary)
 
     # The window, large and centered, running off the bottom edge.
     window = rounded_window(Image.open(source), dark, 2240)

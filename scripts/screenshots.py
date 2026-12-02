@@ -429,15 +429,27 @@ def shot_quick_open(app, c, ids):
     app.call("shot.palette", query=c["palette"])
 
 
+def type_keys(app, text):
+    """Type `text` one character per call, letting the window settle between them, the way
+    keystrokes arrive: popups (the slash menu, link completion) open on the keystroke that
+    triggers them, not when the whole string lands at once."""
+    for ch in text:
+        app.call("shot.type", text=ch)
+        app.wait_idle()
+
+
 def shot_commands(app, c, ids):
     app.call("shot.zoom", id=ids["research"])
     after = first_id(ids["research/all"], "Effect is strongest" if c is EN else "对{green}")
     made = app.create("- x", after=after)
     node = next(iter(made.values()))
-    app.call("update", id=node, text="")
+    # The text before the slash arrives at once; the slash is typed, so its menu opens.
+    app.call("update", id=node, text=c["slash"].removesuffix("/"))
+    app.wait_idle()  # let the agent edit land before the caret goes in
     app.call("shot.reset")  # no creation flash
     app.call("shot.caret", id=node)
-    app.call("shot.type", text=c["slash"])
+    app.wait_idle()
+    type_keys(app, "/")
     return lambda: app.call("delete", ids=[node])
 
 
@@ -468,9 +480,11 @@ def shot_links(app, c, ids):
     made = app.create("- x", after=today_id(ids, c["journal_caret"]))
     node = next(iter(made.values()))
     app.call("update", id=node, text=c["link_text"])
+    app.wait_idle()  # let the agent edit land before the caret goes in
     app.call("shot.reset")  # no creation flash
     app.call("shot.caret", id=node)
-    app.call("shot.type", text=c["link_query"])
+    app.wait_idle()
+    type_keys(app, c["link_query"])
     return lambda: app.call("delete", ids=[node])
 
 

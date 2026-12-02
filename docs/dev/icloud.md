@@ -4,18 +4,15 @@ For maintainers: what Flowie keeps in CloudKit and how images travel. For turnin
 
 ## Schema
 
-What Flowie keeps in CloudKit, in the container `iCloud.flowie.spokey.cn` (deployed to Production once from the CloudKit Dashboard; after that, record types and fields can only be added):
+Container `iCloud.flowie.spokey.cn`, the user's private database. Once deployed to Production, record types and fields can only be added.
 
 | | |
 |---|---|
-| Database | the user's private database |
-| Zone | `Outline` (a custom zone; `CKSyncEngine` creates it, and makes it again if the user deletes Flowie's iCloud data) |
-| Record type | `Record`, one per Flowie record: a bullet (record name: its id, 32 hex digits), its tombstone once deleted for good, and the synced preferences (record name `prefs`) |
-| Field | `envelope`: String, encrypted (`encryptedValues`). The record as JSON (the envelope in `flowie-sync::wire`: version, kind, id, payload); each record's kind is inside it, so new kinds need no schema change |
-| Record type | `Blob`, one per image file (record name: `flowie_sync::blob_name`, today the file's own name, `<sha256>.<ext>`) |
-| Fields | `file`: Asset (a `CKAsset`; assets can't be encrypted fields, CloudKit encrypts them at rest anyway); `width`, `height`: Int(64), the size in pixels (0 when not known); `mime`: String. All plain fields, none indexed |
-| Indexes | none needed: `CKSyncEngine` fetches by zone changes, not by query. (`recordName` queryable only helps browsing records in the Dashboard; encrypted fields can't be indexed) |
-| Subscriptions | `CKSyncEngine`'s own database subscription (silent pushes) |
+| Zone | `Outline` (custom; `CKSyncEngine` creates it, and recreates it if the user deletes Flowie's iCloud data) |
+| `Record` | One per Flowie record: a bullet (name: its 32-hex-digit id), its tombstone, or the synced preferences (`prefs`). Field `envelope`: encrypted String holding the `flowie-sync::wire` JSON envelope, so new record kinds need no schema change. |
+| `Blob` | One per image file (name: `<sha256>.<ext>`). Fields `file` (Asset), `width`, `height` (Int64, 0 if unknown), `mime` (String). |
+| Indexes | None needed: `CKSyncEngine` fetches zone changes, not queries. |
+| Subscriptions | `CKSyncEngine`'s own database subscription. |
 
 ## Saving and merging
 
@@ -23,7 +20,11 @@ Records are saved with their last-seen system fields, so a save over a newer ver
 
 ## Image files
 
-Image files travel as `Blob` records. The engine (`NativeSync::next_saves`) puts a bullet's file just before the bullet the first time it is sent, unless it knows the file is in iCloud already; a `Blob` is always saved as a new record, so `serverRecordChanged` on one means the same file is there (its name is its contents). A fetched file is kept only if it is an image whose name matches the record's, and noted with its size; a bullet whose file comes later shows a placeholder (on iOS: *Image not downloaded from iCloud yet*) until it does. After each fetch, the files that rows show but this device doesn't have (`NativeSync::missing_files`) are asked for by name, each once while the engine runs (again if iCloud had it but sent no file): a `Blob` that came without its download is behind `CKSyncEngine`'s place in the zone and wouldn't come again otherwise. Each `Blob` fetched or sent is logged (subsystem `flowie.spokey.cn`, category `icloud`) with what became of it; debug builds also write those lines to `sync-debug.log` beside `icloud-sync-state.json` (256 KB, then `sync-debug.old.log`). Nothing is ever deleted from the zone: Flowie ignores every record deletion it fetches, and unused files aren't collected yet. Versions before `Blob` ignore those records.
+- Each image travels as a `Blob` record, sent just before the first bullet that shows it. A `serverRecordChanged` on a `Blob` means the same file is already there.
+- A fetched file is kept only if it is an image whose name matches the record's. A bullet whose image hasn't arrived shows a placeholder.
+- After each fetch, files that rows show but the device lacks (`NativeSync::missing_files`) are requested by name.
+- Each `Blob` sent or fetched is logged (subsystem `flowie.spokey.cn`, category `icloud`); debug builds also write `sync-debug.log` beside `icloud-sync-state.json`.
+- Nothing is ever deleted from the zone, and unused files aren't collected yet.
 
 ## Deploying schema changes
 

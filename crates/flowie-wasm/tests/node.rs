@@ -393,3 +393,22 @@ fn conflicting_text_edits_keep_a_conflict_copy_to_restore() {
     assert_eq!(value(&loser.lost()), serde_json::json!([]));
     assert_eq!(texts(loser, None).len(), 2);
 }
+
+#[wasm_bindgen_test]
+fn cursor_tracks_sync_checkpoint_and_empty_zoom_page() {
+    let mut server = MemoryServer::new();
+    let mut a = Outline::open("cursor-a.sqlite", Some("memory".into())).unwrap();
+    assert!(a.cursor().is_none());
+
+    let x = a.create(None, 0, "first").unwrap();
+    assert!(a.cursor().is_none());
+    assert_eq!(texts(&mut a, Some(x.clone())), Vec::<String>::new());
+
+    round(&mut a, &mut server);
+    let first_cursor = a.cursor().expect("cursor after first sync round");
+
+    a.set_text(&x, "updated").unwrap();
+    round(&mut a, &mut server);
+    let second_cursor = a.cursor().expect("cursor after second sync round");
+    assert_ne!(first_cursor, second_cursor);
+}

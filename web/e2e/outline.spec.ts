@@ -272,3 +272,35 @@ test("shortcuts adapt to browser user-agent (macOS UA uses Meta, Windows UA uses
     }
   }
 });
+
+test("escape block selection, line-edge movement, and settings page round-trip", async ({ page }) => {
+  await openFreshPage(page, "/");
+  const mod = (await inspect(page)).macLike ? "Meta" : "Control";
+
+  await page.keyboard.type("parent");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("world");
+  await page.keyboard.press("Home");
+  await page.keyboard.type("hello ");
+  await expect.poll(async () => (await inspect(page)).editText).toBe("hello world");
+
+  // Escape switches from text editing into block selection; Tab indents under "parent".
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await inspect(page)).editTarget).toBeNull();
+  await page.keyboard.press("Tab");
+  await expect.poll(async () => {
+    const child = (await inspect(page)).rows.find((r) => r.text === "hello world");
+    return child?.depth;
+  }).toBe(1);
+
+  // Open Settings as a full page via Mod+, and return cleanly with Escape.
+  await page.keyboard.press(`${mod}+Comma`);
+  await page.keyboard.type("ignored-on-settings");
+  await page.keyboard.press("Escape");
+
+  // Focus returns to the outline page and its content stays intact.
+  await expect.poll(async () => {
+    const rows = (await inspect(page)).rows;
+    return rows.some((r) => r.text === "parent") && rows.some((r) => r.text === "hello world");
+  }).toBe(true);
+});

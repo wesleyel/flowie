@@ -752,6 +752,36 @@ mod tests {
     }
 
     #[test]
+    fn web_defaults_parse_without_conflicts_and_menus_omit_quit() {
+        let config = AppConfig::default();
+        assert!(conflicts_on(Os::Web, &config).is_empty());
+
+        for row in rows() {
+            let keys = row.keys_on(Os::Web);
+            if keys.starts_with("mouse-") {
+                continue;
+            }
+            for stroke in keys.split_whitespace() {
+                gpui::Keystroke::parse(stroke).unwrap_or_else(|e| panic!("Os::Web: {} invalid keystroke {stroke:?}: {e}", row.shortcut_id));
+            }
+        }
+
+        let ids: Vec<&str> = app_menus_for(Os::Web)
+            .into_iter()
+            .flat_map(|m| m.items)
+            .filter_map(|item| match item {
+                AppMenuItem::Action { shortcut_id, .. } => shortcut_id,
+                AppMenuItem::Separator => None,
+            })
+            .collect();
+        assert_eq!(ids.iter().filter(|id| **id == "settings").count(), 1);
+        assert!(!ids.contains(&"quit"));
+        for id in ids {
+            assert!(DEFAULTS.iter().any(|b| b.shortcut_id == id), "Os::Web menu references unknown shortcut {id:?}");
+        }
+    }
+
+    #[test]
     fn navigation_and_selection_keys_are_bound_on_every_platform() {
         let cfg = AppConfig::default();
         for os in ALL_OS {

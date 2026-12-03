@@ -15,6 +15,7 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         CommandUndoPolicy::TypingCoalesced,
         [
             "edit.newline",
+            "edit.line_break",
             "edit.note",
             "edit.indent",
             "edit.outdent",

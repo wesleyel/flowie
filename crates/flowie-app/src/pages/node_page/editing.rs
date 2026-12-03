@@ -34,12 +34,28 @@ impl NodePage {
         EditMap::new(&self.edit_text(cx), code)
     }
 
+    /// Shift-Enter: a line break inside the bullet's text or its note. The page title stays
+    /// one line, since it names the page in the path and the window title.
+    pub fn line_break(&mut self, cx: &mut Context<Self>) {
+        let Some((target, sel)) = self.edit.as_ref().map(|e| (e.target, e.sel.clone())) else { return };
+        if target == Target::Text(self.zoom) {
+            return;
+        }
+        self.replace_edit_text_with(sel, "\n", false, true, cx);
+    }
+
     pub fn replace_edit_text(&mut self, range: Range<usize>, new: &str, mark: bool, cx: &mut Context<Self>) {
+        self.replace_edit_text_with(range, new, mark, false, cx);
+    }
+
+    /// [`Self::replace_edit_text`]; `line_break` keeps newlines in a bullet's text, where pasted
+    /// newlines otherwise become spaces.
+    fn replace_edit_text_with(&mut self, range: Range<usize>, new: &str, mark: bool, line_break: bool, cx: &mut Context<Self>) {
         let Some(target) = self.edit.as_ref().map(|e| e.target) else { return };
         let before = self.caret();
         let old = self.edit_text(cx);
         let range = range.start.min(old.len())..range.end.min(old.len());
-        let allow_newline = {
+        let allow_newline = line_break || {
             let para_enter = self.config.read(cx).config().paragraph_enter;
             let s = self.session.read(cx);
             match target {

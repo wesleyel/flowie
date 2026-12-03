@@ -48,7 +48,9 @@ fn write_md_list(items: &[Item], depth: usize, out: &mut String) {
 fn write_md(it: &Item, depth: usize, out: &mut String) {
     let pad = "  ".repeat(depth);
     out.push_str(&pad);
-    let text = &it.text;
+    // A line break in the text (Shift-Enter) continues the item on an indented line, as
+    // Markdown list items do, so it doesn't end the list.
+    let (text, more) = it.text.split_once('\n').unwrap_or((&it.text, ""));
     match it.kind {
         BlockKind::H1 => out.push_str(&format!("- # {text}")),
         BlockKind::H2 => out.push_str(&format!("- ## {text}")),
@@ -56,12 +58,15 @@ fn write_md(it: &Item, depth: usize, out: &mut String) {
         BlockKind::Todo => out.push_str(&format!("- [{}] {text}", if it.completed { "x" } else { " " })),
         BlockKind::Quote => out.push_str(&format!("- > {text}")),
         BlockKind::Numbered => out.push_str(&format!("1. {text}")),
-        BlockKind::Image => out.push_str(&format!("- ![{}]({})", text.replace(['[', ']'], ""), image_path(&it.image))),
+        BlockKind::Image => {
+            out.push_str(&format!("- ![{}]({})", it.text.replace(['[', ']'], "").replace('\n', " "), image_path(&it.image)))
+        }
         _ if it.completed && !text.is_empty() => out.push_str(&format!("- ~~{text}~~")),
         _ => out.push_str(&format!("- {text}")),
     }
     out.push('\n');
-    for line in it.note.lines() {
+    let more = if it.kind == BlockKind::Image { "" } else { more };
+    for line in more.lines().chain(it.note.lines()) {
         out.push_str(&pad);
         out.push_str("  ");
         out.push_str(line);
@@ -82,14 +87,14 @@ pub fn image_path(name: &str) -> String {
 /// Plain text: indentation with tabs, no markers.
 pub fn to_plain_text(items: &[Item]) -> String {
     fn walk(it: &Item, depth: usize, out: &mut String) {
-        out.push_str(&"\t".repeat(depth));
         // Code is verbatim: markup characters in it are part of the code.
-        if it.kind == BlockKind::Code {
-            out.push_str(&it.text);
-        } else {
-            out.push_str(&crate::markup::plain_text(&it.text));
+        let text = if it.kind == BlockKind::Code { it.text.clone() } else { crate::markup::plain_text(&it.text) };
+        // Each line of a text with line breaks (Shift-Enter) at the item's depth.
+        for line in text.split('\n') {
+            out.push_str(&"\t".repeat(depth));
+            out.push_str(line);
+            out.push('\n');
         }
-        out.push('\n');
         for k in &it.children {
             walk(k, depth + 1, out);
         }

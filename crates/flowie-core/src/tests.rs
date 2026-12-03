@@ -926,6 +926,14 @@ fn is_new_matches_the_given_ids() {
 }
 
 #[test]
+fn line_breaks_in_text_keep_markdown_and_plain_text_lists_whole() {
+    let bullet = |text: &str, children: Vec<Item>| Item { text: text.into(), children, ..Default::default() };
+    let a = Item { note: "why".into(), ..bullet("first\nsecond", vec![bullet("child", vec![])]) };
+    assert_eq!(io::to_markdown(std::slice::from_ref(&a)), "- first\n  second\n  why\n  - child\n");
+    assert_eq!(io::to_plain_text(&[a]), "first\nsecond\n\tchild\n");
+}
+
+#[test]
 fn markdown_images_round_trip() {
     let name = format!("{}.png", "ab".repeat(32));
     let items = io::parse_text("- ![A *cat*](pics/cat.png)\n  - under it");

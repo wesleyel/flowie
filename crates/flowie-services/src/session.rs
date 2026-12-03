@@ -622,7 +622,7 @@ impl DocumentSession {
         let Some(src) = self.ws.tree.record(self.ws.tree.source(id)) else {
             return t!("common.untitled").into();
         };
-        let text = markup::plain_text(&src.text).replace(['\n', '\r'], " ");
+        let text = first_line(&markup::plain_text(&src.text));
         if text.trim().is_empty() {
             t!("common.untitled").into()
         } else {
@@ -637,13 +637,19 @@ impl DocumentSession {
         let Some(src) = self.ws.tree.record(self.ws.tree.source(id)) else {
             return t!("common.untitled").into();
         };
-        let txt = markup::plain_text(&src.text);
+        let txt = first_line(&markup::plain_text(&src.text));
         if txt.trim().is_empty() {
             t!("common.untitled").into()
         } else {
             txt
         }
     }
+}
+
+/// A bullet's name where one line is shown (the path, links, the palette, the window title):
+/// its first line that isn't blank, since Shift-Enter lets a bullet's text run over several.
+fn first_line(text: &str) -> String {
+    text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()
 }
 
 pub fn image_error(error: images::ImageError) -> String {
@@ -691,5 +697,15 @@ mod tests {
         assert!(!session2.node_label(created).is_empty());
         assert!(!session2.crumb_label(created).is_empty());
         assert!(!session2.plain_text_and_note(created).0.is_empty());
+    }
+
+    #[test]
+    fn a_bullet_of_several_lines_is_named_by_its_first() {
+        let mut tree = flowie_core::Tree::new();
+        let a = tree.create_at(flowie_core::ROOT, 0, "\n**Plan**\nsecond line");
+        tree.take_journal();
+        let session = super::DocumentSession::new(flowie_doc::Workspace::new(tree), None, &[], None);
+        assert_eq!(session.node_label(a), "Plan");
+        assert_eq!(session.crumb_label(a), "Plan");
     }
 }

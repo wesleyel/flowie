@@ -11,7 +11,8 @@ Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys
 | Key | Action |
 |---|---|
 | Enter | New bullet (splits at the caret; in paragraphs, inserts a newline unless configured otherwise in Settings → Editor) |
-| Shift-Enter | Edit / leave the note (from the middle of a bullet, the text after the caret moves into the note); in a note, Enter on an empty last line starts the next bullet |
+| Shift-Enter | Line break inside the bullet or its note (the path, links and the window title show its first line) |
+| ⌥Enter | Edit / leave the note (from the middle of a bullet, the text after the caret moves into the note); in a note, Enter on an empty last line starts the next bullet |
 | Tab / Shift-Tab | Indent / outdent |
 | Backspace at start | Merge into the bullet above |
 | ⌘Enter | Complete (or check a to-do) |

@@ -526,6 +526,7 @@
   },
   "shortcut": {
     "newline": "New bullet / split",
+    "line-break": "Line break",
     "note": "Edit note",
     "indent": "Indent",
     "outdent": "Outdent",

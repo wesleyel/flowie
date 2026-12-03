@@ -844,7 +844,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         guard let editingID else { return }
         if let editor = cell(for: editingID)?.textView, editor.isFirstResponder, let row = row(of: editor) {
             editor.unmarkText()
-            page.setText(row, (editor.text ?? "").replacingOccurrences(of: "\n", with: " "))
+            page.setText(row, editor.text ?? "")
             editor.resignFirstResponder()
         }
         self.editingID = nil
@@ -1423,7 +1423,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         // Typing is saved as it goes (one undo step per bullet), once a composition ends.
         guard textView.markedTextRange == nil, let row = row(of: textView) else { return }
         let raw = textView.text ?? ""
-        page.setText(row, row.kind == "paragraph" ? raw : raw.replacingOccurrences(of: "\n", with: " "))
+        // Return never types a newline here, so any newline came from the desktop's Shift-Enter
+        // line breaks: keep it rather than flatten the bullet on its first edit.
+        page.setText(row, raw)
         // A line more or less: the row grows or shrinks.
         if let cell = cell(for: row.id), cell.needsResize() {
             cell.invalidateIntrinsicContentSize()

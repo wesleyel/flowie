@@ -586,6 +586,7 @@ impl Page for NodePage {
         }
         match id.as_str() {
             "edit.newline" => self.newline(window, cx),
+            "edit.line_break" => self.line_break(cx),
             "edit.note" => self.toggle_note(window, cx),
             "edit.indent" => self.indent(window, cx),
             "edit.outdent" => self.outdent(cx),

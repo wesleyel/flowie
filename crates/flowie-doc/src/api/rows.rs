@@ -14,8 +14,12 @@ pub(super) fn plain(tree: &Tree, id: NodeId) -> String {
     markup::plain_text(&tree.node(tree.source(id)).text)
 }
 
+/// The path to a bullet; each step is named by its first line, as on the desktop.
 pub(super) fn crumbs(tree: &Tree, id: NodeId) -> Vec<Crumb> {
-    tree.ancestors(id).into_iter().map(|a| Crumb { id: a.to_string(), text: plain(tree, a) }).collect()
+    tree.ancestors(id)
+        .into_iter()
+        .map(|a| Crumb { id: a.to_string(), text: plain(tree, a).lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string() })
+        .collect()
 }
 
 pub(super) fn bullet_view(tree: &Tree, id: NodeId) -> BulletView {

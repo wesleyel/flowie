@@ -59,7 +59,9 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     // Editing
     b!("newline", "editing", "enter", E, || BindingTarget::simple("edit.newline")),
     b!("newline", "editing", "enter", S, || BindingTarget::simple("edit.newline")),
-    b!("note", "editing", "shift-enter", E, || BindingTarget::simple("edit.note")),
+    // Shift-Enter is a line break everywhere, as in most editors, so the note moves to ⌥Enter.
+    b!("line-break", "editing", "shift-enter", E, || BindingTarget::simple("edit.line_break")),
+    b!("note", "editing", "alt-enter", E, || BindingTarget::simple("edit.note")),
     b!("indent", "editing", "tab", O, || BindingTarget::simple("edit.indent")),
     b!("outdent", "editing", "shift-tab", O, || BindingTarget::simple("edit.outdent")),
     b!("backspace", "editing", "backspace", O, || BindingTarget::simple("edit.backspace")),

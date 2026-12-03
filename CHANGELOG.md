@@ -21,6 +21,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Math and mirror shortcuts (macOS)**: inline math is now ⌃⌘M and Mirror… is ⌘⌥⇧M, so ⌘M minimizes the window again (Window → Minimize shows it) and ⌘⌥M is left to macOS. Windows and Linux keep Ctrl+M and Alt+M.
 - **Theme swatches**: each theme in Settings → Appearance now shows a dot split diagonally into its background and accent color, so light and dark themes with the same accent tell apart at a glance.
 - **New built-in themes**: Catppuccin Latte, Gruvbox Light, Catppuccin Mocha and Tokyo Night join Flowie Light and Flowie Dark, plus a light and a dark High Contrast theme whose text meets WCAG AAA. Paper, Midnight and Black are gone; if you used one, Flowie switches to Flowie Light or Flowie Dark.
+- **Shift-Enter is a line break**: Shift-Enter now starts a new line inside a bullet or its note, everywhere. Notes open and close with ⌥Enter (Alt+Enter on Windows and Linux). The path, links and the window title show a bullet's first line, and Markdown export keeps the extra lines inside the list item.
 
 ### Fixed
 

@@ -493,6 +493,7 @@
   },
   "shortcut": {
     "newline": "新条目 / 拆分",
+    "line-break": "换行",
     "note": "编辑备注",
     "indent": "缩进",
     "outdent": "取消缩进",

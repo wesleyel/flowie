@@ -3,7 +3,7 @@
   - # Getting started
     - [ ] Click at the end of this line and press Enter to add a bullet; Tab indents, Shift-Tab outdents
     - [ ] Press Shift-Enter to write a note under a bullet
-      Like this one. Notes hold longer text; Shift-Enter again goes back to the bullet.
+      Like this one. Notes hold longer text; Shift-Enter again goes back to the bullet, and Enter on an empty last line starts the next one.
     - [ ] Press {{key:complete}} to tick off a to-do, like this one
     - [ ] Click a bullet's dot to zoom into it: every bullet is a page. Press {{key:zoom-out}} or click the path at the top to go back
     - [ ] Press {{key:collapse}} / {{key:expand}} to collapse and expand — "Examples" below keeps three pages folded away

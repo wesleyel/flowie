@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Added
 
 - **Duplicate with ⌘D** (Ctrl+D on Windows and Linux): duplicates the selected bullets, or the one you are editing, right below themselves; it is also in the Outline menu.
+- **Leave a note with Enter**: in a note, pressing Enter again on an empty last line removes that line and starts the next bullet, as Enter at the end of the bullet would.
 
 ### Changed
 

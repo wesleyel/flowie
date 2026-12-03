@@ -81,6 +81,41 @@ pub fn enter_with(tree: &mut Tree, id: NodeId, sel: Range<usize>, zoom: NodeId, 
     Caret { node, offset }
 }
 
+/// Return in row `id`'s note with the caret at byte `at` (nothing selected), on the page at
+/// `zoom`. Inside a note Return inserts a line break, so a second Return on the empty last
+/// line leaves the note: that empty line goes, and a new row follows as Return at the end of
+/// the row's text would make it (a first child of an expanded parent, else a sibling below;
+/// a new first child in the page's title; a plain bullet after a mirror). Returns where the
+/// caret goes, or `None` when the caret isn't at the end of a note ending in a line break, and
+/// Return should insert one.
+pub fn note_enter(tree: &mut Tree, id: NodeId, at: usize, zoom: NodeId) -> Option<Caret> {
+    let src = tree.source(id);
+    let note = tree.node(src).note.clone();
+    if at != note.len() {
+        return None;
+    }
+    let head = note.strip_suffix('\n')?;
+    tree.set_note(src, head);
+    if id == zoom || tree.node(id).mirror != ROOT {
+        let len = tree.node(src).text.len();
+        return Some(enter_with(tree, id, len..len, zoom, ParagraphEnter::Split));
+    }
+    // What `Tree::split` does at the end of the text, except that an empty to-do, numbered
+    // item or paragraph keeps its kind: the Return was for the note, not for the row.
+    let new = if tree.has_children(id) && !tree.node(id).collapsed {
+        let first = tree.node(tree.children(id)[0]).kind;
+        let child = tree.create_at(id, 0, "");
+        tree.set_kind(child, first.list_kind());
+        child
+    } else {
+        let kind = tree.node(id).kind;
+        let sibling = tree.create_after(id, "");
+        tree.set_kind(sibling, kind.list_kind());
+        sibling
+    };
+    Some(Caret { node: new, offset: 0 })
+}
+
 /// Backspace with the caret at the very start of row `id`'s text (nothing selected), on the
 /// page at `zoom`; `prev` is the row shown above it. Returns where the caret goes, or `None`
 /// when nothing changes.
@@ -170,6 +205,13 @@ impl Workspace {
         after
     }
 
+    /// [`note_enter`], as one undo step when something changed.
+    pub fn note_enter(&mut self, id: NodeId, at: usize, zoom: NodeId) -> Option<Caret> {
+        let after = note_enter(&mut self.tree, id, at, zoom)?;
+        self.commit_with_imports(None, Some(after), None);
+        Some(after)
+    }
+
     /// [`backspace_at_start`], as one undo step when something changed.
     pub fn backspace_at_start(&mut self, id: NodeId, prev: Option<NodeId>, zoom: NodeId) -> Option<Caret> {
         let after = backspace_at_start(&mut self.tree, id, prev, zoom)?;
@@ -218,6 +260,52 @@ mod tests {
         assert_eq!(page(&ws.tree, ROOT), "hello world");
         assert!(ws.redo().is_some());
         assert_eq!(page(&ws.tree, ROOT), "hello\n world");
+    }
+
+    #[test]
+    fn return_on_the_empty_last_line_of_a_note_adds_the_next_row() {
+        let mut ws = ws();
+        let a = ws.tree.create_at(ROOT, 0, "a");
+        let b = ws.tree.create_at(ROOT, 1, "b");
+        ws.tree.set_note(a, "first\n");
+        ws.tree.set_note(b, "line");
+        ws.commit_with_imports(None, None, None);
+        // Not at the end, or no empty last line: Return is a line break.
+        assert_eq!(ws.note_enter(a, 2, ROOT), None);
+        assert_eq!(ws.note_enter(b, 4, ROOT), None);
+        assert_eq!(ws.tree.node(b).note, "line");
+        let caret = ws.note_enter(a, "first\n".len(), ROOT).unwrap();
+        assert_eq!(caret.offset, 0);
+        assert_eq!(ws.tree.node(a).note, "first", "the empty line goes");
+        assert_eq!(page(&ws.tree, ROOT), "a\n\nb");
+        assert_eq!(ws.tree.children(ROOT)[1], caret.node);
+        assert!(ws.undo().is_some());
+        assert_eq!(ws.tree.node(a).note, "first\n");
+        assert_eq!(page(&ws.tree, ROOT), "a\nb", "one step undoes both");
+    }
+
+    #[test]
+    fn return_leaving_a_note_follows_the_row() {
+        let mut tree = Tree::new();
+        let parent = tree.create_at(ROOT, 0, "parent");
+        let child = tree.create_at(parent, 0, "child");
+        tree.set_note(parent, "\n");
+        // An expanded parent gets a first child, like Return at the end of its text.
+        let caret = note_enter(&mut tree, parent, 1, ROOT).unwrap();
+        assert_eq!(tree.children(parent), &[caret.node, child]);
+        assert_eq!(tree.node(parent).note, "");
+        // An empty to-do keeps its kind and gets a new to-do below.
+        let todo = tree.create_at(ROOT, 1, "");
+        tree.set_kind(todo, BlockKind::Todo);
+        tree.set_note(todo, "x\n");
+        let caret = note_enter(&mut tree, todo, 2, ROOT).unwrap();
+        assert_eq!(tree.node(todo).kind, BlockKind::Todo);
+        assert_eq!(tree.node(caret.node).kind, BlockKind::Todo);
+        assert_eq!(tree.children(ROOT)[2], caret.node);
+        // In the page's title: a new first child.
+        tree.set_note(parent, "\n");
+        let caret = note_enter(&mut tree, parent, 1, parent).unwrap();
+        assert_eq!(tree.children(parent)[0], caret.node);
     }
 
     #[test]

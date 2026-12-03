@@ -59,7 +59,20 @@ impl NodePage {
                 self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
                 self.commit_structure(before, false, cx);
             }
-            Some((Target::Note(_), sel)) => self.replace_edit_text(sel, "\n", false, cx),
+            Some((Target::Note(id), sel)) => {
+                let before = self.caret();
+                let zoom = self.zoom;
+                let left = sel
+                    .is_empty()
+                    .then(|| self.session.update(cx, |s, _| flowie_doc::keys::note_enter(&mut s.ws.tree, id, sel.start, zoom)));
+                match left.flatten() {
+                    Some(caret) => {
+                        self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
+                        self.commit_structure(before, false, cx);
+                    }
+                    None => self.replace_edit_text(sel, "\n", false, cx),
+                }
+            }
             None => self.enter_from_idle(window, cx),
         }
     }

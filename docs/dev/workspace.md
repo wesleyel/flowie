@@ -63,4 +63,4 @@ Per-target code sits behind one `#[cfg]` at module level: the parent declares `#
 - `scripts/`: build, packaging and check scripts.
 - `appstore/`: App Store metadata and packaging config.
 - `website/`: the GitHub Pages site.
-- `wiki/`: local clone of the roadmap wiki, never committed ([Roadmap Wiki](wiki.md)).
+- `wiki/`: local clone of the todo wiki, never committed ([Todo Wiki](wiki.md)).

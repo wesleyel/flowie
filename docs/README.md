@@ -21,4 +21,4 @@ Documentation is organized into **User Guides** (using Flowie, syncing, and MCP)
 | [iCloud Sync Internals](dev/icloud.md) | CloudKit container, record types, image files, and deploying schema changes |
 | [Versioning & Compatibility](dev/versioning.md) | SemVer rules, SQLite format migrations and backups, share packages, sync wire protocol, and MCP compatibility |
 | [Translating Flowie](dev/translations.md) | Desktop JSON locales, iOS string catalogs, and translation checks |
-| [Roadmap Wiki](dev/wiki.md) | Local `wiki/` clone setup (`scripts/setup-wiki.sh`), directory layout, and the `to` task CLI |
+| [Todo Wiki](dev/wiki.md) | The maintainer's todo list: local `wiki/` clone (`scripts/setup-wiki.sh`) and the `to` task CLI |

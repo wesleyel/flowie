@@ -1,5 +1,5 @@
 #!/bin/sh
-# Bootstrap the local roadmap wiki (`wiki/`) and the `to` CLI on a fresh clone.
+# Bootstrap the local todo wiki (`wiki/`) and the `to` CLI on a fresh clone.
 # Safe to run repeatedly (idempotent): clones `wesleyel/flowie.wiki.git` using
 # the same protocol (SSH/HTTPS) as `origin`, updates git excludes, writes `.to`,
 # and installs `to` when missing or lacking `to scopes`.

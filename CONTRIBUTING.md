@@ -1,6 +1,6 @@
 # Contributing to Flowie
 
-Bug reports, ideas and pull requests are welcome. Bring ideas to [Discussions](https://github.com/wesleyel/flowie/discussions); planned work is in the maintainer's [roadmap wiki](https://github.com/wesleyel/flowie/wiki) (in Chinese).
+Bug reports, ideas and pull requests are welcome. Bring ideas to [Discussions](https://github.com/wesleyel/flowie/discussions); planned work is in the maintainer's [todo list](https://github.com/wesleyel/flowie/wiki) (in Chinese).
 
 ## Before you open a pull request
 

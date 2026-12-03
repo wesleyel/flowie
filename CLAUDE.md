@@ -21,7 +21,7 @@ cargo test --workspace --locked
 cargo check -p flowie-core -p flowie-sync --no-default-features --target wasm32-unknown-unknown
 scripts/check-formats.sh                        # SQLite format snapshot & upsert checks
 scripts/release-notes.sh --check                # verify CHANGELOG.md and CHANGELOG.zh-CN.md match
-scripts/setup-wiki.sh                           # bootstrap local wiki/ clone, .to, excludes, and `to` CLI
+scripts/setup-wiki.sh                           # bootstrap local wiki/ clone (todo list), .to, excludes, and `to` CLI
 ```
 
 Debug env vars: `FLOWIE_DB`, `FLOWIE_THEME`, `FLOWIE_WINDOW_SIZE`, `FLOWIE_SHOT_*` (screenshots).
@@ -51,23 +51,22 @@ and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publ
 - **Docs scope**: `README.md`, `README.zh-CN.md`, `website/`, `llms.txt`, and App Store copy cover
   core features only (never add UX polish there). Area-specific docs live in `docs/`; fix wording
   that a change makes wrong.
-- **Feature requests**: clarify the requirement and record it in the wiki ([docs/dev/wiki.md](docs/dev/wiki.md));
-  do not implement it unless asked.
+- **Feature requests**: clarify the requirement and record it as one line in the wiki's `TODO.md`
+  ([docs/dev/wiki.md](docs/dev/wiki.md)); do not implement it unless asked.
 - **Architecture**: keep a feature's state, actions, and rendering together, and avoid GPUI
-  dependencies in new editing logic where possible (see [docs/dev/workspace.md](docs/dev/workspace.md) and
-  the wiki's `iOS-Cross-Platform`).
+  dependencies in new editing logic where possible (see [docs/dev/workspace.md](docs/dev/workspace.md)).
 
-## Backlog and wiki
+## Todo wiki
 
-The backlog and long-term design notes live in the [GitHub wiki](https://github.com/wesleyel/flowie/wiki),
-the only source of truth for them. `wiki/` is a local clone of that wiki (branch `master`, hidden
-from this repo via `.git/info/exclude` along with `.to`): edit, commit, and push inside `wiki/`,
-never add it here.
+The todo list lives in the [GitHub wiki](https://github.com/wesleyel/flowie/wiki): one `TODO.md` with
+`Now` / `Next` / `Later` sections, plus `Home.md`, and nothing else. `wiki/` is its local clone
+(branch `master`, hidden from this repo via `.git/info/exclude` along with `.to`): edit, commit, and
+push inside `wiki/`, never add it here. Bootstrap with `scripts/setup-wiki.sh`, then use `to`
+(`to open`, `to add`, `to done`, `to prune`). Keep each task to one line, delete it once done, and
+add no other pages; design notes belong in code comments or `docs/`.
 
-Bootstrap on a fresh clone with `scripts/setup-wiki.sh`, then manage boards via `to` (`to open`,
-`to ls`, `to add`, `to edit`, `to done`, etc.). See [docs/dev/wiki.md](docs/dev/wiki.md) for setup details,
-`to` CLI usage, directory sharding, `_private/`, page/citation conventions (`wiki: Page-Name §n`),
-and long-term design summaries.
+Never cite the wiki (pages, sections, or task numbers) in code, comments, or commit messages.
+See [docs/dev/wiki.md](docs/dev/wiki.md).
 
 ## Docs
 
@@ -81,5 +80,5 @@ and long-term design summaries.
 - [docs/dev/icloud.md](docs/dev/icloud.md) — CloudKit schema, image `Blob` records, schema deployment
 - [docs/dev/versioning.md](docs/dev/versioning.md) — SemVer, SQLite migrations, package/wire/MCP compatibility
 - [docs/dev/translations.md](docs/dev/translations.md) — UI localization and translation checks
-- [docs/dev/wiki.md](docs/dev/wiki.md) — roadmap wiki setup (`scripts/setup-wiki.sh`), `to` workflow, conventions
+- [docs/dev/wiki.md](docs/dev/wiki.md) — todo wiki setup (`scripts/setup-wiki.sh`), `to` workflow, conventions
 - [CONTRIBUTING.md](CONTRIBUTING.md) — contributor workflow and licensing

@@ -146,6 +146,7 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     b!("mirror", "outline", mac "cmd-alt-m", other "alt-m", O, || BindingTarget::simple("outline.mirror")),
     b!("link-to", "outline", primary "shift-k", E, || BindingTarget::simple("format.link_to_bullet")),
     b!("delete-bullet", "outline", primary "shift-backspace", O, || BindingTarget::simple("outline.delete")),
+    b!("duplicate", "outline", primary "d", O, || BindingTarget::simple("outline.duplicate")),
     b!("toggle-completed", "outline", primary "o", O, || BindingTarget::simple("outline.toggle_completed")),
     b!("content-width", "outline", mac "cmd-ctrl-w", other "alt-w", O, || BindingTarget::simple("outline.content_width")),
     // Navigation
@@ -651,6 +652,7 @@ fn app_menus_for(os: Os) -> Vec<AppMenu> {
                 menu_item(t!("menu.outline.move_up"), Some("move-up"), || BindingTarget::simple("outline.move_up")),
                 menu_item(t!("menu.outline.move_down"), Some("move-down"), || BindingTarget::simple("outline.move_down")),
                 menu_item(t!("menu.outline.delete"), Some("delete-bullet"), || BindingTarget::simple("outline.delete")),
+                menu_item(t!("menu.outline.duplicate"), Some("duplicate"), || BindingTarget::simple("outline.duplicate")),
                 menu_item(t!("menu.outline.move_to"), Some("move-to"), || BindingTarget::simple("outline.move_to")),
                 menu_item(t!("menu.outline.mirror"), Some("mirror"), || BindingTarget::simple("outline.mirror")),
                 AppMenuItem::Separator,

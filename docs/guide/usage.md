@@ -27,6 +27,7 @@ Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys
 | ⌘⇧K or `[[` | Link to another bullet, or to a new page on Home (backlinks show at the bottom of its page) |
 | ⌘⇧↑ / ⌘⇧↓ | Move bullet |
 | ⌘⇧Backspace | Delete bullet (kept in Trash for 30 days) |
+| ⌘D | Duplicate the bullet (with its children) right below |
 | Esc | Select whole bullets; Shift-↑/↓ or dragging across rows extends |
 | Home / End (macOS also ⌘← / ⌘→, ⌃A / ⌃E) | Jump to line start / end (Shift extends selection) |
 | PgUp / PgDn (Shift extends selection) | Scroll or jump by one page |

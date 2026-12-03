@@ -659,6 +659,7 @@ impl Page for NodePage {
             "outline.move_up" => self.move_up(cx),
             "outline.move_down" => self.move_down(cx),
             "outline.delete" => self.delete_node(cx),
+            "outline.duplicate" => self.duplicate_nodes(cx),
             "nav.zoom_in" => self.zoom_in(window, cx),
             "nav.zoom_out" => self.zoom_out(window, cx),
             "nav.scroll_top" => self.scroll_to_top(cx),

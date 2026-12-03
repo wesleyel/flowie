@@ -285,6 +285,29 @@ impl NodePage {
         self.commit_structure(before, false, cx);
     }
 
+    /// Duplicates the selected bullets (or the edited one) right below themselves, children
+    /// included, and moves the selection or the caret onto the copies.
+    pub fn duplicate_nodes(&mut self, cx: &mut Context<Self>) {
+        let before = self.caret();
+        let zoom = self.zoom;
+        let selecting = self.block.is_some();
+        let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
+        if ids.is_empty() {
+            return;
+        }
+        let offset = self.edit.as_ref().filter(|e| matches!(e.target, Target::Text(_))).map_or(0, |e| e.sel.start);
+        let copies = self.session.update(cx, |s, _| duplicate_in(&mut s.ws.tree, &ids));
+        let (Some(&first), Some(&last)) = (copies.first(), copies.last()) else { return };
+        if selecting {
+            self.set_block_only(Some(super::BlockSel { anchor: first, head: last }), cx);
+        } else {
+            let len = self.session.read(cx).ws.tree.node(self.session.read(cx).ws.tree.source(last)).text.len();
+            self.set_edit_only(Some(Edit::new(Target::Text(last), offset.min(len))), cx);
+        }
+        self.commit_structure(before, false, cx);
+        cx.emit(PageEvent::Toast(t!("toast.duplicated", count = copies.len())));
+    }
+
     pub fn update_drop(&mut self, over: NodeId, bounds: Bounds<Pixels>, pos: gpui::Point<Pixels>, dragged: NodeId, cx: &mut Context<Self>) {
         let Some(ix) = self.row_index(over) else { return };
         let below_half = pos.y > bounds.center().y;
@@ -326,4 +349,20 @@ impl NodePage {
         }
         cx.notify();
     }
+}
+
+/// Inserts a copy of each of `ids` (with its children) right after it. Returns the copies'
+/// roots, in the order of `ids`.
+pub fn duplicate_in(tree: &mut flowie_core::Tree, ids: &[NodeId]) -> Vec<NodeId> {
+    let mut copies = Vec::with_capacity(ids.len());
+    for &id in ids {
+        if !tree.contains(id) {
+            continue;
+        }
+        let parent = tree.parent(id);
+        let index = tree.index_in_parent(id) + 1;
+        let items = tree.to_items(&[id]);
+        copies.extend(tree.insert_items(parent, index, &items).first().copied());
+    }
+    copies
 }

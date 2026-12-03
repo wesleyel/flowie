@@ -185,17 +185,11 @@ impl AppShell {
                 }
             }
             ContextMenuEvent::Duplicate(ids) => {
-                let count = ids.len();
-                sess.update(cx, |s, cx| {
-                    let mut last = None;
-                    for id in ids {
-                        let parent = s.ws.tree.parent(id);
-                        let index = s.ws.tree.index_in_parent(id) + 1;
-                        let items = s.ws.tree.to_items(&[id]);
-                        let new_ids = s.ws.tree.insert_items(parent, index, &items);
-                        last = new_ids.first().copied().or(last);
-                    }
+                let count = sess.update(cx, |s, cx| {
+                    let copies = crate::pages::node_page::structure::duplicate_in(&mut s.ws.tree, &ids);
+                    let last = copies.last().copied();
                     s.commit_structure(None, last.map(|node| Caret { node, offset: 0 }), None, false, true, cx);
+                    copies.len()
                 });
                 if count > 0 {
                     self.show_toast(t!("toast.duplicated", count = count), cx);

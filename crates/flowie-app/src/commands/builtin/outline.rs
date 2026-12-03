@@ -91,6 +91,16 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         Some("Outline"),
         Some("trash-2")
     );
+    page_cmd!(
+        reg,
+        "outline.duplicate",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::SingleAction,
+        "menu.outline.duplicate",
+        Some("Outline"),
+        Some("plus")
+    );
 
     reg.register(CommandSpec {
         id: CommandId::new("outline.move_to"),

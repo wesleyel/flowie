@@ -181,7 +181,7 @@ impl AppShell {
                     let title = markup::plain_text(&node.text);
                     let link = if title.is_empty() { format!("[[{src}]]") } else { format!("[{}](#{src})", title.trim()) };
                     platform::host(cx).write_clipboard(ClipboardItem::new_string(link), cx);
-                    self.show_toast(t!("toast.link_copied").to_string(), cx);
+                    self.show_toast(t!("toast.link_copied", count = 1), cx);
                 }
             }
             ContextMenuEvent::Duplicate(ids) => {

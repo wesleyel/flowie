@@ -1,9 +1,9 @@
 // swift-tools-version:5.9
 // FlowieKit: what Flowie's Apple apps share, over flowie-ffi (the Rust core through UniFFI).
-// - FlowieCloudKit: CloudKit sync through CKSyncEngine (wiki: Per-Node-Sync §5.2), over a host
+// - FlowieCloudKit: CloudKit sync through CKSyncEngine, over a host
 //   protocol: flowie-ffi's outline on iOS (FlowieUI), flowie-cloudkit's bridge on the Mac.
 // - FlowieInbox: the share extension's inbox of shares for the app to import (no Rust).
-// - FlowieUI: the iOS app's SwiftUI layer (ios-cross-platform.md §4): the outline as pages of
+// - FlowieUI: the iOS app's SwiftUI layer: the outline as pages of
 //   bullets, editing, and sync with a self-hosted server. It builds for macOS too, so it can be
 //   compiled and checked without Xcode; the iOS app target adds only its shell.
 // The generated bindings (FlowieFFI and its C module) come from scripts/apple-package-check.sh,

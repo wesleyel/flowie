@@ -674,7 +674,7 @@ fn rows_inside_a_mirror_show_and_edit_their_source() {
 }
 
 /// How long reading a page takes on a big outline (20 000 rows), for deciding whether rows
-/// should be read lazily (wiki: iOS-Cross-Platform §4.2). Run with `cargo test --release -p
+/// should be read lazily. Run with `cargo test --release -p
 /// flowie-ffi -- --ignored --nocapture page_timing`.
 #[test]
 #[ignore]

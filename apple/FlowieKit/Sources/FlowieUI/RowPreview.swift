@@ -2,7 +2,7 @@
 import UIKit
 import FlowieFFI
 
-/// The long-press menu's preview of a bullet (§4.4): its text and the first rows under it,
+/// The long-press menu's preview of a bullet: its text and the first rows under it,
 /// indented as on its page, read-only. Tapping it opens the bullet (the menu's Zoom In).
 final class RowPreviewController: UIViewController {
     /// How many rows under the bullet it shows.

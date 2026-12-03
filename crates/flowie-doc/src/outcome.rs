@@ -1,5 +1,5 @@
 //! What an edit changed, for a view that keeps its rows and updates only what changed (the
-//! native apps; wiki: iOS-Cross-Platform §3.2, §4.2). Read from the changes each commit, undo
+//! native apps). Read from the changes each commit, undo
 //! and redo records, so it needs nothing from the edit itself but where the caret goes.
 
 use std::collections::HashSet;

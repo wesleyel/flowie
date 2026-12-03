@@ -1,4 +1,4 @@
-// Quick capture (wiki: iOS-Cross-Platform §2.1, §5): "Add to Today's Journal" for Shortcuts and
+// Quick capture: "Add to Today's Journal" for Shortcuts and
 // Siri, and the home-screen quick action. Both run in the app, which alone writes the outline.
 import AppIntents
 import FlowieUI

@@ -249,7 +249,7 @@ func checkShell(_ docs: OutlineStore, home: PageModel) throws {
     print("Shell check: ok")
 }
 
-/// The launch rule (wiki: iOS-Cross-Platform §4.3), for each window's history (Sliding-Panes §1).
+/// The launch rule, for each window's history.
 func checkLaunchRule() {
     let defaults = UserDefaults(suiteName: "flowie-launch-check-\(UUID().uuidString)")!
     LaunchMemory.defaults = defaults
@@ -282,7 +282,7 @@ func checkLaunchRule() {
     print("Launch rule check: ok")
 }
 
-/// A window's history (wiki: Sliding-Panes §1): the desktop's Back and Forward, opening from
+/// A window's history: the desktop's Back and Forward, opening from
 /// either pane, the journal's days replacing their entry, and pages since deleted left out.
 func checkPageHistory() {
     let a = PageRef.bullet("a"), b = PageRef.bullet("b"), c = PageRef.bullet("c"), d = PageRef.bullet("d")
@@ -341,7 +341,7 @@ func checkPageHistory() {
     print("Page history check: ok")
 }
 
-/// Where the panes go (wiki: Sliding-Panes §1): one page fills the window, and narrows into
+/// Where the panes go: one page fills the window, and narrows into
 /// the left pane as the next comes in; a swipe goes part of the way.
 func checkPaneLayout() {
     let two = PaneLayout(width: 1000, twoUp: true)
@@ -394,7 +394,7 @@ func checkLocation() throws {
     print("Outline location check: ok")
 }
 
-/// Rows not being edited show their markup rendered (§2.3): syntax hidden, long addresses cut
+/// Rows not being edited show their markup rendered: syntax hidden, long addresses cut
 /// in the middle, and a tap's place mapped back to the stored text; notes save as one step.
 @MainActor
 func checkRendering() throws {

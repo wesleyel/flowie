@@ -2,7 +2,7 @@
 import UIKit
 import FlowieFFI
 
-// Rendering rows that aren't being edited (wiki: iOS-Cross-Platform §2.3): markup as attributed
+// Rendering rows that aren't being edited: markup as attributed
 // text, image thumbnails, and the sheets a row opens (its note, its picture).
 
 /// The colors markup shows in, as the desktop's theme has them (`flowie-ui/src/ui/theme.rs`),
@@ -77,7 +77,7 @@ extension RenderedText {
                 attributes[.font] = mono
                 attributes[.backgroundColor] = MarkupColors.codeBackground
             case .math:
-                // Not rendered on iOS (§2.2): the source, tinted, in monospace.
+                // Not rendered on iOS: the source, tinted, in monospace.
                 attributes[.font] = mono
                 attributes[.foregroundColor] = UIColor.tintColor
                 attributes[.backgroundColor] = MarkupColors.codeBackground
@@ -196,7 +196,7 @@ final class ImageViewer: UIViewController, UIScrollViewDelegate {
     }
 }
 
-/// A bullet's note in a sheet (§2.1): read it, edit it. What changed is saved when the sheet
+/// A bullet's note in a sheet: read it, edit it. What changed is saved when the sheet
 /// closes, as one undo step.
 final class NoteSheet: UIViewController, UIAdaptivePresentationControllerDelegate {
     private var original: String

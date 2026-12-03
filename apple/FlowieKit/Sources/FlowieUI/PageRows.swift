@@ -3,9 +3,9 @@ import Foundation
 
 extension Outline {
     /// The rows of the page at `root` (nil: Home), as `page(root:)` has them, read from
-    /// `pagePacked(root:)`'s bytes: UniFFI reads a list of rows field by field, which took
-    /// 45–75 ms for 20 000 rows on iOS, paid again by every structural edit (wiki: TODO-ios
-    /// ios:24). The format is flowie-ffi's `Outline::page_packed`.
+    /// `pagePacked(root:)`'s bytes: UniFFI reads a list of rows field by field, which took 45–75 ms
+    /// for 20 000 rows on iOS, paid again by every structural edit. The format is flowie-ffi's
+    /// `Outline::page_packed`.
     public func pageRows(root: String?) throws -> [RowView] {
         try PackedRows.read(pagePacked(root: root))
     }

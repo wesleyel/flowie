@@ -122,16 +122,16 @@ pub struct Node {
     pub sync: NodeSync,
 }
 
-/// What sync needs to know about a node besides its fields (per-node-sync.md §3.2).
+/// What sync needs to know about a node besides its fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSync {
     /// When the node was created and each synced field last written.
     pub clocks: Clocks,
     /// The parent the node had before its last move: where the view puts it back when that
-    /// move closes a cycle (§3.4).
+    /// move closes a cycle.
     pub moved_from: NodeId,
     /// Fields written by a newer Flowie that this one doesn't know, as a JSON object (or
-    /// empty), kept so writing the node back doesn't drop them (§4.1).
+    /// empty), kept so writing the node back doesn't drop them.
     pub extra: String,
 }
 

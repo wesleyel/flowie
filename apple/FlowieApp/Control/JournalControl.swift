@@ -1,6 +1,6 @@
 // Flowie's Control Center control (also offered for the Action Button and the Lock Screen).
 // It only asks the system to run `WriteInJournal`, which runs in the app: this extension never
-// opens the outline (wiki: iOS-Cross-Platform §5).
+// opens the outline.
 import AppIntents
 import SwiftUI
 import WidgetKit

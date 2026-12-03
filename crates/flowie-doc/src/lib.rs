@@ -426,7 +426,7 @@ pub fn collect_unused_images(db: &Path) -> Vec<String> {
     store::collect_unused_images(db, std::time::Duration::from_secs(3600)).unwrap_or_default()
 }
 
-/// A new actor id for this process's writes (per-node-sync.md §3.1): random, never 0, which
+/// A new actor id for this process's writes: random, never 0, which
 /// stands for clocks derived from data saved before Flowie kept them.
 fn new_actor() -> u64 {
     let bytes = flowie_core::NodeId::random().to_bytes();

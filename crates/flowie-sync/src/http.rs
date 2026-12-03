@@ -1,5 +1,5 @@
 //! The desktop's driver for the self-hosted backend (`flowie-server`): blocking HTTP, so it
-//! runs on a plain thread beside the writer, with no async runtime (per-node-sync.md §5.1).
+//! runs on a plain thread beside the writer, with no async runtime.
 //!
 //! The protocol, shared with the server:
 //! - `POST {base}/v1/zones/{zone}/modify` with `{"saves": [Envelope]}` answers

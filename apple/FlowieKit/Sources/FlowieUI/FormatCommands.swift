@@ -2,7 +2,7 @@
 import UIKit
 import FlowieFFI
 
-/// The "Aa" format menu of the row being typed in (wiki: iOS-Cross-Platform §4.4): the keyboard
+/// The "Aa" format menu of the row being typed in: the keyboard
 /// bar's Aa button on iPhone, the shortcuts bar's on iPad, and the desktop's keys. Each command
 /// writes the desktop's markup (`toggleFormat`, from flowie-ffi: `markup::toggle_wrap` and
 /// `markup::insert_link`), so a selection is wrapped or unwrapped, and a caret gets the pair.

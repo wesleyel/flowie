@@ -102,9 +102,9 @@ public final class OutlineCloudHost: CloudSyncHost, @unchecked Sendable {
 }
 
 extension OutlineStore {
-    /// Sync through iCloud from now on, while an account is signed in (CKSyncEngine; wiki:
-    /// Per-Node-Sync §5.2). CKSyncEngine's state is kept at `stateURL`. Stops a self-hosted
-    /// server's sync: one backend at a time.
+    /// Sync through iCloud from now on, while an account is signed in (CKSyncEngine).
+    /// CKSyncEngine's state is kept at `stateURL`. Stops a self-hosted server's sync: one backend
+    /// at a time.
     public func startICloud(stateURL: URL) {
         guard #available(macOS 14.0, iOS 17.0, *) else {
             iCloud = .unavailable(.unsupported)

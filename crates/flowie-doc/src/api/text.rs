@@ -6,8 +6,8 @@ use flowie_core::{markup, NodeId};
 use super::{FormattedText, MarkupRun, RunKind, TextFormat};
 use crate::utf16;
 
-/// The markup runs of a bullet's text, for showing it formatted when it isn't being edited
-/// (wiki: iOS-Cross-Platform §2.3); the row being edited shows the text as stored.
+/// The markup runs of a bullet's text, for showing it formatted when it isn't being edited; the row
+/// being edited shows the text as stored.
 pub fn markup(text: &str) -> Vec<MarkupRun> {
     utf16::markup_runs(text)
         .map(|(range, run)| {

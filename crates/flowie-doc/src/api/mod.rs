@@ -1,9 +1,8 @@
 //! The outline as the apps outside the desktop use it: an open outline, the rows of a page, the
-//! edits, search, stars, the journal and the Trash (wiki: Web-Client §3.1, iOS-Cross-Platform
-//! §3.3). `flowie-ffi` (UniFFI, for iOS) and `flowie-wasm` (wasm-bindgen, for the browser) are
-//! thin bindings over this, so both edit the outline the same way; each adds its own sync on
-//! top of [`Outline::ws`]. Ids are 32 hex digits, as on the wire; text offsets are UTF-16 code
-//! units (what UIKit and JavaScript count).
+//! edits, search, stars, the journal and the Trash. `flowie-ffi` (UniFFI, for iOS) and
+//! `flowie-wasm` (wasm-bindgen, for the browser) are thin bindings over this, so both edit the
+//! outline the same way; each adds its own sync on top of [`Outline::ws`]. Ids are 32 hex digits,
+//! as on the wire; text offsets are UTF-16 code units (what UIKit and JavaScript count).
 
 use std::path::Path;
 
@@ -117,7 +116,7 @@ impl Outline {
 
     /// [`page`](Self::page) as one byte buffer, which Swift reads into rows far faster than
     /// UniFFI reads the list field by field: 20 000 rows took 45–75 ms that way on iOS, which
-    /// every structural edit paid (wiki: TODO-ios ios:24). Little-endian: the row count (u32),
+    /// every structural edit paid. Little-endian: the row count (u32),
     /// then per row its depth (u16), flags (u8: 1 completed, 2 collapsed, 4 has children, 8
     /// image, 16 image file), id, text, note and kind as strings (u32 byte length, UTF-8), and
     /// for an image its width and height (u32) and file path (a string, with flag 16).

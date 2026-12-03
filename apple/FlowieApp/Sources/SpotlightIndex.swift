@@ -1,4 +1,4 @@
-// The outline's pages in Spotlight (wiki: TODO-ios ios:32): bullets with children, starred
+// The outline's pages in Spotlight: bullets with children, starred
 // bullets and the journal's days, not every bullet. Kept current a while after edits and sync,
 // off the main thread, sending only the pages whose digest changed (flowie-ffi `index_pages`).
 import Combine

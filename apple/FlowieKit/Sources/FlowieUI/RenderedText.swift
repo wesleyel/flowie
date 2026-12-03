@@ -1,11 +1,11 @@
 import Foundation
 import FlowieFFI
 
-/// A bullet's text as a row shows it when it isn't being edited (wiki: iOS-Cross-Platform §2.3,
-/// §4.1): the desktop's markup runs (`markup`, from flowie-ffi) with the syntax hidden, and long
-/// web addresses cut in the middle. The row being edited shows the stored text instead. Pieces
-/// keep where they came from, so a tap on the shown text puts the caret at the same place in the
-/// stored text. Offsets are UTF-16, as UIKit and flowie-ffi count.
+/// A bullet's text as a row shows it when it isn't being edited: the desktop's markup runs
+/// (`markup`, from flowie-ffi) with the syntax hidden, and long web addresses cut in the middle.
+/// The row being edited shows the stored text instead. Pieces keep where they came from, so a tap
+/// on the shown text puts the caret at the same place in the stored text. Offsets are UTF-16, as
+/// UIKit and flowie-ffi count.
 public struct RenderedText: Equatable {
     /// A stretch of the shown text, and the stretch of the stored text it shows.
     public struct Piece: Equatable {
@@ -25,7 +25,7 @@ public struct RenderedText: Equatable {
     /// The stored text's length.
     public let storedLength: Int
 
-    /// Link labels longer than this many characters are cut in the middle (§4.1).
+    /// Link labels longer than this many characters are cut in the middle.
     public static let linkLimit = 28
 
     /// Addresses a row can hand to the system browser. Internal links navigate inside Flowie.
@@ -84,7 +84,7 @@ public struct RenderedText: Equatable {
     }
 }
 
-/// How big an image row's picture shows (§2.3): its pixel size at 2×, scaled down to at most
+/// How big an image row's picture shows: its pixel size at 2×, scaled down to at most
 /// 64pt high and the text's width, so the row's height is known before the file is read. An
 /// image of unknown size (synced without its file) gets a placeholder of the size it will have.
 public enum Thumbnail {

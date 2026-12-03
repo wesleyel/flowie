@@ -4,9 +4,9 @@ import Foundation
 import Security
 #endif
 
-/// What CloudKit sync needs from the outline: flowie-doc's `NativeSync` (wiki: Per-Node-Sync
-/// §5.2), through flowie-ffi on iOS and through flowie-cloudkit's bridge on the Mac. The
-/// outline decides what to send and merges what comes in; CKSyncEngine decides when.
+/// What CloudKit sync needs from the outline: flowie-doc's `NativeSync`, through flowie-ffi on iOS
+/// and through flowie-cloudkit's bridge on the Mac. The outline decides what to send and merges
+/// what comes in; CKSyncEngine decides when.
 public protocol CloudSyncHost: AnyObject, Sendable {
     /// Ids with something to send.
     func unsentIDs() async -> [String]
@@ -92,7 +92,7 @@ public enum CloudEvent: Sendable, Equatable {
 
 /// Sync an outline with the user's private iCloud database through CKSyncEngine, which owns
 /// scheduling, change tokens, retries, push and account changes. This only forwards its
-/// callbacks to the host (wiki: Per-Node-Sync §5.2).
+/// callbacks to the host.
 @available(macOS 14.0, iOS 17.0, *)
 public final class CloudSync: CKSyncEngineDelegate, @unchecked Sendable {
     public static let zoneName = "Outline"

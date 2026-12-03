@@ -1,6 +1,6 @@
 /// Moving between a page's rows by their place in the tree, given only each row's depth in page
 /// order: VoiceOver's 「同级」 (Siblings) and 「父级」 (Parent) rotors, and how many children a row
-/// shows (wiki: iOS-Cross-Platform §4.4).
+/// shows.
 public enum RowNavigation {
     /// The next (or previous) row at the same depth under the same parent; nil at the end of
     /// the parent's children.

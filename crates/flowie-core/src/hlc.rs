@@ -1,5 +1,4 @@
-//! Hybrid logical clocks, and the clock each synced field of a node carries
-//! (wiki: Per-Node-Sync §3.1–3.2, §4.1).
+//! Hybrid logical clocks, and the clock each synced field of a node carries.
 //!
 //! A clock is (wall milliseconds, counter, actor), compared in that order, so any two writes
 //! are ordered the same way on every device. A writer's clock never goes backwards: it
@@ -122,8 +121,8 @@ impl HlcClock {
     }
 }
 
-/// A node's synced fields, each a last-writer-wins register with its own clock
-/// (per-node-sync.md §3.2). Collapsed state and the edit time aren't synced, so they have none.
+/// A node's synced fields, each a last-writer-wins register with its own clock.
+/// Collapsed state and the edit time aren't synced, so they have none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reg {
     /// Parent and rank together, so a move is atomic.

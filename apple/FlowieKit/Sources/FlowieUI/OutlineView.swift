@@ -14,7 +14,7 @@ final class Local<Value>: ObservableObject {
 
 #if !canImport(UIKit)
 /// A page of the outline in the Mac preview: a simple list of the rows the iOS page shows
-/// (`OutlinePage`, wiki: iOS-Cross-Platform §4.1), each to tick off, edit, open as a page or
+/// (`OutlinePage`), each to tick off, edit, open as a page or
 /// delete, and a field to add one at the end.
 public struct OutlineView: View {
     @StateObject private var page: PageModel

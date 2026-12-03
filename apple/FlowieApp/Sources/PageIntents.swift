@@ -1,6 +1,6 @@
-// Pages for Shortcuts, Siri and Spotlight (wiki: TODO-ios ios:32): a page of the outline as an
+// Pages for Shortcuts, Siri and Spotlight: a page of the outline as an
 // App Entity, found with the outline's search, "Open Page" and "Search Flowie". Like quick
-// capture they run in the app, which alone opens the outline (wiki: iOS-Cross-Platform §5).
+// capture they run in the app, which alone opens the outline.
 import AppIntents
 import FlowieFFI
 import FlowieUI

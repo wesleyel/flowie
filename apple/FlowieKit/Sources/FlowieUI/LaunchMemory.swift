@@ -1,9 +1,8 @@
 import Foundation
 
-/// What the app remembers between launches, and the launch rule (wiki: iOS-Cross-Platform §4.3):
-/// each window comes back to its history of pages, scrolled as they were (wiki: Sliding-Panes
-/// §1), unless the date changed or it was away for over an hour; then it opens today's journal.
-/// A new user starts on Home.
+/// What the app remembers between launches, and the launch rule: each window comes back to its
+/// history of pages, scrolled as they were, unless the date changed or it was away for over an
+/// hour; then it opens today's journal. A new user starts on Home.
 public enum LaunchMemory {
     /// Where it is kept (tests use their own).
     public static var defaults: UserDefaults = .standard
@@ -59,9 +58,9 @@ public enum LaunchMemory {
         formatter().date(from: day)
     }
 
-    /// Where a window was: its tab (iPhone and narrow windows), its history of pages (wiki:
-    /// Sliding-Panes §1, each page with how it was scrolled and where the caret was), and whether
-    /// it was turned to one pane in landscape.
+    /// Where a window was: its tab (iPhone and narrow windows), its history of pages (each page
+    /// with how it was scrolled and where the caret was), and whether it was turned to one pane in
+    /// landscape.
     public struct Place: Codable, Equatable {
         public var tab: String
         public var history: PageHistory

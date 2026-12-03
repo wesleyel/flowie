@@ -1,4 +1,4 @@
-//! iCloud sync for the desktop app on macOS (wiki: Per-Node-Sync §5.2): CKSyncEngine, run by
+//! iCloud sync for the desktop app on macOS: CKSyncEngine, run by
 //! FlowieCloudKit (the Swift package the iOS app uses too), drives flowie-doc's
 //! [`NativeSync`] over the open [`Workspace`]. CloudKit calls in on its own threads; the
 //! questions it asks wait in a queue until the thread that owns the workspace calls

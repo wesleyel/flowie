@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import FlowieFFI
 
-/// The app's tabs (wiki: iOS-Cross-Platform §4.3), on iPhone and in narrow iPad windows.
+/// The app's tabs, on iPhone and in narrow iPad windows.
 public enum AppTab: String, Hashable, CaseIterable {
     case today, home, stars, search
 
@@ -35,7 +35,7 @@ enum HistoryKey: Hashable {
     case window
 }
 
-/// Where the shell is (wiki: Sliding-Panes): each history (a browser's Back and Forward, as the
+/// Where the shell is: each history (a browser's Back and Forward, as the
 /// desktop's), which tab shows, whether the window is wide (the sidebar instead of tabs), shows
 /// two panes, and which pane has the focus.
 @MainActor
@@ -128,7 +128,7 @@ final class Navigation: ObservableObject {
         return history.index
     }
 
-    /// Open a page from the one at `position` of a history (wiki: Sliding-Panes §1).
+    /// Open a page from the one at `position` of a history.
     func open(_ entry: PageEntry, from position: Int, in key: HistoryKey) {
         navigate(key) { $0.open(entry, from: position) }
     }
@@ -362,13 +362,13 @@ final class Navigation: ObservableObject {
         return history
     }
 
-    /// Where the window is, to remember (§4.3): its history, the tab it is in, one pane or two.
+    /// Where the window is, to remember: its history, the tab it is in, one pane or two.
     var place: LaunchMemory.Place {
         let history = remembered(key)
         return LaunchMemory.Place(tab: (wide ? AppTab(for: history.current.page) : tab).rawValue, history: history, singlePane: singlePane)
     }
 
-    /// Open what the launch rule says (§4.3), the outline checked for pages since gone.
+    /// Open what the launch rule says, the outline checked for pages since gone.
     func start(_ start: LaunchMemory.Start, store: OutlineStore) {
         switch start {
         case .new:
@@ -394,8 +394,8 @@ final class Navigation: ObservableObject {
 }
 
 /// The app's shell. On iPhone and in narrow iPad windows: Today, Home and Stars tabs, and
-/// Search at the right (§4.3), each a history of pages; settings in a sheet from Home. In wide
-/// iPad windows: one history in panes, two side by side in landscape (wiki: Sliding-Panes), and
+/// Search at the right, each a history of pages; settings in a sheet from Home. In wide
+/// iPad windows: one history in panes, two side by side in landscape, and
 /// a sidebar drawer with settings at its foot. `showsSelfHosted`: debug and TestFlight builds,
 /// which keep the self-hosted sync settings (App Store builds sync only through iCloud).
 public struct FlowieShell: View {
@@ -491,7 +491,7 @@ public struct FlowieShell: View {
             case .background:
                 LaunchMemory.leave(nav.place, window: window)
             case .active where old == .background:
-                // Back after a while, or on another day: today's journal (§4.3).
+                // Back after a while, or on another day: today's journal.
                 if case .today = LaunchMemory.start(window: window) {
                     nav.showToday()
                 }
@@ -501,7 +501,7 @@ public struct FlowieShell: View {
         }
     }
 
-    /// A capture was asked for (§5): its day, where the page puts the caret on its row.
+    /// A capture was asked for: its day, where the page puts the caret on its row.
     private func showCapture() {
         guard started.value, let capture = store.capture else { return }
         settings.value = false
@@ -516,7 +516,7 @@ public struct FlowieShell: View {
         return history.entries[min(nav.focusedPosition(key), history.entries.count - 1)].page
     }
 
-    /// A page asked for from outside (§5): shown once.
+    /// A page asked for from outside: shown once.
     private func showOpening() {
         guard started.value, let page = store.takeOpening() else { return }
         settings.value = false
@@ -537,7 +537,7 @@ public struct FlowieShell: View {
     }
 }
 
-/// Handoff of the page shown (wiki: TODO-ios ios:32): an iPhone or iPad signed in to the same
+/// Handoff of the page shown: an iPhone or iPad signed in to the same
 /// iCloud account opens it. The activity names the page (`PageRef`, as JSON) and, for a bullet's
 /// page, its id as the desktop's links do (`flowie:<id>`), so a Mac app could take it too.
 enum PageActivity {
@@ -574,8 +574,8 @@ enum PageActivity {
         activity.needsSave = true
     }
 
-    /// An activity that opens `page` in a new window of its own, its history starting there
-    /// (wiki: Sliding-Panes §6): Open in New Window, or a bullet dragged to the screen's edge.
+    /// An activity that opens `page` in a new window of its own, its history starting there: Open
+    /// in New Window, or a bullet dragged to the screen's edge.
     static func newWindow(_ page: PageRef, title: String) -> NSUserActivity {
         let activity = NSUserActivity(activityType: type)
         fill(activity, page: page, title: title)
@@ -614,12 +614,12 @@ enum PageActivity {
     }
 }
 
-/// A history's pages side by side (wiki: Sliding-Panes §3): the current page, and the one before
+/// A history's pages side by side: the current page, and the one before
 /// it on the left when the window is wide, landscape and at least 1000pt across. A history of
 /// one page fills the window; in landscape it narrows into the left pane as a second page comes
-/// in, and widens back when the history is down to one again (§1). Pages on either side of
+/// in, and widens back when the history is down to one again. Pages on either side of
 /// those on screen are kept ready (off screen), so Back and Forward slide them in, and a
-/// sideways swipe drags them along (§2): let go past half a pane, or quickly, and it goes; at
+/// sideways swipe drags them along: let go past half a pane, or quickly, and it goes; at
 /// the ends of the history the pages pull like a rubber band, and a swipe right at the start
 /// brings out the sidebar.
 struct PagesView: View {
@@ -753,7 +753,7 @@ struct PagesView: View {
         nav.forward()
     }
 
-    /// Two panes only in iPad landscape: wider than tall and at least 1000pt (§3).
+    /// Two panes only in iPad landscape: wider than tall and at least 1000pt.
     private func updateSplit(_ size: CGSize) {
         guard key == .window else { return }
         let can = size.width > size.height && size.width >= 1000
@@ -815,8 +815,8 @@ struct PaneContent: View {
     }
 }
 
-/// Back and Forward at the top left, each listing the history its way when held, as in Safari
-/// (wiki: Sliding-Panes §4): for those who don't swipe.
+/// Back and Forward at the top left, each listing the history its way when held, as in Safari: for
+/// those who don't swipe.
 struct HistoryButtons: ToolbarContent {
     let nav: Navigation
     let history: PageHistory
@@ -864,7 +864,7 @@ struct HistoryButtons: ToolbarContent {
     }
 }
 
-/// The sidebar drawer of wide windows (wiki: Sliding-Panes §3): Today, Home, Search, each
+/// The sidebar drawer of wide windows: Today, Home, Search, each
 /// starred page and the saved searches, opened as a new page; settings at its foot. It slides
 /// in over the pages from the left, which dim; a tap on them puts it away.
 struct Sidebar: View {
@@ -986,7 +986,7 @@ public struct FlowieCommands: Commands {
 
 // MARK: Pages
 
-/// A page of the outline with its title, the path to it, and its "…" menu (§4.3, §4.4). Top
+/// A page of the outline with its title, the path to it, and its "…" menu. Top
 /// pages of the tabs (Today, Home) have large titles; others a small one, the bullet's text,
 /// with the path to it below, cut in the middle: a menu of the pages above it, each opened in
 /// this pane when chosen (the breadcrumbs).
@@ -1163,7 +1163,7 @@ struct PageScreen: View {
                 if let problem = store.problem {
                     Text(problem).font(.footnote).foregroundStyle(.red).padding(8)
                 } else if store.fetchingFirst && (top || page.kind == .home) {
-                    // A new install of someone with a Mac: their outline is on its way (§4.3).
+                    // A new install of someone with a Mac: their outline is on its way.
                     HStack(spacing: 8) {
                         ProgressView()
                         Text("Syncing your outline from iCloud…")
@@ -1365,7 +1365,7 @@ private final class InlineTitleControl: UIButton {
 }
 
 /// The breadcrumbs of a bullet's page: its title is a menu of the pages above it, each shown in
-/// place in the same pane when chosen (wiki: Sliding-Panes §3), its row there pointed out.
+/// place in the same pane when chosen, its row there pointed out.
 private struct Breadcrumbs: ViewModifier {
     let info: BulletView?
     let store: OutlineStore
@@ -1468,7 +1468,7 @@ struct PageMenu: View {
                     Label(NSLocalizedString("Hide Completed", comment: "Menu item"), systemImage: store.hideCompleted ? "eye.slash" : "checklist")
                 }
                 if nav.wide && nav.canSplit {
-                    // Landscape only: portrait has one pane anyway (wiki: Sliding-Panes §3).
+                    // Landscape only: portrait has one pane anyway.
                     Toggle(isOn: Binding(get: { !nav.singlePane }, set: { two in withAnimation(.snappy) { nav.singlePane = !two } })) {
                         Label(NSLocalizedString("Two Panes", comment: "Page menu toggle: the page before shows beside the current one (iPad landscape)"), systemImage: nav.singlePane ? "rectangle.split.2x1" : "rectangle.split.2x1.fill")
                     }
@@ -1792,7 +1792,7 @@ struct StarsScreen: View {
                         .foregroundStyle(.primary)
                         // The left pane: the star that opened the right one.
                         .listRowBackground(slot.highlight == bullet.id ? Color.accentColor.opacity(0.15) : nil)
-                        // Sideways swipes go back and forward (wiki: Sliding-Panes §2): Unstar is
+                        // Sideways swipes go back and forward: Unstar is
                         // in the menu held open.
                         .contextMenu {
                             Button(NSLocalizedString("Unstar", comment: "Menu item"), systemImage: "star.slash") {
@@ -1902,7 +1902,7 @@ struct MoveTarget {
     let id: String?
 }
 
-/// Move To (§2.1): find where a bullet goes, by name, as the desktop's palette finds bullets.
+/// Move To: find where a bullet goes, by name, as the desktop's palette finds bullets.
 struct MoveToPicker: View {
     @ObservedObject var store: OutlineStore
     let moving: RowView
@@ -1952,7 +1952,7 @@ struct MoveToPicker: View {
 
 // MARK: Settings
 
-/// Settings, in a sheet from Home (§4.4): sync, Recently Deleted, appearance, about.
+/// Settings, in a sheet from Home: sync, Recently Deleted, appearance, about.
 struct SettingsView: View {
     @ObservedObject var store: OutlineStore
     let showsSelfHosted: Bool
@@ -2077,7 +2077,7 @@ struct SettingsView: View {
     }
 }
 
-/// Recently Deleted (§2.1): what is in the Trash, to restore. Nothing is deleted for good from
+/// Recently Deleted: what is in the Trash, to restore. Nothing is deleted for good from
 /// here: entries go by themselves after 30 days.
 struct RecentlyDeletedView: View {
     @ObservedObject var store: OutlineStore

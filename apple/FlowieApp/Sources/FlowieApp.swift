@@ -36,7 +36,7 @@ struct FlowieApp: App {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            // iOS may end the app any time once it's in the background (§5): typing ends first,
+            // iOS may end the app any time once it's in the background: typing ends first,
             // so text still being composed is kept, then everything queued is saved and no
             // write is left open.
             guard let store = launch.store, phase != .active else { return }
@@ -56,7 +56,7 @@ struct FlowieApp: App {
 /// replaces a database it can't use (`store::open`): the app shows why and stops there.
 @MainActor
 final class Launch: ObservableObject {
-    /// One for the app: its window and the App Intents, which run in the app (§5), share it.
+    /// One for the app: its window and the App Intents, which run in the app, share it.
     static let shared: Launch = {
         #if DEBUG && targetEnvironment(simulator)
         // UI tests get a local journal entry they can search for, with their own history.
@@ -81,10 +81,10 @@ final class Launch: ObservableObject {
     private var spotlight: SpotlightIndex?
     private var inbox: ShareInbox?
     /// A debug or TestFlight build: these keep the self-hosted sync settings, which App Store
-    /// builds leave out (they sync only through iCloud; wiki: iOS-Cross-Platform §5).
+    /// builds leave out (they sync only through iCloud).
     @Published private(set) var testing: Bool
 
-    /// Add the shares the share extension left in its inbox to the journal (§5), saved before
+    /// Add the shares the share extension left in its inbox to the journal, saved before
     /// their files are deleted.
     func importShares() {
         guard let store, let inbox else { return }
@@ -117,8 +117,8 @@ final class Launch: ObservableObject {
         #endif
         guard startServices else { return }
         inbox = ShareInbox.appGroup()
-        // iCloud sync starts at launch, and runs while an account is signed in (wiki:
-        // Per-Node-Sync §5.2). CKSyncEngine keeps its place beside the database.
+        // iCloud sync starts at launch, and runs while an account is signed in. CKSyncEngine keeps
+        // its place beside the database.
         store?.startICloud(stateURL: database.deletingLastPathComponent().appendingPathComponent("icloud-sync-state.json"))
         if let store {
             spotlight = SpotlightIndex(store: store, stateURL: database.deletingLastPathComponent().appendingPathComponent("spotlight-index.json"))

@@ -73,13 +73,12 @@ let project = Project(
             sources: ["Sources/**", "Shared/**"],
             // The app's own strings in English and Simplified Chinese, the app icon
             // (`swift scripts/make-icon.swift --ios …`), and the Mac app's privacy manifest:
-            // no tracking, no data collected (wiki: iOS-Cross-Platform §5).
+            // no tracking, no data collected.
             resources: ["Resources/**", "../../appstore/macos/PrivacyInfo.xcprivacy"],
-            // The outline lives in the App Group container (wiki: iOS-Cross-Platform §5), and
-            // syncs through iCloud's private database (CloudKit, with pushes for changes; wiki:
-            // Per-Node-Sync §5.2). The Simulator needs nothing more; device builds need the group
-            // registered on the App ID, and a profile with it, iCloud and push. The environments
-            // follow the configuration (above).
+            // The outline lives in the App Group container, and syncs through iCloud's private
+            // database (CloudKit, with pushes for changes). The Simulator needs nothing more;
+            // device builds need the group registered on the App ID, and a profile with it, iCloud
+            // and push. The environments follow the configuration (above).
             entitlements: .dictionary([
                 "com.apple.security.application-groups": .array([.string("group.flowie.spokey.cn")]),
                 "com.apple.developer.icloud-container-identifiers": .array([.string("iCloud.flowie.spokey.cn")]),
@@ -121,8 +120,8 @@ let project = Project(
         ),
         // The share extension: a sheet that leaves what was shared, text or a web page, in the App
         // Group's inbox (FlowieInbox) for the app to add to today's journal. No outline, no
-        // Rust here (wiki: iOS-Cross-Platform §5). Images aren't offered: iOS v1 can't insert
-        // them (§2.2).
+        // Rust here. Images aren't offered: iOS v1 can't insert
+        // them.
         .target(
             name: "Share", destinations: [.iPhone, .iPad], product: .appExtension,
             bundleId: "flowie.spokey.cn.Share", deploymentTargets: .iOS("26.0"),

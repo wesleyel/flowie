@@ -1,4 +1,4 @@
-//! Driving sync from a desktop app (wiki: Per-Node-Sync §6): network calls run on
+//! Driving sync from a desktop app: network calls run on
 //! two threads of their own, one pushing and one pulling, so a pull waiting on the backend
 //! (long polling) never holds up an edit going out. The engine and the workspace stay on the
 //! thread that owns them: [`SyncDriver::pump`] takes what the threads finished and hands them
@@ -33,7 +33,7 @@ enum Answer {
 }
 
 /// Upload the image files `saves` refer to that the backend doesn't have yet, before the
-/// records that refer to them (per-node-sync.md §3.5). A file missing here is left out: the
+/// records that refer to them. A file missing here is left out: the
 /// record still goes, and shows a missing image elsewhere.
 fn upload_images(backend: &mut dyn Backend, images: &ImageDir, saves: &[Envelope], uploaded: &mut HashSet<String>) -> Result<(), String> {
     for name in saves.iter().filter_map(Envelope::image) {

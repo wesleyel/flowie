@@ -1,7 +1,7 @@
 // Flowie's share extension: a small sheet with what was shared, editable, that leaves it in the
-// inbox for the app to add to today's journal (wiki: iOS-Cross-Platform §5). It never opens the
+// inbox for the app to add to today's journal. It never opens the
 // outline and links no Rust: only the app writes the database. Text and web pages only; iOS v1
-// can't insert images (§2.2), so the activation rule (Project.swift) offers no images.
+// can't insert images, so the activation rule (Project.swift) offers no images.
 import FlowieInbox
 import SwiftUI
 import UIKit

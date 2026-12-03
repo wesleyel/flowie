@@ -1,4 +1,4 @@
-//! Quick capture into the journal, for the native apps (wiki: iOS-Cross-Platform §2.1, §5):
+//! Quick capture into the journal, for the native apps:
 //! "Add to Today's Journal" appends text to a day, and the capture entries (the home-screen
 //! quick action, the Control Center control, the Action Button) open a day with the caret on
 //! an empty row. Days are found and made as the desktop does (`flowie_core::journal`, the same
@@ -39,7 +39,7 @@ fn append_items(tree: &mut Tree, date: &str, items: Vec<Item>, keep: Option<Node
     Some(Caret { node: last, offset: tree.node(last).text.len() })
 }
 
-/// The bullets a share makes (the share extension, wiki: iOS-Cross-Platform §5): one per line
+/// The bullets a share makes (the share extension): one per line
 /// of `text`, as [`items`], with `url`, when there is one, as a link on the first,
 /// `[first line](url)`, or on its own when there's no text. A line that is just the url
 /// (apps often share it as text too) isn't kept twice.

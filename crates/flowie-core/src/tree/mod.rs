@@ -15,7 +15,7 @@
 //!
 //! Records from several devices can disagree in ways one device never produces, and the
 //! derived layer settles them the same way everywhere, without writing anything back
-//! (wiki: Per-Node-Sync §3.4, checked by `tests/sync_model.rs`):
+//! (checked by `tests/sync_model.rs`):
 //! - **Cycles**: concurrent moves can put A under B and B under A. The view undoes the latest
 //!   move in the cycle and shows that node at the top level (`Tree::parent` says where a node
 //!   shows; its record keeps the parent it was given).
@@ -57,7 +57,7 @@ pub struct Tree {
     /// Stamps every local write (`Node::sync`); see `Tree::set_actor`.
     clock: HlcClock,
     /// Records removed for good, with when: they are never shown again unless written to
-    /// later, and a record whose parent is here shows at the top level (per-node-sync.md §3.4).
+    /// later, and a record whose parent is here shows at the top level.
     purged: HashMap<NodeId, Hlc>,
     /// For the outbox: which synced fields of each record changed since the last
     /// `take_dirty` (`hlc::Reg::bit`s, or `hlc::REMOVED`).
@@ -166,7 +166,7 @@ impl Tree {
         tree
     }
 
-    /// Who writes through this tree: its process's actor id (per-node-sync.md §3.1), stamped
+    /// Who writes through this tree: its process's actor id, stamped
     /// in the clock of every field it writes. 0 (the default) is for trees that never sync.
     pub fn set_actor(&mut self, actor: u64) {
         self.clock.set_actor(actor);

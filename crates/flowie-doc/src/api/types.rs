@@ -145,7 +145,7 @@ pub struct FormattedText {
     pub end: u32,
 }
 
-/// What an edit changed, so the app updates only that (wiki: iOS-Cross-Platform §4.2).
+/// What an edit changed, so the app updates only that.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct EditOutcome {
     /// Rows whose content changed: read them again with [`Outline::rows`](super::Outline::rows)
@@ -258,7 +258,7 @@ pub struct TrashView {
 }
 
 /// A conflict copy: text this device and another changed at the same time, the version that
-/// lost (wiki: Per-Node-Sync §6), kept until it is restored or dismissed. Settings → Sync lists
+/// lost, kept until it is restored or dismissed. Settings → Sync lists
 /// them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LostCopyView {

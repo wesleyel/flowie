@@ -1,4 +1,4 @@
-//! What travels between devices (wiki: Per-Node-Sync §4.1).
+//! What travels between devices.
 //!
 //! Every backend moves [`Envelope`]s and never looks inside: the payload is JSON so that a
 //! device on an older version keeps fields it doesn't know and writes them back unchanged.
@@ -90,7 +90,7 @@ impl Envelope {
 /// The id of the one preferences record.
 pub const PREFS_ID: &str = "prefs";
 
-/// The name a backend keeps the image file `image` under (wiki: Per-Node-Sync §3.5): the
+/// The name a backend keeps the image file `image` under: the
 /// file's own name for now, its sha256 and extension (with end-to-end encryption it becomes a
 /// keyed hash). A file that arrives is checked against it before it is kept.
 pub fn blob_name(image: &str) -> String {
@@ -125,7 +125,7 @@ pub struct Position {
     pub from: NodeId,
 }
 
-/// A node as it syncs: each synced field with its clock (per-node-sync.md §3.2). A record
+/// A node as it syncs: each synced field with its clock. A record
 /// removed for good carries `removed`; it may still carry fields, written before or after.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeRecord {

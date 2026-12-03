@@ -1,7 +1,7 @@
 import Foundation
 
 /// Where the iOS app keeps its outline: in the App Group container, so extensions added later
-/// (share, widgets) reach it without a move (wiki: iOS-Cross-Platform §5). Without a container
+/// (share, widgets) reach it without a move. Without a container
 /// (the group isn't in the app's entitlements), in Application Support as before.
 public enum OutlineLocation {
     public static let appGroup = "group.flowie.spokey.cn"

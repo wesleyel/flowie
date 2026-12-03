@@ -1,6 +1,6 @@
 import Foundation
 
-/// A page a window's history can hold (wiki: Sliding-Panes §1): a page of the outline, or a list.
+/// A page a window's history can hold: a page of the outline, or a list.
 public enum PageRef: Hashable, Codable, Sendable {
     case home
     case bullet(String)
@@ -90,7 +90,7 @@ extension PageEntry {
     }
 }
 
-/// A window's browser-style history (wiki: Sliding-Panes §1): its pages `[p0 … pn]` and where it
+/// A window's browser-style history: its pages `[p0 … pn]` and where it
 /// is (`index`). One pane shows `entries[index]`; two panes show the page before it on the left.
 /// Opening a page drops what was ahead of the pane that opened it; Back and Forward move along.
 /// Plain data, no UI: the shell keeps one per window (and one per tab on iPhone).
@@ -235,7 +235,7 @@ public struct PageHistory: Codable, Equatable, Sendable {
     }
 }
 
-/// Where the pages of a history go across a window (wiki: Sliding-Panes §1, §3): one page fills
+/// Where the pages of a history go across a window: one page fills
 /// it; in two panes the current page is on the right and the one before on the left, each half
 /// wide. A move slides them a pane at a time, and between a history of one page and two panes
 /// the first page narrows into the left pane (or widens back) as the next slides in (or out).

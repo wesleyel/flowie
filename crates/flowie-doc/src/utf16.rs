@@ -1,5 +1,5 @@
 //! Offsets in UTF-16 code units, as UIKit, AppKit's input methods and the browser count them,
-//! against the byte offsets the outline keeps (wiki: iOS-Cross-Platform §3.3). Shared by the
+//! against the byte offsets the outline keeps. Shared by the
 //! desktop's text input and the native apps.
 
 use std::ops::Range;

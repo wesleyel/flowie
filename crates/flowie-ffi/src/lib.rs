@@ -1,4 +1,4 @@
-//! Flowie for native apps, through UniFFI (wiki: iOS-Cross-Platform §3.3).
+//! Flowie for native apps, through UniFFI.
 //!
 //! The iOS app (M3) and the CloudKit bridge (P4) call this: an open outline, the rows of a
 //! page, the edits, and sync with a self-hosted server or a native engine. Swift keeps no data
@@ -234,7 +234,7 @@ pub trait SyncObserver: Send + Sync {
 pub struct WireRecord {
     pub id: String,
     pub etag: Option<String>,
-    /// The envelope as JSON (per-node-sync.md §4.1); stored in one encrypted field. Empty for
+    /// The envelope as JSON; stored in one encrypted field. Empty for
     /// an image file.
     pub envelope: String,
     /// An image file (CloudKit: a `Blob` record) instead of a record; `id` is its name there.

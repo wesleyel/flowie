@@ -5,14 +5,14 @@ import FlowieInbox
 /// The open outline, as the app's pages and lists share it: sync, stars, search, Recently
 /// Deleted and the Hide Completed setting. Each page shown has its own `PageModel`; an edit on
 /// one page reaches the others through here. Every read and write goes through flowie-ffi;
-/// nothing is kept or merged here (ios-cross-platform.md §1, §4.2).
+/// nothing is kept or merged here.
 @MainActor
 public final class OutlineStore: ObservableObject {
     public let outline: Outline
     @Published public private(set) var syncStatus: SyncStatus = .off
     /// Sync through iCloud (CloudSyncing.swift).
     @Published public internal(set) var iCloud: ICloudStatus = .off
-    /// A new install fetching the outline from iCloud for the first time (§4.3).
+    /// A new install fetching the outline from iCloud for the first time.
     @Published public internal(set) var fetchingFirst = false
     /// The running `CloudController` (iOS 17 and macOS 14 only, so kept untyped), and where
     /// its state is kept.
@@ -42,7 +42,7 @@ public final class OutlineStore: ObservableObject {
     /// The pages alive now (weakly held).
     private let pages = NSHashTable<PageModel>.weakObjects()
     /// The last capture asked for (quick action, Control Center, Action Button): today's
-    /// journal with the caret on a row (wiki: iOS-Cross-Platform §5). The shell shows the day;
+    /// journal with the caret on a row. The shell shows the day;
     /// the page showing it puts the caret there once (`takeCapture`).
     @Published public private(set) var capture: JournalCapture?
     private var captureTaken = true
@@ -157,7 +157,7 @@ public final class OutlineStore: ObservableObject {
     }
 
     /// The share extension's shares waiting in `inbox`, each added to the end of the journal
-    /// page of the day it was shared (wiki: iOS-Cross-Platform §5), oldest first, each one undo
+    /// page of the day it was shared, oldest first, each one undo
     /// step. A file is deleted only once the outline has its share saved; a share already in
     /// the outline (its file outlived the save, say the app was ended between the two) adds
     /// nothing, as the outline knows it by its id. A row being typed in stays, as with
@@ -182,7 +182,7 @@ public final class OutlineStore: ObservableObject {
     }
 
     /// The capture entries: today's journal with the caret on its empty last row, made only
-    /// when there isn't one (so two devices don't each add one, §4.3). The user asked to write:
+    /// when there isn't one (so two devices don't each add one). The user asked to write:
     /// reading mode turns off.
     public func captureToday() throws {
         try captureToday(typed: "")

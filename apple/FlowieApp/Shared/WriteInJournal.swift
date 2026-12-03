@@ -1,5 +1,5 @@
 // Shared by the app and its Control Center control: the control only asks the system to run
-// this intent, which runs in the app (wiki: iOS-Cross-Platform §5). The control's extension
+// this intent, which runs in the app. The control's extension
 // never opens the outline: one process writes the database.
 import AppIntents
 

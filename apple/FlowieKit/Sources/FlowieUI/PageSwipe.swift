@@ -2,11 +2,11 @@
 import SwiftUI
 import UIKit
 
-/// The horizontal swipe that goes back and forward through a window's pages (wiki: Sliding-Panes
-/// §2): one finger anywhere on the pages, or two on a trackpad (its scroll, as Safari's). It
-/// starts only for a mostly horizontal drag (twice as far across as down), and leaves the text
-/// alone: not on a row's selection or its handles, nor while text is being composed (pinyin).
-/// Lists and the page scroll vertically only once it has failed.
+/// The horizontal swipe that goes back and forward through a window's pages: one finger anywhere on
+/// the pages, or two on a trackpad (its scroll, as Safari's). It starts only for a mostly
+/// horizontal drag (twice as far across as down), and leaves the text alone: not on a row's
+/// selection or its handles, nor while text is being composed (pinyin). Lists and the page scroll
+/// vertically only once it has failed.
 struct PageSwipe: UIGestureRecognizerRepresentable {
     /// How far it has gone across, as it goes.
     let changed: (CGFloat) -> Void

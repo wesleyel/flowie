@@ -1,9 +1,9 @@
 import CloudKit
 
 /// A Flowie record as CloudKit carries it: its name (a bullet's id, or `prefs`), the version
-/// it was last seen at, and the envelope as JSON (wiki: Per-Node-Sync §4.1). The Rust engine
+/// it was last seen at, and the envelope as JSON. The Rust engine
 /// reads and writes these; nothing here looks inside the envelope. An image file is one too,
-/// with `file` and an empty envelope: a `Blob` record named after the file (§3.5).
+/// with `file` and an empty envelope: a `Blob` record named after the file.
 public struct CloudWire: Sendable, Equatable, Codable {
     public var id: String
     /// The record's archived system fields; nil for a record never saved.
@@ -45,12 +45,12 @@ public enum CloudSaved: Sendable, Equatable {
     case failed(id: String, error: String)
 }
 
-/// The CloudKit schema Flowie uses (docs/guide/sync.md, wiki: Per-Node-Sync §5.2): in the private
+/// The CloudKit schema Flowie uses (docs/guide/sync.md): in the private
 /// database, one custom zone `Outline`, and two record types. `Record`, whose only field,
 /// `envelope`, is an encrypted string: every kind of Flowie record (bullets, the synced
 /// preferences, kinds added later) is a `Record`, its kind inside the envelope, so Flowie's
 /// records can change without CloudKit's schema changing, which can only grow once it is
-/// deployed to Production. And `Blob`, an image file (§3.5), named after it (its sha256 and
+/// deployed to Production. And `Blob`, an image file, named after it (its sha256 and
 /// extension): `file`, a CKAsset (assets can't be encrypted fields, and CloudKit encrypts them
 /// anyway), and `width`, `height` (Int64) and `mime` (String). A `Blob` is saved once and never
 /// changes, since its name is its contents; nothing is ever deleted.

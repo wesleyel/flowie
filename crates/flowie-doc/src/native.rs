@@ -1,10 +1,9 @@
-//! Sync driven by a platform's own sync engine, CloudKit's CKSyncEngine on Apple platforms
-//! (wiki: Per-Node-Sync §5.2): that engine decides when to send and fetch and calls in
-//! here, and this answers with records as the platform's adapter carries them, an envelope
-//! (JSON) and an opaque etag. The iOS app (through flowie-ffi) and the desktop (through
-//! flowie-cloudkit) share it.
+//! Sync driven by a platform's own sync engine, CloudKit's CKSyncEngine on Apple platforms: that
+//! engine decides when to send and fetch and calls in here, and this answers with records as the
+//! platform's adapter carries them, an envelope (JSON) and an opaque etag. The iOS app (through
+//! flowie-ffi) and the desktop (through flowie-cloudkit) share it.
 //!
-//! Image files go the same way (wiki: Per-Node-Sync §3.5): a bullet's file is handed over as a
+//! Image files go the same way: a bullet's file is handed over as a
 //! wire of its own (CloudKit: a `Blob` record with the file as a CKAsset) just before the
 //! first save of the bullet, and a file that comes in is kept and noted in `blobs`, so the
 //! row that shows it lays out at its size.
@@ -171,7 +170,7 @@ impl NativeSync {
 
     /// The next records to save, at most `limit`, each from the version last seen. Each stays
     /// in flight until [`on_saved`](Self::on_saved) answers it. A bullet's image file comes
-    /// just before the bullet the first time (per-node-sync.md §3.5), unless it is known to be
+    /// just before the bullet the first time, unless it is known to be
     /// on the backend; a file missing here is left out, and the bullet still goes.
     pub fn next_saves(&mut self, ws: &mut Workspace, limit: usize) -> Vec<Wire> {
         let mut out: Vec<Wire> = Vec::new();

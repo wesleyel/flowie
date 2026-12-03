@@ -1,7 +1,6 @@
-//! What Return and Backspace do to the outline, shared by the desktop and the native apps
-//! (wiki: Release-Plan §3.5). These only change the tree and say where the caret goes; the
-//! caller commits the change as one undo step (`Workspace::commit_with_imports`), or uses the
-//! `Workspace` methods below, which do both.
+//! What Return and Backspace do to the outline, shared by the desktop and the native apps. These
+//! only change the tree and say where the caret goes; the caller commits the change as one undo
+//! step (`Workspace::commit_with_imports`), or uses the `Workspace` methods below, which do both.
 
 use std::ops::Range;
 

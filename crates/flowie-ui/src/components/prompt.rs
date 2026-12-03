@@ -2,7 +2,7 @@
 //!
 //! macOS and Windows show native alerts. Linux has none, and GPUI's fallback is a fixed
 //! 288 px white box whose detail text doesn't wrap, so a long line (the Trash's “can't be
-//! brought back” warning in English) was cut off on X11/Openbox (wiki: Linux). This builder
+//! brought back” warning in English) was cut off on X11/Openbox. This builder
 //! draws the same sheet as the close dialog instead: the theme's colors, wrapped text, the
 //! cancel button on the left and the default action, in the accent color, on the right.
 

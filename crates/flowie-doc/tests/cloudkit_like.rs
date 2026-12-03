@@ -1,5 +1,5 @@
 //! Two devices syncing through a backend that behaves like CloudKit as CKSyncEngine shows it
-//! to `NativeSync` (wiki: Per-Node-Sync §5.2): records by name, an opaque version (the
+//! to `NativeSync`: records by name, an opaque version (the
 //! archived system fields) that makes each save conditional, serverRecordChanged with the
 //! server's record for a stale one, and a change feed that hands out each record's latest
 //! version only. Each device keeps a database, as the apps do.
@@ -223,10 +223,10 @@ fn a_device_with_an_outline_sends_all_of_it_when_it_starts_with_icloud() {
     assert!(!ws.sync.has_unsent());
 }
 
-/// A later version may put new kinds of records in the zone (image files as `Blob`, wiki:
-/// Per-Node-Sync §3.5). FlowieCloudKit hands over only `Record`s and never a deletion; inside
-/// a `Record`, an envelope this version can't read must leave the bullet whose name it
-/// carries alone: not removed, not overwritten, and not sent back as if it were.
+/// A later version may put new kinds of records in the zone (image files as `Blob`). FlowieCloudKit
+/// hands over only `Record`s and never a deletion; inside a `Record`, an envelope this version
+/// can't read must leave the bullet whose name it carries alone: not removed, not overwritten, and
+/// not sent back as if it were.
 #[test]
 fn a_record_this_version_cant_read_never_touches_a_bullet() {
     let dir = tempfile::tempdir().unwrap();

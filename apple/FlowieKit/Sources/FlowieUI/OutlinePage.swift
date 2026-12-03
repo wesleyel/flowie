@@ -4,12 +4,12 @@ import SwiftUI
 import UIKit
 import FlowieFFI
 
-/// The outline page on iOS (wiki: iOS-Cross-Platform §4.1, §4.2): a plain UICollectionView
+/// The outline page on iOS: a plain UICollectionView
 /// list with a diffable data source, one UITextView per row. Dense: no cards or separators,
 /// 28pt a line at the default text size. Typing reconfigures only its row; rows coming, going
 /// or moving apply a new snapshot of ids; the row being edited is never reloaded, and the caret
 /// moves before the edit returns, so the next key lands where the edit put it. Tapping a bullet
-/// pushes its page (`open`). Rows not being edited show their markup rendered (§2.3): tapping a
+/// pushes its page (`open`). Rows not being edited show their markup rendered: tapping a
 /// `flowie:` link opens its bullet, a web link the browser, a tag or a date a search (`search`).
 public struct OutlinePage: UIViewControllerRepresentable {
     let page: PageModel
@@ -20,7 +20,7 @@ public struct OutlinePage: UIViewControllerRepresentable {
     let search: (String) -> Void
     /// Open Home (a mirror at the top of the outline, under the rows' "Mirrored in").
     var openHome: () -> Void = {}
-    /// The row that opened the page in the pane to the right, pointed out (wiki: Sliding-Panes §1).
+    /// The row that opened the page in the pane to the right, pointed out.
     var highlight: String?
     /// Whether the page's pane has the keyboard focus (the key commands act on it).
     var focused = true
@@ -66,10 +66,10 @@ public struct OutlinePage: UIViewControllerRepresentable {
     }
 }
 
-/// Sizes of a row at the current text size and width (§4.1). At the default (Large) size:
+/// Sizes of a row at the current text size and width. At the default (Large) size:
 /// 17pt text on 22pt lines, 3pt above and below, a 20pt bullet slot, 16pt a level. In a
 /// regular-width window (iPad full screen, wide Split View or Stage Manager windows) rows sit
-/// closer, as in a desktop outliner: 2pt above and below, 14pt a level. Not a setting (§2.2);
+/// closer, as in a desktop outliner: 2pt above and below, 14pt a level. Not a setting;
 /// the text size still follows Dynamic Type.
 struct RowMetrics: Equatable {
     var font: UIFont
@@ -262,7 +262,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         collectionView.alwaysBounceVertical = true
         collectionView.delegate = self
         collectionView.translatesAutoresizingMaskIntoConstraints = false
-        // Bullets are moved by dragging them, within the page or to another (§6, Sliding-Panes).
+        // Bullets are moved by dragging them, within the page or to another.
         collectionView.dragDelegate = self
         collectionView.dropDelegate = self
         collectionView.dragInteractionEnabled = true
@@ -448,7 +448,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     }
 
     /// The keyboard covers the page only when it is docked: on the window's bottom edge and as
-    /// wide as the window. A floating, split or undocked keyboard covers nothing (§4.4); the
+    /// wide as the window. A floating, split or undocked keyboard covers nothing; the
     /// page scrolls under it. The frame comes in the screen's coordinates, which aren't the
     /// window's under Stage Manager or Split View.
     @objc private func keyboardMoved(_ note: Notification) {
@@ -489,7 +489,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         let next = next ?? RowMetrics(width: view.bounds.width, traits: traitCollection)
         metrics = next
         // Before the first layout no row is shown yet, so none was measured: reconfiguring them
-        // all took 150 ms of opening a 20 000-row page (wiki: TODO-ios ios:24).
+        // all took 150 ms of opening a 20 000-row page.
         if !collectionView.visibleCells.isEmpty {
             let ids: [String]
             if old.sameStyle(as: next) {
@@ -830,7 +830,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     // MARK: Note and picture
 
     /// Put the caret on the row a capture asked for (the quick action, Control Center, the
-    /// Action Button: §5), when this page is on screen and shows it.
+    /// Action Button), when this page is on screen and shows it.
     @objc private func takeCapture() {
         guard view.window != nil, UIApplication.shared.applicationState != .background,
               let focus = page.store.takeCapture(on: page) else { return }
@@ -852,7 +852,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         refreshGuides()
     }
 
-    /// A bullet's note in a sheet, to read and edit (§2.1); saved as one undo step.
+    /// A bullet's note in a sheet, to read and edit; saved as one undo step.
     /// In reading mode the note is only read.
     func presentNote(_ row: RowView) {
         view.endEditing(true)
@@ -972,7 +972,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
     }
 
-    // MARK: Long-press menu (§4.4)
+    // MARK: Long-press menu
 
     // The list's own menu, not an interaction on the bullet: UIKit then lifts the row for a
     // drag when the finger moves on from the menu (dragging bullets, below).
@@ -1057,7 +1057,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         return UIMenu(children: items)
     }
 
-    // MARK: VoiceOver (§4.4)
+    // MARK: VoiceOver
 
     /// A row's level, children, folding and completion, read after its text.
     private func accessibilityStatus(of id: String) -> String? {
@@ -1185,7 +1185,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         UIAccessibility.post(notification: .layoutChanged, argument: element)
     }
 
-    // MARK: Move To (§2.1)
+    // MARK: Move To
 
     /// Pick where a bullet goes (built on search), then move it there as the last child.
     func presentMoveTo(_ row: RowView) {
@@ -1270,7 +1270,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     public override var undoManager: UndoManager? { pageUndo }
 
-    // MARK: Hardware keyboard (§4.4)
+    // MARK: Hardware keyboard
 
     /// The desktop's keys for the row being edited (docs/guide/usage.md), listed in the ⌘ overlay and
     /// the iPad menu bar. ⌘Z and ⇧⌘Z come from the system's Edit menu, through `pageUndo`.
@@ -1350,7 +1350,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             button("checkmark.circle", NSLocalizedString("Complete", comment: "Keyboard bar button"), #selector(complete)),
             button("arrow.turn.down.right", NSLocalizedString("Move To…", comment: "Keyboard bar button"), #selector(moveToFromKeyboard)),
         ])
-        // Aa: the format menu (§4.4), hidden in reading mode.
+        // Aa: the format menu, hidden in reading mode.
         let aa = UIBarButtonItem(title: nil, image: UIImage(systemName: "textformat"), primaryAction: nil, menu: formatMenu)
         aa.accessibilityLabel = NSLocalizedString("Format", comment: "Keyboard bar button: the menu of bold, italic, …")
         aa.isHidden = page.isReadOnly
@@ -1383,7 +1383,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         rememberScroll()
     }
 
-    /// Remember the top row on screen, to come back to it (Back, and the next launch: §4.3).
+    /// Remember the top row on screen, to come back to it (Back, and the next launch).
     private func rememberScroll() {
         let top = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
         let first = collectionView.indexPathsForVisibleItems
@@ -1468,7 +1468,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     }
 }
 
-// MARK: Dragging bullets (wiki: Sliding-Panes §6)
+// MARK: Dragging bullets
 
 /// A bullet being dragged, from this page or another (the pane beside, another window): what
 /// it is, and how far right of its bullet the finger took it, so the depth it lands at follows
@@ -1631,7 +1631,7 @@ final class DropIndicator: UIView {
 
 /// One row: its bullet slot (with the guide lines), an image row's picture, its text and a line
 /// of its note. While the row is edited its text is the stored markup; otherwise it shows
-/// rendered (§2.3), read-only, and a tap either follows what is under the finger (a link, a tag,
+/// rendered, read-only, and a tap either follows what is under the finger (a link, a tag,
 /// a date) or starts editing there.
 final class RowCell: UICollectionViewCell {
     /// What a tap on the rendered text does.
@@ -1649,8 +1649,8 @@ final class RowCell: UICollectionViewCell {
     private let picture = UIImageView()
     private let placeholder = UIImageView(image: UIImage(systemName: "photo"))
     /// Under the placeholder, when the file isn't on this device and the outline syncs through
-    /// iCloud: a file comes as a record of its own, maybe after its row (wiki: Per-Node-Sync
-    /// §3.5), or not at all from a Mac too old to send it.
+    /// iCloud: a file comes as a record of its own, maybe after its row, or not at all from a Mac
+    /// too old to send it.
     private let notSynced = UILabel()
     var onTextTap: ((TextTap) -> Void)?
     var onNoteTap: (() -> Void)?
@@ -1745,7 +1745,7 @@ final class RowCell: UICollectionViewCell {
         contentView.addSubview(marker)
     }
 
-    /// Point the row out as the one that opened the page beside (wiki: Sliding-Panes §1).
+    /// Point the row out as the one that opened the page beside.
     func setMarked(_ marked: Bool) {
         marker.isHidden = !marked
         contentView.backgroundColor = marked ? UIColor.tintColor.withAlphaComponent(0.08) : .clear
@@ -1819,7 +1819,7 @@ final class RowCell: UICollectionViewCell {
         setNeedsLayout()
     }
 
-    // MARK: VoiceOver (§4.4)
+    // MARK: VoiceOver
 
     // The row is one element: its text (and a line of its note), then its level, children,
     // folding and completion, with the row's actions. While it is edited its parts are elements
@@ -2077,7 +2077,7 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         isAccessibilityElement = true
         accessibilityTraits = .button
         accessibilityLabel = NSLocalizedString("Zoom In", comment: "Opens a bullet as the page, for VoiceOver")
-        // iPad pointer: the bullet highlights under it, as a button does (§4.4). A secondary
+        // iPad pointer: the bullet highlights under it, as a button does. A secondary
         // click opens the row's menu (the list's context menu), as on the desktop; one on
         // the text gets the text's own menu.
         addInteraction(UIPointerInteraction(delegate: self))
@@ -2266,11 +2266,11 @@ final class BulletTextView: UITextView {
     }
 }
 
-/// The bar above the keyboard, one for all rows (§4.4): 44pt high, 44pt cells: outdent,
-/// indent, move up, move down, complete, Aa (the format menu), undo (hold: redo), and dismiss
-/// the keyboard at the right. Aa took Move To…'s cell: eight cells fit the narrowest iPhone,
-/// and Move To… is in the bullet's menu and on ⇧⌘M. With a hardware keyboard the bar alone sits at the bottom of the screen: it
-/// grows by the safe area there, its buttons above the Home indicator.
+/// The bar above the keyboard, one for all rows: 44pt high, 44pt cells: outdent, indent,
+/// move up, move down, complete, Aa (the format menu), undo (hold: redo), and dismiss the keyboard
+/// at the right. Aa took Move To…'s cell: eight cells fit the narrowest iPhone, and Move To… is in
+/// the bullet's menu and on ⇧⌘M. With a hardware keyboard the bar alone sits at the bottom of the
+/// screen: it grows by the safe area there, its buttons above the Home indicator.
 final class KeyboardBar: UIInputView {
     private weak var controller: OutlinePageController?
     private var aa: UIButton?

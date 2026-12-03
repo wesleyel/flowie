@@ -2,7 +2,7 @@
 import UIKit
 
 /// The bar at the bottom of the page after a bullet is deleted: "Deleted · Undo" for a few
-/// seconds, above the keyboard bar or the tab bar (wiki: iOS TODO). Its Undo is Flowie's undo.
+/// seconds, above the keyboard bar or the tab bar. Its Undo is Flowie's undo.
 /// VoiceOver announces it, and its button stays reachable for longer.
 final class UndoToast: UIView {
     var onUndo: (() -> Void)?

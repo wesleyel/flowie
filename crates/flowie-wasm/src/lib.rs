@@ -1,5 +1,5 @@
-//! Flowie in the browser (M4): an outline in SQLite inside the page, with the same facade the
-//! iOS app uses (`flowie_doc::api`, wiki: Web-Client §3.1), and sync with a self-hosted server
+//! Flowie in the browser: an outline in SQLite inside the page, with the same facade the
+//! iOS app uses (`flowie_doc::api`), and sync with a self-hosted server
 //! through JavaScript's `fetch`. The engine is the same as on the desktop and iOS; here it takes
 //! and gives the HTTP bodies the server speaks (`ModifyRequest`, `ModifyResponse`, `ChangeBatch`
 //! as JSON), so `web/` only moves them.

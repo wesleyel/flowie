@@ -1,4 +1,4 @@
-// The share extension's inbox (wiki: iOS-Cross-Platform §5): the extension never opens the
+// The share extension's inbox: the extension never opens the
 // outline, it leaves each share as a small JSON file in the App Group container, and the app
 // adds it to the journal (`OutlineStore.importShares`). Foundation only, so the extension links
 // no Rust.

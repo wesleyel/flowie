@@ -6,7 +6,7 @@ repository.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# iCloud sync for the desktop app on macOS (wiki: Per-Node-Sync §5.2): FlowieCloudKit's Swift
+# iCloud sync for the desktop app on macOS: FlowieCloudKit's Swift
 # sources (apple/FlowieKit/Sources/FlowieCloudKit, shared with the iOS app) and a small C
 # bridge (swift/Bridge.swift) are compiled by build.rs into a static library linked into the
 # GPUI binary. On other systems, or without a Swift compiler (FLOWIE_CLOUDKIT=0 skips it),

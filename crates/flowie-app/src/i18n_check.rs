@@ -50,6 +50,60 @@ fn keys_used_by_code_exist_and_none_are_unused() {
     assert!(unused.is_empty(), "unused keys in en.json: {unused:?}");
 }
 
+/// Looked up without arguments, a message is shown as written, so a message with a
+/// `{name}` placeholder (in any language) must be called with that argument.
+#[test]
+fn messages_with_placeholders_get_arguments() {
+    use crate::i18n::Message;
+    fn has_placeholder(s: &str) -> bool {
+        let mut rest = s.replace("{{", "").replace("}}", "");
+        while let Some(i) = rest.find('{') {
+            let tail = &rest[i + 1..];
+            match tail.find('}') {
+                Some(end) if end > 0 && tail[..end].chars().all(|c| c.is_alphanumeric() || c == '_') => return true,
+                _ => rest = tail.to_string(),
+            }
+        }
+        false
+    }
+    let mut bare = BTreeSet::new();
+    let mut dirs = source_dirs();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let src = std::fs::read_to_string(path).unwrap();
+                for (i, _) in src.match_indices(concat!("t", "!(")) {
+                    if i > 0 && src[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let Some(rest) = src[i + 3..].trim_start().strip_prefix('"') else { continue };
+                    let end = rest.find('"').unwrap();
+                    if rest[end + 1..].trim_start().starts_with(')') {
+                        bare.insert(rest[..end].to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut unfilled = Vec::new();
+    for catalog in catalogs() {
+        for key in &bare {
+            let forms: Vec<&str> = match catalog.messages.get(key) {
+                Some(Message::Text(s)) => vec![s],
+                Some(Message::Plural { one, other }) => one.iter().map(String::as_str).chain([other.as_str()]).collect(),
+                None => continue,
+            };
+            if forms.iter().any(|f| has_placeholder(f)) {
+                unfilled.push(format!("{}: {key}", catalog.code));
+            }
+        }
+    }
+    assert!(unfilled.is_empty(), "t!(…) without arguments for a message with placeholders: {unfilled:?}");
+}
+
 /// UI text must go through `t!`: flag English literals handed straight to
 /// `.child(…)`, toasts or key labels. Names and key symbols are allowed.
 #[test]

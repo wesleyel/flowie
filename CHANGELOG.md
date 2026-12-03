@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Fixed
 
 - **Settings → About in the browser**: Data showed "In memory (not saved)" even though the outline is saved in the browser's storage (OPFS); it now names where the outline lives again.
+- **"Copy Link" toast**: copying a bullet's link showed a literal `{count}` in the toast; it now reads normally.
 
 ## [1.1.7] - 2026-12-03
 

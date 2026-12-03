@@ -64,8 +64,12 @@ impl PageKeyContext {
 #[derive(Clone, Debug, Default)]
 pub struct PageViewState {
     pub scroll_y: f32,
+    /// An outline page's scroll as a row, which survives the page being rebuilt.
+    pub anchor: Option<crate::pages::node_page::navigation::PageScroll>,
     pub focus_node: Option<NodeId>,
     pub caret: Option<usize>,
+    /// The caret was in `focus_node`'s note rather than its text.
+    pub in_note: bool,
     pub settings_tab: Option<SettingsTabId>,
 }
 

@@ -13,7 +13,8 @@ It clones the wiki into `wiki/`, hides `wiki/` and `.to` from this repository, a
 ## Layout
 
 - `TODO.md`: the only board.
-- `Home.md`: the rules (in Chinese) and a task list that `to` keeps in sync.
+- `Home.md`: the rules (in Chinese) and the open and done counts that `to` keeps in sync; tasks aren't copied there.
+- `Archive.md`: completed tasks by date, written by `to archive`.
 - `_private/`: local-only notes, never pushed.
 
 No other pages.
@@ -33,14 +34,14 @@ No other pages.
 - **One line, one outcome.** Start with a verb and say the result (`修复 …`, `支持 …`). Anything bigger than one commit becomes several lines, not subtasks.
 - **Notes: two lines at most.** Only why, what counts as done, or a Discussion/issue link. Design detail goes in code comments or `docs/`.
 - **Labels: two kinds only.** The area: `#mac` `#ios` `#web` `#linux` `#sync`. Plus `#manual` for what only the maintainer can do (devices, App Store, releases).
-- **Delete when done.** `to done <n>`, then `to prune`; `CHANGELOG.md` records what shipped.
-- **Weekly review.** Sort the Inbox, delete Later tasks untouched for three months, and refill Now from the top of Next.
+- **Tick when done, archive regularly.** `to done <n>`; once a week `to archive` moves completed tasks into `Archive.md`. `CHANGELOG.md` records what shipped.
+- **Weekly review.** Archive what is done, sort the Inbox, and refill Now from the top of Next.
 
 ## Agent workflow
 
 - A new feature idea or bug report the maintainer didn't ask to build: `to add "…" --section Inbox`, with an area label.
 - Starting a task: `to mv <n> --section Now`.
-- Finishing one: commit in the main repository, then `to done <n>` and `to prune`.
+- Finishing one: commit in the main repository, then `to done <n>`.
 - Commit each wiki change in `wiki/` as `todo: <what changed>` and push it right away.
 
 ## `to` commands
@@ -49,8 +50,8 @@ Run from the repository root:
 
 - Read: `to open`, `to next`, `to show <n>`, `to open --label manual`
 - Change: `to add "title" --section Next --label ios`, `to edit <n>`, `to mv <n> --section Now`, `to mv <n> <position>`
-- Finish: `to done <n>`, `to prune`
+- Finish: `to done <n>`, `to archive` (weekly)
 
 ## Conventions
 
-- Never cite the wiki from code, comments, or commit messages: tasks are deleted when done, so such links rot.
+- Never cite the wiki from code, comments, or commit messages: tasks are renumbered and archived, so such links rot.

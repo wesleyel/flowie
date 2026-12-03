@@ -179,7 +179,8 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     b!("insert-image", "app", mac "cmd-alt-i", other "alt-shift-i", O, || BindingTarget::simple("file.insert_image")),
     b!("export-md", "app", primary "shift-e", O, || BindingTarget::simple("file.export_markdown")),
     b!("export-package", "app", mac "cmd-alt-e", other "alt-shift-e", O, || BindingTarget::simple("file.export_package")),
-    b!("trash", "app", primary "shift-delete", O, || BindingTarget::simple("nav.trash")),
+    // Mac laptop keyboards have no forward delete (⌦), so the Mac key uses ⌫.
+    b!("trash", "app", mac "cmd-alt-backspace", other "ctrl-shift-delete", O, || BindingTarget::simple("nav.trash")),
     b!("settings", "app", primary ",", None, || BindingTarget::simple("nav.settings")),
     b!("quit", "app", primary "q", None, || BindingTarget::simple("app.quit")),
 ];

@@ -45,7 +45,7 @@ Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys
 | ⌘Z / ⌘⇧Z | Undo / redo |
 | ⌘⇧I / ⌘⇧E | Import (OPML, Markdown, text — Workflowy exports work) / export Markdown |
 | ⌘⌥E | Export a `.flowie` share package |
-| ⌘⇧⌦ | Trash |
+| ⌘⌥⌫ (Ctrl+Shift+Delete on Windows and Linux) | Trash |
 | ⌘, | Settings |
 
 ## Import, export and Trash

@@ -58,12 +58,13 @@ and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publ
 
 ## Todo wiki
 
-The todo list lives in the [GitHub wiki](https://github.com/wesleyel/flowie/wiki): one `TODO.md` with
-`Now` / `Next` / `Later` sections, plus `Home.md`, and nothing else. `wiki/` is its local clone
-(branch `master`, hidden from this repo via `.git/info/exclude` along with `.to`): edit, commit, and
-push inside `wiki/`, never add it here. Bootstrap with `scripts/setup-wiki.sh`, then use `to`
-(`to open`, `to add`, `to done`, `to prune`). Keep each task to one line, delete it once done, and
-add no other pages; design notes belong in code comments or `docs/`.
+The todo list lives in the [GitHub wiki](https://github.com/wesleyel/flowie/wiki): one `TODO.md`
+(sections Now / Next / Later / Inbox) plus `Home.md`, and nothing else. `wiki/` is its local clone
+(branch `master`, hidden from this repo via `.git/info/exclude` along with `.to`): edit, commit
+(`todo: …`), and push inside `wiki/`, never add it here. Bootstrap with `scripts/setup-wiki.sh`, then
+use `to`. Rules: order is priority (no `@high`), one line per task, notes two lines at most, labels
+only for the area plus `#manual`, new ideas go to Inbox, delete tasks once done (`to done`,
+`to prune`). Design notes belong in code comments or `docs/`.
 
 Never cite the wiki (pages, sections, or task numbers) in code, comments, or commit messages.
 See [docs/dev/wiki.md](docs/dev/wiki.md).

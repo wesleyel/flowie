@@ -12,21 +12,45 @@ It clones the wiki into `wiki/`, hides `wiki/` and `.to` from this repository, a
 
 ## Layout
 
-- `TODO.md`: the only board, with three sections: `进行中 · Now`, `待办 · Next`, `以后 · Later`.
-- `Home.md`: a short intro; `to` keeps its task list in sync.
+- `TODO.md`: the only board.
+- `Home.md`: the rules (in Chinese) and a task list that `to` keeps in sync.
 - `_private/`: local-only notes, never pushed.
 
-No other pages. A task is one line; add a short note only when the line can't say it.
+No other pages.
+
+## Keeping the list
+
+`TODO.md` has four sections, in this order:
+
+| Section | Holds |
+| --- | --- |
+| `进行中 · Now` | What is being worked on; at most 3 tasks |
+| `待办 · Next` | The next batch, in the order it will be done |
+| `以后 · Later` | Wanted, not scheduled |
+| `收件箱 · Inbox` | Captured, not yet sorted |
+
+- **Order is priority.** Higher in a section goes first; `to next` takes the top task. Don't use `@high`/`@medium`/`@low`.
+- **One line, one outcome.** Start with a verb and say the result (`修复 …`, `支持 …`). Anything bigger than one commit becomes several lines, not subtasks.
+- **Notes: two lines at most.** Only why, what counts as done, or a Discussion/issue link. Design detail goes in code comments or `docs/`.
+- **Labels: two kinds only.** The area: `#mac` `#ios` `#web` `#linux` `#sync`. Plus `#manual` for what only the maintainer can do (devices, App Store, releases).
+- **Delete when done.** `to done <n>`, then `to prune`; `CHANGELOG.md` records what shipped.
+- **Weekly review.** Sort the Inbox, delete Later tasks untouched for three months, and refill Now from the top of Next.
+
+## Agent workflow
+
+- A new feature idea or bug report the maintainer didn't ask to build: `to add "…" --section Inbox`, with an area label.
+- Starting a task: `to mv <n> --section Now`.
+- Finishing one: commit in the main repository, then `to done <n>` and `to prune`.
+- Commit each wiki change in `wiki/` as `todo: <what changed>` and push it right away.
 
 ## `to` commands
 
 Run from the repository root:
 
-- Read: `to open`, `to show <n>`, `to next`
-- Change: `to add "title" --section "待办 · Next"`, `to edit <n>`, `to mv <n> --section "进行中 · Now"`, `to done <n>`
-- Clean up: `to prune` deletes completed tasks; what shipped belongs in `CHANGELOG.md`.
+- Read: `to open`, `to next`, `to show <n>`, `to open --label manual`
+- Change: `to add "title" --section Next --label ios`, `to edit <n>`, `to mv <n> --section Now`, `to mv <n> <position>`
+- Finish: `to done <n>`, `to prune`
 
 ## Conventions
 
 - Never cite the wiki from code, comments, or commit messages: tasks are deleted when done, so such links rot.
-- Design notes go in a code comment or in `docs/`, next to what they describe, not in the wiki.

@@ -39,7 +39,9 @@ create them, and fastlane skips them.
   (`FLOWIE_BUILD` overrides), category Productivity, minimum macOS 13.0,
   `ITSAppUsesNonExemptEncryption = false`, copyright, en + zh-Hans localizations.
 - App Sandbox with read/write access only to files picked in Open / Save
-  panels (import, export) — `appstore/macos/Flowie.entitlements`.
+  panels (import, export), plus app-scoped bookmarks so the folder chosen for
+  agents' images (Settings → Agent) stays readable after a relaunch —
+  `appstore/macos/Flowie.entitlements`.
 - Privacy manifest (`PrivacyInfo.xcprivacy`): no tracking, no data collected;
   required-reason APIs: file timestamps (C617.1), user defaults (CA92.1), disk
   space (E174.1, SQLite's statfs). The iOS app and both extensions ship it too.

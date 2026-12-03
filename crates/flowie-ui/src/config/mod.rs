@@ -97,6 +97,27 @@ pub enum AgentMode {
     ReadWrite,
 }
 
+/// The folder agents may attach images from (Settings → Agent): `attach_image` reads
+/// files inside it and nowhere else.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentFolder {
+    pub path: String,
+    /// The App Store build's security-scoped bookmark for the folder, in hex; empty elsewhere.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bookmark: String,
+}
+
+impl AgentFolder {
+    pub fn new(path: String, bookmark: &[u8]) -> Self {
+        Self { path, bookmark: bookmark.iter().map(|b| format!("{b:02x}")).collect() }
+    }
+
+    pub fn bookmark_bytes(&self) -> Vec<u8> {
+        (0..self.bookmark.len() / 2).filter_map(|i| u8::from_str_radix(self.bookmark.get(2 * i..2 * i + 2)?, 16).ok()).collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ContentWidth {
@@ -319,6 +340,8 @@ pub struct AppConfig {
     pub author: Author,
     pub agent: AgentMode,
     pub agent_follow_edits: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_image_folder: Option<AgentFolder>,
     pub content_width: ContentWidth,
     pub line_spacing: LineSpacing,
     pub language: String,
@@ -344,6 +367,7 @@ impl Default for AppConfig {
             author: Author::default(),
             agent: AgentMode::default(),
             agent_follow_edits: true,
+            agent_image_folder: None,
             content_width: ContentWidth::default(),
             line_spacing: LineSpacing::default(),
             language: String::new(),
@@ -622,6 +646,16 @@ impl ConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_image_folder_keeps_its_bookmark() {
+        let folder = AgentFolder::new("/Users/me/Pictures".into(), &[0, 0xab, 0x7f]);
+        assert_eq!(folder.bookmark, "00ab7f");
+        let cfg = AppConfig { agent_image_folder: Some(folder.clone()), ..AppConfig::default() };
+        let reloaded = AppConfig::from_json_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(reloaded.agent_image_folder.as_ref().map(AgentFolder::bookmark_bytes), Some(vec![0, 0xab, 0x7f]));
+        assert!(!serde_json::to_string(&AppConfig::default()).unwrap().contains("agent_image_folder"));
+    }
 
     #[test]
     fn legacy_keys_migrate_into_unified_rules() {

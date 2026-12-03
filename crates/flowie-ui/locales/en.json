@@ -323,6 +323,12 @@
         "toggle": "Focus edited bullets",
         "hint": "Jump and scroll to bullets as an agent changes them."
       },
+      "image_folder": {
+        "label": "Image folder",
+        "choose": "Choose…",
+        "none": "Agents can add images only from a folder you choose here.",
+        "set": "Agents can add images from {path} and the folders inside it."
+      },
       "other_clients": "Other MCP clients",
       "tools": "Tools: current, search, read, starred, create, update, complete, move, delete, attach_image, journal, batch, open.",
       "clients": "Connect a client",

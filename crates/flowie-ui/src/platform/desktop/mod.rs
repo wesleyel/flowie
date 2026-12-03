@@ -1,5 +1,6 @@
 //! Desktop platform implementation (macOS, Windows, Linux).
 
+pub mod folder_access;
 pub mod tray;
 pub mod window_frame;
 pub mod window_place;

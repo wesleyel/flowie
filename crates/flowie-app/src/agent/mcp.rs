@@ -71,8 +71,8 @@ fn tools() -> Value {
         },
         {
             "name": "attach_image",
-            "description": "Add an image bullet: PNG, JPEG, GIF, WebP or SVG bytes as base64 in `data`, with an optional caption, under `parent` (default Home) at `index` (default end), or right after `after`.",
-            "inputSchema": {"type": "object", "properties": {"data": {"type": "string", "description": "base64 image bytes"}, "caption": {"type": "string"}, "parent": id, "index": {"type": "integer"}, "after": id}, "required": ["data"]}
+            "description": "Add an image bullet from a PNG, JPEG, GIF, WebP or SVG file at `path`, with an optional caption, under `parent` (default Home) at `index` (default end), or right after `after`. Flowie reads only files inside the image folder the user chose in Settings → Agent; if none is chosen, ask the user to choose one. `data` (base64 bytes) is deprecated and will be removed.",
+            "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "image file inside the user's image folder: absolute, or relative to that folder"}, "data": {"type": "string", "description": "Deprecated: base64 image bytes; use `path`"}, "caption": {"type": "string"}, "parent": id, "index": {"type": "integer"}, "after": id}}
         },
         {
             "name": "journal",

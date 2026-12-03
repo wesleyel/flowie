@@ -60,7 +60,7 @@ Indentation (`INDENT`) and page padding (`PAD_X`) stay fixed so the outline's st
 
 ## Theme files
 
-Built-in themes live in `crates/flowie-ui/themes/` and are compiled in: Flowie Light, Paper, Flowie Dark, Midnight and Black. The two Flowie themes pin the colors the app used before themes existed.
+Built-in themes live in `crates/flowie-ui/themes/` and are compiled in. Light: Flowie Light, Catppuccin Latte, Gruvbox Light and High Contrast Light; dark: Flowie Dark, Catppuccin Mocha, Tokyo Night and High Contrast Dark. The two Flowie themes pin the colors the app used before themes existed, and the high-contrast pair keeps text at WCAG AAA contrast (a test checks it). The palettes' licenses are in `themes/LICENSE-themes` and ship with the App Store notices. A setting that names a theme no longer built in falls back to Flowie Light or Flowie Dark.
 
 A user adds themes to the `themes` array in `settings.json`. **Settings → Appearance → Custom themes → New Theme…** does it for them: it copies the current theme with every field written out (appearance, every color token, every radius and every font; `ThemeRegistry::template`), switches to the copy and opens the file. A shorter entry that changes only a few values looks like this:
 

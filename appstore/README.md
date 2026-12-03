@@ -44,7 +44,8 @@ create them, and fastlane skips them.
   required-reason APIs: file timestamps (C617.1), user defaults (CA92.1), disk
   space (E174.1, SQLite's statfs). The iOS app and both extensions ship it too.
 - `Contents/Resources/ThirdPartyNotices.txt`: licenses of the bundled open-source
-  components (Rust crates via cargo-about, KaTeX fonts OFL, Lucide icons).
+  components (Rust crates via cargo-about, KaTeX fonts OFL, Lucide icons, the
+  built-in themes' palettes).
   Their licenses (MIT, Apache-2.0, BSD, ISC, OFL…) require shipping these
   notices with the binary; the file isn't shown anywhere in the UI. The iOS app
   ships the same notices for flowie-ffi (`scripts/package-ios.sh`) and shows them in

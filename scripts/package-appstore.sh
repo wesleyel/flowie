@@ -125,6 +125,8 @@ FONTS_DIR=$(dirname "$(cargo metadata --format-version 1 | python3 -c 'import js
     cat crates/flowie-ui/assets/icons/LICENSE
     printf '\n================================================================================\ngpui-macos (control metrics and colors)\n--------------------------------------------------------------------------------\n'
     cat crates/flowie-ui/src/ui/LICENSE-gpui-macos
+    printf '\n================================================================================\nBuilt-in theme palettes\n--------------------------------------------------------------------------------\n'
+    cat crates/flowie-ui/themes/LICENSE-themes
 } >> "$NOTICES"
 
 # ---------------------------------------------------------------- sign

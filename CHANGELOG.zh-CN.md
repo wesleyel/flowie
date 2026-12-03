@@ -16,6 +16,7 @@ Flowie 的重要变更记录于此。
 - **废纸篓快捷键（macOS）**：「文件 → 废纸篓」改为 ⌘⌥⌫，原来的 ⌘⇧⌦ 在笔记本键盘上要按 Fn 才能打出。Windows 和 Linux 仍为 Ctrl+Shift+Delete。
 - **公式和镜像快捷键（macOS）**：行内公式改为 ⌃⌘M，「镜像…」改为 ⌘⌥⇧M；⌘M 重新用于最小化窗口（「窗口 → 最小化」上会显示），⌘⌥M 留给系统。Windows 和 Linux 仍为 Ctrl+M 和 Alt+M。
 - **主题色点**：「设置 → 外观」里每个主题的色点改为沿斜线分成两半，一半是背景色、一半是强调色，强调色相同的深浅主题一眼就能分清。
+- **新的内置主题**：新增 Catppuccin Latte、Gruvbox Light、Catppuccin Mocha 和 Tokyo Night，以及一浅一深两套高对比主题，文字对比度达到 WCAG AAA。移除了 Paper、Midnight 和 Black；原来使用它们的会改用 Flowie Light 或 Flowie Dark。
 
 ### 修复
 

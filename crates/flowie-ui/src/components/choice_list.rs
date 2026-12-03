@@ -4,7 +4,9 @@
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, App, ElementId, Hsla, IntoElement, Pixels, SharedString, StyleRefinement, Window};
+use gpui::{
+    canvas, div, point, prelude::*, px, App, ElementId, Hsla, IntoElement, PathBuilder, Pixels, SharedString, StyleRefinement, Window,
+};
 
 use crate::ui::icons::icon;
 use crate::ui::styled::{h_flex, v_flex};
@@ -17,8 +19,51 @@ pub struct Choice {
     pub label: SharedString,
     /// Draw the label in this family (a font picker previews each font).
     pub font: Option<SharedString>,
-    /// A color dot before the label (an accent picker).
-    pub swatch: Option<Hsla>,
+    /// A color dot before the label (an accent or theme picker).
+    pub swatch: Option<Swatch>,
+}
+
+/// The color dot of a [`Choice`]: one color, or two halves split by the diagonal from
+/// top right to bottom left (a theme: its background above, its accent below).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swatch {
+    pub color: Hsla,
+    pub second: Option<Hsla>,
+}
+
+impl Swatch {
+    /// The dot, `size` across, with a hairline `border`.
+    pub fn dot(self, size: Pixels, border: Hsla) -> impl IntoElement {
+        div()
+            .flex_none()
+            .relative()
+            .size(size)
+            .rounded_full()
+            .bg(self.color)
+            .when_some(self.second, |d, second| {
+                d.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let c = bounds.center();
+                            let r = bounds.size.width.min(bounds.size.height) / 2.;
+                            let d = r * std::f32::consts::FRAC_1_SQRT_2;
+                            let mut path = PathBuilder::fill();
+                            path.move_to(point(c.x + d, c.y - d));
+                            // Clockwise round the bottom right, then back along the diagonal.
+                            path.arc_to(point(r, r), px(0.), false, true, point(c.x - d, c.y + d));
+                            path.close();
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, second);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
+            .child(div().absolute().size_full().rounded_full().border_1().border_color(border))
+    }
 }
 
 impl Choice {
@@ -32,7 +77,13 @@ impl Choice {
     }
 
     pub fn swatch(mut self, color: Hsla) -> Self {
-        self.swatch = Some(color);
+        self.swatch = Some(Swatch { color, second: None });
+        self
+    }
+
+    /// A dot split diagonally: `color` above, `second` below.
+    pub fn split_swatch(mut self, color: Hsla, second: Hsla) -> Self {
+        self.swatch = Some(Swatch { color, second: Some(second) });
         self
     }
 }
@@ -130,9 +181,7 @@ impl RenderOnce for ChoiceList {
                 .hover(|s| s.bg(theme.colors.hover))
                 .when(on, |d| d.bg(theme.colors.row_selected))
                 .child(div().flex_none().w(px(check)).when(on, |d| d.child(icon("check", check, theme.colors.accent))))
-                .when_some(choice.swatch, |d, c| {
-                    d.child(div().flex_none().size(px(12.)).rounded_full().bg(c).border_1().border_color(theme.colors.border))
-                })
+                .when_some(choice.swatch, |d, s| d.child(s.dot(px(12.), theme.colors.border)))
                 .child(
                     div()
                         .flex_1()

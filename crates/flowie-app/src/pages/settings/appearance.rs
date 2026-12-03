@@ -160,8 +160,12 @@ impl SettingsPage {
         let registry = ThemeRegistry::global(cx);
         let default = if dark { DEFAULT_DARK } else { DEFAULT_LIGHT };
         let current = registry.find(current).filter(|e| e.dark == dark).map_or(default, |e| e.id);
-        let choices: Vec<Choice> =
-            registry.themes().iter().filter(|e| e.dark == dark).map(|e| Choice::new(e.id, e.name).swatch(e.swatch.bg)).collect();
+        let choices: Vec<Choice> = registry
+            .themes()
+            .iter()
+            .filter(|e| e.dark == dark)
+            .map(|e| Choice::new(e.id, e.name).split_swatch(e.swatch.bg, e.swatch.accent))
+            .collect();
         self.select(if dark { "dark-theme" } else { "light-theme" }, current, choices, cx, move |this, id, cx| {
             let value = if id == default { String::new() } else { id.to_string() };
             this.config.update(cx, |store, cx| {

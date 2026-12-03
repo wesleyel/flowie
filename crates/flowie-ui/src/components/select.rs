@@ -9,8 +9,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    anchored, canvas, deferred, div, prelude::*, px, Anchor, AnyElement, App, Bounds, ElementId, Hsla, IntoElement, Pixels, SharedString,
-    Window,
+    anchored, canvas, deferred, div, prelude::*, px, Anchor, AnyElement, App, Bounds, ElementId, IntoElement, Pixels, SharedString, Window,
 };
 
 use crate::components::{Choice, ChoiceList};
@@ -108,7 +107,7 @@ impl RenderOnce for Select {
         let current = self.choices.iter().find(|c| c.value == self.selected).cloned();
         let label = self.label.or_else(|| current.as_ref().map(|c| c.label.clone())).unwrap_or_default();
         let font = current.as_ref().and_then(|c| c.font.clone());
-        let swatch: Option<Hsla> = current.as_ref().and_then(|c| c.swatch);
+        let swatch = current.as_ref().and_then(|c| c.swatch);
 
         // Where the trigger was drawn, so a click on it isn't also taken as a click
         // outside the open list (that runs first, and would reopen it).
@@ -133,9 +132,7 @@ impl RenderOnce for Select {
             .text_size(theme.font_size.body)
             .text_color(theme.colors.text)
             .hover(|s| s.bg(theme.colors.control_selected.blend(theme.colors.hover)))
-            .when_some(swatch, |d, c| {
-                d.child(div().flex_none().size(px(12. * k)).rounded_full().bg(c).border_1().border_color(theme.colors.border))
-            })
+            .when_some(swatch, |d, s| d.child(s.dot(px(12. * k), theme.colors.border)))
             .child(div().when_some(font, |d, f| d.font_family(f)).child(label))
             .child(icon("chevrons-up-down", f32::from(theme.control.icon_small), theme.colors.muted))
             .child(canvas(move |bounds, _, _| record.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())

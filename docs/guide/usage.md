@@ -6,7 +6,7 @@ In the [browser version](sync.md#in-a-browser-preview), shortcuts that the brows
 
 ## Keyboard shortcuts
 
-Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys that Ctrl would clash with differ (for example ⌘⌥0–8 is Ctrl+Shift+0–8, colors are Alt+1–7, back and forward are Alt+← / Alt+→); **Settings → Shortcuts** lists every binding for your platform.
+Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys that Ctrl would clash with differ (for example ⌘⌥0–8 is Ctrl+Shift+0–8, colors are Alt+1–7, back and forward are Alt+← / Alt+→, math is Ctrl+M and mirror is Alt+M); **Settings → Shortcuts** lists every binding for your platform.
 
 | Key | Action |
 |---|---|
@@ -23,7 +23,7 @@ Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys
 | ⌘P | Go to: starred pages, saved searches, any bullet; a name that matches no bullet offers a new page on Home |
 | ⌘⇧S | Star / unstar the page |
 | ⌘⇧M | Move to… (an existing bullet or a new page on Home) |
-| ⌘⌥M | Mirror a bullet here (live copy: edits show in both places) |
+| ⌘⌥⇧M | Mirror a bullet here (live copy: edits show in both places) |
 | ⌘⇧K or `[[` | Link to another bullet, or to a new page on Home (backlinks show at the bottom of its page) |
 | ⌘⇧↑ / ⌘⇧↓ | Move bullet |
 | ⌘⇧Backspace | Delete bullet (kept in Trash for 30 days) |
@@ -34,7 +34,7 @@ Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys
 | `/` (or `、` from a Chinese input method) | Command menu: block types, colors, highlight, math, date, link, mirror, move |
 | `#` / `@` | Tag / mention completion |
 | ⌘⌥0–8 | Bullet, H1, H2, H3, text, to-do, numbered, quote, code block |
-| ⌘B ⌘I ⌘E ⌘M ⌘K ⌘⇧Y | Bold, italic, code, math, link, highlight |
+| ⌘B ⌘I ⌘E ⌃⌘M ⌘K ⌘⇧Y | Bold, italic, code, math, link, highlight |
 | ⌘⌃1–7 / ⌘⌃0, ⌘⌃C | Text color (red … gray) / no color, cycle colors |
 | ⌘⌥I | Insert an image (PNG, JPEG, GIF, WebP or SVG) |
 | ⌘F, ⌘G / ⌘⇧G | Search, next / previous match |

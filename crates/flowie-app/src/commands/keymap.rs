@@ -110,7 +110,8 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     b!("bold", "formatting", primary "b", E, || wrap_target("**", "**")),
     b!("italic", "formatting", primary "i", E, || wrap_target("*", "*")),
     b!("code", "formatting", primary "e", E, || wrap_target("`", "`")),
-    b!("math", "formatting", primary "m", E, || wrap_target("$", "$")),
+    // ⌘M and ⌘⌥M stay with macOS: Minimize and Minimize All.
+    b!("math", "formatting", mac "cmd-ctrl-m", other "ctrl-m", E, || wrap_target("$", "$")),
     b!("link", "formatting", primary "k", E, || BindingTarget::simple("format.link")),
     b!("highlight", "formatting", primary "shift-y", E, || wrap_target("==", "==")),
     b!("color-cycle", "formatting", mac "cmd-ctrl-c", other "alt-c", O, || BindingTarget::simple("format.color_cycle")),
@@ -143,7 +144,7 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     b!("move-up", "outline", primary "shift-up", O, || BindingTarget::simple("outline.move_up")),
     b!("move-down", "outline", primary "shift-down", O, || BindingTarget::simple("outline.move_down")),
     b!("move-to", "outline", primary "shift-m", O, || BindingTarget::simple("outline.move_to")),
-    b!("mirror", "outline", mac "cmd-alt-m", other "alt-m", O, || BindingTarget::simple("outline.mirror")),
+    b!("mirror", "outline", mac "cmd-alt-shift-m", other "alt-m", O, || BindingTarget::simple("outline.mirror")),
     b!("link-to", "outline", primary "shift-k", E, || BindingTarget::simple("format.link_to_bullet")),
     b!("delete-bullet", "outline", primary "shift-backspace", O, || BindingTarget::simple("outline.delete")),
     b!("duplicate", "outline", primary "d", O, || BindingTarget::simple("outline.duplicate")),

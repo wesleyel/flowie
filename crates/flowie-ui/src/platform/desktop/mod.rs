@@ -307,19 +307,20 @@ pub fn install_window_menu() {
     let title = NSString::from_str(t!("menu.window.title"));
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
     let items = [
-        Some((t!("menu.window.minimize"), sel!(performMiniaturize:))),
-        Some((t!("menu.window.zoom"), sel!(performZoom:))),
+        Some((t!("menu.window.minimize"), sel!(performMiniaturize:), "m")),
+        Some((t!("menu.window.zoom"), sel!(performZoom:), "")),
         None,
-        Some((t!("menu.window.bring_all_to_front"), sel!(arrangeInFront:))),
+        Some((t!("menu.window.bring_all_to_front"), sel!(arrangeInFront:), "")),
     ];
     for item in items {
         let item = match item {
-            Some((label, action)) => unsafe {
+            // A key equivalent defaults to ⌘ plus the key: Minimize is ⌘M.
+            Some((label, action, key)) => unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     NSMenuItem::alloc(mtm),
                     &NSString::from_str(label),
                     Some(action),
-                    &NSString::new(),
+                    &NSString::from_str(key),
                 )
             },
             None => NSMenuItem::separatorItem(mtm),

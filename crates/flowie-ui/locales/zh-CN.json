@@ -290,6 +290,12 @@
         "toggle": "自动聚焦到修改位置",
         "hint": "Agent 修改条目时自动跳转并滚动到改动位置。"
       },
+      "image_folder": {
+        "label": "图片文件夹",
+        "choose": "选择…",
+        "none": "Agent 只能从你在这里选择的文件夹添加图片。",
+        "set": "Agent 可以从 {path} 及其中的文件夹添加图片。"
+      },
       "other_clients": "其他 MCP 客户端",
       "tools": "工具：current、search、read、starred、create、update、complete、move、delete、attach_image、journal、batch、open。",
       "clients": "连接客户端",

@@ -17,6 +17,9 @@ pub struct Request {
     pub method: String,
     #[serde(default)]
     pub params: Value,
+    /// A file the request names, read off the UI thread by [`Prepare`] before the handler runs.
+    #[serde(skip)]
+    pub file: Option<Vec<u8>>,
 }
 
 type Job = (Request, std::sync::mpsc::Sender<Result<String, String>>);
@@ -44,8 +47,15 @@ pub fn hand_off(running: LocalSocketStream, background: bool, open: Option<&std:
 /// below the shell it drives.
 pub type Handler = Rc<dyn Fn(&Request, &mut App) -> Result<String, String>>;
 
+/// Blocking work a request needs before its handler, such as reading a file: run on the
+/// background executor, and its bytes become the request's `file`.
+pub type FileRead = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
+
+/// Looks at a request on the UI thread and returns the [`FileRead`] it needs, if any.
+pub type Prepare = Rc<dyn Fn(&Request, &mut App) -> Option<FileRead>>;
+
 /// Answer requests on `listener` with `handler`.
-pub fn start(listener: Listener, handler: Handler, cx: &mut App) {
+pub fn start(listener: Listener, handler: Handler, prepare: Prepare, cx: &mut App) {
     let cleanup = listener.socket_cleanup();
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Job>();
     std::thread::Builder::new()
@@ -60,7 +70,16 @@ pub fn start(listener: Listener, handler: Handler, cx: &mut App) {
         })
         .ok();
     cx.spawn(async move |cx| {
-        while let Some((req, reply)) = rx.next().await {
+        while let Some((mut req, reply)) = rx.next().await {
+            if let Some(read) = cx.update(|cx| prepare(&req, cx)) {
+                match cx.background_executor().spawn(async move { read() }).await {
+                    Ok(bytes) => req.file = Some(bytes),
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                        continue;
+                    }
+                }
+            }
             let result = cx.update(|cx| handler(&req, cx));
             let _ = reply.send(result);
         }

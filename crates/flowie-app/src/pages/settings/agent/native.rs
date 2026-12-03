@@ -1,10 +1,10 @@
 //! Desktop agent settings tab: access mode, follow-edits toggle, copyable MCP client configs.
 
-use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, SharedString};
+use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, PathPromptOptions, SharedString};
 
 use crate::commands::keymap;
-use crate::components::{CodeBlock, IconButton, Segment, Segmented, SettingRow, SettingsGroup, Switch};
-use crate::config::AgentMode;
+use crate::components::{Button, CodeBlock, IconButton, Segment, Segmented, SettingRow, SettingsGroup, Switch};
+use crate::config::{AgentFolder, AgentMode};
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::pages::PageEvent;
@@ -58,6 +58,41 @@ impl SettingsPage {
             });
         }));
 
+        // attach_image reads only from this folder; the App Store build keeps a bookmark so
+        // the sandbox lets it back in after a relaunch.
+        let folder = cfg.agent_image_folder.clone();
+        let choose =
+            Button::secondary("agent-image-folder", t!("settings.agent.image_folder.choose")).on_click(cx.listener(|_, _, _, cx| {
+                let rx = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some(t!("settings.agent.image_folder.choose").into()),
+                });
+                cx.spawn(async move |this, cx| {
+                    let Ok(Ok(Some(path))) = rx.await else { return };
+                    let Some(path) = path.into_iter().next() else { return };
+                    let bookmark = platform::desktop::folder_access::bookmark(&path);
+                    let folder = AgentFolder::new(path.display().to_string(), &bookmark);
+                    let _ = this.update(cx, |this, cx| {
+                        this.config.update(cx, |store, cx| store.update_mut(cx, |c| c.agent_image_folder = Some(folder)));
+                    });
+                })
+                .detach();
+            }));
+        let clear = folder.is_some().then(|| {
+            IconButton::new("agent-image-folder-clear", "x").on_click(cx.listener(|this, _, _, cx| {
+                this.config.update(cx, |store, cx| store.update_mut(cx, |c| c.agent_image_folder = None));
+            }))
+        });
+        let folder_desc = match &folder {
+            Some(f) => t!("settings.agent.image_folder.set", path = f.path.as_str()),
+            None => t!("settings.agent.image_folder.none").to_string(),
+        };
+        let folder_row = SettingRow::new(t!("settings.agent.image_folder.label"))
+            .description(folder_desc)
+            .control(div().flex().items_center().gap(px(4.)).children(clear).child(choose));
+
         let access = SettingsGroup::new()
             .description(t!("settings.agent.intro"))
             .child(SettingRow::new(t!("settings.agent.mode.label")).description(desc).control(segmented))
@@ -65,7 +100,8 @@ impl SettingsPage {
                 SettingRow::new(t!("settings.agent.follow_edits.toggle"))
                     .description(t!("settings.agent.follow_edits.hint"))
                     .control(follow_toggle),
-            );
+            )
+            .child(folder_row);
         let clients = SettingsGroup::new()
             .title(t!("settings.agent.clients"))
             .footer(t!("settings.agent.tools"))

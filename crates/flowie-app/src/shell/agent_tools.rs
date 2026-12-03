@@ -17,6 +17,10 @@ use crate::ui::anim::{self, Channel};
 
 /// Answer agent requests on `listener` for `shell`; `show` opens or focuses the window.
 pub fn start_agent(listener: Listener, shell: Entity<AppShell>, show: Rc<dyn Fn(&mut App)>, cx: &mut App) {
+    let prepare = {
+        let shell = shell.clone();
+        Rc::new(move |req: &agent::Request, cx: &mut App| image_read(req, &shell, cx)) as agent::Prepare
+    };
     agent::start(
         listener,
         Rc::new(move |req, cx| {
@@ -30,17 +34,41 @@ pub fn start_agent(listener: Listener, shell: Entity<AppShell>, show: Rc<dyn Fn(
                 }
                 Ok("ok".to_string())
             } else {
-                shell.update(cx, |s, cx| s.handle_agent(&req.method, &req.params, cx))
+                shell.update(cx, |s, cx| s.handle_agent(&req.method, &req.params, req.file.clone(), cx))
             }
         }),
+        prepare,
         cx,
     );
 }
 
+/// `attach_image {path}` reads the file before the call runs, off the UI thread, and only
+/// inside the folder the user chose for agents. Other modes leave the refusal to the handler.
+fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &App) -> Option<agent::FileRead> {
+    if req.method != "attach_image" {
+        return None;
+    }
+    let path = s(&req.params, "path")?.to_string();
+    let cfg = shell.read(cx).config.read(cx).config();
+    if cfg.agent != AgentMode::ReadWrite {
+        return None;
+    }
+    let folder = cfg.agent_image_folder.clone();
+    Some(Box::new(move || {
+        let folder = folder.ok_or(NO_IMAGE_FOLDER)?;
+        let root = std::path::PathBuf::from(&folder.path);
+        crate::platform::desktop::folder_access::read_file_in(&root, &folder.bookmark_bytes(), &path, flowie_core::images::MAX_BYTES)
+    }))
+}
+
+const NO_IMAGE_FOLDER: &str =
+    "No image folder is set. The user can choose one in Flowie → Settings → Agent → Image folder; attach_image reads files only from there.";
+
 const WRITES: [&str; 8] = ["create", "update", "move", "delete", "journal", "complete", "attach_image", "batch"];
 
 impl AppShell {
-    pub fn handle_agent(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
+    /// `file` is what [`image_read`] read for the request, if anything.
+    pub fn handle_agent(&mut self, method: &str, p: &Value, file: Option<Vec<u8>>, cx: &mut Context<Self>) -> Result<String, String> {
         #[cfg(feature = "screenshots")]
         {
             if method == "shot.idle" {
@@ -72,7 +100,7 @@ impl AppShell {
             "move" => self.agent_move(p, cx),
             "delete" => self.agent_delete(p, cx),
             "journal" => self.agent_journal(p, cx),
-            "attach_image" => self.agent_attach_image(p, cx),
+            "attach_image" => self.agent_attach_image(p, file, cx),
             "batch" => self.agent_batch(p, cx),
             _ => Err(format!("unknown method {method}")),
         };
@@ -494,10 +522,17 @@ impl AppShell {
         }
     }
 
-    pub(super) fn agent_attach_image(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
-        let data = s(p, "data").ok_or("missing `data` (base64 image bytes)")?;
-        let data = data.split_once("base64,").map_or(data, |(_, d)| d);
-        let bytes = crate::image::decode_base64(data).ok_or("`data` is not base64")?;
+    pub(super) fn agent_attach_image(&mut self, p: &Value, file: Option<Vec<u8>>, cx: &mut Context<Self>) -> Result<String, String> {
+        let bytes = match (file, s(p, "path"), s(p, "data")) {
+            (Some(bytes), _, _) => bytes,
+            (None, Some(_), _) => return Err(NO_IMAGE_FOLDER.into()),
+            // Deprecated: base64 bytes in `data`, kept until the next minor release.
+            (None, None, Some(data)) => {
+                let data = data.split_once("base64,").map_or(data, |(_, d)| d);
+                crate::image::decode_base64(data).ok_or("`data` is not base64")?
+            }
+            (None, None, None) => return Err("missing `path` (an image file inside the folder chosen in Settings → Agent)".into()),
+        };
         let name = self.session.update(cx, |sess, _| sess.store_image_bytes(&bytes))?;
         self.agent_write(cx, |this, cx| {
             let (parent, index) = this.agent_place(p, true, cx)?;

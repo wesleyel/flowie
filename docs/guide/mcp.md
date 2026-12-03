@@ -19,7 +19,7 @@ claude mcp add flowie -- /Applications/Flowie.app/Contents/MacOS/Flowie mcp
 - `complete` — toggle completion on bullets
 - `move` — move one or more bullets (`ids`)
 - `delete` — move bullets to Trash
-- `attach_image` — attach an image to a bullet
+- `attach_image` — add an image bullet from a file (`path`) in the image folder chosen in **Settings → Agent → Image folder**; Flowie reads nothing outside that folder. **Deprecated:** the `data` parameter (base64 bytes) will be removed in a later minor release
 - `journal` — read or write to a journal day
 - `batch` — apply several `create` / `journal` / `update` / `complete` / `move` / `delete` ops all or nothing, as one undo step
 - `open` — navigate Flowie to a bullet or page

@@ -15,4 +15,4 @@ pub mod mcp;
 mod runtime;
 
 #[cfg(not(target_family = "wasm"))]
-pub use runtime::{claim, hand_off, start, Claim, Listener, APP_ACTIVATE, APP_OPEN};
+pub use runtime::{claim, hand_off, start, Claim, FileRead, Listener, Prepare, Request, APP_ACTIVATE, APP_OPEN};

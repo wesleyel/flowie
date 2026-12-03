@@ -85,12 +85,18 @@ pub struct ThemeSwatch {
     pub border: Hsla,
 }
 
+/// Catppuccin, Gruvbox and Tokyo Night use their projects' published palettes (MIT;
+/// see `themes/LICENSE-themes`). The high-contrast pair keeps every text color at
+/// WCAG AAA contrast (7:1) against its background.
 const BUILTIN: &[&str] = &[
     include_str!("../../../themes/flowie-light.json"),
-    include_str!("../../../themes/paper.json"),
+    include_str!("../../../themes/catppuccin-latte.json"),
+    include_str!("../../../themes/gruvbox-light.json"),
+    include_str!("../../../themes/high-contrast-light.json"),
     include_str!("../../../themes/flowie-dark.json"),
-    include_str!("../../../themes/midnight.json"),
-    include_str!("../../../themes/black.json"),
+    include_str!("../../../themes/catppuccin-mocha.json"),
+    include_str!("../../../themes/tokyonight.json"),
+    include_str!("../../../themes/high-contrast-dark.json"),
 ];
 
 pub const DEFAULT_LIGHT: &str = "flowie-light";
@@ -356,22 +362,57 @@ mod tests {
         assert_eq!(dark.colors.code_bg, hex(0x2a2a2a));
     }
 
+    /// WCAG contrast ratio of `fg` (flattened onto `bg`) against `bg`.
+    fn contrast(fg: Hsla, bg: Hsla) -> f32 {
+        let lum = |c: Hsla| {
+            let c = gpui::Rgba::from(c);
+            let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+        };
+        let (a, b) = (lum(super::super::color::over(bg, fg)), lum(bg));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn high_contrast_themes_meet_wcag_aaa() {
+        let reg = ThemeRegistry::builtin();
+        let ids: Vec<_> = reg.themes().iter().filter(|t| t.id.starts_with("high-contrast")).map(|t| (t.id, t.dark)).collect();
+        assert_eq!(ids.len(), 2, "one light and one dark: {ids:?}");
+        for (id, dark) in ids {
+            let c = reg.resolve(&opts(id, dark)).colors;
+            let text = [
+                "text", "muted", "faint", "link", "marker", "danger", "tag", "date", "red", "orange", "yellow", "green", "blue", "purple",
+                "gray",
+            ];
+            for token in text {
+                for bg in [c.bg, c.elevated, c.input_bg, c.code_bg] {
+                    let ratio = contrast(c.get(token).unwrap(), bg);
+                    assert!(ratio >= 7., "{id}: {token} is {ratio:.2}:1");
+                }
+            }
+            assert!(contrast(c.on_accent, c.accent) >= 7., "{id}: on_accent");
+        }
+    }
+
     #[test]
     fn a_theme_for_the_other_appearance_falls_back() {
         let reg = ThemeRegistry::builtin();
-        assert_eq!(reg.resolve(&opts("midnight", false)).id, DEFAULT_LIGHT);
-        assert_eq!(reg.resolve(&opts("midnight", true)).id, "midnight");
+        assert_eq!(reg.resolve(&opts("tokyonight", false)).id, DEFAULT_LIGHT);
+        assert_eq!(reg.resolve(&opts("tokyonight", true)).id, "tokyonight");
+        // Removed built-ins fall back to the default too.
+        assert_eq!(reg.resolve(&opts("midnight", true)).id, DEFAULT_DARK);
+        assert_eq!(reg.resolve(&opts("paper", false)).id, DEFAULT_LIGHT);
         assert_eq!(reg.resolve(&opts("no-such-theme", true)).id, DEFAULT_DARK);
     }
 
     #[test]
     fn accent_setting_retints_the_theme() {
         let reg = ThemeRegistry::builtin();
-        let t = reg.resolve(&ThemeOptions { theme: "paper", accent: "Green", ..Default::default() });
+        let t = reg.resolve(&ThemeOptions { theme: "gruvbox-light", accent: "Green", ..Default::default() });
         assert_eq!(t.colors.accent, hex(0x34c759));
         assert_eq!(t.colors.link, hex(0x34c759));
-        let own = reg.resolve(&opts("paper", false));
-        assert_eq!(own.colors.accent, hex(0xb4552d));
+        let own = reg.resolve(&opts("gruvbox-light", false));
+        assert_eq!(own.colors.accent, hex(0x076678));
     }
 
     #[test]

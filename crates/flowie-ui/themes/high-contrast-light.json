@@ -1,0 +1,29 @@
+{
+  "id": "high-contrast-light",
+  "name": "High Contrast Light",
+  "appearance": "light",
+  "colors": {
+    "bg": "#ffffff",
+    "text": "#000000",
+    "muted": "#3b3b3b",
+    "faint": "#4a4a4a",
+    "accent": "#0040b0",
+    "elevated": "#ffffff",
+    "input_bg": "#ffffff",
+    "code_bg": "#ececec",
+    "border": "#000000",
+    "divider": "#5c5c5c",
+    "bullet": "#000000",
+    "guide": "#8a8a8a",
+    "quote_bar": "#000000",
+    "red": "#8f0000",
+    "orange": "#753300",
+    "yellow": "#5a4600",
+    "green": "#08521a",
+    "blue": "#0040b0",
+    "purple": "#5c2a88",
+    "gray": "#4d4d4d",
+    "date": "#004d44",
+    "mark": "#ffd60a99"
+  }
+}

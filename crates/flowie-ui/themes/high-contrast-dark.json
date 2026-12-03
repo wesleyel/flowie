@@ -1,0 +1,32 @@
+{
+  "id": "high-contrast-dark",
+  "name": "High Contrast Dark",
+  "appearance": "dark",
+  "colors": {
+    "bg": "#000000",
+    "text": "#ffffff",
+    "muted": "#d0d0d0",
+    "faint": "#ababab",
+    "accent": "#8ab4ff",
+    "on_accent": "#000000",
+    "elevated": "#000000",
+    "input_bg": "#000000",
+    "code_bg": "#1f1f1f",
+    "control_fill": "#2b2b2b",
+    "control_selected": "#000000",
+    "border": "#ffffff",
+    "divider": "#a3a3a3",
+    "bullet": "#ffffff",
+    "guide": "#7a7a7a",
+    "quote_bar": "#ffffff",
+    "red": "#ff9a92",
+    "orange": "#ffb870",
+    "yellow": "#ffe066",
+    "green": "#7ee08a",
+    "blue": "#8ab4ff",
+    "purple": "#d4b0ff",
+    "gray": "#b8b8b8",
+    "date": "#5eead4",
+    "mark": "#ffd60a66"
+  }
+}

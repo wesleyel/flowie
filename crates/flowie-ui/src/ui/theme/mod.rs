@@ -55,7 +55,7 @@ pub fn set_active_theme(theme: Theme, cx: &mut App) {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
-    /// The theme file's id (`flowie-light`, `midnight`, a user theme's id).
+    /// The theme file's id (`flowie-light`, `tokyonight`, a user theme's id).
     pub id: &'static str,
     pub name: &'static str,
     pub dark: bool,

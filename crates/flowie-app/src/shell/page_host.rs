@@ -374,13 +374,9 @@ impl PageHost {
                         Some(st) => PendingRestore::ViewState(st),
                         None => PendingRestore::FocusNode { parent: id, focus_node: id },
                     });
-                    // Ensure NodePage knows target zoom before render.
-                    self.node_page.update(cx, |np, cx| {
-                        if np.zoom != id {
-                            np.zoom = id;
-                            np.refresh_reset(cx);
-                        }
-                    });
+                    // Ensure NodePage knows target zoom before render, keeping what
+                    // `open_zoom` needs to restore the page being left.
+                    self.node_page.update(cx, |np, cx| np.prepare_zoom(id, cx));
                 }
             }
             PageRoute::Trash => {
@@ -510,8 +506,19 @@ mod tests {
         assert!(!h.can_forward());
 
         let (n1, n2, n10) = (NodeId::random(), NodeId::random(), NodeId::random());
-        h.push(PageRoute::Node(n1), PageViewState { scroll_y: 120.0, focus_node: Some(n10), caret: Some(4), settings_tab: None });
-        h.push(PageRoute::Node(n2), PageViewState { scroll_y: 45.0, focus_node: None, caret: None, settings_tab: None });
+        let anchor = PageScroll { top_row: n10, offset: gpui::px(12.) };
+        h.push(
+            PageRoute::Node(n1),
+            PageViewState {
+                scroll_y: 120.0,
+                anchor: Some(anchor),
+                focus_node: Some(n10),
+                caret: Some(4),
+                in_note: true,
+                ..Default::default()
+            },
+        );
+        h.push(PageRoute::Node(n2), PageViewState { scroll_y: 45.0, focus_node: None, caret: None, ..Default::default() });
         h.push(PageRoute::Trash, PageViewState { scroll_y: 80.0, ..Default::default() });
         h.push(
             PageRoute::Settings(crate::commands::SettingsTabId::Appearance),
@@ -536,6 +543,8 @@ mod tests {
         assert_eq!(e4.route, PageRoute::Node(n1));
         assert_eq!(e4.view_state.focus_node, Some(n10));
         assert_eq!(e4.view_state.caret, Some(4));
+        assert!(e4.view_state.in_note);
+        assert_eq!(e4.view_state.anchor, Some(anchor));
         assert!(!h.can_back());
 
         let f1 = h.go_forward(e4.route, e4.view_state).unwrap();

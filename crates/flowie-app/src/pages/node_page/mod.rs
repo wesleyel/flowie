@@ -80,6 +80,8 @@ pub struct NodePage {
     pub focus: FocusHandle,
     pub zoom: NodeId,
     pub page_scrolls: HashMap<NodeId, PageScroll>,
+    /// The page left by [`Self::prepare_zoom`], until `open_zoom` shows the new one.
+    left_from: Option<NodeId>,
     pub query: String,
     pub search_field: Entity<TextField>,
     pub search_open: bool,
@@ -209,6 +211,7 @@ impl NodePage {
             focus,
             zoom: initial_zoom,
             page_scrolls: initial_scrolls,
+            left_from: None,
             query: String::new(),
             search_field,
             search_open: false,
@@ -516,17 +519,41 @@ impl Page for NodePage {
         let _ = cx;
         PageViewState {
             scroll_y: self.scroll_px(cx),
+            anchor: Some(self.scroll_anchor()),
             focus_node: self.edit.as_ref().map(|e| e.target.node()),
             caret: self.edit.as_ref().map(Edit::caret),
+            in_note: matches!(self.edit_target(), Some(Target::Note(_))),
             ..Default::default()
         }
     }
 
     fn restore_view_state(&mut self, state: &PageViewState, window: &mut Window, cx: &mut Context<Self>) {
-        self.heights.scroll_to_px(&self.list, state.scroll_y);
-        if let Some(node) = state.focus_node {
-            if self.session.read(cx).ws.tree.contains(node) {
-                self.begin_edit(Target::Text(node), state.caret.unwrap_or(0), false, cx);
+        // The height map may still describe the page just left, so a pixel offset would land
+        // on the wrong row: go back to the row that was at the top instead.
+        match state.anchor {
+            Some(anchor) => {
+                self.scroll_to_anchor(anchor);
+            }
+            None => {
+                self.heights.scroll_to_px(&self.list, state.scroll_y);
+            }
+        }
+        let focus = state.focus_node.filter(|&n| self.session.read(cx).ws.tree.contains(n));
+        match focus {
+            Some(node) => {
+                let has_note = {
+                    let s = self.session.read(cx);
+                    !s.ws.tree.node(s.ws.tree.source(node)).note.is_empty()
+                };
+                let target = if state.in_note && has_note { Target::Note(node) } else { Target::Text(node) };
+                self.begin_edit(target, state.caret.unwrap_or(0), false, cx);
+            }
+            // Nothing was being edited here: don't leave the caret in a bullet of the page
+            // just left that this page doesn't show.
+            None => {
+                if self.editing_node().is_some_and(|n| n != self.zoom && self.row_index(n).is_none()) {
+                    self.set_edit_only(None, cx);
+                }
             }
         }
         self.focus_in(window, cx);

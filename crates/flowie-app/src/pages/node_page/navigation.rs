@@ -12,7 +12,7 @@ use crate::ui::theme::ActiveTheme;
 
 use super::{Edit, NodePage, Target, HEAD};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageScroll {
     pub top_row: NodeId,
     pub offset: Pixels,
@@ -109,15 +109,51 @@ impl NodePage {
         if !self.query.is_empty() {
             return;
         }
-        let scroll = self.list.logical_scroll_top();
-        match scroll.item_ix.checked_sub(HEAD).and_then(|ix| self.display.get(ix)) {
-            Some(d) => {
-                self.page_scrolls.insert(self.zoom, PageScroll { top_row: d.row.id, offset: scroll.offset_in_item });
-            }
-            None => {
-                self.page_scrolls.remove(&self.zoom);
-            }
+        let anchor = self.scroll_anchor();
+        if anchor.top_row == self.zoom {
+            self.page_scrolls.remove(&self.zoom);
+        } else {
+            self.page_scrolls.insert(self.zoom, anchor);
         }
+    }
+
+    /// Where the page is scrolled, as the row at the top and how far into it. The page's own
+    /// title stands for the header above the rows. Rows keep their place when heights change,
+    /// which a pixel offset doesn't once the page has been rebuilt.
+    pub fn scroll_anchor(&self) -> PageScroll {
+        let scroll = self.list.logical_scroll_top();
+        let top_row = scroll.item_ix.checked_sub(HEAD).and_then(|ix| self.display.get(ix)).map_or(self.zoom, |d| d.row.id);
+        PageScroll { top_row, offset: scroll.offset_in_item }
+    }
+
+    /// Scroll back to what [`Self::scroll_anchor`] saw; false when that row is no longer shown.
+    pub fn scroll_to_anchor(&mut self, anchor: PageScroll) -> bool {
+        let item_ix = if anchor.top_row == self.zoom {
+            0
+        } else {
+            match self.display_index(anchor.top_row) {
+                Some(ix) => ix + HEAD,
+                None => return false,
+            }
+        };
+        self.wheel.stop();
+        self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: anchor.offset });
+        true
+    }
+
+    /// Switch to `id` while the page isn't being drawn (no window at hand yet). Saves where
+    /// the page being left was scrolled and which page it was, so the `open_zoom` that
+    /// follows can bring both back: rebuilding the rows first would lose them.
+    pub fn prepare_zoom(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if id == self.zoom {
+            return;
+        }
+        if self.left_from.is_none() {
+            self.remember_scroll();
+            self.left_from = Some(self.zoom);
+        }
+        self.zoom = id;
+        self.refresh_reset(cx);
     }
 
     pub fn restore_scroll(&mut self) -> Option<NodeId> {
@@ -143,8 +179,13 @@ impl NodePage {
             }
         };
         self.popover.close();
-        self.remember_scroll();
-        let came_from = self.zoom;
+        let came_from = match self.left_from.take() {
+            Some(from) => from,
+            None => {
+                self.remember_scroll();
+                self.zoom
+            }
+        };
         self.zoom = id;
         self.session.update(cx, |s, _| {
             s.see_around(id);

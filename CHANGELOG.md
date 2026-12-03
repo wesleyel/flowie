@@ -14,6 +14,10 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Duplicate with ⌘D** (Ctrl+D on Windows and Linux): duplicates the selected bullets, or the one you are editing, right below themselves; it is also in the Outline menu.
 
+### Changed
+
+- **Trash shortcut (macOS)**: File → Trash is now ⌘⌥⌫ instead of ⌘⇧⌦, which laptop keyboards can't type without Fn. Windows and Linux keep Ctrl+Shift+Delete.
+
 ### Fixed
 
 - **Settings → About in the browser**: Data showed "In memory (not saved)" even though the outline is saved in the browser's storage (OPFS); it now names where the outline lives again.

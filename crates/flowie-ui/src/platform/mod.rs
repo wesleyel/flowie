@@ -1,13 +1,17 @@
 //! Platform abstraction boundary isolating desktop (macOS, Windows, Linux) and
 //! browser (`gpui_web`) differences from UI components, pages, and services.
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 pub mod desktop;
+#[cfg(target_os = "ios")]
+pub mod ios;
 #[cfg(target_family = "wasm")]
 pub mod web;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 use desktop as imp;
+#[cfg(target_os = "ios")]
+use ios as imp;
 #[cfg(target_family = "wasm")]
 use web as imp;
 
@@ -30,10 +34,13 @@ pub enum Os {
     Windows,
     Linux,
     Web,
+    Ios,
 }
 
 pub const OS: Os = if cfg!(target_family = "wasm") {
     Os::Web
+} else if cfg!(target_os = "ios") {
+    Os::Ios
 } else if cfg!(target_os = "macos") {
     Os::Mac
 } else if cfg!(target_os = "windows") {
@@ -54,6 +61,7 @@ pub struct PlatformCapabilities {
     pub supports_system_tray: bool,
     pub supports_close_action_setting: bool,
     pub supports_window_frame: bool,
+    pub supports_touch_ui: bool,
     pub mono_font: &'static str,
     pub os_display_name: &'static str,
     pub file_manager_name: &'static str,
@@ -237,7 +245,7 @@ pub fn key_os() -> Os {
 }
 
 pub const MONO_FONT: &str = match OS {
-    Os::Mac => "Menlo",
+    Os::Mac | Os::Ios => "Menlo",
     Os::Windows => "Consolas",
     Os::Linux => "monospace",
     Os::Web => "Liberation Mono",
@@ -247,6 +255,7 @@ pub const MONO_FONT: &str = match OS {
 /// inside prose lines, since GPUI's `TextRun` shares one `font_size` per `StyledText`.
 pub const INLINE_CODE_FONT: &str = match OS {
     Os::Mac => "PT Mono",
+    Os::Ios => "Menlo",
     Os::Windows => "Consolas",
     Os::Linux => "monospace",
     Os::Web => "Liberation Mono",
@@ -261,7 +270,7 @@ pub fn shell_quote(s: &str) -> String {
     }
     match OS {
         Os::Windows => format!("\"{}\"", s.replace('"', "\"\"")),
-        Os::Mac | Os::Linux | Os::Web => format!("'{}'", s.replace('\'', r"'\''")),
+        Os::Mac | Os::Linux | Os::Web | Os::Ios => format!("'{}'", s.replace('\'', r"'\''")),
     }
 }
 

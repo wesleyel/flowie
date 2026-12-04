@@ -47,7 +47,12 @@ flowie-doc = { path = "../flowie-doc", default-features = false, features = ["na
 # iCloud sync on macOS (a no-op elsewhere: it builds without its Swift bridge).
 flowie-cloudkit = { path = "../flowie-cloudkit" }
 flowie-sync = { workspace = true, features = ["http"] }
+
+[target.'cfg(all(not(target_family = "wasm"), not(target_os = "ios")))'.dependencies]
 interprocess = "2.4"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui_ios = { package = "gpui-pre-ios", version = "=0.3.14" }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui_web.workspace = true

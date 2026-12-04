@@ -328,8 +328,17 @@ impl PaletteModal {
 }
 
 impl Render for PaletteModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let insets = window.insets();
+        let vp = window.viewport_size();
+        let compact = f32::from(vp.width) < 600.0;
+        let row_h = if crate::platform::host(cx).capabilities().supports_touch_ui { px(38.) } else { px(32.) };
+        let detail_max_w = if compact { px(120.) } else { px(220.) };
+        let top_pad = f32::from(insets.safe_area.top) + if compact { 12.0 } else { 90.0 };
+        let avail_h =
+            (f32::from(vp.height) - top_pad - f32::from(insets.ime.bottom) - f32::from(insets.safe_area.bottom) - 16.0).clamp(180.0, 470.0);
+        let sheet_w = (f32::from(vp.width) - 24.).clamp(280., 580.);
         let title = match self.mode {
             PaletteMode::Jump => t!("palette.title.jump"),
             PaletteMode::MoveTo(_) => t!("palette.title.move"),
@@ -343,12 +352,12 @@ impl Render for PaletteModal {
             let on = i == selected;
             let icon = if e.icon == "star" && !on { theme.colors.star } else { icon_color(theme, on) };
             ListRow::new(("palette", i), on)
-                .h(px(32.))
+                .h(row_h)
                 .child(IconSlot::new(e.icon).size(MD).color(icon))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(e.label.clone()))
                 .child(
                     div()
-                        .max_w(px(220.))
+                        .max_w(detail_max_w)
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_size(theme.font_size.caption)
@@ -367,9 +376,9 @@ impl Render for PaletteModal {
             .on_left_mouse_down(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Closed)))
             .child(
                 Sheet::new("palette-card")
-                    .mt(px(90.))
-                    .w(px(580.))
-                    .max_h(px(470.))
+                    .mt(px(top_pad))
+                    .w(px(sheet_w))
+                    .max_h(px(avail_h))
                     .v_flex()
                     .p(px(6.))
                     .child(Overline::new(title).px_3().pt_1())

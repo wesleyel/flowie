@@ -6,7 +6,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, FontWeight, MouseButto
 use crate::commands::OverlayRequest;
 use crate::components::IconButton;
 use crate::i18n::t;
-use crate::pages::{in_content_column, row_metrics_with, PageEvent, PAD_X};
+use crate::pages::{in_content_column, is_compact, row_metrics_with, PageEvent, PAD_X};
 use crate::ui::theme::ActiveTheme;
 
 use super::navigation::{SEARCH_CLOSED_W, SEARCH_OPEN_W};
@@ -221,8 +221,21 @@ impl NodePage {
             .child(self.render_search(search_open, window, cx));
 
         let max_width = self.config.read(cx).config().content_width.max_px();
-        let side_pad = crate::pages::header_side_pad(max_width, window);
-        let left_pad = if self.root_title.is_none() { PAD_X } else { side_pad };
+        let compact = is_compact(window);
+        let side_pad = if compact { 14.0 } else { crate::pages::header_side_pad(max_width, window) };
+        let left_pad = if compact {
+            14.0
+        } else if self.root_title.is_none() {
+            PAD_X
+        } else {
+            side_pad
+        };
+        let search_full_width = compact && search_open > 0.5;
+        let compact_back = (compact && self.zoom != ROOT && !search_full_width).then(|| {
+            IconButton::tool("compact-zoom-out", "arrow-left")
+                .color(theme.colors.muted)
+                .on_click(cx.listener(|this, _, window, cx| this.zoom_out(window, cx)))
+        });
         let path_width = {
             const TOOL: f32 = 28.;
             const GAP: f32 = 4.;
@@ -247,21 +260,41 @@ impl NodePage {
             }
             widths.push(SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * search_open);
             let tools_w: f32 = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
-            self.content_width(window, cx) - left_pad - side_pad - 12. - tools_w
+            let back_w = if compact_back.is_some() { TOOL + 8. } else { 0. };
+            (self.content_width(window, cx) - left_pad - side_pad - 12. - back_w - tools_w).max(60.)
         };
 
-        let bar = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pl(px(left_pad))
-            .pr(px(side_pad))
-            .pt(px(10.))
-            .pb(px(6.))
-            .gap_3()
-            .child(div().flex_1().min_w_0().child(self.render_header_path(collapse, path_width, window, cx)))
-            .child(tools.flex_none())
-            .into_any_element();
+        let bar = if search_full_width {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pl(px(left_pad))
+                .pr(px(side_pad))
+                .pt(px(10.))
+                .pb(px(6.))
+                .child(div().flex_1().min_w_0().child(self.render_search(search_open, window, cx)))
+                .child(
+                    IconButton::tool("compact-search-cancel", "x")
+                        .color(theme.colors.muted)
+                        .on_click(cx.listener(|this, _, window, cx| this.escape(window, cx))),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pl(px(left_pad))
+                .pr(px(side_pad))
+                .pt(px(10.))
+                .pb(px(6.))
+                .gap_2()
+                .children(compact_back)
+                .child(div().flex_1().min_w_0().child(self.render_header_path(collapse, path_width, window, cx)))
+                .child(tools.flex_none())
+                .into_any_element()
+        };
         in_content_column(max_width, bar)
     }
 

@@ -12,25 +12,26 @@ mod sync;
 use std::collections::HashMap;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Render, ScrollHandle, SharedString,
-    Window,
+    div, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Render, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::keymap;
 use crate::commands::{CommandState, SettingsTabId};
-use crate::components::{Badge, Choice, NavItem, NavSection, ScrollArea, Select, TextField, TextFieldEvent};
+use crate::components::{Badge, Choice, IconButton, NavItem, NavSection, ScrollArea, Select, TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::{self, t};
 use crate::pages::{
-    header_side_pad, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute,
-    PageViewState,
+    header_side_pad, is_compact, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext,
+    PageRoute, PageViewState,
 };
 use crate::platform;
 use crate::services::file_service::FileService;
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::text::selectable::SelectableText;
-use crate::ui::styled::v_flex;
+use crate::ui::icons::{icon, SM};
+use crate::ui::styled::{h_flex, v_flex};
 use crate::ui::theme::ActiveTheme;
 
 use shortcuts::Recording;
@@ -40,6 +41,8 @@ pub struct SettingsPage {
     config: Entity<ConfigStore>,
     file_service: Entity<FileService>,
     pub tab: SettingsTabId,
+    compact: bool,
+    pub(crate) mobile_detail: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
     tray_available: bool,
@@ -198,6 +201,8 @@ impl SettingsPage {
             config,
             file_service,
             tab,
+            compact: false,
+            mobile_detail: false,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             tray_available,
@@ -353,6 +358,32 @@ impl Page for SettingsPage {
     }
 
     fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if is_compact(window) && self.mobile_detail {
+            let caps = platform::host(cx).capabilities().clone();
+            let title = nav_sections(&caps)
+                .iter()
+                .flat_map(|(_, tabs)| tabs)
+                .find(|t| t.id == self.tab)
+                .map(|t| t.label)
+                .unwrap_or_else(|| t!("settings.heading"));
+            let theme = cx.theme();
+            return h_flex()
+                .w_full()
+                .flex_none()
+                .pl(px(12.))
+                .pr(px(14.))
+                .pt(px(8.))
+                .pb(px(8.))
+                .gap_2()
+                .border_b_1()
+                .border_color(theme.colors.divider)
+                .child(IconButton::new("settings-mobile-back", "arrow-left").on_click(cx.listener(|this, _, _, cx| {
+                    this.mobile_detail = false;
+                    cx.notify();
+                })))
+                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .into_any_element();
+        }
         let max_width = self.config.read(cx).config().content_width.max_px();
         let side_pad = header_side_pad(max_width, window);
         // Align the header title with the tab icons inside `ListRow` (`px_2` = 8px inset).
@@ -538,13 +569,15 @@ impl SettingsPage {
     fn tab_body(&self, id: &'static str, cx: &App, groups: impl IntoIterator<Item = AnyElement>) -> AnyElement {
         let theme = cx.theme();
         let k = theme.ui_scale;
+        let h_pad = if self.compact { 16. } else { 32. * k };
+        let top_pad = if self.compact { 12. } else { 24. * k };
         div()
             .id(id)
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(px(32. * k))
-            .pt(px(24. * k))
+            .px(px(h_pad))
+            .pt(px(top_pad))
             .pb(px(40. * k))
             .text_size(theme.font_size.body)
             .child(v_flex().w_full().max_w(px(760. * k)).gap(px(28. * k)).children(groups))
@@ -556,12 +589,15 @@ impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let k = theme.ui_scale;
+        let compact = is_compact(window);
+        self.compact = compact;
         let caps = platform::host(cx).capabilities().clone();
         let tab = self.tab;
         let query = self.search_field.read(cx).text().to_string();
 
+        let sections = nav_sections(&caps);
         let mut nav: Vec<AnyElement> = Vec::new();
-        for (section, tabs) in nav_sections(&caps) {
+        for (section, tabs) in sections {
             let tabs: Vec<NavTab> = tabs.into_iter().filter(|t| t.matches(&query, self, cx)).collect();
             if tabs.is_empty() {
                 continue;
@@ -571,9 +607,14 @@ impl Render for SettingsPage {
                 let t_id = t.id;
                 nav.push(
                     NavItem::new(SharedString::from(format!("settings-tab-{}", t.prefix)), t.icon, t.label)
-                        .selected(t_id == tab)
-                        .when(t_id == SettingsTabId::Sync, |d| d.trailing(Badge::new(t!("settings.sync.beta"))))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_tab(t_id, cx)))
+                        .selected(!compact && t_id == tab)
+                        .when(t_id == SettingsTabId::Sync && !compact, |d| d.trailing(Badge::new(t!("settings.sync.beta"))))
+                        .when(compact, |d| d.trailing(icon("chevron-right", SM, theme.colors.muted)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_tab(t_id, cx);
+                            this.mobile_detail = true;
+                            cx.notify();
+                        }))
                         .into_any_element(),
                 );
             }
@@ -592,24 +633,36 @@ impl Render for SettingsPage {
 
         let max_width = self.config.read(cx).config().content_width.max_px();
         let side_pad = header_side_pad(max_width, window);
-        let sidebar = v_flex()
-            .w(px(side_pad + 220. * k))
-            .flex_none()
-            .h_full()
-            .pl(px(side_pad))
-            .border_r_1()
-            .border_color(theme.colors.divider)
-            .child(div().pr(px(12. * k)).pt(px(8. * k)).pb(px(4. * k)).child(self.search_field.clone()))
-            .child(
+        let sidebar = if compact {
+            v_flex().w_full().h_full().px(px(14.)).child(div().pt(px(8. * k)).pb(px(4. * k)).child(self.search_field.clone())).child(
                 div()
                     .id("settings-nav")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .pr(px(12. * k))
                     .pb(px(12. * k))
                     .child(v_flex().gap(px(2. * k)).children(nav)),
-            );
+            )
+        } else {
+            v_flex()
+                .w(px(side_pad + 220. * k))
+                .flex_none()
+                .h_full()
+                .pl(px(side_pad))
+                .border_r_1()
+                .border_color(theme.colors.divider)
+                .child(div().pr(px(12. * k)).pt(px(8. * k)).pb(px(4. * k)).child(self.search_field.clone()))
+                .child(
+                    div()
+                        .id("settings-nav")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .pr(px(12. * k))
+                        .pb(px(12. * k))
+                        .child(v_flex().gap(px(2. * k)).children(nav)),
+                )
+        };
 
         let scroll = self.scroll.clone();
         let content = match tab {
@@ -627,6 +680,20 @@ impl Render for SettingsPage {
             ScrollArea::new("settings-bar", &scroll, content).size_full().into_any_element()
         };
 
+        let body = if compact && !self.mobile_detail {
+            div().w_full().h_full().flex().child(sidebar)
+        } else if compact {
+            div().w_full().h_full().child(content)
+        } else {
+            div()
+                .w_full()
+                .when_some(max_width, |d, max| d.max_w(px(max)))
+                .h_full()
+                .flex()
+                .child(sidebar)
+                .child(v_flex().flex_1().min_w_0().h_full().child(content))
+        };
+
         div()
             .id("settings-page")
             .track_focus(&self.focus)
@@ -635,14 +702,6 @@ impl Render for SettingsPage {
             .justify_center()
             .bg(theme.colors.bg)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .child(
-                div()
-                    .w_full()
-                    .when_some(max_width, |d, max| d.max_w(px(max)))
-                    .h_full()
-                    .flex()
-                    .child(sidebar)
-                    .child(v_flex().flex_1().min_w_0().h_full().child(content)),
-            )
+            .child(body)
     }
 }

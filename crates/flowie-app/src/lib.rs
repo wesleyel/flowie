@@ -36,7 +36,9 @@ impl AssetSource for Assets {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 pub use shell::desktop_host::{data_path, run_desktop};
+#[cfg(target_os = "ios")]
+pub use shell::ios_host::{data_path, run_ios};
 #[cfg(target_family = "wasm")]
 pub use shell::web_host::start_flowie;

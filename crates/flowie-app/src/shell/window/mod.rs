@@ -2,10 +2,10 @@
 
 use gpui::{App, Subscription, Window};
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 #[path = "native.rs"]
 mod host;
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "ios"))]
 #[path = "web.rs"]
 mod host;
 

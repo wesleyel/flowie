@@ -77,12 +77,13 @@ impl ParentElement for MenuCard {
 }
 
 impl RenderOnce for MenuCard {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let width = (f32::from(window.viewport_size().width) - 24.).clamp(180., MENU_W);
         let mut card = v_flex()
             .id(self.id)
             .occlude()
-            .w(px(MENU_W))
+            .w(px(width))
             .p(px(6.))
             .surface(&theme, Surface::Overlay)
             .text_size(theme.font_size.body)
@@ -147,13 +148,16 @@ impl RenderOnce for MenuItem {
         };
         let on = theme.colors.on_accent;
 
+        let row_h =
+            if crate::platform::host(cx).capabilities().supports_touch_ui { theme.control.row().max(px(36.)) } else { theme.control.row() };
+
         h_flex()
             .id(self.id)
             .group(ROW)
             .flex_none()
             .gap_2()
             .px_2()
-            .h(theme.control.row())
+            .h(row_h)
             .rounded(theme.radius.md)
             .cursor_pointer()
             .text_color(fg)
@@ -303,7 +307,9 @@ pub fn dot(color: Hsla) -> gpui::Div {
 
 /// Compute the maximum menu height that fits inside the current window.
 pub fn max_menu_height(window: &Window) -> Pixels {
-    window.viewport_size().height - px(16.)
+    let insets = window.insets();
+    let available = window.viewport_size().height - insets.safe_area.top - insets.safe_area.bottom - insets.ime.bottom - px(16.);
+    available.max(px(160.))
 }
 
 /// Place a card at a window position, kept inside the window.

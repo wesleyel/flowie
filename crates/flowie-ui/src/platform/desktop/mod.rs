@@ -37,16 +37,18 @@ impl DesktopPlatform {
             supports_system_tray: matches!(OS, Os::Windows | Os::Linux),
             supports_close_action_setting: matches!(OS, Os::Windows | Os::Linux),
             supports_window_frame: OS == Os::Linux,
+            supports_touch_ui: false,
             mono_font: MONO_FONT,
             os_display_name: match OS {
                 Os::Mac => "macOS",
                 Os::Windows => "Windows",
                 Os::Linux | Os::Web => "Linux",
+                Os::Ios => "iOS",
             },
             file_manager_name: match OS {
                 Os::Mac => t!("settings.about.file_manager_macos"),
                 Os::Windows => t!("settings.about.file_manager_windows"),
-                Os::Linux | Os::Web => t!("settings.about.file_manager_other"),
+                Os::Linux | Os::Web | Os::Ios => t!("settings.about.file_manager_other"),
             },
             show_web_header_links: false,
         };
@@ -219,7 +221,7 @@ pub fn data_dir() -> PathBuf {
         return container.join("Library/Application Support/Flowie");
     }
     let dir = match OS {
-        Os::Mac => dirs::data_dir().map(|d| d.join("Flowie")),
+        Os::Mac | Os::Ios => dirs::data_dir().map(|d| d.join("Flowie")),
         Os::Windows => dirs::data_local_dir().map(|d| d.join("Flowie")),
         Os::Linux | Os::Web => dirs::data_dir().map(|d| d.join("flowie")),
     };
@@ -291,6 +293,7 @@ pub fn os_version() -> String {
         .and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| format!("Linux ({})", v.trim_matches('"'))));
     version.unwrap_or_else(|| match OS {
         Os::Mac => "macOS".into(),
+        Os::Ios => "iOS".into(),
         Os::Windows => "Windows".into(),
         Os::Linux | Os::Web => "Linux".into(),
     })

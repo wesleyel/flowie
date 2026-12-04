@@ -260,7 +260,7 @@ impl ParentElement for SettingRow {
 }
 
 impl RenderOnce for SettingRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let has_text = self.title.is_some() || !self.description.is_empty() || !self.children.is_empty();
         let text = has_text.then(|| {
@@ -276,7 +276,7 @@ impl RenderOnce for SettingRow {
                 )
                 .children(self.children)
         });
-        let gap = step(&theme, 24.);
+        let gap = step(&theme, if f32::from(window.viewport_size().width) < 600.0 { 12. } else { 24. });
         let mut base = if self.stacked {
             v_flex().gap(step(&theme, 10.)).when_some(text, |d, t| d.child(t)).when_some(self.control, |d, c| d.child(c))
         } else {

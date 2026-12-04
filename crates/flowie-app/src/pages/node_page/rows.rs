@@ -7,7 +7,10 @@ use gpui::{
 };
 
 use crate::components::Checkbox;
-use crate::pages::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, INDENT, PAD_X};
+use crate::pages::{
+    bullet_dot, bullet_row_with_metrics, indent_guides_with_metrics, indent_metrics, is_compact, is_touch_ui, row_metrics_with, INDENT,
+    PAD_X,
+};
 use crate::ui::anim::{ease_in_out, ease_out, Channel};
 use crate::ui::theme::{ActiveTheme, Theme};
 
@@ -71,11 +74,12 @@ impl NodePage {
                 s.unread(id).is_some(),
             )
         };
+        let touch = is_touch_ui(cx);
         let base = div()
             .id(("bullet", id.as_usize()))
             .flex_none()
-            .w(px(18.))
-            .h(px(line_h))
+            .w(px(if touch { 24. } else { 18. }))
+            .h(px(if touch { line_h.max(30.) } else { line_h }))
             .flex()
             .items_center()
             .justify_center()
@@ -182,13 +186,17 @@ impl NodePage {
         };
 
         let theme = cx.theme();
-        let depth = d.row.depth as f32;
+        let compact = is_compact(window);
+        let touch = is_touch_ui(cx);
+        let (pad_x, indent, max_depth) = indent_metrics(f32::from(window.viewport_size().width), compact);
+        let shown_depth = d.row.depth.min(max_depth);
+        let depth = shown_depth as f32;
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
         let selected = self.is_block_selected(id);
         let editing_row = self.edit.as_ref().is_some_and(|e| matches!(e.target, Target::Text(n) | Target::Note(n) if n == id));
         let spacing = self.config.read(cx).config().line_spacing;
         let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
-        let bottom_pad = 3.0 + spacing.extra_row_pad();
+        let bottom_pad = (if touch { 5.0 } else { 3.0 }) + spacing.extra_row_pad();
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
 
         let mut p = 1.0;
@@ -206,7 +214,7 @@ impl NodePage {
         let fold_p = self.anims.t(id, Channel::Fold).map(ease_in_out).unwrap_or(1.0);
         let angle = if collapsed { 90.0 * (1.0 - fold_p) } else { 90.0 * fold_p };
 
-        let left = PAD_X + depth * INDENT;
+        let left = pad_x + depth * indent;
         let text_el = self.render_text(id, false, window, cx);
         let note_el = (has_note || editing_note).then(|| self.render_text(id, true, window, cx));
         let marker = self.render_marker(id, line_h, cx);
@@ -216,8 +224,8 @@ impl NodePage {
         let drop_line = self.drop.filter(|t| t.node == id).map(|t| {
             let el = div()
                 .absolute()
-                .left(px(PAD_X + t.depth as f32 * INDENT))
-                .right(px(PAD_X))
+                .left(px(pad_x + t.depth.min(max_depth) as f32 * indent))
+                .right(px(pad_x))
                 .h(px(2.))
                 .rounded_full()
                 .bg(theme.colors.accent);
@@ -231,20 +239,20 @@ impl NodePage {
         let chevron = div()
             .id(("chevron", id.as_usize()))
             .absolute()
-            .left(px(left - 20.))
+            .left(px(left - if touch { 18. } else { 20. }))
             .top(px(top_pad))
-            .w(px(18.))
-            .h(px(line_h))
+            .w(px(if touch { 22. } else { 18. }))
+            .h(px(if touch { line_h.max(30.) } else { line_h }))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .opacity(0.)
-            .when(has_kids, |d| d.group_hover("row", |s| s.opacity(1.)))
+            .opacity(if touch && has_kids { 1. } else { 0. })
+            .when(has_kids && !touch, |d| d.group_hover("row", |s| s.opacity(1.)))
             .child(
                 svg()
                     .path(crate::ui::icons::path("chevron-right"))
-                    .size(px(10.))
+                    .size(px(if touch { 12. } else { 10. }))
                     .text_color(theme.colors.muted)
                     .with_transformation(Transformation::rotate(radians(angle.to_radians()))),
             )
@@ -278,9 +286,9 @@ impl NodePage {
             .group("row")
             .relative()
             .w_full()
-            .children(indent_guides(d.row.depth, theme))
+            .children(indent_guides_with_metrics(d.row.depth, pad_x, indent, max_depth, theme))
             .child(
-                bullet_row_with(d.row.depth, top_pad, bottom_pad)
+                bullet_row_with_metrics(d.row.depth, pad_x, indent, max_depth, top_pad, bottom_pad)
                     .when(selected, |d| d.bg(theme.colors.row_selected))
                     .when(editing_row && !selected, |d| d.bg(theme.colors.row_selected.opacity(0.45)))
                     .when_some(self.anims.t(id, Channel::Flash), |d, t| d.bg(theme.colors.accent.opacity(0.18 * (1.0 - ease_in_out(t)))))
@@ -289,6 +297,34 @@ impl NodePage {
                     .child(content),
             )
             .children(drop_line)
+            .when(touch, |d| {
+                let page = cx.entity().downgrade();
+                d.child(
+                    div().absolute().inset_0().child(
+                        gpui::canvas(
+                            |_, _, _| {},
+                            move |bounds, (), window, _cx| {
+                                let page = page.clone();
+                                window.on_mouse_event(move |ev: &gpui::LongPressEvent, phase, window, cx| {
+                                    if phase.bubble()
+                                        && ev.phase == gpui::TouchPhase::Started
+                                        && !window.default_prevented()
+                                        && bounds.contains(&ev.position)
+                                    {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                        let pos = ev.position;
+                                        let _ = page.update(cx, |this, cx| {
+                                            this.open_bullet_menu(id, pos, cx);
+                                        });
+                                    }
+                                });
+                            },
+                        )
+                        .size_full(),
+                    ),
+                )
+            })
             .on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
                 let images: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| crate::image::is_image_path(p)).cloned().collect();
                 let (parent, index) = {
@@ -298,7 +334,7 @@ impl NodePage {
                 this.insert_image_files(&images, Some((parent, index)), cx);
             }))
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if ev.pressed_button != Some(MouseButton::Left) {
+                if touch || ev.pressed_button != Some(MouseButton::Left) {
                     return;
                 }
                 if let Some(e) = this.edit.as_ref() {

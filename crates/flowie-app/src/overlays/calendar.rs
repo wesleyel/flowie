@@ -71,7 +71,7 @@ impl CalendarOverlay {
 }
 
 impl Render for CalendarOverlay {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let first = NaiveDate::from_ymd_opt(self.year, self.month, 1);
         let next = if self.month == 12 {
@@ -158,7 +158,10 @@ impl Render for CalendarOverlay {
                 this.shift_month(delta, cx);
             }))
         };
-        let top = 46.0 + self.menu_bar_h;
+        let top = if self.menu_bar_h > 0.0 { 46.0 + self.menu_bar_h } else { f32::from(window.insets().safe_area.top) + 46.0 };
+        let cal_w = 36. * 7. + 26.;
+        let vp_w = f32::from(window.viewport_size().width);
+        let right = if vp_w < 600.0 { ((vp_w - cal_w) * 0.5).max(8.) } else { 36. };
 
         div()
             .id("calendar-overlay")
@@ -177,8 +180,8 @@ impl Render for CalendarOverlay {
                 Popover::new("calendar")
                     .absolute()
                     .top(px(top))
-                    .right(px(36.))
-                    .w(px(36. * 7. + 26.))
+                    .right(px(right))
+                    .w(px(cal_w))
                     .p_3()
                     .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
                     .child(

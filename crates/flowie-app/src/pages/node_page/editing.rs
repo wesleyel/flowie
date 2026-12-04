@@ -100,6 +100,8 @@ impl NodePage {
     pub fn start_edit(&mut self, target: Target, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_edit(target, offset, true, cx);
         window.focus(&self.focus, cx);
+        window.request_virtual_keyboard();
+        window.notify_text_input_changed(&self.focus);
     }
 
     pub fn begin_edit(&mut self, target: Target, offset: usize, reveal: bool, cx: &mut Context<Self>) {
@@ -545,6 +547,7 @@ impl NodePage {
                 if id != self.zoom {
                     self.session.update(cx, |s, _| s.ws.history.seal());
                     self.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
+                    window.dismiss_virtual_keyboard();
                 } else if !self.query.is_empty() {
                     self.set_query(String::new(), cx);
                 }

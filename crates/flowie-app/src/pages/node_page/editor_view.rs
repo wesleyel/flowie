@@ -13,7 +13,7 @@ use gpui::{
 use crate::i18n::t;
 use crate::pages::{note_metrics, row_metrics_with, PageEvent};
 use crate::platform;
-use crate::text::editor::{caret_index_for_position, paint_selection};
+use crate::text::editor::{caret_index_for_position, paint_selection, selection_bounds_in_layout};
 use crate::text::rich::{self, Click, Piece, Style};
 use crate::ui::theme::ActiveTheme;
 
@@ -300,6 +300,9 @@ impl NodePage {
         }
         self.begin_edit(target, raw_ix, false, cx);
         window.focus(&self.focus, cx);
+        window.request_virtual_keyboard();
+        window.notify_text_input_changed(&self.focus);
+        let touch = platform::host(cx).capabilities().supports_touch_ui;
         let text = self.edit_text(cx);
         let sel = match ev.click_count {
             2 => word_range(&text, raw_ix),
@@ -308,7 +311,7 @@ impl NodePage {
         };
         if let Some(edit) = self.edit.as_mut() {
             edit.sel = sel;
-            edit.selecting_with_mouse = true;
+            edit.selecting_with_mouse = !touch;
         }
     }
 
@@ -319,8 +322,10 @@ impl NodePage {
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    window.request_virtual_keyboard();
                     if let Some(ix) = this.index_for_point(ev.position, cx) {
+                        let touch = platform::host(cx).capabilities().supports_touch_ui;
                         let text = this.edit_text(cx);
                         let link = this.link_at_point(ev.position, cx);
                         if let Some(e) = this.edit.as_mut() {
@@ -340,9 +345,10 @@ impl NodePage {
                                 e.reversed = false;
                             }
                             e.marked = None;
-                            e.selecting_with_mouse = true;
+                            e.selecting_with_mouse = !touch;
                         }
                         this.inline = None;
+                        window.notify_text_selection_changed(&this.focus);
                     }
                     cx.stop_propagation();
                     cx.notify();
@@ -490,6 +496,25 @@ impl NodePage {
         let t = self.edit_text(cx);
         from_utf16(&t, r.start)..from_utf16(&t, r.end)
     }
+
+    /// Keeps the text input session while the edited row is scrolled out of the virtual list.
+    /// Without it iOS drops the keyboard, the viewport grows, the row is painted again and the
+    /// keyboard returns, endlessly. Must be painted before the list: the row's handler wins.
+    pub(super) fn render_input_keepalive(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let editing = self.edit.is_some();
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                if editing {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
 }
 
 impl EntityInputHandler for NodePage {
@@ -528,7 +553,11 @@ impl EntityInputHandler for NodePage {
         self.paste_clipboard_item(&item, cx);
     }
 
-    fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+    fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if range_utf16.is_none() && matches!(text, "\n" | "\r") && self.edit.as_ref().is_some_and(|e| e.marked.is_none()) {
+            self.newline(window, cx);
+            return;
+        }
         let Some(e) = self.edit.as_ref() else { return };
         let range =
             range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());
@@ -581,6 +610,58 @@ impl EntityInputHandler for NodePage {
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         let ix = self.char_index_for_point(p, cx)?;
         Some(to_utf16(&self.edit_text(cx), ix))
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        let Some(layout) = self.edit.as_ref().and_then(|e| e.layout.as_ref()) else {
+            return Vec::new();
+        };
+        let range = self.range_from_utf16(&range_utf16, cx);
+        let map = self.edit_map(cx);
+        let disp = map.to_display(range.start)..map.to_display(range.end);
+        selection_bounds_in_layout(layout, disp, element_bounds)
+    }
+
+    fn set_selected_text_range(&mut self, range_utf16: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.is_none() {
+            return;
+        }
+        let range = self.range_from_utf16(&range_utf16, cx);
+        let map = self.edit_map(cx);
+        let start = map.snap(range.start, false);
+        let end = map.snap(range.end, true);
+        if let Some(e) = self.edit.as_mut() {
+            e.sel = start.min(end)..start.max(end);
+            e.reversed = false;
+            e.marked = None;
+        }
+        window.notify_text_selection_changed(&self.focus);
+        cx.notify();
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        self.edit.as_ref()?;
+        let t = self.edit_text(cx);
+        Some(to_utf16(&t, t.len()))
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.edit.is_some()
+    }
+
+    fn text_input_configuration(&mut self, _: &mut Window, _: &mut Context<Self>) -> gpui::TextInputConfiguration {
+        gpui::TextInputConfiguration {
+            autocapitalize: gpui::Autocapitalize::Sentences,
+            autocorrect: true,
+            suggestions: true,
+            input_action: gpui::TextInputAction::Enter,
+        }
     }
 }
 

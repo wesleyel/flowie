@@ -20,6 +20,9 @@ fn sample_indices(len: usize, max_samples: usize) -> impl Iterator<Item = usize>
     (0..len).step_by(step)
 }
 
+/// Frames `follow_edit` keeps revealing the edited row while layout settles.
+const FOLLOW_FRAMES: u8 = 8;
+
 impl NodePage {
     pub fn refresh(&mut self, animate: bool, cx: &mut App) {
         self.refresh_with(animate, false, cx);
@@ -257,7 +260,7 @@ impl NodePage {
         if self.editing_node().is_none() {
             return;
         }
-        self.follow_edit = 8;
+        self.follow_edit = FOLLOW_FRAMES;
         self.reveal_edit();
     }
 
@@ -266,8 +269,12 @@ impl NodePage {
             return;
         }
         self.reveal_edit();
-        let done =
-            self.editing_node().is_none_or(|id| self.anims.t(id, Channel::Enter).is_none_or(|t| t >= 1.0) && self.row_fully_on_screen(id));
+        // Row bounds come from the previous layout: right after the viewport shrinks (the
+        // software keyboard opening) they still say the row is visible.
+        let settled = self.follow_edit <= FOLLOW_FRAMES - 2;
+        let done = self
+            .editing_node()
+            .is_none_or(|id| settled && self.anims.t(id, Channel::Enter).is_none_or(|t| t >= 1.0) && self.row_fully_on_screen(id));
         if done {
             self.follow_edit = 0;
         } else {

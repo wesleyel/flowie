@@ -801,6 +801,7 @@ impl Render for NodePage {
                 this.perform_drop(dragged.id, cx);
             }))
             .child(wheel_catcher)
+            .child(self.render_input_keepalive(cx))
             .child(list_body)
             .child(crate::ui::scrollbar::scrollbar("outline-bar", self.heights.scroll_model(&self.list), theme))
             .child(self.render_top_fade(cx))

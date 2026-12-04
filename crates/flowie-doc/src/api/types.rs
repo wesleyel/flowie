@@ -4,9 +4,10 @@
 
 use serde::{Deserialize, Serialize, Serializer};
 
-/// What can go wrong.
+/// What can go wrong. Swift sees it by this name (`Error` is taken there).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Error {
+#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
+pub enum FlowieError {
     /// The database couldn't be opened or saved.
     Storage { message: String },
     /// A newer Flowie wrote the database (its format is `found`; this build reads up to
@@ -23,7 +24,7 @@ pub enum Error {
     NotADate { date: String },
 }
 
-impl From<flowie_core::store::OpenError> for Error {
+impl From<flowie_core::store::OpenError> for FlowieError {
     fn from(error: flowie_core::store::OpenError) -> Self {
         use flowie_core::store::OpenError;
         match error {
@@ -37,9 +38,12 @@ impl From<flowie_core::store::OpenError> for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for FlowieError {}
 
-impl std::fmt::Display for Error {
+/// The facade's error.
+pub type Error = FlowieError;
+
+impl std::fmt::Display for FlowieError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Storage { message } | Error::BackupFailed { message } | Error::UpgradeFailed { message, .. } => write!(f, "{message}"),
@@ -54,6 +58,7 @@ impl std::fmt::Display for Error {
 
 /// One row of a page, as the outline shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RowView {
     /// The row's id: the bullet's, or a stable virtual id for a row inside a mirror.
     pub id: String,
@@ -74,6 +79,7 @@ pub struct RowView {
 /// An image row's picture: where its file is and how big it is, known before the file is read
 /// (the `blobs` table), so the row's height is right before the picture loads.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ImageView {
     /// Where the file is in the image folder beside the database (content-addressed, so it
     /// never changes). It may not be there yet: synced from another device without its file.
@@ -88,6 +94,7 @@ pub struct ImageView {
 /// (`flowie_core::markup::parse`). Offsets are UTF-16 code units; the runs cover the text in
 /// order, without gaps.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MarkupRun {
     pub start: u32,
     pub end: u32,
@@ -102,6 +109,7 @@ pub struct MarkupRun {
 
 /// What a run is. As JSON, an object tagged by `type` (`{"type":"link","url":…,"bullet":…}`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunKind {
     Text,
@@ -127,6 +135,7 @@ pub enum RunKind {
 /// A format command of the text being typed in: the desktop's Bold (⌘B), Italic (⌘I),
 /// Strikethrough, Code (⌘E), Highlight (⇧⌘Y) and Link (⌘K). As JSON, its name in lower case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(rename_all = "lowercase")]
 pub enum TextFormat {
     Bold,
@@ -139,6 +148,7 @@ pub enum TextFormat {
 
 /// A bullet's text after a format command, and what is selected in it (UTF-16 offsets).
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FormattedText {
     pub text: String,
     pub start: u32,
@@ -147,6 +157,7 @@ pub struct FormattedText {
 
 /// What an edit changed, so the app updates only that.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct EditOutcome {
     /// Rows whose content changed: read them again with [`Outline::rows`](super::Outline::rows)
     /// (ones not on the page shown can be ignored).
@@ -166,6 +177,7 @@ impl EditOutcome {
 
 /// A selection in a row's text, in UTF-16 code units; a caret when `start == end`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct FocusView {
     pub id: String,
     pub start: u32,
@@ -175,6 +187,7 @@ pub struct FocusView {
 /// Where a dragged bullet lands on a page (`crate::drop::place`): `index` among `parent`'s
 /// children (none: Home's), shown `depth` levels into the page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DropPlace {
     pub parent: Option<String>,
     pub index: u32,
@@ -183,6 +196,7 @@ pub struct DropPlace {
 
 /// A bullet as lists name it: search results, stars, a page's title and the path to it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BulletView {
     pub id: String,
     /// Its text as plain text (a mirror's: its source's), without markup.
@@ -196,6 +210,7 @@ pub struct BulletView {
 
 /// One bullet on the path to another.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Crumb {
     pub id: String,
     /// Plain text, without markup.
@@ -205,6 +220,7 @@ pub struct Crumb {
 /// A bullet elsewhere pointing at a page, as the desktop's footer lists them under the rows:
 /// one whose text links to it (`[label](flowie:ID)`), or a mirror of it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BacklinkView {
     /// The linking bullet, or the mirror.
     pub id: String,
@@ -224,6 +240,7 @@ pub struct BacklinkView {
 /// day of the journal. `digest` changes when anything shown or searched changes, so the app
 /// indexes again only the pages whose digest it hasn't indexed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct IndexedPage {
     pub id: String,
     /// Its text as plain text, without markup.
@@ -247,6 +264,7 @@ fn decimal<S: Serializer>(n: &u64, s: S) -> Result<S::Ok, S::Error> {
 
 /// A deleted bullet, with what is under it, as Recently Deleted lists it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TrashView {
     pub id: String,
     /// Plain text, cut to 80 characters.
@@ -261,6 +279,7 @@ pub struct TrashView {
 /// lost, kept until it is restored or dismissed. Settings → Sync lists
 /// them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LostCopyView {
     /// Its place in the list, which restoring and dismissing take; the list is oldest first.
     pub index: u32,

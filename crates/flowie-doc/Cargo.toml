@@ -12,12 +12,15 @@ default = ["native"]
 # clean-up. Without it the crate builds for the browser (wasm), where each change is saved at
 # once and the page drives sync with fetch.
 native = ["flowie-core/writer-thread"]
+# Swift bindings: the facade's types (`api`) derive UniFFI's traits, for `flowie-ffi`.
+uniffi = ["dep:uniffi"]
 
 [dependencies]
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 flowie-sync.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+uniffi = { version = "0.29", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

@@ -3,200 +3,23 @@
 //! The iOS app (M3) and the CloudKit bridge (P4) call this: an open outline, the rows of a
 //! page, the edits, and sync with a self-hosted server or a native engine. Swift keeps no data
 //! of its own and merges nothing: the outline is `flowie_doc::api`, the facade the browser
-//! (`flowie-wasm`) binds too, and this crate only hands its types to Swift and adds the native
-//! sync (threads, CloudKit). Ids cross the boundary as 32 hex digits, like on the wire.
+//! (`flowie-wasm`) binds too, whose types derive UniFFI's traits themselves, and this crate
+//! only forwards its calls and adds the native sync (threads, CloudKit). Ids cross the boundary as 32 hex digits, like on the wire.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flowie_doc::api::{
-    self, BacklinkView, BulletView, Crumb, DropPlace, EditOutcome, FocusView, FormattedText, ImageView, IndexedPage, MarkupRun, RowView,
-    RunKind, TextFormat, TrashView,
+    self, BacklinkView, BulletView, DropPlace, EditOutcome, FormattedText, IndexedPage, MarkupRun, RowView, TextFormat, TrashView,
 };
 use flowie_doc::{FileTaken, NativeSaved, NativeSync, SyncDriver, SyncPhase, Wire, WireFile};
 use flowie_sync::http::HttpBackend;
 
+pub use flowie_doc::api::FlowieError;
+
 uniffi::setup_scaffolding!();
 
-/// What can go wrong across the boundary (`flowie_doc::api::Error`).
-#[derive(Debug, uniffi::Error)]
-pub enum FlowieError {
-    /// The database couldn't be opened or saved.
-    Storage { message: String },
-    /// A newer Flowie wrote the database (its format is `found`; this build reads up to
-    /// `current`). Nothing was changed.
-    TooNew { found: i64, current: i64 },
-    /// Upgrading the database failed and was rolled back: it is as it was, and `backup` holds
-    /// the copy taken before.
-    UpgradeFailed { backup: String, message: String },
-    /// The copy taken before upgrading couldn't be saved, so the upgrade didn't start.
-    BackupFailed { message: String },
-    /// No bullet has this id.
-    NoSuchBullet { id: String },
-    /// Not a date as journal pages are named (YYYY-MM-DD).
-    NotADate { date: String },
-}
-
-impl From<api::Error> for FlowieError {
-    fn from(error: api::Error) -> Self {
-        match error {
-            api::Error::Storage { message } => FlowieError::Storage { message },
-            api::Error::TooNew { found, current } => FlowieError::TooNew { found, current },
-            api::Error::UpgradeFailed { backup, message } => FlowieError::UpgradeFailed { backup, message },
-            api::Error::BackupFailed { message } => FlowieError::BackupFailed { message },
-            api::Error::NoSuchBullet { id } => FlowieError::NoSuchBullet { id },
-            api::Error::NotADate { date } => FlowieError::NotADate { date },
-        }
-    }
-}
-
-impl std::error::Error for FlowieError {}
-
-impl std::fmt::Display for FlowieError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FlowieError::Storage { message } | FlowieError::BackupFailed { message } | FlowieError::UpgradeFailed { message, .. } => {
-                write!(f, "{message}")
-            }
-            FlowieError::TooNew { found, current } => {
-                write!(f, "the database has format {found}, from a newer Flowie (this one reads up to {current})")
-            }
-            FlowieError::NoSuchBullet { id } => write!(f, "no bullet {id}"),
-            FlowieError::NotADate { date } => write!(f, "{date:?} is not a date (YYYY-MM-DD)"),
-        }
-    }
-}
-
-// The facade's records, handed to Swift as they are (UniFFI remote types: these declarations
-// must match `flowie_doc::api`'s field for field; see there for what each means).
-
-#[uniffi::remote(Record)]
-pub struct RowView {
-    pub id: String,
-    pub depth: u16,
-    pub text: String,
-    pub note: String,
-    pub kind: String,
-    pub completed: bool,
-    pub collapsed: bool,
-    pub has_children: bool,
-    pub image: Option<ImageView>,
-}
-
-#[uniffi::remote(Record)]
-pub struct ImageView {
-    pub path: Option<String>,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[uniffi::remote(Record)]
-pub struct MarkupRun {
-    pub start: u32,
-    pub end: u32,
-    pub kind: RunKind,
-    pub bold: bool,
-    pub italic: bool,
-    pub strike: bool,
-    pub highlight: bool,
-    pub color: Option<u8>,
-}
-
-#[uniffi::remote(Enum)]
-pub enum RunKind {
-    Text,
-    Marker,
-    Code,
-    Math { display: bool },
-    Link { url: String, bullet: Option<String> },
-    Tag,
-    Mention,
-    Date,
-}
-
-#[uniffi::remote(Enum)]
-pub enum TextFormat {
-    Bold,
-    Italic,
-    Strikethrough,
-    Code,
-    Highlight,
-    Link,
-}
-
-#[uniffi::remote(Record)]
-pub struct FormattedText {
-    pub text: String,
-    pub start: u32,
-    pub end: u32,
-}
-
-#[uniffi::remote(Record)]
-pub struct EditOutcome {
-    pub changed_ids: Vec<String>,
-    pub structure_changed: bool,
-    pub focus: Option<FocusView>,
-}
-
-#[uniffi::remote(Record)]
-pub struct FocusView {
-    pub id: String,
-    pub start: u32,
-    pub end: u32,
-}
-
-#[uniffi::remote(Record)]
-pub struct DropPlace {
-    pub parent: Option<String>,
-    pub index: u32,
-    pub depth: u16,
-}
-
-#[uniffi::remote(Record)]
-pub struct BulletView {
-    pub id: String,
-    pub text: String,
-    pub completed: bool,
-    pub starred: bool,
-    pub has_children: bool,
-    pub path: Vec<Crumb>,
-}
-
-#[uniffi::remote(Record)]
-pub struct Crumb {
-    pub id: String,
-    pub text: String,
-}
-
-#[uniffi::remote(Record)]
-pub struct BacklinkView {
-    pub id: String,
-    pub target: Option<String>,
-    pub text: String,
-    pub completed: bool,
-    pub mirror: bool,
-    pub path: Vec<Crumb>,
-}
-
-#[uniffi::remote(Record)]
-pub struct IndexedPage {
-    pub id: String,
-    pub title: String,
-    pub path: Vec<String>,
-    pub content: String,
-    pub starred: bool,
-    pub day: Option<String>,
-    pub completed: bool,
-    pub digest: u64,
-}
-
-#[uniffi::remote(Record)]
-pub struct TrashView {
-    pub id: String,
-    pub text: String,
-    pub count: u32,
-    pub deleted_at: i64,
-}
+flowie_doc::uniffi_reexport_scaffolding!();
 
 /// The markup runs of a bullet's text (`flowie_doc::api::markup`).
 #[uniffi::export]
@@ -357,63 +180,63 @@ impl Outline {
     }
 
     pub fn page(&self, root: Option<String>) -> Result<Vec<RowView>, FlowieError> {
-        Ok(self.with(|o| o.page(root.as_deref()))?)
+        self.with(|o| o.page(root.as_deref()))
     }
 
     pub fn page_packed(&self, root: Option<String>) -> Result<Vec<u8>, FlowieError> {
-        Ok(self.with(|o| o.page_packed(root.as_deref()))?)
+        self.with(|o| o.page_packed(root.as_deref()))
     }
 
     pub fn page_levels(&self, root: Option<String>) -> Result<u8, FlowieError> {
-        Ok(self.with(|o| o.page_levels(root.as_deref()))?)
+        self.with(|o| o.page_levels(root.as_deref()))
     }
 
     pub fn rows(&self, ids: Vec<String>, root: Option<String>) -> Result<Vec<RowView>, FlowieError> {
-        Ok(self.with(|o| o.rows(&ids, root.as_deref()))?)
+        self.with(|o| o.rows(&ids, root.as_deref()))
     }
 
     pub fn create(&self, parent: Option<String>, index: u32, text: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.create(parent.as_deref(), index, &text))?)
+        self.with(|o| o.create(parent.as_deref(), index, &text))
     }
 
     pub fn set_text(&self, id: String, text: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.set_text(&id, &text))?)
+        self.with(|o| o.set_text(&id, &text))
     }
 
     pub fn set_note(&self, id: String, note: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.set_note(&id, &note))?)
+        self.with(|o| o.set_note(&id, &note))
     }
 
     pub fn set_completed(&self, id: String, completed: bool) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.set_completed(&id, completed))?)
+        self.with(|o| o.set_completed(&id, completed))
     }
 
     pub fn indent(&self, id: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.indent(&id))?)
+        self.with(|o| o.indent(&id))
     }
 
     pub fn outdent(&self, id: String, root: Option<String>) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.outdent(&id, root.as_deref()))?)
+        self.with(|o| o.outdent(&id, root.as_deref()))
     }
 
     pub fn move_up(&self, id: String, root: Option<String>) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.move_up(&id, root.as_deref()))?)
+        self.with(|o| o.move_up(&id, root.as_deref()))
     }
 
     pub fn move_down(&self, id: String, root: Option<String>) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.move_down(&id, root.as_deref()))?)
+        self.with(|o| o.move_down(&id, root.as_deref()))
     }
 
     pub fn enter(&self, id: String, start: u32, end: u32, root: Option<String>) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.enter(&id, start, end, root.as_deref()))?)
+        self.with(|o| o.enter(&id, start, end, root.as_deref()))
     }
 
     pub fn backspace_at_start(&self, id: String, root: Option<String>) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.backspace_at_start(&id, root.as_deref()))?)
+        self.with(|o| o.backspace_at_start(&id, root.as_deref()))
     }
 
     pub fn delete(&self, id: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.delete(&id))?)
+        self.with(|o| o.delete(&id))
     }
 
     pub fn undo(&self) -> EditOutcome {
@@ -433,15 +256,15 @@ impl Outline {
     }
 
     pub fn set_collapsed(&self, id: String, collapsed: bool) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.set_collapsed(&id, collapsed))?)
+        self.with(|o| o.set_collapsed(&id, collapsed))
     }
 
     pub fn expand_to_level(&self, root: Option<String>, levels: u32) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.expand_to_level(root.as_deref(), levels))?)
+        self.with(|o| o.expand_to_level(root.as_deref(), levels))
     }
 
     pub fn move_to(&self, id: String, parent: Option<String>) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.move_to(&id, parent.as_deref()))?)
+        self.with(|o| o.move_to(&id, parent.as_deref()))
     }
 
     pub fn drop_place(
@@ -453,11 +276,11 @@ impl Outline {
         below_depth: Option<u16>,
         depth: u16,
     ) -> Result<Option<DropPlace>, FlowieError> {
-        Ok(self.with(|o| o.drop_place(root.as_deref(), dragged.as_deref(), above.as_deref(), above_depth, below_depth, depth))?)
+        self.with(|o| o.drop_place(root.as_deref(), dragged.as_deref(), above.as_deref(), above_depth, below_depth, depth))
     }
 
     pub fn drop_bullet(&self, id: String, place: DropPlace) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.drop_bullet(&id, &place))?)
+        self.with(|o| o.drop_bullet(&id, &place))
     }
 
     pub fn hide_completed(&self) -> bool {
@@ -469,11 +292,11 @@ impl Outline {
     }
 
     pub fn bullet(&self, id: String) -> Result<BulletView, FlowieError> {
-        Ok(self.with(|o| o.bullet(&id))?)
+        self.with(|o| o.bullet(&id))
     }
 
     pub fn backlinks(&self, id: String) -> Result<Vec<BacklinkView>, FlowieError> {
-        Ok(self.with(|o| o.backlinks(&id))?)
+        self.with(|o| o.backlinks(&id))
     }
 
     pub fn index_pages(&self) -> Vec<IndexedPage> {
@@ -489,7 +312,7 @@ impl Outline {
     }
 
     pub fn set_starred(&self, id: String, starred: bool) -> Result<(), FlowieError> {
-        Ok(self.with(|o| o.set_starred(&id, starred))?)
+        self.with(|o| o.set_starred(&id, starred))
     }
 
     pub fn search(&self, query: String, limit: u32) -> Vec<BulletView> {
@@ -501,7 +324,7 @@ impl Outline {
     }
 
     pub fn link(&self, id: String, untitled: String) -> Result<String, FlowieError> {
-        Ok(self.with(|o| o.link(&id, &untitled))?)
+        self.with(|o| o.link(&id, &untitled))
     }
 
     pub fn trashed(&self) -> Vec<TrashView> {
@@ -509,11 +332,11 @@ impl Outline {
     }
 
     pub fn restore(&self, id: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.restore(&id))?)
+        self.with(|o| o.restore(&id))
     }
 
     pub fn journal_day(&self, date: String) -> Result<Option<String>, FlowieError> {
-        Ok(self.with(|o| o.journal_day(&date))?)
+        self.with(|o| o.journal_day(&date))
     }
 
     pub fn journal_date(&self, id: String) -> Option<String> {
@@ -521,27 +344,27 @@ impl Outline {
     }
 
     pub fn open_day(&self, date: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.open_day(&date))?)
+        self.with(|o| o.open_day(&date))
     }
 
     pub fn journal_append(&self, date: String, text: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.journal_append(&date, &text))?)
+        self.with(|o| o.journal_append(&date, &text))
     }
 
     pub fn journal_share(&self, date: String, key: String, text: String, url: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.journal_share(&date, &key, &text, &url))?)
+        self.with(|o| o.journal_share(&date, &key, &text, &url))
     }
 
     pub fn journal_capture(&self, date: String) -> Result<EditOutcome, FlowieError> {
-        Ok(self.with(|o| o.journal_capture(&date))?)
+        self.with(|o| o.journal_capture(&date))
     }
 
     pub fn set_editing(&self, id: Option<String>) -> Result<(), FlowieError> {
-        Ok(self.with(|o| o.set_editing(id.as_deref()))?)
+        self.with(|o| o.set_editing(id.as_deref()))
     }
 
     pub fn flush(&self) -> Result<(), FlowieError> {
-        Ok(self.with(|o| o.flush())?)
+        self.with(|o| o.flush())
     }
 
     pub fn is_empty(&self) -> bool {

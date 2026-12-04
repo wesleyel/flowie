@@ -167,6 +167,25 @@ impl PageHost {
         self.active_node_page(cx).map_or(ROOT, |np| np.read(cx).zoom)
     }
 
+    pub fn settings_can_mobile_back(&self, cx: &App) -> bool {
+        self.active.as_any().downcast_ref::<Entity<SettingsPage>>().is_some_and(|s| s.read(cx).mobile_detail)
+    }
+
+    pub fn settings_mobile_back(&mut self, cx: &mut App) -> bool {
+        if let Some(settings) = self.active.as_any().downcast_ref::<Entity<SettingsPage>>().cloned() {
+            let mut backed = false;
+            settings.update(cx, |s, cx| {
+                if s.mobile_detail {
+                    s.mobile_detail = false;
+                    backed = true;
+                    cx.notify();
+                }
+            });
+            return backed;
+        }
+        false
+    }
+
     pub fn is_node_active(&self, cx: &App) -> bool {
         matches!(self.active.route(cx), PageRoute::Node(_))
     }

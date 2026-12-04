@@ -79,7 +79,13 @@ impl SettingsPage {
             .child(
                 SettingRow::new(t!("settings.general.author_name.label"))
                     .description(t!("settings.general.author_name.hint", os = caps.os_display_name))
-                    .control(div().w(gpui::px(240. * theme.ui_scale)).child(self.author_name_field.clone())),
+                    .when(self.compact, |r| r.stacked())
+                    .control(
+                        div()
+                            .when(self.compact, |d| d.w_full())
+                            .when(!self.compact, |d| d.w(gpui::px(240. * theme.ui_scale)))
+                            .child(self.author_name_field.clone()),
+                    ),
             )
             .child(SettingRow::new(t!("settings.general.author_id.label")).description(t!("settings.general.author_id.hint")).child(id_row))
             .when_some(close_action_field, |d, f| d.child(f))

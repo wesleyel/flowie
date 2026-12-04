@@ -102,6 +102,7 @@ pub struct AppShell {
     pub save_error: Option<String>,
     last_title: String,
     last_menu_signature: Option<NativeMenuSignature>,
+    last_ime_bottom: gpui::Pixels,
     cached_route: PageRoute,
     cached_zoom: NodeId,
     cached_can_back: bool,
@@ -233,6 +234,7 @@ impl AppShell {
             save_error: None,
             last_title: String::new(),
             last_menu_signature: None,
+            last_ime_bottom: gpui::px(0.),
             cached_route,
             cached_zoom,
             cached_can_back,
@@ -300,6 +302,17 @@ impl Render for AppShell {
         let theme = self.page_host.read(cx).resolve_theme(base_theme, cx);
         set_active_theme(theme, cx);
 
+        #[cfg(target_os = "ios")]
+        crate::shell::ios_host::set_status_bar_dark_background(theme.dark);
+
+        let insets = window.insets();
+        if insets.ime.bottom > self.last_ime_bottom {
+            if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
+                np.update(cx, |np, _| np.follow_edit());
+            }
+        }
+        self.last_ime_bottom = insets.ime.bottom;
+
         let shell_weak = cx.entity().downgrade();
         let cfg_clone = self.config.read(cx).config().clone();
         let menu_bar = render_menu_bar(&self.menu_bar, theme, &cfg_clone, self, window, cx, move |act, window, cx| {
@@ -308,8 +321,50 @@ impl Render for AppShell {
 
         let overlay_el = self.overlays.update(cx, |ov, cx| ov.render_top(window, cx));
         let key_ctx = self.build_key_context(cx);
+        let overlay_open = self.overlays.read(cx).top_key_context().is_some();
 
         let plat = platform::host(cx);
+        let is_touch = plat.capabilities().supports_touch_ui;
+        let is_compact = crate::pages::is_compact(window);
+        let editing_outline = self.page_host.read(cx).active_node_page(cx).is_some_and(|np| np.read(cx).editing_node().is_some());
+
+        let keyboard_bar = (is_touch && insets.ime.bottom > gpui::px(0.) && !overlay_open && editing_outline).then(|| {
+            let weak_kb = cx.entity().downgrade();
+            crate::shell::mobile_bar::render_keyboard_bar(
+                window,
+                cx,
+                move |target, window, cx| {
+                    let _ = weak_kb.update(cx, |shell, cx| shell.handle_mobile_dispatch(target, window, cx));
+                },
+                |window, _cx| {
+                    window.dismiss_virtual_keyboard();
+                },
+            )
+        });
+
+        let active_mobile_tab = match self.cached_route {
+            PageRoute::Settings(_) => Some(crate::shell::mobile_bar::MobileTab::Settings),
+            PageRoute::Node(id) => {
+                let today = flowie_core::search::today();
+                let is_today = flowie_core::journal::find_day(&self.session.read(cx).ws.tree, &today) == Some(id);
+                if is_today {
+                    Some(crate::shell::mobile_bar::MobileTab::Today)
+                } else if id == ROOT {
+                    Some(crate::shell::mobile_bar::MobileTab::Home)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let bottom_tabs = (is_compact && insets.ime.bottom <= gpui::px(0.) && !overlay_open).then(|| {
+            let weak_tab = cx.entity().downgrade();
+            crate::shell::mobile_bar::render_bottom_tabs(active_mobile_tab, insets.safe_area.bottom, cx, move |tab, window, cx| {
+                let _ = weak_tab.update(cx, |shell, cx| shell.handle_mobile_tab(tab, window, cx));
+            })
+        });
+        let has_bottom_tabs = bottom_tabs.is_some();
+
         let frame_style = WindowFrameStyle {
             dark: theme.dark,
             bg: theme.colors.bg,
@@ -321,6 +376,7 @@ impl Render for AppShell {
         let content = v_flex()
             .key_context(key_ctx)
             .on_action(cx.listener(Self::on_dispatch_action))
+            .on_back_gesture(cx.listener(Self::handle_back_gesture))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
@@ -338,10 +394,27 @@ impl Render for AppShell {
             .size_full()
             .bg(theme.colors.bg)
             .text_color(theme.colors.text)
+            .when(insets.safe_area.top > gpui::px(0.), |this| this.child(gpui::div().flex_none().h(insets.safe_area.top)))
             .when_some(menu_bar, |this, bar| this.child(bar))
             .when_some(self.load_error.as_ref(), |this, err| this.child(Banner::danger(err.clone())))
             .when_some(self.save_error.as_ref(), |this, err| this.child(self.render_save_banner(err, cx)))
-            .child(self.page_host.clone())
+            .child(
+                gpui::div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .pl(insets.safe_area.left)
+                    .pr(insets.safe_area.right)
+                    .flex()
+                    .flex_col()
+                    .child(self.page_host.clone()),
+            )
+            .when_some(keyboard_bar, |this, bar| this.child(bar))
+            .when_some(bottom_tabs, |this, tabs| this.child(tabs))
+            .when(insets.ime.bottom > gpui::px(0.), |this| this.child(gpui::div().flex_none().h(insets.ime.bottom)))
+            .when(!has_bottom_tabs && insets.ime.bottom <= gpui::px(0.) && insets.safe_area.bottom > gpui::px(0.), |this| {
+                this.child(gpui::div().flex_none().h(insets.safe_area.bottom))
+            })
             .when_some(overlay_el, |this, ov| this.child(ov))
             .when_some(self.toast.as_ref(), |this, msg| this.child(Toast::new(msg.clone())))
             .into_any_element();

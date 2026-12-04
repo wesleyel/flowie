@@ -349,7 +349,7 @@ impl NodePage {
         }
     }
 
-    pub(super) fn render_search(&mut self, openness: f32, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_search(&mut self, openness: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         if openness <= 0. {
             return IconButton::tool("search-icon", "search")
@@ -357,11 +357,19 @@ impl NodePage {
                 .on_click(cx.listener(|this, _, window, cx| this.find(window, cx)))
                 .into_any_element();
         }
-        let w = SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * openness;
+        let compact = crate::pages::is_compact(window);
+        let open_w = if compact { (f32::from(window.viewport_size().width) - 64.).max(140.) } else { SEARCH_OPEN_W };
+        let w = SEARCH_CLOSED_W + (open_w - SEARCH_CLOSED_W) * openness;
         self.search_field.update(cx, |f, _| {
-            f.width_px = Some(w);
+            f.width_px = if compact { None } else { Some(w) };
         });
-        div().w(px(w)).overflow_hidden().opacity(openness).child(self.search_field.clone()).into_any_element()
+        div()
+            .when(compact, |d| d.w_full())
+            .when(!compact, |d| d.w(px(w)))
+            .overflow_hidden()
+            .opacity(openness)
+            .child(self.search_field.clone())
+            .into_any_element()
     }
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {

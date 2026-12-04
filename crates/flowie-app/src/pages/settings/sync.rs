@@ -48,7 +48,7 @@ impl SettingsPage {
 
         let mut connection = SettingsGroup::new()
             .description(t!("settings.sync.intro"))
-            .child(SettingRow::new(t!("settings.sync.mode.label")).control(toggle))
+            .child(SettingRow::new(t!("settings.sync.mode.label")).when(self.compact, |r| r.stacked()).control(toggle))
             .child(SettingRow::untitled().control(status).stacked());
         if on && !icloud {
             connection = connection

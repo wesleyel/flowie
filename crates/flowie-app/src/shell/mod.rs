@@ -5,6 +5,7 @@
 pub mod agent_tools;
 pub mod app_shell;
 pub mod menu_bar;
+pub mod mobile_bar;
 pub mod overlay_stack;
 pub mod page_host;
 pub mod window;

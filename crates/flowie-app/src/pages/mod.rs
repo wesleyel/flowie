@@ -26,6 +26,28 @@ use crate::ui::theme::{ActiveTheme, ContentMetrics, Theme};
 pub const HEADER_H: f32 = 44.0;
 pub const PAD_X: f32 = 20.0;
 pub const INDENT: f32 = 24.0;
+pub const COMPACT_WIDTH: f32 = 600.0;
+
+pub fn is_compact(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) < COMPACT_WIDTH
+}
+
+pub fn is_touch_ui(cx: &App) -> bool {
+    crate::platform::host(cx).capabilities().supports_touch_ui
+}
+
+/// Horizontal padding, per-level indent, and max displayed depth for the current viewport.
+/// Narrow screens use tighter gutters and cap depth so deep bullets keep at least ~55% of width.
+pub fn indent_metrics(viewport_w: f32, compact: bool) -> (f32, f32, u16) {
+    if !compact {
+        return (PAD_X, INDENT, u16::MAX);
+    }
+    let pad_x = 24.0;
+    let indent = 16.0;
+    let room = (viewport_w * 0.45 - pad_x * 2.0 - 20.0).max(0.0);
+    let max_depth = (room / indent).floor().max(1.0) as u16;
+    (pad_x, indent, max_depth)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PageRoute {
@@ -243,12 +265,22 @@ pub fn note_metrics(spacing: LineSpacing, content: &ContentMetrics) -> (f32, f32
 }
 
 pub fn bullet_row_with(depth: u16, top_pad: f32, bottom_pad: f32) -> Div {
-    div().relative().flex().items_start().pl(px(PAD_X + depth as f32 * INDENT)).pr(px(PAD_X)).pt(px(top_pad)).pb(px(bottom_pad))
+    bullet_row_with_metrics(depth, PAD_X, INDENT, u16::MAX, top_pad, bottom_pad)
+}
+
+pub fn bullet_row_with_metrics(depth: u16, pad_x: f32, indent: f32, max_depth: u16, top_pad: f32, bottom_pad: f32) -> Div {
+    let shown = depth.min(max_depth) as f32;
+    div().relative().flex().items_start().pl(px(pad_x + shown * indent)).pr(px(pad_x)).pt(px(top_pad)).pb(px(bottom_pad))
 }
 
 pub fn indent_guides(depth: u16, theme: Theme) -> impl Iterator<Item = Div> {
-    (0..depth).map(move |level| {
-        div().absolute().top_0().bottom_0().left(px(PAD_X + level as f32 * INDENT + 8.5)).w(px(1.)).bg(theme.colors.guide)
+    indent_guides_with_metrics(depth, PAD_X, INDENT, u16::MAX, theme)
+}
+
+pub fn indent_guides_with_metrics(depth: u16, pad_x: f32, indent: f32, max_depth: u16, theme: Theme) -> impl Iterator<Item = Div> {
+    let shown = depth.min(max_depth);
+    (0..shown).map(move |level| {
+        div().absolute().top_0().bottom_0().left(px(pad_x + level as f32 * indent + 8.5)).w(px(1.)).bg(theme.colors.guide)
     })
 }
 

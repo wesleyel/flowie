@@ -3,7 +3,7 @@
 use gpui::{prelude::*, App, Context, MouseButton, NavigationDirection, Window};
 
 use super::{AppShell, PendingWindowOp};
-use crate::command_schema::DispatchTarget;
+use crate::command_schema::{BindingTarget, DispatchTarget};
 use crate::commands::dispatcher::CommandDispatcher;
 use crate::commands::keymap::{self, KeymapEngine};
 use crate::commands::{commands, CommandHost, ShellRoute};
@@ -313,6 +313,50 @@ impl AppShell {
             MenuBarAction::OpenUrl(url) => {
                 platform::host(cx).open_url(url, cx);
             }
+        }
+    }
+
+    pub(super) fn handle_mobile_dispatch(&mut self, target: BindingTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(err) = CommandDispatcher::dispatch(&target, self, window, cx) {
+            self.show_toast(err, cx);
+        }
+        self.sync_window_title_and_menus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn handle_mobile_tab(&mut self, tab: crate::shell::mobile_bar::MobileTab, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::shell::mobile_bar::MobileTab;
+        let cmd = match tab {
+            MobileTab::Today => "nav.today",
+            MobileTab::Home => "nav.zoom_home",
+            MobileTab::Search => "nav.jump",
+            MobileTab::Settings => "nav.settings",
+        };
+        if let Err(err) = CommandDispatcher::dispatch(&BindingTarget::simple(cmd), self, window, cx) {
+            self.show_toast(err, cx);
+        }
+        self.sync_window_title_and_menus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn handle_back_gesture(&mut self, ev: &gpui::BackGestureEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let can_back = self.page_host.read(cx).settings_can_mobile_back(cx)
+            || self.cached_can_back
+            || (matches!(self.cached_route, crate::pages::PageRoute::Node(_)) && self.cached_zoom != flowie_core::ROOT);
+        match ev.phase {
+            gpui::BackGesturePhase::Started => {
+                if can_back {
+                    cx.stop_propagation();
+                }
+            }
+            gpui::BackGesturePhase::Committed => {
+                if !self.page_host.update(cx, |ph, cx| ph.settings_mobile_back(cx)) && !self.go_back(window, cx) {
+                    let _ = CommandDispatcher::dispatch(&BindingTarget::simple("nav.zoom_out"), self, window, cx);
+                }
+                self.sync_window_title_and_menus(window, cx);
+                cx.notify();
+            }
+            gpui::BackGesturePhase::Progressed | gpui::BackGesturePhase::Cancelled => {}
         }
     }
 }

@@ -72,43 +72,10 @@ pub fn insert_image_nodes(
     made
 }
 
-/// Standard base64 (with or without padding and line breaks), for agents
-/// sending image data.
-#[cfg_attr(target_family = "wasm", allow(dead_code))]
-pub fn decode_base64(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0);
-    for c in s.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((acc >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use flowie_core::{BlockKind, Tree, ROOT};
-
-    #[test]
-    fn base64_decodes_with_whitespace_and_missing_padding() {
-        assert_eq!(decode_base64("SGVsbG8=").as_deref(), Some(b"Hello".as_slice()));
-        assert_eq!(decode_base64("SGVs bG8\n").as_deref(), Some(b"Hello".as_slice()));
-        assert_eq!(decode_base64("not base64!"), None);
-    }
 
     #[test]
     fn empty_non_mirror_bullet_becomes_the_image_next_bullet_stays_below() {

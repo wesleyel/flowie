@@ -50,7 +50,7 @@ x 设计 Flowie 原创浅色和深色主题，替换现有 Flowie Light、Dark +
 - 支持在设置里选择块级公式居中或居左对齐 +ui @later @added(2026-12-03)
 x MCP attach_image 改为只接受授权文件夹里的 path（含 App Store 实测） +agent #mac @added(2026-12-03) @done(2026-12-04)
   2026-12-04 避免 base64 膨胀调用并限制 Agent 仅能读取用户授权目录，App Store 沙盒实测已通过。
-- 移除 MCP attach_image 已弃用的 base64 data 参数 +agent @later @added(2026-12-04)
+x 移除 MCP attach_image 已弃用的 base64 data 参数 +agent @later @added(2026-12-04) @done(2026-12-04)
   2026-12-04 已在代码与 docs/guide/mcp.md 中标为 Deprecated；因需遵循 MCP 兼容策略，留待后续次版本移除。
 - UI 交互与视觉重做 +ui #ios @later @added(2026-12-04)
   2026-12-04 替代原 iOS 一期改版、页面菜单及圆点热区等零散调整；方案见 wiki/ios-interaction.md。

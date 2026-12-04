@@ -18,7 +18,7 @@ Flowie 的重要变更记录于此。
 - **主题色点**：「设置 → 外观」里每个主题的色点改为沿斜线分成两半，一半是背景色、一半是强调色，强调色相同的深浅主题一眼就能分清。
 - **新的内置主题**：新增 Catppuccin Latte、Gruvbox Light、Catppuccin Mocha 和 Tokyo Night，以及一浅一深两套高对比主题，文字对比度达到 WCAG AAA。移除了 Paper、Midnight 和 Black；原来使用它们的会改用 Flowie Light 或 Flowie Dark。
 - **Shift-Enter 改为换行**：Shift-Enter 现在一律在条目或备注内换行，进出备注改用 ⌥Enter（Windows 和 Linux 上为 Alt+Enter）。路径、链接和窗口标题只显示条目的第一行，导出 Markdown 时多出的行仍留在同一个列表项里。
-- **Agent 从你选择的文件夹添加图片**：MCP 的 `attach_image` 工具改为接收图片文件的 `path`，文件须在「设置 → Agent → 图片文件夹」选定的文件夹里，Flowie 不会读取这个文件夹以外的文件。用 `data` 传 base64 的方式仍可使用，但已弃用，会在之后的次版本中移除。
+- **Agent 从你选择的文件夹添加图片**：MCP 的 `attach_image` 工具改为接收图片文件的 `path`（不再接收 base64 `data` 参数），文件须在「设置 → Agent → 图片文件夹」选定的文件夹里，Flowie 不会读取这个文件夹以外的文件。
 
 ### 修复
 

@@ -523,15 +523,10 @@ impl AppShell {
     }
 
     pub(super) fn agent_attach_image(&mut self, p: &Value, file: Option<Vec<u8>>, cx: &mut Context<Self>) -> Result<String, String> {
-        let bytes = match (file, s(p, "path"), s(p, "data")) {
-            (Some(bytes), _, _) => bytes,
-            (None, Some(_), _) => return Err(NO_IMAGE_FOLDER.into()),
-            // Deprecated: base64 bytes in `data`, kept until the next minor release.
-            (None, None, Some(data)) => {
-                let data = data.split_once("base64,").map_or(data, |(_, d)| d);
-                crate::image::decode_base64(data).ok_or("`data` is not base64")?
-            }
-            (None, None, None) => return Err("missing `path` (an image file inside the folder chosen in Settings → Agent)".into()),
+        let bytes = match (file, s(p, "path")) {
+            (Some(bytes), _) => bytes,
+            (None, Some(_)) => return Err(NO_IMAGE_FOLDER.into()),
+            (None, None) => return Err("missing `path` (an image file inside the folder chosen in Settings → Agent)".into()),
         };
         let name = self.session.update(cx, |sess, _| sess.store_image_bytes(&bytes))?;
         self.agent_write(cx, |this, cx| {

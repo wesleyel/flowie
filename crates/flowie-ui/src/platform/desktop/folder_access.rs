@@ -27,14 +27,26 @@ pub fn read_file_in(folder: &Path, bookmark: &[u8], path: &str, max: usize) -> R
     let _scope = mac::Scope::open(bookmark);
     #[cfg(not(target_os = "macos"))]
     let _ = bookmark;
-    let root = folder.canonicalize().map_err(|_| format!("the folder {} can't be opened", folder.display()))?;
+    // A denied read means the grant is gone (the bookmark went stale, or the folder moved or
+    // lost its permissions), not that the agent asked for the wrong file: say how to fix it.
+    let lost = || {
+        format!(
+            "Flowie can no longer read the image folder {}. The user can choose it again in Flowie → Settings → Agent → Image folder.",
+            folder.display()
+        )
+    };
+    let io = |e: std::io::Error| if e.kind() == std::io::ErrorKind::PermissionDenied { lost() } else { format!("{path}: {e}") };
+    let root = folder.canonicalize().map_err(|_| lost())?;
     let wanted = Path::new(path);
     let wanted: PathBuf = if wanted.is_absolute() { wanted.into() } else { root.join(wanted) };
-    let file = wanted.canonicalize().map_err(|_| format!("there is no file at {path}"))?;
+    let file = wanted.canonicalize().map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => lost(),
+        _ => format!("there is no file at {path}"),
+    })?;
     if !file.starts_with(&root) {
         return Err(format!("{path} is outside {}", root.display()));
     }
-    let meta = std::fs::metadata(&file).map_err(|e| format!("{path}: {e}"))?;
+    let meta = std::fs::metadata(&file).map_err(io)?;
     if !meta.is_file() {
         return Err(format!("{path} is not a file"));
     }
@@ -43,7 +55,7 @@ pub fn read_file_in(folder: &Path, bookmark: &[u8], path: &str, max: usize) -> R
         return Err(too_large());
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    std::fs::File::open(&file).and_then(|f| f.take(max as u64 + 1).read_to_end(&mut bytes)).map_err(|e| format!("{path}: {e}"))?;
+    std::fs::File::open(&file).and_then(|f| f.take(max as u64 + 1).read_to_end(&mut bytes)).map_err(io)?;
     if bytes.len() > max {
         return Err(too_large());
     }
@@ -127,5 +139,25 @@ mod tests {
             assert!(read_file_in(&root, &[], "link.png", 1 << 20).unwrap_err().contains("outside"));
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A read the OS refuses, as the sandbox does once a folder's grant is gone, and a folder
+    /// that has moved away both ask for the folder to be chosen again.
+    #[test]
+    fn a_lost_folder_says_to_choose_it_again() {
+        let base = std::env::temp_dir().join(format!("flowie-folder-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let again = "choose it again in Flowie → Settings → Agent → Image folder";
+
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(base.join("locked.png"), b"png").unwrap();
+            std::fs::set_permissions(base.join("locked.png"), std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert!(read_file_in(&base, &[], "locked.png", 1 << 20).unwrap_err().contains(again));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(read_file_in(&base, &[], "a.png", 1 << 20).unwrap_err().contains(again));
     }
 }

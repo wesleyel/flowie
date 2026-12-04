@@ -82,7 +82,7 @@
       - **Bold** {{key:bold}} · *italic* {{key:italic}} · ~~strikethrough~~ · `code` {{key:code}} · ==highlight== {{key:highlight}}
       - Colors: {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
       - [ ] Select some text and right-click it for a style menu
-      - [ ] Click **inside** a styled word: markup characters and link addresses appear only where the cursor is
+      - [ ] Click **a styled word** or right beside it: markup characters and link addresses appear only where the cursor is
       - Links: [label](https://en.wikipedia.org/wiki/Outliner) with {{key:link}}, or paste a bare URL like https://example.com
       - Dates like {{today}} are clickable: they find every bullet with that date
     - ## Math {{collapsed}}

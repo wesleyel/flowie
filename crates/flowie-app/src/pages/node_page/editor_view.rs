@@ -14,7 +14,7 @@ use crate::i18n::t;
 use crate::pages::{note_metrics, row_metrics_with, PageEvent};
 use crate::platform;
 use crate::text::editor::{caret_index_for_position, paint_selection};
-use crate::text::rich::{self, Click, Piece, Style};
+use crate::text::rich::{self, Click, EditMap, Piece, Style};
 use crate::ui::theme::ActiveTheme;
 
 use super::popover::PopoverKind;
@@ -67,23 +67,8 @@ impl NodePage {
         let style = Style { theme: &theme, font, color, completed: completed && !note, highlights: &terms, code };
 
         if let Some(sel) = editing_sel {
-            let pieces = rich::build_edit(&raw, &sel, &style);
-            let (text, runs) = match pieces.into_iter().next() {
-                Some(Piece::Text { text, runs, .. }) => (text, runs),
-                _ => (String::new(), Vec::new()),
-            };
-            let editor = self.editor_element(text, runs, theme.colors.caret, theme.colors.selection, cx);
-            let formulas: Vec<(String, bool)> = if code {
-                Vec::new()
-            } else {
-                markup::parse(&raw)
-                    .into_iter()
-                    .filter_map(|r| match r.kind {
-                        markup::Kind::Math { source, display } => Some((raw[source].to_string(), display)),
-                        _ => None,
-                    })
-                    .collect()
-            };
+            let rich::EditView { text, runs, map, formulas } = rich::build_edit(&raw, &sel, &style);
+            let editor = self.editor_element(text, runs, map, theme.colors.caret, theme.colors.selection, cx);
             let preview = (!formulas.is_empty()).then(|| {
                 div()
                     .mt(px(2.))
@@ -106,9 +91,12 @@ impl NodePage {
         let pieces = rich::build(&raw, false, &style);
         let has_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
         let raw_len = raw.len();
+        // Clicks map through the same folded view the editor opens with, so a
+        // point lands where it would on an already-edited row.
+        let folded = std::rc::Rc::new(EditMap::folded(&raw, code));
 
         if !has_math {
-            let Some(Piece::Text { text, runs, map, clicks }) = pieces.into_iter().next() else {
+            let Some(Piece::Text { text, runs, clicks, .. }) = pieces.into_iter().next() else {
                 return div()
                     .w_full()
                     .h(px(if note { 0. } else { line_h }))
@@ -121,7 +109,7 @@ impl NodePage {
                     )
                     .into_any_element();
             };
-            let text_len = text.len();
+            debug_assert_eq!(text.len(), folded.display_len());
             let styled = StyledText::new(text).with_runs(runs);
             let layout = styled.layout().clone();
             let hover = (layout.clone(), clicks.clone());
@@ -152,13 +140,7 @@ impl NodePage {
                         let caret = match caret_index_for_position(&layout, ev.position) {
                             Ok(i) | Err(i) => i,
                         };
-                        let raw_ix = if !inside && caret >= text_len {
-                            raw_len
-                        } else if !inside && caret == 0 {
-                            0
-                        } else {
-                            rich::display_to_raw(&map, caret).min(raw_len)
-                        };
+                        let raw_ix = folded.to_raw(caret).min(raw_len);
                         this.press_text(id, target, raw_ix, click, ev, window, cx);
                     }),
                 )
@@ -194,7 +176,7 @@ impl NodePage {
                         let r = rich::slice_runs(&runs, tok);
                         let styled = StyledText::new(t_str).with_runs(r);
                         let layout = styled.layout().clone();
-                        let (map, clicks) = (map.clone(), clicks.clone());
+                        let (map, clicks, folded) = (map.clone(), clicks.clone(), folded.clone());
                         let hover = (layout.clone(), clicks.clone());
                         children.push(
                             div()
@@ -225,7 +207,7 @@ impl NodePage {
                                             + match caret_index_for_position(&layout, ev.position) {
                                                 Ok(i) | Err(i) => i,
                                             };
-                                        let raw_ix = rich::display_to_raw(&map, caret).min(raw_len);
+                                        let raw_ix = folded.snap_nearest(rich::display_to_raw(&map, caret).min(raw_len));
                                         this.press_text(id, target, raw_ix, click, ev, window, cx);
                                     }),
                                 )
@@ -387,6 +369,7 @@ impl NodePage {
         &self,
         text: String,
         runs: Vec<TextRun>,
+        map: EditMap,
         caret_color: Hsla,
         sel_color: Hsla,
         cx: &mut Context<Self>,
@@ -408,7 +391,6 @@ impl NodePage {
         };
         let styled = StyledText::new(shown).with_runs(runs);
         let layout = styled.layout().clone();
-        let map = self.edit_map(cx);
         let sel = map.to_display(edit.sel.start)..map.to_display(edit.sel.end);
         let caret = map.to_display(edit.caret());
         let marked = edit.marked.as_ref().map(|m| map.to_display(m.start)..map.to_display(m.end));
@@ -598,12 +580,32 @@ fn link_target(clicks: &[(Range<usize>, Click)], d: usize) -> Option<NodeId> {
     })
 }
 
-fn word_range(text: &str, ix: usize) -> Range<usize> {
+/// The word at raw offset `ix` for a double-click. A click beside markup
+/// (`|**bold**`, `bold**|`) selects the word the markup wraps, not a `*`.
+pub(super) fn word_range(text: &str, ix: usize) -> Range<usize> {
     use unicode_segmentation::UnicodeSegmentation;
-    for (i, w) in text.split_word_bound_indices() {
-        if ix >= i && ix <= i + w.len() && !w.trim().is_empty() {
-            return i..i + w.len();
-        }
+    let markers: Vec<Range<usize>> = markup::parse(text).into_iter().filter(|r| r.kind == markup::Kind::Marker).map(|r| r.range).collect();
+    let is_markup = |r: &Range<usize>| markers.iter().any(|m| m.start <= r.start && r.end <= m.end);
+    let words: Vec<Range<usize>> =
+        text.split_word_bound_indices().filter(|(_, w)| !w.trim().is_empty()).map(|(i, w)| i..i + w.len()).collect();
+    let touches = |r: &Range<usize>| r.start <= ix && ix <= r.end;
+    if let Some(r) = words.iter().find(|r| touches(r) && !is_markup(r)) {
+        return r.clone();
     }
-    ix..ix
+    let Some(k) = words.iter().position(touches) else { return ix..ix };
+    // Walk across touching markup, rightward then leftward, to the word it wraps.
+    let wrapped = |dir: isize| {
+        let mut j = k;
+        loop {
+            let next = j.checked_add_signed(dir).filter(|&n| n < words.len())?;
+            if words[j.min(next)].end != words[j.max(next)].start {
+                return None;
+            }
+            j = next;
+            if !is_markup(&words[j]) {
+                return Some(words[j].clone());
+            }
+        }
+    };
+    wrapped(1).or_else(|| wrapped(-1)).unwrap_or_else(|| words[k].clone())
 }

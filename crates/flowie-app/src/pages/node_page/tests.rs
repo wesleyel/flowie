@@ -308,9 +308,9 @@ fn editing_only_expands_the_active_markup_and_keeps_external_links_folded_until_
     let disp_len = h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len()));
     assert_eq!(disp_len, "see bold and docs end".len());
 
-    // Pressing → from just before `[` enters `[|docs](...)` and expands the external link.
+    // A caret right before `[` already touches the link, so its address shows.
     let link_start = raw.find("[docs]").unwrap();
-    h.edit(cx, Target::Text(h.a), link_start..link_start);
+    h.edit(cx, Target::Text(h.a), link_start - 1..link_start - 1);
     assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), "see bold and docs end".len());
     h.command(cx, "edit.right");
     assert_eq!(
@@ -339,4 +339,31 @@ fn editing_only_expands_the_active_markup_and_keeps_external_links_folded_until_
         assert_eq!(text, "read [docs](https://)");
         assert_eq!(p.edit_map(cx).to_display(text.len()), text.len());
     });
+}
+
+#[gpui::test]
+fn backspace_at_a_spans_outer_edge_deletes_visible_syntax(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let raw = "and [docs](https://example.com) end";
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, raw);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    let link_end = raw.find(" end").unwrap();
+    h.edit(cx, Target::Text(h.a), link_end..link_end);
+    // The caret sits on the link's outer edge, so the `)` about to be deleted is shown.
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), raw.len());
+}
+
+#[test]
+fn double_click_beside_markup_selects_the_wrapped_word() {
+    use super::editor_view::word_range;
+    let raw = "see **bold** end";
+    assert_eq!(word_range(raw, 4), 6..10);
+    assert_eq!(word_range(raw, 5), 6..10);
+    assert_eq!(word_range(raw, 12), 6..10);
+    assert_eq!(word_range(raw, 1), 0..3);
+    assert_eq!(word_range("{red}co{/}", 0), 5..7);
+    assert_eq!(word_range("a +++ b", 3), 2..3);
 }

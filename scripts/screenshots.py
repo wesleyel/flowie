@@ -508,6 +508,9 @@ def shot_images(app, content, ids):
                       data=base64.b64encode(image.read_bytes()).decode("ascii"))
     image_id = re.search(r"\[id:([0-9a-f]+)\]", result).group(1)
     app.call("shot.zoom", id=ids["research"])
+    # The page reopens with the caret on the bullet the agent just edited, which would show
+    # the formula's source: put it on the heading so the math stays rendered.
+    app.call("shot.caret", id=first_id(ids["research/all"], "Learning & memory" if content is EN else "学习与记忆"))
     return lambda: app.call("delete", ids=[image_id])
 
 

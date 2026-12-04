@@ -95,6 +95,31 @@ pub fn paint_selection(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, bounds: B
     window.paint_quad(fill(Bounds::from_corners(point(bounds.left(), b.y), point(b.x, b.y + lh)), color));
 }
 
+/// Line-by-line selection rectangles in window coordinates for `disp_range` inside `layout`.
+pub fn selection_bounds_in_layout(layout: &TextLayout, disp_range: std::ops::Range<usize>, bounds: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+    let lh = layout.line_height();
+    let Some(a) = layout.position_for_index(disp_range.start) else {
+        return Vec::new();
+    };
+    if disp_range.is_empty() {
+        return vec![Bounds::new(a, gpui::size(px(1.), lh))];
+    }
+    let Some(b) = layout.position_for_index(disp_range.end) else {
+        return vec![Bounds::new(a, gpui::size(px(1.), lh))];
+    };
+    if (a.y - b.y).abs() < px(1.) {
+        return vec![Bounds::from_corners(a, point(b.x.max(a.x + px(1.)), a.y + lh))];
+    }
+    let mut rects = vec![Bounds::from_corners(a, point(bounds.right().max(a.x + px(1.)), a.y + lh))];
+    let mut y = a.y + lh;
+    while y + lh <= b.y + px(0.5) {
+        rects.push(Bounds::from_corners(point(bounds.left(), y), point(bounds.right().max(bounds.left() + px(1.)), y + lh)));
+        y += lh;
+    }
+    rects.push(Bounds::from_corners(point(bounds.left(), b.y), point(b.x.max(bounds.left() + px(1.)), b.y + lh)));
+    rects
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

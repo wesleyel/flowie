@@ -17,7 +17,7 @@ use flowie_doc::utf16::{from_utf16, to_utf16};
 
 use crate::command_schema::{BindingTarget, DispatchTarget};
 use crate::components::button::IconButton;
-use crate::text::editor::{caret_index_for_position, paint_selection};
+use crate::text::editor::{caret_index_for_position, paint_selection, selection_bounds_in_layout};
 use crate::ui::icons::{Icon, SM};
 use crate::ui::styled::h_flex;
 use crate::ui::theme::{ActiveTheme, ControlSize, Theme};
@@ -637,6 +637,14 @@ impl EntityInputHandler for TextField {
     }
 
     fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if range_utf16.is_none() && self.marked.is_none() && matches!(text, "\n" | "\r") && !self.wrap {
+            let value = self.text.clone();
+            if let Some(cb) = &self.on_submit {
+                cb(&value, window, cx);
+            }
+            cx.emit(TextFieldEvent::Submitted(value));
+            return;
+        }
         let range = range_utf16.as_ref().map(|r| self.range_from_utf16(r)).or(self.marked.clone()).unwrap_or(self.sel.clone());
         self.replace_range(range, text, false, window, cx);
     }
@@ -681,6 +689,40 @@ impl EntityInputHandler for TextField {
         let ix = self.char_index_for_point(p)?;
         Some(to_utf16(&self.text, ix))
     }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        let Some(layout) = self.layout.as_ref() else { return Vec::new() };
+        let range = self.range_from_utf16(&range_utf16);
+        selection_bounds_in_layout(layout, range, element_bounds)
+    }
+
+    fn set_selected_text_range(&mut self, range_utf16: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.range_from_utf16(&range_utf16);
+        self.sel = range;
+        self.reversed = false;
+        self.marked = None;
+        window.notify_text_selection_changed(&self.focus);
+        cx.notify();
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(to_utf16(&self.text, self.text.len()))
+    }
+
+    fn text_input_configuration(&mut self, _: &mut Window, _: &mut Context<Self>) -> gpui::TextInputConfiguration {
+        gpui::TextInputConfiguration {
+            autocapitalize: gpui::Autocapitalize::None,
+            autocorrect: false,
+            suggestions: false,
+            input_action: if self.leading_icon == Some("search") { gpui::TextInputAction::Search } else { gpui::TextInputAction::Done },
+        }
+    }
 }
 
 impl Render for TextField {
@@ -712,6 +754,7 @@ impl Render for TextField {
                     cx.stop_propagation();
                     let was = this.focus.is_focused(window);
                     window.focus(&this.focus, cx);
+                    window.request_virtual_keyboard();
                     if !was && this.layout.is_none() {
                         let len = this.text.len();
                         this.sel = len..len;
@@ -810,6 +853,7 @@ impl Render for TextField {
                         this.sel = len..len;
                         this.reversed = false;
                         window.focus(&this.focus, cx);
+                        window.request_virtual_keyboard();
                         cx.notify();
                     }
                 }),

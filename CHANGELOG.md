@@ -14,6 +14,7 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Duplicate with ⌘D** (Ctrl+D on Windows and Linux): duplicates the selected bullets, or the one you are editing, right below themselves; it is also in the Outline menu.
 - **Leave a note with Enter**: in a note, pressing Enter again on an empty last line removes that line and starts the next bullet, as Enter at the end of the bullet would.
+- **iOS GPUI prototype**: adds an experimental `gpui-pre-ios` iOS host and mobile UI with Chinese Pinyin IME support, safe-area and keyboard-inset layout, touch-friendly outline controls, a keyboard accessory bar, bottom navigation tabs, responsive Settings and overlays, long-press context menu, and edge swipe-back navigation.
 
 ### Changed
 

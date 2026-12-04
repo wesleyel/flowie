@@ -51,23 +51,17 @@ and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publ
 - **Docs scope**: `README.md`, `README.zh-CN.md`, `website/`, `llms.txt`, and App Store copy cover
   core features only (never add UX polish there). Area-specific docs live in `docs/`; fix wording
   that a change makes wrong.
-- **Feature requests**: clarify the requirement and record it as one line in the wiki's `TODO.md`
+- **Feature requests**: clarify the requirement and record it in `todo.txt` via `to`
   ([docs/dev/wiki.md](docs/dev/wiki.md)); do not implement it unless asked.
 - **Architecture**: keep a feature's state, actions, and rendering together, and avoid GPUI
   dependencies in new editing logic where possible (see [docs/dev/workspace.md](docs/dev/workspace.md)).
 
 ## Todo wiki
 
-The todo list lives in the [GitHub wiki](https://github.com/wesleyel/flowie/wiki): one `TODO.md`
-(sections Now / Next / Later / Inbox) plus `Home.md` and `Archive.md`, and nothing else. `wiki/` is its
-local clone (branch `master`, hidden from this repo via `.git/info/exclude` along with `.to`): edit,
-commit (`todo: …`), and push inside `wiki/`, never add it here. Bootstrap with
-`scripts/setup-wiki.sh`, then use `to`. Rules: order is priority (no `@high`), one line per task, notes two lines at most, labels
-only for the area plus `#manual`, new ideas go to Inbox, tick tasks once done (`to done`) and
-archive them weekly (`to archive`). Design notes belong in code comments or `docs/`.
-
-Never cite the wiki (pages, sections, or task numbers) in code, comments, or commit messages.
-See [docs/dev/wiki.md](docs/dev/wiki.md).
+Tasks live in `todo.txt` at the repository root and export to `wiki/` (`TODO.md` via `to export`).
+See [docs/dev/wiki.md](docs/dev/wiki.md) for setup (`scripts/setup-wiki.sh`), `to` workflow, and
+format conventions. Never cite the wiki or `todo.txt` task IDs in code, comments, or commit
+messages.
 
 ## Docs
 

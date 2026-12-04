@@ -1,8 +1,8 @@
 #!/bin/sh
 # Bootstrap the local todo wiki (`wiki/`) and the `to` CLI on a fresh clone.
 # Safe to run repeatedly (idempotent): clones `wesleyel/flowie.wiki.git` using
-# the same protocol (SSH/HTTPS) as `origin`, updates git excludes, writes `.to`,
-# and installs `to` when missing or lacking `to scopes`.
+# the same protocol (SSH/HTTPS) as `origin`, updates git excludes,
+# and installs `to` when missing or outdated.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -58,7 +58,6 @@ fi
 
 main_exclude=$(git rev-parse --git-path info/exclude)
 ensure_exclude_line "$main_exclude" "/wiki/"
-ensure_exclude_line "$main_exclude" "/.to"
 
 wiki_exclude=$(git -C wiki rev-parse --git-path info/exclude)
 case "$wiki_exclude" in
@@ -67,16 +66,7 @@ case "$wiki_exclude" in
 esac
 ensure_exclude_line "$wiki_exclude" "/_private/"
 
-if [ ! -e .to ]; then
-    printf 'wiki\n' > .to
-else
-    to_target=$(tr -d '\r\n' < .to)
-    if [ "$to_target" != "wiki" ] && [ ! -e "$to_target" ]; then
-        echo "warning: .to points to '$to_target' (not found); expected 'wiki'" >&2
-    fi
-fi
-
-if ! command -v to >/dev/null 2>&1 || ! to -C wiki scopes >/dev/null 2>&1; then
+if ! command -v to >/dev/null 2>&1 || ! to ls --json >/dev/null 2>&1; then
     if ! command -v cargo >/dev/null 2>&1; then
         echo "error: 'to' is missing or outdated and 'cargo' is not on PATH" >&2
         exit 1
@@ -89,9 +79,9 @@ if ! command -v to >/dev/null 2>&1 || ! to -C wiki scopes >/dev/null 2>&1; then
     fi
 fi
 
-if command -v to >/dev/null 2>&1 && to scopes >/dev/null 2>&1; then
-    echo "Wiki setup ready (wiki/, .to, and to CLI)."
+if command -v to >/dev/null 2>&1 && to ls --json >/dev/null 2>&1; then
+    echo "Wiki setup ready (wiki/, todo.txt, and to CLI)."
 else
-    echo "error: wiki/ is ready, but 'to scopes' failed; check .to and Cargo's bin PATH" >&2
+    echo "error: wiki/ is ready, but 'to ls --json' failed; check todo.txt and Cargo's bin PATH" >&2
     exit 1
 fi

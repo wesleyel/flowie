@@ -29,7 +29,9 @@ deny = [
     { crate = "gpui-pre-web", wrappers = ["flowie-app", "gpui-pre-platform"], reason = "the UI stays out of the model crates" },
     # flowie-ffi: a dev-dependency only, to forge a too-new database in a test.
     { crate = "rusqlite", wrappers = ["flowie-core", "flowie-server", "flowie-ffi"], reason = "SQL lives in flowie-core's store and the sync server" },
-    { crate = "uniffi", wrappers = ["flowie-ffi"], reason = "native apps reach Flowie through flowie-ffi only" },
+    # flowie-doc: optional, behind its `uniffi` feature, which only flowie-ffi turns on, so the
+    # facade's types can derive UniFFI's traits.
+    { crate = "uniffi", wrappers = ["flowie-ffi", "flowie-doc"], reason = "native apps reach Flowie through flowie-ffi only" },
 ]
 
 [advisories]

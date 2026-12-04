@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.1.8] - 2026-12-04
+
 ### Added
 
 - **Duplicate with ⌘D** (Ctrl+D on Windows and Linux): duplicates the selected bullets, or the one you are editing, right below themselves; it is also in the Outline menu.
@@ -388,7 +390,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.7...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.8...HEAD
+[1.1.8]: https://github.com/wesleyel/flowie/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/wesleyel/flowie/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/wesleyel/flowie/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/wesleyel/flowie/compare/v1.1.4...v1.1.5

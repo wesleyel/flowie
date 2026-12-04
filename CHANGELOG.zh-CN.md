@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.1.8] - 2026-12-04
+
 ### 新增
 
 - **⌘D 创建副本**（Windows 和 Linux 上为 Ctrl+D）：在选中的条目（或正在编辑的条目）下方创建副本，也可以在「大纲」菜单中找到。
@@ -384,7 +386,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.7...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.8...HEAD
+[1.1.8]: https://github.com/wesleyel/flowie/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/wesleyel/flowie/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/wesleyel/flowie/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/wesleyel/flowie/compare/v1.1.4...v1.1.5

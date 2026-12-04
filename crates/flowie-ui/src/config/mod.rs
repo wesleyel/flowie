@@ -255,7 +255,7 @@ pub enum CloseDecision {
 
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn decide_close(os: Os, action: CloseAction, tray_available: bool) -> CloseDecision {
-    if os == Os::Mac || !tray_available {
+    if matches!(os, Os::Mac | Os::Ios) || !tray_available {
         return CloseDecision::Quit;
     }
     match action {

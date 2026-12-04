@@ -87,6 +87,7 @@ impl WebPlatformHost {
             supports_system_tray: false,
             supports_close_action_setting: false,
             supports_window_frame: false,
+            supports_touch_ui: false,
             mono_font: MONO_FONT,
             os_display_name: "Browser",
             file_manager_name: t!("settings.about.file_manager_other"),

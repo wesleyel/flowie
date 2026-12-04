@@ -7,12 +7,12 @@
 //! `ipc.rs` owns the socket, which also keeps Flowie to one instance per
 //! database; `flowie mcp` (see `mcp.rs`) bridges it to MCP over stdio.
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 mod ipc;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 pub mod mcp;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 mod runtime;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
 pub use runtime::{claim, hand_off, start, Claim, FileRead, Listener, Prepare, Request, APP_ACTIVATE, APP_OPEN};

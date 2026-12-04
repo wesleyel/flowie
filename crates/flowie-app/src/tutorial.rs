@@ -63,9 +63,9 @@ pub fn render_with_key_hint(src: &str, key_hint: &impl Fn(&str) -> String, mcp_c
 /// The shell command that registers `flowie mcp` with Claude Code. The browser build has
 /// no `agent` module and shows the generic command.
 fn mcp_command(db_path: Option<&std::path::Path>) -> String {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(not(target_family = "wasm"), not(target_os = "ios")))]
     return crate::agent::mcp::Setup::new(db_path).claude_command();
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "ios"))]
     {
         let _ = db_path;
         "claude mcp add flowie -- flowie mcp".to_string()

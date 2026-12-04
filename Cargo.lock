@@ -1844,6 +1844,7 @@ dependencies = [
  "futures",
  "gpui-pre",
  "gpui-pre-http-client",
+ "gpui-pre-ios",
  "gpui-pre-platform",
  "gpui-pre-web",
  "interprocess",

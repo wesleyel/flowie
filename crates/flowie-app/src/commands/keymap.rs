@@ -217,7 +217,7 @@ const TEXT_FIELD_SHORTCUTS: &[&str] = &[
 impl DefaultBinding {
     pub fn keys_on(&self, os: Os) -> &'static str {
         match os {
-            Os::Mac => self.mac,
+            Os::Mac | Os::Ios => self.mac,
             Os::Windows | Os::Linux => self.other,
             Os::Web => {
                 if platform::is_mac_like() {
@@ -561,7 +561,7 @@ fn app_menus_for(os: Os) -> Vec<AppMenu> {
     if !app_menu {
         file_items.push(AppMenuItem::Separator);
         file_items.push(menu_item(t!("menu.app.settings"), Some("settings"), || BindingTarget::simple("nav.settings")));
-        if os != Os::Web {
+        if !matches!(os, Os::Web | Os::Ios) {
             file_items.push(AppMenuItem::Separator);
             file_items.push(menu_item(t!("menu.app.quit"), Some("quit"), || BindingTarget::simple("app.quit")));
         }

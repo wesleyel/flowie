@@ -398,8 +398,9 @@ pub fn parse(s: &str) -> Vec<Run> {
         if c == '*' || c == '_' {
             let prev = p.prev_char(i);
             let next = rest[1..].chars().next();
+            // `**` or `__` that isn't bold yet (still being typed) is not an empty italic.
             let can_open = !p.italic
-                && next.is_some_and(|n| !n.is_whitespace())
+                && next.is_some_and(|n| !n.is_whitespace() && n != c)
                 && (c == '*' || prev.is_none_or(|ch| !is_word_char(ch)))
                 && rest[1..].contains(c);
             let can_close = p.italic && prev.is_some_and(|ch| !ch.is_whitespace()) && (c == '*' || next.is_none_or(|ch| !is_word_char(ch)));

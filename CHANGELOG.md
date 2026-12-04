@@ -27,6 +27,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Fixed
 
+- **Typing `**`**: two stars typed before the closing pair were read as an empty italic and vanished from the bullet; they now stay as typed until the bold is closed.
 - **Settings → About in the browser**: Data showed "In memory (not saved)" even though the outline is saved in the browser's storage (OPFS); it now names where the outline lives again.
 - **"Copy Link" toast**: copying a bullet's link showed a literal `{count}` in the toast; it now reads normally.
 - **Returning to a page**: going back or zooming out after zooming in by clicking a bullet, a breadcrumb or a link lost the page's scroll position and the bullet you were on; both come back now.

@@ -383,6 +383,19 @@ fn markup_math() {
 }
 
 #[test]
+fn markup_unclosed_double_markers_stay_text() {
+    // `**`/`__` typed before their closing pair are literal, not an empty italic.
+    for s in ["**", "__", "**bold", "see **bold end"] {
+        assert!(kinds(s).iter().all(|(_, k)| *k == Kind::Text), "{s:?}");
+    }
+    // A broken closing `**` leaves one literal `*` and an italic.
+    let k = kinds("see **bold* end");
+    assert_eq!(k[0], ("see *".to_string(), Kind::Text));
+    assert!(markup::parse("see **bold* end").iter().any(|r| r.italic && r.kind == Kind::Text));
+    assert!(kinds("*it*").iter().any(|(s, k)| s == "it" && *k == Kind::Text));
+}
+
+#[test]
 fn markup_styles_and_links() {
     let runs = markup::parse("a **bold** and *it* #tag @bob");
     let bold = runs.iter().find(|r| r.bold).unwrap();

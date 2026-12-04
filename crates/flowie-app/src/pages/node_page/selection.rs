@@ -75,7 +75,7 @@ impl NodePage {
         let s = self.session.read(cx);
         let text = &s.ws.tree.node(s.ws.tree.source(row)).text;
         let code = s.ws.tree.node(row).kind == BlockKind::Code;
-        EditMap::new(text, code).offset_for_column(text, col)
+        EditMap::folded(text, code).offset_for_column(text, col)
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {

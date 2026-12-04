@@ -61,13 +61,13 @@ impl NodePage {
             let (fs, lh, _) = row_metrics_with(kind, spacing, &theme.content);
             (fs, lh)
         };
-        let editing = self.edit.as_ref().is_some_and(|e| e.target == target);
+        let editing_sel = self.edit.as_ref().filter(|e| e.target == target).map(|e| e.sel.clone());
         let terms = self.highlight_terms.clone();
         let code = !note && kind == BlockKind::Code;
         let style = Style { theme: &theme, font, color, completed: completed && !note, highlights: &terms, code };
 
-        if editing {
-            let pieces = rich::build(&raw, true, &style);
+        if let Some(sel) = editing_sel {
+            let pieces = rich::build_edit(&raw, &sel, &style);
             let (text, runs) = match pieces.into_iter().next() {
                 Some(Piece::Text { text, runs, .. }) => (text, runs),
                 _ => (String::new(), Vec::new()),
@@ -121,6 +121,7 @@ impl NodePage {
                     )
                     .into_any_element();
             };
+            let text_len = text.len();
             let styled = StyledText::new(text).with_runs(runs);
             let layout = styled.layout().clone();
             let hover = (layout.clone(), clicks.clone());
@@ -151,7 +152,13 @@ impl NodePage {
                         let caret = match caret_index_for_position(&layout, ev.position) {
                             Ok(i) | Err(i) => i,
                         };
-                        let raw_ix = rich::display_to_raw(&map, caret).min(raw_len);
+                        let raw_ix = if !inside && caret >= text_len {
+                            raw_len
+                        } else if !inside && caret == 0 {
+                            0
+                        } else {
+                            rich::display_to_raw(&map, caret).min(raw_len)
+                        };
                         this.press_text(id, target, raw_ix, click, ev, window, cx);
                     }),
                 )

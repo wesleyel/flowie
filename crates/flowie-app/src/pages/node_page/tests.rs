@@ -292,3 +292,51 @@ fn typing_in_one_row_leaves_other_row_heights_and_scroll_alone(cx: &mut TestAppC
     let after = h.page.update(cx, |p, _| p.list.logical_scroll_top());
     assert_eq!((after.item_ix, after.offset_in_item), (scroll.item_ix, scroll.offset_in_item));
 }
+
+#[gpui::test]
+fn editing_only_expands_the_active_markup_and_keeps_external_links_folded_until_entered(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let raw = "see **bold** and [docs](https://example.com/guide) end";
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, raw);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+
+    // Caret at start: both bold markers and external link URL are folded.
+    h.edit(cx, Target::Text(h.a), 0..0);
+    let disp_len = h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len()));
+    assert_eq!(disp_len, "see bold and docs end".len());
+
+    // Pressing → from just before `[` enters `[|docs](...)` and expands the external link.
+    let link_start = raw.find("[docs]").unwrap();
+    h.edit(cx, Target::Text(h.a), link_start..link_start);
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), "see bold and docs end".len());
+    h.command(cx, "edit.right");
+    assert_eq!(
+        h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())),
+        "see bold and [docs](https://example.com/guide) end".len()
+    );
+
+    // Moving past the end of the line folds the external link back; word-left skips the hidden URL.
+    h.edit(cx, Target::Text(h.a), raw.len()..raw.len());
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), "see bold and docs end".len());
+    h.command(cx, "edit.word_left"); // before "end"
+    h.command(cx, "edit.word_left"); // skips folded external link to link_start
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.edit.as_ref().map(|e| e.sel.clone()), Some(link_start..link_start));
+    });
+
+    // Inserting a markdown link via ⌘K selects `https://`, keeping the new link expanded for editing.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, "read docs");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.edit(cx, Target::Text(h.a), 5..9);
+    h.page.update(cx, |p, cx| p.insert_markdown_link(cx));
+    h.page.read_with(cx, |p, cx| {
+        let text = p.edit_text(cx);
+        assert_eq!(text, "read [docs](https://)");
+        assert_eq!(p.edit_map(cx).to_display(text.len()), text.len());
+    });
+}

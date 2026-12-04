@@ -17,6 +17,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Changed
 
+- **Inline markup only expands at the cursor**: while editing a bullet, markup characters (`**`, `*`, `~~`, `` ` ``, `==`, `{color}…{/}`, `\`) and web link addresses (`[label](url)`) stay folded away except around the cursor or selection, reducing line-wrap jumps when clicking into a bullet. Bullet links (`flowie:`) remain folded as before.
 - **Trash shortcut (macOS)**: File → Trash is now ⌘⌥⌫ instead of ⌘⇧⌦, which laptop keyboards can't type without Fn. Windows and Linux keep Ctrl+Shift+Delete.
 - **Math and mirror shortcuts (macOS)**: inline math is now ⌃⌘M and Mirror… is ⌘⌥⇧M, so ⌘M minimizes the window again (Window → Minimize shows it) and ⌘⌥M is left to macOS. Windows and Linux keep Ctrl+M and Alt+M.
 - **Theme swatches**: each theme in Settings → Appearance now shows a dot split diagonally into its background and accent color, so light and dark themes with the same accent tell apart at a glance.

@@ -23,15 +23,17 @@ impl NodePage {
     }
 
     pub fn edit_map(&self, cx: &App) -> EditMap {
+        let Some(e) = self.edit.as_ref() else {
+            return EditMap::folded("", true);
+        };
         let code = {
             let s = self.session.read(cx);
-            match self.edit.as_ref().map(|e| e.target) {
-                Some(Target::Text(id)) => s.ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Code),
-                Some(Target::Note(_)) => false,
-                None => true,
+            match e.target {
+                Target::Text(id) => s.ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Code),
+                Target::Note(_) => false,
             }
         };
-        EditMap::new(&self.edit_text(cx), code)
+        EditMap::for_selection(&self.edit_text(cx), code, &e.sel)
     }
 
     /// Shift-Enter: a line break inside the bullet's text or its note. The page title stays
@@ -197,7 +199,7 @@ impl NodePage {
             }
             i -= c.len_utf8();
         }
-        self.edit_map(cx).snap(i, false)
+        self.edit_map(cx).snap_word(i, false)
     }
 
     fn next_word(&self, offset: usize, cx: &App) -> usize {
@@ -215,7 +217,7 @@ impl NodePage {
             }
             i += c.len_utf8();
         }
-        self.edit_map(cx).snap(i, true)
+        self.edit_map(cx).snap_word(i, true)
     }
 
     pub fn toggle_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {

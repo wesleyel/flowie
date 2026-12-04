@@ -1,5 +1,6 @@
 //! Turns a bullet's raw text into styled runs. Display mode hides markup
-//! characters and renders math; edit mode shows everything raw but styled.
+//! characters and renders math; edit mode shows only the markup around the
+//! caret/selection (internal `flowie:` links always stay folded).
 
 use std::ops::Range;
 
@@ -135,33 +136,155 @@ fn template(style: &Style, run: &markup::Run) -> TextRun {
     }
 }
 
-/// Internal links (`[label](flowie:ID)`) in `raw`: the whole link and its label.
-pub fn internal_links(raw: &str) -> Vec<(Range<usize>, Range<usize>)> {
-    if !raw.contains("](flowie:") {
-        return Vec::new();
-    }
-    let runs = markup::parse(raw);
-    let mut out = Vec::new();
-    for (i, run) in runs.iter().enumerate() {
-        let Kind::Link { url } = &run.kind else { continue };
-        let internal = url.strip_prefix("flowie:").is_some_and(|id| id.parse::<flowie_core::NodeId>().is_ok());
-        let (Some(open), Some(close)) = (i.checked_sub(1).and_then(|j| runs.get(j)), runs.get(i + 1)) else { continue };
-        if internal && open.kind == Kind::Marker && close.kind == Kind::Marker && open.range.end == run.range.start {
-            out.push((open.range.start..close.range.end, run.range.clone()));
-        }
-    }
-    out
+struct Span {
+    /// Whole span including opening and closing markers.
+    range: Range<usize>,
+    /// Marker sub-ranges belonging to this span (1 or 2 ranges).
+    markers: [Option<Range<usize>>; 2],
 }
 
-/// How the editor's raw text maps to what it shows. Everything shows as
-/// typed, except internal links: only their label shows (the 32-digit id
-/// would be noise), and the caret treats each link as one character.
+struct ParsedMarkers {
+    /// Internal links (`[label](flowie:ID)`): the whole link and its label.
+    internal_links: Vec<(Range<usize>, Range<usize>)>,
+    /// External links (`[label](url)` where `url` is not a valid `flowie:ID`).
+    external_links: Vec<Range<usize>>,
+    /// Foldable markup spans (`**`, `*`/`_`, `~~`, `` ` ``, `==`, `{color}...{/}`, `\`, external links).
+    spans: Vec<Span>,
+}
+
+fn parse_markers(raw: &str, runs: &[markup::Run]) -> ParsedMarkers {
+    let mut internal_links = Vec::new();
+    let mut external_links = Vec::new();
+    let mut spans = Vec::new();
+    let (mut bold, mut italic, mut strike, mut highlight) = (None, None, None, None);
+    let mut color: Option<Range<usize>> = None;
+
+    let close_toggle = |slot: &mut Option<Range<usize>>, r: Range<usize>, spans: &mut Vec<Span>| match slot.take() {
+        Some(open) => spans.push(Span { range: open.start..r.end, markers: [Some(open), Some(r)] }),
+        None => *slot = Some(r),
+    };
+
+    let mut i = 0;
+    while i < runs.len() {
+        let run = &runs[i];
+        if run.kind != Kind::Marker {
+            i += 1;
+            continue;
+        }
+        let tok = &raw[run.range.clone()];
+        match tok {
+            "\\" => {
+                let next_end = run.range.end + raw[run.range.end..].chars().next().map_or(0, char::len_utf8);
+                spans.push(Span { range: run.range.start..next_end, markers: [Some(run.range.clone()), None] });
+            }
+            "`" => {
+                if runs.get(i + 1).is_some_and(|r| r.kind == Kind::Code)
+                    && runs.get(i + 2).is_some_and(|r| r.kind == Kind::Marker && &raw[r.range.clone()] == "`")
+                {
+                    let close = runs[i + 2].range.clone();
+                    spans.push(Span { range: run.range.start..close.end, markers: [Some(run.range.clone()), Some(close)] });
+                    i += 3;
+                    continue;
+                }
+            }
+            "[" => {
+                if let (Some(mid), Some(close_run)) = (runs.get(i + 1), runs.get(i + 2)) {
+                    if let Kind::Link { url } = &mid.kind {
+                        if close_run.kind == Kind::Marker && run.range.end == mid.range.start && mid.range.end == close_run.range.start {
+                            let link_range = run.range.start..close_run.range.end;
+                            let internal = url.strip_prefix("flowie:").is_some_and(|id| id.parse::<flowie_core::NodeId>().is_ok());
+                            if internal {
+                                internal_links.push((link_range, mid.range.clone()));
+                            } else {
+                                external_links.push(link_range.clone());
+                                spans.push(Span { range: link_range, markers: [Some(run.range.clone()), Some(close_run.range.clone())] });
+                            }
+                            i += 3;
+                            continue;
+                        }
+                    }
+                }
+            }
+            "**" => close_toggle(&mut bold, run.range.clone(), &mut spans),
+            "~~" => close_toggle(&mut strike, run.range.clone(), &mut spans),
+            "==" => close_toggle(&mut highlight, run.range.clone(), &mut spans),
+            "*" | "_" => close_toggle(&mut italic, run.range.clone(), &mut spans),
+            "{/}" => {
+                if let Some(open) = color.take() {
+                    spans.push(Span { range: open.start..run.range.end, markers: [Some(open), Some(run.range.clone())] });
+                }
+            }
+            _ if tok.starts_with('{') => color = Some(run.range.clone()),
+            _ => {}
+        }
+        i += 1;
+    }
+
+    for open in [bold, italic, strike, highlight, color].into_iter().flatten() {
+        spans.push(Span { range: open.start..raw.len(), markers: [Some(open), None] });
+    }
+
+    ParsedMarkers { internal_links, external_links, spans }
+}
+
+fn span_active(range: &Range<usize>, sel: &Range<usize>) -> bool {
+    if sel.is_empty() {
+        range.start < sel.start && sel.start < range.end
+    } else {
+        sel.start < range.end && range.start < sel.end
+    }
+}
+
+enum FoldMode<'a> {
+    ExpandAll,
+    FoldAll,
+    AtSelection(&'a Range<usize>),
+}
+
+fn hidden_state(
+    raw: &str,
+    runs: &[markup::Run],
+    mode: FoldMode<'_>,
+) -> (Vec<(Range<usize>, Range<usize>)>, Vec<Range<usize>>, Vec<Range<usize>>) {
+    let parsed = parse_markers(raw, runs);
+    let mut hidden_markers = Vec::new();
+    for (link, label) in &parsed.internal_links {
+        if label.start > link.start {
+            hidden_markers.push(link.start..label.start);
+        }
+        if link.end > label.end {
+            hidden_markers.push(label.end..link.end);
+        }
+    }
+    let active = |r: &Range<usize>| match mode {
+        FoldMode::ExpandAll => true,
+        FoldMode::FoldAll => false,
+        FoldMode::AtSelection(sel) => span_active(r, sel),
+    };
+    for span in &parsed.spans {
+        if !active(&span.range) {
+            for m in span.markers.iter().flatten() {
+                hidden_markers.push(m.clone());
+            }
+        }
+    }
+    hidden_markers.sort_unstable_by_key(|r| r.start);
+    let folded_links = parsed.external_links.into_iter().filter(|r| !active(r)).collect();
+    (parsed.internal_links, hidden_markers, folded_links)
+}
+
+/// How the editor's raw text maps to what it shows. Markers outside the
+/// caret/selection are folded, and internal `flowie:` links always stay folded
+/// with the caret treating each as one character.
 #[derive(Clone, Debug, Default)]
 pub struct EditMap {
+    raw_len: usize,
     /// Visible raw ranges as (display offset, raw offset, len).
     segs: Vec<(usize, usize, usize)>,
-    /// Each link's raw range and its label's display range.
+    /// Each internal link's raw range and its label's display range.
     atoms: Vec<(Range<usize>, Range<usize>)>,
+    /// External links currently folded (raw ranges), treated as units by word motion.
+    folded_links: Vec<Range<usize>>,
 }
 
 impl EditMap {
@@ -177,37 +300,68 @@ impl EditMap {
         for &(start, source, length) in &self.segs {
             let segment = &raw[source..source + length];
             if let Some((offset, _)) = segment.char_indices().nth(column) {
-                return self.to_raw(start + offset);
+                let disp = start + offset;
+                if disp == 0 {
+                    return 0;
+                }
+                if let Some((link, label)) = self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end) {
+                    return if disp - label.start <= label.end - disp { link.start } else { link.end };
+                }
+                return source + offset;
             }
             column -= segment.chars().count();
         }
         raw.len()
     }
 
+    /// Build an `EditMap` showing all markup except internal `flowie:` links.
     pub fn new(raw: &str, code: bool) -> EditMap {
-        let links = if code { Vec::new() } else { internal_links(raw) };
-        let mut segs = Vec::new();
-        let mut atoms = Vec::new();
-        let (mut at, mut disp) = (0, 0);
-        let mut visible = |start: usize, end: usize, segs: &mut Vec<(usize, usize, usize)>| {
-            if end > start {
-                segs.push((disp, start, end - start));
-                disp += end - start;
-            }
-            disp
-        };
-        for (link, label) in links {
-            visible(at, label.start.min(link.start), &mut segs);
-            let d0 = visible(label.start, label.start, &mut segs);
-            let d1 = visible(label.start, label.end, &mut segs);
-            atoms.push((link.clone(), d0..d1));
-            at = link.end;
+        Self::with_mode(raw, code, FoldMode::ExpandAll)
+    }
+
+    /// Build an `EditMap` with all foldable markers hidden (for non-active rows).
+    pub fn folded(raw: &str, code: bool) -> EditMap {
+        Self::with_mode(raw, code, FoldMode::FoldAll)
+    }
+
+    /// Build an `EditMap` expanding only the markers touched by `sel`.
+    pub fn for_selection(raw: &str, code: bool, sel: &Range<usize>) -> EditMap {
+        Self::with_mode(raw, code, FoldMode::AtSelection(sel))
+    }
+
+    fn with_mode(raw: &str, code: bool, mode: FoldMode<'_>) -> EditMap {
+        if code {
+            return EditMap { raw_len: raw.len(), segs: vec![(0, 0, raw.len())], atoms: Vec::new(), folded_links: Vec::new() };
         }
-        visible(at, raw.len(), &mut segs);
+        let runs = markup::parse(raw);
+        let (internal_links, hidden, folded_links) = hidden_state(raw, &runs, mode);
+        let mut segs = Vec::new();
+        let (mut at, mut disp) = (0, 0);
+        for m in hidden {
+            if m.start > at {
+                segs.push((disp, at, m.start - at));
+                disp += m.start - at;
+            }
+            at = m.end;
+        }
+        if at < raw.len() {
+            segs.push((disp, at, raw.len() - at));
+        }
         if segs.is_empty() {
             segs.push((0, 0, 0));
         }
-        EditMap { segs, atoms }
+        let atoms = internal_links
+            .into_iter()
+            .map(|(link, label)| {
+                let d0 = Self::raw_to_display_in(&segs, label.start);
+                (link, d0..d0 + label.len())
+            })
+            .collect();
+        EditMap { raw_len: raw.len(), segs, atoms, folded_links }
+    }
+
+    fn raw_to_display_in(segs: &[(usize, usize, usize)], raw: usize) -> usize {
+        segs.iter().rev().find(|&&(_, r, _)| r <= raw).map_or(0, |&(d, r, len)| d + (raw - r).min(len))
     }
 
     /// Where raw offset `raw` shows (hidden link syntax: at the label's edge).
@@ -217,19 +371,23 @@ impl EditMap {
             let first = self.segs.iter().find(|&&(d, _, _)| d == label.start).map_or(link.start + 1, |&(_, r, _)| r);
             return label.start + raw.saturating_sub(first).min(label.len());
         }
-        self.segs.iter().rev().find(|&&(_, r, _)| r <= raw).map_or(0, |&(d, r, len)| d + (raw - r).min(len))
+        Self::raw_to_display_in(&self.segs, raw)
     }
 
-    /// The raw offset for display offset `disp`, never inside a link: a point
-    /// on a label goes to whichever end of the link is nearer.
+    /// The raw offset for display offset `disp`, never inside an internal link:
+    /// a point on an internal link's label goes to whichever end is nearer.
     pub fn to_raw(&self, disp: usize) -> usize {
+        if disp == 0 {
+            return 0;
+        }
+        let disp_end = self.segs.last().map_or(0, |&(d, _, len)| d + len);
+        if disp >= disp_end {
+            return self.raw_len;
+        }
         if let Some((link, label)) = self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end) {
             return if disp - label.start <= label.end - disp { link.start } else { link.end };
         }
-        self.segs
-            .iter()
-            .find(|&&(d, _, len)| d <= disp && disp <= d + len)
-            .map_or_else(|| self.segs.last().map_or(0, |&(_, r, len)| r + len), |&(d, r, _)| r + (disp - d))
+        self.segs.iter().find(|&&(d, _, len)| d <= disp && disp <= d + len).map_or(self.raw_len, |&(d, r, _)| r + (disp - d))
     }
 
     /// The link whose label shows at display offset `disp` (strictly inside it).
@@ -237,7 +395,7 @@ impl EditMap {
         self.atoms.iter().find(|(_, d)| d.start < disp && disp < d.end).map(|(l, _)| l.clone())
     }
 
-    /// Move a raw offset out of any link: to its start (`forward` false) or end.
+    /// Move a raw offset out of any internal link: to its start (`forward` false) or end.
     pub fn snap(&self, raw: usize, forward: bool) -> usize {
         match self.atoms.iter().find(|(l, _)| l.start < raw && raw < l.end) {
             Some((l, _)) if forward => l.end,
@@ -245,12 +403,32 @@ impl EditMap {
             None => raw,
         }
     }
+
+    /// Move a raw offset out of any internal link or currently-folded external link,
+    /// used by word navigation/deletion so it doesn't land inside hidden URLs.
+    pub fn snap_word(&self, raw: usize, forward: bool) -> usize {
+        let raw = self.snap(raw, forward);
+        match self.folded_links.iter().find(|l| l.start < raw && raw < l.end) {
+            Some(l) if forward => l.end,
+            Some(l) => l.start,
+            None => raw,
+        }
+    }
 }
 
 /// Build the pieces for `raw`. In `edit` mode the result is a single text
-/// piece covering every byte of `raw` except the hidden syntax of internal
-/// links (see `EditMap`).
+/// piece covering every byte of `raw` except hidden syntax of internal links.
 pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
+    build_with(raw, edit, FoldMode::ExpandAll, style)
+}
+
+/// Build the edit-mode piece for `raw`, expanding only markers touched by `sel`
+/// (internal `flowie:` links always stay folded).
+pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> Vec<Piece> {
+    build_with(raw, true, FoldMode::AtSelection(sel), style)
+}
+
+fn build_with(raw: &str, edit: bool, mode: FoldMode<'_>, style: &Style) -> Vec<Piece> {
     let theme = style.theme;
     let mut b = Builder {
         style,
@@ -283,14 +461,15 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
         }
         return b.pieces;
     }
-    let hidden_links = if edit { internal_links(raw) } else { Vec::new() };
-    for run in markup::parse(raw) {
+    let runs = markup::parse(raw);
+    let hidden = if edit { hidden_state(raw, &runs, mode).1 } else { Vec::new() };
+    for run in runs {
         let mut t = template(style, &run);
         match &run.kind {
             Kind::Text => b.push(run.range, &t, None),
             Kind::Marker => {
-                let link_syntax = hidden_links.iter().any(|(l, _)| l.start <= run.range.start && run.range.end <= l.end);
-                if edit && !link_syntax {
+                let hide = hidden.binary_search_by_key(&run.range.start, |r| r.start).is_ok();
+                if edit && !hide {
                     t.color = theme.colors.marker;
                     b.push(run.range, &t, None);
                 }
@@ -468,5 +647,100 @@ mod tests {
         assert_eq!(m.to_display(raw.len()), 1);
         assert_eq!(m.to_raw(1), raw.len());
         assert_eq!(m.to_raw(0), 0);
+    }
+
+    fn edit_shown(raw: &str, sel: Range<usize>) -> String {
+        let theme = Theme::light();
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+        };
+        let pieces = build_edit(raw, &sel, &style);
+        assert_eq!(pieces.len(), 1);
+        match &pieces[0] {
+            Piece::Text { text, runs, .. } => {
+                assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+                text.clone()
+            }
+            Piece::Math { .. } => panic!("edit mode must produce a single text piece"),
+        }
+    }
+
+    #[test]
+    fn edit_expands_only_the_markup_around_the_caret_and_folds_external_links() {
+        let raw = format!("see **bold** *it* _un_ ~~del~~ `cd` ==hi== {{red}}co{{/}} \\* [web](https://example.com) [in](flowie:{ID}) end");
+        // Caret outside all spans: every marker and external/internal link URL is folded.
+        let folded = "see bold it un del cd hi co * web in end";
+        assert_eq!(edit_shown(&raw, 0..0), folded);
+        assert_eq!(EditMap::for_selection(&raw, false, &(0..0)).to_display(raw.len()), folded.len());
+
+        // Caret strictly inside **bold**: only ** expands.
+        let bold_in = raw.find("bold").unwrap() + 2;
+        assert_eq!(edit_shown(&raw, bold_in..bold_in), "see **bold** it un del cd hi co * web in end");
+
+        // Caret strictly inside {red}co{/}: only {red}...{/} expands.
+        let color_in = raw.find("co{").unwrap() + 1;
+        assert_eq!(edit_shown(&raw, color_in..color_in), "see bold it un del cd hi {red}co{/} * web in end");
+
+        // Caret strictly inside `\\*`: only `\\` expands.
+        let esc_in = raw.find("\\*").unwrap() + 1;
+        assert_eq!(edit_shown(&raw, esc_in..esc_in), "see bold it un del cd hi co \\* web in end");
+
+        // Caret strictly inside the external link's label or URL: only that external link expands.
+        let with_web = "see bold it un del cd hi co * [web](https://example.com) in end";
+        let web_in = raw.find("web").unwrap() + 1;
+        assert_eq!(edit_shown(&raw, web_in..web_in), with_web);
+        let url_in = raw.find("example.com").unwrap();
+        assert_eq!(edit_shown(&raw, url_in..url_in), with_web);
+
+        // Caret at exact outer edge of a span stays folded.
+        let web_start = raw.find("[web]").unwrap();
+        let web_end = raw.find(") [in]").unwrap() + 1;
+        assert_eq!(edit_shown(&raw, web_start..web_start), folded);
+        assert_eq!(edit_shown(&raw, web_end..web_end), folded);
+        // Non-empty selection touching only the outside doesn't expand; overlapping inside does.
+        assert_eq!(edit_shown(&raw, web_start - 1..web_start), folded);
+        assert_eq!(edit_shown(&raw, web_start + 1..web_start + 4), with_web);
+    }
+
+    #[test]
+    fn nested_markup_expands_from_outer_to_inner_while_internal_links_stay_folded() {
+        let raw = format!("**bold *it* [web](https://x.y) [in](flowie:{ID})**");
+        assert_eq!(edit_shown(&raw, 0..0), "bold it web in");
+        let on_bold = raw.find("bold").unwrap() + 1;
+        assert_eq!(edit_shown(&raw, on_bold..on_bold), "**bold it web in**");
+        let on_it = raw.find("it").unwrap() + 1;
+        assert_eq!(edit_shown(&raw, on_it..on_it), "**bold *it* web in**");
+        let on_web = raw.find("web").unwrap() + 1;
+        assert_eq!(edit_shown(&raw, on_web..on_web), "**bold *it* [web](https://x.y) in**".replace("*it*", "it"));
+    }
+
+    #[test]
+    fn folded_map_handles_edges_columns_and_word_snapping() {
+        let raw = "**ab** [web](https://example.com/path) cd";
+        let map = EditMap::folded(raw, false);
+        // Display: "ab web cd"
+        assert_eq!(map.to_raw(0), 0);
+        assert_eq!(map.to_raw("ab web cd".len()), raw.len());
+        assert_eq!(map.offset_for_column(raw, 0), 0);
+        assert_eq!(map.offset_for_column(raw, 1), 3); // **a|b**
+        assert_eq!(map.offset_for_column(raw, 2), 6); // **ab**| [web](...)
+                                                      // Clicking inside a folded external link's label maps inside it so it can expand.
+        let in_web = map.to_raw(4); // "ab w|eb cd"
+        assert!(in_web > raw.find("[web]").unwrap() && in_web < raw.find(" cd").unwrap());
+        // Word motion snaps out of folded external links, but not once expanded.
+        let link_start = raw.find("[web]").unwrap();
+        let link_end = raw.find(" cd").unwrap();
+        let inside_url = raw.find("example").unwrap();
+        assert_eq!(map.snap(inside_url, false), inside_url);
+        assert_eq!(map.snap_word(inside_url, false), link_start);
+        assert_eq!(map.snap_word(inside_url, true), link_end);
+
+        let expanded = EditMap::for_selection(raw, false, &(inside_url..inside_url));
+        assert_eq!(expanded.snap_word(inside_url, false), inside_url);
     }
 }

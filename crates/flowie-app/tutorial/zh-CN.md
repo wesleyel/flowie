@@ -82,7 +82,7 @@
       - **加粗** {{key:bold}} · *斜体* {{key:italic}} · ~~删除线~~ · `代码` {{key:code}} · ==高亮== {{key:highlight}}
       - 颜色：{red}红{/} {orange}橙{/} {yellow}黄{/} {green}绿{/} {blue}蓝{/} {purple}紫{/} {gray}灰{/}
       - [ ] 选中一段文字，右键打开样式菜单
-      - [ ] 点击这一行：只有正在编辑的条目才会显示标记符号
+      - [ ] 点击**带样式的文字**内部：标记符号和链接地址只在光标所在处展开
       - 链接：用 {{key:link}} 插入 [标签](https://zh.wikipedia.org/wiki/大纲)，或直接粘贴网址，如 https://example.com
       - 像 {{today}} 这样的日期可以点击，会找出所有带这个日期的条目
     - ## 数学公式 {{collapsed}}

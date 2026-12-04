@@ -202,14 +202,70 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric()
 }
 
+/// A stretch of inline markup whose syntax characters can be folded away while editing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    /// The whole span, syntax included.
+    pub range: Range<usize>,
+    /// The opening syntax (`**`, `{red}`, `[`, the `\` of an escape, …).
+    pub open: Range<usize>,
+    /// The closing syntax (`**`, `{/}`, `](url)`, …); `None` for escapes and for
+    /// a style whose closing marker was taken by other markup.
+    pub close: Option<Range<usize>>,
+    pub kind: SpanKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpanKind {
+    /// Bold, italic, strike, highlight or a color.
+    Style,
+    /// `\` plus the character it escapes.
+    Escape,
+    /// `` `code` ``.
+    Code,
+    /// `[label](url)`; `internal` when `url` is a valid `flowie:ID`.
+    Link { label: Range<usize>, internal: bool },
+}
+
+impl Span {
+    /// The span's syntax characters.
+    pub fn markers(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        std::iter::once(self.open.clone()).chain(self.close.clone())
+    }
+
+    /// Whether the span has nothing between its markers (`****`, `{red}{/}`).
+    pub fn is_empty(&self) -> bool {
+        self.markers().map(|m| m.len()).sum::<usize>() == self.range.len()
+    }
+}
+
+/// Parsed inline markup: styled runs plus the foldable spans they form.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Markup {
+    pub runs: Vec<Run>,
+    /// In order of their closing marker.
+    pub spans: Vec<Span>,
+}
+
+#[derive(Clone, Copy)]
+enum Toggle {
+    Bold,
+    Italic,
+    Strike,
+    Highlight,
+}
+
 struct Parser<'a> {
     s: &'a str,
     runs: Vec<Run>,
+    spans: Vec<Span>,
     bold: bool,
     italic: bool,
     strike: bool,
     highlight: bool,
     color: Option<u8>,
+    /// Opening marker of each open toggle (by `Toggle`) and of the open color.
+    opened: [Option<Range<usize>>; 5],
     text_start: usize,
 }
 
@@ -255,15 +311,44 @@ impl<'a> Parser<'a> {
         self.text_start = end;
     }
 
-    fn emit_toggle(&mut self, at: usize, len: usize, flag: fn(&mut Self) -> &mut bool) {
-        if *flag(self) {
-            self.flush(at);
-            *flag(self) = false;
-            self.emit(at, at..at + len, Kind::Marker);
-        } else {
-            self.emit(at, at..at + len, Kind::Marker);
-            *flag(self) = true;
+    fn flag(&mut self, t: Toggle) -> &mut bool {
+        match t {
+            Toggle::Bold => &mut self.bold,
+            Toggle::Italic => &mut self.italic,
+            Toggle::Strike => &mut self.strike,
+            Toggle::Highlight => &mut self.highlight,
         }
+    }
+
+    fn emit_toggle(&mut self, at: usize, len: usize, t: Toggle) {
+        let marker = at..at + len;
+        if *self.flag(t) {
+            self.flush(at);
+            *self.flag(t) = false;
+            self.emit(at, marker.clone(), Kind::Marker);
+            self.close_span(t as usize, marker);
+        } else {
+            self.emit(at, marker.clone(), Kind::Marker);
+            *self.flag(t) = true;
+            self.opened[t as usize] = Some(marker);
+        }
+    }
+
+    fn close_span(&mut self, slot: usize, close: Range<usize>) {
+        if let Some(open) = self.opened[slot].take() {
+            self.spans.push(Span { range: open.start..close.end, open, close: Some(close), kind: SpanKind::Style });
+        }
+    }
+
+    /// Styles still open at the end (their closing marker went to other markup)
+    /// run to the end of the text.
+    fn finish(mut self) -> Markup {
+        self.flush(self.s.len());
+        let end = self.s.len();
+        for open in self.opened.iter_mut().filter_map(Option::take) {
+            self.spans.push(Span { range: open.start..end, open, close: None, kind: SpanKind::Style });
+        }
+        Markup { runs: self.runs, spans: self.spans }
     }
 
     fn prev_char(&self, i: usize) -> Option<char> {
@@ -272,8 +357,24 @@ impl<'a> Parser<'a> {
 }
 
 pub fn parse(s: &str) -> Vec<Run> {
-    let mut p = Parser { s, runs: Vec::new(), bold: false, italic: false, strike: false, highlight: false, color: None, text_start: 0 };
-    let bytes = s.as_bytes();
+    parse_markup(s).runs
+}
+
+/// Like `parse`, also pairing the syntax into foldable spans.
+pub fn parse_markup(s: &str) -> Markup {
+    const COLOR: usize = 4;
+    let mut p = Parser {
+        s,
+        runs: Vec::new(),
+        spans: Vec::new(),
+        bold: false,
+        italic: false,
+        strike: false,
+        highlight: false,
+        color: None,
+        opened: Default::default(),
+        text_start: 0,
+    };
     let mut i = 0;
     while i < s.len() {
         let rest = &s[i..];
@@ -283,7 +384,9 @@ pub fn parse(s: &str) -> Vec<Run> {
             if let Some(n) = rest[1..].chars().next() {
                 if "$*_`[]#@~\\={".contains(n) {
                     p.emit(i, i..i + 1, Kind::Marker);
-                    i += 1 + n.len_utf8();
+                    let end = i + 1 + n.len_utf8();
+                    p.spans.push(Span { range: i..end, open: i..i + 1, close: None, kind: SpanKind::Escape });
+                    i = end;
                     continue;
                 }
             }
@@ -316,6 +419,12 @@ pub fn parse(s: &str) -> Vec<Run> {
                     p.emit(start, start..start + 1, Kind::Marker);
                     p.emit(start + 1, start + 1..start + 1 + end, Kind::Code);
                     p.emit(start + 1 + end, start + 1 + end..start + 2 + end, Kind::Marker);
+                    p.spans.push(Span {
+                        range: start..start + 2 + end,
+                        open: start..start + 1,
+                        close: Some(start + 1 + end..start + 2 + end),
+                        kind: SpanKind::Code,
+                    });
                     i = start + 2 + end;
                     continue;
                 }
@@ -324,9 +433,16 @@ pub fn parse(s: &str) -> Vec<Run> {
         if c == '[' {
             if let Some((label_end, url_end)) = find_link(rest) {
                 let url = rest[label_end + 2..url_end].to_string();
+                let internal = url.strip_prefix("flowie:").is_some_and(|id| id.parse::<crate::NodeId>().is_ok());
                 p.emit(i, i..i + 1, Kind::Marker);
-                p.emit(i + 1, i + 1..i + label_end, Kind::Link { url: url.clone() });
+                p.emit(i + 1, i + 1..i + label_end, Kind::Link { url });
                 p.emit(i + label_end, i + label_end..i + url_end + 1, Kind::Marker);
+                p.spans.push(Span {
+                    range: i..i + url_end + 1,
+                    open: i..i + 1,
+                    close: Some(i + label_end..i + url_end + 1),
+                    kind: SpanKind::Link { label: i + 1..i + label_end, internal },
+                });
                 i += url_end + 1;
                 continue;
             }
@@ -352,7 +468,7 @@ pub fn parse(s: &str) -> Vec<Run> {
             }
         }
         if rest.starts_with("==") && (p.highlight || rest[2..].contains("==")) {
-            p.emit_toggle(i, 2, |p| &mut p.highlight);
+            p.emit_toggle(i, 2, Toggle::Highlight);
             i += 2;
             continue;
         }
@@ -361,6 +477,7 @@ pub fn parse(s: &str) -> Vec<Run> {
                 p.flush(i);
                 p.color = None;
                 p.emit(i, i..i + 3, Kind::Marker);
+                p.close_span(COLOR, i..i + 3);
                 i += 3;
                 continue;
             }
@@ -371,6 +488,7 @@ pub fn parse(s: &str) -> Vec<Run> {
                         if rest[close..].contains("{/}") {
                             p.emit(i, i..i + close + 1, Kind::Marker);
                             p.color = Some(ix as u8);
+                            p.opened[COLOR] = Some(i..i + close + 1);
                             i += close + 1;
                             continue;
                         }
@@ -386,12 +504,12 @@ pub fn parse(s: &str) -> Vec<Run> {
             }
         }
         if rest.starts_with("**") && (p.bold || rest[2..].contains("**")) {
-            p.emit_toggle(i, 2, |p| &mut p.bold);
+            p.emit_toggle(i, 2, Toggle::Bold);
             i += 2;
             continue;
         }
         if rest.starts_with("~~") && (p.strike || rest[2..].contains("~~")) {
-            p.emit_toggle(i, 2, |p| &mut p.strike);
+            p.emit_toggle(i, 2, Toggle::Strike);
             i += 2;
             continue;
         }
@@ -405,16 +523,14 @@ pub fn parse(s: &str) -> Vec<Run> {
                 && rest[1..].contains(c);
             let can_close = p.italic && prev.is_some_and(|ch| !ch.is_whitespace()) && (c == '*' || next.is_none_or(|ch| !is_word_char(ch)));
             if can_open || can_close {
-                p.emit_toggle(i, 1, |p| &mut p.italic);
+                p.emit_toggle(i, 1, Toggle::Italic);
                 i += 1;
                 continue;
             }
         }
-        let _ = bytes;
         i += c.len_utf8();
     }
-    p.flush(s.len());
-    p.runs
+    p.finish()
 }
 
 /// Length of an ISO date (`YYYY-MM-DD`) at the start of `s`, if any.

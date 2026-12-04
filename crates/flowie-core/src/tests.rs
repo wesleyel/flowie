@@ -387,12 +387,35 @@ fn markup_unclosed_double_markers_stay_text() {
     // `**`/`__` typed before their closing pair are literal, not an empty italic.
     for s in ["**", "__", "**bold", "see **bold end"] {
         assert!(kinds(s).iter().all(|(_, k)| *k == Kind::Text), "{s:?}");
+        assert!(markup::parse_markup(s).spans.is_empty(), "{s:?}");
     }
     // A broken closing `**` leaves one literal `*` and an italic.
     let k = kinds("see **bold* end");
     assert_eq!(k[0], ("see *".to_string(), Kind::Text));
     assert!(markup::parse("see **bold* end").iter().any(|r| r.italic && r.kind == Kind::Text));
     assert!(kinds("*it*").iter().any(|(s, k)| s == "it" && *k == Kind::Text));
+}
+
+#[test]
+fn markup_spans_pair_their_syntax() {
+    use markup::SpanKind;
+    let id = "c239e043175d4aa28788a118eaf4eb92";
+    let s = format!("**b** {{red}}c{{/}} \\* `x` [w](https://x.y) [n](flowie:{id})");
+    let spans = markup::parse_markup(&s).spans;
+    let text = |r: &std::ops::Range<usize>| s[r.clone()].to_string();
+    let found: Vec<(String, SpanKind)> = spans.iter().map(|sp| (text(&sp.range), sp.kind.clone())).collect();
+    assert!(found.contains(&("**b**".into(), SpanKind::Style)));
+    assert!(found.contains(&("{red}c{/}".into(), SpanKind::Style)));
+    assert!(found.contains(&("\\*".into(), SpanKind::Escape)));
+    assert!(found.contains(&("`x`".into(), SpanKind::Code)));
+    assert!(found.iter().any(|(t, k)| t == "[w](https://x.y)" && matches!(k, SpanKind::Link { internal: false, .. })));
+    assert!(found.iter().any(|(t, k)| t.starts_with("[n]") && matches!(k, SpanKind::Link { internal: true, .. })));
+    // Every marker run belongs to exactly one span.
+    let markers: Vec<_> = markup::parse(&s).into_iter().filter(|r| r.kind == Kind::Marker).map(|r| r.range).collect();
+    let mut paired: Vec<_> = spans.iter().flat_map(|sp| sp.markers().collect::<Vec<_>>()).collect();
+    paired.sort_by_key(|r| r.start);
+    assert_eq!(markers, paired);
+    assert!(markup::parse_markup("x ****").spans[0].is_empty());
 }
 
 #[test]

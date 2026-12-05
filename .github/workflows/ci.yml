@@ -10,6 +10,7 @@ on:
       - 'CONTRIBUTING.md'
       - 'SECURITY.md'
       - 'CLAUDE.md'
+      - 'todo.txt'
       - 'LICENSE'
       - '.github/ISSUE_TEMPLATE/**'
   push:
@@ -22,6 +23,7 @@ on:
       - 'CONTRIBUTING.md'
       - 'SECURITY.md'
       - 'CLAUDE.md'
+      - 'todo.txt'
       - 'LICENSE'
       - '.github/ISSUE_TEMPLATE/**'
 

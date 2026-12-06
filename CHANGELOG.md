@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Desktop windows**: a window closed while maximized reopens maximized, with its title-bar controls available.
+
 ## [1.1.8] - 2026-12-04
 
 ### Added

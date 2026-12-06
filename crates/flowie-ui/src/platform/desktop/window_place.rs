@@ -1,5 +1,5 @@
 //! The window's size and place, kept between launches: the display it was on, its frame there,
-//! and whether it was full screen. Saved as one meta value, `window`.
+//! and whether it was windowed, maximized, or full screen. Saved as one meta value, `window`.
 
 use gpui::{point, px, size, App, Bounds, DisplayId, Pixels, Size, Window, WindowBounds};
 
@@ -7,28 +7,38 @@ use gpui::{point, px, size, App, Bounds, DisplayId, Pixels, Size, Window, Window
 pub struct Place {
     /// The display's UUID: display ids can change between launches, UUIDs don't.
     display: String,
-    fullscreen: bool,
-    /// Top-left corner on that display and the content size (without the title bar), which is
-    /// what opening a window takes.
-    rect: Bounds<Pixels>,
+    /// The opening state and its windowed restore rectangle (using the content size).
+    bounds: WindowBounds,
 }
 
 impl Place {
     pub fn parse(value: &str) -> Option<Place> {
-        let mut it = value.split(' ');
+        let mut it = value.split_whitespace();
         let display = it.next()?.to_string();
-        let fullscreen = it.next()? == "fullscreen";
+        let state = it.next()?;
         let n: Vec<f32> = it.map(|x| x.parse().ok()).collect::<Option<_>>()?;
         let [x, y, w, h] = n[..] else { return None };
-        Some(Place { display, fullscreen, rect: Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) } })
+        let rect = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let bounds = match state {
+            "windowed" => WindowBounds::Windowed(rect),
+            "maximized" => WindowBounds::Maximized(rect),
+            // Older releases used this token for both fullscreen and maximized windows.
+            "fullscreen" => WindowBounds::Fullscreen(rect),
+            _ => return None,
+        };
+        Some(Place { display, bounds })
     }
 
     pub fn encode(&self) -> String {
-        let r = self.rect;
+        let (state, r) = match self.bounds {
+            WindowBounds::Windowed(r) => ("windowed", r),
+            WindowBounds::Maximized(r) => ("maximized", r),
+            WindowBounds::Fullscreen(r) => ("fullscreen", r),
+        };
         format!(
             "{} {} {} {} {} {}",
             self.display,
-            if self.fullscreen { "fullscreen" } else { "windowed" },
+            state,
             f32::from(r.origin.x),
             f32::from(r.origin.y),
             f32::from(r.size.width),
@@ -36,23 +46,26 @@ impl Place {
         )
     }
 
-    /// The window's place now. In full screen (or maximized) only that is noted: the frame stays
-    /// the last windowed one in `prev`, to return to when leaving full screen next launch.
+    /// Keep the last windowed content rectangle for restoring after fullscreen or maximization.
     pub fn observe(prev: Option<&Place>, window: &Window, cx: &App) -> Option<Place> {
         let display = window.display(cx)?.uuid().ok()?.to_string();
-        Self::observe_bounds(prev, display, window.window_bounds(), window.viewport_size())
+        let viewport_size = window.viewport_size();
+        let bounds = match window.window_bounds() {
+            // macOS reports a zoomed window's current frame as Windowed.
+            WindowBounds::Windowed(b) if window.is_maximized() => WindowBounds::Maximized(Bounds::new(b.origin, viewport_size)),
+            bounds => bounds,
+        };
+        Some(Self::observe_bounds(prev, display, bounds, viewport_size))
     }
 
-    pub(crate) fn observe_bounds(
-        prev: Option<&Place>,
-        display: String,
-        bounds: WindowBounds,
-        viewport_size: Size<Pixels>,
-    ) -> Option<Place> {
-        match bounds {
-            WindowBounds::Windowed(b) => Some(Place { display, fullscreen: false, rect: Bounds { origin: b.origin, size: viewport_size } }),
-            WindowBounds::Maximized(_) | WindowBounds::Fullscreen(_) => prev.map(|p| Place { display, fullscreen: true, rect: p.rect }),
-        }
+    fn observe_bounds(prev: Option<&Place>, display: String, bounds: WindowBounds, viewport_size: Size<Pixels>) -> Place {
+        let restore = prev.map(|p| p.bounds.get_bounds());
+        let bounds = match bounds {
+            WindowBounds::Windowed(b) => WindowBounds::Windowed(Bounds::new(b.origin, viewport_size)),
+            WindowBounds::Maximized(b) => WindowBounds::Maximized(restore.unwrap_or(b)),
+            WindowBounds::Fullscreen(b) => WindowBounds::Fullscreen(restore.unwrap_or(b)),
+        };
+        Place { display, bounds }
     }
 
     /// Where to open the window: this place, if its display is still attached, moved and shrunk
@@ -61,13 +74,16 @@ impl Place {
     pub fn open_at(&self, min: Size<Pixels>, cx: &App) -> Option<(DisplayId, WindowBounds)> {
         let display = cx.displays().into_iter().find(|d| d.uuid().is_ok_and(|u| u.to_string() == self.display))?;
         let area = display.bounds();
-        let r = self.rect;
+        let mut bounds = self.bounds;
+        let r = match &mut bounds {
+            WindowBounds::Windowed(r) | WindowBounds::Maximized(r) | WindowBounds::Fullscreen(r) => r,
+        };
         let w = r.size.width.max(min.width).min(area.size.width);
         let h = r.size.height.max(min.height).min(area.size.height);
         let x = r.origin.x.max(area.origin.x).min(area.origin.x + area.size.width - w);
         let y = r.origin.y.max(area.origin.y).min(area.origin.y + area.size.height - h);
-        let b = Bounds { origin: point(x, y), size: size(w, h) };
-        Some((display.id(), if self.fullscreen { WindowBounds::Fullscreen(b) } else { WindowBounds::Windowed(b) }))
+        *r = Bounds::new(point(x, y), size(w, h));
+        Some((display.id(), bounds))
     }
 }
 
@@ -78,23 +94,49 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn maximized_window_is_not_restored_as_fullscreen(cx: &mut TestAppContext) {
+    fn window_states_round_trip_with_the_windowed_content_rect(cx: &mut TestAppContext) {
         let display = cx.update(|cx| cx.displays().into_iter().next().expect("test display"));
         let uuid = display.uuid().expect("display uuid").to_string();
         let area = display.bounds();
 
-        let windowed_rect = Bounds { origin: point(px(100.), px(80.)), size: size(px(900.), px(650.)) };
-        let prev =
-            Place::observe_bounds(None, uuid.clone(), WindowBounds::Windowed(windowed_rect), windowed_rect.size).expect("windowed place");
+        let frame = Bounds::new(point(px(100.), px(80.)), size(px(900.), px(650.)));
+        let rect = Bounds::new(frame.origin, size(px(900.), px(620.)));
+        let windowed = Place::observe_bounds(None, uuid.clone(), WindowBounds::Windowed(frame), rect.size);
+        let maximized = Place::observe_bounds(Some(&windowed), uuid.clone(), WindowBounds::Maximized(area), area.size);
+        let fullscreen = Place::observe_bounds(Some(&maximized), uuid.clone(), WindowBounds::Fullscreen(area), area.size);
 
-        let maximized = Place::observe_bounds(Some(&prev), uuid, WindowBounds::Maximized(area), area.size).expect("maximized place");
-        let parsed = Place::parse(&maximized.encode()).expect("round-trip encoded place");
-        let (_, restored_bounds) = cx.update(|cx| parsed.open_at(size(px(400.), px(300.)), cx)).expect("open_at");
+        for (place, token, expected) in [
+            (windowed, "windowed", WindowBounds::Windowed(rect)),
+            (maximized, "maximized", WindowBounds::Maximized(rect)),
+            (fullscreen, "fullscreen", WindowBounds::Fullscreen(rect)),
+        ] {
+            let value = format!("{uuid} {token} 100 80 900 620");
+            assert_eq!(place.encode(), value);
+            let parsed = Place::parse(&value).unwrap();
+            let (id, restored) = cx.update(|cx| parsed.open_at(size(px(400.), px(300.)), cx)).unwrap();
+            assert_eq!(id, display.id());
+            assert_eq!(restored, expected);
+        }
+    }
 
-        assert!(
-            matches!(restored_bounds, WindowBounds::Maximized(_)),
-            "BUG confirmed: closing a maximized window restored {:?} instead of WindowBounds::Maximized",
-            restored_bounds
-        );
+    #[gpui::test]
+    fn maximized_restore_rect_is_clamped_to_the_saved_display(cx: &mut TestAppContext) {
+        let display = cx.update(|cx| cx.displays().into_iter().next().unwrap());
+        let uuid = display.uuid().unwrap();
+        let place = Place::parse(&format!("{uuid} maximized -500 8000 9000 10")).unwrap();
+        let min = size(px(400.), px(300.));
+        let (_, restored) = cx.update(|cx| place.open_at(min, cx)).unwrap();
+        let area = display.bounds();
+        let expected = Bounds::new(point(area.left(), area.bottom() - min.height), size(area.size.width, min.height));
+        assert_eq!(restored, WindowBounds::Maximized(expected));
+    }
+
+    #[test]
+    fn first_observation_can_use_the_platform_restore_rect() {
+        let rect = Bounds::new(point(px(50.), px(40.)), size(px(800.), px(600.)));
+        for bounds in [WindowBounds::Maximized(rect), WindowBounds::Fullscreen(rect)] {
+            let place = Place::observe_bounds(None, "display".into(), bounds, size(px(1920.), px(1080.)));
+            assert_eq!(place.bounds, bounds);
+        }
     }
 }

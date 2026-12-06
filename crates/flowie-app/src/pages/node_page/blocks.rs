@@ -9,18 +9,21 @@ use super::{BlockSel, Edit, NodePage, Target};
 
 impl NodePage {
     pub fn show_levels(&mut self, levels: usize, cx: &mut Context<Self>) {
-        let zoom = self.zoom;
-        let editing = self.editing_node();
-        let drop_edit = self.session.update(cx, |s, _| {
-            s.ws.tree.expand_to_level(zoom, levels);
-            editing.is_some_and(|id| {
-                !s.ws.tree.ancestors(id).iter().all(|a| !s.ws.tree.node(*a).collapsed || !s.ws.tree.is_ancestor(zoom, *a))
-            })
-        });
-        if drop_edit {
-            self.set_edit_only(None, cx);
+        let tree = &self.session.read(cx).ws.tree;
+        let roots = tree.children(tree.source(self.zoom)).to_vec();
+        self.show_subtree_levels(&roots, levels, cx);
+    }
+
+    pub fn show_subtree_levels(&mut self, roots: &[NodeId], levels: usize, cx: &mut Context<Self>) {
+        let before = self.caret();
+        if self.session.update(cx, |s, _| s.ws.tree.expand_subtrees_to_level(roots, levels)) {
+            // A bulk fold changes the view around the reader. Keep the reading anchor even
+            // when the old caret is now hidden or was already far outside the viewport.
+            self.commit_structure(before, false, cx);
+            if self.editing_node().is_some_and(|id| id != self.zoom && self.row_index(id).is_none()) {
+                self.set_edit_only(None, cx);
+            }
         }
-        self.commit_structure(None, false, cx);
     }
 
     pub fn set_fold(&mut self, collapsed: bool, cx: &mut Context<Self>) {

@@ -113,10 +113,6 @@ pub struct NodePage {
     pub follow_edit: u8,
     pub ephemeral: bool,
     pub root_title: Option<gpui::SharedString>,
-    self_committing: bool,
-    /// A typing commit's `TreeChanged` is still queued (events are delivered once the outermost
-    /// update ends, after `self_committing` is cleared); the page already knows about that edit.
-    skip_typing_event: bool,
     /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
     history_seen: u64,
     /// Bumped whenever `rows` is rebuilt (`refresh`), for caches derived from it.
@@ -160,8 +156,8 @@ impl NodePage {
         });
 
         let sub_session = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| match event {
-            SessionEvent::TreeChanged { outcome, animate, follow } => {
-                if this.self_committing || std::mem::take(&mut this.skip_typing_event) {
+            SessionEvent::TreeChanged { origin, outcome, animate, follow } => {
+                if *origin == Some(cx.entity_id()) {
                     return;
                 }
                 this.on_external_tree_change(outcome, *animate, *follow, cx);
@@ -243,8 +239,6 @@ impl NodePage {
             follow_edit: 0,
             ephemeral: false,
             root_title: None,
-            self_committing: false,
-            skip_typing_event: false,
             history_seen: 0,
             rows_gen: 0,
             targets_cache: Default::default(),
@@ -290,9 +284,10 @@ impl NodePage {
         }
         let after = self.caret();
         let follow = after != before || (keep_caret && before.is_some_and(|c| self.row_on_screen(c.node)));
-        self.self_committing = true;
-        self.session.update(cx, |s, cx| s.commit_structure(before, after, None, true, follow, cx));
-        self.self_committing = false;
+        let origin = cx.entity_id();
+        self.session.update(cx, |s, cx| {
+            s.commit_edit(Some(origin), true, follow, cx, |ws| ws.commit_with_imports(before, after, None));
+        });
         self.refresh(true, cx);
         if follow {
             self.follow_edit();
@@ -302,11 +297,8 @@ impl NodePage {
 
     pub fn commit_typing(&mut self, src: NodeId, before: Option<Caret>, cx: &mut Context<Self>) {
         let after = self.caret();
-        self.self_committing = true;
-        // Inside a transaction the session emits nothing, so nothing is left to skip.
-        self.skip_typing_event = !self.session.read(cx).ws.in_transaction();
-        self.session.update(cx, |s, cx| s.commit_typing(src, before, after, cx));
-        self.self_committing = false;
+        let origin = cx.entity_id();
+        self.session.update(cx, |s, cx| s.commit_typing(origin, src, before, after, cx));
         self.heights.invalidate_row(src);
         self.reveal_edit();
         cx.notify();

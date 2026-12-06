@@ -128,14 +128,8 @@ impl AppShell {
                 self.navigate(ShellRoute::Node(id), window, cx);
             }
             ContextMenuEvent::ExpandSubtree { ids, level } => {
-                let first = ids.first().copied();
                 if let Some(np) = active_np {
-                    np.update(cx, |np, cx| {
-                        if let Some(id) = first {
-                            np.set_edit_only(Some(crate::pages::node_page::Edit::new(Target::Text(id), 0)), cx);
-                        }
-                        np.show_levels(level, cx);
-                    });
+                    np.update(cx, |np, cx| np.show_subtree_levels(&ids, level, cx));
                 }
             }
             ContextMenuEvent::ToggleComplete(ids) => {

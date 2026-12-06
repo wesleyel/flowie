@@ -804,7 +804,7 @@ fn expand_to_level_and_restore_and_backlinks() {
     let (mut t, [a, b, c, d]) = sample();
     let e = t.create_at(d, 0, "e");
     t.expand_to_level(ROOT, 1);
-    assert!(t.node(b).collapsed && !t.node(d).collapsed || t.node(b).collapsed);
+    assert!(t.node(b).collapsed && t.node(d).collapsed);
     t.expand_to_level(ROOT, usize::MAX);
     assert!(!t.node(b).collapsed && !t.node(d).collapsed);
     // trash round trip
@@ -820,6 +820,27 @@ fn expand_to_level_and_restore_and_backlinks() {
     assert_eq!(t.source(m), b);
     assert!(t.create_mirror(b, d, 0).is_none(), "no mirror inside its own source");
     let _ = a;
+}
+
+#[test]
+fn bulk_fold_updates_only_local_branch_flags() {
+    let (mut t, [a, b, _c, d]) = sample();
+    t.create_at(d, 0, "deep leaf");
+    t.take_dirty();
+    t.take_journal();
+    assert!(t.expand_subtrees_to_level(&[b], 1));
+    assert!(t.node(b).collapsed && t.node(d).collapsed);
+    assert!(!t.node(a).collapsed);
+    assert!(!t.expand_subtrees_to_level(&[b], 1));
+    let dirty = t.take_dirty();
+    assert_eq!(dirty.upserts.len(), 2);
+    assert!(dirty.unsent.is_empty(), "folding is local to this device");
+    let changes = t.take_journal();
+    assert_eq!(changes.len(), 2);
+    let redo = t.revert(&changes);
+    assert!(!t.node(b).collapsed && !t.node(d).collapsed);
+    t.revert(&redo);
+    assert!(t.node(b).collapsed && t.node(d).collapsed);
 }
 
 #[test]

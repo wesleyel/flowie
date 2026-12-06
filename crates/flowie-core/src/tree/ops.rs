@@ -1,7 +1,6 @@
-//! Outline editing operations. Each mutates the tree through `put`/`remove`,
-//! so every operation is journaled for undo and persistence automatically.
+//! Journaled outline editing operations.
 
-use super::{BlockKind, Node, NodeId, Tree, ROOT};
+use super::{BlockKind, Change, Edit, Node, NodeId, Tree, Value, ROOT};
 
 impl Tree {
     /// Create an empty node at `index` among `parent`'s children.
@@ -53,11 +52,17 @@ impl Tree {
     }
 
     pub fn set_collapsed(&mut self, id: NodeId, collapsed: bool) {
-        if id != ROOT && self.node(id).collapsed != collapsed {
-            let mut node = self.node(id).clone();
-            node.collapsed = collapsed;
-            self.put(node);
+        let id = self.resolve(id);
+        let Some(node) = self.nodes.get_mut(&id) else { return };
+        if id == ROOT || node.collapsed == collapsed {
+            return;
         }
+        // Collapse is device-local and touches no derived index. Journal just the flag so
+        // a bulk fold does not clone the contents of every branch or update sync clocks.
+        let before = std::mem::replace(&mut node.collapsed, collapsed);
+        self.journal.push(Change { id, edit: Edit::set(Value::Collapsed(before), Value::Collapsed(collapsed)) });
+        self.dirty.insert(id);
+        self.revision += 1;
     }
 
     /// Star `id` at position `index` of the starred list (counted without it;
@@ -317,16 +322,34 @@ impl Tree {
 
     /// Show `levels` levels below `root`: deeper nodes with children are
     /// collapsed, shallower ones expanded. `usize::MAX` expands everything.
-    pub fn expand_to_level(&mut self, root: NodeId, levels: usize) {
-        let mut stack: Vec<(NodeId, usize)> = self.children(root).iter().map(|&c| (c, 1)).collect();
+    pub fn expand_to_level(&mut self, root: NodeId, levels: usize) -> bool {
+        let stack = self.children(self.source(root)).iter().map(|&c| (c, 1)).collect();
+        self.set_branch_levels(stack, levels)
+    }
+
+    /// Like changing levels on a page whose top-level rows are `roots`. Only the selected
+    /// branches change. Mirrors have their own fold flag but share their source's children.
+    pub fn expand_subtrees_to_level(&mut self, roots: &[NodeId], levels: usize) -> bool {
+        self.set_branch_levels(roots.iter().map(|&id| (id, 1)).collect(), levels)
+    }
+
+    fn set_branch_levels(&mut self, mut stack: Vec<(NodeId, usize)>, levels: usize) -> bool {
+        let revision = self.revision();
         while let Some((id, depth)) = stack.pop() {
-            if !self.has_children(id) {
+            let Some(node) = self.get(id) else { continue };
+            let real = node.id;
+            let source = if node.mirror != ROOT { self.source(real) } else { real };
+            if !self.has_children(source) {
                 continue;
             }
-            let collapse = depth >= levels;
-            self.set_collapsed(id, collapse);
-            stack.extend(self.children(id).iter().map(|&c| (c, depth + 1)));
+            self.set_collapsed(real, depth >= levels);
+            // Descendants inside mirrors use the source records' fold flags. Visiting a
+            // mirror target recursively could escape this subtree or follow a mirror cycle.
+            if real == source {
+                stack.extend(self.children(real).iter().map(|&c| (c, depth + 1)));
+            }
         }
+        self.revision() != revision
     }
 
     /// Nodes whose text links to `id` (`[label](flowie:ID)`).

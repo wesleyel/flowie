@@ -10,7 +10,7 @@ use flowie_core::store::{ImportRecord, ImportState};
 use flowie_core::{journal, markup, Caret, NodeId, Query, ShortIds, ViewOptions, ROOT};
 use flowie_doc::{ManualTx, Outcome, Workspace};
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{Context, EventEmitter, ImageSource};
+use gpui::{Context, EntityId, EventEmitter, ImageSource};
 
 use crate::file_service::FileService;
 use crate::sync::{imp as sync_imp, DriverStatus, SyncRuntime, SyncSession, SyncStatus, IDLE_PUMP, ZONE};
@@ -29,6 +29,8 @@ const MISMATCHED_TX: &str = "transaction finished on a different document than i
 #[derive(Clone, Debug)]
 pub enum SessionEvent {
     TreeChanged {
+        /// The page that has already applied this edit locally, if any.
+        origin: Option<EntityId>,
         outcome: Outcome,
         animate: bool,
         follow: bool,
@@ -164,7 +166,7 @@ impl DocumentSession {
             (res_opt.expect("transaction Ok result"), outcome)
         };
         if !outcome.is_empty() {
-            cx.emit(SessionEvent::TreeChanged { outcome, animate, follow });
+            cx.emit(SessionEvent::TreeChanged { origin: None, outcome, animate, follow });
             self.pump_sync(cx);
             cx.notify();
         }
@@ -195,6 +197,7 @@ impl DocumentSession {
             // Pages refreshed their rows during the steps; tell them the nodes are gone again.
             if changed && !self.ws.in_transaction() {
                 cx.emit(SessionEvent::TreeChanged {
+                    origin: None,
                     outcome: Outcome { structure_changed: true, ..Default::default() },
                     animate: false,
                     follow: false,
@@ -211,7 +214,7 @@ impl DocumentSession {
             return Err(MISMATCHED_TX.into());
         }
         if !self.ws.in_transaction() && !outcome.is_empty() {
-            cx.emit(SessionEvent::TreeChanged { outcome, animate, follow });
+            cx.emit(SessionEvent::TreeChanged { origin: None, outcome, animate, follow });
             self.pump_sync(cx);
             cx.notify();
         }
@@ -227,28 +230,30 @@ impl DocumentSession {
         follow: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.ws.in_transaction() {
-            self.ws.commit_with_imports(before, after, imports);
-            return;
-        }
-        let (_, outcome) = self.ws.tracked(|ws| {
-            ws.commit_with_imports(before, after, imports);
-        });
-        cx.emit(SessionEvent::TreeChanged { outcome, animate, follow });
-        self.pump_sync(cx);
-        cx.notify();
+        self.commit_edit(None, animate, follow, cx, |ws| ws.commit_with_imports(before, after, imports));
     }
 
-    pub fn commit_typing(&mut self, id: NodeId, before: Option<Caret>, after: Option<Caret>, cx: &mut Context<Self>) {
+    pub fn commit_typing(&mut self, origin: EntityId, id: NodeId, before: Option<Caret>, after: Option<Caret>, cx: &mut Context<Self>) {
+        if !self.ws.in_transaction() {
+            self.see_around(id);
+        }
+        self.commit_edit(Some(origin), false, false, cx, |ws| ws.commit_typing(id, before, after));
+    }
+
+    pub fn commit_edit(
+        &mut self,
+        origin: Option<EntityId>,
+        animate: bool,
+        follow: bool,
+        cx: &mut Context<Self>,
+        commit: impl FnOnce(&mut Workspace),
+    ) {
         if self.ws.in_transaction() {
-            self.ws.commit_typing(id, before, after);
+            commit(&mut self.ws);
             return;
         }
-        self.see_around(id);
-        let (_, outcome) = self.ws.tracked(|ws| {
-            ws.commit_typing(id, before, after);
-        });
-        cx.emit(SessionEvent::TreeChanged { outcome, animate: false, follow: false });
+        let (_, outcome) = self.ws.tracked(commit);
+        cx.emit(SessionEvent::TreeChanged { origin, outcome, animate, follow });
         self.pump_sync(cx);
         cx.notify();
     }
@@ -543,6 +548,7 @@ impl DocumentSession {
         session.status = status;
         if changed {
             cx.emit(SessionEvent::TreeChanged {
+                origin: None,
                 outcome: Outcome { structure_changed: true, ..Default::default() },
                 animate: false,
                 follow: false,

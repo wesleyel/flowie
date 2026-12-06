@@ -20,6 +20,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Desktop windows**: a window closed while maximized reopens maximized, with its title-bar controls available.
 - **Quick jump**: arrow keys stop at the ends of the results and keep the selected entry visible, including after resizing the window.
 - **Large outlines**: expanding or collapsing all levels is faster on pages with thousands of sibling bullets.
+- **Branch menus**: Expand all below and Collapse all below act on the selected branches. Other branches keep their fold state.
 
 ## [1.1.8] - 2026-12-04
 

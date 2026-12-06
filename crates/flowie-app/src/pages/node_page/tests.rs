@@ -181,6 +181,29 @@ fn history_events_apply_once_each(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn folding_selected_subtrees_refreshes_each_page_once(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let other = cx.new(|cx| NodePage::new(h.session.clone(), h.page.read(cx).config.clone(), h.zoomed, Default::default(), cx));
+    let kids = h.session.update(cx, |s, cx| {
+        let kids = [h.a, h.b].map(|id| s.ws.tree.create_at(id, 0, "child"));
+        s.commit_structure(None, None, None, false, false, cx);
+        kids
+    });
+    cx.run_until_parked();
+    let before = [h.page.clone(), other.clone()].map(|p| p.read_with(cx, |p, _| p.rows_gen));
+    h.page.update(cx, |p, cx| p.show_subtree_levels(&[h.a], 1, cx));
+    cx.run_until_parked();
+    for (p, old) in [h.page.clone(), other].into_iter().zip(before) {
+        p.read_with(cx, |p, _| {
+            assert_eq!(p.rows_gen, old + 1);
+            assert!(p.row_index(kids[0]).is_none() && p.row_index(kids[1]).is_some());
+        });
+    }
+    h.command(cx, "edit.undo");
+    assert!(h.page.read_with(cx, |p, _| p.row_index(kids[0]).is_some()));
+}
+
 /// "Move to → new page" creates the page only when something moves into it, and the page plus
 /// the move are one undo step.
 #[gpui::test]

@@ -352,7 +352,7 @@ fn flush_all(
         return Ok(());
     }
     write_batch(conn, &pending.snapshot(), meta)?;
-    pending.take();
+    *pending = Pending::default();
     meta.clear();
     Ok(())
 }
@@ -395,9 +395,12 @@ impl Pending {
     }
 
     fn take(&mut self) -> Dirty {
-        let dirty = self.snapshot();
-        *self = Pending::default();
-        dirty
+        let pending = std::mem::take(self);
+        Dirty {
+            upserts: pending.up.into_values().collect(),
+            removed: pending.removed.into_iter().collect(),
+            unsent: pending.unsent.into_iter().collect(),
+        }
     }
 }
 

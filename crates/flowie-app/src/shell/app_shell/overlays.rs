@@ -16,7 +16,15 @@ use crate::services::session::SessionEvent;
 
 impl AppShell {
     pub(super) fn apply_palette_choice(&mut self, mode: PaletteMode, choice: PaletteChoice, window: &mut Window, cx: &mut Context<Self>) {
+        if let PaletteChoice::Command(target) = choice {
+            if let Err(err) = crate::commands::CommandDispatcher::dispatch(&target, self, window, cx) {
+                self.show_toast(err, cx);
+            }
+            self.sync_window_title_and_menus(window, cx);
+            return;
+        }
         match mode {
+            PaletteMode::Commands => {}
             PaletteMode::Jump => match choice {
                 PaletteChoice::Node(id) => self.navigate(ShellRoute::Node(id), window, cx),
                 PaletteChoice::Search(q) => {
@@ -35,12 +43,13 @@ impl AppShell {
                     });
                     self.navigate(ShellRoute::Node(id), window, cx);
                 }
+                PaletteChoice::Command(_) => {}
             },
             PaletteMode::MoveTo(ids) => {
                 let target = match choice {
                     PaletteChoice::Node(id) => MoveTarget::Node(id),
                     PaletteChoice::NewPage(title) => MoveTarget::NewPage(title),
-                    PaletteChoice::Search(_) => return,
+                    PaletteChoice::Search(_) | PaletteChoice::Command(_) => return,
                 };
                 if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
                     np.update(cx, |np, cx| np.move_nodes_to(&ids, target, cx));
@@ -51,7 +60,7 @@ impl AppShell {
                 let target = match choice {
                     PaletteChoice::Node(id) => MoveTarget::Node(id),
                     PaletteChoice::NewPage(title) => MoveTarget::NewPage(title),
-                    PaletteChoice::Search(_) => return,
+                    PaletteChoice::Search(_) | PaletteChoice::Command(_) => return,
                 };
                 let before = self.page_host.read(cx).active_node_page(cx).and_then(|np| np.read(cx).caret());
                 let done = sess.update(cx, |s, cx| {
@@ -96,7 +105,7 @@ impl AppShell {
                         np.update(cx, |np, cx| np.link_to_new_page(node, at, &name, window, cx));
                     }
                 }
-                PaletteChoice::Search(_) => {}
+                PaletteChoice::Search(_) | PaletteChoice::Command(_) => {}
             },
             PaletteMode::ImportTo => {
                 let target = match choice {
@@ -107,7 +116,7 @@ impl AppShell {
                         s.commit_structure(None, Some(Caret { node: id, offset: 0 }), None, true, true, cx);
                         id
                     }),
-                    PaletteChoice::Search(_) => return,
+                    PaletteChoice::Search(_) | PaletteChoice::Command(_) => return,
                 };
                 self.overlays.update(cx, |ov, cx| ov.set_import_parent(target, cx));
             }
@@ -238,5 +247,77 @@ impl AppShell {
             }
             ContextMenuEvent::Close => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flowie_core::{Tree, ROOT};
+    use flowie_doc::Workspace;
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::command_schema::BindingTarget;
+    use crate::commands::builtin::register_builtins;
+    use crate::commands::{install_commands, CommandDispatcher, CommandRegistry};
+    use crate::config::AppConfig;
+
+    #[gpui::test]
+    fn command_palette_executes_command_through_dispatcher_and_closes_modal(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let mut tree = Tree::new();
+        let _p = tree.create_at(ROOT, 0, "Hello");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let mut cfg = AppConfig::default();
+        cfg.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/settings.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+
+        assert!(!shell.read_with(vcx, |s, cx| s.config.read(cx).config().sidebar_open));
+
+        // Open Command Palette via CommandDispatcher.
+        shell.update_in(vcx, |s, window, cx| {
+            CommandDispatcher::dispatch(&BindingTarget::simple("app.command_palette"), s, window, cx).unwrap();
+        });
+        vcx.run_until_parked();
+
+        // Filter to Toggle Sidebar and confirm.
+        let palette = shell.read_with(vcx, |s, cx| s.overlays.read(cx).active_palette().cloned().expect("command palette open"));
+        palette.update(vcx, |m, cx| {
+            assert_eq!(m.mode, PaletteMode::Commands);
+            m.set_query("toggle sidebar".into(), cx);
+            assert!(!m.entries.is_empty());
+            assert_eq!(m.entries[0].choice, PaletteChoice::Command(BindingTarget::simple("nav.toggle_sidebar")));
+            m.confirm(cx);
+        });
+        vcx.run_until_parked();
+
+        // Palette closed and sidebar toggled open via CommandDispatcher.
+        shell.read_with(vcx, |s, cx| {
+            assert!(s.overlays.read(cx).is_empty(), "palette should close after executing command");
+            assert!(s.config.read(cx).config().sidebar_open, "nav.toggle_sidebar should have executed");
+        });
     }
 }

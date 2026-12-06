@@ -77,6 +77,7 @@
   "palette": {
     "title": {
       "jump": "前往",
+      "commands": "命令",
       "move": "移动到",
       "link": "链接到条目",
       "mirror": "镜像条目",
@@ -84,6 +85,11 @@
       "import_to": "放到"
     },
     "placeholder": "输入以搜索条目…",
+    "placeholder_commands": "输入命令…",
+    "no_commands": "没有匹配的命令",
+    "group": {
+      "custom": "自定义"
+    },
     "saved_search": "已保存的搜索",
     "search_for": "搜索“{query}”",
     "filter_outline": "筛选大纲",
@@ -425,6 +431,7 @@
     },
     "help": {
       "title": "帮助",
+      "command_palette": "命令面板…",
       "tutorial": "Flowie 教程",
       "feedback": "发送反馈…",
       "privacy": "隐私政策",
@@ -620,6 +627,7 @@
     "export-package": "导出为分享包…",
     "trash": "废纸篓",
     "settings": "设置",
+    "command-palette": "命令面板",
     "quit": "退出",
     "insert-image": "插入图片…"
   },

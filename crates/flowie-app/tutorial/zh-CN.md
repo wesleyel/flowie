@@ -109,6 +109,7 @@
       - 右键任意条目选择「保存为模板」，之后在任意位置输入 / 即可插入（支持 `{{date}}`、`{{time}}`、`{{datetime}}`、`{{tomorrow}}`、`{{weekday}}`）
       - [ ] 按 {{key:star}} 收藏页面；这份教程已经收藏
     - ## 查找 {{collapsed}}
+      - [ ] 按 {{key:command-palette}}（或在 {{key:jump}} 中输入 `>`）搜索并执行任意命令
       - [ ] 在 {{key:jump}} 里输入一个还不存在的名字，即可在主页下新建页面
       - [ ] 搜索时按 {{key:next-match}} / {{key:prev-match}} 跳到下一个 / 上一个结果，也可以点击结果左侧的箭头原地展开查看子项
       - 搜索条件："精确短语"、-排除、#标签、@人名、is:todo、is:open、is:done、is:heading、has:note、changed:7d、date:today、before:2026-12-01、after:today

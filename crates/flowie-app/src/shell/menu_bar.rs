@@ -83,7 +83,7 @@ pub fn render_menu_bar(
                     AppMenuItem::Separator => {
                         rows.push(MenuSeparator::new().into_any_element());
                     }
-                    AppMenuItem::Action { label, shortcut_id, target } => {
+                    AppMenuItem::Action { label, shortcut_id, target, .. } => {
                         let bt = target();
                         let cmd_state = registry.evaluate(&bt, host, cx);
                         let shortcut =

@@ -101,6 +101,7 @@
   "palette": {
     "title": {
       "jump": "Go to",
+      "commands": "Commands",
       "move": "Move to",
       "link": "Link to bullet",
       "mirror": "Mirror bullet",
@@ -108,6 +109,11 @@
       "import_to": "Put in"
     },
     "placeholder": "Type to search bullets…",
+    "placeholder_commands": "Type a command…",
+    "no_commands": "No matching commands",
+    "group": {
+      "custom": "Custom"
+    },
     "saved_search": "Saved search",
     "search_for": "Search for “{query}”",
     "filter_outline": "Filter the outline",
@@ -458,6 +464,7 @@
     },
     "help": {
       "title": "Help",
+      "command_palette": "Command Palette…",
       "tutorial": "Flowie Tutorial",
       "feedback": "Send Feedback…",
       "privacy": "Privacy Policy",
@@ -653,6 +660,7 @@
     "export-package": "Export as Package…",
     "trash": "Trash",
     "settings": "Settings",
+    "command-palette": "Command palette",
     "quit": "Quit",
     "insert-image": "Insert image…"
   },

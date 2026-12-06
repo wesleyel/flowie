@@ -5,17 +5,20 @@ use flowie_core::{markup, NodeId, ROOT};
 use flowie_doc::find::QuickFind;
 use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
+use crate::command_schema::BindingTarget;
+use crate::commands::catalog::{filter_command_items, CommandPaletteItem};
 use crate::components::list::{detail_color, icon_color};
-use crate::components::{IconSlot, ListRow, Overline, Scrim, ScrollArea, Sheet, TextField, TextFieldEvent};
+use crate::components::{Icon, IconSlot, ListRow, Overline, Scrim, ScrollArea, Sheet, Shortcut, TextField, TextFieldEvent};
 use crate::i18n::t;
 use crate::services::session::{DocumentSession, SessionEvent};
-use crate::ui::icons::MD;
-use crate::ui::styled::StyledExt;
+use crate::ui::icons::{MD, SM};
+use crate::ui::styled::{h_flex, StyledExt};
 use crate::ui::theme::ActiveTheme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteMode {
     Jump,
+    Commands,
     MoveTo(Vec<NodeId>),
     MirrorTo(Vec<NodeId>),
     LinkTo { node: NodeId, at: usize },
@@ -28,6 +31,7 @@ pub enum PaletteChoice {
     Node(NodeId),
     NewPage(String),
     Search(String),
+    Command(BindingTarget),
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +40,15 @@ pub struct PaletteEntry {
     pub detail: String,
     pub icon: &'static str,
     pub choice: PaletteChoice,
+    pub shortcut: Option<String>,
+    pub checked: bool,
+    pub disabled: bool,
+}
+
+impl PaletteEntry {
+    fn item(label: impl Into<String>, detail: impl Into<String>, icon: &'static str, choice: PaletteChoice) -> Self {
+        Self { label: label.into(), detail: detail.into(), icon, choice, shortcut: None, checked: false, disabled: false }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +62,7 @@ const ROW_HEIGHT: f32 = 32.;
 pub struct PaletteModal {
     session: Entity<DocumentSession>,
     pub mode: PaletteMode,
+    pub commands: Vec<CommandPaletteItem>,
     pub query_field: Entity<TextField>,
     pub selected: usize,
     pub entries: Vec<PaletteEntry>,
@@ -80,9 +94,11 @@ impl PaletteModal {
     pub fn new(mode: PaletteMode, session: Entity<DocumentSession>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let entity = cx.weak_entity();
+        let placeholder =
+            if matches!(mode, PaletteMode::Commands) { t!("palette.placeholder_commands") } else { t!("palette.placeholder") };
         let query_field = cx.new(|cx| {
             let entity_for_key = entity.clone();
-            TextField::new(cx).with_placeholder(t!("palette.placeholder")).with_embedded(true).on_key_intercept(move |ev, _window, cx| {
+            TextField::new(cx).with_placeholder(placeholder).with_embedded(true).on_key_intercept(move |ev, _window, cx| {
                 let ks = &ev.keystroke;
                 if !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
                     match ks.key.as_str() {
@@ -140,6 +156,7 @@ impl PaletteModal {
         let mut modal = Self {
             session,
             mode,
+            commands: Vec::new(),
             query_field,
             selected: 0,
             entries: Vec::new(),
@@ -151,6 +168,21 @@ impl PaletteModal {
         };
         modal.refresh(cx);
         modal
+    }
+
+    /// Attach a snapshotted command catalog for `PaletteMode::Commands` and `>`-prefixed `Jump`.
+    pub fn with_commands(mut self, commands: Vec<CommandPaletteItem>, cx: &mut Context<Self>) -> Self {
+        self.commands = commands;
+        self.refresh(cx);
+        self
+    }
+
+    fn command_query<'a>(&self, q: &'a str) -> Option<&'a str> {
+        match self.mode {
+            PaletteMode::Commands => Some(q),
+            PaletteMode::Jump => q.trim_start().strip_prefix('>'),
+            _ => None,
+        }
     }
 
     pub fn query(&self, cx: &App) -> String {
@@ -193,6 +225,9 @@ impl PaletteModal {
             cx.emit(PaletteEvent::Closed);
             return;
         };
+        if entry.disabled {
+            return;
+        }
         cx.emit(PaletteEvent::Selected { mode: self.mode.clone(), choice: entry.choice });
     }
 
@@ -201,11 +236,8 @@ impl PaletteModal {
         if name.is_empty() {
             return None;
         }
-        (!exists).then(|| PaletteEntry {
-            label: t!("palette.new_page", name = name),
-            detail: t!("palette.on_home").into(),
-            icon: "plus",
-            choice: PaletteChoice::NewPage(name.to_string()),
+        (!exists).then(|| {
+            PaletteEntry::item(t!("palette.new_page", name = name), t!("palette.on_home"), "plus", PaletteChoice::NewPage(name.to_string()))
         })
     }
 
@@ -213,6 +245,27 @@ impl PaletteModal {
         self.search_task = None;
         self.confirm_when_ready = false;
         let q = self.query(cx);
+        if let Some(cmd_q) = self.command_query(&q) {
+            let indices = filter_command_items(&self.commands, cmd_q);
+            self.entries = indices
+                .into_iter()
+                .map(|ix| {
+                    let item = &self.commands[ix];
+                    PaletteEntry {
+                        label: item.label.clone(),
+                        detail: item.group_label.clone(),
+                        icon: item.icon,
+                        choice: PaletteChoice::Command(item.target.clone()),
+                        shortcut: item.shortcut_keys.clone(),
+                        checked: item.checked,
+                        disabled: !item.enabled,
+                    }
+                })
+                .collect();
+            self.selected = self.selected.min(self.entries.len().saturating_sub(1));
+            self.scroll.scroll_to_item(self.selected);
+            return;
+        }
         let tree = &self.session.read(cx).ws.tree;
         let exclude: &[NodeId] = match &self.mode {
             PaletteMode::MoveTo(ids) | PaletteMode::MirrorTo(ids) => ids,
@@ -262,114 +315,70 @@ impl PaletteModal {
         let session = self.session.read(cx);
         let mut entries = Vec::new();
         match &self.mode {
+            PaletteMode::Commands => {}
             PaletteMode::Jump => {
                 if q.trim().is_empty() {
-                    entries.push(PaletteEntry {
-                        label: t!("common.home").into(),
-                        detail: String::new(),
-                        icon: "house",
-                        choice: PaletteChoice::Node(ROOT),
-                    });
+                    entries.push(PaletteEntry::item(t!("common.home"), "", "house", PaletteChoice::Node(ROOT)));
                     for id in hits {
-                        entries.push(PaletteEntry {
-                            label: session.node_label(id),
-                            detail: path_label(session, id),
-                            icon: "star",
-                            choice: PaletteChoice::Node(id),
-                        });
+                        entries.push(PaletteEntry::item(session.node_label(id), path_label(session, id), "star", PaletteChoice::Node(id)));
                     }
                     for s in &session.saved_searches {
-                        entries.push(PaletteEntry {
-                            label: s.clone(),
-                            detail: t!("palette.saved_search").into(),
-                            icon: "search",
-                            choice: PaletteChoice::Search(s.clone()),
-                        });
+                        entries.push(PaletteEntry::item(s.clone(), t!("palette.saved_search"), "search", PaletteChoice::Search(s.clone())));
                     }
                 } else {
                     let lower = q.to_lowercase();
                     for s in session.saved_searches.iter().filter(|s| s.to_lowercase().contains(&lower)) {
-                        entries.push(PaletteEntry {
-                            label: s.clone(),
-                            detail: t!("palette.saved_search").into(),
-                            icon: "search",
-                            choice: PaletteChoice::Search(s.clone()),
-                        });
+                        entries.push(PaletteEntry::item(s.clone(), t!("palette.saved_search"), "search", PaletteChoice::Search(s.clone())));
                     }
                     for id in hits {
-                        entries.push(PaletteEntry {
-                            label: session.node_label(id),
-                            detail: path_label(session, id),
-                            icon: if session.ws.tree.is_starred(id) { "star" } else { "circle" },
-                            choice: PaletteChoice::Node(id),
-                        });
+                        entries.push(PaletteEntry::item(
+                            session.node_label(id),
+                            path_label(session, id),
+                            if session.ws.tree.is_starred(id) { "star" } else { "circle" },
+                            PaletteChoice::Node(id),
+                        ));
                     }
                     let query = q.trim().to_string();
-                    entries.push(PaletteEntry {
-                        label: t!("palette.search_for", query = query),
-                        detail: t!("palette.filter_outline").into(),
-                        icon: "search",
-                        choice: PaletteChoice::Search(query),
-                    });
+                    entries.push(PaletteEntry::item(
+                        t!("palette.search_for", query = query),
+                        t!("palette.filter_outline"),
+                        "search",
+                        PaletteChoice::Search(query),
+                    ));
                     entries.extend(self.new_page_entry(q, label_exists));
                 }
             }
             PaletteMode::MoveTo(_) | PaletteMode::MirrorTo(_) => {
                 if q.trim().is_empty() {
-                    entries.push(PaletteEntry {
-                        label: t!("common.home").into(),
-                        detail: t!("palette.top_level").into(),
-                        icon: "house",
-                        choice: PaletteChoice::Node(ROOT),
-                    });
+                    entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), "house", PaletteChoice::Node(ROOT)));
                 }
                 for id in hits {
-                    entries.push(PaletteEntry {
-                        label: session.node_label(id),
-                        detail: path_label(session, id),
-                        icon: "corner-down-right",
-                        choice: PaletteChoice::Node(id),
-                    });
+                    entries.push(PaletteEntry::item(
+                        session.node_label(id),
+                        path_label(session, id),
+                        "corner-down-right",
+                        PaletteChoice::Node(id),
+                    ));
                 }
                 entries.extend(self.new_page_entry(q, label_exists));
             }
             PaletteMode::LinkTo { node, .. } => {
                 for id in hits.into_iter().filter(|id| id != node) {
-                    entries.push(PaletteEntry {
-                        label: session.node_label(id),
-                        detail: path_label(session, id),
-                        icon: "link",
-                        choice: PaletteChoice::Node(id),
-                    });
+                    entries.push(PaletteEntry::item(session.node_label(id), path_label(session, id), "link", PaletteChoice::Node(id)));
                 }
                 entries.extend(self.new_page_entry(q, label_exists));
             }
             PaletteMode::Mirror { after } => {
                 for id in hits.into_iter().filter(|id| id != after) {
-                    entries.push(PaletteEntry {
-                        label: session.node_label(id),
-                        detail: path_label(session, id),
-                        icon: "link",
-                        choice: PaletteChoice::Node(id),
-                    });
+                    entries.push(PaletteEntry::item(session.node_label(id), path_label(session, id), "link", PaletteChoice::Node(id)));
                 }
             }
             PaletteMode::ImportTo => {
                 if q.trim().is_empty() {
-                    entries.push(PaletteEntry {
-                        label: t!("common.home").into(),
-                        detail: t!("palette.top_level").into(),
-                        icon: "house",
-                        choice: PaletteChoice::Node(ROOT),
-                    });
+                    entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), "house", PaletteChoice::Node(ROOT)));
                 }
                 for id in hits {
-                    entries.push(PaletteEntry {
-                        label: session.node_label(id),
-                        detail: path_label(session, id),
-                        icon: "link",
-                        choice: PaletteChoice::Node(id),
-                    });
+                    entries.push(PaletteEntry::item(session.node_label(id), path_label(session, id), "link", PaletteChoice::Node(id)));
                 }
             }
         }
@@ -385,36 +394,94 @@ impl Render for PaletteModal {
         let viewport = window.viewport_size();
         let top = (viewport.height * 0.12).min(px(90.));
         let max_height = (viewport.height - top - px(8.)).clamp(px(0.), px(470.));
-        let title = match self.mode {
-            PaletteMode::Jump => t!("palette.title.jump"),
-            PaletteMode::MoveTo(_) => t!("palette.title.move"),
-            PaletteMode::MirrorTo(_) => t!("palette.title.mirror_to"),
-            PaletteMode::LinkTo { .. } => t!("palette.title.link"),
-            PaletteMode::Mirror { .. } => t!("palette.title.mirror"),
-            PaletteMode::ImportTo => t!("palette.title.import_to"),
+        let q = self.query(cx);
+        let in_commands = self.command_query(&q).is_some();
+        let title = if in_commands {
+            t!("palette.title.commands")
+        } else {
+            match self.mode {
+                PaletteMode::Jump => t!("palette.title.jump"),
+                PaletteMode::Commands => t!("palette.title.commands"),
+                PaletteMode::MoveTo(_) => t!("palette.title.move"),
+                PaletteMode::MirrorTo(_) => t!("palette.title.mirror_to"),
+                PaletteMode::LinkTo { .. } => t!("palette.title.link"),
+                PaletteMode::Mirror { .. } => t!("palette.title.mirror"),
+                PaletteMode::ImportTo => t!("palette.title.import_to"),
+            }
         };
         let selected = self.selected;
-        let rows = self.entries.iter().enumerate().map(|(i, e)| {
-            let on = i == selected;
-            let icon = if e.icon == "star" && !on { theme.colors.star } else { icon_color(theme, on) };
-            ListRow::new(("palette", i), on)
-                .h(px(ROW_HEIGHT))
-                .child(IconSlot::new(e.icon).size(MD).color(icon))
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(e.label.clone()))
-                .child(
-                    div()
-                        .max_w(px(220.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_size(theme.font_size.caption)
-                        .text_color(detail_color(theme, on))
-                        .child(e.detail.clone()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected = i;
-                    this.confirm(cx);
-                }))
-        });
+        let mut rows: Vec<gpui::AnyElement> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let on = i == selected;
+                if e.disabled {
+                    let fg = theme.colors.faint;
+                    return h_flex()
+                        .id(("palette", i))
+                        .flex_none()
+                        .gap_2()
+                        .px_2()
+                        .h(px(ROW_HEIGHT))
+                        .rounded(theme.radius.md)
+                        .cursor_default()
+                        .text_color(fg)
+                        .when(on, |d| d.bg(theme.colors.hover))
+                        .child(IconSlot::new(e.icon).size(MD).color(fg))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
+                        .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(fg)))
+                        .child(
+                            div()
+                                .max_w(px(220.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(theme.font_size.caption)
+                                .text_color(fg)
+                                .child(e.detail.clone()),
+                        )
+                        .when_some(e.shortcut.clone(), |d, keys| d.child(Shortcut::new(keys, fg)))
+                        .into_any_element();
+                }
+                let icon = if e.icon == "star" && !on { theme.colors.star } else { icon_color(theme, on) };
+                let detail_fg = detail_color(theme, on);
+                ListRow::new(("palette", i), on)
+                    .h(px(ROW_HEIGHT))
+                    .child(IconSlot::new(e.icon).size(MD).color(icon))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
+                    .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(icon_color(theme, on))))
+                    .child(
+                        div()
+                            .max_w(px(220.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(theme.font_size.caption)
+                            .text_color(detail_fg)
+                            .child(e.detail.clone()),
+                    )
+                    .when_some(e.shortcut.clone(), |d, keys| d.child(Shortcut::new(keys, detail_fg)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = i;
+                        this.confirm(cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        let row_count = if rows.is_empty() && in_commands {
+            rows.push(
+                h_flex()
+                    .h(px(ROW_HEIGHT))
+                    .px_3()
+                    .text_size(theme.font_size.caption)
+                    .text_color(theme.colors.muted)
+                    .child(t!("palette.no_commands"))
+                    .into_any_element(),
+            );
+            1
+        } else {
+            rows.len()
+        };
 
         Scrim::new()
             .track_focus(&self.focus)
@@ -438,7 +505,7 @@ impl Render for PaletteModal {
                             div().id("palette-list").absolute().inset_0().overflow_y_scroll().track_scroll(&self.scroll).children(rows),
                         )
                         // Short lists fit their rows. Longer lists shrink to the space below the query field.
-                        .h(px(ROW_HEIGHT * self.entries.len() as f32))
+                        .h(px(ROW_HEIGHT * row_count as f32))
                         .min_h_0(),
                     ),
             )
@@ -558,6 +625,122 @@ mod tests {
         modal.read_with(cx, |m, _| {
             assert_eq!(m.scroll.bounds().size.height, px(2. * ROW_HEIGHT));
             assert_eq!(m.scroll.max_offset().y, px(0.));
+        });
+    }
+
+    #[gpui::test]
+    fn command_palette_filters_localized_english_and_ignores_disabled_confirm(cx: &mut TestAppContext) {
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let catalog = vec![
+            CommandPaletteItem {
+                target: BindingTarget::simple("nav.toggle_sidebar"),
+                label: "显示 / 隐藏侧栏".into(),
+                english_label: "Toggle sidebar".into(),
+                group_label: "导航".into(),
+                english_group_label: "Navigation".into(),
+                aliases: String::new(),
+                icon: "panel-left",
+                shortcut_keys: Some("cmd-\\".into()),
+                shortcut_text: "⌘\\".into(),
+                enabled: true,
+                checked: true,
+            },
+            CommandPaletteItem {
+                target: BindingTarget::simple("nav.star"),
+                label: "收藏页面".into(),
+                english_label: "Star page".into(),
+                group_label: "导航".into(),
+                english_group_label: "Navigation".into(),
+                aliases: String::new(),
+                icon: "star",
+                shortcut_keys: Some("cmd-shift-s".into()),
+                shortcut_text: "⇧⌘S".into(),
+                enabled: false,
+                checked: false,
+            },
+        ];
+
+        let (modal, cx) =
+            cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Commands, session, window, cx).with_commands(catalog, cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, event: &PaletteEvent, _| observed.borrow_mut().push(event.clone())));
+        cx.run_until_parked();
+
+        // Filter to the disabled command by English label; confirm must do nothing.
+        modal.update(cx, |m, cx| {
+            m.set_query("star".into(), cx);
+            assert_eq!(m.entries.len(), 1);
+            assert!(m.entries[0].disabled);
+            m.confirm(cx);
+        });
+        assert!(events.borrow().is_empty(), "confirming a disabled command must not emit Selected");
+
+        // Filter to the enabled command by localized Chinese label and confirm.
+        modal.update(cx, |m, cx| {
+            m.set_query("侧栏".into(), cx);
+            assert_eq!(m.entries.len(), 1);
+            assert!(m.entries[0].checked);
+            assert!(!m.entries[0].disabled);
+            m.confirm(cx);
+        });
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::Selected { mode: PaletteMode::Commands, choice: PaletteChoice::Command(t) }]
+                if *t == BindingTarget::simple("nav.toggle_sidebar")
+        ));
+    }
+
+    #[gpui::test]
+    fn jump_palette_switches_to_command_search_on_gt_prefix(cx: &mut TestAppContext) {
+        let mut tree = Tree::new();
+        let page = tree.create_at(ROOT, 0, "Project notes");
+        tree.set_star(page, "Project notes".into());
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let catalog = vec![CommandPaletteItem {
+            target: BindingTarget::simple("nav.toggle_sidebar"),
+            label: "Toggle sidebar".into(),
+            english_label: "Toggle sidebar".into(),
+            group_label: "Navigation".into(),
+            english_group_label: "Navigation".into(),
+            aliases: String::new(),
+            icon: "panel-left",
+            shortcut_keys: Some("cmd-\\".into()),
+            shortcut_text: "⌘\\".into(),
+            enabled: true,
+            checked: false,
+        }];
+
+        let (modal, cx) =
+            cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session, window, cx).with_commands(catalog, cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, event: &PaletteEvent, _| observed.borrow_mut().push(event.clone())));
+        cx.run_until_parked();
+
+        // Initially shows Home + starred page, not commands.
+        modal.read_with(cx, |m, _| {
+            assert!(m.entries.iter().any(|e| matches!(e.choice, PaletteChoice::Node(ROOT))));
+            assert!(!m.entries.iter().any(|e| matches!(e.choice, PaletteChoice::Command(_))));
+        });
+
+        // Typing `>sidebar` dynamically switches into command search.
+        modal.update(cx, |m, cx| {
+            m.set_query(">sidebar".into(), cx);
+            assert_eq!(m.entries.len(), 1);
+            assert_eq!(m.entries[0].choice, PaletteChoice::Command(BindingTarget::simple("nav.toggle_sidebar")));
+            m.confirm(cx);
+        });
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [PaletteEvent::Selected { mode: PaletteMode::Jump, choice: PaletteChoice::Command(t) }]
+                if *t == BindingTarget::simple("nav.toggle_sidebar")
+        ));
+
+        // Removing `>` returns to page search.
+        modal.update(cx, |m, cx| {
+            m.set_query("".into(), cx);
+            assert!(m.entries.iter().any(|e| matches!(e.choice, PaletteChoice::Node(ROOT))));
         });
     }
 }

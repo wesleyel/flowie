@@ -3,7 +3,7 @@
 use gpui::App;
 
 use crate::command_schema::{CommandCapability, CommandCategory, CommandId, CommandUndoPolicy};
-use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState, ExportKind};
+use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState, ExportKind, PaletteRequest};
 use crate::platform;
 
 use super::eval_node_only;
@@ -163,6 +163,21 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         evaluate: |_, _, _| CommandState::default(),
         run: |host, _, _, cx| {
             host.open_url(&format!("{WEBSITE_URL}/terms.html"), cx);
+            Ok(CommandOutput::Void)
+        },
+    });
+
+    reg.register(CommandSpec {
+        id: CommandId::new("app.command_palette"),
+        category: CommandCategory::App,
+        capability: ui_cap,
+        undo: CommandUndoPolicy::None,
+        title_key: "menu.help.command_palette",
+        default_when: None,
+        icon: Some("command"),
+        evaluate: |_, _, _| CommandState::default(),
+        run: |host, _, window, cx| {
+            host.open_palette(PaletteRequest::Commands, window, cx);
             Ok(CommandOutput::Void)
         },
     });

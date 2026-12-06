@@ -2,6 +2,7 @@
 //! macro orchestration, keybindings, script seam, and unified dispatch.
 
 pub mod builtin;
+pub mod catalog;
 pub mod dispatcher;
 pub mod keymap;
 pub mod macro_runner;
@@ -156,6 +157,7 @@ pub enum OverlayRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteRequest {
     Jump,
+    Commands,
     Link { editing_node: Option<NodeId> },
     Mirror,
     Move,

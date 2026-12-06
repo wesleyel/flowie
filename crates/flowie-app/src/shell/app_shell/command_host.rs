@@ -140,12 +140,25 @@ impl CommandHost for AppShell {
     }
 
     fn open_palette(&mut self, request: PaletteRequest, window: &mut Window, cx: &mut App) {
+        // Snapshot live command states before opening the palette steals focus from the active page.
+        let commands_snapshot = if matches!(request, PaletteRequest::Jump | PaletteRequest::Commands) {
+            let os = platform::host(cx).capabilities().shortcut_os;
+            let cfg = self.config.read(cx).config().clone();
+            let reg = crate::commands::commands(cx);
+            Some(crate::commands::catalog::build_command_catalog(os, &cfg, &reg, |bt| reg.evaluate(bt, self, cx)))
+        } else {
+            None
+        };
         let mut sess = self.page_host.read(cx).active_session(cx);
         let active_np = self.page_host.read(cx).active_node_page(cx);
         let mode = match request {
             PaletteRequest::Jump => {
                 sess = self.session.clone();
                 PaletteMode::Jump
+            }
+            PaletteRequest::Commands => {
+                sess = self.session.clone();
+                PaletteMode::Commands
             }
             PaletteRequest::Link { .. } => {
                 if let Some(np) = active_np {
@@ -174,7 +187,13 @@ impl CommandHost for AppShell {
                 PaletteMode::MoveTo(ids)
             }
         };
-        let modal = cx.new(|cx| PaletteModal::new(mode, sess, window, cx));
+        let modal = cx.new(|cx| {
+            let m = PaletteModal::new(mode, sess, window, cx);
+            match commands_snapshot {
+                Some(cmds) => m.with_commands(cmds, cx),
+                None => m,
+            }
+        });
         self.overlays.update(cx, |ov, cx| ov.push_palette(modal, true, cx));
     }
 

@@ -189,6 +189,7 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     // Mac laptop keyboards have no forward delete (⌦), so the Mac key uses ⌫.
     b!("trash", "app", mac "cmd-alt-backspace", other "ctrl-shift-delete", O, || BindingTarget::simple("nav.trash")),
     b!("settings", "app", primary ",", None, || BindingTarget::simple("nav.settings")),
+    b!("command-palette", "app", primary "shift-p", None, || BindingTarget::simple("app.command_palette")),
     b!("quit", "app", primary "q", None, || BindingTarget::simple("app.quit")),
 ];
 
@@ -531,168 +532,237 @@ fn expand_gpui_context(shortcut_id: Option<&'static str>, base: Option<&str>) ->
 // ------------------------------------------------------------------ menus
 
 pub enum AppMenuItem {
-    Action { label: &'static str, shortcut_id: Option<&'static str>, target: fn() -> BindingTarget },
+    Action { label: &'static str, label_key: &'static str, shortcut_id: Option<&'static str>, target: fn() -> BindingTarget },
     Separator,
 }
 
 pub struct AppMenu {
     pub name: &'static str,
+    pub name_key: Option<&'static str>,
     pub items: Vec<AppMenuItem>,
 }
 
-fn menu_item(label: &'static str, shortcut_id: Option<&'static str>, target: fn() -> BindingTarget) -> AppMenuItem {
-    AppMenuItem::Action { label, shortcut_id, target }
+impl AppMenu {
+    pub fn english_name(&self) -> &'static str {
+        self.name_key.map(i18n::english_text).unwrap_or(self.name)
+    }
+}
+
+fn menu_item(
+    label_key: &'static str,
+    label: &'static str,
+    shortcut_id: Option<&'static str>,
+    target: fn() -> BindingTarget,
+) -> AppMenuItem {
+    AppMenuItem::Action { label, label_key, shortcut_id, target }
 }
 
 pub fn app_menus(os: Os) -> Vec<AppMenu> {
     app_menus_for(os)
 }
 
-fn app_menus_for(os: Os) -> Vec<AppMenu> {
+pub(crate) fn app_menus_for(os: Os) -> Vec<AppMenu> {
     let app_menu = os == Os::Mac;
     let mut file_items = vec![
-        menu_item(t!("menu.file.import"), Some("import"), || BindingTarget::simple("file.import")),
-        menu_item(t!("menu.file.insert_image"), Some("insert-image"), || BindingTarget::simple("file.insert_image")),
+        menu_item("menu.file.import", t!("menu.file.import"), Some("import"), || BindingTarget::simple("file.import")),
+        menu_item("menu.file.insert_image", t!("menu.file.insert_image"), Some("insert-image"), || {
+            BindingTarget::simple("file.insert_image")
+        }),
         AppMenuItem::Separator,
-        menu_item(t!("menu.file.export_package"), Some("export-package"), || BindingTarget::simple("file.export_package")),
+        menu_item("menu.file.export_package", t!("menu.file.export_package"), Some("export-package"), || {
+            BindingTarget::simple("file.export_package")
+        }),
         AppMenuItem::Separator,
-        menu_item(t!("menu.file.export_markdown"), Some("export-md"), || BindingTarget::simple("file.export_markdown")),
-        menu_item(t!("menu.file.export_opml"), None, || BindingTarget::simple("file.export_opml")),
-        menu_item(t!("menu.file.export_text"), None, || BindingTarget::simple("file.export_text")),
+        menu_item("menu.file.export_markdown", t!("menu.file.export_markdown"), Some("export-md"), || {
+            BindingTarget::simple("file.export_markdown")
+        }),
+        menu_item("menu.file.export_opml", t!("menu.file.export_opml"), None, || BindingTarget::simple("file.export_opml")),
+        menu_item("menu.file.export_text", t!("menu.file.export_text"), None, || BindingTarget::simple("file.export_text")),
         AppMenuItem::Separator,
-        menu_item(t!("menu.file.trash"), Some("trash"), || BindingTarget::simple("nav.trash")),
+        menu_item("menu.file.trash", t!("menu.file.trash"), Some("trash"), || BindingTarget::simple("nav.trash")),
     ];
     if !app_menu {
         file_items.push(AppMenuItem::Separator);
-        file_items.push(menu_item(t!("menu.app.settings"), Some("settings"), || BindingTarget::simple("nav.settings")));
+        file_items
+            .push(menu_item("menu.app.settings", t!("menu.app.settings"), Some("settings"), || BindingTarget::simple("nav.settings")));
         if os != Os::Web {
             file_items.push(AppMenuItem::Separator);
-            file_items.push(menu_item(t!("menu.app.quit"), Some("quit"), || BindingTarget::simple("app.quit")));
+            file_items.push(menu_item("menu.app.quit", t!("menu.app.quit"), Some("quit"), || BindingTarget::simple("app.quit")));
         }
     }
 
     let mut help_items = vec![
-        menu_item(t!("menu.help.whats_new"), None, || BindingTarget::simple("nav.whats_new")),
-        menu_item(t!("menu.help.tutorial"), None, || BindingTarget::simple("app.tutorial")),
-        menu_item(t!("menu.help.feedback"), None, || BindingTarget::simple("app.feedback")),
+        menu_item("menu.help.command_palette", t!("menu.help.command_palette"), Some("command-palette"), || {
+            BindingTarget::simple("app.command_palette")
+        }),
         AppMenuItem::Separator,
-        menu_item(t!("menu.help.privacy"), None, || BindingTarget::simple("app.privacy")),
-        menu_item(t!("menu.help.terms"), None, || BindingTarget::simple("app.terms")),
+        menu_item("menu.help.whats_new", t!("menu.help.whats_new"), None, || BindingTarget::simple("nav.whats_new")),
+        menu_item("menu.help.tutorial", t!("menu.help.tutorial"), None, || BindingTarget::simple("app.tutorial")),
+        menu_item("menu.help.feedback", t!("menu.help.feedback"), None, || BindingTarget::simple("app.feedback")),
+        AppMenuItem::Separator,
+        menu_item("menu.help.privacy", t!("menu.help.privacy"), None, || BindingTarget::simple("app.privacy")),
+        menu_item("menu.help.terms", t!("menu.help.terms"), None, || BindingTarget::simple("app.terms")),
     ];
     if !app_menu {
         help_items.push(AppMenuItem::Separator);
-        help_items
-            .push(menu_item(t!("menu.app.about"), None, || BindingTarget::command("nav.settings", serde_json::json!({ "tab": "about" }))));
+        help_items.push(menu_item("menu.app.about", t!("menu.app.about"), None, || {
+            BindingTarget::command("nav.settings", serde_json::json!({ "tab": "about" }))
+        }));
     }
 
     let mut menus = Vec::new();
     if app_menu {
         menus.push(AppMenu {
             name: "Flowie",
+            name_key: None,
             items: vec![
-                menu_item(t!("menu.app.about"), None, || BindingTarget::command("nav.settings", serde_json::json!({ "tab": "about" }))),
+                menu_item("menu.app.about", t!("menu.app.about"), None, || {
+                    BindingTarget::command("nav.settings", serde_json::json!({ "tab": "about" }))
+                }),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.app.settings"), Some("settings"), || BindingTarget::simple("nav.settings")),
+                menu_item("menu.app.settings", t!("menu.app.settings"), Some("settings"), || BindingTarget::simple("nav.settings")),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.app.quit"), Some("quit"), || BindingTarget::simple("app.quit")),
+                menu_item("menu.app.quit", t!("menu.app.quit"), Some("quit"), || BindingTarget::simple("app.quit")),
             ],
         });
     }
     menus.extend([
-        AppMenu { name: t!("menu.file.title"), items: file_items },
+        AppMenu { name: t!("menu.file.title"), name_key: Some("menu.file.title"), items: file_items },
         AppMenu {
             name: t!("menu.edit.title"),
+            name_key: Some("menu.edit.title"),
             items: vec![
-                menu_item(t!("menu.edit.undo"), Some("undo"), || BindingTarget::simple("edit.undo")),
-                menu_item(t!("menu.edit.redo"), Some("redo"), || BindingTarget::simple("edit.redo")),
+                menu_item("menu.edit.undo", t!("menu.edit.undo"), Some("undo"), || BindingTarget::simple("edit.undo")),
+                menu_item("menu.edit.redo", t!("menu.edit.redo"), Some("redo"), || BindingTarget::simple("edit.redo")),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.edit.cut"), Some("cut"), || BindingTarget::simple("edit.cut")),
-                menu_item(t!("menu.edit.copy"), Some("copy"), || BindingTarget::simple("edit.copy")),
-                menu_item(t!("menu.edit.copy_plain"), Some("copy-plain"), || BindingTarget::simple("edit.copy_plain")),
-                menu_item(t!("menu.edit.paste"), Some("paste"), || BindingTarget::simple("edit.paste")),
-                menu_item(t!("menu.edit.select_all"), Some("select-all"), || BindingTarget::simple("edit.select_all")),
+                menu_item("menu.edit.cut", t!("menu.edit.cut"), Some("cut"), || BindingTarget::simple("edit.cut")),
+                menu_item("menu.edit.copy", t!("menu.edit.copy"), Some("copy"), || BindingTarget::simple("edit.copy")),
+                menu_item("menu.edit.copy_plain", t!("menu.edit.copy_plain"), Some("copy-plain"), || {
+                    BindingTarget::simple("edit.copy_plain")
+                }),
+                menu_item("menu.edit.paste", t!("menu.edit.paste"), Some("paste"), || BindingTarget::simple("edit.paste")),
+                menu_item("menu.edit.select_all", t!("menu.edit.select_all"), Some("select-all"), || {
+                    BindingTarget::simple("edit.select_all")
+                }),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.edit.find"), Some("find"), || BindingTarget::simple("search.find")),
-                menu_item(t!("menu.edit.find_next"), Some("next-match"), || BindingTarget::simple("search.next_match")),
-                menu_item(t!("menu.edit.find_previous"), Some("prev-match"), || BindingTarget::simple("search.prev_match")),
-                menu_item(t!("menu.edit.save_search"), None, || BindingTarget::simple("search.save")),
+                menu_item("menu.edit.find", t!("menu.edit.find"), Some("find"), || BindingTarget::simple("search.find")),
+                menu_item("menu.edit.find_next", t!("menu.edit.find_next"), Some("next-match"), || {
+                    BindingTarget::simple("search.next_match")
+                }),
+                menu_item("menu.edit.find_previous", t!("menu.edit.find_previous"), Some("prev-match"), || {
+                    BindingTarget::simple("search.prev_match")
+                }),
+                menu_item("menu.edit.save_search", t!("menu.edit.save_search"), None, || BindingTarget::simple("search.save")),
             ],
         },
         AppMenu {
             name: t!("menu.format.title"),
+            name_key: Some("menu.format.title"),
             items: vec![
-                menu_item(t!("menu.format.bold"), Some("bold"), || wrap_target("**", "**")),
-                menu_item(t!("menu.format.italic"), Some("italic"), || wrap_target("*", "*")),
-                menu_item(t!("menu.format.code"), Some("code"), || wrap_target("`", "`")),
-                menu_item(t!("menu.format.math"), Some("math"), || wrap_target("$", "$")),
-                menu_item(t!("menu.format.highlight"), Some("highlight"), || wrap_target("==", "==")),
-                menu_item(t!("menu.format.link"), Some("link"), || BindingTarget::simple("format.link")),
-                menu_item(t!("menu.format.link_to_bullet"), Some("link-to"), || BindingTarget::simple("format.link_to_bullet")),
+                menu_item("menu.format.bold", t!("menu.format.bold"), Some("bold"), || wrap_target("**", "**")),
+                menu_item("menu.format.italic", t!("menu.format.italic"), Some("italic"), || wrap_target("*", "*")),
+                menu_item("menu.format.code", t!("menu.format.code"), Some("code"), || wrap_target("`", "`")),
+                menu_item("menu.format.math", t!("menu.format.math"), Some("math"), || wrap_target("$", "$")),
+                menu_item("menu.format.highlight", t!("menu.format.highlight"), Some("highlight"), || wrap_target("==", "==")),
+                menu_item("menu.format.link", t!("menu.format.link"), Some("link"), || BindingTarget::simple("format.link")),
+                menu_item("menu.format.link_to_bullet", t!("menu.format.link_to_bullet"), Some("link-to"), || {
+                    BindingTarget::simple("format.link_to_bullet")
+                }),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.format.color_cycle"), Some("color-cycle"), || BindingTarget::simple("format.color_cycle")),
-                menu_item(t!("menu.format.color_red"), Some("color-red"), || color_target("red")),
-                menu_item(t!("menu.format.color_orange"), Some("color-orange"), || color_target("orange")),
-                menu_item(t!("menu.format.color_yellow"), Some("color-yellow"), || color_target("yellow")),
-                menu_item(t!("menu.format.color_green"), Some("color-green"), || color_target("green")),
-                menu_item(t!("menu.format.color_blue"), Some("color-blue"), || color_target("blue")),
-                menu_item(t!("menu.format.color_purple"), Some("color-purple"), || color_target("purple")),
-                menu_item(t!("menu.format.color_gray"), Some("color-gray"), || color_target("gray")),
-                menu_item(t!("menu.format.color_none"), Some("color-none"), || color_target("none")),
+                menu_item("menu.format.color_cycle", t!("menu.format.color_cycle"), Some("color-cycle"), || {
+                    BindingTarget::simple("format.color_cycle")
+                }),
+                menu_item("menu.format.color_red", t!("menu.format.color_red"), Some("color-red"), || color_target("red")),
+                menu_item("menu.format.color_orange", t!("menu.format.color_orange"), Some("color-orange"), || color_target("orange")),
+                menu_item("menu.format.color_yellow", t!("menu.format.color_yellow"), Some("color-yellow"), || color_target("yellow")),
+                menu_item("menu.format.color_green", t!("menu.format.color_green"), Some("color-green"), || color_target("green")),
+                menu_item("menu.format.color_blue", t!("menu.format.color_blue"), Some("color-blue"), || color_target("blue")),
+                menu_item("menu.format.color_purple", t!("menu.format.color_purple"), Some("color-purple"), || color_target("purple")),
+                menu_item("menu.format.color_gray", t!("menu.format.color_gray"), Some("color-gray"), || color_target("gray")),
+                menu_item("menu.format.color_none", t!("menu.format.color_none"), Some("color-none"), || color_target("none")),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.format.bullet"), Some("kind-bullet"), || kind_target(BlockKind::Bullet)),
-                menu_item(t!("menu.format.h1"), Some("kind-h1"), || kind_target(BlockKind::H1)),
-                menu_item(t!("menu.format.h2"), Some("kind-h2"), || kind_target(BlockKind::H2)),
-                menu_item(t!("menu.format.h3"), Some("kind-h3"), || kind_target(BlockKind::H3)),
-                menu_item(t!("menu.format.text"), Some("kind-text"), || kind_target(BlockKind::Paragraph)),
-                menu_item(t!("menu.format.todo"), Some("kind-todo"), || kind_target(BlockKind::Todo)),
-                menu_item(t!("menu.format.numbered"), Some("kind-numbered"), || kind_target(BlockKind::Numbered)),
-                menu_item(t!("menu.format.quote"), Some("kind-quote"), || kind_target(BlockKind::Quote)),
-                menu_item(t!("menu.format.code_block"), Some("kind-code"), || kind_target(BlockKind::Code)),
+                menu_item("menu.format.bullet", t!("menu.format.bullet"), Some("kind-bullet"), || kind_target(BlockKind::Bullet)),
+                menu_item("menu.format.h1", t!("menu.format.h1"), Some("kind-h1"), || kind_target(BlockKind::H1)),
+                menu_item("menu.format.h2", t!("menu.format.h2"), Some("kind-h2"), || kind_target(BlockKind::H2)),
+                menu_item("menu.format.h3", t!("menu.format.h3"), Some("kind-h3"), || kind_target(BlockKind::H3)),
+                menu_item("menu.format.text", t!("menu.format.text"), Some("kind-text"), || kind_target(BlockKind::Paragraph)),
+                menu_item("menu.format.todo", t!("menu.format.todo"), Some("kind-todo"), || kind_target(BlockKind::Todo)),
+                menu_item("menu.format.numbered", t!("menu.format.numbered"), Some("kind-numbered"), || kind_target(BlockKind::Numbered)),
+                menu_item("menu.format.quote", t!("menu.format.quote"), Some("kind-quote"), || kind_target(BlockKind::Quote)),
+                menu_item("menu.format.code_block", t!("menu.format.code_block"), Some("kind-code"), || kind_target(BlockKind::Code)),
             ],
         },
         AppMenu {
             name: t!("menu.outline.title"),
+            name_key: Some("menu.outline.title"),
             items: vec![
-                menu_item(t!("menu.outline.complete"), Some("complete"), || BindingTarget::simple("outline.complete")),
-                menu_item(t!("menu.outline.note"), Some("note"), || BindingTarget::simple("edit.note")),
+                menu_item("menu.outline.complete", t!("menu.outline.complete"), Some("complete"), || {
+                    BindingTarget::simple("outline.complete")
+                }),
+                menu_item("menu.outline.note", t!("menu.outline.note"), Some("note"), || BindingTarget::simple("edit.note")),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.outline.indent"), Some("indent"), || BindingTarget::simple("edit.indent")),
-                menu_item(t!("menu.outline.outdent"), Some("outdent"), || BindingTarget::simple("edit.outdent")),
-                menu_item(t!("menu.outline.move_up"), Some("move-up"), || BindingTarget::simple("outline.move_up")),
-                menu_item(t!("menu.outline.move_down"), Some("move-down"), || BindingTarget::simple("outline.move_down")),
-                menu_item(t!("menu.outline.delete"), Some("delete-bullet"), || BindingTarget::simple("outline.delete")),
-                menu_item(t!("menu.outline.duplicate"), Some("duplicate"), || BindingTarget::simple("outline.duplicate")),
-                menu_item(t!("menu.outline.move_to"), Some("move-to"), || BindingTarget::simple("outline.move_to")),
-                menu_item(t!("menu.outline.mirror"), Some("mirror"), || BindingTarget::simple("outline.mirror")),
+                menu_item("menu.outline.indent", t!("menu.outline.indent"), Some("indent"), || BindingTarget::simple("edit.indent")),
+                menu_item("menu.outline.outdent", t!("menu.outline.outdent"), Some("outdent"), || BindingTarget::simple("edit.outdent")),
+                menu_item("menu.outline.move_up", t!("menu.outline.move_up"), Some("move-up"), || BindingTarget::simple("outline.move_up")),
+                menu_item("menu.outline.move_down", t!("menu.outline.move_down"), Some("move-down"), || {
+                    BindingTarget::simple("outline.move_down")
+                }),
+                menu_item("menu.outline.delete", t!("menu.outline.delete"), Some("delete-bullet"), || {
+                    BindingTarget::simple("outline.delete")
+                }),
+                menu_item("menu.outline.duplicate", t!("menu.outline.duplicate"), Some("duplicate"), || {
+                    BindingTarget::simple("outline.duplicate")
+                }),
+                menu_item("menu.outline.move_to", t!("menu.outline.move_to"), Some("move-to"), || BindingTarget::simple("outline.move_to")),
+                menu_item("menu.outline.mirror", t!("menu.outline.mirror"), Some("mirror"), || BindingTarget::simple("outline.mirror")),
+                menu_item("bullet_menu.save_template", t!("bullet_menu.save_template"), None, || {
+                    BindingTarget::simple("outline.toggle_template")
+                }),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.outline.collapse"), Some("collapse"), || BindingTarget::simple("outline.collapse")),
-                menu_item(t!("menu.outline.expand"), Some("expand"), || BindingTarget::simple("outline.expand")),
-                menu_item(t!("menu.outline.zoom_in"), Some("zoom-in"), || BindingTarget::simple("nav.zoom_in")),
-                menu_item(t!("menu.outline.zoom_out"), Some("zoom-out"), || BindingTarget::simple("nav.zoom_out")),
-                menu_item(t!("menu.outline.home"), Some("home-page"), || BindingTarget::simple("nav.zoom_home")),
-                menu_item(t!("menu.outline.scroll_top"), Some("scroll-top"), || BindingTarget::simple("nav.scroll_top")),
-                menu_item(t!("menu.outline.scroll_bottom"), Some("scroll-bottom"), || BindingTarget::simple("nav.scroll_bottom")),
-                menu_item(t!("menu.outline.jump"), Some("jump"), || BindingTarget::simple("nav.jump")),
-                menu_item(t!("menu.outline.star"), Some("star"), || BindingTarget::simple("nav.star")),
-                menu_item(t!("menu.outline.today"), Some("today"), || BindingTarget::simple("nav.today")),
-                menu_item(t!("menu.outline.calendar"), Some("calendar"), || BindingTarget::simple("nav.calendar")),
+                menu_item("menu.outline.collapse", t!("menu.outline.collapse"), Some("collapse"), || {
+                    BindingTarget::simple("outline.collapse")
+                }),
+                menu_item("menu.outline.expand", t!("menu.outline.expand"), Some("expand"), || BindingTarget::simple("outline.expand")),
+                menu_item("menu.outline.zoom_in", t!("menu.outline.zoom_in"), Some("zoom-in"), || BindingTarget::simple("nav.zoom_in")),
+                menu_item("menu.outline.zoom_out", t!("menu.outline.zoom_out"), Some("zoom-out"), || BindingTarget::simple("nav.zoom_out")),
+                menu_item("menu.outline.home", t!("menu.outline.home"), Some("home-page"), || BindingTarget::simple("nav.zoom_home")),
+                menu_item("menu.outline.scroll_top", t!("menu.outline.scroll_top"), Some("scroll-top"), || {
+                    BindingTarget::simple("nav.scroll_top")
+                }),
+                menu_item("menu.outline.scroll_bottom", t!("menu.outline.scroll_bottom"), Some("scroll-bottom"), || {
+                    BindingTarget::simple("nav.scroll_bottom")
+                }),
+                menu_item("menu.outline.jump", t!("menu.outline.jump"), Some("jump"), || BindingTarget::simple("nav.jump")),
+                menu_item("menu.outline.star", t!("menu.outline.star"), Some("star"), || BindingTarget::simple("nav.star")),
+                menu_item("menu.outline.today", t!("menu.outline.today"), Some("today"), || BindingTarget::simple("nav.today")),
+                menu_item("menu.outline.calendar", t!("menu.outline.calendar"), Some("calendar"), || BindingTarget::simple("nav.calendar")),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.outline.expand_all"), Some("expand-all"), || BindingTarget::simple("outline.expand_all")),
-                menu_item(t!("menu.outline.level_1"), Some("level-1"), || expand_level_target(1)),
-                menu_item(t!("menu.outline.level_2"), Some("level-2"), || expand_level_target(2)),
-                menu_item(t!("menu.outline.level_3"), Some("level-3"), || expand_level_target(3)),
-                menu_item(t!("menu.outline.level_4"), Some("level-4"), || expand_level_target(4)),
+                menu_item("menu.outline.expand_all", t!("menu.outline.expand_all"), Some("expand-all"), || {
+                    BindingTarget::simple("outline.expand_all")
+                }),
+                menu_item("menu.outline.level_1", t!("menu.outline.level_1"), Some("level-1"), || expand_level_target(1)),
+                menu_item("menu.outline.level_2", t!("menu.outline.level_2"), Some("level-2"), || expand_level_target(2)),
+                menu_item("menu.outline.level_3", t!("menu.outline.level_3"), Some("level-3"), || expand_level_target(3)),
+                menu_item("menu.outline.level_4", t!("menu.outline.level_4"), Some("level-4"), || expand_level_target(4)),
                 AppMenuItem::Separator,
-                menu_item(t!("menu.outline.toggle_completed"), Some("toggle-completed"), || {
+                menu_item("menu.outline.toggle_completed", t!("menu.outline.toggle_completed"), Some("toggle-completed"), || {
                     BindingTarget::simple("outline.toggle_completed")
                 }),
-                menu_item(t!("menu.outline.content_width"), Some("content-width"), || BindingTarget::simple("outline.content_width")),
-                menu_item(t!("menu.outline.typewriter_mode"), Some("typewriter-mode"), || BindingTarget::simple("outline.typewriter_mode")),
-                menu_item(t!("menu.outline.reading_mode"), Some("reading-mode"), || BindingTarget::simple("outline.reading_mode")),
-                menu_item(t!("menu.outline.sidebar"), Some("sidebar"), || BindingTarget::simple("nav.toggle_sidebar")),
+                menu_item("menu.outline.content_width", t!("menu.outline.content_width"), Some("content-width"), || {
+                    BindingTarget::simple("outline.content_width")
+                }),
+                menu_item("menu.outline.typewriter_mode", t!("menu.outline.typewriter_mode"), Some("typewriter-mode"), || {
+                    BindingTarget::simple("outline.typewriter_mode")
+                }),
+                menu_item("menu.outline.reading_mode", t!("menu.outline.reading_mode"), Some("reading-mode"), || {
+                    BindingTarget::simple("outline.reading_mode")
+                }),
+                menu_item("menu.outline.sidebar", t!("menu.outline.sidebar"), Some("sidebar"), || {
+                    BindingTarget::simple("nav.toggle_sidebar")
+                }),
             ],
         },
-        AppMenu { name: t!("menu.help.title"), items: help_items },
+        AppMenu { name: t!("menu.help.title"), name_key: Some("menu.help.title"), items: help_items },
     ]);
     menus
 }

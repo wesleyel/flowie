@@ -109,6 +109,7 @@
       - Right-click any bullet and choose Save as Template, then type / to insert it anywhere (supports `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, `{{weekday}}`)
       - [ ] Press {{key:star}} to star a page; this tutorial is starred
     - ## Finding things {{collapsed}}
+      - [ ] Press {{key:command-palette}} (or type `>` in {{key:jump}}) to search and run any command
       - [ ] In {{key:jump}}, type a name that doesn't exist yet to create a new page on Home
       - [ ] While searching, press {{key:next-match}} / {{key:prev-match}} for the next / previous match, or click a result's chevron to peek at its children inline
       - Search filters: "exact phrase", -exclude, #tag, @person, is:todo, is:open, is:done, is:heading, has:note, changed:7d, date:today, before:2026-12-01, after:today

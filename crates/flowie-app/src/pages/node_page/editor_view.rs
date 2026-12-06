@@ -7,14 +7,14 @@ use flowie_doc::utf16::{from_utf16, to_utf16};
 use flowie_math::math;
 use gpui::{
     canvas, div, fill, point, prelude::*, px, AnyElement, App, Bounds, ClipboardItem, Context, EntityInputHandler, FontWeight, Hsla,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, StyledText, TextRun, UTF16Selection, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, TextRun, UTF16Selection, Window,
 };
 
 use crate::i18n::t;
 use crate::pages::{note_metrics, row_metrics_with, PageEvent};
 use crate::platform;
-use crate::text::editor::{caret_index_for_position, paint_selection};
-use crate::text::rich::{self, Click, EditMap, Piece, Style};
+use crate::text::editor::{caret_index_for_position, paint_selection, PilledText};
+use crate::text::rich::{self, Click, EditMap, Piece, PillSpan, Style};
 use crate::ui::theme::ActiveTheme;
 
 use super::popover::PopoverKind;
@@ -67,14 +67,16 @@ impl NodePage {
         let editing_sel = self.edit.as_ref().filter(|e| e.target == target).map(|e| e.sel.clone());
         let terms = self.highlight_terms.clone();
         let code = !note && kind == BlockKind::Code;
-        let style = Style { theme: &theme, font, color, completed: completed && !note, highlights: &terms, code };
+        let today = (!note && kind == BlockKind::Todo && !completed).then(flowie_core::search::today);
+        let style =
+            Style { theme: &theme, font, color, completed: completed && !note, highlights: &terms, code, overdue_before: today.as_deref() };
 
         if let Some(sel) = editing_sel {
-            let rich::EditView { text, runs, map, formulas } = rich::build_edit(&raw, &sel, &style);
+            let rich::EditView { text, runs, pills, map, formulas } = rich::build_edit(&raw, &sel, &style);
             if let Some(e) = self.edit.as_mut() {
                 e.cached_map = Some((revision, sel, code, map.clone()));
             }
-            let editor = self.editor_element(text, runs, map, theme.colors.caret, theme.colors.selection, cx);
+            let editor = self.editor_element(text, runs, pills, map, theme.colors.caret, theme.colors.selection, cx);
             let preview = (!formulas.is_empty()).then(|| {
                 div()
                     .mt(px(2.))
@@ -101,7 +103,7 @@ impl NodePage {
         let raw_len = raw.len();
 
         if !has_math {
-            let Some(Piece::Text { text, runs, clicks, .. }) = pieces.into_iter().next() else {
+            let Some(Piece::Text { text, runs, clicks, pills, .. }) = pieces.into_iter().next() else {
                 return div()
                     .w_full()
                     .h(px(if note { 0. } else { line_h }))
@@ -115,7 +117,7 @@ impl NodePage {
                     .into_any_element();
             };
             debug_assert_eq!(text.len(), folded.display_len());
-            let styled = StyledText::new(text).with_runs(runs);
+            let styled = PilledText::new(text, runs, pills, theme.radius.sm);
             let layout = styled.layout().clone();
             let hover = (layout.clone(), clicks.clone());
             return div()
@@ -162,13 +164,23 @@ impl NodePage {
         let base_from_bottom = (line_h_px - ref_line.ascent - ref_line.descent) / 2. + ref_line.descent;
         let mfs = font_size * MATH_SCALE;
         enum ResolvedPiece {
-            Text { text: String, runs: Vec<TextRun>, map: Vec<(usize, usize, usize)>, clicks: Vec<(Range<usize>, Click)> },
-            Math { source: gpui::SharedString, display: bool, laid: Result<std::sync::Arc<flowie_math::MathLayout>, String> },
+            Text {
+                text: String,
+                runs: Vec<TextRun>,
+                map: Vec<(usize, usize, usize)>,
+                clicks: Vec<(Range<usize>, Click)>,
+                pills: Vec<PillSpan>,
+            },
+            Math {
+                source: gpui::SharedString,
+                display: bool,
+                laid: Result<std::sync::Arc<flowie_math::MathLayout>, String>,
+            },
         }
         let resolved: Vec<ResolvedPiece> = pieces
             .into_iter()
             .map(|p| match p {
-                Piece::Text { text, runs, map, clicks } => ResolvedPiece::Text { text, runs, map, clicks },
+                Piece::Text { text, runs, map, clicks, pills } => ResolvedPiece::Text { text, runs, map, clicks, pills },
                 Piece::Math { source, display } => {
                     let laid = flowie_math::layout(&source, display);
                     ResolvedPiece::Math { source, display, laid }
@@ -186,14 +198,15 @@ impl NodePage {
         let mut children: Vec<AnyElement> = Vec::new();
         for piece in resolved {
             match piece {
-                ResolvedPiece::Text { text, runs, map, clicks } => {
+                ResolvedPiece::Text { text, runs, map, clicks, pills } => {
                     let map = std::rc::Rc::new(map);
                     let clicks = std::rc::Rc::new(clicks);
                     for tok in rich::tokens(&text) {
                         let t_str = text[tok.clone()].to_string();
                         let start = tok.start;
-                        let r = rich::slice_runs(&runs, tok);
-                        let styled = StyledText::new(t_str).with_runs(r);
+                        let r = rich::slice_runs(&runs, tok.clone());
+                        let p = rich::slice_pills(&pills, tok);
+                        let styled = PilledText::new(t_str, r, p, theme.radius.sm);
                         let layout = styled.layout().clone();
                         let (map, clicks, folded) = (map.clone(), clicks.clone(), folded.clone());
                         let hover = (layout.clone(), clicks.clone());
@@ -397,13 +410,14 @@ impl NodePage {
         &self,
         text: String,
         runs: Vec<TextRun>,
+        pills: Vec<PillSpan>,
         map: EditMap,
         caret_color: Hsla,
         sel_color: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(edit) = self.edit.as_ref() else { return div().into_any_element() };
-        let (shown, runs) = if text.is_empty() {
+        let (shown, runs, pills) = if text.is_empty() {
             let mut run = runs.first().cloned().unwrap_or_else(|| TextRun {
                 len: 0,
                 font: gpui::font(cx.theme().fonts.content),
@@ -413,11 +427,11 @@ impl NodePage {
                 strikethrough: None,
             });
             run.len = " ".len();
-            (" ".to_string(), vec![run])
+            (" ".to_string(), vec![run], Vec::new())
         } else {
-            (text.clone(), runs)
+            (text.clone(), runs, pills)
         };
-        let styled = StyledText::new(shown).with_runs(runs);
+        let styled = PilledText::new(shown, runs, pills, cx.theme().radius.sm);
         let layout = styled.layout().clone();
         let sel = map.to_display(edit.sel.start)..map.to_display(edit.sel.end);
         let caret = map.to_display(edit.caret());

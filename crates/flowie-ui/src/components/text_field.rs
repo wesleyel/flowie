@@ -9,7 +9,7 @@ use std::ops::Range;
 use gpui::{
     canvas, div, fill, point, prelude::*, px, size, AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, SharedString, StyledText, TextLayout, TextRun, UTF16Selection, Window,
+    Point, SharedString, TextLayout, TextRun, UTF16Selection, Window,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -504,10 +504,11 @@ impl TextField {
         }
 
         let font = window.text_style().font();
-        let (shown, runs) = if self.text.is_empty() {
+        let (shown, runs, pills) = if self.text.is_empty() {
             (
                 " ".to_string(),
                 vec![TextRun { len: 1, font, color: theme.colors.caret, background_color: None, underline: None, strikethrough: None }],
+                Vec::new(),
             )
         } else if self.rich {
             let style = crate::text::rich::Style {
@@ -517,9 +518,10 @@ impl TextField {
                 completed: false,
                 highlights: &[],
                 code: false,
+                overdue_before: None,
             };
             match crate::text::rich::build(&self.text, true, &style).into_iter().next() {
-                Some(crate::text::rich::Piece::Text { text, runs, .. }) if text.len() == self.text.len() => (text, runs),
+                Some(crate::text::rich::Piece::Text { text, runs, pills, .. }) if text.len() == self.text.len() => (text, runs, pills),
                 _ => (
                     self.text.clone(),
                     vec![TextRun {
@@ -530,6 +532,7 @@ impl TextField {
                         underline: None,
                         strikethrough: None,
                     }],
+                    Vec::new(),
                 ),
             }
         } else {
@@ -543,9 +546,10 @@ impl TextField {
                     underline: None,
                     strikethrough: None,
                 }],
+                Vec::new(),
             )
         };
-        let styled = StyledText::new(shown).with_runs(runs);
+        let styled = crate::text::editor::PilledText::new(shown, runs, pills, theme.radius.sm);
         let layout = styled.layout().clone();
         let sel = self.sel.clone();
         let caret = self.caret();

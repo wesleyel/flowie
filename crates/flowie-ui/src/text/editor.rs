@@ -1,6 +1,11 @@
 //! Pure text layout & selection geometry helpers used by rich node editors and `TextField`.
 
-use gpui::{fill, point, px, Bounds, Hsla, Pixels, Point, TextLayout, Window};
+use gpui::{
+    fill, point, px, size, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point,
+    SharedString, StyledText, TextLayout, TextRun, Window,
+};
+
+use crate::text::rich::PillSpan;
 
 /// Start or end byte offset of the `\n`-delimited logical line containing `caret`.
 pub fn logical_line_edge(text: &str, caret: usize, forward: bool) -> usize {
@@ -93,6 +98,109 @@ pub fn paint_selection(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, bounds: B
         window.paint_quad(fill(Bounds::from_corners(point(bounds.left(), a.y + lh), point(bounds.right(), b.y)), color));
     }
     window.paint_quad(fill(Bounds::from_corners(point(bounds.left(), b.y), point(b.x, b.y + lh)), color));
+}
+
+/// Paint rounded pill underlays behind inline tags, mentions, and dates without
+/// changing glyph advances (`±1.5px` horizontal bleed, `2px` vertical inset).
+pub fn paint_pills(layout: &TextLayout, pills: &[PillSpan], radius: Pixels, window: &mut Window) {
+    if pills.is_empty() {
+        return;
+    }
+    let bounds = layout.bounds();
+    let lh = layout.line_height();
+    let pill_h = (lh - px(4.)).max(px(1.));
+    let mut logical_start = 0usize;
+    let mut y = bounds.origin.y;
+    for line in layout.line_layouts() {
+        let mut sub_start = 0usize;
+        let sub_ends = line.wrap_boundaries().iter().map(|wb| line.runs()[wb.run_ix].glyphs[wb.glyph_ix].index).chain([line.len()]);
+        for sub_end in sub_ends {
+            let abs_start = logical_start + sub_start;
+            let abs_end = logical_start + sub_end;
+            for pill in pills {
+                let s = pill.disp_range.start.max(abs_start);
+                let e = pill.disp_range.end.min(abs_end);
+                if s < e {
+                    let line_x0 = line.unwrapped_layout.x_for_index(sub_start);
+                    let x0 = bounds.origin.x + line.unwrapped_layout.x_for_index(s - logical_start) - line_x0;
+                    let x1 = bounds.origin.x + line.unwrapped_layout.x_for_index(e - logical_start) - line_x0;
+                    if x1 > x0 {
+                        let quad = Bounds::new(point(x0 - px(1.5), y + px(2.)), size(x1 - x0 + px(3.), pill_h));
+                        window.paint_quad(fill(quad, pill.bg).corner_radii(radius));
+                    }
+                }
+            }
+            sub_start = sub_end;
+            y += lh;
+        }
+        logical_start += line.len() + 1;
+    }
+}
+
+/// `StyledText` wrapper that paints rounded `PillSpan` underlays before glyph ink.
+pub struct PilledText {
+    styled: StyledText,
+    pills: Vec<PillSpan>,
+    radius: Pixels,
+}
+
+impl PilledText {
+    pub fn new(text: impl Into<SharedString>, runs: Vec<TextRun>, pills: Vec<PillSpan>, radius: Pixels) -> Self {
+        Self { styled: StyledText::new(text).with_runs(runs), pills, radius }
+    }
+
+    pub fn layout(&self) -> &TextLayout {
+        self.styled.layout()
+    }
+}
+
+impl Element for PilledText {
+    type RequestLayoutState = <StyledText as Element>::RequestLayoutState;
+    type PrepaintState = <StyledText as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.styled.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.styled.prepaint(id, inspector_id, bounds, request_layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        paint_pills(self.styled.layout(), &self.pills, self.radius, window);
+        self.styled.paint(id, inspector_id, bounds, request_layout, prepaint, window, cx);
+    }
 }
 
 #[cfg(test)]

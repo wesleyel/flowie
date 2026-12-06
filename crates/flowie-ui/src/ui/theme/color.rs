@@ -164,6 +164,7 @@ color_tokens! {
     Outline quote_bar = |c, dark| c.text.opacity(if dark { 0.24 } else { 0.18 });
     Outline date = |c, dark| if dark { hex(0x5eead4) } else { hex(0x0f766e) };
     Outline date_bg = |c, dark| over(c.bg, c.date.opacity(if dark { 0.16 } else { 0.1 }));
+    Outline date_overdue_bg = |c, dark| over(c.bg, c.danger.opacity(if dark { 0.16 } else { 0.10 }));
     Outline star = |c, dark| if dark { c.yellow } else { hex(0xf4b400) };
     /// Highlighted text (`==mark==`).
     Outline mark = |c, dark| if dark { hsla(50. / 360., 0.9, 0.5, 0.35) } else { hsla(50. / 360., 1.0, 0.6, 0.45) };

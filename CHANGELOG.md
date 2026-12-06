@@ -21,6 +21,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Quick jump and search**: accelerates tree traversal and case-insensitive matching so finding pages and bullets across hundreds of thousands of items responds faster.
 - **Bulk fold and active search edits**: folds and unfolds hundreds of thousands of items without cloning node records and updates active search results incrementally when inserting, indenting, or deleting bullets.
 - **Inline completion**: caches tag, mention, and page-title completion indices incrementally so `#`, `@`, and `[[` menus open without rescanning large outlines on every keystroke.
+- **Tag and date pills**: `#tags`, `@mentions`, and ISO dates (`YYYY-MM-DD`) render with rounded pill backgrounds without shifting character widths when editing, and past dates on open to-dos highlight as overdue.
 
 ### Fixed
 

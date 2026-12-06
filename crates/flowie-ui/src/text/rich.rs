@@ -18,6 +18,12 @@ pub enum Click {
     Date(String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PillSpan {
+    pub disp_range: Range<usize>,
+    pub bg: Hsla,
+}
+
 /// A piece of displayed content.
 pub enum Piece {
     Text {
@@ -26,6 +32,7 @@ pub enum Piece {
         /// (display offset, raw offset, len) for mapping clicks back to the raw text.
         map: Vec<(usize, usize, usize)>,
         clicks: Vec<(Range<usize>, Click)>,
+        pills: Vec<PillSpan>,
     },
     Math {
         source: SharedString,
@@ -41,6 +48,8 @@ pub struct Style<'a> {
     pub highlights: &'a [String],
     /// Code blocks: no markup, monospace.
     pub code: bool,
+    /// ISO date (`YYYY-MM-DD`, e.g. today): dates strictly before it highlight as overdue.
+    pub overdue_before: Option<&'a str>,
 }
 
 fn code_font(theme: &Theme) -> Font {
@@ -65,11 +74,12 @@ struct Builder<'a> {
     runs: Vec<TextRun>,
     map: Vec<(usize, usize, usize)>,
     clicks: Vec<(Range<usize>, Click)>,
+    pills: Vec<PillSpan>,
 }
 
 impl<'a> Builder<'a> {
     /// Append raw[range] with the given run template, split at search hits.
-    fn push(&mut self, range: Range<usize>, template: &TextRun, click: Option<Click>) {
+    fn push(&mut self, range: Range<usize>, template: &TextRun, click: Option<Click>, pill_bg: Option<Hsla>) {
         if range.is_empty() {
             return;
         }
@@ -96,6 +106,14 @@ impl<'a> Builder<'a> {
             run.len = e - s;
             if hit {
                 run.background_color = Some(self.style.theme.colors.search_hit);
+            } else if let Some(bg) = pill_bg {
+                let ds = disp_start + (s - range.start);
+                let de = disp_start + (e - range.start);
+                if let Some(last) = self.pills.last_mut().filter(|p| p.disp_range.end == ds && p.bg == bg) {
+                    last.disp_range.end = de;
+                } else {
+                    self.pills.push(PillSpan { disp_range: ds..de, bg });
+                }
             }
             self.runs.push(run);
         }
@@ -108,6 +126,7 @@ impl<'a> Builder<'a> {
                 runs: std::mem::take(&mut self.runs),
                 map: std::mem::take(&mut self.map),
                 clicks: std::mem::take(&mut self.clicks),
+                pills: std::mem::take(&mut self.pills),
             });
         }
     }
@@ -394,6 +413,7 @@ pub fn build_display(raw: &str, style: &Style) -> (Vec<Piece>, EditMap) {
 pub struct EditView {
     pub text: String,
     pub runs: Vec<TextRun>,
+    pub pills: Vec<PillSpan>,
     /// How `text` maps to the raw text; the same as `EditMap::for_selection`.
     pub map: EditMap,
     /// Each `$…$` / `$$…$$` formula's source and whether it is display math.
@@ -415,12 +435,12 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
         .collect();
     let pieces = build_runs(raw, true, parsed.runs, &folding.hidden, style);
     let map = if style.code { EditMap::new(raw, true) } else { EditMap::from_folding(raw, folding) };
-    let (text, runs) = match pieces.into_iter().next() {
-        Some(Piece::Text { text, runs, .. }) => (text, runs),
-        _ => (String::new(), Vec::new()),
+    let (text, runs, pills) = match pieces.into_iter().next() {
+        Some(Piece::Text { text, runs, pills, .. }) => (text, runs, pills),
+        _ => (String::new(), Vec::new(), Vec::new()),
     };
     debug_assert_eq!(text.len(), map.display_len(), "edit text and its map disagree for {raw:?}");
-    EditView { text, runs, map, formulas }
+    EditView { text, runs, pills, map, formulas }
 }
 
 fn build_with(raw: &str, edit: bool, mode: FoldMode<'_>, style: &Style) -> Vec<Piece> {
@@ -441,6 +461,7 @@ fn build_runs(raw: &str, edit: bool, runs: Vec<markup::Run>, hidden: &[Range<usi
         runs: Vec::new(),
         map: Vec::new(),
         clicks: Vec::new(),
+        pills: Vec::new(),
     };
     if style.code {
         let mut t = template(
@@ -456,35 +477,35 @@ fn build_runs(raw: &str, edit: bool, runs: Vec<markup::Run>, hidden: &[Range<usi
             },
         );
         t.font = code_font(style.theme);
-        b.push(0..raw.len(), &t, None);
+        b.push(0..raw.len(), &t, None, None);
         b.flush_text();
         if b.pieces.is_empty() && edit {
-            b.pieces.push(Piece::Text { text: String::new(), runs: Vec::new(), map: Vec::new(), clicks: Vec::new() });
+            b.pieces.push(Piece::Text { text: String::new(), runs: Vec::new(), map: Vec::new(), clicks: Vec::new(), pills: Vec::new() });
         }
         return b.pieces;
     }
     for run in runs {
         let mut t = template(style, &run);
         match &run.kind {
-            Kind::Text => b.push(run.range, &t, None),
+            Kind::Text => b.push(run.range, &t, None, None),
             Kind::Marker => {
                 if !hides(hidden, &run.range) {
                     if edit {
                         t.color = theme.colors.marker;
                     }
-                    b.push(run.range, &t, None);
+                    b.push(run.range, &t, None, None);
                 }
             }
             Kind::Code => {
                 t.font = inline_code_font(style.theme);
                 t.background_color = Some(theme.colors.code_bg);
-                b.push(run.range, &t, None);
+                b.push(run.range, &t, None, None);
             }
             Kind::Math { source, display } => {
                 if edit {
                     t.font = code_font(style.theme);
                     t.color = theme.colors.accent;
-                    b.push(run.range.clone(), &t, None);
+                    b.push(run.range.clone(), &t, None, None);
                 } else {
                     b.flush_text();
                     b.pieces.push(Piece::Math { source: raw[source.clone()].to_string().into(), display: *display });
@@ -505,25 +526,27 @@ fn build_runs(raw: &str, edit: bool, runs: Vec<markup::Run>, hidden: &[Range<usi
                     Some(id) => Click::Node(id),
                     None => Click::Link(url.clone()),
                 };
-                b.push(run.range, &t, Some(click));
+                b.push(run.range, &t, Some(click), None);
             }
             Kind::Date => {
-                t.color = theme.colors.date;
-                t.background_color = Some(theme.colors.date_bg);
-                let d = raw[run.range.clone()].to_string();
-                b.push(run.range, &t, Some(Click::Date(d)));
+                let d = &raw[run.range.clone()];
+                let overdue = style.overdue_before.is_some_and(|today| d < today);
+                t.color = if overdue { theme.colors.danger } else { theme.colors.date };
+                t.background_color = None;
+                let bg = if overdue { theme.colors.date_overdue_bg } else { theme.colors.date_bg };
+                b.push(run.range.clone(), &t, Some(Click::Date(d.to_string())), Some(bg));
             }
             Kind::Tag | Kind::Mention => {
                 t.color = theme.colors.tag;
-                t.background_color = Some(theme.colors.tag_bg);
+                t.background_color = None;
                 let tag = raw[run.range.clone()].to_string();
-                b.push(run.range, &t, Some(Click::Tag(tag)));
+                b.push(run.range, &t, Some(Click::Tag(tag)), Some(theme.colors.tag_bg));
             }
         }
     }
     b.flush_text();
     if edit && b.pieces.is_empty() {
-        b.pieces.push(Piece::Text { text: String::new(), runs: Vec::new(), map: Vec::new(), clicks: Vec::new() });
+        b.pieces.push(Piece::Text { text: String::new(), runs: Vec::new(), map: Vec::new(), clicks: Vec::new(), pills: Vec::new() });
     }
     b.pieces
 }
@@ -583,6 +606,18 @@ pub fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
         }
     }
     out
+}
+
+/// Slice pill spans to a sub-range of their display text, rebasing offsets to `0`.
+pub fn slice_pills(pills: &[PillSpan], range: Range<usize>) -> Vec<PillSpan> {
+    pills
+        .iter()
+        .filter_map(|p| {
+            let a = p.disp_range.start.max(range.start);
+            let b = p.disp_range.end.min(range.end);
+            (a < b).then(|| PillSpan { disp_range: (a - range.start)..(b - range.start), bg: p.bg })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -659,6 +694,7 @@ mod tests {
             completed: false,
             highlights: &[],
             code: false,
+            overdue_before: None,
         };
         let view = build_edit(raw, &sel, &style);
         assert_eq!(view.runs.iter().map(|r| r.len).sum::<usize>(), view.text.len());
@@ -785,6 +821,7 @@ mod tests {
             completed: false,
             highlights: &[],
             code: false,
+            overdue_before: None,
         };
         for raw in &raws {
             let (pieces, folded) = build_display(raw, &style);
@@ -827,5 +864,51 @@ mod tests {
         assert_eq!(m.snap_word(1, true), 5);
         assert_eq!(m.snap_word(9, false), 8);
         assert_eq!(m.snap_word(5, false), 5);
+    }
+
+    #[test]
+    fn tag_and_date_pills_highlight_overdue_todos_and_yield_to_search_hits() {
+        let theme = Theme::light();
+        let raw = "due 2026-12-06 today 2026-12-07 later 2026-12-08 #work @sam";
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: Some("2026-12-07"),
+        };
+        let (pieces, _) = build_display(raw, &style);
+        let Some(Piece::Text { text, runs, pills, .. }) = pieces.into_iter().next() else { panic!("expected text") };
+        assert_eq!(text, raw, "pills never insert characters or shift glyph offsets");
+        assert!(runs.iter().all(|r| r.background_color.is_none()), "tags and dates use PillSpan instead of flat TextRun backgrounds");
+
+        assert_eq!(
+            pills,
+            vec![
+                PillSpan { disp_range: 4..14, bg: theme.colors.date_overdue_bg },
+                PillSpan { disp_range: 21..31, bg: theme.colors.date_bg },
+                PillSpan { disp_range: 38..48, bg: theme.colors.date_bg },
+                PillSpan { disp_range: 49..54, bg: theme.colors.tag_bg },
+                PillSpan { disp_range: 55..59, bg: theme.colors.tag_bg },
+            ]
+        );
+        assert_eq!(runs[1].color, theme.colors.danger);
+        assert_eq!(runs[3].color, theme.colors.date);
+        assert_eq!(runs[5].color, theme.colors.date);
+
+        // Search hit takes precedence over pill background on the matched span.
+        let hit_terms = vec!["2026-12-06".to_string()];
+        let hit_style = Style { highlights: &hit_terms, ..style };
+        let edit = build_edit(raw, &(0..0), &hit_style);
+        assert_eq!(edit.pills[0], PillSpan { disp_range: 21..31, bg: theme.colors.date_bg });
+        assert!(edit.runs.iter().any(|r| r.background_color == Some(theme.colors.search_hit)));
+
+        // Slicing pills to a token rebases offsets cleanly.
+        assert_eq!(
+            slice_pills(&pills, 48..60),
+            vec![PillSpan { disp_range: 1..6, bg: theme.colors.tag_bg }, PillSpan { disp_range: 7..11, bg: theme.colors.tag_bg },]
+        );
     }
 }

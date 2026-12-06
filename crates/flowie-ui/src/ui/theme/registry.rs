@@ -391,6 +391,15 @@ mod tests {
                 }
             }
             assert!(contrast(c.on_accent, c.accent) >= 7., "{id}: on_accent");
+            for (label, fg, pill_bg) in [
+                ("tag/tag_bg", c.tag, c.tag_bg),
+                ("date/date_bg", c.date, c.date_bg),
+                ("danger/date_overdue_bg", c.danger, c.date_overdue_bg),
+            ] {
+                let bg = super::super::color::over(c.bg, pill_bg);
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 7., "{id}: {label} is {ratio:.2}:1");
+            }
         }
     }
 

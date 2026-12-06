@@ -9,9 +9,14 @@ use super::{BlockSel, Edit, NodePage, Target};
 
 impl NodePage {
     pub fn show_levels(&mut self, levels: usize, cx: &mut Context<Self>) {
-        let tree = &self.session.read(cx).ws.tree;
-        let roots = tree.children(tree.source(self.zoom)).to_vec();
-        self.show_subtree_levels(&roots, levels, cx);
+        let before = self.caret();
+        let zoom = self.zoom;
+        if self.session.update(cx, |s, _| s.ws.tree.expand_to_level(zoom, levels)) {
+            self.commit_structure(before, false, cx);
+            if self.editing_node().is_some_and(|id| id != self.zoom && self.row_index(id).is_none()) {
+                self.set_edit_only(None, cx);
+            }
+        }
     }
 
     pub fn show_subtree_levels(&mut self, roots: &[NodeId], levels: usize, cx: &mut Context<Self>) {

@@ -157,13 +157,18 @@ pub enum Edit {
     Create { parent: NodeId },
     /// The record was removed for good, as it was then.
     Remove(Box<Node>),
+    /// Collapsed flag changed in place without allocating a `Patch`.
+    Fold { before: bool, after: bool },
     /// One field changed.
     Set(Box<Patch>),
 }
 
 impl Edit {
     pub fn set(before: Value, after: Value) -> Edit {
-        Edit::Set(Box::new(Patch { before, after }))
+        match (&before, &after) {
+            (Value::Collapsed(b), Value::Collapsed(a)) => Edit::Fold { before: *b, after: *a },
+            _ => Edit::Set(Box::new(Patch { before, after })),
+        }
     }
 }
 
@@ -189,6 +194,7 @@ impl Change {
     /// The field this sets, if it sets one.
     pub fn field(&self) -> Option<Field> {
         match &self.edit {
+            Edit::Fold { .. } => Some(Field::Collapsed),
             Edit::Set(patch) => Some(patch.after.field()),
             _ => None,
         }
@@ -199,6 +205,7 @@ impl Change {
         match &self.edit {
             Edit::Create { parent } => vec![*parent],
             Edit::Remove(n) => vec![n.parent],
+            Edit::Fold { .. } => Vec::new(),
             Edit::Set(patch) => [patch.before.parent(), patch.after.parent()].into_iter().flatten().collect(),
         }
     }

@@ -11,7 +11,7 @@ use rusqlite::{params, Connection};
 use super::imports::save_import_state;
 use super::{write_batch, write_import_batch, write_pref, write_sync, ImportState, SyncWrite, LOCAL_META, PREFS};
 use crate::hlc::{Hlc, REMOVED};
-use crate::tree::{Dirty, Node, NodeId};
+use crate::tree::{Dirty, Node, NodeId, NodeIdMap};
 
 enum Msg {
     Write(Dirty),
@@ -361,19 +361,29 @@ fn flush_all(
 /// that weren't undone, and the outbox bits of every change.
 #[derive(Default)]
 struct Pending {
-    up: std::collections::HashMap<NodeId, Node>,
-    removed: std::collections::HashMap<NodeId, Hlc>,
-    unsent: std::collections::HashMap<NodeId, u16>,
+    up: NodeIdMap<Node>,
+    collapsed: NodeIdMap<bool>,
+    removed: NodeIdMap<Hlc>,
+    unsent: NodeIdMap<u16>,
 }
 
 impl Pending {
     fn add(&mut self, dirty: Dirty) {
         for n in dirty.upserts {
             self.removed.remove(&n.id);
+            self.collapsed.remove(&n.id);
             self.up.insert(n.id, n);
+        }
+        for (id, c) in dirty.collapsed {
+            if let Some(n) = self.up.get_mut(&id) {
+                n.collapsed = c;
+            } else if !self.removed.contains_key(&id) {
+                self.collapsed.insert(id, c);
+            }
         }
         for (id, at) in dirty.removed {
             self.up.remove(&id);
+            self.collapsed.remove(&id);
             self.removed.insert(id, at);
         }
         for (id, mask) in dirty.unsent {
@@ -383,12 +393,13 @@ impl Pending {
     }
 
     fn is_empty(&self) -> bool {
-        self.up.is_empty() && self.removed.is_empty() && self.unsent.is_empty()
+        self.up.is_empty() && self.collapsed.is_empty() && self.removed.is_empty() && self.unsent.is_empty()
     }
 
     fn snapshot(&self) -> Dirty {
         Dirty {
             upserts: self.up.values().cloned().collect(),
+            collapsed: self.collapsed.iter().map(|(id, c)| (*id, *c)).collect(),
             removed: self.removed.iter().map(|(id, at)| (*id, *at)).collect(),
             unsent: self.unsent.iter().map(|(id, m)| (*id, *m)).collect(),
         }
@@ -398,6 +409,7 @@ impl Pending {
         let pending = std::mem::take(self);
         Dirty {
             upserts: pending.up.into_values().collect(),
+            collapsed: pending.collapsed.into_iter().collect(),
             removed: pending.removed.into_iter().collect(),
             unsent: pending.unsent.into_iter().collect(),
         }
@@ -425,6 +437,29 @@ mod tests {
         assert_eq!(merge_mask(text, pos), text | pos);
         assert_eq!(merge_mask(text | pos, REMOVED), REMOVED);
         assert_eq!(merge_mask(REMOVED, text), text, "written again after the removal");
+    }
+
+    #[test]
+    fn pending_coalesces_upserts_collapsed_and_removals_in_causal_order() {
+        let (a, b, c) = (NodeId(1), NodeId(2), NodeId(3));
+        let mut pending = Pending::default();
+        // Upsert then fold updates the queued upsert in place.
+        pending.add(Dirty { upserts: vec![Node::new(a, ROOT, "a0".into())], ..Dirty::default() });
+        pending.add(Dirty { collapsed: vec![(a, true), (b, true), (c, true)], ..Dirty::default() });
+        // Fold then upsert drops the separate collapsed entry in favor of the full node.
+        let mut b_node = Node::new(b, ROOT, "a1".into());
+        b_node.text = "updated".into();
+        b_node.collapsed = false;
+        pending.add(Dirty { upserts: vec![b_node], ..Dirty::default() });
+        // Fold then remove drops the collapsed entry.
+        let gone = Hlc { wall: 9, counter: 0, actor: 1 };
+        pending.add(Dirty { removed: vec![(c, gone)], ..Dirty::default() });
+
+        let out = pending.take();
+        assert!(out.collapsed.is_empty());
+        assert_eq!(out.removed, [(c, gone)]);
+        assert_eq!(out.upserts.iter().find(|n| n.id == a).map(|n| n.collapsed), Some(true));
+        assert_eq!(out.upserts.iter().find(|n| n.id == b).map(|n| (n.text.as_str(), n.collapsed)), Some(("updated", false)));
     }
     use crate::store::{load, load_prefs, open};
     use crate::ROOT;

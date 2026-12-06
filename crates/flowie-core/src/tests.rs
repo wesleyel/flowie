@@ -833,12 +833,15 @@ fn bulk_fold_updates_only_local_branch_flags() {
     assert!(!t.node(a).collapsed);
     assert!(!t.expand_subtrees_to_level(&[b], 1));
     let dirty = t.take_dirty();
-    assert_eq!(dirty.upserts.len(), 2);
+    assert!(dirty.upserts.is_empty(), "fold-only changes avoid cloning full Node upserts");
+    assert_eq!(dirty.collapsed.len(), 2);
     assert!(dirty.unsent.is_empty(), "folding is local to this device");
     let changes = t.take_journal();
     assert_eq!(changes.len(), 2);
     let redo = t.revert(&changes);
     assert!(!t.node(b).collapsed && !t.node(d).collapsed);
+    let undo_dirty = t.take_dirty();
+    assert!(undo_dirty.upserts.is_empty() && undo_dirty.collapsed.len() == 2);
     t.revert(&redo);
     assert!(t.node(b).collapsed && t.node(d).collapsed);
 }

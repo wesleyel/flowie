@@ -521,7 +521,7 @@ impl NodePage {
         cx.notify();
     }
 
-    fn filter_rows(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn filter_rows(&mut self, cx: &mut Context<Self>) {
         self.search_task = None;
         let opts = self.view_options(cx);
         let tree = &self.session.read(cx).ws.tree;

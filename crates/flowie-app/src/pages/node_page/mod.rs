@@ -22,7 +22,7 @@ mod tests;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use flowie_core::{io, Caret, DisplayRow, Node, NodeId, Row, ROOT};
+use flowie_core::{io, Caret, DisplayRow, Node, NodeId, NodeIdMap, Row, ROOT};
 use gpui::{
     canvas, div, list, prelude::*, px, AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, HitboxBehavior,
     KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, TextLayout,
@@ -98,7 +98,7 @@ pub struct NodePage {
     leaving_indices: Vec<usize>,
     /// Projected rows inside mirrors may share a source with an edited row.
     virtual_rows: Vec<NodeId>,
-    pub display_pos: HashMap<NodeId, usize>,
+    pub(crate) display_pos: display::DisplayPos,
     pub list: ListState,
     pub edit: Option<Edit>,
     pub block: Option<BlockSel>,
@@ -113,7 +113,7 @@ pub struct NodePage {
     pub inline: Option<Inline>,
     pub inline_entries_len: usize,
     pub popup_scroll: ScrollHandle,
-    pub ghosts: HashMap<NodeId, Node>,
+    pub ghosts: NodeIdMap<Node>,
     pub popover: PopoverState,
     pub popover_scroll: ScrollHandle,
     pub kill_buffer: String,
@@ -233,7 +233,7 @@ impl NodePage {
             display: Vec::new(),
             leaving_indices: Vec::new(),
             virtual_rows: Vec::new(),
-            display_pos: HashMap::new(),
+            display_pos: display::DisplayPos::default(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             edit: None,
             block: None,
@@ -248,7 +248,7 @@ impl NodePage {
             inline: None,
             inline_entries_len: 0,
             popup_scroll: ScrollHandle::new(),
-            ghosts: HashMap::new(),
+            ghosts: NodeIdMap::default(),
             popover: PopoverState::default(),
             popover_scroll: ScrollHandle::new(),
             kill_buffer: String::new(),
@@ -298,7 +298,12 @@ impl NodePage {
     }
 
     pub fn commit_structure(&mut self, before: Option<Caret>, keep_caret: bool, cx: &mut Context<Self>) {
-        let removed = self.session.update(cx, |s, _| s.ws.tree.journal_removed());
+        let (removed, search_changes) = self.session.update(cx, |s, _| {
+            let removed = s.ws.tree.journal_removed();
+            let search_changes = (!self.query.is_empty() && self.search_task.is_none() && s.ws.tree.journal().len() <= 32)
+                .then(|| s.ws.tree.journal().to_vec());
+            (removed, search_changes)
+        });
         for n in removed {
             self.ghosts.insert(n.id, n);
         }
@@ -308,7 +313,15 @@ impl NodePage {
         self.session.update(cx, |s, cx| {
             s.commit_edit(Some(origin), true, follow, cx, |ws| ws.commit_with_imports(before, after, None));
         });
-        self.refresh(true, cx);
+        if let Some(changes) = search_changes {
+            if !self.try_incremental_search_refresh(&changes, cx) {
+                self.refresh(true, cx);
+            }
+        } else if !self.query.is_empty() && self.search_task.is_some() {
+            self.filter_rows(cx);
+        } else {
+            self.refresh(true, cx);
+        }
         if follow {
             self.follow_edit();
         }

@@ -48,8 +48,14 @@ pub struct Tree {
     index: Index,
     /// Changes since the last `take_journal` (undo grouping).
     journal: Vec<Change>,
+    /// Whether `journal` may contain removals or Trash transitions (`journal_removed`).
+    journal_has_removals: bool,
+    /// Whether `journal` may have multiple changes to the same record (`history::compact`).
+    journal_needs_compact: bool,
     /// Node ids changed since the last `take_dirty` (persistence).
     dirty: NodeIdSet,
+    /// Nodes whose only unsaved change since `take_dirty` is `collapsed` (disjoint from `dirty`).
+    dirty_collapsed: NodeIdMap<bool>,
     /// Bumped on every mutation; lets views cache derived data.
     revision: u64,
     /// Virtual row id -> real node id (rows inside mirrors).
@@ -69,6 +75,8 @@ pub struct Tree {
 pub struct Dirty {
     /// Records to write as they are now.
     pub upserts: Vec<Node>,
+    /// Records whose only change is `collapsed`.
+    pub collapsed: Vec<(NodeId, bool)>,
     /// Records removed for good, with the clock of their removal.
     pub removed: Vec<(NodeId, Hlc)>,
     /// What sync has to send: the changed fields of each record (`hlc::Reg::bit`s), or
@@ -87,7 +95,7 @@ pub enum Remote {
 
 impl Dirty {
     pub fn is_empty(&self) -> bool {
-        self.upserts.is_empty() && self.removed.is_empty() && self.unsent.is_empty()
+        self.upserts.is_empty() && self.collapsed.is_empty() && self.removed.is_empty() && self.unsent.is_empty()
     }
 }
 
@@ -270,6 +278,7 @@ impl Tree {
                     self.purged.remove(&id);
                     self.sync_index(old.as_ref(), Some(&node));
                     self.nodes.insert(id, node);
+                    self.dirty_collapsed.remove(&id);
                     self.dirty.insert(id);
                     changed.push(id);
                 }
@@ -279,6 +288,7 @@ impl Tree {
                     new_tombstone |= self.purged.insert(id, at).is_none();
                     if let Some(old) = self.nodes.remove(&id) {
                         self.sync_index(Some(&old), None);
+                        self.dirty_collapsed.remove(&id);
                         self.dirty.insert(id);
                         changed.push(id);
                     }
@@ -299,6 +309,7 @@ impl Tree {
         let at = self.clock.tick(now_millis());
         self.purged.insert(id, at);
         self.unsent.insert(id, REMOVED);
+        self.dirty_collapsed.remove(&id);
         self.dirty.insert(id);
         Some(node)
     }
@@ -416,6 +427,7 @@ impl Tree {
             let list = self.index.children[&parent].clone();
             for (id, rank) in list.iter().zip(crate::rank::n_between(None, None, list.len())) {
                 self.nodes.get_mut(id).unwrap().rank = rank;
+                self.dirty_collapsed.remove(id);
                 self.dirty.insert(*id);
             }
         }
@@ -689,6 +701,18 @@ impl Tree {
         self.index.live.get(&id).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// The record of a known-real `id`, without virtual resolution.
+    #[inline]
+    pub(crate) fn node_real(&self, real: NodeId) -> &Node {
+        &self.nodes[&real]
+    }
+
+    /// Live children of a known-reachable real `id`.
+    #[inline]
+    pub(crate) fn children_unchecked(&self, real: NodeId) -> &[NodeId] {
+        self.index.live.get(&real).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     /// Fast live-children check for a known-reachable real node (`OutlineCursor`).
     #[inline]
     pub(crate) fn has_children_unchecked(&self, id: NodeId) -> bool {
@@ -784,6 +808,10 @@ impl Tree {
         }
         let gone: NodeIdSet = ids.iter().copied().collect();
         self.journal.retain(|c| !gone.contains(&c.id));
+        if self.journal.is_empty() {
+            self.journal_has_removals = false;
+            self.journal_needs_compact = false;
+        }
         self.reindex();
         ids
     }
@@ -922,6 +950,7 @@ impl Tree {
         let visibility_changed = before.as_ref().is_none_or(|b| b.deleted_at != node.deleted_at);
         self.sync_index(before.as_ref(), Some(&node));
         self.journal_put(before.as_ref(), &node);
+        self.dirty_collapsed.remove(&id);
         self.dirty.insert(id);
         self.revision += 1;
         if !full && reordered {
@@ -983,9 +1012,22 @@ impl Tree {
 
     /// Journal the patches that took a record from `before` (None: it is new) to `after`.
     fn journal_put(&mut self, before: Option<&Node>, after: &Node) {
+        let was_empty = self.journal.is_empty();
         match before {
             None => self.journal.push(Change { id: after.id, edit: Edit::Create { parent: after.parent } }),
-            Some(before) => self.journal.extend(Change::diff(before, after)),
+            Some(before) => {
+                if after.deleted_at.is_some() && before.deleted_at != after.deleted_at {
+                    self.journal_has_removals = true;
+                }
+                let diffs = Change::diff(before, after);
+                if diffs.len() > 1 {
+                    self.journal_needs_compact = true;
+                }
+                self.journal.extend(diffs);
+            }
+        }
+        if !was_empty && self.journal.len() > 1 {
+            self.journal_needs_compact = true;
         }
     }
 
@@ -1005,6 +1047,10 @@ impl Tree {
         if had_children || before.deleted_at.is_some() || !self.index.moved.is_empty() || !self.index.revived.is_empty() {
             self.reindex();
         }
+        if !self.journal.is_empty() {
+            self.journal_needs_compact = true;
+        }
+        self.journal_has_removals = true;
         self.journal.push(Change { id, edit: Edit::Remove(Box::new(before)) });
     }
 
@@ -1033,12 +1079,22 @@ impl Tree {
     }
 
     pub fn take_journal(&mut self) -> Vec<Change> {
-        std::mem::take(&mut self.journal)
+        self.take_journal_with_compact().0
+    }
+
+    pub(crate) fn take_journal_with_compact(&mut self) -> (Vec<Change>, bool) {
+        let needs_compact = self.journal_needs_compact;
+        self.journal_has_removals = false;
+        self.journal_needs_compact = false;
+        (std::mem::take(&mut self.journal), needs_compact)
     }
 
     /// Nodes removed or moved to the Trash since the last `take_journal` (as they were). A
     /// revived deletion deleted again counts too: it was showing.
     pub fn journal_removed(&self) -> Vec<Node> {
+        if !self.journal_has_removals {
+            return Vec::new();
+        }
         self.journal
             .iter()
             .filter_map(|c| match &c.edit {
@@ -1064,6 +1120,10 @@ impl Tree {
     /// still saved, but not undone). For edits outside undo, such as stars.
     pub fn forget_since(&mut self, mark: usize) {
         self.journal.truncate(mark);
+        if self.journal.is_empty() {
+            self.journal_has_removals = false;
+            self.journal_needs_compact = false;
+        }
     }
 
     /// A point in the journal to roll back to with `rollback_to`.
@@ -1078,6 +1138,10 @@ impl Tree {
             return;
         }
         let changes = self.journal.split_off(mark);
+        if self.journal.is_empty() {
+            self.journal_has_removals = false;
+            self.journal_needs_compact = false;
+        }
         self.revert(&changes);
     }
 
@@ -1093,8 +1157,17 @@ impl Tree {
                 None => dirty.removed.extend(self.purged.get(&id).map(|at| (id, *at))),
             }
         }
+        dirty.collapsed = self.dirty_collapsed.drain().filter(|&(id, _)| id != ROOT && self.nodes.contains_key(&id)).collect();
         dirty.unsent = self.unsent.drain().collect();
         dirty
+    }
+
+    /// Clear persistence dirty sets without cloning `Node`s when no database writer is attached,
+    /// returning the changed outbox masks for sync.
+    pub fn clear_dirty_take_unsent(&mut self) -> Vec<(NodeId, u16)> {
+        self.dirty.clear();
+        self.dirty_collapsed.clear();
+        self.unsent.drain().collect()
     }
 
     /// Undo `changes` (in journal order; the newest is undone first) and return what redoes
@@ -1108,9 +1181,21 @@ impl Tree {
     /// undo: a record removed here takes its current star along, and one brought back has
     /// the star it had.
     pub fn revert(&mut self, changes: &[Change]) -> Vec<Change> {
-        let mut inverse = Vec::new();
+        let mut inverse = Vec::with_capacity(changes.len());
         for change in changes.iter().rev() {
             let id = change.id;
+            if let Edit::Fold { before, after } = change.edit {
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    if node.collapsed == after {
+                        node.collapsed = before;
+                        if !self.dirty.contains(&id) {
+                            self.dirty_collapsed.insert(id, before);
+                        }
+                        inverse.push(Change { id, edit: Edit::Fold { before: after, after: before } });
+                    }
+                }
+                continue;
+            }
             let old = self.nodes.get(&id).cloned();
             let undo = match &change.edit {
                 Edit::Create { .. } => self.tombstone(id).map(|node| Edit::Remove(Box::new(node))),
@@ -1127,7 +1212,7 @@ impl Tree {
                     self.nodes.insert(id, node);
                     Some(Edit::Create { parent })
                 }
-                Edit::Remove(_) => None,
+                Edit::Remove(_) | Edit::Fold { .. } => None,
                 Edit::Set(patch) => match &old {
                     Some(current) if Value::of(current, patch.after.field()) == patch.after => {
                         let mut node = current.clone();
@@ -1142,6 +1227,7 @@ impl Tree {
             let Some(undo) = undo else { continue };
             let new = self.nodes.get(&id).cloned();
             self.sync_index(old.as_ref(), new.as_ref());
+            self.dirty_collapsed.remove(&id);
             self.dirty.insert(id);
             inverse.push(Change { id, edit: undo });
         }

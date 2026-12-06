@@ -1,6 +1,6 @@
 //! Journaled outline editing operations.
 
-use super::{BlockKind, Change, Edit, Node, NodeId, Tree, Value, ROOT};
+use super::{BlockKind, Change, Edit, Node, NodeId, NodeIdSet, Tree, ROOT};
 
 impl Tree {
     /// Create an empty node at `index` among `parent`'s children.
@@ -53,15 +53,28 @@ impl Tree {
 
     pub fn set_collapsed(&mut self, id: NodeId, collapsed: bool) {
         let id = self.resolve(id);
+        self.set_collapsed_real(id, collapsed, false);
+    }
+
+    #[inline]
+    fn set_collapsed_real(&mut self, id: NodeId, collapsed: bool, unique_batch: bool) {
+        if id == ROOT {
+            return;
+        }
         let Some(node) = self.nodes.get_mut(&id) else { return };
-        if id == ROOT || node.collapsed == collapsed {
+        if node.collapsed == collapsed {
             return;
         }
         // Collapse is device-local and touches no derived index. Journal just the flag so
         // a bulk fold does not clone the contents of every branch or update sync clocks.
         let before = std::mem::replace(&mut node.collapsed, collapsed);
-        self.journal.push(Change { id, edit: Edit::set(Value::Collapsed(before), Value::Collapsed(collapsed)) });
-        self.dirty.insert(id);
+        if !unique_batch && !self.journal.is_empty() {
+            self.journal_needs_compact = true;
+        }
+        self.journal.push(Change { id, edit: Edit::Fold { before, after: collapsed } });
+        if !self.dirty.contains(&id) {
+            self.dirty_collapsed.insert(id, collapsed);
+        }
         self.revision += 1;
     }
 
@@ -325,17 +338,42 @@ impl Tree {
     /// collapsed, shallower ones expanded. `usize::MAX` expands everything.
     pub fn expand_to_level(&mut self, root: NodeId, levels: usize) -> bool {
         let stack = self.children(self.source(root)).iter().map(|&c| (c, 1)).collect();
-        self.set_branch_levels(stack, levels)
+        let unique = self.journal.is_empty() && self.index.mirrors.is_empty();
+        self.set_branch_levels(stack, levels, unique)
     }
 
     /// Like changing levels on a page whose top-level rows are `roots`. Only the selected
     /// branches change. Mirrors have their own fold flag but share their source's children.
     pub fn expand_subtrees_to_level(&mut self, roots: &[NodeId], levels: usize) -> bool {
-        self.set_branch_levels(roots.iter().map(|&id| (id, 1)).collect(), levels)
+        let unique = self.journal.is_empty()
+            && self.index.mirrors.is_empty()
+            && (roots.len() <= 1 || {
+                let mut seen = NodeIdSet::with_capacity_and_hasher(roots.len(), Default::default());
+                let first_parent = self.parent(roots[0]);
+                roots.iter().all(|&id| {
+                    let real = self.resolve(id);
+                    seen.insert(real) && self.parent(real) == first_parent
+                })
+            });
+        self.set_branch_levels(roots.iter().map(|&id| (id, 1)).collect(), levels, unique)
     }
 
-    fn set_branch_levels(&mut self, mut stack: Vec<(NodeId, usize)>, levels: usize) -> bool {
+    fn set_branch_levels(&mut self, mut stack: Vec<(NodeId, usize)>, levels: usize, unique_batch: bool) -> bool {
         let revision = self.revision();
+        if self.index.mirrors.is_empty() {
+            while let Some((id, depth)) = stack.pop() {
+                let real = self.resolve(id);
+                if self.is_hidden(real) {
+                    continue;
+                }
+                let Some(kids) = self.index.live.get(&real).filter(|k| !k.is_empty()) else {
+                    continue;
+                };
+                stack.extend(kids.iter().map(|&c| (c, depth + 1)));
+                self.set_collapsed_real(real, depth >= levels, unique_batch);
+            }
+            return self.revision() != revision;
+        }
         while let Some((id, depth)) = stack.pop() {
             let Some(node) = self.get(id) else { continue };
             let real = node.id;
@@ -343,7 +381,7 @@ impl Tree {
             if !self.has_children(source) {
                 continue;
             }
-            self.set_collapsed(real, depth >= levels);
+            self.set_collapsed_real(real, depth >= levels, false);
             // Descendants inside mirrors use the source records' fold flags. Visiting a
             // mirror target recursively could escape this subtree or follow a mirror cycle.
             if real == source {

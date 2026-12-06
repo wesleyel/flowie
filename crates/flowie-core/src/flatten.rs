@@ -38,49 +38,76 @@ pub fn flatten_mapped(tree: &Tree, root: NodeId, opts: &ViewOptions) -> (Vec<Row
             return scan.finish();
         }
         _ => {
-            let hide = opts.hide_completed;
-            walk(tree, root, 0, &mut rows, &mut map, &|id| !(hide && tree.node(tree.source(id)).completed));
+            walk(tree, root, opts.hide_completed, &mut rows, &mut map);
         }
     }
     (rows, map)
 }
 
-fn walk(tree: &Tree, parent: NodeId, depth: u16, rows: &mut Vec<Row>, map: &mut Vec<(NodeId, NodeId)>, keep: &dyn Fn(NodeId) -> bool) {
-    // Explicit stack to stay safe on very deep outlines.
-    // (row id, real node, depth, inside a mirror, mirror sources on the path)
-    let top_virtual = parent.is_virtual() || tree.node(parent).mirror != crate::tree::ROOT;
-    let kids = tree.children(tree.source(parent));
-    let mut stack: Vec<(NodeId, NodeId, u16, bool, Vec<NodeId>)> = kids
-        .iter()
-        .rev()
-        .map(|&c| (if top_virtual { crate::tree::virtual_id(parent, c) } else { c }, c, depth, top_virtual, Vec::new()))
-        .collect();
-    while let Some((key, real, d, virt, path)) = stack.pop() {
-        if !keep(real) {
+enum WalkFrame {
+    Visit { key: NodeId, real: NodeId, depth: u16, virt: bool },
+    PopMirror,
+}
+
+fn walk(tree: &Tree, parent: NodeId, hide_completed: bool, rows: &mut Vec<Row>, map: &mut Vec<(NodeId, NodeId)>) {
+    let top_virtual = parent.is_virtual() || tree.node(parent).mirror != ROOT;
+    let parent_src = tree.source(parent);
+    let kids = tree.children(parent_src);
+    if kids.is_empty() {
+        return;
+    }
+    if parent == ROOT && kids.iter().any(|&c| !tree.node_real(c).collapsed && tree.has_children_unchecked(c)) {
+        rows.reserve(tree.len());
+    } else {
+        rows.reserve(kids.len());
+    }
+    let mut mirror_path: Vec<NodeId> = Vec::new();
+    let mut stack: Vec<WalkFrame> = Vec::with_capacity(kids.len() + 32);
+    for &c in kids.iter().rev() {
+        let key = if top_virtual { virtual_id(parent, c) } else { c };
+        stack.push(WalkFrame::Visit { key, real: c, depth: 0, virt: top_virtual });
+    }
+    while let Some(frame) = stack.pop() {
+        let WalkFrame::Visit { key, real, depth: d, virt } = frame else {
+            mirror_path.pop();
+            continue;
+        };
+        let node = tree.node_real(real);
+        let (src, is_mirror, completed) = if node.mirror != ROOT {
+            match tree.get(node.mirror) {
+                Some(src_node) => (node.mirror, true, src_node.completed),
+                None => (real, false, node.completed),
+            }
+        } else {
+            (real, false, node.completed)
+        };
+        if hide_completed && completed {
             continue;
         }
         rows.push(Row { id: key, depth: d });
         if key != real {
             map.push((key, real));
         }
-        let node = tree.node(real);
         if node.collapsed {
             continue;
         }
-        let src = tree.source(real);
-        let is_mirror = src != real;
         // A mirror whose source is already being expanded above would loop.
-        if is_mirror && (path.contains(&src) || d > 60) {
+        if is_mirror && (mirror_path.contains(&src) || d > 60) {
             continue;
         }
-        let mut path = path;
+        let child_list = tree.children_unchecked(src);
+        if child_list.is_empty() {
+            continue;
+        }
         if is_mirror {
-            path.push(src);
+            mirror_path.push(src);
+            stack.push(WalkFrame::PopMirror);
         }
         let child_virtual = virt || is_mirror;
-        for &c in tree.children(src).iter().rev() {
-            let ckey = if child_virtual { crate::tree::virtual_id(key, c) } else { c };
-            stack.push((ckey, c, d + 1, child_virtual, path.clone()));
+        let next_d = d + 1;
+        for &c in child_list.iter().rev() {
+            let ckey = if child_virtual { virtual_id(key, c) } else { c };
+            stack.push(WalkFrame::Visit { key: ckey, real: c, depth: next_d, virt: child_virtual });
         }
     }
 }

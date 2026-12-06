@@ -10,7 +10,7 @@ use web_time::Instant;
 
 use std::collections::HashMap;
 
-use crate::tree::{Change, Edit, Field, NodeId, Tree};
+use crate::tree::{Change, Edit, Field, NodeId, NodeIdSet, Tree, Value};
 
 /// Where the caret was, so undo/redo can put it back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,15 +41,43 @@ struct Step {
 /// started. A record created or removed in between starts its fields afresh, so they still
 /// undo in order around it.
 fn compact(changes: Vec<Change>) -> Vec<Change> {
+    if changes.len() <= 1 {
+        if changes.first().is_some_and(|c| match &c.edit {
+            Edit::Fold { before, after } => before == after,
+            Edit::Set(patch) => patch.before == patch.after,
+            _ => false,
+        }) {
+            return Vec::new();
+        }
+        return changes;
+    }
     let mut kept: Vec<Change> = Vec::with_capacity(changes.len());
     let mut open: HashMap<(NodeId, Field), usize> = HashMap::new();
     for change in changes {
         match change.edit {
+            Edit::Fold { before, after } => {
+                let key = (change.id, Field::Collapsed);
+                if let Some(&ix) = open.get(&key) {
+                    match &mut kept[ix].edit {
+                        Edit::Fold { after: first_after, .. } => *first_after = after,
+                        Edit::Set(first) => first.after = Value::Collapsed(after),
+                        _ => {}
+                    }
+                    continue;
+                }
+                open.insert(key, kept.len());
+                kept.push(Change { id: change.id, edit: Edit::Fold { before, after } });
+            }
             Edit::Set(patch) => {
                 let key = (change.id, patch.after.field());
                 if let Some(&ix) = open.get(&key) {
-                    if let Edit::Set(first) = &mut kept[ix].edit {
-                        first.after = patch.after;
+                    match &mut kept[ix].edit {
+                        Edit::Fold { before, .. } => {
+                            let before = *before;
+                            kept[ix].edit = Edit::set(Value::Collapsed(before), patch.after);
+                        }
+                        Edit::Set(first) => first.after = patch.after,
+                        _ => {}
                     }
                     continue;
                 }
@@ -64,7 +92,11 @@ fn compact(changes: Vec<Change>) -> Vec<Change> {
             }
         }
     }
-    kept.retain(|c| !matches!(&c.edit, Edit::Set(patch) if patch.before == patch.after));
+    kept.retain(|c| match &c.edit {
+        Edit::Fold { before, after } => before != after,
+        Edit::Set(patch) => patch.before != patch.after,
+        _ => true,
+    });
     kept.shrink_to_fit();
     kept
 }
@@ -96,7 +128,7 @@ impl History {
         caret_after: Option<Caret>,
         imports: Option<(crate::imports::ImportState, crate::imports::ImportState)>,
     ) {
-        let changes = tree.take_journal();
+        let (changes, needs_compact) = tree.take_journal_with_compact();
         if changes.is_empty() && imports.is_none() {
             return;
         }
@@ -111,7 +143,8 @@ impl History {
                 return;
             }
         }
-        self.undo.push(Step { imports, changes: compact(changes), kind, caret_before, caret_after, at: Instant::now() });
+        let changes = if needs_compact { compact(changes) } else { changes };
+        self.undo.push(Step { imports, changes, kind, caret_before, caret_after, at: Instant::now() });
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
         }
@@ -157,7 +190,7 @@ impl History {
         if ids.is_empty() {
             return;
         }
-        let ids: std::collections::HashSet<NodeId> = ids.iter().copied().collect();
+        let ids: NodeIdSet = ids.iter().copied().collect();
         let touches = |c: &Change| ids.contains(&c.id) || c.parents().iter().any(|p| ids.contains(p));
         for stack in [&mut self.undo, &mut self.redo] {
             for step in stack.iter_mut() {

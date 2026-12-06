@@ -333,39 +333,50 @@ pub fn write_batch(conn: &mut Connection, dirty: &Dirty, meta: &[(String, String
 
 fn write_nodes_tx(tx: &rusqlite::Transaction<'_>, dirty: &Dirty, meta: &[(String, String)]) -> rusqlite::Result<()> {
     // Rows written together share one write order, after every earlier one.
-    let seq: i64 =
-        if dirty.upserts.is_empty() { 0 } else { tx.query_row("SELECT ifnull(MAX(local_seq), 0) + 1 FROM nodes", [], |r| r.get(0))? };
-    let mut up = tx.prepare_cached(
-        "INSERT INTO nodes (id, parent, rank, text, note, completed, collapsed, created, modified, kind, mirror, image, star, deleted_at,
-                            clocks, moved_from, extra, local_seq)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
-         ON CONFLICT(id) DO UPDATE SET parent=?2, rank=?3, text=?4, note=?5,
-           completed=?6, collapsed=?7, modified=?9, kind=?10, mirror=?11, image=?12, star=?13, deleted_at=?14,
-           clocks=?15, moved_from=?16, extra=?17, local_seq=?18",
-    )?;
-    let mut unpurge = tx.prepare_cached("DELETE FROM purged WHERE id = ?1")?;
-    for n in &dirty.upserts {
-        up.execute(params![
-            n.id,
-            n.parent,
-            &n.rank,
-            n.text,
-            n.note,
-            n.completed as i64,
-            n.collapsed as i64,
-            n.created,
-            n.modified,
-            n.kind.to_u8() as i64,
-            n.mirror,
-            n.image,
-            n.star,
-            n.deleted_at,
-            n.sync.clocks.to_bytes(),
-            n.sync.moved_from,
-            n.sync.extra,
-            seq
-        ])?;
-        unpurge.execute(params![n.id])?;
+    let seq: i64 = if dirty.upserts.is_empty() && dirty.collapsed.is_empty() {
+        0
+    } else {
+        tx.query_row("SELECT ifnull(MAX(local_seq), 0) + 1 FROM nodes", [], |r| r.get(0))?
+    };
+    if !dirty.upserts.is_empty() {
+        let mut up = tx.prepare_cached(
+            "INSERT INTO nodes (id, parent, rank, text, note, completed, collapsed, created, modified, kind, mirror, image, star, deleted_at,
+                                clocks, moved_from, extra, local_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             ON CONFLICT(id) DO UPDATE SET parent=?2, rank=?3, text=?4, note=?5,
+               completed=?6, collapsed=?7, modified=?9, kind=?10, mirror=?11, image=?12, star=?13, deleted_at=?14,
+               clocks=?15, moved_from=?16, extra=?17, local_seq=?18",
+        )?;
+        let mut unpurge = tx.prepare_cached("DELETE FROM purged WHERE id = ?1")?;
+        for n in &dirty.upserts {
+            up.execute(params![
+                n.id,
+                n.parent,
+                &n.rank,
+                n.text,
+                n.note,
+                n.completed as i64,
+                n.collapsed as i64,
+                n.created,
+                n.modified,
+                n.kind.to_u8() as i64,
+                n.mirror,
+                n.image,
+                n.star,
+                n.deleted_at,
+                n.sync.clocks.to_bytes(),
+                n.sync.moved_from,
+                n.sync.extra,
+                seq
+            ])?;
+            unpurge.execute(params![n.id])?;
+        }
+    }
+    if !dirty.collapsed.is_empty() {
+        let mut fold = tx.prepare_cached("UPDATE nodes SET collapsed = ?2, local_seq = ?3 WHERE id = ?1")?;
+        for &(id, collapsed) in &dirty.collapsed {
+            fold.execute(params![id, collapsed as i64, seq])?;
+        }
     }
     let mut del = tx.prepare_cached("DELETE FROM nodes WHERE id = ?1")?;
     let mut purge = tx.prepare_cached(
@@ -572,13 +583,20 @@ mod tests {
             conn.query_row("SELECT local_seq FROM nodes WHERE id = ?1", params![id], |r| r.get(0)).unwrap()
         };
 
-        let first =
-            Dirty { upserts: vec![a.clone(), b.clone()], removed: vec![], unsent: vec![(a.id, Reg::Text.bit()), (b.id, Reg::Text.bit())] };
+        let first = Dirty {
+            upserts: vec![a.clone(), b.clone()],
+            unsent: vec![(a.id, Reg::Text.bit()), (b.id, Reg::Text.bit())],
+            ..Dirty::default()
+        };
         write_batch(&mut conn, &first, &[]).unwrap();
         assert_eq!(seq(&conn, a.id), seq(&conn, b.id), "one batch, one place in the write order");
         // Later changes add bits; a removal replaces them and leaves a tombstone.
-        let second =
-            Dirty { upserts: vec![a.clone()], removed: vec![(b.id, gone)], unsent: vec![(a.id, Reg::Position.bit()), (b.id, REMOVED)] };
+        let second = Dirty {
+            upserts: vec![a.clone()],
+            removed: vec![(b.id, gone)],
+            unsent: vec![(a.id, Reg::Position.bit()), (b.id, REMOVED)],
+            ..Dirty::default()
+        };
         write_batch(&mut conn, &second, &[]).unwrap();
         assert!(seq(&conn, a.id) > 1);
         let mut expected = vec![(a.id, (Reg::Text.bit() | Reg::Position.bit()) as i64), (b.id, REMOVED as i64)];
@@ -588,7 +606,7 @@ mod tests {
         assert_eq!(load(&conn).unwrap().0.len(), 1);
 
         // A record written again leaves the tombstones, and its outbox bits start over.
-        let back = Dirty { upserts: vec![b.clone()], removed: vec![], unsent: vec![(b.id, crate::hlc::ALL_REGS)] };
+        let back = Dirty { upserts: vec![b.clone()], unsent: vec![(b.id, crate::hlc::ALL_REGS)], ..Dirty::default() };
         write_batch(&mut conn, &back, &[]).unwrap();
         assert!(load_purged(&conn).unwrap().is_empty());
         assert!(outbox(&conn).contains(&(b.id, crate::hlc::ALL_REGS as i64)));
@@ -634,7 +652,12 @@ mod tests {
         let t2 = Hlc { wall: 20, counter: 0, actor: 1 };
         write_batch(
             &mut conn,
-            &Dirty { upserts: vec![node.clone()], removed: vec![(gone_id, t1)], unsent: vec![(node.id, Reg::Text.bit())] },
+            &Dirty {
+                upserts: vec![node.clone()],
+                removed: vec![(gone_id, t1)],
+                unsent: vec![(node.id, Reg::Text.bit())],
+                ..Dirty::default()
+            },
             &[("zoom".into(), "0".into())],
         )
         .unwrap();
@@ -644,7 +667,12 @@ mod tests {
         node.text = "v2".into();
         write_batch(
             &mut conn,
-            &Dirty { upserts: vec![node.clone()], removed: vec![(gone_id, t2)], unsent: vec![(node.id, Reg::Note.bit())] },
+            &Dirty {
+                upserts: vec![node.clone()],
+                removed: vec![(gone_id, t2)],
+                unsent: vec![(node.id, Reg::Note.bit())],
+                ..Dirty::default()
+            },
             &[("zoom".into(), "1".into())],
         )
         .unwrap();
@@ -655,6 +683,16 @@ mod tests {
         }
         assert_eq!(load(&conn).unwrap().0[0].text, "v2");
         assert_eq!(load_purged(&conn).unwrap(), [(gone_id, t2)]);
+
+        // collapsed-only update on nodes preserves unknown columns and advances local_seq
+        let seq_before: i64 = conn.query_row("SELECT local_seq FROM nodes WHERE id = ?1", params![node.id], |r| r.get(0)).unwrap();
+        write_batch(&mut conn, &Dirty { collapsed: vec![(node.id, true)], ..Dirty::default() }, &[]).unwrap();
+        let node_futures = futures(&conn, "nodes");
+        assert!(!node_futures.is_empty() && node_futures.iter().all(|v| v == "keep"), "nodes lost extra column on fold: {node_futures:?}");
+        let loaded_after_fold = &load(&conn).unwrap().0[0];
+        assert!(loaded_after_fold.collapsed && loaded_after_fold.text == "v2");
+        let seq_after: i64 = conn.query_row("SELECT local_seq FROM nodes WHERE id = ?1", params![node.id], |r| r.get(0)).unwrap();
+        assert!(seq_after > seq_before);
 
         // prefs
         write_pref(&conn, "saved_searches", "a", t1).unwrap();

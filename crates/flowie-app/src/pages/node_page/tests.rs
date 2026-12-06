@@ -1130,3 +1130,51 @@ fn upward_scroll_across_unmeasured_nonuniform_rows_moves_exact_distance(cx: &mut
     }
     assert!(checked >= 5, "expected at least 5 visible upward steps, got {checked}");
 }
+
+#[gpui::test]
+fn local_structural_edits_update_active_search_incrementally_and_keep_new_rows(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (folder, hit, sibling) = h.session.update(cx, |s, cx| {
+        let folder = s.ws.tree.create_at(h.zoomed, 2, "container");
+        let hit = s.ws.tree.create_at(folder, 0, "needle alpha");
+        let sibling = s.ws.tree.create_at(folder, 1, "unrelated");
+        s.commit_structure(None, None, None, false, false, cx);
+        (folder, hit, sibling)
+    });
+    cx.run_until_parked();
+
+    h.page.update(cx, |p, cx| p.set_query("needle".into(), cx));
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1)]);
+        assert!(!p.rows.iter().any(|r| r.id == sibling));
+    });
+
+    // Pressing Enter at the end of `hit` creates an empty bullet that stays visible under active search.
+    let len = "needle alpha".len();
+    h.edit(cx, Target::Text(hit), len..len);
+    h.command(cx, "edit.newline");
+    let created = h.page.read_with(cx, |p, _| p.editing_node().unwrap());
+    assert_ne!(created, hit);
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1), (created, 1)]);
+    });
+
+    // Indenting and outdenting the newly created empty bullet updates its depth without losing it.
+    h.command(cx, "edit.indent");
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1), (created, 2)]);
+    });
+    h.command(cx, "edit.outdent");
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1), (created, 1)]);
+    });
+
+    // Deleting both `created` and `hit` also prunes the non-matching `folder` ancestor from search results.
+    h.command(cx, "outline.delete");
+    h.edit(cx, Target::Text(hit), 0..0);
+    h.command(cx, "outline.delete");
+    h.page.read_with(cx, |p, _| {
+        assert!(p.rows.is_empty(), "expected folder to prune once its last match was deleted: {:?}", p.rows);
+    });
+}

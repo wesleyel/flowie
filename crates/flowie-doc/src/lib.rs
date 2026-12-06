@@ -148,9 +148,14 @@ impl Workspace {
 
     /// Send the tree's unsaved changes to the writer.
     pub fn persist(&mut self) {
-        let dirty = self.take_dirty();
-        if let Some(w) = &self.writer {
-            w.write(dirty);
+        if self.writer.is_some() {
+            let dirty = self.take_dirty();
+            if let Some(w) = &self.writer {
+                w.write(dirty);
+            }
+        } else {
+            let unsent = self.tree.clear_dirty_take_unsent();
+            self.sync.note_unsent(unsent.into_iter().map(|(id, _)| id));
         }
     }
 
@@ -325,14 +330,19 @@ impl Workspace {
         }
         self.track_journal();
         self.history.commit_with_imports(&mut self.tree, HistoryKind::Structure, before, after, imports.clone());
-        let dirty = self.take_dirty();
         if let Some((_, state)) = imports {
             self.set_import_state(state.clone());
-            if let Some(writer) = &self.writer {
-                writer.import_batch(dirty, state);
+            if self.writer.is_some() {
+                let dirty = self.take_dirty();
+                if let Some(writer) = &self.writer {
+                    writer.import_batch(dirty, state);
+                }
+            } else {
+                let unsent = self.tree.clear_dirty_take_unsent();
+                self.sync.note_unsent(unsent.into_iter().map(|(id, _)| id));
             }
-        } else if let Some(writer) = &self.writer {
-            writer.write(dirty);
+        } else {
+            self.persist();
         }
     }
 
@@ -407,9 +417,14 @@ impl Workspace {
     fn save_history_step(&mut self, imports: Option<ImportState>) {
         if let Some(state) = imports {
             self.set_import_state(state.clone());
-            let dirty = self.take_dirty();
-            if let Some(writer) = &self.writer {
-                writer.import_batch(dirty, state);
+            if self.writer.is_some() {
+                let dirty = self.take_dirty();
+                if let Some(writer) = &self.writer {
+                    writer.import_batch(dirty, state);
+                }
+            } else {
+                let unsent = self.tree.clear_dirty_take_unsent();
+                self.sync.note_unsent(unsent.into_iter().map(|(id, _)| id));
             }
         } else {
             self.persist();

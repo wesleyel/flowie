@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flowie_core::{markup, BlockKind, DisplayRow, NodeId, Tree, ROOT};
+use flowie_core::{markup, BlockKind, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Tree, ROOT};
 use flowie_editor::heights::{wrap_lines, HeightMap, RowKey, ScrollTarget};
 use gpui::{px, App, Context, ListOffset, ListState, Pixels, Window};
 
@@ -92,7 +92,7 @@ pub struct Heights {
     /// Source nodes whose own text, note or image changed since the last prepaint. Cheaper than
     /// `dirty`: only the display rows showing them are recomputed.
     dirty_sources: Vec<NodeId>,
-    rows: HashMap<NodeId, Cached>,
+    rows: NodeIdMap<Cached>,
     /// Per-display-row flags indicating `predict_row_height` or real layout measurement ran.
     refined: Vec<bool>,
     pub(super) refined_count: usize,
@@ -188,10 +188,11 @@ impl Heights {
         measured.unwrap_or(if zoom == ROOT && !empty_hint { 0. } else { 64. })
     }
 
-    fn prune(&mut self, tree: &Tree, display_pos: &HashMap<NodeId, usize>) {
-        let limit = tree.len().saturating_add(display_pos.len()).saturating_add(256);
+    fn prune(&mut self, tree: &Tree, display_len: usize, virtual_rows: &[NodeId]) {
+        let limit = tree.len().saturating_add(display_len).saturating_add(256);
         if self.rows.len() > limit {
-            self.rows.retain(|id, _| if id.is_virtual() { display_pos.contains_key(id) } else { tree.contains(*id) });
+            let live_virtuals: NodeIdSet = virtual_rows.iter().copied().collect();
+            self.rows.retain(|id, _| if id.is_virtual() { live_virtuals.contains(id) } else { tree.contains(*id) });
         }
     }
 
@@ -320,7 +321,7 @@ impl NodePage {
             self.heights.dirty = false;
             {
                 let tree = &self.session.read(cx).ws.tree;
-                self.heights.prune(tree, &self.display_pos);
+                self.heights.prune(tree, self.display.len(), &self.virtual_rows);
             }
             let mut values = Vec::with_capacity(self.display.len() + HEAD + 1);
             values.push(self.heights.header_height(self.zoom, has_header));
@@ -349,13 +350,14 @@ impl NodePage {
     fn seed_heights<'a>(&'a self, rows: &'a [DisplayRow], cx: &'a App) -> impl Iterator<Item = f64> + 'a {
         let fast_per_row = rows.len() <= FAST_SEED_LIMIT;
         let fallback = if !fast_per_row { f64::from(self.row_height_hint(rows, cx)) } else { 0. };
+        let has_cached = !self.heights.rows.is_empty();
         let spacing = self.config.read(cx).config().line_spacing;
         let theme = cx.theme();
         let column = self.heights.column.max(MIN_TEXT_WIDTH);
         rows.iter().map(move |d| {
             if d.leaving {
                 0.
-            } else if let Some(cached) = self.heights.cached_height(d.row.id, d.row.depth) {
+            } else if let Some(cached) = has_cached.then(|| self.heights.cached_height(d.row.id, d.row.depth)).flatten() {
                 f64::from(cached)
             } else if fast_per_row {
                 self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, &theme, cx)
@@ -399,6 +401,10 @@ impl NodePage {
             h += fast_line_count(&src.note, width, theme.content.note.size, false) as f32 * note_line_h;
         }
         f64::from(h)
+    }
+
+    pub(super) fn has_cached_heights(&self) -> bool {
+        !self.heights.rows.is_empty()
     }
 
     /// The prefix and suffix keep their current measurements when an edit changes row order.
@@ -931,10 +937,6 @@ mod tests {
 
         let v_live = flowie_core::tree::virtual_id(live_a, live_b);
         let v_stale = flowie_core::tree::virtual_id(live_b, live_a);
-        let mut display_pos = HashMap::new();
-        display_pos.insert(live_a, 0);
-        display_pos.insert(live_b, 1);
-        display_pos.insert(v_live, 2);
 
         let mut h = Heights::default();
         let dummy = || Cached { key: RowKey::new("", "", "", None, BlockKind::Bullet, 0, 600.), predicted: 30., measured: Some(30.) };
@@ -945,7 +947,7 @@ mod tests {
             h.rows.insert(NodeId::random(), dummy());
         }
 
-        h.prune(&tree, &display_pos);
+        h.prune(&tree, 3, &[v_live]);
 
         assert!(h.rows.contains_key(&live_a));
         assert!(h.rows.contains_key(&live_b));

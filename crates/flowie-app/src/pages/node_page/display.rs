@@ -1,9 +1,11 @@
 //! Flattened display rows, list diffing/splicing, row animations, and reveal/follow.
 
-use std::collections::HashSet;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 
-use flowie_core::{merge_leaving, DisplayRow, NodeId, Row, ROOT};
+use flowie_core::search::{OutlineCursor, Query, SearchScratch};
+use flowie_core::tree::{now_millis, Change, Edit as TreeEdit, Field, Tree};
+use flowie_core::{merge_leaving, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Row, ROOT};
 use gpui::{px, App};
 
 use crate::pages::{row_metrics_with, INDENT, PAD_X};
@@ -15,6 +17,91 @@ use super::{NodePage, HEAD};
 const MAX_ANIMATED_ROWS: usize = 150;
 const BULK_ROWS: usize = 200;
 const HINT_SAMPLE: usize = 64;
+const LAZY_DISPLAY_POS_THRESHOLD: usize = 4096;
+const MAX_INCREMENTAL_SEARCH_SUBTREE: usize = 2048;
+
+#[derive(Default)]
+pub(crate) struct DisplayPos {
+    map: RefCell<NodeIdMap<usize>>,
+    ready: Cell<bool>,
+    unindexed_misses: Cell<u8>,
+    hint_range: Range<usize>,
+}
+
+impl DisplayPos {
+    fn update_splice(&mut self, old: &[DisplayRow], removed: &Range<usize>, replacement: &[DisplayRow], new_len: usize) {
+        let inserted_end = removed.start + replacement.len();
+        self.hint_range = removed.start..inserted_end;
+        if self.ready.get() && removed.len() == replacement.len() && removed.len() <= LAZY_DISPLAY_POS_THRESHOLD {
+            let mut map = self.map.borrow_mut();
+            for d in &old[removed.clone()] {
+                map.remove(&d.row.id);
+            }
+            for (offset, d) in replacement.iter().enumerate() {
+                map.insert(d.row.id, removed.start + offset);
+            }
+            return;
+        }
+        if new_len <= LAZY_DISPLAY_POS_THRESHOLD {
+            let mut map = self.map.borrow_mut();
+            let rebuild = !self.ready.get() || removed.len() > old.len() / 2;
+            if rebuild {
+                map.clear();
+                map.reserve(new_len);
+                map.extend(old[..removed.start].iter().enumerate().map(|(i, d)| (d.row.id, i)));
+            } else {
+                for d in &old[removed.clone()] {
+                    map.remove(&d.row.id);
+                }
+                let cur_len = map.len();
+                map.reserve(new_len.saturating_sub(cur_len));
+            }
+            map.extend(replacement.iter().enumerate().map(|(off, d)| (d.row.id, removed.start + off)));
+            if rebuild || removed.len() != replacement.len() {
+                map.extend(old[removed.end..].iter().zip(inserted_end..).map(|(d, i)| (d.row.id, i)));
+            }
+            self.ready.set(true);
+            self.unindexed_misses.set(0);
+        } else {
+            self.map.borrow_mut().clear();
+            self.ready.set(false);
+            self.unindexed_misses.set(0);
+        }
+    }
+
+    fn lookup(&self, display: &[DisplayRow], scroll_top_row: impl FnOnce() -> usize, id: NodeId) -> Option<usize> {
+        if display.is_empty() {
+            return None;
+        }
+        if self.ready.get() {
+            return self.map.borrow().get(&id).copied().filter(|&ix| !display[ix].leaving);
+        }
+        let h_lo = self.hint_range.start.saturating_sub(8).min(display.len());
+        let h_hi = self.hint_range.end.saturating_add(8).min(display.len());
+        if let Some(rel) = display[h_lo..h_hi].iter().position(|d| !d.leaving && d.row.id == id) {
+            return Some(h_lo + rel);
+        }
+        let scroll_top_row = scroll_top_row();
+        let s_lo = scroll_top_row.saturating_sub(32).min(display.len());
+        let s_hi = scroll_top_row.saturating_add(32).min(display.len());
+        if let Some(rel) = display[s_lo..s_hi].iter().position(|d| !d.leaving && d.row.id == id) {
+            return Some(s_lo + rel);
+        }
+        let misses = self.unindexed_misses.get().saturating_add(1);
+        self.unindexed_misses.set(misses);
+        if misses <= 4 {
+            return display.iter().position(|d| !d.leaving && d.row.id == id);
+        }
+        let mut map = self.map.borrow_mut();
+        map.clear();
+        map.reserve(display.len());
+        for (i, d) in display.iter().enumerate() {
+            map.insert(d.row.id, i);
+        }
+        self.ready.set(true);
+        map.get(&id).copied().filter(|&ix| !display[ix].leaving)
+    }
+}
 
 fn sample_indices(len: usize, max_samples: usize) -> impl Iterator<Item = usize> {
     let step = len.div_ceil(max_samples.max(1)).max(1);
@@ -26,6 +113,94 @@ fn changed_ranges<T, U>(old: &[T], new: &[U], same: impl Fn(&T, &U) -> bool) -> 
     let start = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
     let suffix = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| same(a, b)).count();
     (start..old.len() - suffix, start..new.len() - suffix)
+}
+
+#[inline]
+fn child_at_depth(tree: &Tree, row: Row, target_depth: usize) -> NodeId {
+    let mut cur = row.id;
+    for _ in target_depth..(row.depth as usize) {
+        cur = tree.parent(cur);
+    }
+    cur
+}
+
+fn ancestor_chain_below(tree: &Tree, zoom: NodeId, id: NodeId) -> Option<Vec<NodeId>> {
+    let mut chain = Vec::new();
+    let mut cur = id;
+    while cur != zoom {
+        if cur == ROOT {
+            return None;
+        }
+        chain.push(cur);
+        cur = tree.parent(cur);
+    }
+    chain.reverse();
+    if chain[..chain.len().saturating_sub(1)].iter().any(|&a| tree.node(a).mirror != ROOT) {
+        return None;
+    }
+    Some(chain)
+}
+
+fn find_live_row_in_search(rows: &[Row], tree: &Tree, zoom: NodeId, id: NodeId) -> Option<usize> {
+    let chain = ancestor_chain_below(tree, zoom, id)?;
+    let mut range = 0..rows.len();
+    for (lvl, &curr) in chain.iter().enumerate() {
+        let key = (tree.node(curr).rank.as_str(), curr);
+        let pos = range.start
+            + rows[range.clone()].partition_point(|&r| {
+                let c = child_at_depth(tree, r, lvl);
+                (tree.node(c).rank.as_str(), c) < key
+            });
+        if pos >= range.end || rows[pos].id != curr {
+            return None;
+        }
+        if lvl + 1 == chain.len() {
+            return Some(pos);
+        }
+        let end = pos + 1 + rows[pos + 1..range.end].partition_point(|&r| child_at_depth(tree, r, lvl) == curr);
+        range = (pos + 1)..end;
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_filtered_subtree(
+    tree: &Tree,
+    root_id: NodeId,
+    root_depth: u16,
+    query: &Query,
+    hide_completed: bool,
+    now: i64,
+    sticky: &NodeIdSet,
+    scratch: &mut SearchScratch,
+) -> Vec<Row> {
+    let mut out = Vec::new();
+    let mut path = vec![Row { id: root_id, depth: root_depth }];
+    let mut emitted = 0usize;
+    let root_node = tree.node(root_id);
+    if (!hide_completed || !root_node.completed) && (sticky.contains(&root_id) || query.matches_with(root_node, now, scratch)) {
+        out.push(path[0]);
+        emitted = 1;
+    }
+    if root_node.mirror != ROOT || !tree.has_children(root_id) {
+        return out;
+    }
+    let mut cursor = OutlineCursor::below(root_id);
+    while let Some((desc_id, rel_d)) = cursor.next(tree) {
+        let d_node = tree.node(desc_id);
+        if d_node.mirror != ROOT {
+            cursor.skip_children();
+        }
+        path.truncate(rel_d + 1);
+        emitted = emitted.min(rel_d + 1);
+        let row_depth = (root_depth as usize + 1 + rel_d).min(u16::MAX as usize) as u16;
+        path.push(Row { id: desc_id, depth: row_depth });
+        if (!hide_completed || !d_node.completed) && (sticky.contains(&desc_id) || query.matches_with(d_node, now, scratch)) {
+            out.extend_from_slice(&path[emitted..]);
+            emitted = path.len();
+        }
+    }
+    out
 }
 
 impl NodePage {
@@ -58,6 +233,201 @@ impl NodePage {
         self.apply_rows(new_rows, animate, reset_list, cx);
     }
 
+    /// Update `self.rows` incrementally for local structural edits when a search filter is active,
+    /// avoiding a synchronous full-outline rescan on the UI thread while keeping newly created or
+    /// edited bullets visible.
+    pub(super) fn try_incremental_search_refresh(&mut self, changes: &[Change], cx: &mut App) -> bool {
+        let opts = self.view_options(cx);
+        let Some(query) = opts.query else { return false };
+        let hide_completed = opts.hide_completed;
+        let new_rows_opt = {
+            let s = self.session.read(cx);
+            let tree = &s.ws.tree;
+            if self.zoom.is_virtual() || !tree.contains(self.zoom) || tree.node(self.zoom).mirror != ROOT {
+                return false;
+            }
+            if changes.is_empty() || changes.iter().all(|c| matches!(c.edit, TreeEdit::Fold { .. })) {
+                return true;
+            }
+            let mut affected: Vec<NodeId> = Vec::new();
+            let mut created_in_tx: NodeIdSet = NodeIdSet::default();
+            let mut sticky: NodeIdSet = NodeIdSet::default();
+            for c in changes {
+                if c.id.is_virtual() {
+                    return false;
+                }
+                match &c.edit {
+                    TreeEdit::Fold { .. } => continue,
+                    TreeEdit::Create { .. } => {
+                        if tree.record(c.id).is_some_and(|n| n.mirror != ROOT) {
+                            return false;
+                        }
+                        created_in_tx.insert(c.id);
+                        if tree.contains(c.id) && tree.is_ancestor(self.zoom, c.id) {
+                            sticky.insert(c.id);
+                        }
+                        if !affected.contains(&c.id) {
+                            affected.push(c.id);
+                        }
+                    }
+                    TreeEdit::Remove(old_node) => {
+                        if old_node.mirror != ROOT {
+                            return false;
+                        }
+                        if !affected.contains(&c.id) {
+                            affected.push(c.id);
+                        }
+                    }
+                    TreeEdit::Set(patch) => {
+                        if matches!(patch.after.field(), Field::Mirror) || tree.record(c.id).is_some_and(|n| n.mirror != ROOT) {
+                            return false;
+                        }
+                        if matches!(patch.after.field(), Field::Text | Field::Note | Field::Position | Field::Kind)
+                            && tree.contains(c.id)
+                            && tree.is_ancestor(self.zoom, c.id)
+                        {
+                            sticky.insert(c.id);
+                        }
+                        if !affected.contains(&c.id) {
+                            affected.push(c.id);
+                        }
+                    }
+                }
+            }
+
+            let live_candidates: Vec<NodeId> =
+                affected.iter().copied().filter(|&id| id != self.zoom && tree.contains(id) && tree.is_ancestor(self.zoom, id)).collect();
+            let mut live_roots: Vec<(Vec<NodeId>, NodeId)> = Vec::new();
+            for &id in &live_candidates {
+                if live_candidates.iter().any(|&other| other != id && tree.is_ancestor(other, id)) {
+                    continue;
+                }
+                let Some(chain) = ancestor_chain_below(tree, self.zoom, id) else { return false };
+                live_roots.push((chain, id));
+            }
+            let mut total_nodes = 0usize;
+            for &(_, root_id) in &live_roots {
+                let mut stack = vec![root_id];
+                while let Some(u) = stack.pop() {
+                    total_nodes += 1;
+                    if total_nodes > MAX_INCREMENTAL_SEARCH_SUBTREE {
+                        return false;
+                    }
+                    if tree.node(u).mirror == ROOT {
+                        stack.extend_from_slice(tree.children(u));
+                    }
+                }
+            }
+
+            // Phase 1: remove stale subtrees of modified/moved/deleted nodes from `new_rows`.
+            let mut new_rows = self.rows.clone();
+            let mut check_ancestors: Vec<(u16, NodeId)> = Vec::new();
+            for &id in &affected {
+                if created_in_tx.contains(&id) {
+                    continue;
+                }
+                let old_ix = self
+                    .row_index(id)
+                    .filter(|&ix| new_rows.get(ix).is_some_and(|r| r.id == id))
+                    .or_else(|| find_live_row_in_search(&new_rows, tree, self.zoom, id))
+                    .or_else(|| new_rows.iter().position(|r| r.id == id));
+                let Some(ix) = old_ix else { continue };
+                let d = new_rows[ix].depth;
+                if d > 0 {
+                    let mut want = d - 1;
+                    for prev in new_rows[..ix].iter().rev() {
+                        if prev.depth == want {
+                            if !check_ancestors.iter().any(|&(_, aid)| aid == prev.id) {
+                                check_ancestors.push((prev.depth, prev.id));
+                            }
+                            if want == 0 {
+                                break;
+                            }
+                            want -= 1;
+                        }
+                    }
+                }
+                let end = ix + 1 + new_rows[ix + 1..].iter().take_while(|r| r.depth > d).count();
+                new_rows.drain(ix..end);
+            }
+
+            // Phase 2: re-insert updated live subtrees in exact outline order.
+            live_roots.sort_by(|(ca, _), (cb, _)| {
+                for (&a, &b) in ca.iter().zip(cb.iter()) {
+                    if a != b {
+                        return (tree.node(a).rank.as_str(), a).cmp(&(tree.node(b).rank.as_str(), b));
+                    }
+                }
+                ca.len().cmp(&cb.len())
+            });
+            let now = now_millis();
+            let mut scratch = SearchScratch::default();
+            for (chain, root_id) in live_roots {
+                let k = chain.len() - 1;
+                let sub_rows = collect_filtered_subtree(tree, root_id, k as u16, &query, hide_completed, now, &sticky, &mut scratch);
+                if sub_rows.is_empty() {
+                    continue;
+                }
+                let mut parent_range = 0..new_rows.len();
+                for (lvl, &curr) in chain.iter().enumerate() {
+                    let curr_key = (tree.node(curr).rank.as_str(), curr);
+                    let pos = parent_range.start
+                        + new_rows[parent_range.clone()].partition_point(|&r| {
+                            let c = child_at_depth(tree, r, lvl);
+                            (tree.node(c).rank.as_str(), c) < curr_key
+                        });
+                    if lvl < k {
+                        if pos < parent_range.end && new_rows[pos].id == curr {
+                            let end =
+                                pos + 1 + new_rows[pos + 1..parent_range.end].partition_point(|&r| child_at_depth(tree, r, lvl) == curr);
+                            parent_range = (pos + 1)..end;
+                        } else {
+                            let mut bundle = Vec::with_capacity((k - lvl) + sub_rows.len());
+                            for (d, &anc) in chain[lvl..k].iter().enumerate() {
+                                bundle.push(Row { id: anc, depth: (lvl + d) as u16 });
+                            }
+                            bundle.extend(sub_rows);
+                            new_rows.splice(pos..pos, bundle);
+                            break;
+                        }
+                    } else {
+                        new_rows.splice(pos..pos, sub_rows);
+                        break;
+                    }
+                }
+            }
+
+            // Phase 3: prune old ancestors that lost their last visible descendant and don't match on their own.
+            check_ancestors.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (_, anc) in check_ancestors {
+                if !tree.contains(anc) || !tree.is_ancestor(self.zoom, anc) {
+                    if let Some(ix) = new_rows.iter().position(|r| r.id == anc) {
+                        new_rows.remove(ix);
+                    }
+                    continue;
+                }
+                let Some(anc_ix) = find_live_row_in_search(&new_rows, tree, self.zoom, anc) else { continue };
+                let d = new_rows[anc_ix].depth;
+                let has_visible_child = new_rows.get(anc_ix + 1).is_some_and(|next| next.depth > d);
+                if !has_visible_child {
+                    let anc_node = tree.node(anc);
+                    let self_matches = (!hide_completed || !anc_node.completed)
+                        && (sticky.contains(&anc) || query.matches_with(anc_node, now, &mut scratch));
+                    if !self_matches {
+                        new_rows.remove(anc_ix);
+                    }
+                }
+            }
+
+            Some((query.highlight_terms(), new_rows))
+        };
+
+        let Some((highlights, new_rows)) = new_rows_opt else { return false };
+        self.highlight_terms = highlights;
+        self.apply_rows(new_rows, true, false, cx);
+        true
+    }
+
     pub(super) fn apply_rows(&mut self, new_rows: Vec<Row>, animate: bool, reset_list: bool, cx: &App) {
         // Unchanged rows on either side need no animation or hash table updates.
         let old_display = std::mem::take(&mut self.display);
@@ -78,7 +448,7 @@ impl NodePage {
         let can_render = |id| tree.contains(id) || self.ghosts.contains_key(&tree.resolve(id));
         let previous: Vec<Row> =
             old.iter().filter(|d| (!d.leaving || !self.anims.is_leaving_done(d.row.id)) && can_render(d.row.id)).map(|d| d.row).collect();
-        let old_ids: HashSet<NodeId> = old.iter().filter(|d| !d.leaving).map(|d| d.row.id).collect();
+        let old_ids: NodeIdSet = old.iter().filter(|d| !d.leaving).map(|d| d.row.id).collect();
         let merged = merge_leaving(&previous, new);
         for d in &merged {
             if d.leaving {
@@ -105,41 +475,43 @@ impl NodePage {
     ) {
         let inserted = removed.start..removed.start + replacement.len();
         let new_len = display.len() - removed.len() + replacement.len();
-        let rebuild_index = removed.len() > display.len() / 2;
-        if rebuild_index {
-            self.display_pos.clear();
-        } else {
-            for d in &display[removed.clone()] {
-                self.display_pos.remove(&d.row.id);
-            }
-        }
-        self.display_pos.reserve(new_len.saturating_sub(self.display_pos.len()));
-        // The suffix keeps its indices for edits of equal length (e.g. a move or a depth change).
-        if rebuild_index {
-            self.display_pos.extend(display[..removed.start].iter().enumerate().map(|(i, d)| (d.row.id, i)));
-        }
-        self.display_pos.extend(replacement.iter().zip(inserted.clone()).map(|(d, i)| (d.row.id, i)));
-        if rebuild_index || removed.len() != inserted.len() {
-            self.display_pos.extend(display[removed.end..].iter().zip(inserted.end..).map(|(d, i)| (d.row.id, i)));
-        }
+        self.display_pos.update_splice(&display, &removed, &replacement, new_len);
         // A live row never shares its display ID with another row. Real mirrors have their own
         // ID and each projected child is keyed by its occurrence. Only track exceptional rows.
         // Drop leave tweens for rows a reset or a bulk edit removes before their animation ends.
+        let has_leaving_in_replacement = replacement.iter().any(|d| d.leaving);
         for &ix in &self.leaving_indices {
             let id = display[ix].row.id;
-            if self.display_pos.get(&id).is_none_or(|i| !inserted.contains(i) || !replacement[*i - inserted.start].leaving) {
+            if !has_leaving_in_replacement || !replacement.iter().any(|d| d.leaving && d.row.id == id) {
                 self.anims.clear_leave(id);
             }
         }
-        self.virtual_rows.retain(|id| self.display_pos.get(id).is_some_and(|i| !inserted.contains(i)));
+        if !self.virtual_rows.is_empty() {
+            if removed.len() == display.len() {
+                self.virtual_rows.clear();
+            } else if !removed.is_empty() {
+                let dropped: NodeIdSet = display[removed.clone()].iter().filter(|d| d.row.id.is_virtual()).map(|d| d.row.id).collect();
+                if !dropped.is_empty() {
+                    self.virtual_rows.retain(|id| !dropped.contains(id));
+                }
+            }
+        }
         self.virtual_rows.extend(replacement.iter().filter(|d| !d.leaving && d.row.id.is_virtual()).map(|d| d.row.id));
         // changed_ranges only retains live rows in the prefix and suffix. tick can remove
         // several finished leave animations while retaining unfinished ones inside its splice.
-        self.leaving_indices = replacement.iter().zip(inserted.clone()).filter(|(d, _)| d.leaving).map(|(_, i)| i).collect();
+        self.leaving_indices = if has_leaving_in_replacement {
+            replacement.iter().zip(inserted.clone()).filter(|(d, _)| d.leaving).map(|(_, i)| i).collect()
+        } else {
+            Vec::new()
+        };
         let changed = !removed.is_empty() || !inserted.is_empty();
-        let anchor = if changed && !reset_list { self.splice_anchor(&display, new_len) } else { None };
+        let anchor = if changed && !reset_list { self.splice_anchor(&display, &removed, &replacement, new_len) } else { None };
         let old_len = display.len();
-        display.splice(removed.clone(), replacement);
+        if removed == (0..old_len) {
+            display = replacement;
+        } else {
+            display.splice(removed.clone(), replacement);
+        }
         if reset_list || self.list.item_count() != old_len + HEAD + 1 || inserted.len() > BULK_ROWS {
             self.list.reset_with_uniform_height(new_len + HEAD + 1, self.row_height_hint(&display, cx));
         } else if changed {
@@ -156,24 +528,51 @@ impl NodePage {
         self.display = display;
     }
 
-    fn splice_anchor(&self, old: &[DisplayRow], new_len: usize) -> Option<gpui::ListOffset> {
+    fn splice_anchor(
+        &self,
+        old: &[DisplayRow],
+        removed: &Range<usize>,
+        replacement: &[DisplayRow],
+        new_len: usize,
+    ) -> Option<gpui::ListOffset> {
         let scroll_top = self.list.logical_scroll_top();
         let top = scroll_top.item_ix.checked_sub(HEAD)?;
-        if let Some(ix) = old.get(top).and_then(|d| self.display_pos.get(&d.row.id)) {
+        let repl_map: OnceCell<NodeIdMap<usize>> = OnceCell::new();
+        let new_pos = |old_ix: usize, id: NodeId| -> Option<usize> {
+            if old_ix < removed.start {
+                return Some(old_ix);
+            }
+            if old_ix >= removed.end {
+                return Some(old_ix - removed.len() + replacement.len());
+            }
+            if replacement.len() <= 256 {
+                replacement.iter().position(|d| d.row.id == id).map(|rel| removed.start + rel)
+            } else {
+                let map = repl_map.get_or_init(|| {
+                    let mut m = NodeIdMap::with_capacity_and_hasher(replacement.len(), Default::default());
+                    for (rel, d) in replacement.iter().enumerate() {
+                        m.insert(d.row.id, removed.start + rel);
+                    }
+                    m
+                });
+                map.get(&id).copied()
+            }
+        };
+        if let Some(ix) = old.get(top).and_then(|d| new_pos(top, d.row.id)) {
             return Some(gpui::ListOffset { item_ix: ix + HEAD, offset_in_item: scroll_top.offset_in_item });
         }
         if top == old.len() {
             return Some(gpui::ListOffset { item_ix: new_len + HEAD, offset_in_item: scroll_top.offset_in_item });
         }
         let mut depth = old.get(top)?.row.depth;
-        let ancestor = old[..top].iter().rev().find_map(|d| {
+        let ancestor = old[..top].iter().enumerate().rev().find_map(|(old_ix, d)| {
             if d.row.depth >= depth {
                 return None;
             }
             depth = d.row.depth;
-            self.display_pos.get(&d.row.id)
+            new_pos(old_ix, d.row.id)
         });
-        let neighbor = || old[top..].iter().chain(old[..top].iter().rev()).find_map(|d| self.display_pos.get(&d.row.id));
+        let neighbor = || (top..old.len()).chain((0..top).rev()).find_map(|old_ix| new_pos(old_ix, old[old_ix].row.id));
         let item_ix = ancestor.or_else(neighbor).map_or(0, |ix| ix + HEAD);
         Some(gpui::ListOffset { item_ix, offset_in_item: px(0.) })
     }
@@ -186,6 +585,7 @@ impl NodePage {
         if rows.is_empty() {
             return px(base_row);
         }
+        let has_cached = self.has_cached_heights();
         let s = self.session.read(cx);
         let tree = &s.ws.tree;
         let list_w = f32::from(self.list.viewport_bounds().size.width);
@@ -199,10 +599,12 @@ impl NodePage {
             if d.leaving {
                 continue;
             }
-            if let Some(h) = self.heights.cached_height(d.row.id, d.row.depth) {
-                total += h;
-                count += 1;
-                continue;
+            if has_cached {
+                if let Some(h) = self.heights.cached_height(d.row.id, d.row.depth) {
+                    total += h;
+                    count += 1;
+                    continue;
+                }
             }
             let Some(node) = tree.get(d.row.id) else { continue };
             let src = tree.node(tree.source(d.row.id));
@@ -267,7 +669,7 @@ impl NodePage {
     }
 
     pub fn display_index(&self, id: NodeId) -> Option<usize> {
-        self.display_pos.get(&id).copied().filter(|&ix| !self.display[ix].leaving)
+        self.display_pos.lookup(&self.display, || self.list.logical_scroll_top().item_ix.saturating_sub(HEAD), id)
     }
 
     pub(super) fn list_item(&self, id: NodeId) -> Option<usize> {

@@ -62,6 +62,13 @@ impl PopoverState {
         self.open.is_some()
     }
 
+    #[cfg(feature = "screenshots")]
+    pub fn shot_open(&mut self, kind: PopoverKind, at: Point<Pixels>) {
+        self.timer = None;
+        self.pending = None;
+        self.open = Some(Open { kind, at, pinned: true, over_anchor: true, over_popup: false });
+    }
+
     /// Close the open popover (and forget a pending one) when it names a bullet `live` rejects.
     pub fn close_if_gone(&mut self, live: &dyn Fn(NodeId) -> bool) -> bool {
         let names_gone = |kind: &PopoverKind| match kind {

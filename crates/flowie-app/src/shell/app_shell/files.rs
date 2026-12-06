@@ -72,6 +72,12 @@ impl AppShell {
     }
 
     #[cfg(feature = "screenshots")]
+    pub(crate) fn shot_inline_confirm(&mut self, cx: &mut Context<Self>) {
+        self.pending_ops.push(PendingWindowOp::InlineConfirm);
+        cx.notify();
+    }
+
+    #[cfg(feature = "screenshots")]
     pub(crate) fn shot_open_calendar(&mut self, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::OpenOverlay(OverlayRequest::Calendar));
         cx.notify();
@@ -133,6 +139,31 @@ impl AppShell {
     #[cfg(feature = "screenshots")]
     pub(crate) fn shot_open_image_preview(&mut self, key: String, node: Option<NodeId>, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::ShowImagePreview { key, node });
+        cx.notify();
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn shot_dispatch(&mut self, target: crate::command_schema::BindingTarget, cx: &mut Context<Self>) {
+        self.pending_ops.push(PendingWindowOp::Dispatch(target));
+        cx.notify();
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn shot_open_format_menu(&mut self, anchor: gpui::Point<gpui::Pixels>, sel: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        self.pending_ops.push(PendingWindowOp::OpenFormatMenu { anchor, sel });
+        cx.notify();
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn shot_calendar_open_day(&mut self, date: String, cx: &mut Context<Self>) {
+        self.pending_ops.push(PendingWindowOp::CalendarOpenDay(date));
+        cx.notify();
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn shot_clear_toast(&mut self, cx: &mut Context<Self>) {
+        self.toast = None;
+        self.toast_timer = None;
         cx.notify();
     }
 

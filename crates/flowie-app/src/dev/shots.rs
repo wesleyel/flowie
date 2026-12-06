@@ -1,10 +1,15 @@
 //! Screenshot mode (cargo feature `screenshots`, used by `scripts/screenshots/macos.py`).
 
+use std::path::PathBuf;
+
 use flowie_core::{BlockKind, Caret, NodeId, ROOT};
 use gpui::{point, px, Context};
-use serde_json::Value;
+use serde_json::{json, Value};
 
+use crate::command_schema::{BindingTarget, CommandId};
 use crate::commands::SettingsTabId;
+use crate::config::{ContentWidth, LineSpacing, ThemeMode};
+use crate::pages::node_page::popover::PopoverKind;
 use crate::pages::node_page::{BlockSel, Target, HEAD};
 use crate::pages::PageRoute;
 use crate::shell::app_shell::AppShell;
@@ -127,18 +132,159 @@ impl AppShell {
             }
             "caret" => {
                 let id = self.agent_node(p, "id", cx)?;
+                let note = p.get("note").and_then(Value::as_bool).unwrap_or(false);
                 let len = {
                     let sess = self.session.read(cx);
-                    sess.ws.tree.node(sess.ws.tree.source(id)).text.len()
+                    let n = sess.ws.tree.node(sess.ws.tree.source(id));
+                    if note {
+                        n.note.len()
+                    } else {
+                        n.text.len()
+                    }
                 };
-                let off = p.get("offset").and_then(Value::as_u64).map_or(len, |o| o as usize);
+                let off = p.get("offset").and_then(Value::as_u64).map_or(len, |o| (o as usize).min(len));
+                let end = p.get("end").and_then(Value::as_u64).map(|e| (e as usize).min(len));
+                let target = if note { Target::Note(id) } else { Target::Text(id) };
                 self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
-                        np.begin_edit(Target::Text(id), off, false, cx);
+                        np.begin_edit(target, off, false, cx);
+                        if let (Some(end), Some(edit)) = (end, np.edit.as_mut()) {
+                            edit.sel = off.min(end)..off.max(end);
+                        }
                         cx.notify();
                     });
                 });
                 Ok("caret".into())
+            }
+            "block_select" => {
+                let anchor = self.agent_node(p, "anchor", cx)?;
+                let head = if p.get("head").is_some() { self.agent_node(p, "head", cx)? } else { anchor };
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.set_edit_only(None, cx);
+                        np.set_block_only(Some(BlockSel { anchor, head }), cx);
+                        cx.notify();
+                    });
+                });
+                Ok("selected".into())
+            }
+            "paste_text" => {
+                let text = s(p, "text").ok_or("missing `text`")?;
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        let sel = np.edit.as_ref().map_or(0..0, |e| e.sel.clone());
+                        np.replace_edit_text(sel, text, false, cx);
+                        np.session.update(cx, |sess, _| sess.ws.history.seal());
+                    });
+                });
+                Ok("pasted".into())
+            }
+            "insert_image" => {
+                let path = PathBuf::from(s(p, "path").ok_or("missing `path`")?);
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.insert_image_files(&[path], None, cx);
+                    });
+                });
+                Ok("inserted".into())
+            }
+            "cmd" => {
+                let id = s(p, "id").ok_or("missing `id`")?;
+                let args = p.get("args").cloned().unwrap_or(Value::Null);
+                self.shot_dispatch(BindingTarget::Command { id: CommandId::new(id), args }, cx);
+                Ok("dispatched".into())
+            }
+            "format_menu" => {
+                let x = f(p, "x")?;
+                let y = f(p, "y")?;
+                let sel = self.page_host.read(cx).node_page.read(cx).edit.as_ref().map_or(0..0, |e| e.sel.clone());
+                self.shot_open_format_menu(point(px(x), px(y)), sel, cx);
+                Ok("format_menu".into())
+            }
+            "hover_link" => {
+                let close = p.get("close").and_then(Value::as_bool).unwrap_or(false);
+                if close {
+                    self.page_host.update(cx, |ph, cx| {
+                        ph.node_page.update(cx, |np, cx| {
+                            np.popover.close();
+                            cx.notify();
+                        });
+                    });
+                    return Ok("closed".into());
+                }
+                let target = self.agent_node(p, "target", cx)?;
+                let x = f(p, "x")?;
+                let y = f(p, "y")?;
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.popover.shot_open(PopoverKind::Link(target), point(px(x), px(y)));
+                        cx.notify();
+                    });
+                });
+                Ok("hovered".into())
+            }
+            "wheel" => {
+                let dy = f(p, "dy")?;
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.wheel.push(px(dy));
+                        cx.notify();
+                    });
+                });
+                Ok("wheeled".into())
+            }
+            "palette_update" => {
+                let query = s(p, "query").map(str::to_string);
+                let delta = p.get("delta").and_then(Value::as_i64).map(|d| d as isize);
+                let confirm = p.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(pal) = self.overlays.read(cx).active_palette().cloned() {
+                    pal.update(cx, |m, cx| {
+                        if let Some(q) = query {
+                            m.set_query(q, cx);
+                        }
+                        if let Some(d) = delta {
+                            m.move_selection(d, cx);
+                        }
+                        if confirm {
+                            m.confirm(cx);
+                        }
+                    });
+                }
+                Ok("palette_updated".into())
+            }
+            "calendar_open_day" => {
+                let date = s(p, "date").ok_or("missing `date`")?.to_string();
+                self.shot_clear_overlays_and_toasts(cx);
+                self.shot_calendar_open_day(date, cx);
+                Ok("calendar_day".into())
+            }
+            "trash_restore" => {
+                let id = if p.get("id").is_some() { Some(self.agent_node(p, "id", cx)?) } else { None };
+                let restored = self.page_host.update(cx, |ph, cx| ph.shot_restore_trash(id, cx))?;
+                Ok(restored.to_string())
+            }
+            "row_bounds" => {
+                let id = self.agent_node(p, "id", cx)?;
+                let info = self.page_host.read(cx).node_page.read(cx);
+                let Some(row) = info.display_index(id) else {
+                    return Err("bullet not visible on this page".into());
+                };
+                let depth = info.display.get(row).map_or(0, |r| r.row.depth);
+                let Some(b) = info.list.bounds_for_item(row + HEAD) else {
+                    return Err("bullet row not laid out yet".into());
+                };
+                Ok(json!({
+                    "x": f32::from(b.origin.x),
+                    "y": f32::from(b.origin.y),
+                    "w": f32::from(b.size.width),
+                    "h": f32::from(b.size.height),
+                    "depth": depth,
+                })
+                .to_string())
+            }
+            "clear_toast" => {
+                self.shot_clear_toast(cx);
+                Ok("cleared".into())
             }
             "type" => {
                 let text = s(p, "text").ok_or("missing `text`")?;
@@ -152,6 +298,86 @@ impl AppShell {
                     });
                 });
                 Ok("typed".into())
+            }
+            "inline_move" => {
+                let delta = p.get("delta").and_then(Value::as_i64).unwrap_or(1) as isize;
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.inline_move(delta, cx);
+                    });
+                });
+                Ok("moved".into())
+            }
+            "inline_confirm" => {
+                self.shot_inline_confirm(cx);
+                Ok("confirmed".into())
+            }
+            "fold" => {
+                let id = self.agent_node(p, "id", cx)?;
+                let collapsed = p.get("collapsed").and_then(Value::as_bool).unwrap_or(true);
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.set_edit_only(Some(crate::pages::node_page::Edit::new(Target::Text(id), 0)), cx);
+                        np.set_fold(collapsed, cx);
+                    });
+                });
+                Ok("folded".into())
+            }
+            "theme" => {
+                let mode = match s(p, "mode") {
+                    Some("light") => Some(ThemeMode::Light),
+                    Some("dark") => Some(ThemeMode::Dark),
+                    Some("system") => Some(ThemeMode::System),
+                    _ => None,
+                };
+                let accent = s(p, "accent").map(str::to_string);
+                let light_theme = s(p, "light_theme").map(str::to_string);
+                let dark_theme = s(p, "dark_theme").map(str::to_string);
+                let content_width = match s(p, "content_width") {
+                    Some("narrow") => Some(ContentWidth::Narrow),
+                    Some("medium") => Some(ContentWidth::Medium),
+                    Some("full") => Some(ContentWidth::Full),
+                    _ => None,
+                };
+                let line_spacing = match s(p, "line_spacing") {
+                    Some("normal") => Some(LineSpacing::Normal),
+                    Some("wide") => Some(LineSpacing::Wide),
+                    Some("relaxed") => Some(LineSpacing::Relaxed),
+                    _ => None,
+                };
+                let agent_follow = p.get("agent_follow_edits").and_then(Value::as_bool);
+                if let Some(m) = mode {
+                    if let Some(dark) = m.forced_dark() {
+                        set_mac_appearance(dark);
+                    }
+                }
+                self.config.update(cx, |store, cx| {
+                    store.update_mut(cx, |c| {
+                        if let Some(m) = mode {
+                            c.theme = m;
+                        }
+                        if let Some(a) = accent {
+                            c.accent = a;
+                        }
+                        if let Some(lt) = light_theme {
+                            c.light_theme = lt;
+                        }
+                        if let Some(dt) = dark_theme {
+                            c.dark_theme = dt;
+                        }
+                        if let Some(cw) = content_width {
+                            c.content_width = cw;
+                        }
+                        if let Some(ls) = line_spacing {
+                            c.line_spacing = ls;
+                        }
+                        if let Some(af) = agent_follow {
+                            c.agent_follow_edits = af;
+                        }
+                    });
+                });
+                cx.refresh_windows();
+                Ok("themed".into())
             }
             "palette" => {
                 self.shot_clear_overlays_and_toasts(cx);
@@ -270,13 +496,9 @@ impl AppShell {
 }
 
 #[cfg(target_os = "macos")]
-pub fn apply_appearance() {
+pub fn set_mac_appearance(dark: bool) {
     use std::ffi::{c_char, c_void, CStr};
-    let name: &CStr = match std::env::var("FLOWIE_SHOT_APPEARANCE").as_deref() {
-        Ok("dark") => c"NSAppearanceNameDarkAqua",
-        Ok("light") => c"NSAppearanceNameAqua",
-        _ => return,
-    };
+    let name: &CStr = if dark { c"NSAppearanceNameDarkAqua" } else { c"NSAppearanceNameAqua" };
     #[link(name = "objc")]
     extern "C" {
         fn objc_getClass(name: *const c_char) -> *mut c_void;
@@ -294,6 +516,18 @@ pub fn apply_appearance() {
         send1(app, sel_registerName(c"setAppearance:".as_ptr()), appearance);
     }
 }
+
+#[cfg(target_os = "macos")]
+pub fn apply_appearance() {
+    match std::env::var("FLOWIE_SHOT_APPEARANCE").as_deref() {
+        Ok("dark") => set_mac_appearance(true),
+        Ok("light") => set_mac_appearance(false),
+        _ => {}
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_mac_appearance(_dark: bool) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn apply_appearance() {}

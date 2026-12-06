@@ -218,6 +218,17 @@ impl PageHost {
         }
     }
 
+    /// Restore a trashed subtree from the open Trash page (screenshot mode).
+    #[cfg(feature = "screenshots")]
+    pub fn shot_restore_trash(&mut self, root: Option<NodeId>, cx: &mut Context<Self>) -> Result<NodeId, String> {
+        let trash =
+            self.active.as_any().downcast_ref::<Entity<TrashPage>>().cloned().ok_or_else(|| "Trash page is not open".to_string())?;
+        let target =
+            root.or_else(|| self.session.read(cx).ws.tree.trashed().into_iter().next()).ok_or_else(|| "Trash is empty".to_string())?;
+        trash.update(cx, |t, cx| t.restore(target, cx));
+        Ok(target)
+    }
+
     pub fn clear_history(&mut self) {
         self.history.clear();
     }

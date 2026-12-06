@@ -158,6 +158,14 @@ impl AppShell {
                 }
                 self.overlays.update(cx, |ov, cx| ov.push_palette(modal, true, cx));
             }
+            #[cfg(feature = "screenshots")]
+            PendingWindowOp::InlineConfirm => {
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.inline_confirm(None, window, cx);
+                    });
+                });
+            }
             PendingWindowOp::OpenOverlay(req) => {
                 self.open_overlay(req, window, cx);
             }

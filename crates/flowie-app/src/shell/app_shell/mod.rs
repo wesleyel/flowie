@@ -49,6 +49,8 @@ enum PendingWindowOp {
         mode: PaletteMode,
         query: String,
     },
+    #[cfg(feature = "screenshots")]
+    InlineConfirm,
     OpenOverlay(OverlayRequest),
     OpenContextMenu {
         anchor: gpui::Point<gpui::Pixels>,

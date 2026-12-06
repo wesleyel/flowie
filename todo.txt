@@ -91,3 +91,18 @@ x 移除 MCP attach_image 已弃用的 base64 data 参数 +agent @later @added(2
     2026-12-05 当前编辑同一行时构建展示片段、计算光标偏移映射和提取公式列表各自解析了一遍原文，同源一次产出即可省去三分之二解析开销。
   - 消除数学公式布局缓存命中时的每帧字符串分配与重复加锁查询 @added(2026-12-05)
     2026-12-05 含行内公式的条目单帧在测深、对齐和绘制阶段会查询三次布局缓存，每次查询都先克隆公式源码字符串作键；改为借用切片零分配查询并在单帧内复用布局结果。
+- 修复最大化窗口关闭重开后被错误恢复为全屏并隐藏标题栏按钮 +platform @now @added(2026-12-06)
+  2026-12-06 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)：Place 仅用 fullscreen 布尔值区分窗口态，将 WindowBounds::Maximized 与 Fullscreen 合并并序列化为 fullscreen，重开时以 WindowBounds::Fullscreen 打开导致隐藏标题栏按钮。
+- 修复快速跳转面板方向键移出可视区域且首尾回绕的问题 +ui @now @added(2026-12-06)
+  2026-12-06 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)：PaletteModal 在仅设 max_h 的 Sheet 内使列表容器撑满全部条目高度导致无法滚动（max_offset 为 0），且 move_selection 首尾使用 rem_euclid 回绕而非夹紧，方向键移动到顶部/底部外会落入不可见裁剪区。
+- 修复向代码块粘贴多行文本被拆成多个代码块节点的问题 +editor @now @added(2026-12-06)
+  2026-12-06 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)：paste_clipboard_item 在代码块中调用 paste_code_lines 按行拆分为多个节点，且 replace_edit_text_with 未对 BlockKind::Code 允许换行；应将多行代码完整粘贴到同一个代码块节点内。
+- 修复大型大纲 zoom-in/zoom-out 后在滚动条下方用滚轮滚动距离变短的问题 +nav @now @added(2026-12-06)
+  2026-12-06 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)：zoom-in/zoom-out 后保留均匀估算行高使总高达到千万像素级，WheelScroll::step 以 f32 全局像素偏移累加小步长出现精度损失并触发 > 0.5px 边界中止阈值，导致剩余滚动距离被清零。
+- 修复大型大纲 zoom-in 后 zoom-out 回父页面时节点概率性掉出视窗下方的问题 +nav @now @added(2026-12-06)
+  2026-12-06 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)：当前记录首行加行内偏移，在滚入或刚越过 header 时被丢弃且 scroll_to_reveal_item 按均匀估算行高重算会把目标节点挤到视窗下方（或缩小首行偏移）；改为记录 zoom-in 节点及其距视窗顶部偏移并在 zoom-out 后恢复原位。
+- 超大型大纲（十万级节点）性能优化 +nav @later @added(2026-12-06)
+  2026-12-06 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)，已由 super_outline bench（~24.7 万节点）量化阻塞耗时：
+  - 搜索与 quick_find 改为可暂停分批调度，避免 Ctrl+F/Ctrl+P 逐键全表同步阻塞（实测 190–241ms / 73–81ms） @added(2026-12-06)
+  - 折叠/增删移动与搜索结果内结构编辑改为局部增量刷新，避免全量重建 rows/display/HeightMap（实测 270–410ms） @added(2026-12-06)
+  - 加速启动冷缓存行高计算与 zoom_in/zoom_out 切换重建（实测首帧 725ms、open_zoom 850ms） @added(2026-12-06)

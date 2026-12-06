@@ -1636,3 +1636,48 @@ fn open_and_locate_expands_collapsed_ancestors_and_flashes_target(cx: &mut TestA
         assert!(p.anims.t(leaf, Channel::Flash).is_some(), "located leaf must pulse with Channel::Flash");
     });
 }
+
+#[gpui::test]
+fn backlink_inline_expansion_is_local_clears_on_zoom_and_invalidates_footer(cx: &mut TestAppContext) {
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (target, linker, child, other) = session.update(cx, |s, cx| {
+        let target = s.ws.tree.create_at(ROOT, 0, "Target");
+        let linker = s.ws.tree.create_at(ROOT, 1, &format!("Links to [Target](flowie:{target})"));
+        let child = s.ws.tree.create_at(linker, 0, "Child detail");
+        s.ws.tree.set_collapsed(linker, true);
+        let other = s.ws.tree.create_at(ROOT, 2, "Other");
+        s.commit_structure(None, None, None, false, false, cx);
+        (target, linker, child, other)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, target, Default::default(), cx));
+    let window = cx.add_window(|_, _| Root);
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        p.heights.edges.1 = Some(300.);
+        p.toggle_backlink_expanded(linker, cx);
+        assert!(p.expanded_backlinks.contains(&linker));
+        assert!(p.heights.edges.1.is_none(), "footer cached height must be invalidated on toggle");
+        assert!(session.read(cx).ws.tree.node(linker).collapsed, "tree collapsed flag must not be mutated");
+    });
+
+    // Zooming to another page clears expanded backlinks.
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| p.open_zoom(other, false, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.expanded_backlinks.is_empty()));
+
+    // Expanding again and deleting the child externally prunes expanded_backlinks in reconcile_with_tree.
+    page.update(cx, |p, cx| p.toggle_backlink_expanded(linker, cx));
+    assert!(page.read_with(cx, |p, _| p.expanded_backlinks.contains(&linker)));
+    session.update(cx, |s, cx| {
+        s.ws.tree.trash(child);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(!p.expanded_backlinks.contains(&linker)));
+}

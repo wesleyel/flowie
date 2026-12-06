@@ -20,7 +20,7 @@ pub mod structure;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use flowie_core::{io, Caret, DisplayRow, Node, NodeId, NodeIdMap, Row, ROOT};
@@ -126,6 +126,7 @@ pub struct NodePage {
     pub ghosts: NodeIdMap<Node>,
     pub popover: PopoverState,
     pub popover_scroll: ScrollHandle,
+    pub expanded_backlinks: HashSet<NodeId>,
     pub kill_buffer: String,
     pub wheel: WheelScroll,
     pub heights: Heights,
@@ -207,6 +208,7 @@ impl NodePage {
                 this.restored_top = None;
                 this.title_settle_suppressed.set(false);
                 this.page_scrolls.clear();
+                this.expanded_backlinks.clear();
                 this.block = None;
                 this.set_edit_only(None, cx);
                 this.inline_cache.borrow_mut().clear();
@@ -264,6 +266,7 @@ impl NodePage {
             ghosts: NodeIdMap::default(),
             popover: PopoverState::default(),
             popover_scroll: ScrollHandle::new(),
+            expanded_backlinks: HashSet::new(),
             kill_buffer: String::new(),
             wheel: WheelScroll::default(),
             heights: Heights::default(),
@@ -377,6 +380,10 @@ impl NodePage {
         );
         if out.edit_dropped {
             self.set_edit_only(None, cx);
+        }
+        {
+            let tree = &session.read(cx).ws.tree;
+            self.expanded_backlinks.retain(|&id| tree.contains(id) && tree.has_children(tree.source(id)));
         }
         out.zoom_gone
     }

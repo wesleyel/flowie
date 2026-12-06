@@ -103,9 +103,9 @@ pub struct Heights {
     inserted: Range<usize>,
     revision: u64,
     /// The list's last paint may predate a splice, edit, or page/column change.
-    bounds_stale: bool,
+    pub(super) bounds_stale: bool,
     zoom: Option<(NodeId, bool)>,
-    edges: (Option<f64>, Option<f64>),
+    pub(super) edges: (Option<f64>, Option<f64>),
     glyphs: HashMap<(char, u32, bool, &'static str), f32>,
     column: f32,
     line_spacing: LineSpacing,

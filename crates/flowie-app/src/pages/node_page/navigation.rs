@@ -480,6 +480,9 @@ impl NodePage {
         self.follow_edit = 0;
         self.wheel.stop();
         self.zoom = id;
+        if id != from {
+            self.expanded_backlinks.clear();
+        }
         self.set_edit_only(None, cx);
         self.block = None;
         self.inline = None;

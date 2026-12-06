@@ -1,6 +1,7 @@
 //! Shared backlinks grouping, link-centered single-line snippets, and rendering
 //! for both the page footer and the references popover.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use flowie_core::{markup, NodeId, Tree, ROOT};
@@ -9,10 +10,11 @@ use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, StyledText, Te
 use crate::i18n::t;
 use crate::ui::theme::{ActiveTheme, Theme};
 
-use super::NodePage;
+use super::{NodePage, HEAD};
 
 pub(super) const FOOTER_SNIPPET_CHARS: usize = 90;
 pub(super) const POPOVER_SNIPPET_CHARS: usize = 56;
+const MAX_BACKLINK_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BacklinkGroup {
@@ -200,6 +202,7 @@ fn render_snippet_text(snippet: Snippet, theme: Theme, window: &Window) -> AnyEl
     div().flex_1().min_w_0().truncate().child(StyledText::new(snippet.text).with_runs(runs)).into_any_element()
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct BacklinkListOpts {
     pub target: Option<NodeId>,
     pub mirror: bool,
@@ -210,6 +213,26 @@ pub(super) struct BacklinkListOpts {
 }
 
 impl NodePage {
+    /// Toggle inline child expansion for `id` inside backlinks without mutating `Tree`.
+    pub fn toggle_backlink_expanded(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if !self.expanded_backlinks.remove(&id) {
+            let has_kids = {
+                let s = self.session.read(cx);
+                s.ws.tree.contains(id) && s.ws.tree.has_children(s.ws.tree.source(id))
+            };
+            if has_kids {
+                self.expanded_backlinks.insert(id);
+            }
+        }
+        self.heights.edges.1 = None;
+        self.heights.bounds_stale = true;
+        let footer_ix = self.display.len() + HEAD;
+        if footer_ix < self.list.item_count() {
+            self.list.remeasure_items(footer_ix..footer_ix + 1);
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_backlink_groups(
         &self,
         ids: &[NodeId],
@@ -227,63 +250,136 @@ impl NodePage {
             let header = self.render_parent_path(group.parent, opts.path_width, opts.popovers, theme.font_size.caption, window, cx);
             let mut rows = Vec::with_capacity(group.items.len());
             for id in group.items {
-                let (snippet, is_mirror, completed, folded_kids) = {
-                    let s = self.session.read(cx);
-                    let node = s.ws.tree.node(id);
-                    let src_id = s.ws.tree.source(id);
-                    let src = s.ws.tree.node(src_id);
-                    let snippet = extract_snippet(&src.text, &src.note, opts.target, opts.max_chars);
-                    let folded_kids = node.collapsed && s.ws.tree.has_children(src_id);
-                    (snippet, opts.mirror || node.mirror != ROOT, src.completed, folded_kids)
-                };
-                let dot_key = if opts.in_popover { "popover-ref-dot" } else { "backlink-dot" };
-                let row_key = if opts.in_popover { "popover-ref" } else { "backlink" };
-                let text_key = if opts.in_popover { "popover-ref-text" } else { "backlink-text" };
-                let dot = div()
-                    .id((dot_key, id.as_usize()))
-                    .flex_none()
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(crate::pages::bullet_dot(theme, folded_kids, is_mirror, completed))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.zoom_to(id, window, cx);
-                    }));
-                let snippet_el = render_snippet_text(snippet, theme, window);
-                let text_btn = div()
-                    .id((text_key, id.as_usize()))
-                    .flex_1()
-                    .min_w_0()
-                    .cursor_pointer()
-                    .child(snippet_el)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| this.locate_node(id, window, cx)));
-
-                rows.push(
-                    div()
-                        .id((row_key, id.as_usize()))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .w_full()
-                        .px_1()
-                        .py(px(3.))
-                        .rounded(theme.radius.sm)
-                        .text_size(px(13.))
-                        .line_height(px(20.))
-                        .hover(|s| s.bg(theme.colors.hover))
-                        .child(dot)
-                        .child(text_btn)
-                        .into_any_element(),
-                );
+                let mut visited = HashSet::new();
+                rows.push(self.render_backlink_item(id, 0, opts, &mut visited, window, cx));
             }
             out.push(div().flex().flex_col().gap(px(2.)).pt_2().pb_1().child(div().px_1().child(header)).children(rows).into_any_element());
         }
         out
+    }
+
+    fn render_backlink_item(
+        &self,
+        id: NodeId,
+        depth: usize,
+        opts: BacklinkListOpts,
+        visited: &mut HashSet<NodeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (src_id, snippet, is_mirror, completed, has_kids, folded_kids, children) = {
+            let s = self.session.read(cx);
+            let node = s.ws.tree.node(id);
+            let src_id = s.ws.tree.source(id);
+            let src = s.ws.tree.node(src_id);
+            let snippet = extract_snippet(&src.text, &src.note, opts.target, opts.max_chars);
+            let has_kids = s.ws.tree.has_children(src_id);
+            let folded_kids = node.collapsed && has_kids;
+            let children = if has_kids && depth < MAX_BACKLINK_DEPTH && self.expanded_backlinks.contains(&id) {
+                s.ws.tree.children(src_id).to_vec()
+            } else {
+                Vec::new()
+            };
+            (src_id, snippet, (depth == 0 && opts.mirror) || node.mirror != ROOT, src.completed, has_kids, folded_kids, children)
+        };
+        let is_expanded = has_kids && self.expanded_backlinks.contains(&id);
+        let id_salt = id.as_usize().wrapping_mul(31).wrapping_add(depth).wrapping_add(if opts.mirror { 1_000 } else { 0 });
+
+        let chevron_key = if opts.in_popover { "popover-ref-chevron" } else { "backlink-chevron" };
+        let dot_key = if opts.in_popover { "popover-ref-dot" } else { "backlink-dot" };
+        let row_key = if opts.in_popover { "popover-ref" } else { "backlink" };
+        let text_key = if opts.in_popover { "popover-ref-text" } else { "backlink-text" };
+
+        let chevron = if has_kids {
+            div()
+                .id((chevron_key, id_salt))
+                .flex_none()
+                .w(px(16.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.colors.hover))
+                .child(crate::ui::icons::icon(if is_expanded { "chevron-down" } else { "chevron-right" }, 11.0, theme.colors.muted))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_backlink_expanded(id, cx);
+                }))
+                .into_any_element()
+        } else {
+            div().flex_none().w(px(16.)).h(px(20.)).into_any_element()
+        };
+
+        let dot = div()
+            .id((dot_key, id_salt))
+            .flex_none()
+            .w(px(16.))
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(crate::pages::bullet_dot(theme, folded_kids, is_mirror, completed))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.zoom_to(id, window, cx);
+            }));
+
+        let snippet_el = render_snippet_text(snippet, theme, window);
+        let text_btn = div()
+            .id((text_key, id_salt))
+            .flex_1()
+            .min_w_0()
+            .cursor_pointer()
+            .child(snippet_el)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| this.locate_node(id, window, cx)));
+
+        let row = div()
+            .id((row_key, id_salt))
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .px_1()
+            .py(px(3.))
+            .rounded(theme.radius.sm)
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .hover(|s| s.bg(theme.colors.hover))
+            .child(chevron)
+            .child(dot)
+            .child(text_btn);
+
+        if children.is_empty() || !visited.insert(src_id) {
+            return row.into_any_element();
+        }
+        let child_els: Vec<AnyElement> =
+            children.into_iter().map(|child_id| self.render_backlink_item(child_id, depth + 1, opts, visited, window, cx)).collect();
+        visited.remove(&src_id);
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(row)
+            .child(
+                div()
+                    .ml(px(7.))
+                    .pl(px(10.))
+                    .border_l_1()
+                    .border_color(theme.colors.guide)
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .children(child_els),
+            )
+            .into_any_element()
     }
 }
 

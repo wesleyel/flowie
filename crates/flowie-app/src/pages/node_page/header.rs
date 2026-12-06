@@ -20,7 +20,26 @@ impl NodePage {
         let mut levels = vec![ROOT];
         levels.extend(self.session.read(cx).ws.tree.ancestors(id));
         let color = cx.theme().colors.muted;
-        self.render_crumbs(&levels, "path-part", color, width, popovers, false, window, cx)
+        self.render_crumbs_sized(&levels, "path-part", id.as_usize(), color, px(13.), width, popovers, false, window, cx)
+    }
+
+    pub(crate) fn render_parent_path(
+        &self,
+        parent: NodeId,
+        width: f32,
+        popovers: bool,
+        text_size: gpui::Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut levels = vec![ROOT];
+        if parent != ROOT {
+            let s = self.session.read(cx);
+            levels.extend(s.ws.tree.ancestors(parent));
+            levels.push(parent);
+        }
+        let color = cx.theme().colors.muted;
+        self.render_crumbs_sized(&levels, "backlink-path", parent.as_usize(), color, text_size, width, popovers, false, window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -29,6 +48,23 @@ impl NodePage {
         levels: &[NodeId],
         key: &'static str,
         color: gpui::Hsla,
+        width: f32,
+        popovers: bool,
+        home_icon: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_crumbs_sized(levels, key, 0, color, px(13.), width, popovers, home_icon, window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_crumbs_sized(
+        &self,
+        levels: &[NodeId],
+        key: &'static str,
+        scope: usize,
+        color: gpui::Hsla,
+        text_size: gpui::Pixels,
         width: f32,
         popovers: bool,
         home_icon: bool,
@@ -58,7 +94,7 @@ impl NodePage {
             .map(|t| {
                 let run =
                     gpui::TextRun { len: t.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
-                f32::from(window.text_system().shape_line(t.clone().into(), px(13.), &[run], None).width) + 8.
+                f32::from(window.text_system().shape_line(t.clone().into(), text_size, &[run], None).width) + 8.
             })
             .collect();
         let mut widths = widths;
@@ -105,7 +141,7 @@ impl NodePage {
             .enumerate()
             .map(|(ix, (target, label, max, hidden))| {
                 let mut crumb = div()
-                    .id((key, ix))
+                    .id((key, scope.wrapping_mul(31).wrapping_add(ix)))
                     .min_w_0()
                     .max_w(px(max))
                     .rounded_sm()
@@ -153,7 +189,7 @@ impl NodePage {
             .flex()
             .items_center()
             .gap_1()
-            .text_size(px(13.))
+            .text_size(text_size)
             .line_height(px(20.))
             .text_color(color)
             .children(children)

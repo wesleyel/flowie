@@ -24,6 +24,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Tag and date pills**: `#tags`, `@mentions`, and ISO dates (`YYYY-MM-DD`) render with rounded pill backgrounds without shifting character widths when editing, and past dates on open to-dos highlight as overdue.
 - **Cursor-aware math folding**: formulas (`$…$` and `$$…$$`) stay typeset while editing the rest of a bullet and expand to raw LaTeX only when the cursor or selection touches them, replacing the separate preview bar below the bullet.
 - **Backlink and leaf-link navigation**: clicking a backlink's text or an internal link to a nested leaf bullet opens its parent page and highlights the bullet in context instead of zooming into an empty page, while clicking a backlink's bullet dot still zooms in.
+- **Grouped backlinks**: groups backlinks by their parent path and shows a compact single-line snippet centered around the link, hiding notes unless the link itself is in the note.
 
 ### Fixed
 

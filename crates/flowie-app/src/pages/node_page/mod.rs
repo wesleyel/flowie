@@ -1,6 +1,7 @@
 //! Main outline editing page (`NodePage`): zoomed subtree view, inline editor,
 //! block selection, virtualized height-mapped list, search filter, and drag-and-drop.
 
+pub mod backlinks;
 pub mod blocks;
 pub mod clipboard;
 pub mod display;

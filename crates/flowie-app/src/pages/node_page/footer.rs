@@ -6,6 +6,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, Wi
 use crate::i18n::t;
 use crate::ui::theme::ActiveTheme;
 
+use super::backlinks::{BacklinkListOpts, FOOTER_SNIPPET_CHARS};
 use super::popover::PopoverKind;
 use super::NodePage;
 
@@ -43,16 +44,16 @@ impl NodePage {
 
     pub(super) fn render_footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (links, mirrors) = {
+        let (target_src, links, mirrors) = {
             let s = self.session.read(cx);
             let src = s.ws.tree.source(self.zoom);
             if self.zoom != ROOT {
-                (s.ws.tree.backlinks(src), s.ws.tree.mirrors_of(src))
+                (src, s.ws.tree.backlinks(src), s.ws.tree.mirrors_of(src))
             } else {
-                Default::default()
+                (ROOT, Vec::new(), Vec::new())
             }
         };
-        let path_w = self.content_width(window, cx) - 156.;
+        let path_w = self.content_width(window, cx) - 120.;
         let mut section = Vec::new();
         for (mirror, title, ids) in [(false, t!("outline.linked_from"), links), (true, t!("outline.mirrored_in"), mirrors)] {
             if ids.is_empty() {
@@ -68,60 +69,19 @@ impl NodePage {
                     .child(format!("{title} · {}", ids.len()))
                     .into_any_element(),
             );
-            for id in ids {
-                let (label, note, is_mirror, completed, folded_kids) = {
-                    let s = self.session.read(cx);
-                    let (label, note) = s.plain_text_and_note(id);
-                    let node = s.ws.tree.node(id);
-                    let src_id = s.ws.tree.source(id);
-                    let src = s.ws.tree.node(src_id);
-                    let folded_kids = node.collapsed && s.ws.tree.has_children(src_id);
-                    (label, note, mirror || node.mirror != ROOT, src.completed, folded_kids)
-                };
-                let path = self.render_path(id, path_w, true, window, cx);
-                let dot = div()
-                    .id(("backlink-dot", id.as_usize()))
-                    .flex_none()
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(crate::pages::bullet_dot(theme, folded_kids, is_mirror, completed))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.zoom_to(id, window, cx);
-                    }));
-                section.push(
-                    div()
-                        .id(("backlink", id.as_usize()))
-                        .flex()
-                        .items_start()
-                        .gap_2()
-                        .py_2()
-                        .w_full()
-                        .text_size(px(13.))
-                        .line_height(px(20.))
-                        .child(dot)
-                        .child(
-                            div()
-                                .id(("backlink-text", id.as_usize()))
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(theme.colors.link))
-                                .child(label)
-                                .when(!note.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(note)))
-                                .child(div().text_color(theme.colors.muted).child(path))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, window, cx| this.locate_node(id, window, cx))),
-                        )
-                        .into_any_element(),
-                );
-            }
+            section.extend(self.render_backlink_groups(
+                &ids,
+                BacklinkListOpts {
+                    target: (!mirror).then_some(target_src),
+                    mirror,
+                    max_chars: FOOTER_SNIPPET_CHARS,
+                    path_width: path_w,
+                    popovers: true,
+                    in_popover: false,
+                },
+                window,
+                cx,
+            ));
         }
         let max_width = self.config.read(cx).config().content_width.max_px();
         let side_pad = crate::pages::header_side_pad(max_width, window);

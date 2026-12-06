@@ -27,6 +27,12 @@ pub trait ScrollModel {
     fn set_top(&self, top: f64);
     /// A thumb drag starts or ends.
     fn drag(&self, _on: bool) {}
+    /// Monotonic `(scroll_epoch, reset_epoch)` for callers whose `top`/`max` can shift during
+    /// background height refinement. Bumping `scroll_epoch` wakes and updates the thumb; bumping
+    /// `reset_epoch` refreshes it silently; background drift while lingering keeps the thumb still.
+    fn activity(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// What scrolls: a scrolling div, a `list`, or a model of either.
@@ -95,6 +101,13 @@ impl Source {
             m.drag(on);
         }
     }
+
+    fn activity(&self) -> Option<(u64, u64)> {
+        match self {
+            Source::Model(m) => m.activity(),
+            _ => None,
+        }
+    }
 }
 
 /// Width of the strip that takes the pointer.
@@ -110,9 +123,23 @@ const FADE: Duration = Duration::from_millis(300);
 #[derive(Default)]
 struct State {
     last_top: Option<f64>,
+    last_activity: Option<(u64, u64)>,
+    display_metrics: Option<(f64, f64)>,
     shown_at: Option<Instant>,
     hovered: bool,
+    was_hovered: bool,
     drag: Option<Drag>,
+}
+
+fn thumb_alpha(state: &State) -> f32 {
+    if state.hovered || state.drag.is_some() {
+        return 1.;
+    }
+    match state.shown_at.map(|t| t.elapsed()) {
+        Some(e) if e < LINGER => 1.,
+        Some(e) if e < LINGER + FADE => 1. - (e - LINGER).as_secs_f32() / FADE.as_secs_f32(),
+        _ => 0.,
+    }
 }
 
 /// Owning the dragged source pairs freeze/thaw even if the element disappears (e.g. on zoom).
@@ -152,39 +179,56 @@ pub fn scrollbar(id: impl Into<ElementId>, source: impl Into<Source>, theme: The
         move |bounds, window, cx| {
             let state = window.use_keyed_state(id, cx, |_, _| State::default());
             let (top, max) = (src.top(), src.max());
-            state.update(cx, |s, _| {
-                if s.last_top.is_some_and(|t| (t - top).abs() > 0.5) {
-                    s.shown_at = Some(Instant::now());
+            let activity = src.activity();
+            let (disp_top, disp_max) = state.update(cx, |s, _| {
+                if let Some((scroll_epoch, reset_epoch)) = activity {
+                    let visible = thumb_alpha(s) > 0.;
+                    let hover_entered = s.hovered && !s.was_hovered;
+                    s.was_hovered = s.hovered;
+                    match s.last_activity {
+                        None => {
+                            s.display_metrics = Some((top, max));
+                        }
+                        Some((prev_scroll, _)) if scroll_epoch != prev_scroll => {
+                            s.shown_at = Some(Instant::now());
+                            s.display_metrics = Some((top, max));
+                        }
+                        Some((_, prev_reset))
+                            if reset_epoch != prev_reset || s.drag.is_some() || !visible || hover_entered || max <= 0.5 =>
+                        {
+                            s.display_metrics = Some((top, max));
+                        }
+                        _ => {}
+                    }
+                    s.last_activity = Some((scroll_epoch, reset_epoch));
+                    s.last_top = Some(top);
+                    s.display_metrics.unwrap_or((top, max))
+                } else {
+                    if s.last_top.is_some_and(|t| (t - top).abs() > 0.5) {
+                        s.shown_at = Some(Instant::now());
+                    }
+                    s.last_top = Some(top);
+                    (top, max)
                 }
-                s.last_top = Some(top);
             });
             let view = bounds.size.height;
-            if max <= 0.5 || view <= px(2. * INSET + MIN_THUMB) {
+            if disp_max <= 0.5 || view <= px(2. * INSET + MIN_THUMB) {
                 state.update(cx, |s, _| s.drag = None);
-                return Frame { state, thumb: None, track: Pixels::ZERO, max };
+                return Frame { state, thumb: None, track: Pixels::ZERO, max: disp_max };
             }
             let room = view - px(2. * INSET);
             let view = f64::from(view);
-            let thumb_h = px((f64::from(room) * view / (view + max)) as f32).max(px(MIN_THUMB)).min(room);
+            let thumb_h = px((f64::from(room) * view / (view + disp_max)) as f32).max(px(MIN_THUMB)).min(room);
             let track = room - thumb_h;
-            let y = px(INSET) + px((f64::from(track) * (top / max).clamp(0., 1.)) as f32);
-            Frame { state, thumb: Some((y, thumb_h)), track, max }
+            let y = px(INSET) + px((f64::from(track) * (disp_top / disp_max).clamp(0., 1.)) as f32);
+            Frame { state, thumb: Some((y, thumb_h)), track, max: disp_max }
         },
         move |bounds, frame, window, cx| {
             let Some((y, thumb_h)) = frame.thumb else { return };
             let state = frame.state.clone();
-            let (active, shown_at) = {
+            let (active, alpha) = {
                 let s = state.read(cx);
-                (s.hovered || s.drag.is_some(), s.shown_at)
-            };
-            let alpha = if active {
-                1.
-            } else {
-                match shown_at.map(|t| t.elapsed()) {
-                    Some(e) if e < LINGER => 1.,
-                    Some(e) if e < LINGER + FADE => 1. - (e - LINGER).as_secs_f32() / FADE.as_secs_f32(),
-                    _ => 0.,
-                }
+                (s.hovered || s.drag.is_some(), thumb_alpha(s))
             };
             if alpha > 0. && !active {
                 window.request_animation_frame();
@@ -387,5 +431,78 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
         assert!(!model.grabbed.get());
+    }
+
+    #[gpui::test]
+    fn scrollbar_ignores_background_drift_and_wakes_only_on_scroll_epoch(cx: &mut gpui::TestAppContext) {
+        struct ActivityModel {
+            top: Cell<f64>,
+            max: Cell<f64>,
+            scroll_epoch: Cell<u64>,
+            reset_epoch: Cell<u64>,
+        }
+
+        impl ScrollModel for ActivityModel {
+            fn top(&self) -> f64 {
+                self.top.get()
+            }
+            fn max(&self) -> f64 {
+                self.max.get()
+            }
+            fn set_top(&self, top: f64) {
+                self.top.set(top);
+                self.scroll_epoch.set(self.scroll_epoch.get() + 1);
+            }
+            fn activity(&self) -> Option<(u64, u64)> {
+                Some((self.scroll_epoch.get(), self.reset_epoch.get()))
+            }
+        }
+
+        struct ActivityView(Rc<ActivityModel>, gpui::Entity<Option<gpui::Entity<State>>>);
+        impl Render for ActivityView {
+            fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let state = window.use_keyed_state("act-bar", cx, |_, _| State::default());
+                self.1.update(cx, |slot, _| *slot = Some(state));
+                div().relative().size_full().child(scrollbar("act-bar", self.0.clone() as Rc<dyn ScrollModel>, Theme::light()))
+            }
+        }
+
+        let model =
+            Rc::new(ActivityModel { top: Cell::new(500.), max: Cell::new(5000.), scroll_epoch: Cell::new(1), reset_epoch: Cell::new(1) });
+        let captured = cx.new(|_| None);
+        let (view, cx) = cx.add_window_view(|_, _| ActivityView(model.clone(), captured.clone()));
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+
+        let state = captured.read_with(cx, |s, _| s.clone().unwrap());
+        // Initial render and background height drift must not wake the hidden scrollbar.
+        model.top.set(900.);
+        model.max.set(9000.);
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        state.read_with(cx, |s, _| {
+            assert!(s.shown_at.is_none());
+            assert_eq!(s.display_metrics, Some((900., 9000.)));
+        });
+
+        // A real scroll wakes the scrollbar and snapshots metrics.
+        model.top.set(1200.);
+        model.max.set(9000.);
+        model.scroll_epoch.set(2);
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        state.read_with(cx, |s, _| {
+            assert!(s.shown_at.is_some());
+            assert_eq!(s.display_metrics, Some((1200., 9000.)));
+        });
+
+        // Subsequent background height drift while lingering keeps the displayed thumb steady.
+        model.top.set(1800.);
+        model.max.set(14000.);
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        state.read_with(cx, |s, _| {
+            assert_eq!(s.display_metrics, Some((1200., 9000.)));
+        });
     }
 }

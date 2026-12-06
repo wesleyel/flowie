@@ -25,6 +25,8 @@ public struct OutlinePage: UIViewControllerRepresentable {
     var highlight: String?
     /// Whether the page's pane has the keyboard focus (the key commands act on it).
     var focused = true
+    /// Optional centered column width cap (e.g. `680pt` on regular portrait single-pane windows).
+    var maxContentWidth: CGFloat?
     /// Told when a row of the page starts being typed in: its pane takes the focus.
     var onFocus: () -> Void = {}
     /// How the page was left before (its history entry's), put back when it first shows.
@@ -35,7 +37,9 @@ public struct OutlinePage: UIViewControllerRepresentable {
     public init(page: PageModel, open: @escaping (String, String?) -> Void,
                 openLink: ((PageRef, String?) -> Void)? = nil,
                 search: @escaping (String) -> Void = { _ in },
-                openHome: @escaping () -> Void = {}, highlight: String? = nil, focused: Bool = true, onFocus: @escaping () -> Void = {},
+                openHome: @escaping () -> Void = {}, highlight: String? = nil, focused: Bool = true,
+                maxContentWidth: CGFloat? = nil,
+                onFocus: @escaping () -> Void = {},
                 memory: PageMemory? = nil, remember: @escaping (PageMemory) -> Void = { _ in }) {
         self.page = page
         self.open = open
@@ -44,6 +48,7 @@ public struct OutlinePage: UIViewControllerRepresentable {
         self.openHome = openHome
         self.highlight = highlight
         self.focused = focused
+        self.maxContentWidth = maxContentWidth
         self.onFocus = onFocus
         self.memory = memory
         self.remember = remember
@@ -55,6 +60,7 @@ public struct OutlinePage: UIViewControllerRepresentable {
         controller.openHome = openHome
         controller.highlight = highlight
         controller.focused = focused
+        controller.maxContentWidth = maxContentWidth
         controller.memory = memory ?? PageMemory()
         controller.restore = memory
         return controller
@@ -69,6 +75,7 @@ public struct OutlinePage: UIViewControllerRepresentable {
         controller.remember = remember
         controller.highlight = highlight
         controller.focused = focused
+        controller.maxContentWidth = maxContentWidth
     }
 }
 
@@ -260,6 +267,16 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             }
         }
     }
+    var maxContentWidth: CGFloat? {
+        didSet {
+            guard maxContentWidth != oldValue, isViewLoaded, collectionView != nil else { return }
+            collectionView.collectionViewLayout.invalidateLayout()
+            remeasure()
+            layoutHint()
+            layoutBacklinks()
+        }
+    }
+    private var foldPinchTriggered = false
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private var rowsByID: [String: RowView] = [:]
@@ -340,7 +357,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         // The backlinks sit in that room's top, above the part that is tapped.
         let layout = UICollectionViewCompositionalLayout { [weak self] _, environment in
             let section = NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+            let sideInset = self?.horizontalColumnInset(for: environment.container.effectiveContentSize.width) ?? 0
             section.contentInsets.top = self?.headerRoom ?? 0
+            section.contentInsets.leading = sideInset
+            section.contentInsets.trailing = sideInset
             section.contentInsets.bottom = Self.roomBelow + (self?.backlinksRoom ?? 0)
             return section
         }
@@ -381,6 +401,17 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         tap.delegate = self
         tap.cancelsTouchesInView = false
         collectionView.addGestureRecognizer(tap)
+
+        let focusTap = UITapGestureRecognizer(target: self, action: #selector(paneTapped))
+        focusTap.cancelsTouchesInView = false
+        focusTap.delaysTouchesBegan = false
+        focusTap.delaysTouchesEnded = false
+        view.addGestureRecognizer(focusTap)
+
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handleFoldPinch(_:)))
+            collectionView.addGestureRecognizer(pinch)
+        }
 
         // The rows stay above the keyboard by an inset as tall as the part of the page it covers.
         // (The keyboard layout guide sat at the top of the page inside the tab view.)
@@ -683,9 +714,22 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
     }
 
+    private func horizontalColumnInset(for containerWidth: CGFloat) -> CGFloat {
+        guard let maxW = maxContentWidth, containerWidth > maxW else { return 0 }
+        return floor((containerWidth - maxW) / 2)
+    }
+
+    private var effectiveColumnWidth: CGFloat {
+        let total = max(0, collectionView?.bounds.width ?? view.bounds.width)
+        if let maxW = maxContentWidth, total > maxW {
+            return maxW
+        }
+        return total
+    }
+
     public override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let next = RowMetrics(width: view.bounds.width, traits: traitCollection, compact: page.store.compactDensity)
+        let next = RowMetrics(width: effectiveColumnWidth, traits: traitCollection, compact: page.store.compactDensity)
         if metrics != next {
             remeasure(to: next)
         }
@@ -695,7 +739,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     private func remeasure(to next: RowMetrics? = nil) {
         guard isViewLoaded, dataSource != nil else { return }
         let old = metrics
-        let next = next ?? RowMetrics(width: view.bounds.width, traits: traitCollection, compact: page.store.compactDensity)
+        let next = next ?? RowMetrics(width: effectiveColumnWidth, traits: traitCollection, compact: page.store.compactDensity)
         metrics = next
         // Before the first layout no row is shown yet, so none was measured: reconfiguring them
         // all took 150 ms of opening a 20 000-row page.
@@ -1198,7 +1242,36 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         page.toggleSelection(order[indexPath.item])
     }
 
+    @objc private func paneTapped() {
+        onFocus()
+    }
+
+    @objc private func handleFoldPinch(_ recognizer: UIPinchGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            foldPinchTriggered = false
+        case .changed:
+            guard !foldPinchTriggered else { return }
+            if recognizer.scale < 0.72 {
+                foldPinchTriggered = true
+                if page.stepFoldDepth(expand: false) {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+            } else if recognizer.scale > 1.35 {
+                foldPinchTriggered = true
+                if page.stepFoldDepth(expand: true) {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+            }
+        case .ended, .cancelled, .failed:
+            foldPinchTriggered = false
+        default:
+            break
+        }
+    }
+
     @objc private func tappedBelowRows() {
+        onFocus()
         guard !page.isReadOnly, !page.isSelecting else { return }
         // A new row at the end of the page; an empty last row takes the caret instead.
         if let last = order.last, let row = rowsByID[last], row.depth == 0, row.text.isEmpty {
@@ -1227,8 +1300,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     /// The hint sits just below the last row.
     private func layoutHint() {
         guard !hint.isHidden, collectionView != nil else { return }
-        let x = metrics.textX(0)
-        let width = collectionView.bounds.width - x - metrics.trailing
+        let sideInset = horizontalColumnInset(for: collectionView.bounds.width)
+        let x = sideInset + metrics.textX(0)
+        let width = max(0, effectiveColumnWidth - metrics.textX(0) - metrics.trailing)
         let size = hint.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         let y = order.isEmpty ? headerRoom + metrics.pad + 4 : rowsBottom + 8
         hint.frame = CGRect(x: x, y: y, width: width, height: size.height)
@@ -1245,6 +1319,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     private func layoutPageHeader() {
         guard collectionView != nil else { return }
         let width = max(0, collectionView.bounds.width)
+        headerView.horizontalInset = horizontalColumnInset(for: width)
         let h = headerView.height(for: width, traits: traitCollection)
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: h)
         if abs(h - headerRoom) > 0.5 {
@@ -1267,8 +1342,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         backlinksView.update(page.backlinks, metrics: metrics)
         var room: CGFloat = 0
         if !page.backlinks.isEmpty {
-            let x = metrics.textX(0) - metrics.slot
-            let width = max(0, collectionView.bounds.width - x - metrics.trailing)
+            let sideInset = horizontalColumnInset(for: collectionView.bounds.width)
+            let localX = metrics.textX(0) - metrics.slot
+            let x = sideInset + localX
+            let width = max(0, effectiveColumnWidth - localX - metrics.trailing)
             let height = backlinksView.height(for: width)
             let bottom = rowsBottom
             let above = hint.isHidden ? (order.isEmpty ? headerRoom + metrics.pad : bottom) : hint.frame.maxY
@@ -2005,10 +2082,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             key(NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), "d", .command, #selector(duplicateEdited)),
             key(NSLocalizedString("Move Up", comment: "Keyboard bar button"), UIKeyCommand.inputUpArrow, [.command, .shift], #selector(moveUp)),
             key(NSLocalizedString("Move Down", comment: "Keyboard bar button"), UIKeyCommand.inputDownArrow, [.command, .shift], #selector(moveDown)),
-            key(NSLocalizedString("Collapse", comment: "Menu item: hide a bullet's children"), UIKeyCommand.inputUpArrow, .command, #selector(collapse)),
-            key(NSLocalizedString("Expand", comment: "Menu item: show a bullet's children"), UIKeyCommand.inputDownArrow, .command, #selector(expand)),
+            key(NSLocalizedString("Collapse", comment: "Menu item: hide a bullet's children"), ".", .command, #selector(collapse)),
+            key(NSLocalizedString("Expand", comment: "Menu item: show a bullet's children"), ",", .command, #selector(expand)),
             key(NSLocalizedString("Move To…", comment: "Keyboard bar button"), "m", [.command, .shift], #selector(moveToFromKeyboard)),
-            key(NSLocalizedString("Zoom In", comment: "Opens a bullet as the page, for VoiceOver"), "]", .command, #selector(zoomIntoEdited)),
+            key(NSLocalizedString("Zoom In", comment: "Opens a bullet as the page, for VoiceOver"), "]", [.command, .shift], #selector(zoomIntoEdited)),
             key(NSLocalizedString("Delete", comment: "Menu item: move a bullet to Recently Deleted"), UIKeyCommand.inputDelete, [.command, .shift], #selector(deleteEdited)),
         ] + TextFormat.allCases.enumerated().compactMap { index, format in
             // ⌘B and ⌘I are the system's Bold and Italic: the text view takes them.
@@ -2020,17 +2097,25 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
     }()
 
-    /// The desktop's keys for folding the whole page to a level (⌃1 ⌃2 ⌃0), edited or not.
-    private lazy var pageKeyCommands: [UIKeyCommand] = FoldLevel.allCases.map { level in
-        let command = UIKeyCommand(title: level.title, action: #selector(foldPage(_:)), input: level.key, modifierFlags: .control, propertyList: level.key)
-        command.discoverabilityTitle = level.title
-        command.wantsPriorityOverSystemBehavior = true
-        return command
-    }
+    /// The desktop's keys for folding the whole page to a level (⌃1 ⌃2 ⌃3 ⌃0), edited or not.
+    private lazy var pageKeyCommands: [UIKeyCommand] = {
+        let levels: [(PageFoldDepth, String, String)] = [
+            (.one, "1", NSLocalizedString("Collapse All", comment: "Toolbar menu item: fold every bullet on the page")),
+            (.two, "2", NSLocalizedString("Show 2 Levels", comment: "Toolbar menu item: unfold top-level bullets, fold their children")),
+            (.three, "3", NSLocalizedString("Fold Level 3", comment: "Command palette item: fold page to 3 levels")),
+            (.all, "0", NSLocalizedString("Expand All", comment: "Toolbar menu item: unfold every bullet on the page")),
+        ]
+        return levels.map { depth, key, title in
+            let command = UIKeyCommand(title: title, action: #selector(foldPage(_:)), input: key, modifierFlags: .control, propertyList: depth.rawValue)
+            command.discoverabilityTitle = title
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }()
 
     @objc private func foldPage(_ command: UIKeyCommand) {
-        guard let key = command.propertyList as? String, let level = FoldLevel.allCases.first(where: { $0.key == key }) else { return }
-        page.fold(to: level)
+        guard let raw = command.propertyList as? String, let depth = PageFoldDepth(rawValue: raw) else { return }
+        page.setFoldDepth(depth)
     }
 
     private lazy var completionKeyCommands: [UIKeyCommand] = {
@@ -2063,6 +2148,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     }
 
     // MARK: Scrolling
+
+    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        onFocus()
+    }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         // The edited row scrolled off screen: editing ends rather than holding the keyboard.

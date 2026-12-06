@@ -52,6 +52,7 @@ struct FloatingTopBar: View {
     @ObservedObject var nav: Navigation
     let leadingPane: Bool
     let showsSidebarButton: Bool
+    var isPaneFocused: Bool = true
     let onReplacePage: (PageRef, String?) -> Void
     let onChooseDate: () -> Void
     let onOpenPageMenu: () -> Void
@@ -118,6 +119,7 @@ struct FloatingTopBar: View {
 
                     titleCapsule
                         .scaleEffect(page.isEditing ? 0.88 : 1.0)
+                        .opacity(isPaneFocused ? 1.0 : 0.55)
 
                     Spacer(minLength: 4)
 
@@ -153,6 +155,7 @@ struct FloatingTopBar: View {
                 .floatingGlass(Capsule())
             }
             .buttonStyle(.plain)
+            .hoverEffect()
 
             Spacer(minLength: 4)
 
@@ -180,6 +183,7 @@ struct FloatingTopBar: View {
                     .floatingGlass(Capsule())
             }
             .buttonStyle(.plain)
+            .hoverEffect()
         }
     }
 
@@ -198,6 +202,7 @@ struct FloatingTopBar: View {
                             .floatingGlass(Circle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect()
                     .accessibilityIdentifier("nav.sidebar")
                     .accessibilityLabel(NSLocalizedString("Show Sidebar", comment: "Opens the sidebar drawer"))
                 }
@@ -234,6 +239,7 @@ struct FloatingTopBar: View {
                     }
                 }
                 .disabled(!canGoBack && !canGoForward)
+                .hoverEffect()
                 .accessibilityIdentifier("nav.back")
                 .accessibilityLabel(NSLocalizedString("Back", comment: "Goes back to the page before in the history"))
             }
@@ -274,6 +280,7 @@ struct FloatingTopBar: View {
             .frame(maxWidth: 260)
             .floatingGlass(Capsule())
         }
+        .hoverEffect()
         .accessibilityIdentifier("nav.title")
         .accessibilityLabel(parentSubtitle.map { "\(pageTitle), \($0)" } ?? pageTitle)
     }
@@ -380,6 +387,7 @@ struct FloatingTopBar: View {
                     .floatingGlass(Circle())
             }
             .buttonStyle(.plain)
+            .hoverEffect()
             .accessibilityIdentifier("nav.more")
             .accessibilityLabel(NSLocalizedString("Page Menu", comment: "Opens the page options sheet"))
         }
@@ -521,6 +529,7 @@ struct BottomNavigationPill: View {
                 }
             }
         )
+        .hoverEffect()
         .accessibilityIdentifier("pill.today")
         .accessibilityLabel(NSLocalizedString("Today", comment: "Title of today's journal page"))
     }
@@ -535,6 +544,7 @@ struct BottomNavigationPill: View {
                 pillSlot(symbol: isAtRoot ? "house.fill" : "arrow.up", active: isAtRoot)
             }
             .buttonStyle(.plain)
+            .hoverEffect()
             .accessibilityIdentifier("pill.up")
             .accessibilityLabel(NSLocalizedString("Up a Level", comment: "Bottom pill button: zoom out one level"))
             .accessibilityValue(isAtRoot ? NSLocalizedString("Home", comment: "Title of the outline's top page") : "")
@@ -550,6 +560,7 @@ struct BottomNavigationPill: View {
             } primaryAction: {
                 onUpLevel()
             }
+            .hoverEffect()
             .accessibilityIdentifier("pill.up")
             .accessibilityLabel(NSLocalizedString("Up a Level", comment: "Bottom pill button: zoom out one level"))
         }
@@ -560,6 +571,7 @@ struct BottomNavigationPill: View {
             pillSlot(symbol: "magnifyingglass", active: false)
         }
         .buttonStyle(.plain)
+        .hoverEffect()
         .accessibilityIdentifier("pill.jump")
         .accessibilityLabel(NSLocalizedString("Jump", comment: "Bottom pill button: opens Jump and Command Palette"))
     }
@@ -609,6 +621,7 @@ struct BottomNavigationPill: View {
                 }
             }
         )
+        .hoverEffect()
         .accessibilityIdentifier("pill.capture")
         .accessibilityLabel(NSLocalizedString("New Bullet", comment: "Bottom capture button"))
     }
@@ -668,6 +681,7 @@ struct BottomNavigationPill: View {
                     .contentShape(Rectangle())
             }
             .disabled(empty)
+            .hoverEffect()
             .accessibilityLabel(NSLocalizedString("More Actions", comment: "Batch actions overflow menu"))
 
             Button(role: .destructive) {
@@ -682,6 +696,7 @@ struct BottomNavigationPill: View {
             }
             .buttonStyle(.plain)
             .disabled(empty)
+            .hoverEffect()
             .accessibilityLabel(NSLocalizedString("Delete", comment: "Batch delete action"))
         }
         .padding(.horizontal, 10)
@@ -702,6 +717,7 @@ struct BottomNavigationPill: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .hoverEffect()
         .accessibilityLabel(label)
     }
 }

@@ -168,7 +168,7 @@ extension TextFormat: CaseIterable {
         case .highlight: ("y", [.command, .shift])
         case .math: ("m", [.command, .control])
         case .displayMath: nil
-        case .link: ("k", .command)
+        case .link: ("k", [.command, .shift])
         }
     }
 

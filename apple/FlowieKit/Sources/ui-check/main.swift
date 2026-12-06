@@ -661,6 +661,109 @@ func checkShares() throws {
     print("Share inbox check: ok")
 }
 
+/// Deterministic checks for width-driven shell layout modes, the three iPad two-pane rules,
+/// Up-a-Level deduplication, page fold depth (`1`, `2`, `3`, `All`), and `recentPages` tracking.
+@MainActor
+func checkShellRedesignAndTwoPaneRules() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("flowie-two-pane-check-\(UUID().uuidString)")
+    let prefs = UserDefaults(suiteName: "flowie-two-pane-prefs-\(UUID().uuidString)")!
+    OutlineStore.defaults = prefs
+    defer {
+        OutlineStore.defaults = .standard
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    // 1. Width-only layout classification (`375×812` compact, `820×1180` portrait 680pt column, `1180×820` 2-pane).
+    check(ShellLayoutMode.classify(size: CGSize(width: 375, height: 812)) == .compact, "375x812 classifies as compact")
+    check(ShellLayoutMode.classify(size: CGSize(width: 820, height: 1180)) == .regularCentered, "820x1180 portrait classifies as centered 680pt single-pane")
+    check(ShellLayoutMode.classify(size: CGSize(width: 1180, height: 820)) == .twoPane, "1180x820 landscape classifies as two-pane")
+    check(ShellLayoutMode.classify(size: CGSize(width: 1180, height: 820), singlePane: true) == .regularCentered, "singlePane override keeps centered single-pane")
+    check(ShellLayoutMode.columnMaxWidth == 680, "portrait column max width is 680pt")
+
+    // Build an outline hierarchy for testing 2-pane rules, fold depth (1/2/3/All), and recentPages.
+    let docs = try OutlineStore.open(databaseAt: dir.appendingPathComponent("outline.sqlite"))
+    let home = docs.page(.home)
+    home.add("Projects")
+    home.add("Reading")
+    let projectsID = home.rows[0].id
+    let readingID = home.rows[1].id
+    let iosID = try docs.outline.create(parent: projectsID, index: 0, text: "iOS Redesign").focus!.id
+    let shellID = try docs.outline.create(parent: iosID, index: 0, text: "Floating Shell").focus!.id
+    let leafID = try docs.outline.create(parent: shellID, index: 0, text: "7-Key Pill").focus!.id
+    home.reload()
+
+    // 2. Page fold depth (`1`, `2`, `3`, `All`) and stepFoldDepth.
+    home.setFoldDepth(.one)
+    check(home.effectiveFoldDepth == .one && home.rows.allSatisfy { $0.depth == 0 }, "fold depth 1 shows only depth 0")
+    check(home.stepFoldDepth(expand: true) && home.effectiveFoldDepth == .two, "stepFoldDepth expands 1 -> 2")
+    check(home.rows.contains { $0.id == iosID } && !home.rows.contains { $0.id == shellID }, "fold depth 2 shows 2 levels")
+    check(home.stepFoldDepth(expand: true) && home.effectiveFoldDepth == .three, "stepFoldDepth expands 2 -> 3")
+    check(home.rows.contains { $0.id == shellID } && !home.rows.contains { $0.id == leafID }, "fold depth 3 shows 3 levels")
+    check(home.stepFoldDepth(expand: true) && home.effectiveFoldDepth == .all, "stepFoldDepth expands 3 -> All")
+    check(home.rows.contains { $0.id == leafID }, "fold depth All unfolds all levels")
+    check(home.stepFoldDepth(expand: false) && home.effectiveFoldDepth == .three, "stepFoldDepth collapses All -> 3")
+    home.setFoldDepth(.all)
+
+    // Active branch guide tracking.
+    check(home.activeBranchID == nil || home.rows.contains { $0.id == home.activeBranchID }, "initial active branch valid")
+    home.toggleFold(home.rows.first { $0.id == projectsID }!)
+    check(home.activeBranchID == projectsID, "acting on a branch records activeBranchID")
+    home.toggleFold(home.rows.first { $0.id == projectsID }!)
+
+    // 3. All three 2-pane rules + Up-a-Level deduplication + recentPages tracking.
+    let nav = Navigation(store: docs)
+    nav.start(.new, store: docs)
+    nav.updateWindowSize(CGSize(width: 1180, height: 820))
+    check(nav.wide && nav.canSplit && nav.twoPanes && nav.layoutMode == .twoPane, "Navigation enters 2-pane mode at 1180x820")
+
+    // Open Projects from Home (position 0 -> pushes `[Home, Projects]` at index 1).
+    nav.open(PageEntry(.bullet(projectsID), opener: projectsID), from: 0, in: .window)
+    check(nav.history(.window).entries.map(\.page) == [.home, .bullet(projectsID)] && nav.history(.window).index == 1, "initial open creates [Home, Projects]")
+
+    // Rule 1: Left pane bullet dot (`position == firstShown == 0`) replaces ONLY the right pane, leaving Home on the left.
+    nav.open(PageEntry(.bullet(readingID), opener: readingID), from: nav.firstShown(.window), in: .window)
+    check(nav.history(.window).entries.map(\.page) == [.home, .bullet(readingID)] && nav.history(.window).index == 1, "Rule 1: left-pane dot replaces right pane only")
+    check(nav.history(.window).current.opener == readingID, "Rule 1: opener recorded for left-pane highlight")
+
+    // Switch right pane back to Projects, then test Rule 2 (Right pane bullet dot pushes and shifts both panes left).
+    nav.open(PageEntry(.bullet(projectsID), opener: projectsID), from: nav.firstShown(.window), in: .window)
+    nav.open(PageEntry(.bullet(iosID), opener: iosID), from: nav.history(.window).index, in: .window)
+    check(nav.history(.window).entries.map(\.page) == [.home, .bullet(projectsID), .bullet(iosID)] && nav.history(.window).index == 2, "Rule 2: right-pane dot shifts both panes left to [Projects, iOS]")
+    check(nav.history(.window).entries[nav.firstShown(.window)].page == .bullet(projectsID) && nav.history(.window).current.page == .bullet(iosID), "Rule 2: left=Projects, right=iOS")
+
+    // Rule 3: Jump, Sidebar, Internal Link, and Today ALWAYS open in the right pane while leaving the left pane (`Projects`) untouched.
+    let todayRef = PageRef.day(LaunchMemory.today)
+    nav.showToday()
+    check(nav.history(.window).entries[nav.firstShown(.window)].page == .bullet(projectsID) && nav.history(.window).current.page == todayRef, "Rule 3 (Today): opens in right pane, left stays Projects")
+
+    nav.openFromSidebar(.bullet(readingID))
+    check(nav.history(.window).entries[nav.firstShown(.window)].page == .bullet(projectsID) && nav.history(.window).current.page == .bullet(readingID), "Rule 3 (Sidebar): opens in right pane, left stays Projects")
+
+    nav.openDestination(.bullet(shellID), opener: nil, reveal: leafID)
+    check(nav.history(.window).entries[nav.firstShown(.window)].page == .bullet(projectsID) && nav.history(.window).current.page == .bullet(shellID) && nav.history(.window).current.reveal == leafID, "Rule 3 (Jump/Link): opens in right pane with reveal, left stays Projects")
+
+    // Up-a-Level when right pane's parent is NOT in left pane (`shellID` -> `iosID`, left is `projectsID`): replaces right pane in place.
+    nav.upLevel()
+    check(nav.history(.window).entries[nav.firstShown(.window)].page == .bullet(projectsID) && nav.history(.window).current.page == .bullet(iosID), "Up a Level replaces right pane with parent iOS")
+
+    // Up-a-Level when right pane's parent (`projectsID`) IS ALREADY in left pane: shifts both panes left (`[Home, Projects]`) so `projectsID` never appears twice!
+    nav.upLevel()
+    check(nav.history(.window).index == 1 && nav.history(.window).entries[0].page == .home && nav.history(.window).current.page == .bullet(projectsID), "Up a Level deduplicates when parent is already in left pane")
+
+    // Recent pages tracking: visited bullet pages are deduplicated with most recent first, excluding Home and Today.
+    check(!docs.recentPages.isEmpty && !docs.recentPages.contains(.home) && !docs.recentPages.contains(todayRef), "recentPages excludes Home and Today")
+    check(docs.recentPages.contains(.bullet(projectsID)) && docs.recentPages.contains(.bullet(readingID)), "recentPages tracks visited pages: \(docs.recentPages)")
+
+    // Width switch down to portrait (`820×1180`) and compact (`375×812`) preserves history while leaving 2-pane mode.
+    nav.updateWindowSize(CGSize(width: 820, height: 1180))
+    check(nav.wide && !nav.twoPanes && nav.layoutMode == .regularCentered, "820x1180 switches to regularCentered")
+    nav.updateWindowSize(CGSize(width: 375, height: 812))
+    check(!nav.wide && !nav.twoPanes && nav.layoutMode == .compact && !nav.sidebar, "375x812 switches to compact and closes sidebar")
+
+    try docs.flush()
+    print("Shell redesign & two-pane check: ok")
+}
+
 try MainActor.assumeIsolated {
     try run()
     try checkShares()
@@ -671,4 +774,5 @@ try MainActor.assumeIsolated {
     try checkRendering()
     try checkExtendedBridge()
     try checkReadingMode()
+    try checkShellRedesignAndTwoPaneRules()
 }

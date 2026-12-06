@@ -40,6 +40,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Grouped backlinks**: groups backlinks by their parent path and shows a compact single-line snippet centered around the link, hiding notes unless the link itself is in the note.
 - **iOS floating navigation shell, quick capture card, and jump palette**: replaces the bottom tab bar with a constant-position floating top bar, a thumb-reachable three-icon bottom pill (**Today**, **Up**, **Jump**) plus a dedicated **+** capture button that records to Today without leaving your current page, and a bottom-input command & jump sheet.
 - **iOS editing bar and command grid**: fades out side navigation and bottom floating bars while typing, centers the active bullet above the keyboard, and replaces horizontal toolbar scrolling with a fixed seven-key accessory pill and a `4×3` command and format grid.
+- **iOS and iPad width-driven layout, two-pane rules, shortcuts, and pinch-to-fold**: switches between compact single-pane, centered `680pt` portrait column, and landscape two-pane layouts purely by window width, keeps left-pane context steady when opening bullets or jumping into the right pane, adds `⌘K` / `⌘N` / `⌘T` / `⌘↑` / `⌘[` / `⌘]` / `⌘\` hardware shortcuts, and folds or unfolds a level on iPhone with a two-finger pinch.
 
 ### Fixed
 

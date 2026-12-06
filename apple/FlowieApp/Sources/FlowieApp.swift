@@ -74,6 +74,20 @@ final class Launch: ObservableObject {
             OutlineStore.defaults = defaults
             let database = URL.temporaryDirectory.appending(path: "FlowieTests/\(UUID())/flowie.sqlite")
             let launch = Launch(database: database, startServices: false)
+            if let pagesSpec = ProcessInfo.processInfo.environment["FLOWIE_UI_TEST_PAGES"],
+               let store = launch.store {
+                let home = store.page(.home)
+                for spec in pagesSpec.split(separator: ";") {
+                    let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
+                    guard let title = parts.first, !title.isEmpty else { continue }
+                    home.add(title)
+                    if parts.count == 2, let parentID = home.rows.last(where: { $0.depth == 0 && $0.text == title })?.id {
+                        _ = try? store.outline.create(parent: parentID, index: 0, text: parts[1])
+                        _ = try? store.outline.setCollapsed(id: parentID, collapsed: true)
+                    }
+                }
+                try? store.flush()
+            }
             _ = try? launch.store?.appendToToday(text)
             return launch
         }

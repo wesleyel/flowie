@@ -34,6 +34,28 @@ public enum HistoryKey: Hashable, Sendable {
     case window
 }
 
+/// Width-driven shell layout mode (never branched on `UIDevice.current.userInterfaceIdiom`).
+public enum ShellLayoutMode: Equatable, Sendable {
+    /// `width < 680`: compact single-pane layout (iPhone, narrow iPad Split View, small Stage Manager window).
+    case compact
+    /// `width >= 680` when not wide landscape 2-pane: single-pane shell with centered `680pt` column.
+    case regularCentered
+    /// `width > height && width >= 1000 && !singlePane`: side-by-side 2-pane (`left = origin`, `right = focus`).
+    case twoPane
+
+    public static let columnMaxWidth: CGFloat = 680
+
+    public static func classify(size: CGSize, singlePane: Bool = false) -> ShellLayoutMode {
+        if size.width < 680 {
+            return .compact
+        }
+        if size.width > size.height && size.width >= 1000 && !singlePane {
+            return .twoPane
+        }
+        return .regularCentered
+    }
+}
+
 /// Localized journal day titles and headlines.
 enum DayNames {
     static func title(_ day: String) -> String {
@@ -95,6 +117,8 @@ enum DayNames {
 public final class Navigation: ObservableObject {
     @Published public var tab: AppTab = .home
     @Published public private(set) var histories: [HistoryKey: PageHistory] = [.window: PageHistory(.home)]
+    /// Active container size driving width-only layout rules.
+    @Published public private(set) var windowSize: CGSize = .zero
     /// Regular width (`windowWidth >= 680`): sidebar button & centered 680pt column / 2-pane support.
     @Published public private(set) var wide = false
     /// Sidebar drawer visibility on regular/wide windows.
@@ -148,6 +172,11 @@ public final class Navigation: ObservableObject {
 
     /// Unified history key.
     public var key: HistoryKey { .window }
+
+    /// Current width-only layout mode for `windowSize` and `singlePane`.
+    public var layoutMode: ShellLayoutMode {
+        ShellLayoutMode.classify(size: windowSize, singlePane: singlePane)
+    }
 
     /// Whether two panes show side by side.
     public var twoPanes: Bool { wide && canSplit && !singlePane }
@@ -242,9 +271,11 @@ public final class Navigation: ObservableObject {
         focused = nil
     }
 
-    /// Update container size (`wide` at `>= 680`, `canSplit` at `width > height && width >= 1000`).
+    /// Update container size purely by width/aspect (`wide` at `>= 680`, `canSplit` at `width > height && width >= 1000`).
     public func updateWindowSize(_ size: CGSize) {
-        let isWide = size.width >= 680
+        windowSize = size
+        let mode = ShellLayoutMode.classify(size: size, singlePane: singlePane)
+        let isWide = mode != .compact
         let split = size.width > size.height && size.width >= 1000
         if wide != isWide {
             setWide(isWide)
@@ -293,12 +324,20 @@ public final class Navigation: ObservableObject {
         if twoPanes && h.index > 0 {
             let leftPos = h.index - 1
             if h.entries[leftPos].page == page {
-                // Target is already shown in the left pane: step back so it isn't duplicated in both panes.
-                navigate(.window) { hist in
-                    if let reveal {
-                        hist.replace(at: leftPos, with: page, opener: opener, reveal: reveal)
+                if leftPos > 0 {
+                    // Shift left so `page` lands in the right pane and `entries[leftPos - 1]` sits on the left.
+                    navigate(.window) { hist in
+                        if let reveal {
+                            hist.replace(at: leftPos, with: page, opener: opener ?? hist.entries[leftPos].opener, reveal: reveal)
+                        }
+                        hist.go(to: leftPos)
                     }
-                    hist.go(to: leftPos)
+                } else {
+                    // `leftPos == 0`: keep both panes open and focus the left pane rather than collapsing to 1 pane.
+                    focused = h.entries[0].id
+                    if let reveal {
+                        change(.window) { $0.replace(at: 0, with: page, opener: opener ?? h.entries[0].opener, reveal: reveal) }
+                    }
                 }
                 if let reveal, let model = pageModels[h.entries[leftPos].id] {
                     model.reveal = reveal
@@ -650,51 +689,61 @@ public struct FlowieShell: View {
 
     public var body: some View {
         GeometryReader { geometry in
+            #if DEBUG
+            let effectiveWidth = ScreenshotArguments.testWidthOverride.map { min($0, geometry.size.width) } ?? geometry.size.width
+            let size = CGSize(width: effectiveWidth, height: geometry.size.height)
+            #else
             let size = geometry.size
+            #endif
             ZStack {
-                PagesView(
-                    store: store,
-                    nav: nav,
-                    showsSidebarButton: size.width >= 680,
-                    onOpenSettings: { scheduleModal { nav.settingsPresented = true } },
-                    onOpenTrash: { scheduleModal { nav.trashPresented = true } },
-                    onOpenImport: { scheduleModal { importingDocument.value = true } },
-                    onOpenExport: { scheduleModal { exportingDocument.value = true } }
-                )
+                Color(uiColor: FlowieTheme.bg).ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    BottomNavigationPill(
+                ZStack {
+                    PagesView(
                         store: store,
                         nav: nav,
-                        focusedPage: nav.focusedPageModel,
-                        onToday: { nav.showToday() },
-                        onChooseDate: { nav.calendarPresented = true },
-                        onUpLevel: { nav.upLevel() },
-                        onSelectAncestor: { target, reveal in
-                            let pos = nav.focusedPosition(.window)
-                            let opener: String? = if case .bullet(let pid) = target { pid } else { nil }
-                            nav.replace(at: pos, with: target, opener: opener, reveal: reveal, in: .window)
-                        },
-                        onJump: { nav.presentJump() },
-                        onCaptureTap: { nav.triggerCaptureTap() },
-                        onCaptureLongPress: { nav.triggerCaptureLongPress() },
-                        onBatchMoveTo: { batchMoving.value = true },
-                        onBatchMirrorTo: { batchMirroring.value = true }
+                        showsSidebarButton: size.width >= 680,
+                        onOpenSettings: { scheduleModal { nav.settingsPresented = true } },
+                        onOpenTrash: { scheduleModal { nav.trashPresented = true } },
+                        onOpenImport: { scheduleModal { importingDocument.value = true } },
+                        onOpenExport: { scheduleModal { exportingDocument.value = true } }
                     )
-                    .frame(maxWidth: .infinity)
-                }
 
-                Sidebar(
-                    store: store,
-                    nav: nav,
-                    onJump: { nav.presentJump() },
-                    onRecentlyDeleted: { scheduleModal { nav.trashPresented = true } },
-                    onSettings: { scheduleModal { nav.settingsPresented = true } }
-                )
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        BottomNavigationPill(
+                            store: store,
+                            nav: nav,
+                            focusedPage: nav.focusedPageModel,
+                            onToday: { nav.showToday() },
+                            onChooseDate: { nav.calendarPresented = true },
+                            onUpLevel: { nav.upLevel() },
+                            onSelectAncestor: { target, reveal in
+                                let pos = nav.focusedPosition(.window)
+                                let opener: String? = if case .bullet(let pid) = target { pid } else { nil }
+                                nav.replace(at: pos, with: target, opener: opener, reveal: reveal, in: .window)
+                            },
+                            onJump: { nav.presentJump() },
+                            onCaptureTap: { nav.triggerCaptureTap() },
+                            onCaptureLongPress: { nav.triggerCaptureLongPress() },
+                            onBatchMoveTo: { batchMoving.value = true },
+                            onBatchMirrorTo: { batchMirroring.value = true }
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+
+                    Sidebar(
+                        store: store,
+                        nav: nav,
+                        onJump: { nav.presentJump() },
+                        onRecentlyDeleted: { scheduleModal { nav.trashPresented = true } },
+                        onSettings: { scheduleModal { nav.settingsPresented = true } }
+                    )
+                }
+                .frame(width: size.width, height: size.height)
+                .clipped()
             }
-            .frame(width: size.width, height: size.height)
-            .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
+            .frame(width: geometry.size.width, height: geometry.size.height)
             .onAppear { nav.updateWindowSize(size) }
             .onChange(of: size) { _, newSize in nav.updateWindowSize(newSize) }
         }
@@ -1019,6 +1068,7 @@ struct PagesView: View {
                                         highlight: two && position == first ? history.current.opener : nil,
                                         focused: shown && nav.focusedPosition(.window) == position,
                                         twoPanes: two,
+                                        maxContentWidth: (!two && size.width >= 680) ? ShellLayoutMode.columnMaxWidth : nil,
                                         onOpenSettings: onOpenSettings,
                                         onOpenTrash: onOpenTrash,
                                         onOpenImport: onOpenImport,
@@ -1112,6 +1162,7 @@ struct PaneSlot {
     let highlight: String?
     let focused: Bool
     let twoPanes: Bool
+    let maxContentWidth: CGFloat?
     let onOpenSettings: () -> Void
     let onOpenTrash: () -> Void
     let onOpenImport: () -> Void
@@ -1191,6 +1242,7 @@ struct PageScreen: View {
                 },
                 highlight: slot.highlight,
                 focused: slot.focused,
+                maxContentWidth: slot.maxContentWidth,
                 onFocus: { [nav, entry] in
                     if nav.focused != entry.id { nav.focused = entry.id }
                 },
@@ -1207,15 +1259,31 @@ struct PageScreen: View {
                     nav: nav,
                     leadingPane: slot.leading,
                     showsSidebarButton: slot.showsSidebarButton,
-                    onReplacePage: { target, reveal in replaceWith(target, reveal: reveal) },
-                    onChooseDate: { nav.calendarPresented = true },
+                    isPaneFocused: !slot.twoPanes || slot.focused,
+                    onReplacePage: { target, reveal in
+                        if nav.focused != entry.id { nav.focused = entry.id }
+                        replaceWith(target, reveal: reveal)
+                    },
+                    onChooseDate: {
+                        if nav.focused != entry.id { nav.focused = entry.id }
+                        nav.calendarPresented = true
+                    },
                     onOpenPageMenu: {
+                        if nav.focused != entry.id { nav.focused = entry.id }
                         store.finishEditing()
                         showingPageMenu.value = true
                     }
                 )
 
                 statusBanner
+            }
+
+            if slot.twoPanes && slot.focused {
+                Rectangle()
+                    .fill(Color(uiColor: FlowieTheme.accent))
+                    .frame(height: 3)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
             }
         }
         .onAppear {

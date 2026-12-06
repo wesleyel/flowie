@@ -596,7 +596,8 @@ fn navigation_zoom_out_keeps_the_child_at_its_measured_height(cx: &mut TestAppCo
         (wiki, kids)
     });
     let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx).with_ephemeral("Home"));
     cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
     cx.run_until_parked();
 
@@ -820,7 +821,8 @@ fn navigation_keyboard_zoom_out_reveals_an_offscreen_occurrence_inside_a_mirror(
         assert_eq!(p.zoom, mirror);
         assert!(p.row_on_screen(occurrence));
         let bounds = p.list.bounds_for_item(p.list_item(occurrence).unwrap()).unwrap();
-        assert!((bounds.top() - p.list.viewport_bounds().top()).abs() < px(1.));
+        let view = p.list.viewport_bounds();
+        assert!((bounds.top() - view.top() - view.size.height / 3.).abs() < px(1.));
     });
 }
 
@@ -840,4 +842,291 @@ fn navigation_restart_restores_header_and_first_row(cx: &mut TestAppContext) {
         let page = cx.new(|cx| NodePage::new(h.session.clone(), h.page.read(cx).config.clone(), h.zoomed, scrolls, cx));
         assert_eq!(page.read_with(cx, |p, _| p.list.logical_scroll_top()), top);
     }
+}
+
+#[gpui::test]
+fn navigation_breadcrumb_zoom_out_across_levels_preserves_outer_origins(cx: &mut TestAppContext) {
+    use gpui::{px, size, ListOffset};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (a, b, c) = session.update(cx, |s, cx| {
+        for i in 0..40 {
+            s.ws.tree.create_at(ROOT, i, &format!("root {i}"));
+        }
+        let a = s.ws.tree.create_at(ROOT, 40, "A");
+        for i in 0..40 {
+            s.ws.tree.create_at(a, i, &format!("a-child {i}"));
+        }
+        let b = s.ws.tree.create_at(a, 40, "B");
+        let c = s.ws.tree.create_at(b, 0, "C");
+        s.ws.tree.create_at(c, 0, "leaf");
+        s.commit_structure(None, None, None, false, false, cx);
+        (a, b, c)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Scroll ROOT so A sits near the lower half, then zoom into A.
+    page.update(cx, |p, cx| {
+        p.list.scroll_to(ListOffset { item_ix: p.list_item(a).unwrap() - 10, offset_in_item: px(0.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let y_a = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(a).unwrap()).unwrap().top() - p.list.viewport_bounds().top());
+    assert!(y_a > px(200.));
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(a, true, w, cx)));
+    cx.run_until_parked();
+
+    // Scroll A so B sits in the lower half, then zoom into B -> C.
+    page.update(cx, |p, cx| {
+        p.list.scroll_to(ListOffset { item_ix: p.list_item(b).unwrap() - 12, offset_in_item: px(0.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let y_b = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap().top() - p.list.viewport_bounds().top());
+    assert!(y_b > px(250.));
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(b, true, w, cx)));
+    cx.run_until_parked();
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(c, true, w, cx)));
+    cx.run_until_parked();
+
+    // Breadcrumb jump directly from C back to A must restore B at y_b and keep ROOT's origin intact.
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(a, true, w, cx)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.zoom, a);
+        assert_eq!(p.editing_node(), Some(b));
+        let after_b = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap().top() - p.list.viewport_bounds().top();
+        assert!((after_b - y_b).abs() < px(1.), "B moved from {y_b:?} to {after_b:?}");
+    });
+
+    // Zooming out from A to ROOT must still restore A at y_a.
+    cx.update(|w, cx| page.update(cx, |p, cx| p.zoom_out(w, cx)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.zoom, ROOT);
+        assert_eq!(p.editing_node(), Some(a));
+        let after_a = p.list.bounds_for_item(p.list_item(a).unwrap()).unwrap().top() - p.list.viewport_bounds().top();
+        assert!((after_a - y_a).abs() < px(1.), "A moved from {y_a:?} to {after_a:?}");
+    });
+}
+
+#[gpui::test]
+fn navigation_zoom_out_through_unvisited_intermediate_ancestor_keeps_outer_origin(cx: &mut TestAppContext) {
+    use gpui::{px, size, ListOffset};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (wiki, article) = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "维基语料");
+        let mut articles = Vec::new();
+        for i in 0..200 {
+            articles.push(s.ws.tree.create_at(wiki, i, &format!("Article {i}")));
+        }
+        s.ws.tree.create_at(articles[120], 0, "body");
+        s.commit_structure(None, None, None, false, false, cx);
+        (wiki, articles[120])
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Scroll ROOT so A sits near the lower half, then zoom into A.
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Scroll ROOT to middle of expanded wiki and enter article directly.
+    page.update(cx, |p, cx| {
+        p.list.scroll_to(ListOffset { item_ix: p.list_item(article).unwrap() - 10, offset_in_item: px(0.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let y_in_root =
+        page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(article).unwrap()).unwrap().top() - p.list.viewport_bounds().top());
+    assert!(y_in_root > px(200.));
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(article, true, w, cx)));
+    cx.run_until_parked();
+
+    // First zoom_out lands on unvisited intermediate parent `wiki`, placing article near upper third.
+    cx.update(|w, cx| page.update(cx, |p, cx| p.zoom_out(w, cx)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.zoom, wiki);
+        let bounds = p.list.bounds_for_item(p.list_item(article).unwrap()).unwrap();
+        let view = p.list.viewport_bounds();
+        assert!((bounds.top() - view.top() - view.size.height / 3.).abs() < px(1.));
+    });
+
+    // Second zoom_out returns to ROOT and still restores article at its original y_in_root.
+    cx.update(|w, cx| page.update(cx, |p, cx| p.zoom_out(w, cx)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.zoom, ROOT);
+        let after = p.list.bounds_for_item(p.list_item(article).unwrap()).unwrap().top() - p.list.viewport_bounds().top();
+        assert!((after - y_in_root).abs() < px(1.), "article moved from {y_in_root:?} to {after:?}");
+    });
+}
+
+#[gpui::test]
+fn navigation_unvisited_zoom_out_normalizes_collapsed_branch_and_keeps_visible_saved_scroll(cx: &mut TestAppContext) {
+    use gpui::{px, size, ListOffset};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (a, b, c) = session.update(cx, |s, cx| {
+        let a = s.ws.tree.create_at(ROOT, 0, "A");
+        for i in 0..80 {
+            s.ws.tree.create_at(a, i, &format!("before {i}"));
+        }
+        let b = s.ws.tree.create_at(a, 80, "B");
+        s.ws.tree.set_collapsed(b, true);
+        let c = s.ws.tree.create_at(b, 0, "C");
+        for i in 81..115 {
+            s.ws.tree.create_at(a, i, &format!("after {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (a, b, c)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, c, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Direct zoom-out from C to unvisited A (where B is collapsed) normalizes to B at upper third.
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(a, true, w, cx)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.zoom, a);
+        assert_eq!(p.editing_node(), Some(b));
+        let bounds = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap();
+        let view = p.list.viewport_bounds();
+        assert!((bounds.top() - view.top() - view.size.height / 3.).abs() < px(1.));
+    });
+
+    // Save a scroll position in A where B sits near the bottom (still fully visible), jump elsewhere,
+    // then jump to C and zoom out to A: A must keep its saved viewport steady without moving B.
+    page.update(cx, |p, cx| {
+        p.list.scroll_to(ListOffset { item_ix: p.list_item(b).unwrap() - 15, offset_in_item: px(0.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let saved_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+    let b_y_before =
+        page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap().top() - p.list.viewport_bounds().top());
+    assert!(b_y_before > px(320.));
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(c, true, w, cx)));
+    cx.run_until_parked();
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(a, true, w, cx)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.list.logical_scroll_top(), saved_top);
+        let b_y_after = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap().top() - p.list.viewport_bounds().top();
+        assert!((b_y_after - b_y_before).abs() < px(1.));
+    });
+}
+
+#[gpui::test]
+fn navigation_zoom_out_near_top_does_not_trigger_title_settle_drift(cx: &mut TestAppContext) {
+    use gpui::{px, size, ListOffset};
+    use std::time::Duration;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (wiki, child) = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Wiki");
+        let mut kids = Vec::new();
+        for i in 0..80 {
+            kids.push(s.ws.tree.create_at(wiki, i, &format!("row {i}")));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (wiki, kids[4])
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Scroll to 28px into the header (inside 22..44px where settle_title snaps to 44px on user scroll).
+    page.update(cx, |p, cx| {
+        p.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(28.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let before =
+        page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(child).unwrap()).unwrap().top() - p.list.viewport_bounds().top());
+    cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(child, true, w, cx)));
+    cx.run_until_parked();
+    cx.update(|w, cx| page.update(cx, |p, cx| p.zoom_out(w, cx)));
+    cx.run_until_parked();
+
+    // Advance past the 180ms settle_title timer and verify the child didn't snap upward.
+    cx.background_executor.advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let after = p.list.bounds_for_item(p.list_item(child).unwrap()).unwrap().top() - p.list.viewport_bounds().top();
+        assert!((after - before).abs() < px(1.), "child drifted from {before:?} to {after:?}");
+    });
+}
+
+#[gpui::test]
+fn upward_scroll_across_unmeasured_nonuniform_rows_moves_exact_distance(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (wiki, anchor) = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Wiki");
+        let mut kids = Vec::new();
+        for i in 0..320 {
+            let text = match i % 4 {
+                0 => format!("short {i}"),
+                1 => format!("medium {i} {}", "word ".repeat(28)),
+                2 => format!("tall {i} {}", "wrapped paragraph ".repeat(55)),
+                _ => format!("two line {i} {}", "token ".repeat(14)),
+            };
+            kids.push(s.ws.tree.create_at(wiki, i, &text));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (wiki, kids[220])
+    });
+    let config = cx.new(|_| {
+        let mut cfg = AppConfig::default();
+        cfg.smooth_scroll = false;
+        ConfigStore::new(cfg)
+    });
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Jump straight to row 220 with a fresh Heights cache so rows 210..219 above it start unmeasured.
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(anchor).unwrap();
+        p.heights = super::heights::Heights::default();
+        p.list.reset_with_uniform_height(p.display.len() + super::HEAD + 1, px(40.));
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    // Consecutive 25px upward scroll events across non-uniform wrapped paragraphs must move 25px each time.
+    let mut checked = 0;
+    for step in 0..10 {
+        let before = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(anchor).unwrap()).map(|b| b.top()));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(anchor).unwrap()).map(|b| b.top()));
+        if let (Some(b), Some(a)) = (before, after) {
+            let moved = a - b;
+            assert!((moved - px(25.)).abs() < px(1.), "step {step}: expected 25px downward shift, got {moved:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked >= 5, "expected at least 5 visible upward steps, got {checked}");
 }

@@ -1,8 +1,7 @@
 //! Zoom navigation, scroll restoration, live search bar, and smooth wheel scroll.
 
 use flowie_core::{NodeId, Query, ViewOptions, ROOT};
-use flowie_editor::heights::HeightMap;
-use gpui::{div, prelude::*, px, AnyElement, App, Context, ListState, Pixels, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, Pixels, Window};
 
 use crate::components::IconButton;
 use crate::i18n::t;
@@ -72,6 +71,7 @@ impl PageScroll {
 #[derive(Clone, Debug)]
 pub struct ZoomOrigin {
     parent: NodeId,
+    entry: NodeId,
     up: NodeId,
     screen_y: Option<Pixels>,
     outer: Option<std::rc::Rc<ZoomOrigin>>,
@@ -82,6 +82,7 @@ pub(super) struct PreparedZoom {
     id: NodeId,
     revision: u64,
     returning: bool,
+    return_child: Option<NodeId>,
     child_y: Option<Pixels>,
 }
 
@@ -90,6 +91,36 @@ pub(super) struct ChildPlacement {
     child: NodeId,
     screen_y: Option<Pixels>,
     start: gpui::ListOffset,
+    has_saved_scroll: bool,
+}
+
+fn find_origin(origin: &Option<std::rc::Rc<ZoomOrigin>>, target: NodeId) -> Option<std::rc::Rc<ZoomOrigin>> {
+    let mut cur = origin.as_ref();
+    while let Some(o) = cur {
+        if o.parent == target {
+            return Some(o.clone());
+        }
+        cur = o.outer.as_ref();
+    }
+    None
+}
+
+fn find_ancestor_origin(
+    origin: &Option<std::rc::Rc<ZoomOrigin>>,
+    target: NodeId,
+    tree: &flowie_core::Tree,
+) -> Option<std::rc::Rc<ZoomOrigin>> {
+    if target == ROOT {
+        return None;
+    }
+    let mut cur = origin.as_ref();
+    while let Some(o) = cur {
+        if o.parent != target && tree.is_ancestor(o.parent, target) {
+            return Some(o.clone());
+        }
+        cur = o.outer.as_ref();
+    }
+    None
 }
 
 pub(super) const SEARCH_CLOSED_W: f32 = 28.;
@@ -122,17 +153,22 @@ impl WheelScroll {
         self.pending += distance;
     }
 
-    pub fn step(&mut self, list: &ListState, map: &HeightMap) {
+    pub(super) fn step_with(&mut self, apply: impl FnMut(Pixels) -> bool) {
         if !self.running() {
             return;
         }
         let now = Instant::now();
         let dt = self.last_frame.map_or(1. / 60., |t| now.duration_since(t).as_secs_f32()).min(0.05);
         self.last_frame = Some(now);
-        self.step_dt(list, map, dt);
+        self.step_dt_with(dt, apply);
     }
 
-    pub(super) fn step_dt(&mut self, list: &ListState, map: &HeightMap, dt: f32) {
+    #[cfg(test)]
+    pub(super) fn step_dt(&mut self, list: &gpui::ListState, map: &flowie_editor::heights::HeightMap, dt: f32) {
+        self.step_dt_with(dt, |step| super::heights::scroll_by(map, list, step));
+    }
+
+    pub(super) fn step_dt_with(&mut self, dt: f32, mut apply: impl FnMut(Pixels) -> bool) {
         if !self.running() {
             return;
         }
@@ -140,7 +176,7 @@ impl WheelScroll {
         if (self.pending - step).abs() < px(0.5) {
             step = self.pending;
         }
-        if super::heights::scroll_by(map, list, step) {
+        if apply(step) {
             self.pending -= step;
         } else {
             self.stop();
@@ -228,12 +264,20 @@ impl NodePage {
         gpui::ListOffset { item_ix: row.map_or(0, |ix| ix + HEAD), offset_in_item: px(0.) }
     }
 
+    pub(super) fn on_user_scroll(&mut self) {
+        self.title_settle_suppressed.set(false);
+        self.restored_top = None;
+        self.heights.note_scroll();
+    }
+
     pub(super) fn restore_top(&mut self, top: gpui::ListOffset) {
         self.wheel.stop();
         self.follow_edit = 0;
         self.child_placement = None;
         self.title_settle = None;
         self.restored_top = Some(top);
+        self.title_settle_suppressed.set(true);
+        self.heights.note_layout_reset();
         self.list.scroll_to(top);
         if top.offset_in_item > px(0.) {
             // Clamp a saved offset against this row's *actual* height on its next layout.
@@ -251,16 +295,46 @@ impl NodePage {
         top.item_ix.checked_sub(HEAD).and_then(|ix| self.display.get(ix)).map(|d| d.row.id)
     }
 
+    fn visible_return_target(&self, candidate: NodeId, cx: &App) -> Option<NodeId> {
+        if self.display_index(candidate).is_some() {
+            return Some(candidate);
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        let mut cur = tree.resolve(candidate);
+        while cur != ROOT && cur != self.zoom && tree.contains(cur) {
+            cur = tree.parent(cur);
+            if cur == self.zoom {
+                break;
+            }
+            if self.display_index(cur).is_some() {
+                return Some(cur);
+            }
+            if self.zoom.is_virtual() || tree.node(self.zoom).mirror != ROOT {
+                if let Some(&v) = self.virtual_rows.iter().find(|&&v| tree.resolve(v) == cur && self.display_index(v).is_some()) {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+
     fn switch_zoom(&mut self, id: NodeId, cx: &mut Context<Self>) -> PreparedZoom {
         self.remember_scroll();
         let from = self.zoom;
         let origin = self.zoom_origin.clone();
-        self.zoom_origin = if id == from { origin.clone() } else { None };
-        let returning = origin.as_ref().is_some_and(|o| o.parent == id) || self.session.read(cx).ws.tree.is_ancestor(id, from);
+        let mut returning = false;
+        let mut return_child = None;
         let mut child_y = None;
-        if let Some(o) = origin.as_ref().filter(|o| o.parent == id) {
-            self.zoom_origin = o.outer.clone();
-            child_y = o.screen_y;
+        if id == from {
+            self.zoom_origin = origin;
+        } else if let Some(matched) = find_origin(&origin, id) {
+            self.zoom_origin = matched.outer.clone();
+            returning = true;
+            return_child = Some(matched.entry);
+            child_y = matched.screen_y;
+        } else if self.session.read(cx).ws.tree.is_ancestor(id, from) {
+            self.zoom_origin = find_ancestor_origin(&origin, id, &self.session.read(cx).ws.tree);
+            returning = true;
         } else if let Some(ix) = self.display_index(id) {
             // Inside a mirror the stored tree parent belongs to the source. Keep the parent
             // occurrence from the displayed path so Up goes back through this same mirror.
@@ -276,10 +350,13 @@ impl NodePage {
                 .bounds_for_item(ix + HEAD)
                 .filter(|b| b.top() < view.bottom() && b.bottom() > view.top())
                 .map(|b| b.top() - view.top());
-            self.zoom_origin = Some(std::rc::Rc::new(ZoomOrigin { parent: from, up, screen_y, outer: origin }));
+            self.zoom_origin = Some(std::rc::Rc::new(ZoomOrigin { parent: from, entry: id, up, screen_y, outer: origin }));
+        } else {
+            self.zoom_origin = None;
         }
         self.child_placement = None;
         self.restored_top = None;
+        self.title_settle_suppressed.set(false);
         self.title_settle = None;
         self.follow_edit = 0;
         self.wheel.stop();
@@ -294,7 +371,7 @@ impl NodePage {
             s.ws.set_meta("zoom", &id.to_string());
         });
         self.refresh_reset(cx);
-        PreparedZoom { from, id, revision: self.session.read(cx).ws.tree.revision(), returning, child_y }
+        PreparedZoom { from, id, revision: self.session.read(cx).ws.tree.revision(), returning, return_child, child_y }
     }
 
     /// The host needs the new route and rows before it has a window. Finish the same switch
@@ -318,12 +395,14 @@ impl NodePage {
             None => self.switch_zoom(id, cx),
         };
         self.zoom_tween = Some(Tween::new(anim::ZOOM));
+        let has_saved_scroll = self.query.is_empty() && self.page_scrolls.contains_key(&self.zoom);
         let top = self.restore_scroll();
         if pick_default_caret {
-            let child = transition.from;
-            let returning = transition.returning && child != id && self.display_index(child).is_some();
-            let target = if returning {
-                self.child_placement = Some(ChildPlacement { child, screen_y: transition.child_y, start: self.list.logical_scroll_top() });
+            let candidate = transition.return_child.unwrap_or(transition.from);
+            let returned = if transition.returning && candidate != id { self.visible_return_target(candidate, cx) } else { None };
+            let target = if let Some(child) = returned {
+                self.child_placement =
+                    Some(ChildPlacement { child, screen_y: transition.child_y, start: self.list.logical_scroll_top(), has_saved_scroll });
                 Some(child)
             } else {
                 top.or_else(|| self.rows.first().map(|r| r.id)).or_else(|| (id != ROOT).then_some(id))
@@ -348,29 +427,35 @@ impl NodePage {
         if start != place.start || viewport.height <= px(0.) {
             return;
         }
-        let max_width = self.config.read(cx).config().content_width.max_px();
-        let mut measure = |ix| {
-            let mut el = crate::pages::in_content_column(max_width, self.render_row(ix, window, cx));
-            el.layout_as_root(gpui::size(gpui::AvailableSpace::Definite(viewport.width), gpui::AvailableSpace::MinContent), window, cx)
-                .height
-        };
-        let child_height = measure(child);
+        let width = f32::from(viewport.width);
+        let child_height = px(self.measure_item_layout(child, Some(width), window, cx) as f32);
         let y = match place.screen_y {
             Some(y) => y.clamp(-(child_height - px(1.)).max(px(0.)), (viewport.height - px(1.)).max(px(0.))),
-            None if child < start.item_ix => px(0.),
-            None if child == start.item_ix => return,
-            None => (viewport.height - child_height).max(px(0.)),
+            None => {
+                if place.has_saved_scroll && child >= start.item_ix {
+                    let mut vis_y = -start.offset_in_item;
+                    for ix in start.item_ix..child {
+                        vis_y += px(self.measure_item_layout(ix, Some(width), window, cx) as f32);
+                        if vis_y >= viewport.height {
+                            break;
+                        }
+                    }
+                    if vis_y >= px(0.) && vis_y + child_height <= viewport.height {
+                        return;
+                    }
+                }
+                (viewport.height / 3.).min((viewport.height - child_height).max(px(0.)))
+            }
         };
         let mut top = gpui::ListOffset { item_ix: child, offset_in_item: -y };
         while top.offset_in_item < px(0.) && top.item_ix > 0 {
             top.item_ix -= 1;
-            top.offset_in_item += measure(top.item_ix);
+            top.offset_in_item += px(self.measure_item_layout(top.item_ix, Some(width), window, cx) as f32);
         }
         top.offset_in_item = top.offset_in_item.max(px(0.));
-        if place.screen_y.is_none() && child > start.item_ix && (top.item_ix, top.offset_in_item) <= (start.item_ix, start.offset_in_item) {
-            return;
-        }
         self.restore_top(top);
+        self.title_scroll = self.scroll_px(cx);
+        self.refine_around_anchor(top, window, cx);
     }
 
     pub fn zoom_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -388,6 +473,7 @@ impl NodePage {
             let parent = self
                 .zoom_origin
                 .as_ref()
+                .filter(|o| o.entry == self.zoom)
                 .map(|o| o.up)
                 .filter(|&p| self.zoom.is_virtual() && tree.contains(p))
                 .unwrap_or_else(|| tree.parent(self.zoom));
@@ -572,6 +658,7 @@ impl NodePage {
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.wheel.stop();
         self.follow_edit = 0;
+        self.on_user_scroll();
         self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
         cx.notify();
     }
@@ -579,6 +666,7 @@ impl NodePage {
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.wheel.stop();
         self.follow_edit = 0;
+        self.on_user_scroll();
         self.list.scroll_to_end();
         cx.notify();
     }
@@ -589,6 +677,7 @@ impl NodePage {
 
     pub(super) fn scroll_outline_page(&mut self, dir: isize) {
         self.wheel.stop();
+        self.on_user_scroll();
         let step = self.outline_page_step();
         if step <= 0. {
             return;
@@ -641,6 +730,7 @@ impl NodePage {
 
     pub(super) fn scroll_page_to_row(&mut self, dir: isize, target: NodeId) {
         self.wheel.stop();
+        self.on_user_scroll();
         let Some(ix) = self.list_item(target) else { return };
         let view = super::heights::Heights::viewport_height(&self.list);
         if let Some((row_top, row_h)) = self.heights.item_span(ix) {

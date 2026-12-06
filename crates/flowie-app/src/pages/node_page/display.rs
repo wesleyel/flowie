@@ -301,6 +301,7 @@ impl NodePage {
         if self.editing_node().is_none() {
             return;
         }
+        self.heights.note_scroll();
         self.follow_edit = 8;
         self.reveal_edit();
     }

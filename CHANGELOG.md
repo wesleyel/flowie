@@ -10,6 +10,11 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Zooming out**: jumping back across multiple levels via breadcrumbs or through intermediate ancestors keeps earlier parent scroll positions intact; zooming out to an unvisited parent places the returned bullet (or its collapsed ancestor) near the upper third of the viewport without title-snap drift.
+- **Large outlines**: scrolling upward after zooming out or jumping into a long outline pre-measures nearby rows so crossing wrapped paragraphs never jumps, and background height refinement no longer wakes or shifts the scrollbar.
+
 ## [1.1.9] - 2026-12-06
 
 Special thanks to [@zxhd863943427](https://github.com/zxhd863943427) for the detailed feedback, reproducible test corpora, and patient testing in [Discussion #34](https://github.com/wesleyel/flowie/discussions/34) that helped track down these edge cases and large-outline bottlenecks.

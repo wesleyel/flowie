@@ -85,6 +85,7 @@ pub struct NodePage {
     child_placement: Option<navigation::ChildPlacement>,
     /// Suppress title snapping at a restored offset until the viewport moves.
     restored_top: Option<gpui::ListOffset>,
+    title_settle_suppressed: std::rc::Rc<std::cell::Cell<bool>>,
     pub query: String,
     pub search_field: Entity<TextField>,
     search_task: Option<gpui::Task<()>>,
@@ -192,6 +193,7 @@ impl NodePage {
                 this.zoom_origin = None;
                 this.child_placement = None;
                 this.restored_top = None;
+                this.title_settle_suppressed.set(false);
                 this.page_scrolls.clear();
                 this.block = None;
                 this.set_edit_only(None, cx);
@@ -220,6 +222,7 @@ impl NodePage {
             zoom_origin: None,
             child_placement: None,
             restored_top: None,
+            title_settle_suppressed: std::rc::Rc::new(std::cell::Cell::new(false)),
             query: String::new(),
             search_field,
             search_task: None,
@@ -719,10 +722,15 @@ impl Render for NodePage {
         let theme = cx.theme();
         self.update_heights(window, cx);
         if self.wheel.running() {
-            if let Some(map) = self.heights.current_map(self.zoom) {
-                self.wheel.step(&self.list, &map);
-            } else {
-                self.wheel.stop();
+            let mut wheel = std::mem::take(&mut self.wheel);
+            let mut moved = false;
+            wheel.step_with(|step| {
+                moved = true;
+                self.scroll_by_pixels(step, window, cx)
+            });
+            self.wheel = wheel;
+            if moved {
+                self.on_user_scroll();
             }
         }
         self.watch_title_scroll(cx);
@@ -731,16 +739,17 @@ impl Render for NodePage {
         let entity = cx.entity();
         let wheel_target = entity.clone();
         let placement_target = entity.clone();
-        let placement = self.child_placement.map(|_| {
-            canvas(
-                move |bounds, window, cx| {
-                    placement_target.update(cx, |page, cx| page.place_returned_child(bounds.size, window, cx));
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full()
-        });
+        let placement = canvas(
+            move |bounds, window, cx| {
+                placement_target.update(cx, |page, cx| {
+                    page.place_returned_child(bounds.size, window, cx);
+                    page.premeasure_above_viewport(f32::from(bounds.size.width), window, cx);
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         // An offscreen editor is virtualized away. Keep the page's text input handler active
         // so the very first keystroke (including IME input) reaches the saved selection.
         let input = self.edit.as_ref().map(|_| {
@@ -785,12 +794,14 @@ impl Render for NodePage {
                     let dy = e.delta.pixel_delta(px(20.)).y;
                     let taken = dy != Pixels::ZERO
                         && wheel_target.update(cx, |this, cx| {
+                            this.on_user_scroll();
                             if !e.delta.precise() && this.config.read(cx).config().smooth_scroll {
                                 this.wheel.push(-dy);
                             } else {
                                 this.wheel.stop();
-                                let Some(map) = this.heights.current_map(this.zoom) else { return false };
-                                heights::scroll_by(&map, &this.list, -dy);
+                                if !this.scroll_by_pixels(-dy, window, cx) && this.heights.current_map(this.zoom).is_none() {
+                                    return false;
+                                }
                             }
                             this.popover.close();
                             cx.notify();
@@ -844,11 +855,15 @@ impl Render for NodePage {
             .on_drop(cx.listener(|this, dragged: &structure::DragNode, _, cx| {
                 this.perform_drop(dragged.id, cx);
             }))
-            .children(placement)
+            .child(placement)
             .child(wheel_catcher)
             .child(list_body)
             .children(input)
-            .child(crate::ui::scrollbar::scrollbar("outline-bar", self.heights.scroll_model(&self.list), theme))
+            .child(crate::ui::scrollbar::scrollbar(
+                "outline-bar",
+                self.heights.scroll_model(&self.list, self.title_settle_suppressed.clone()),
+                theme,
+            ))
             .child(self.render_top_fade(cx))
             .children(inline_el)
             .children(popover_el);

@@ -272,17 +272,18 @@ LOCALES = {"en-US": EN, "zh-Hans": ZH}
 
 
 class Flowie:
-    def __init__(self, workdir, content, dark=False):
+    def __init__(self, workdir, content, dark=False, window=WINDOW):
         self.dir = workdir
         self.sock_path = str(workdir / "agent.sock")
         settings = {"agent": "read-write", "language": content["language"], "theme": "system",
                     "accent": "Purple" if dark else "", "author": {"name": content["author"]},
+                    "agent_image_folder": {"path": str(workdir), "bookmark": ""},
                     "whats_new_after_updates": False}
         (workdir / "settings.json").write_text(json.dumps(settings))
         # FLOWIE_SHOT_APPEARANCE sets the app's appearance (title bar included) whatever the
         # Mac is set to; the theme follows it.
         env = dict(os.environ, FLOWIE_DB=str(workdir / "flowie.sqlite"), FLOWIE_SHOT_SOCKET=self.sock_path,
-                   FLOWIE_WINDOW_SIZE=f"{WINDOW[0]}x{WINDOW[1] - TITLEBAR}",
+                   FLOWIE_WINDOW_SIZE=f"{window[0]}x{window[1] - TITLEBAR}",
                    FLOWIE_SHOT_APPEARANCE="dark" if dark else "light")
         self.log = open(workdir / "flowie.log", "w")
         self.proc = subprocess.Popen([str(BINARY)], env=env, stdout=self.log, stderr=self.log)
@@ -499,13 +500,14 @@ def shot_agent(app, c, ids):
 
 
 def shot_images(app, content, ids):
-    """Math and an image together: a chart under the forgetting-curve bullet."""
-    image = app.dir / "forgetting-curve.png"
-    subprocess.run(["sips", "-s", "format", "png", str(ROOT / "scripts" / "screenshots" / "fixtures" / "forgetting-curve.svg"),
-                    "--out", str(image)], check=True, capture_output=True)
+    """Math and an image together: a vector SVG chart under the forgetting-curve bullet."""
+    shutil.copyfile(
+        ROOT / "scripts" / "screenshots" / "fixtures" / "forgetting-curve.svg",
+        app.dir / "forgetting-curve.svg",
+    )
     parent = first_id(ids["research/all"], "Forgetting curve" if content is EN else "遗忘曲线")
     result = app.call("attach_image", parent=parent, caption=content["image_caption"],
-                      data=base64.b64encode(image.read_bytes()).decode("ascii"))
+                      path="forgetting-curve.svg")
     image_id = re.search(r"\[id:([0-9a-f]+)\]", result).group(1)
     app.call("shot.zoom", id=ids["research"])
     # The page reopens with the caret on the bullet the agent just edited, which would show

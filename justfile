@@ -61,5 +61,9 @@ screenshots-mac-frame:
 screenshots-ios *args:
     python3 scripts/screenshots/ios.py {{args}}
 
+# Record the 1+6 showcase GIFs and MP4s (e.g. `just demo-gif --only hero --no-build`).
+demo-gif *args:
+    python3 scripts/screenshots/demo_gif.py {{args}}
+
 setup-wiki:
     sh scripts/setup-wiki.sh

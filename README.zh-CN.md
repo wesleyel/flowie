@@ -36,7 +36,7 @@ Flowie 把嵌套大纲、双向链接、实时 LaTeX 公式、条件搜索和 AI
 无需账号、没有托管云服务、没有统计追踪；需要多设备同步时，只需一个 Docker 容器即可自建 `flowie-server`。
 
 <p align="center">
-  <img src="assets/demo.gif" width="820" alt="Flowie 演示：斜杠菜单、实时 LaTeX 数学公式、页面缩放与快捷跳转">
+  <img src="assets/demo.gif" width="860" alt="Flowie 演示：多级缩进、行内实时公式、条目备注、缩放进入单页、斜杠菜单与双向链接">
 </p>
 
 ## 为什么选择 Flowie
@@ -112,9 +112,34 @@ Flowie 只绘制屏幕上的行，其余每一行的高度都根据文字算出�
 - **为你定制：** 所有快捷键（含鼠标侧键）均可重新绑定；内置浅色/深色主题、强调色、简体中文与英文界面，以及分步教程。
 - **与 AI 助手协作：** 在**「设置 → Agent」**开启内置 [MCP](https://modelcontextprotocol.io) 服务器，让 AI 助手读取或以可撤销方式实时修改你的大纲。
 
-<p align="center">
-  <img src="website/images/08-dark-zh-Hans.jpg" width="640" alt="Flowie 深色主题与紫色强调色">
-</p>
+<details>
+  <summary><b>分项功能演示（6 支短片）</b>—— 书写重组、公式与矢量图、双链与镜像、日记与搜索、分享合并与废纸篓、AI 与主题</summary>
+  <br>
+  <p align="center">
+    <b>书写与结构重组</b> —— 光标感知折叠标记、代码块多行粘贴、多选移动与层级收起<br>
+    <img src="assets/showcase/01-writing.gif" width="820" alt="Flowie 书写与结构重组演示">
+  </p>
+  <p align="center">
+    <b>原生公式与矢量图表</b> —— 独立公式行下实时预览、原生 SVG 图表与全屏灯箱<br>
+    <img src="assets/showcase/02-math-media.gif" width="820" alt="Flowie 实时公式预览与原生 SVG 图表演示">
+  </p>
+  <p align="center">
+    <b>连接想法</b> —— 内部链接悬停预览卡片、反向链接与同屏实时同步镜像<br>
+    <img src="assets/showcase/03-connected.gif" width="820" alt="Flowie 悬停预览、反向链接与实时镜像演示">
+  </p>
+  <p align="center">
+    <b>日记、搜索与快捷跳转</b> —— 月度日历、多条件筛选、保存搜索与 <code>⌘P</code> 直达<br>
+    <img src="assets/showcase/04-time-search.gif" width="820" alt="Flowie 日历日记、条件搜索与快捷跳转演示">
+  </p>
+  <p align="center">
+    <b>分享合并与 30 天废纸篓</b> —— <code>.flowie</code> 分享包三路增量合并与废纸篓一键恢复<br>
+    <img src="assets/showcase/05-share-safety.gif" width="820" alt="Flowie 分享包三路合并与废纸篓恢复演示">
+  </p>
+  <p align="center">
+    <b>AI 协作与主题定制</b> —— MCP 实时批量写入、单次 <code>⌘Z</code> 一步撤销与深色主题切换<br>
+    <img src="assets/showcase/06-ai-themes.gif" width="820" alt="Flowie MCP 实时编辑、一键撤销与深色主题演示">
+  </p>
+</details>
 
 ## 文档与贡献
 

@@ -36,7 +36,7 @@ Flowie brings nested outlining, bidirectional links, live LaTeX math, fast searc
 It requires no account, no hosted cloud, and no tracking — and when you want multi-device sync, you can self-host `flowie-server` with a single Docker container.
 
 <p align="center">
-  <img src="assets/demo.gif" width="820" alt="Flowie demo: slash commands, live LaTeX math, zoom in/out, and quick open">
+  <img src="assets/demo.gif" width="860" alt="Flowie demo: indent, live inline math, notes, zoom into any bullet, slash commands, and bidirectional links">
 </p>
 
 ## Why Flowie
@@ -112,9 +112,34 @@ Flowie draws only the rows on screen and computes every other row's height from 
 - **Work your way.** Rebind every shortcut (including mouse side buttons), switch light/dark themes and accent colors, switch between English and 简体中文, and follow the built-in tutorial.
 - **Collaborate with AI assistants.** Enable the built-in [MCP](https://modelcontextprotocol.io) server in **Settings → Agent** so assistants can read or make live, undoable edits to your outline.
 
-<p align="center">
-  <img src="website/images/08-dark-en-US.jpg" width="640" alt="Flowie dark theme with purple accent">
-</p>
+<details>
+  <summary><b>Feature walkthroughs</b> — writing, math &amp; SVG, links &amp; mirrors, journal &amp; search, share merge &amp; Trash, AI &amp; themes</summary>
+  <br>
+  <p align="center">
+    <b>Write &amp; reorganize</b> — cursor-aware folded markup, multiline code paste, and multi-bullet operations<br>
+    <img src="assets/showcase/01-writing.gif" width="820" alt="Writing and reorganizing bullets in Flowie">
+  </p>
+  <p align="center">
+    <b>Native math &amp; vector SVG</b> — live LaTeX equation preview, captioned SVG charts, and lightbox preview<br>
+    <img src="assets/showcase/02-math-media.gif" width="820" alt="Live LaTeX math and crisp vector SVG charts in Flowie">
+  </p>
+  <p align="center">
+    <b>Connected thinking</b> — internal link hover previews, backlinks, and live synchronized mirrors<br>
+    <img src="assets/showcase/03-connected.gif" width="820" alt="Hover previews, backlinks, and live mirrors in Flowie">
+  </p>
+  <p align="center">
+    <b>Journal, search &amp; instant jump</b> — monthly calendar, structured filters, saved searches, and <code>⌘P</code><br>
+    <img src="assets/showcase/04-time-search.gif" width="820" alt="Journal calendar, structured search, and Quick Jump in Flowie">
+  </p>
+  <p align="center">
+    <b>Share merge &amp; 30-day Trash</b> — <code>.flowie</code> package three-way update merge and instant Trash recovery<br>
+    <img src="assets/showcase/05-share-safety.gif" width="820" alt="Share package three-way merge and Trash recovery in Flowie">
+  </p>
+  <p align="center">
+    <b>AI collaboration &amp; themes</b> — live MCP batch edits with one-step <code>⌘Z</code> undo, plus built-in dark themes<br>
+    <img src="assets/showcase/06-ai-themes.gif" width="820" alt="Live MCP batch edits, one-step undo, and dark themes in Flowie">
+  </p>
+</details>
 
 ## Docs and contributing
 

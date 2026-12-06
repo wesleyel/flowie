@@ -52,12 +52,16 @@ struct PageSwipe: UIGestureRecognizerRepresentable {
             return true
         }
 
-        /// A touch on a row's text being selected (its selection or handles) is the text's.
+        /// A touch on a row's text being selected (its selection or handles) or inside a
+        /// horizontal scroll strip (Home's Starred · Recent cards) belongs to that view.
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             var view = touch.view
             while let current = view {
                 if let text = current as? UITextView, text.isFirstResponder {
                     return text.markedTextRange == nil && text.selectedRange.length == 0
+                }
+                if let scroll = current as? UIScrollView, scroll.alwaysBounceHorizontal && !scroll.alwaysBounceVertical {
+                    return false
                 }
                 view = current.superview
             }

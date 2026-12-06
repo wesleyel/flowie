@@ -12,7 +12,7 @@ enum ScreenshotArguments {
     @MainActor static func apply(to nav: Navigation, store: OutlineStore) {
         let arguments = UserDefaults.standard
         if let query = arguments.string(forKey: "FlowieSearch") {
-            nav.showSearch(query)
+            nav.presentJump(query: query, autoFocus: false)
         }
         if let text = arguments.string(forKey: "FlowieCapture") {
             try? store.captureToday(typed: text)

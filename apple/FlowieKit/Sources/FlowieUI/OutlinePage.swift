@@ -13,9 +13,10 @@ import FlowieFFI
 /// `flowie:` link opens its bullet, a web link the browser, a tag or a date a search (`search`).
 public struct OutlinePage: UIViewControllerRepresentable {
     let page: PageModel
-    /// Open a bullet as a page, and the row of this page that opened it (its own row, or the
-    /// row with the link).
+    /// Open a bullet as a page when its bullet dot is tapped (`(bulletID, openerRowID)`).
     let open: (String, String?) -> Void
+    /// Open a page from an internal link, Home card, or backlink (`(targetPage, openerRowID)`).
+    var openLink: ((PageRef, String?) -> Void)?
     /// Search for this (a tapped tag or date), as the desktop does.
     let search: (String) -> Void
     /// Open Home (a mirror at the top of the outline, under the rows' "Mirrored in").
@@ -31,11 +32,14 @@ public struct OutlinePage: UIViewControllerRepresentable {
     /// Told how the page is left as it changes: scrolled, or the caret taken away with the focus.
     var remember: (PageMemory) -> Void = { _ in }
 
-    public init(page: PageModel, open: @escaping (String, String?) -> Void, search: @escaping (String) -> Void = { _ in },
+    public init(page: PageModel, open: @escaping (String, String?) -> Void,
+                openLink: ((PageRef, String?) -> Void)? = nil,
+                search: @escaping (String) -> Void = { _ in },
                 openHome: @escaping () -> Void = {}, highlight: String? = nil, focused: Bool = true, onFocus: @escaping () -> Void = {},
                 memory: PageMemory? = nil, remember: @escaping (PageMemory) -> Void = { _ in }) {
         self.page = page
         self.open = open
+        self.openLink = openLink
         self.search = search
         self.openHome = openHome
         self.highlight = highlight
@@ -47,6 +51,7 @@ public struct OutlinePage: UIViewControllerRepresentable {
 
     public func makeUIViewController(context: Context) -> OutlinePageController {
         let controller = OutlinePageController(page: page, open: open, search: search)
+        controller.openLink = openLink
         controller.openHome = openHome
         controller.highlight = highlight
         controller.focused = focused
@@ -57,6 +62,7 @@ public struct OutlinePage: UIViewControllerRepresentable {
 
     public func updateUIViewController(_ controller: OutlinePageController, context: Context) {
         controller.open = open
+        controller.openLink = openLink
         controller.search = search
         controller.openHome = openHome
         controller.onFocus = onFocus
@@ -66,11 +72,8 @@ public struct OutlinePage: UIViewControllerRepresentable {
     }
 }
 
-/// Sizes of a row at the current text size and width. At the default (Large) size:
-/// 17pt text on 22pt lines, 3pt above and below, a 20pt bullet slot, 16pt a level. In a
-/// regular-width window (iPad full screen, wide Split View or Stage Manager windows) rows sit
-/// closer, as in a desktop outliner: 2pt above and below, 14pt a level. Not a setting;
-/// the text size still follows Dynamic Type.
+/// Sizes of a row at the current text size, density, and width.
+/// Default density: `17pt / 26pt`; Compact density: `15pt / 21pt` (both scaled with Dynamic Type).
 struct RowMetrics: Equatable {
     var font: UIFont
     var lineHeight: CGFloat
@@ -87,8 +90,8 @@ struct RowMetrics: Equatable {
     var codeLineHeight: CGFloat
     var noteFont: UIFont
     var noteLineHeight: CGFloat
-    var pad: CGFloat = 3
-    var leading: CGFloat = 12
+    var pad: CGFloat = 2
+    var leading: CGFloat = 16
     var trailing: CGFloat = 16
     var slot: CGFloat
     var bullet: CGFloat
@@ -97,43 +100,47 @@ struct RowMetrics: Equatable {
     var checkboxRadius: CGFloat
     var ring: CGFloat
     var indent: CGFloat
+    var compact: Bool
     /// Rows deeper than this stop moving right, so the text keeps at least 55% of the width.
     var maxIndent: Int
 
-    init(width: CGFloat, traits: UITraitCollection) {
+    init(width: CGFloat, traits: UITraitCollection, compact: Bool = false) {
+        self.compact = compact
         let body = UIFontMetrics(forTextStyle: .body)
         let footnote = UIFontMetrics(forTextStyle: .footnote)
         let regular = traits.horizontalSizeClass == .regular
-        font = body.scaledFont(for: .systemFont(ofSize: 17), compatibleWith: traits)
-        lineHeight = ceil(body.scaledValue(for: 22, compatibleWith: traits))
-        h1Font = body.scaledFont(for: .systemFont(ofSize: 24, weight: .bold), compatibleWith: traits)
-        h1LineHeight = ceil(body.scaledValue(for: 30, compatibleWith: traits))
-        h1TopPad = ceil(body.scaledValue(for: 6, compatibleWith: traits))
-        h2Font = body.scaledFont(for: .systemFont(ofSize: 20, weight: .semibold), compatibleWith: traits)
-        h2LineHeight = ceil(body.scaledValue(for: 26, compatibleWith: traits))
-        h2TopPad = ceil(body.scaledValue(for: 5, compatibleWith: traits))
-        h3Font = body.scaledFont(for: .systemFont(ofSize: 18, weight: .semibold), compatibleWith: traits)
-        h3LineHeight = ceil(body.scaledValue(for: 24, compatibleWith: traits))
-        h3TopPad = ceil(body.scaledValue(for: 4, compatibleWith: traits))
+        let basePointSize: CGFloat = compact ? 15 : 17
+        let baseLineHeight: CGFloat = compact ? 21 : 26
+        font = body.scaledFont(for: .systemFont(ofSize: basePointSize), compatibleWith: traits)
+        lineHeight = ceil(body.scaledValue(for: baseLineHeight, compatibleWith: traits))
+        h1Font = body.scaledFont(for: .systemFont(ofSize: compact ? 22 : 24, weight: .bold), compatibleWith: traits)
+        h1LineHeight = ceil(body.scaledValue(for: compact ? 28 : 30, compatibleWith: traits))
+        h1TopPad = ceil(body.scaledValue(for: compact ? 5 : 6, compatibleWith: traits))
+        h2Font = body.scaledFont(for: .systemFont(ofSize: compact ? 18 : 20, weight: .semibold), compatibleWith: traits)
+        h2LineHeight = ceil(body.scaledValue(for: compact ? 24 : 26, compatibleWith: traits))
+        h2TopPad = ceil(body.scaledValue(for: compact ? 4 : 5, compatibleWith: traits))
+        h3Font = body.scaledFont(for: .systemFont(ofSize: compact ? 16 : 18, weight: .semibold), compatibleWith: traits)
+        h3LineHeight = ceil(body.scaledValue(for: compact ? 22 : 24, compatibleWith: traits))
+        h3TopPad = ceil(body.scaledValue(for: compact ? 3 : 4, compatibleWith: traits))
         codeFont = .monospacedSystemFont(ofSize: font.pointSize * 0.92, weight: .regular)
-        codeLineHeight = ceil(body.scaledValue(for: 21, compatibleWith: traits))
-        noteFont = footnote.scaledFont(for: .systemFont(ofSize: 13), compatibleWith: traits)
-        noteLineHeight = ceil(footnote.scaledValue(for: 18, compatibleWith: traits))
-        slot = body.scaledValue(for: 20, compatibleWith: traits)
+        codeLineHeight = ceil(body.scaledValue(for: compact ? 19 : 22, compatibleWith: traits))
+        noteFont = footnote.scaledFont(for: .systemFont(ofSize: compact ? 12.5 : 13.5), compatibleWith: traits)
+        noteLineHeight = ceil(footnote.scaledValue(for: compact ? 17 : 19, compatibleWith: traits))
+        slot = body.scaledValue(for: 22, compatibleWith: traits)
         bullet = body.scaledValue(for: 7, compatibleWith: traits)
         completedRing = body.scaledValue(for: 8, compatibleWith: traits)
-        checkboxSize = body.scaledValue(for: 16, compatibleWith: traits)
+        checkboxSize = body.scaledValue(for: compact ? 15 : 16, compatibleWith: traits)
         checkboxRadius = body.scaledValue(for: 4.5, compatibleWith: traits)
-        ring = body.scaledValue(for: 16, compatibleWith: traits)
-        pad = regular ? 2 : 3
-        indent = regular ? min(body.scaledValue(for: 14, compatibleWith: traits), 20) : min(body.scaledValue(for: 16, compatibleWith: traits), 22)
+        ring = body.scaledValue(for: 15, compatibleWith: traits)
+        pad = compact ? 1.5 : 2.5
+        indent = regular ? min(body.scaledValue(for: 15, compatibleWith: traits), 20) : min(body.scaledValue(for: 17, compatibleWith: traits), 22)
         let room = width * 0.45 - leading - trailing - slot
         maxIndent = max(0, Int(floor(room / indent)))
     }
 
     /// Whether everything except `maxIndent` (which depends on width) is the same.
     func sameStyle(as other: RowMetrics) -> Bool {
-        font == other.font && lineHeight == other.lineHeight &&
+        compact == other.compact && font == other.font && lineHeight == other.lineHeight &&
         h1Font == other.h1Font && h2Font == other.h2Font && h3Font == other.h3Font &&
         noteFont == other.noteFont && noteLineHeight == other.noteLineHeight &&
         pad == other.pad && leading == other.leading && trailing == other.trailing &&
@@ -209,6 +216,7 @@ struct RowMetrics: Equatable {
 public final class OutlinePageController: UIViewController, UICollectionViewDelegate, UITextViewDelegate, UIGestureRecognizerDelegate {
     let page: PageModel
     var open: (String, String?) -> Void
+    var openLink: ((PageRef, String?) -> Void)?
     var search: (String) -> Void
     var openHome: () -> Void = {}
     var onFocus: () -> Void = {}
@@ -270,6 +278,11 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     /// The undo manager the rows' text views and the system (⌘Z, shake, three-finger swipe,
     /// the shortcuts bar) use: it undoes the outline's steps, not the text view's own.
     private lazy var pageUndo = PageUndoManager(page: page)
+    /// Scrolling header at the top of the outline (Journal serif title, Bullet dot+title, or Home strip).
+    private let headerView = PageHeaderView()
+    private var headerRoom: CGFloat = 0
+    private var headerWatch: AnyCancellable?
+    private var densityWatch: AnyCancellable?
     /// A grey line below the rows: how to open a bullet (new users, on Home), or how to start a
     /// day of the journal.
     private let hint = UILabel()
@@ -321,11 +334,16 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         // The backlinks sit in that room's top, above the part that is tapped.
         let layout = UICollectionViewCompositionalLayout { [weak self] _, environment in
             let section = NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+            section.contentInsets.top = self?.headerRoom ?? 0
             section.contentInsets.bottom = Self.roomBelow + (self?.backlinksRoom ?? 0)
             return section
         }
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
         collectionView.backgroundColor = FlowieTheme.bg
+        collectionView.contentInset.top = Self.topChromeInset
+        collectionView.contentInset.bottom = Self.restingBottomInset
+        collectionView.verticalScrollIndicatorInsets.top = Self.topChromeInset
+        collectionView.verticalScrollIndicatorInsets.bottom = Self.restingBottomInset
         collectionView.keyboardDismissMode = .interactive
         // A row that gains or loses a line while typed in asks to be measured again.
         collectionView.selfSizingInvalidation = .enabled
@@ -371,6 +389,40 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         dropIndicator.isHidden = true
         collectionView.addSubview(dropIndicator)
 
+        headerView.onOpenPage = { [weak self] target in
+            guard let self else { return }
+            self.view.endEditing(true)
+            self.page.store.retireHomeHint()
+            if let openLink = self.openLink {
+                openLink(target, nil)
+            } else if case .bullet(let id) = target {
+                self.open(id, nil)
+            } else if target == .home {
+                self.openHome()
+            }
+        }
+        headerView.onCommitTitle = { [weak self] updated in
+            self?.page.setPageTitle(updated)
+        }
+        headerView.onReturnFromTitle = { [weak self] in
+            guard let self else { return }
+            if let first = self.order.first {
+                self.place(Focus(id: first, start: 0, end: 0))
+            } else {
+                self.page.add("", focus: true)
+            }
+        }
+        headerView.onTapNote = { [weak self] in
+            self?.presentPageNote()
+        }
+        headerView.onHeightChange = { [weak self] in
+            self?.layoutPageHeader()
+        }
+        headerView.onBeginEditingTitle = { [weak self] in
+            self?.onFocus()
+        }
+        collectionView.addSubview(headerView)
+
         hint.font = .preferredFont(forTextStyle: .subheadline)
         hint.adjustsFontForContentSizeCategory = true
         hint.textColor = FlowieTheme.faint
@@ -388,7 +440,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         undoToast.translatesAutoresizingMaskIntoConstraints = false
         undoToast.onUndo = { [weak self] in self?.undo() }
         view.addSubview(undoToast)
-        toastBottom = undoToast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12)
+        toastBottom = undoToast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -(Self.restingBottomInset + 8))
         NSLayoutConstraint.activate([
             toastBottom,
             undoToast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -429,10 +481,23 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.updateHint()
+                self.refreshPageHeader()
                 // The Aa menus go (nothing can be typed in anyway).
                 self.bar.setFormatHidden(on)
                 self.formatItems.forEach { $0.isHidden = on }
             }
+        }
+        densityWatch = page.store.$compactDensity.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.remeasure() }
+        }
+        headerWatch = Publishers.CombineLatest4(
+            page.$info,
+            page.$rootRow,
+            page.store.$revision,
+            page.store.$recentPages
+        )
+        .sink { [weak self] _, _, _, _ in
+            DispatchQueue.main.async { self?.refreshPageHeader() }
         }
         page.onChange = { [weak self] change in self?.pageChanged(change) }
         page.finishEditor = { [weak self] in self?.finishEditor() }
@@ -440,6 +505,12 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         page.onPickImage = { [weak self] in
             guard let self else { return }
             self.presentImagePicker(at: self.editingRow)
+        }
+        page.onEditPageNote = { [weak self] in
+            self?.presentPageNote()
+        }
+        page.onAppendAtEnd = { [weak self] in
+            self?.tappedBelowRows()
         }
         selectionWatch = Publishers.CombineLatest(page.$isSelecting, page.$selectedIDs)
             .dropFirst()
@@ -460,6 +531,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 }
             }
         read()
+        refreshPageHeader()
         applySnapshot(reconfigure: [], animated: false)
     }
 
@@ -531,28 +603,34 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         // animation, so a newly mounted pane never animates its rows from an initial width.
         if !shownOnce {
             UIView.performWithoutAnimation {
+                layoutPageHeader()
                 collectionView.layoutIfNeeded()
                 layoutHint()
                 layoutBacklinks()
             }
         } else {
+            layoutPageHeader()
             collectionView.layoutIfNeeded()
             layoutHint()
             layoutBacklinks()
         }
     }
 
-    /// Room below the last row, to tap for a new one.
-    private static let roomBelow: CGFloat = 120
+    /// Clearance at the top of the collection view for `FloatingTopBar`.
+    private static let topChromeInset: CGFloat = FloatingTopBar.contentClearance
+    /// Clearance at the bottom of the collection view so the last bullet scrolls above `BottomNavigationPill`.
+    private static let restingBottomInset: CGFloat = 96
+    /// Room below the last row, to tap for a new one and allow centering edited bottom rows.
+    private static let roomBelow: CGFloat = 160
 
     /// Where the rows end, in the content (the room below them follows).
     private var rowsBottom: CGFloat {
-        guard !order.isEmpty else { return 0 }
+        guard !order.isEmpty else { return headerRoom }
         // The last row's bottom, whatever the room below is while it changes (the backlinks).
         if let last = collectionView.collectionViewLayout.layoutAttributesForItem(at: IndexPath(item: order.count - 1, section: 0)) {
             return last.frame.maxY
         }
-        return max(0, collectionView.collectionViewLayout.collectionViewContentSize.height - Self.roomBelow - backlinksRoom)
+        return max(headerRoom, collectionView.collectionViewLayout.collectionViewContentSize.height - Self.roomBelow - backlinksRoom)
     }
 
     /// The keyboard covers the page only when it is docked: on the window's bottom edge and as
@@ -572,30 +650,30 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             if docked {
                 let inView = view.convert(keyboard, from: window)
                 covered = max(0, view.bounds.maxY - inView.minY)
-                // The safe area at the bottom (tab bar, home indicator) is under the keyboard too.
+                // The safe area at the bottom (home indicator) is under the keyboard too.
                 covered = max(0, covered - view.safeAreaInsets.bottom)
             }
         }
-        collectionView.contentInset.bottom = covered
-        collectionView.verticalScrollIndicatorInsets.bottom = covered
-        toastBottom.constant = -12 - covered
+        let bottomInset = covered > 0 ? covered : Self.restingBottomInset
+        collectionView.contentInset.bottom = bottomInset
+        collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        toastBottom.constant = covered > 0 ? (-12 - covered) : -(Self.restingBottomInset + 8)
         completionBottom.constant = -8 - covered
     }
 
     public override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let next = RowMetrics(width: view.bounds.width, traits: traitCollection)
+        let next = RowMetrics(width: view.bounds.width, traits: traitCollection, compact: page.store.compactDensity)
         if metrics != next {
             remeasure(to: next)
         }
     }
 
-    /// The text size, the width or the width class changed: rows whose metrics changed are
-    /// measured again.
+    /// The text size, density, width or width class changed: rows whose metrics changed are measured again.
     private func remeasure(to next: RowMetrics? = nil) {
         guard isViewLoaded, dataSource != nil else { return }
         let old = metrics
-        let next = next ?? RowMetrics(width: view.bounds.width, traits: traitCollection)
+        let next = next ?? RowMetrics(width: view.bounds.width, traits: traitCollection, compact: page.store.compactDensity)
         metrics = next
         // Before the first layout no row is shown yet, so none was measured: reconfiguring them
         // all took 150 ms of opening a 20 000-row page.
@@ -622,6 +700,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 }
             }
         }
+        layoutPageHeader()
         layoutBacklinks()
     }
 
@@ -721,6 +800,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         NotificationCenter.default.post(name: .NSUndoManagerCheckpoint, object: pageUndo)
         revealIfAsked()
         layoutHint()
+        layoutPageHeader()
         layoutBacklinks()
     }
 
@@ -948,7 +1028,12 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         case .bullet(let target):
             view.endEditing(true)
             if page.store.bullet(target) != nil {
-                open(target, id)
+                let targetRef = page.store.pageRef(bullet: target)
+                if let openLink {
+                    openLink(targetRef, id)
+                } else {
+                    open(target, id)
+                }
             } else {
                 page.store.problem = NSLocalizedString("That bullet was deleted.", comment: "Shown when a tapped link points to a deleted bullet")
             }
@@ -974,6 +1059,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     /// composed is kept, and so is an open note; the keyboard goes.
     private func finishEditor() {
         hideInlineCompletion()
+        headerView.commitTitleIfEditing()
         noteSheet?.saveDraft()
         guard let editingID else { return }
         if let editor = cell(for: editingID)?.textView, editor.isFirstResponder, let row = row(of: editor) {
@@ -996,6 +1082,31 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             // The row as it is now (the sheet may have been open a while).
             let current = page.rows.first { $0.id == row.id } ?? row
             page.setNote(current, note)
+        }
+        noteSheet = sheet
+        let controller = UINavigationController(rootViewController: sheet)
+        if let presentation = controller.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+        }
+        controller.presentationController?.delegate = sheet
+        present(controller, animated: true)
+    }
+
+    /// Open `NoteSheet` for the current page's own bullet (`kind == .bullet` or `.day`).
+    func presentPageNote() {
+        guard page.kind != .home else { return }
+        view.endEditing(true)
+        let page = self.page
+        let title: String
+        switch page.kind {
+        case .home: return
+        case .bullet: title = page.info?.title ?? ""
+        case .day(let day): title = DayNames.title(day)
+        }
+        let currentNote = page.rootRow?.note ?? ""
+        let sheet = NoteSheet(note: currentNote, title: title, readOnly: page.isReadOnly) { note in
+            page.setPageNote(note)
         }
         noteSheet = sheet
         let controller = UINavigationController(rootViewController: sheet)
@@ -1051,8 +1162,29 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         let x = metrics.textX(0)
         let width = collectionView.bounds.width - x - metrics.trailing
         let size = hint.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let y = order.isEmpty ? metrics.pad + 4 : rowsBottom + 8
+        let y = order.isEmpty ? headerRoom + metrics.pad + 4 : rowsBottom + 8
         hint.frame = CGRect(x: x, y: y, width: width, height: size.height)
+    }
+
+    // MARK: Page Header
+
+    private func refreshPageHeader() {
+        guard isViewLoaded else { return }
+        headerView.configure(page: page, traits: traitCollection)
+        layoutPageHeader()
+    }
+
+    private func layoutPageHeader() {
+        guard collectionView != nil else { return }
+        let width = max(0, collectionView.bounds.width)
+        let h = headerView.height(for: width, traits: traitCollection)
+        headerView.frame = CGRect(x: 0, y: 0, width: width, height: h)
+        if abs(h - headerRoom) > 0.5 {
+            headerRoom = h
+            collectionView.collectionViewLayout.invalidateLayout()
+            layoutHint()
+            layoutBacklinks()
+        }
     }
 
     // MARK: Backlinks
@@ -1071,7 +1203,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             let width = max(0, collectionView.bounds.width - x - metrics.trailing)
             let height = backlinksView.height(for: width)
             let bottom = rowsBottom
-            let above = hint.isHidden ? (order.isEmpty ? metrics.pad : bottom) : hint.frame.maxY
+            let above = hint.isHidden ? (order.isEmpty ? headerRoom + metrics.pad : bottom) : hint.frame.maxY
             let y = above + Self.backlinksGap
             backlinksView.frame = CGRect(x: x, y: y, width: width, height: height)
             room = y + height - bottom
@@ -1088,7 +1220,12 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         view.endEditing(true)
         if let target = entry.target {
             if page.store.bullet(target) != nil {
-                open(target, nil)
+                let targetRef = page.store.pageRef(bullet: target)
+                if let openLink {
+                    openLink(targetRef, nil)
+                } else {
+                    open(target, nil)
+                }
             } else {
                 page.store.problem = NSLocalizedString("That bullet was deleted.", comment: "Shown when a tapped link points to a deleted bullet")
             }
@@ -1454,6 +1591,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     public func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         let point = touch.location(in: collectionView)
+        if !headerView.isHidden && headerView.frame.contains(point) {
+            return false
+        }
         // Below the rows, except on the backlinks (their entries open pages).
         return point.y > rowsBottom && (backlinksView.isHidden || !backlinksView.frame.contains(point))
     }
@@ -3301,5 +3441,538 @@ final class PageUndoManager: UndoManager {
     }
 
     override func undoNestedGroup() { undo() }
+}
+
+// MARK: - Scrolling Outline Page Header
+
+final class PageHeaderView: UIView, UITextViewDelegate {
+    struct StripItem: Equatable {
+        let page: PageRef
+        let title: String
+        let isStarred: Bool
+        let childCount: Int
+        let preview: String
+    }
+
+    var onOpenPage: ((PageRef) -> Void)?
+    var onCommitTitle: ((String) -> Void)?
+    var onReturnFromTitle: (() -> Void)?
+    var onTapNote: (() -> Void)?
+    var onHeightChange: (() -> Void)?
+    var onBeginEditingTitle: (() -> Void)?
+    var horizontalInset: CGFloat = 0
+
+    private let journalTitleLabel = UILabel()
+    private let journalSubtitleLabel = UILabel()
+
+    private let bulletDot = UIView()
+    private let bulletTitleView = UITextView()
+    private let bulletTitleTap = UITapGestureRecognizer()
+
+    private let noteLabel = UILabel()
+
+    private let stripHeaderLabel = UILabel()
+    private let stripScroll = UIScrollView()
+
+    private var kind: PageKind = .home
+    private var rawBulletTitle = ""
+    private var rawNote = ""
+    private var readOnly = false
+    private var stripItems: [StripItem] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        journalTitleLabel.numberOfLines = 0
+        journalTitleLabel.textColor = FlowieTheme.text
+        journalTitleLabel.accessibilityTraits = .header
+        addSubview(journalTitleLabel)
+
+        journalSubtitleLabel.numberOfLines = 1
+        journalSubtitleLabel.textColor = FlowieTheme.muted
+        addSubview(journalSubtitleLabel)
+
+        bulletDot.backgroundColor = FlowieTheme.accent
+        bulletDot.isUserInteractionEnabled = false
+        addSubview(bulletDot)
+
+        bulletTitleView.isScrollEnabled = false
+        bulletTitleView.scrollsToTop = false
+        bulletTitleView.backgroundColor = .clear
+        bulletTitleView.textContainerInset = .zero
+        bulletTitleView.textContainer.lineFragmentPadding = 0
+        bulletTitleView.smartQuotesType = .no
+        bulletTitleView.smartDashesType = .no
+        bulletTitleView.smartInsertDeleteType = .no
+        bulletTitleView.isEditable = false
+        bulletTitleView.isSelectable = false
+        bulletTitleView.delegate = self
+        bulletTitleView.accessibilityTraits = .header
+        bulletTitleTap.addTarget(self, action: #selector(tappedBulletTitle))
+        bulletTitleView.addGestureRecognizer(bulletTitleTap)
+        addSubview(bulletTitleView)
+
+        noteLabel.numberOfLines = 2
+        noteLabel.lineBreakMode = .byTruncatingTail
+        noteLabel.textColor = FlowieTheme.muted
+        noteLabel.isUserInteractionEnabled = true
+        noteLabel.accessibilityTraits = .button
+        noteLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tappedNote)))
+        addSubview(noteLabel)
+
+        stripHeaderLabel.textColor = FlowieTheme.muted
+        stripHeaderLabel.text = NSLocalizedString("Starred · Recent", comment: "Home page top card strip heading")
+        addSubview(stripHeaderLabel)
+
+        stripScroll.showsHorizontalScrollIndicator = false
+        stripScroll.showsVerticalScrollIndicator = false
+        stripScroll.alwaysBounceHorizontal = true
+        stripScroll.alwaysBounceVertical = false
+        stripScroll.clipsToBounds = false
+        addSubview(stripScroll)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("not from a storyboard")
+    }
+
+    private func journalFonts(traits: UITraitCollection) -> (title: UIFont, subtitle: UIFont) {
+        let largeMetrics = UIFontMetrics(forTextStyle: .largeTitle)
+        let baseDesc = UIFont.systemFont(ofSize: 31, weight: .semibold).fontDescriptor
+        let serifDesc = baseDesc.withDesign(.serif) ?? baseDesc
+        let titleFont = largeMetrics.scaledFont(for: UIFont(descriptor: serifDesc, size: 31), compatibleWith: traits)
+        let subMetrics = UIFontMetrics(forTextStyle: .footnote)
+        let subFont = subMetrics.scaledFont(for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular), compatibleWith: traits)
+        return (titleFont, subFont)
+    }
+
+    private func bulletFonts(traits: UITraitCollection) -> (title: UIFont, lineHeight: CGFloat, dot: CGFloat, note: UIFont) {
+        let titleMetrics = UIFontMetrics(forTextStyle: .title1)
+        let titleFont = titleMetrics.scaledFont(for: .systemFont(ofSize: 28, weight: .bold), compatibleWith: traits)
+        let lineHeight = ceil(titleMetrics.scaledValue(for: 34, compatibleWith: traits))
+        let dot = ceil(titleMetrics.scaledValue(for: 11, compatibleWith: traits))
+        let noteFont = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .italicSystemFont(ofSize: 14), compatibleWith: traits)
+        return (titleFont, lineHeight, dot, noteFont)
+    }
+
+    private func bulletTitleAttributes(traits: UITraitCollection) -> [NSAttributedString.Key: Any] {
+        let (font, lineHeight, _, _) = bulletFonts(traits: traits)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = lineHeight
+        return [
+            .font: font,
+            .paragraphStyle: paragraph,
+            .foregroundColor: FlowieTheme.text,
+        ]
+    }
+
+    func configure(page: PageModel, traits: UITraitCollection) {
+        self.kind = page.kind
+        self.readOnly = page.isReadOnly
+        let store = page.store
+
+        journalTitleLabel.isHidden = true
+        journalSubtitleLabel.isHidden = true
+        bulletDot.isHidden = true
+        bulletTitleView.isHidden = true
+        noteLabel.isHidden = true
+        stripHeaderLabel.isHidden = true
+        stripScroll.isHidden = true
+
+        switch page.kind {
+        case .day(let day):
+            isHidden = false
+            let (titleFont, subFont) = journalFonts(traits: traits)
+            journalTitleLabel.font = titleFont
+            journalTitleLabel.text = DayNames.journalHeadline(day)
+            journalTitleLabel.isHidden = false
+
+            journalSubtitleLabel.font = subFont
+            journalSubtitleLabel.text = DayNames.journalSubtitle(day)
+            journalSubtitleLabel.isHidden = false
+
+            rawNote = page.rootRow?.note ?? ""
+            configureNotePreview(traits: traits)
+
+        case .bullet:
+            isHidden = false
+            let (_, _, dotSize, _) = bulletFonts(traits: traits)
+            bulletDot.layer.cornerRadius = dotSize / 2
+            bulletDot.isHidden = false
+            bulletTitleView.isHidden = false
+
+            let nextRaw = page.rootRow?.text ?? page.info?.text ?? ""
+            rawBulletTitle = nextRaw
+            if !bulletTitleView.isFirstResponder {
+                applyRenderedBulletTitle(traits: traits)
+            }
+            rawNote = page.rootRow?.note ?? ""
+            configureNotePreview(traits: traits)
+
+        case .home:
+            let items = Self.buildStripItems(store: store)
+            stripItems = items
+            if items.isEmpty {
+                isHidden = true
+            } else {
+                isHidden = false
+                stripHeaderLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13, weight: .semibold), compatibleWith: traits)
+                stripHeaderLabel.isHidden = false
+                stripScroll.isHidden = false
+                rebuildStripCards()
+            }
+        }
+        setNeedsLayout()
+    }
+
+    private func configureNotePreview(traits: UITraitCollection) {
+        let trimmed = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            noteLabel.isHidden = true
+            noteLabel.attributedText = nil
+            return
+        }
+        let (_, _, _, noteFont) = bulletFonts(traits: traits)
+        noteLabel.attributedText = RenderedText(trimmed).attributed(
+            base: [.font: noteFont, .foregroundColor: FlowieTheme.muted],
+            font: noteFont,
+            completed: false
+        )
+        noteLabel.isHidden = false
+    }
+
+    private func applyRenderedBulletTitle(traits: UITraitCollection) {
+        bulletTitleView.isEditable = false
+        bulletTitleView.isSelectable = false
+        bulletTitleTap.isEnabled = !readOnly
+        let attrs = bulletTitleAttributes(traits: traits)
+        if rawBulletTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var untitledAttrs = attrs
+            untitledAttrs[.foregroundColor] = FlowieTheme.faint
+            bulletTitleView.attributedText = NSAttributedString(
+                string: NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text"),
+                attributes: untitledAttrs
+            )
+        } else {
+            let (font, _, _, _) = bulletFonts(traits: traits)
+            let scale = traits.displayScale > 0 ? traits.displayScale : 3
+            bulletTitleView.attributedText = RenderedText(rawBulletTitle).attributed(
+                base: attrs,
+                font: font,
+                completed: false,
+                scale: scale
+            )
+        }
+    }
+
+    @objc private func tappedBulletTitle() {
+        guard !readOnly else { return }
+        let attrs = bulletTitleAttributes(traits: traitCollection)
+        bulletTitleView.isEditable = true
+        bulletTitleView.isSelectable = true
+        bulletTitleTap.isEnabled = false
+        bulletTitleView.attributedText = NSAttributedString(string: rawBulletTitle, attributes: attrs)
+        bulletTitleView.typingAttributes = attrs
+        bulletTitleView.becomeFirstResponder()
+        let end = (rawBulletTitle as NSString).length
+        bulletTitleView.selectedRange = NSRange(location: end, length: 0)
+    }
+
+    @objc private func tappedNote() {
+        onTapNote?()
+    }
+
+    func commitTitleIfEditing() {
+        guard bulletTitleView.isFirstResponder else { return }
+        bulletTitleView.unmarkText()
+        let text = bulletTitleView.text ?? ""
+        rawBulletTitle = text
+        onCommitTitle?(text)
+        bulletTitleView.resignFirstResponder()
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        onBeginEditingTitle?()
+    }
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard textView.markedTextRange == nil else { return true }
+        if text == "\n" {
+            let updated = textView.text ?? ""
+            rawBulletTitle = updated
+            onCommitTitle?(updated)
+            textView.resignFirstResponder()
+            onReturnFromTitle?()
+            return false
+        }
+        if text.contains("\n") || text.contains("\r") || text.contains("\t") {
+            let clean = text
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\t", with: " ")
+            textView.textStorage.replaceCharacters(in: range, with: clean)
+            textView.selectedRange = NSRange(location: range.location + (clean as NSString).length, length: 0)
+            textViewDidChange(textView)
+            return false
+        }
+        return true
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        guard textView.markedTextRange == nil else { return }
+        rawBulletTitle = textView.text ?? ""
+        onCommitTitle?(rawBulletTitle)
+        setNeedsLayout()
+        onHeightChange?()
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        rawBulletTitle = textView.text ?? ""
+        onCommitTitle?(rawBulletTitle)
+        applyRenderedBulletTitle(traits: traitCollection)
+        setNeedsLayout()
+        onHeightChange?()
+    }
+
+    private static func topLevelChildren(store: OutlineStore, root: String) -> [RowView] {
+        guard let rows = try? store.outline.pageRows(root: root) else { return [] }
+        return rows.filter { $0.depth == 0 }
+    }
+
+    private static func buildStripItems(store: OutlineStore) -> [StripItem] {
+        var out: [StripItem] = []
+        for star in store.starred() {
+            let pageRef = store.pageRef(bullet: star.id)
+            let topKids = topLevelChildren(store: store, root: star.id)
+            let firstLine = topKids.first.map { RenderedText($0.text).string } ?? ""
+            out.append(StripItem(
+                page: pageRef,
+                title: star.title,
+                isStarred: true,
+                childCount: topKids.count,
+                preview: firstLine
+            ))
+        }
+        for ref in store.validRecentPages(excludingStarred: true).prefix(8) {
+            switch ref {
+            case .bullet(let id):
+                guard let info = store.bullet(id) else { continue }
+                let topKids = topLevelChildren(store: store, root: id)
+                let firstLine = topKids.first.map { RenderedText($0.text).string } ?? ""
+                out.append(StripItem(
+                    page: store.pageRef(bullet: id),
+                    title: info.title,
+                    isStarred: false,
+                    childCount: topKids.count,
+                    preview: firstLine
+                ))
+            case .day(let day):
+                let dayID = (try? store.outline.journalDay(date: day)) ?? nil
+                let topKids = dayID.map { topLevelChildren(store: store, root: $0) } ?? []
+                let firstLine = topKids.first.map { RenderedText($0.text).string } ?? day
+                out.append(StripItem(
+                    page: .day(day),
+                    title: DayNames.title(day),
+                    isStarred: false,
+                    childCount: topKids.count,
+                    preview: firstLine
+                ))
+            case .home, .stars, .search:
+                break
+            }
+        }
+        return out
+    }
+
+    private func rebuildStripCards() {
+        stripScroll.subviews.forEach { $0.removeFromSuperview() }
+        let cardWidth: CGFloat = 156
+        let cardHeight: CGFloat = 88
+        let gap: CGFloat = 10
+        var x: CGFloat = 0
+        for item in stripItems {
+            let card = HomeStripCardControl(item: item)
+            card.frame = CGRect(x: x, y: 2, width: cardWidth, height: cardHeight)
+            card.addAction(UIAction { [weak self] _ in
+                self?.onOpenPage?(item.page)
+            }, for: .touchUpInside)
+            stripScroll.addSubview(card)
+            x += cardWidth + gap
+        }
+        stripScroll.contentSize = CGSize(width: max(0, x - gap), height: cardHeight + 4)
+    }
+
+    func height(for totalWidth: CGFloat, traits: UITraitCollection) -> CGFloat {
+        let contentWidth = max(1, totalWidth - horizontalInset * 2 - 36)
+        switch kind {
+        case .home:
+            guard !stripItems.isEmpty else { return 8 }
+            let headerSize = stripHeaderLabel.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude))
+            return 8 + ceil(headerSize.height) + 8 + 92 + 14
+
+        case .day:
+            let titleSize = journalTitleLabel.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude))
+            let subSize = journalSubtitleLabel.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude))
+            var total = 8 + ceil(titleSize.height) + 3 + ceil(subSize.height) + 14
+            if !noteLabel.isHidden {
+                let noteSize = noteLabel.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude))
+                total += ceil(noteSize.height) + 6
+            }
+            return total
+
+        case .bullet:
+            let (_, lineHeight, dotSize, _) = bulletFonts(traits: traits)
+            let textWidth = max(1, contentWidth - dotSize - 12)
+            let fitted = bulletTitleView.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
+            let titleH = max(lineHeight, ceil(fitted))
+            var total = 8 + titleH + 12
+            if !noteLabel.isHidden {
+                let noteSize = noteLabel.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude))
+                total += ceil(noteSize.height) + 6
+            }
+            return total
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let left = horizontalInset + 18
+        let contentWidth = max(1, bounds.width - horizontalInset * 2 - 36)
+
+        switch kind {
+        case .home:
+            guard !stripItems.isEmpty else { return }
+            let headerSize = stripHeaderLabel.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude))
+            stripHeaderLabel.frame = CGRect(x: left, y: 8, width: contentWidth, height: ceil(headerSize.height))
+            let scrollY = stripHeaderLabel.frame.maxY + 8
+            stripScroll.frame = CGRect(x: 0, y: scrollY, width: bounds.width, height: 92)
+            stripScroll.contentInset = UIEdgeInsets(top: 0, left: left, bottom: 0, right: left)
+            if stripScroll.contentOffset.x == 0 {
+                stripScroll.contentOffset = CGPoint(x: -left, y: 0)
+            }
+
+        case .day:
+            let titleSize = journalTitleLabel.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude))
+            journalTitleLabel.frame = CGRect(x: left, y: 8, width: contentWidth, height: ceil(titleSize.height))
+            let subSize = journalSubtitleLabel.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude))
+            journalSubtitleLabel.frame = CGRect(x: left, y: journalTitleLabel.frame.maxY + 3, width: contentWidth, height: ceil(subSize.height))
+            if !noteLabel.isHidden {
+                let noteSize = noteLabel.sizeThatFits(CGSize(width: contentWidth, height: .greatestFiniteMagnitude))
+                noteLabel.frame = CGRect(x: left, y: journalSubtitleLabel.frame.maxY + 6, width: contentWidth, height: ceil(noteSize.height))
+            }
+
+        case .bullet:
+            let (_, lineHeight, dotSize, _) = bulletFonts(traits: traitCollection)
+            let dotY = 8 + (lineHeight - dotSize) / 2
+            bulletDot.frame = CGRect(x: left, y: dotY, width: dotSize, height: dotSize)
+            let textX = left + dotSize + 12
+            let textWidth = max(1, contentWidth - dotSize - 12)
+            let fitted = bulletTitleView.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
+            let titleH = max(lineHeight, ceil(fitted))
+            bulletTitleView.frame = CGRect(x: textX, y: 8, width: textWidth, height: titleH)
+            if !noteLabel.isHidden {
+                let noteSize = noteLabel.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude))
+                noteLabel.frame = CGRect(x: textX, y: bulletTitleView.frame.maxY + 4, width: textWidth, height: ceil(noteSize.height))
+            }
+        }
+    }
+}
+
+private final class HomeStripCardControl: UIControl {
+    private let dot = UIView()
+    private let titleLabel = UILabel()
+    private let metaLabel = UILabel()
+    private let previewLabel = UILabel()
+
+    init(item: PageHeaderView.StripItem) {
+        super.init(frame: .zero)
+        backgroundColor = FlowieTheme.surface
+        layer.cornerRadius = FlowieTheme.cardCornerRadius
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = FlowieTheme.text
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.text = item.title
+        titleLabel.isUserInteractionEnabled = false
+        addSubview(titleLabel)
+
+        dot.backgroundColor = item.isStarred ? FlowieTheme.accent : FlowieTheme.faint
+        dot.layer.cornerRadius = 3
+        dot.isUserInteractionEnabled = false
+        addSubview(dot)
+
+        metaLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        metaLabel.textColor = FlowieTheme.muted
+        metaLabel.lineBreakMode = .byTruncatingTail
+        let badge = item.isStarred
+            ? NSLocalizedString("Starred", comment: "Home strip card badge for starred page")
+            : NSLocalizedString("Recent", comment: "Home strip card badge for recent page")
+        if item.childCount > 0 {
+            let countText = String.localizedStringWithFormat(
+                NSLocalizedString("%lld bullets", comment: "Card bullet count"),
+                item.childCount
+            )
+            metaLabel.text = "\(badge) · \(countText)"
+        } else {
+            metaLabel.text = badge
+        }
+        metaLabel.isUserInteractionEnabled = false
+        addSubview(metaLabel)
+
+        previewLabel.font = .systemFont(ofSize: 12)
+        previewLabel.textColor = FlowieTheme.muted
+        previewLabel.lineBreakMode = .byTruncatingTail
+        previewLabel.text = item.preview
+        previewLabel.isUserInteractionEnabled = false
+        addSubview(previewLabel)
+
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = "\(item.title), \(metaLabel.text ?? "")"
+        addInteraction(UIPointerInteraction())
+        updateAppearance()
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.updateAppearance()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("not from a storyboard")
+    }
+
+    private func updateAppearance() {
+        layer.borderColor = FlowieTheme.stroke.cgColor
+        if traitCollection.userInterfaceStyle == .dark {
+            layer.shadowOpacity = 0
+        } else {
+            layer.shadowColor = UIColor(red: 28 / 255, green: 27 / 255, blue: 34 / 255, alpha: 1).cgColor
+            layer.shadowOpacity = 0.06
+            layer.shadowRadius = 10
+            layer.shadowOffset = CGSize(width: 0, height: 3)
+        }
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            alpha = isHighlighted ? 0.8 : 1
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let padX: CGFloat = 13
+        let w = max(0, bounds.width - padX * 2)
+        titleLabel.frame = CGRect(x: padX, y: 12, width: w, height: 19)
+        dot.frame = CGRect(x: padX, y: 39, width: 6, height: 6)
+        metaLabel.frame = CGRect(x: padX + 11, y: 34, width: max(0, w - 11), height: 16)
+        previewLabel.frame = CGRect(x: padX, y: 56, width: w, height: 17)
+    }
 }
 #endif

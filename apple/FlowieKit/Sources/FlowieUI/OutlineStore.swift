@@ -31,6 +31,11 @@ public final class OutlineStore: ObservableObject {
     /// out what edits), while links, zooming in, folding and stars still work. This device's
     /// view setting for the whole app, kept across launches; a capture turns it off.
     @Published public private(set) var readingMode: Bool
+    /// Compact density (`15pt / 21pt` vs `17pt / 26pt` default, scaled with Dynamic Type).
+    @Published public private(set) var compactDensity: Bool
+    /// Recently visited pages (most recent first, deduplicated, capped at `recentLimit`).
+    @Published public private(set) var recentPages: [PageRef]
+    public static let recentLimit = 12
     /// Which buttons stay in a page's top-right toolbar besides its "…" menu, in priority order
     /// (highest first), kept on this device ("…" → Customize Toolbar…). Only Fold is on by default.
     @Published public private(set) var toolbarActions: [ToolbarAction]
@@ -60,6 +65,13 @@ public final class OutlineStore: ObservableObject {
         self.outline = outline
         hideCompleted = outline.hideCompleted()
         readingMode = Self.defaults.bool(forKey: Self.readingModeKey)
+        compactDensity = Self.defaults.bool(forKey: Self.compactDensityKey)
+        if let data = Self.defaults.data(forKey: Self.recentPagesKey),
+           let decoded = try? JSONDecoder().decode([PageRef].self, from: data) {
+            recentPages = Array(decoded.prefix(Self.recentLimit))
+        } else {
+            recentPages = []
+        }
         let pinned: [ToolbarAction]
         if let saved = Self.defaults.stringArray(forKey: Self.toolbarActionsKey) {
             var seen = Set<ToolbarAction>()
@@ -90,6 +102,8 @@ public final class OutlineStore: ObservableObject {
     }
 
     static let readingModeKey = "readingMode"
+    static let compactDensityKey = "compactDensity"
+    static let recentPagesKey = "recentPages"
     static let toolbarActionsKey = "toolbarActions"
     static let toolbarMenuActionsKey = "toolbarMenuActions"
 
@@ -224,6 +238,13 @@ public final class OutlineStore: ObservableObject {
         return Focus(id: capture.row, start: capture.caret, end: capture.caret)
     }
 
+    /// Mark a pending capture as handled by `CaptureSheet` so `Today` won't steal focus later.
+    func consumePendingCapture() -> JournalCapture? {
+        guard !captureTaken, let capture else { return nil }
+        captureTaken = true
+        return capture
+    }
+
     // MARK: Opening from outside
 
     /// Show `page` in the window, as a new page of its history (the Open Page and Search
@@ -258,6 +279,65 @@ public final class OutlineStore: ObservableObject {
         }
         readingMode = on
         Self.defaults.set(on, forKey: Self.readingModeKey)
+    }
+
+    /// Turn compact density on or off (`15pt / 21pt` vs `17pt / 26pt` default).
+    public func setCompactDensity(_ on: Bool) {
+        guard on != compactDensity else { return }
+        compactDensity = on
+        Self.defaults.set(on, forKey: Self.compactDensityKey)
+    }
+
+    /// Sync `compactDensity` from `UserDefaults` when `@AppStorage("compactDensity")` updates it.
+    public func syncCompactDensityFromDefaults() {
+        let current = Self.defaults.bool(forKey: Self.compactDensityKey)
+        if current != compactDensity {
+            compactDensity = current
+        }
+    }
+
+    /// Record a visited page in `recentPages` (deduplicated, capped at `recentLimit`, excluding
+    /// Home, Today, Stars, and Search).
+    public func recordRecent(_ page: PageRef) {
+        let normalized: PageRef
+        switch page {
+        case .bullet(let id):
+            guard bullet(id) != nil else { return }
+            normalized = pageRef(bullet: id)
+            if normalized == .day(LaunchMemory.today) { return }
+        case .day(let day):
+            guard day != LaunchMemory.today else { return }
+            normalized = .day(day)
+        case .home, .stars, .search:
+            return
+        }
+        var updated = recentPages.filter { $0 != normalized }
+        updated.insert(normalized, at: 0)
+        if updated.count > Self.recentLimit {
+            updated = Array(updated.prefix(Self.recentLimit))
+        }
+        guard updated != recentPages else { return }
+        recentPages = updated
+        if let data = try? JSONEncoder().encode(updated) {
+            Self.defaults.set(data, forKey: Self.recentPagesKey)
+        }
+    }
+
+    /// Valid recent pages whose bullets still exist, optionally leaving out currently starred pages.
+    public func validRecentPages(excludingStarred: Bool = false) -> [PageRef] {
+        let starredIDs = excludingStarred ? Set(starred().map(\.id)) : []
+        let today = LaunchMemory.today
+        return recentPages.filter { ref in
+            switch ref {
+            case .bullet(let id):
+                if excludingStarred && starredIDs.contains(id) { return false }
+                return bullet(id) != nil
+            case .day(let day):
+                return day != today
+            case .home, .stars, .search:
+                return false
+            }
+        }
     }
 
     /// Whether the user has changed the toolbar actions or their order from the default.
@@ -412,7 +492,7 @@ public final class OutlineStore: ObservableObject {
 
     // MARK: Import & Export
 
-    private func showNotice(_ message: String) {
+    public func showNotice(_ message: String) {
         notice = message
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self] in
             if self?.notice == message {
@@ -601,6 +681,8 @@ public final class PageModel: ObservableObject {
     public var hasDeepLevels: Bool { maxLevels > 2 }
     /// The page's own bullet (none: Home, or a day not made yet): its title and the path to it.
     @Published public private(set) var info: BulletView?
+    /// Raw row view of the page's own bullet (with stored markup and note), when available.
+    @Published public private(set) var rootRow: RowView?
     /// What points at the page (the bullets linking to it, then its mirrors), listed read-only
     /// under its rows as on the desktop. Read again after every change: an edit anywhere can
     /// add or take away a link.
@@ -624,6 +706,10 @@ public final class PageModel: ObservableObject {
     var onCapture: (() -> Void)?
     /// Set by the page view: present the image picker for the current row or page.
     public var onPickImage: (() -> Void)?
+    /// Set by the page view: present the note editor sheet for the page's own bullet.
+    public var onEditPageNote: (() -> Void)?
+    /// Set by the page view: append/focus an empty row at the end of the page.
+    public var onAppendAtEnd: (() -> Void)?
     /// Reading mode (`OutlineStore.readingMode`): the page's edits do nothing, except folding.
     public var isReadOnly: Bool { store.readingMode }
     /// Whether the page is on screen. Pages off screen don't read changes as they happen: they
@@ -674,7 +760,9 @@ public final class PageModel: ObservableObject {
                 rows = []
                 maxLevels = 0
                 foldState = nil
+                foldDepth = nil
                 info = nil
+                rootRow = nil
                 readBacklinks()
                 return
             }
@@ -702,6 +790,12 @@ public final class PageModel: ObservableObject {
 
     func readInfo() {
         info = root.flatMap { store.bullet($0) }
+        if let root {
+            let parentID = info?.path.last?.id
+            rootRow = (try? store.outline.rows(ids: [root], root: parentID))?.first
+        } else {
+            rootRow = nil
+        }
         readBacklinks()
     }
 
@@ -791,6 +885,76 @@ public final class PageModel: ObservableObject {
         }
     }
 
+    /// Append or focus an empty row at the end of this page (long-press on `+` or tap below rows).
+    public func appendAndFocusAtEnd() {
+        store.setReadingMode(false)
+        if isSelecting {
+            exitSelection()
+        }
+        if let onAppendAtEnd {
+            onAppendAtEnd()
+            return
+        }
+        if let last = rows.last, last.depth == 0, last.text.isEmpty {
+            focus = Focus(id: last.id, start: 0, end: 0)
+            onChange?(.content([]))
+        } else {
+            add("", focus: true)
+        }
+    }
+
+    /// Append non-empty lines as separate top-level bullets at the end of this page (`CaptureSheet`).
+    @discardableResult
+    public func appendLines(_ text: String) -> Bool {
+        let lines = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return false }
+        store.setReadingMode(false)
+        for line in lines {
+            add(line, focus: false)
+        }
+        try? store.flush()
+        return true
+    }
+
+    /// Update the page's own bullet title (`kind == .bullet`).
+    public func setPageTitle(_ text: String) {
+        guard !isReadOnly, case .bullet(let id) = kind else { return }
+        let current = rootRow?.text ?? info?.text ?? ""
+        guard !text.utf8.elementsEqual(current.utf8) else { return }
+        do {
+            let outcome = try store.outline.setText(id: id, text: text)
+            store.problem = nil
+            readInfo()
+            store.edited(outcome, from: self, writes: true)
+        } catch {
+            store.problem = String(describing: error)
+        }
+    }
+
+    /// Update the page's own bullet note (`root != nil`).
+    public func setPageNote(_ note: String) {
+        guard !isReadOnly else { return }
+        if case .day(let date) = kind, dayID == nil {
+            guard !note.isEmpty else { return }
+            _ = store.openJournalDay(date)
+            readPage()
+        }
+        guard let id = root else { return }
+        let current = rootRow?.note ?? ""
+        guard !note.utf8.elementsEqual(current.utf8) else { return }
+        do {
+            let outcome = try store.outline.setNote(id: id, note: note)
+            store.problem = nil
+            readInfo()
+            store.edited(outcome, from: self, writes: true)
+        } catch {
+            store.problem = String(describing: error)
+        }
+    }
+
     public func setText(_ row: RowView, _ text: String) {
         guard !text.utf8.elementsEqual(row.text.utf8) else { return }
         edit { try store.outline.setText(id: row.id, text: text) }
@@ -836,12 +1000,15 @@ public final class PageModel: ObservableObject {
     public func toggleFold(_ row: RowView) {
         guard row.hasChildren else { return }
         foldState = nil
+        foldDepth = nil
         edit(writes: false) { try store.outline.setCollapsed(id: row.id, collapsed: !row.collapsed) }
     }
 
     /// The state the fold button shows: the last one it (or a ⌃-number key) folded the page to
     /// here, nil once a row was folded or unfolded by hand, or an undo may have changed folding.
     @Published public private(set) var foldState: FoldLevel?
+    /// Active segmented fold depth (`1`, `2`, `3`, `All`), or `nil` when neutral.
+    @Published public private(set) var foldDepth: PageFoldDepth?
 
     /// Fold the page to `level`, as the desktop's Show N Levels (`levels` deep: 1 folds every
     /// top-level row, `.max` unfolds everything). One undo step; works in reading mode.
@@ -849,6 +1016,53 @@ public final class PageModel: ObservableObject {
         guard !isUnmadeDay else { return }
         edit(writes: false) { try store.outline.expandToLevel(root: root, levels: level.levels) }
         foldState = (!hasDeepLevels && level == .expandAll) ? .two : level
+        switch level {
+        case .collapseAll: foldDepth = .one
+        case .two: foldDepth = .two
+        case .expandAll: foldDepth = .all
+        }
+    }
+
+    /// Set the page's fold depth (`1`, `2`, `3`, or `All`) across the current page subtree.
+    public func setFoldDepth(_ depth: PageFoldDepth) {
+        guard !isUnmadeDay else { return }
+        edit(writes: false) { try store.outline.expandToLevel(root: root, levels: depth.levels) }
+        foldDepth = depth
+        switch depth {
+        case .one: foldState = .collapseAll
+        case .two: foldState = .two
+        case .three: foldState = nil
+        case .all: foldState = (!hasDeepLevels) ? .two : .expandAll
+        }
+    }
+
+    /// Effective fold depth inferred from `foldDepth` or the current visible rows (`1`, `2`, `3`, `All`).
+    public var effectiveFoldDepth: PageFoldDepth {
+        if let foldDepth { return foldDepth }
+        guard !rows.isEmpty else { return .all }
+        let hasCollapsed0 = rows.contains { $0.depth == 0 && $0.hasChildren && $0.collapsed }
+        let hasExpanded0 = rows.contains { $0.depth == 0 && $0.hasChildren && !$0.collapsed }
+        if hasCollapsed0 && !hasExpanded0 { return .one }
+        let hasCollapsed1 = rows.contains { $0.depth == 1 && $0.hasChildren && $0.collapsed }
+        let hasExpanded1 = rows.contains { $0.depth == 1 && $0.hasChildren && !$0.collapsed }
+        if hasCollapsed1 && !hasExpanded1 && !hasCollapsed0 { return .two }
+        let hasCollapsed2 = rows.contains { $0.depth == 2 && $0.hasChildren && $0.collapsed }
+        let hasExpanded2 = rows.contains { $0.depth == 2 && $0.hasChildren && !$0.collapsed }
+        if hasCollapsed2 && !hasExpanded2 && !hasCollapsed0 && !hasCollapsed1 { return .three }
+        return .all
+    }
+
+    /// Step fold depth one notch up (`1 → 2 → 3 → All`) or down (`All → 3 → 2 → 1`).
+    @discardableResult
+    public func stepFoldDepth(expand: Bool) -> Bool {
+        guard canFold, !isUnmadeDay else { return false }
+        let order = PageFoldDepth.allCases
+        let current = effectiveFoldDepth
+        guard let idx = order.firstIndex(of: current) else { return false }
+        let nextIdx = expand ? min(order.count - 1, idx + 1) : max(0, idx - 1)
+        guard nextIdx != idx else { return false }
+        setFoldDepth(order[nextIdx])
+        return true
     }
 
     /// How many children a row has as the page would show them (completed ones left out when
@@ -1130,11 +1344,13 @@ public final class PageModel: ObservableObject {
     /// Undo the last step; the caret goes back where it was, when that is known.
     public func undo() {
         foldState = nil
+        foldDepth = nil
         edit { store.outline.undo() }
     }
 
     public func redo() {
         foldState = nil
+        foldDepth = nil
         edit { store.outline.redo() }
     }
 
@@ -1290,6 +1506,50 @@ public enum FoldLevel: CaseIterable {
         case .collapseAll: "1"
         case .two: "2"
         case .expandAll: "0"
+        }
+    }
+}
+
+/// 4-way page fold depth used by `PageMenuSheet`, hardware shortcuts (`⌃1/2/3/0`), and iPhone pinch-to-fold.
+public enum PageFoldDepth: String, CaseIterable, Sendable {
+    case one
+    case two
+    case three
+    case all
+
+    public var levels: UInt32 {
+        switch self {
+        case .one: 1
+        case .two: 2
+        case .three: 3
+        case .all: .max
+        }
+    }
+
+    public var segmentLabel: String {
+        switch self {
+        case .one: "1"
+        case .two: "2"
+        case .three: "3"
+        case .all: NSLocalizedString("All", comment: "Fold level picker segment: expand all levels")
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .one: NSLocalizedString("Fold Level 1", comment: "Command palette item: fold page to 1 level")
+        case .two: NSLocalizedString("Fold Level 2", comment: "Command palette item: fold page to 2 levels")
+        case .three: NSLocalizedString("Fold Level 3", comment: "Command palette item: fold page to 3 levels")
+        case .all: NSLocalizedString("Expand All", comment: "Page menu item: unfold every bullet on the page")
+        }
+    }
+
+    public var key: String {
+        switch self {
+        case .one: "1"
+        case .two: "2"
+        case .three: "3"
+        case .all: "0"
         }
     }
 }

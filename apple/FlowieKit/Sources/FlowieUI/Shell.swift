@@ -1,24 +1,24 @@
-#if canImport(UIKit)
+import Foundation
 import SwiftUI
-import UIKit
 import FlowieFFI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// The app's tabs, on iPhone and in narrow iPad windows.
-public enum AppTab: String, Hashable, CaseIterable {
+/// Legacy tab names kept for `LaunchMemory.Place` and screenshot launch argument compatibility.
+public enum AppTab: String, Hashable, CaseIterable, Sendable {
     case today, home, stars, search
 
-    /// The page a tab starts on.
-    var root: PageRef {
+    public var root: PageRef {
         switch self {
         case .today: return .day(LaunchMemory.today)
         case .home: return .home
-        case .stars: return .stars
+        case .stars: return .home
         case .search: return .search("")
         }
     }
 
-    /// The tab a page belongs in, when a wide window's history moves into the tabs.
-    init(for page: PageRef) {
+    public init(for page: PageRef) {
         switch page {
         case .day: self = .today
         case .stars: self = .stars
@@ -28,135 +28,325 @@ public enum AppTab: String, Hashable, CaseIterable {
     }
 }
 
-/// Whose history: a tab's (iPhone, narrow iPad windows), or the window's (an iPad window wide
-/// enough for the sidebar, where there are no tabs).
-enum HistoryKey: Hashable {
+/// History identifier; the redesigned shell navigates one unified `.window` history everywhere.
+public enum HistoryKey: Hashable, Sendable {
     case tab(AppTab)
     case window
 }
 
-/// Where the shell is: each history (a browser's Back and Forward, as the
-/// desktop's), which tab shows, whether the window is wide (the sidebar instead of tabs), shows
-/// two panes, and which pane has the focus.
-@MainActor
-final class Navigation: ObservableObject {
-    @Published var tab: AppTab = .home
-    @Published private(set) var histories: [HistoryKey: PageHistory] = Dictionary(uniqueKeysWithValues: AppTab.allCases.map { (.tab($0), PageHistory($0.root)) })
-    /// An iPad window of regular width: one history, the sidebar drawer instead of tabs.
-    @Published private(set) var wide = false
-    /// The sidebar drawer is out (wide windows).
-    @Published var sidebar = false
-    /// The window could show two panes (landscape, wide enough), and does unless the "…" menu
-    /// turned them off.
-    @Published var canSplit = false
-    @Published var singlePane = false
-    /// The pane with the focus (its entry); nil: the current page's.
-    @Published var focused: UUID?
-    /// The pages are moving (dragged, or sliding after Back or Forward): the pages beside those
-    /// on screen are there to slide in or out. Settled, they go (and VoiceOver can't reach them).
-    @Published private(set) var moving: HistoryKey?
-    static var slideAnimation: Animation? {
-        UIAccessibility.isReduceMotionEnabled ? nil : .easeOut(duration: 0.3)
+/// Localized journal day titles and headlines.
+enum DayNames {
+    static func title(_ day: String) -> String {
+        let today = LaunchMemory.today
+        switch day {
+        case today: return NSLocalizedString("Today", comment: "Title of today's journal page")
+        case LaunchMemory.day(today, offset: -1): return NSLocalizedString("Yesterday", comment: "Title of yesterday's journal page")
+        case LaunchMemory.day(today, offset: 1): return NSLocalizedString("Tomorrow", comment: "Title of tomorrow's journal page")
+        default:
+            guard let date = LaunchMemory.date(of: day) else { return day }
+            return date.formatted(.dateTime.month(.abbreviated).day().weekday(.abbreviated))
+        }
     }
-    /// When the left pane was expanded to fill the window (two-finger spread), the right pane's
-    /// entry id so a two-finger pinch puts the pair back as they were.
+
+    static func subtitle(_ day: String) -> String? {
+        guard let date = LaunchMemory.date(of: day) else { return nil }
+        return date.formatted(date: .complete, time: .omitted)
+    }
+
+    static func journalHeadline(_ day: String) -> String {
+        guard let date = LaunchMemory.date(of: day) else { return title(day) }
+        return date.formatted(.dateTime.month().day().weekday(.abbreviated))
+    }
+
+    static func journalSubtitle(_ day: String) -> String {
+        guard let date = LaunchMemory.date(of: day) else { return day }
+        let cal = Calendar(identifier: .gregorian)
+        let ordinal = cal.ordinality(of: .day, in: .year, for: date) ?? 1
+        let today = LaunchMemory.today
+        if day == today {
+            return String.localizedStringWithFormat(
+                NSLocalizedString("Today · Day %lld", comment: "Journal header subtitle for today; %lld is the day of the year"),
+                ordinal
+            )
+        }
+        if day == LaunchMemory.day(today, offset: -1) {
+            return String.localizedStringWithFormat(
+                NSLocalizedString("Yesterday · Day %lld", comment: "Journal header subtitle for yesterday"),
+                ordinal
+            )
+        }
+        if day == LaunchMemory.day(today, offset: 1) {
+            return String.localizedStringWithFormat(
+                NSLocalizedString("Tomorrow · Day %lld", comment: "Journal header subtitle for tomorrow"),
+                ordinal
+            )
+        }
+        let year = date.formatted(.dateTime.year())
+        let dayPart = String.localizedStringWithFormat(
+            NSLocalizedString("Day %lld", comment: "Day of the year in journal subtitle"),
+            ordinal
+        )
+        return "\(year) · \(dayPart)"
+    }
+}
+
+/// Unified single-history window navigation model shared across iPhone and iPad window widths.
+@MainActor
+public final class Navigation: ObservableObject {
+    @Published public var tab: AppTab = .home
+    @Published public private(set) var histories: [HistoryKey: PageHistory] = [.window: PageHistory(.home)]
+    /// Regular width (`windowWidth >= 680`): sidebar button & centered 680pt column / 2-pane support.
+    @Published public private(set) var wide = false
+    /// Sidebar drawer visibility on regular/wide windows.
+    @Published public var sidebar = false
+    /// Wide landscape (`width > height && width >= 1000`).
+    @Published public var canSplit = false
+    @Published public var singlePane = false
+    /// Focused pane's entry ID (`nil` defaults to `history.current.id`).
+    @Published public var focused: UUID?
+    /// History currently sliding or dragged.
+    @Published public private(set) var moving: HistoryKey?
+    /// Recently visited pages (mirrored with `OutlineStore.recentPages`).
+    @Published public private(set) var recentPages: [PageRef] = []
+
+    // Window-level sheets & actions
+    @Published public var jumpPresented = false
+    @Published public var jumpInitialQuery = ""
+    @Published public var jumpAutoFocus = true
+    @Published public var capturePresented = false
+    @Published public var calendarPresented = false
+    @Published public var trashPresented = false
+    @Published public var settingsPresented = false
+
+    @Published private(set) var pageModelsRevision = 0
+    private var pageModels: [UUID: PageModel] = [:]
+
+    public static var slideAnimation: Animation? {
+        #if canImport(UIKit)
+        UIAccessibility.isReduceMotionEnabled ? nil : .easeOut(duration: 0.3)
+        #else
+        .easeOut(duration: 0.3)
+        #endif
+    }
+
     private var expandedFromLeft: UUID?
     private var settle: DispatchWorkItem?
-    weak var store: OutlineStore?
+    public weak var store: OutlineStore? {
+        didSet {
+            if let store {
+                recentPages = store.recentPages
+            }
+        }
+    }
 
-    /// The history the window navigates now.
-    var key: HistoryKey { wide ? .window : .tab(tab) }
+    public init(store: OutlineStore? = nil) {
+        self.store = store
+        if let store {
+            self.recentPages = store.recentPages
+        }
+    }
 
-    /// Whether two panes show now.
-    var twoPanes: Bool { wide && canSplit && !singlePane }
+    /// Unified history key.
+    public var key: HistoryKey { .window }
 
-    func history(_ key: HistoryKey) -> PageHistory {
-        if let history = histories[key] { return history }
-        if case .tab(let tab) = key { return PageHistory(tab.root) }
-        return PageHistory(.home)
+    /// Whether two panes show side by side.
+    public var twoPanes: Bool { wide && canSplit && !singlePane }
+
+    public func history(_ key: HistoryKey = .window) -> PageHistory {
+        histories[.window] ?? PageHistory(.home)
+    }
+
+    func registerPageModel(_ model: PageModel, for entryID: UUID) {
+        pageModels[entryID] = model
+        pageModelsRevision += 1
+    }
+
+    func unregisterPageModel(for entryID: UUID) {
+        if pageModels.removeValue(forKey: entryID) != nil {
+            pageModelsRevision += 1
+        }
+    }
+
+    public var focusedEntry: PageEntry {
+        let h = history(.window)
+        let pos = min(max(0, focusedPosition(.window)), h.entries.count - 1)
+        return h.entries[pos]
+    }
+
+    public var focusedPageRef: PageRef {
+        focusedEntry.page
+    }
+
+    public var focusedPageModel: PageModel? {
+        let _ = pageModelsRevision
+        return pageModels[focusedEntry.id]
+    }
+
+    private func recordVisit(_ page: PageRef) {
+        if let store {
+            store.recordRecent(page)
+            recentPages = store.recentPages
+        } else {
+            switch page {
+            case .bullet, .day:
+                if page == .day(LaunchMemory.today) { return }
+                var next = recentPages.filter { $0 != page }
+                next.insert(page, at: 0)
+                recentPages = Array(next.prefix(OutlineStore.recentLimit))
+            case .home, .stars, .search:
+                break
+            }
+        }
+    }
+
+    private func recordVisiblePages() {
+        let h = history(.window)
+        let first = firstShown(.window)
+        if first <= h.index {
+            for idx in first...h.index where h.entries.indices.contains(idx) {
+                recordVisit(h.entries[idx].page)
+            }
+        }
     }
 
     private func change(_ key: HistoryKey, _ body: (inout PageHistory) -> Void) {
-        let before = history(key)
-        var history = before
-        body(&history)
-        if history.index != before.index || history.current.id != before.current.id {
+        let before = history(.window)
+        var next = before
+        body(&next)
+        if next.index != before.index || next.current.id != before.current.id {
             expandedFromLeft = nil
-            move(key)
+            move(.window)
         }
-        histories[key] = history
+        histories[.window] = next
+        recordVisiblePages()
     }
 
-    /// Keep neighboring pages mounted while this history is being dragged and until it settles.
-    func move(_ key: HistoryKey, settling: Bool = true) {
+    /// Keep neighboring pages mounted while sliding or dragged.
+    public func move(_ key: HistoryKey = .window, settling: Bool = true) {
         settle?.cancel()
-        if moving != key { moving = key }
+        if moving != .window { moving = .window }
         guard settling else { return }
         let task = DispatchWorkItem { [weak self] in self?.moving = nil }
         settle = task
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: task)
     }
 
-    /// The window became wide or narrow (Split View, Stage Manager): its history moves between
-    /// the tab it is in and the window, so the pages shown stay.
-    func setWide(_ wide: Bool) {
+    /// Update regular-width state (`windowWidth >= 680`) without losing any history.
+    public func setWide(_ wide: Bool) {
         guard wide != self.wide else { return }
-        if wide {
-            histories[.window] = history(.tab(tab))
-        } else {
-            let history = history(.window)
-            tab = AppTab(for: history.current.page)
-            histories[.tab(tab)] = history
+        if !wide {
             sidebar = false
         }
         self.wide = wide
         focused = nil
     }
 
-    /// The first page on screen: the left pane's when two show.
-    func firstShown(_ key: HistoryKey) -> Int {
-        let history = history(key)
-        return key == .window && twoPanes ? max(0, history.index - 1) : history.index
+    /// Update container size (`wide` at `>= 680`, `canSplit` at `width > height && width >= 1000`).
+    public func updateWindowSize(_ size: CGSize) {
+        let isWide = size.width >= 680
+        let split = size.width > size.height && size.width >= 1000
+        if wide != isWide {
+            setWide(isWide)
+        }
+        if canSplit != split {
+            canSplit = split
+            if !split {
+                focused = nil
+            }
+        }
     }
 
-    /// The page with the focus, by its place in the history.
-    func focusedPosition(_ key: HistoryKey) -> Int {
-        let history = history(key)
-        if let focused, let position = history.position(of: focused), position >= firstShown(key), position <= history.index {
+    /// Index of the leftmost visible pane (`index - 1` when two panes show, otherwise `index`).
+    public func firstShown(_ key: HistoryKey = .window) -> Int {
+        let h = history(.window)
+        return twoPanes ? max(0, h.index - 1) : h.index
+    }
+
+    /// History position of the focused pane.
+    public func focusedPosition(_ key: HistoryKey = .window) -> Int {
+        let h = history(.window)
+        if let focused, let position = h.position(of: focused), position >= firstShown(.window), position <= h.index {
             return position
         }
-        return history.index
+        return h.index
     }
 
-    /// Open a page from the one at `position` of a history.
-    func open(_ entry: PageEntry, from position: Int, in key: HistoryKey) {
-        navigate(key) { $0.open(entry, from: position) }
+    /// Open a page from `position` (Rule 1 when `position == firstShown`, Rule 2 when `position == index`).
+    public func open(_ entry: PageEntry, from position: Int, in key: HistoryKey = .window) {
+        navigate(.window) { $0.open(entry, from: position) }
     }
 
     private func navigate(_ key: HistoryKey, animated: Bool = true, _ update: (inout PageHistory) -> Void) {
         withAnimation(animated ? Self.slideAnimation : nil) {
-            change(key, update)
+            change(.window, update)
             focused = nil
         }
     }
 
-    /// Show another page in an entry without a new one (the journal's days, Up a Level, a
-    /// breadcrumb, or a search typed).
-    func replace(at position: Int, with page: PageRef, opener: String? = nil, reveal: String? = nil, in key: HistoryKey) {
-        let history = history(key)
-        if history.entries.indices.contains(position), history.entries[position].page != page {
-            memories[history.entries[position].id] = nil
+    /// Open a destination from Jump, Sidebar, Today, Home cards, or an internal `[[link]]`.
+    /// In 2-pane mode (`twoPanes && history.index > 0`), opens in the right pane while leaving
+    /// the left pane untouched (`from: history.index - 1`).
+    public func openDestination(_ page: PageRef, opener: String? = nil, reveal: String? = nil) {
+        sidebar = false
+        let h = history(.window)
+        if twoPanes && h.index > 0 {
+            let leftPos = h.index - 1
+            if h.entries[leftPos].page == page {
+                // Target is already shown in the left pane: step back so it isn't duplicated in both panes.
+                navigate(.window) { hist in
+                    if let reveal {
+                        hist.replace(at: leftPos, with: page, opener: opener, reveal: reveal)
+                    }
+                    hist.go(to: leftPos)
+                }
+                if let reveal, let model = pageModels[h.entries[leftPos].id] {
+                    model.reveal = reveal
+                    model.reload()
+                }
+                return
+            }
+            if h.current.page == page {
+                focused = h.current.id
+                if let reveal {
+                    change(.window) { $0.replace(at: h.index, with: page, opener: opener ?? h.current.opener, reveal: reveal) }
+                    if let model = pageModels[h.current.id] {
+                        model.reveal = reveal
+                        model.reload()
+                    }
+                }
+                return
+            }
+            open(PageEntry(page, opener: opener, reveal: reveal), from: leftPos, in: .window)
+        } else {
+            if h.current.page == page {
+                if let reveal {
+                    change(.window) { $0.replace(at: h.index, with: page, opener: opener, reveal: reveal) }
+                    if let model = pageModels[h.current.id] {
+                        model.reveal = reveal
+                        model.reload()
+                    }
+                }
+                return
+            }
+            open(PageEntry(page, opener: opener, reveal: reveal), from: h.index, in: .window)
         }
-        change(key) { $0.replace(at: position, with: page, opener: opener, reveal: reveal) }
     }
 
-    func clearReveal(_ id: UUID, in key: HistoryKey) {
-        guard var history = histories[key], let pos = history.position(of: id), history.entries[pos].reveal != nil else { return }
-        history.update(id) { $0.reveal = nil }
-        histories[key] = history
+    /// Switch the entry at `position` in place (breadcrumbs, journal prev/next day, Up a Level).
+    public func replace(at position: Int, with page: PageRef, opener: String? = nil, reveal: String? = nil, in key: HistoryKey = .window) {
+        let h = history(.window)
+        if h.entries.indices.contains(position), h.entries[position].page != page {
+            memories[h.entries[position].id] = nil
+        }
+        change(.window) { $0.replace(at: position, with: page, opener: opener, reveal: reveal) }
     }
 
-    /// Pages whose bullet is gone are left out first, as the desktop's Back skips them.
+    public func clearReveal(_ id: UUID, in key: HistoryKey = .window) {
+        guard var h = histories[.window], let pos = h.position(of: id), h.entries[pos].reveal != nil else { return }
+        h.update(id) { $0.reveal = nil }
+        histories[.window] = h
+    }
+
     private func prune(_ history: inout PageHistory) {
         guard let store else { return }
         history.prune { page in
@@ -165,64 +355,105 @@ final class Navigation: ObservableObject {
         }
     }
 
-    var canGoBack: Bool { history(key).canGoBack }
-    var canGoForward: Bool { history(key).canGoForward }
+    public var canGoBack: Bool { history(.window).canGoBack }
+    public var canGoForward: Bool { history(.window).canGoForward }
 
-    func back() {
-        let current = history(key)
+    public func back() {
+        let current = history(.window)
         guard current.canGoBack else { return }
-        navigate(key) { history in
+        navigate(.window) { history in
             prune(&history)
             history.goBack()
         }
     }
 
-    func forward() {
-        let current = history(key)
+    public func forward() {
+        let current = history(.window)
         guard current.canGoForward else { return }
-        navigate(key) { history in
+        navigate(.window) { history in
             prune(&history)
             history.goForward()
         }
     }
 
-    /// Go to a page of the history, from the back or forward button's menu.
-    func go(to position: Int) {
-        let current = history(key)
+    public func go(to position: Int) {
+        let current = history(.window)
         let clamped = min(max(0, position), current.entries.count - 1)
         guard clamped != current.index else { return }
-        // Adjacent pages share a slide. A history-menu jump goes straight to its page.
         let id = current.entries[clamped].id
-        navigate(key, animated: abs(current.index - clamped) == 1) { history in
+        navigate(.window, animated: abs(current.index - clamped) == 1) { history in
             prune(&history)
             history.go(to: history.position(of: id) ?? history.index)
         }
     }
 
-    /// Switch the focused pane in place to the page above it (⌘[, the desktop's Zoom Out),
-    /// pointing out the bullet just left.
-    func zoomOut() {
-        let key = key
-        let position = focusedPosition(key)
-        guard case .bullet(let id) = history(key).entries[position].page,
-              let store, let bullet = store.bullet(id) else { return }
-        let parent = bullet.path.last.map { store.pageRef(bullet: $0.id) } ?? .home
+    /// Zoom out one level on the focused pane (Bullet or Journal page). If the focused pane is the
+    /// right pane in 2-pane mode and its parent is already in the left pane, shift both panes left.
+    public func upLevel() {
+        let h = history(.window)
+        let position = focusedPosition(.window)
+        guard h.entries.indices.contains(position) else { return }
+        let currentRef = h.entries[position].page
+        let parent: PageRef
+        let revealID: String?
+
+        switch currentRef {
+        case .bullet(let id):
+            guard let store, let bullet = store.bullet(id) else {
+                parent = .home
+                revealID = id
+                break
+            }
+            parent = bullet.path.last.map { store.pageRef(bullet: $0.id) } ?? .home
+            revealID = id
+        case .day(let day):
+            if let store,
+               let dayID = (try? store.outline.journalDay(date: day)) ?? nil,
+               let bullet = store.bullet(dayID) {
+                parent = bullet.path.last.map { store.pageRef(bullet: $0.id) } ?? .home
+                revealID = dayID
+            } else {
+                parent = .home
+                revealID = nil
+            }
+        case .home, .stars, .search:
+            return
+        }
+
+        if twoPanes && position == h.index && h.index > 0 && h.entries[h.index - 1].page == parent {
+            let leftPos = h.index - 1
+            navigate(.window) { hist in
+                if let revealID {
+                    hist.replace(at: leftPos, with: parent, opener: hist.entries[leftPos].opener, reveal: revealID)
+                }
+                hist.goBack()
+            }
+            return
+        }
+
+        let keptFocus = h.entries[position].id
         let opener: String? = if case .bullet(let pid) = parent { pid } else { nil }
-        replace(at: position, with: parent, opener: opener, reveal: id, in: key)
+        replace(at: position, with: parent, opener: opener, reveal: revealID, in: .window)
+        if twoPanes && position == firstShown(.window) {
+            focused = keptFocus
+        }
     }
 
-    var canExpandToSinglePane: Bool {
+    public func zoomOut() {
+        upLevel()
+    }
+
+    public var canExpandToSinglePane: Bool {
         twoPanes && history(.window).index > 0
     }
 
-    var canCollapseToTwoPanes: Bool {
+    public var canCollapseToTwoPanes: Bool {
         guard wide && canSplit && singlePane else { return false }
-        let history = history(.window)
-        return history.index > 0 || history.canGoForward
+        let h = history(.window)
+        return h.index > 0 || h.canGoForward
     }
 
-    /// Two-finger spread on the left or right pane: fill the window with that pane's page.
-    func expandPane(left: Bool) {
+    public func expandPane(left: Bool) {
         guard canExpandToSinglePane else { return }
         let current = history(.window)
         let rememberedRight = left ? current.current.id : nil
@@ -239,8 +470,7 @@ final class Navigation: ObservableObject {
         }
     }
 
-    /// Two-finger pinch in single-pane mode: restore two panes side by side.
-    func collapseToTwoPanes() {
+    public func collapseToTwoPanes() {
         guard canCollapseToTwoPanes else { return }
         let current = history(.window)
         let restoreRight: Bool
@@ -262,26 +492,41 @@ final class Navigation: ObservableObject {
         }
     }
 
-    /// Give the focus to the left or the right pane (⌃⌘← ⌃⌘→).
-    func focusPane(left: Bool) {
+    public func focusPane(left: Bool) {
         guard twoPanes else { return }
-        let history = history(.window)
-        guard history.index > 0 else { return }
-        focused = history.entries[left ? history.index - 1 : history.index].id
+        let h = history(.window)
+        guard h.index > 0 else { return }
+        focused = h.entries[left ? h.index - 1 : h.index].id
     }
 
-    /// Open a page from the sidebar: in the right pane, as a new page.
-    func openFromSidebar(_ page: PageRef) {
+    public func openFromSidebar(_ page: PageRef) {
+        openDestination(page)
+    }
+
+    public func presentJump(query: String = "", autoFocus: Bool = true) {
+        store?.finishEditing()
         sidebar = false
-        let history = history(.window)
-        if history.current.page == page {
-            return
-        }
-        open(PageEntry(page), from: history.index, in: .window)
+        jumpInitialQuery = query
+        jumpAutoFocus = autoFocus
+        jumpPresented = true
     }
 
-    /// What a page of the history is called, in the back and forward buttons' menus.
-    func title(_ page: PageRef) -> String {
+    public func triggerCaptureTap() {
+        sidebar = false
+        if focusedPageRef == .day(LaunchMemory.today) {
+            try? store?.captureToday()
+        } else {
+            store?.finishEditing()
+            capturePresented = true
+        }
+    }
+
+    public func triggerCaptureLongPress() {
+        sidebar = false
+        focusedPageModel?.appendAndFocusAtEnd()
+    }
+
+    public func title(_ page: PageRef) -> String {
         switch page {
         case .home: return NSLocalizedString("Home", comment: "Title of the outline's top page")
         case .bullet(let id): return store?.bullet(id)?.title ?? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
@@ -292,84 +537,57 @@ final class Navigation: ObservableObject {
         }
     }
 
-    /// Search for `query` (a tapped tag or date, as on the desktop): in the Search tab, or in a
-    /// wide window from the pane it was tapped in.
-    func showSearch(_ query: String, from position: Int? = nil) {
-        if wide {
-            open(PageEntry(.search(query)), from: position ?? history(.window).index, in: .window)
-        } else {
-            histories[.tab(.search)] = PageHistory(.search(query))
-            tab = .search
-        }
+    public func showSearch(_ query: String, from position: Int? = nil) {
+        presentJump(query: query, autoFocus: query.isEmpty)
     }
 
-    /// A day of the journal: at the top of the Today tab, or opened in a wide window.
-    func showDay(_ day: String) {
-        if wide {
-            let history = history(.window)
-            if history.current.page != .day(day) {
-                open(PageEntry(.day(day)), from: history.index, in: .window)
-            }
-        } else {
-            histories[.tab(.today)] = PageHistory(.day(day))
-            tab = .today
-        }
+    public func showDay(_ day: String) {
+        openDestination(.day(day))
     }
 
-    /// Today's journal.
-    func showToday() {
+    public func showToday() {
         showDay(LaunchMemory.today)
     }
 
-    /// A page asked for from outside the window (an intent, Spotlight, Handoff): a search in
-    /// the Search tab, a day in Today, another page opened in the tab it belongs in, or in a
-    /// wide window's history; nothing new when it shows already.
-    func show(_ page: PageRef) {
+    public func show(_ page: PageRef) {
         switch page {
         case .search(let query):
-            showSearch(query)
-        case .day(let day):
-            showDay(day)
-        case .home, .bullet, .stars:
-            if !wide { tab = AppTab(for: page) }
-            let history = history(key)
-            if history.current.page != page {
-                open(PageEntry(page), from: history.index, in: key)
-            }
+            presentJump(query: query, autoFocus: query.isEmpty)
+        case .stars:
+            openDestination(.home)
+        case .day, .home, .bullet:
+            openDestination(page)
         }
     }
 
-    /// How each page was left (scrolled, the caret), by entry: kept aside so scrolling doesn't
-    /// redraw the shell, and put into the history when it is saved or a page comes back.
     private var memories: [UUID: PageMemory] = [:]
 
-    func remember(_ id: UUID, _ memory: PageMemory) {
+    public func remember(_ id: UUID, _ memory: PageMemory) {
         memories[id] = memory
     }
 
-    func memory(of entry: PageEntry) -> PageMemory {
+    public func memory(of entry: PageEntry) -> PageMemory {
         memories[entry.id] ?? entry.memory
     }
 
-    /// A history with how its pages were left.
-    private func remembered(_ key: HistoryKey) -> PageHistory {
-        var history = history(key)
-        for entry in history.entries {
+    private func remembered() -> PageHistory {
+        var h = history(.window)
+        for entry in h.entries {
             if let memory = memories[entry.id] {
-                history.update(entry.id) { $0.memory = memory }
+                h.update(entry.id) { $0.memory = memory }
             }
         }
-        return history
+        return h
     }
 
-    /// Where the window is, to remember: its history, the tab it is in, one pane or two.
-    var place: LaunchMemory.Place {
-        let history = remembered(key)
-        return LaunchMemory.Place(tab: (wide ? AppTab(for: history.current.page) : tab).rawValue, history: history, singlePane: singlePane)
+    public var place: LaunchMemory.Place {
+        let h = remembered()
+        return LaunchMemory.Place(tab: AppTab(for: h.current.page).rawValue, history: h, singlePane: singlePane)
     }
 
-    /// Open what the launch rule says, the outline checked for pages since gone.
-    func start(_ start: LaunchMemory.Start, store: OutlineStore) {
+    public func start(_ start: LaunchMemory.Start, store: OutlineStore) {
+        self.store = store
+        recentPages = store.recentPages
         switch start {
         case .new:
             tab = .home
@@ -378,71 +596,213 @@ final class Navigation: ObservableObject {
             tab = .today
             histories[.window] = PageHistory(.day(LaunchMemory.today))
         case .place(let place):
-            var history = place.history
-            // Pages deleted since are left out.
-            history.prune { page in
+            var h = place.history
+            for i in h.entries.indices {
+                if h.entries[i].page == .stars {
+                    h.replace(at: i, with: .home)
+                }
+            }
+            h.prune { page in
                 if case .bullet(let id) = page { return store.bullet(id) != nil }
                 return true
             }
-            let tab = AppTab(rawValue: place.tab) ?? AppTab(for: history.current.page)
-            histories[.tab(tab)] = history
-            histories[.window] = history
-            self.tab = tab
+            tab = AppTab(rawValue: place.tab) ?? AppTab(for: h.current.page)
+            histories[.window] = h
             singlePane = place.singlePane
+            for entry in h.entries {
+                recordVisit(entry.page)
+            }
         }
+        recordVisiblePages()
     }
 }
 
-/// The app's shell. On iPhone and in narrow iPad windows: Today, Home and Stars tabs, and
-/// Search at the right, each a history of pages; settings in a sheet from Home. In wide
-/// iPad windows: one history in panes, two side by side in landscape, and
-/// a sidebar drawer with settings at its foot. `showsSelfHosted`: debug and TestFlight builds,
-/// which keep the self-hosted sync settings (App Store builds sync only through iCloud).
+#if canImport(UIKit)
+
+/// Unified Flowie shell: full-bleed outline panes with floating top chrome, one window-centered
+/// bottom navigation pill + `+` capture button, Jump command palette, Capture card, and Sidebar drawer.
 public struct FlowieShell: View {
     @ObservedObject var store: OutlineStore
     let showsSelfHosted: Bool
     @StateObject private var nav = Navigation()
-    @StateObject private var settings = Local(false)
     @StateObject private var started = Local(false)
-    /// The page this window was opened for (Open in New Window, a bullet dragged to the
-    /// screen's edge), when that came before the window started.
     @StateObject private var opened = Local<PageRef?>(nil)
+    @StateObject private var batchMoving = Local(false)
+    @StateObject private var batchMirroring = Local(false)
+    @StateObject private var importingDocument = Local(false)
+    @StateObject private var exportingDocument = Local(false)
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    /// This window's own id, kept by the system with the scene: its history is saved under it.
     @SceneStorage("flowie.window") private var window = ""
     @AppStorage("appearance") private var appearance = "system"
+    @AppStorage("compactDensity") private var compactDensity = false
 
     public init(store: OutlineStore, showsSelfHosted: Bool) {
         self.store = store
         self.showsSelfHosted = showsSelfHosted
     }
 
-    /// Wide enough for the sidebar: an iPad window of regular width (not an iPhone in landscape).
-    private var wide: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular
+    private func scheduleModal(_ present: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            present()
+        }
     }
 
     public var body: some View {
-        Group {
-            if nav.wide {
-                ZStack(alignment: .leading) {
-                    PagesView(store: store, nav: nav, key: .window, onSettings: nil)
-                    Sidebar(store: store, nav: nav) { settings.value = true }
+        GeometryReader { geometry in
+            let size = geometry.size
+            ZStack {
+                PagesView(
+                    store: store,
+                    nav: nav,
+                    showsSidebarButton: size.width >= 680,
+                    onOpenSettings: { scheduleModal { nav.settingsPresented = true } },
+                    onOpenTrash: { scheduleModal { nav.trashPresented = true } },
+                    onOpenImport: { scheduleModal { importingDocument.value = true } },
+                    onOpenExport: { scheduleModal { exportingDocument.value = true } }
+                )
+
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    BottomNavigationPill(
+                        store: store,
+                        nav: nav,
+                        focusedPage: nav.focusedPageModel,
+                        onToday: { nav.showToday() },
+                        onChooseDate: { nav.calendarPresented = true },
+                        onUpLevel: { nav.upLevel() },
+                        onSelectAncestor: { target, reveal in
+                            let pos = nav.focusedPosition(.window)
+                            let opener: String? = if case .bullet(let pid) = target { pid } else { nil }
+                            nav.replace(at: pos, with: target, opener: opener, reveal: reveal, in: .window)
+                        },
+                        onJump: { nav.presentJump() },
+                        onCaptureTap: { nav.triggerCaptureTap() },
+                        onCaptureLongPress: { nav.triggerCaptureLongPress() },
+                        onBatchMoveTo: { batchMoving.value = true },
+                        onBatchMirrorTo: { batchMirroring.value = true }
+                    )
+                    .frame(maxWidth: .infinity)
                 }
-            } else {
-                TabView(selection: $nav.tab) {
-                    Tab("Today", systemImage: "sun.max", value: AppTab.today) { tab(.today) }
-                    Tab("Home", systemImage: "house", value: AppTab.home) { tab(.home) }
-                    Tab("Stars", systemImage: "star", value: AppTab.stars) { tab(.stars) }
-                    Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) { tab(.search) }
-                }
-                .tabBarMinimizeBehavior(.onScrollDown)
+
+                Sidebar(
+                    store: store,
+                    nav: nav,
+                    onJump: { nav.presentJump() },
+                    onRecentlyDeleted: { scheduleModal { nav.trashPresented = true } },
+                    onSettings: { scheduleModal { nav.settingsPresented = true } }
+                )
             }
+            .frame(width: size.width, height: size.height)
+            .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
+            .onAppear { nav.updateWindowSize(size) }
+            .onChange(of: size) { _, newSize in nav.updateWindowSize(newSize) }
         }
-        .sheet(isPresented: $settings.value) {
-            SettingsView(store: store, showsSelfHosted: showsSelfHosted) { settings.value = false }
+        .ignoresSafeArea(.keyboard)
+        .sheet(isPresented: $nav.jumpPresented) {
+            JumpSheet(
+                store: store,
+                nav: nav,
+                focusedPage: nav.focusedPageModel,
+                initialQuery: nav.jumpInitialQuery,
+                autoFocus: nav.jumpAutoFocus,
+                onOpenPage: { target, reveal in
+                    nav.openDestination(target, reveal: reveal)
+                },
+                onImport: { scheduleModal { importingDocument.value = true } },
+                onExport: { scheduleModal { exportingDocument.value = true } },
+                onRecentlyDeleted: { scheduleModal { nav.trashPresented = true } },
+                onSettings: { scheduleModal { nav.settingsPresented = true } },
+                onClose: { nav.jumpPresented = false }
+            )
+            .preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $nav.capturePresented) {
+            CaptureSheet(
+                store: store,
+                currentPage: nav.focusedPageModel,
+                currentPageTitle: nav.title(nav.focusedPageRef),
+                onClose: { nav.capturePresented = false }
+            )
+            .preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $nav.calendarPresented) {
+            let currentDay: String? = if case .day(let d) = nav.focusedPageRef { d } else { nil }
+            CalendarPickerSheet(
+                store: store,
+                selectedDay: currentDay,
+                onSelectDay: { date in
+                    let target = store.openJournalDay(date)
+                    nav.calendarPresented = false
+                    if case .day = nav.focusedPageRef {
+                        nav.replace(at: nav.focusedPosition(.window), with: target, in: .window)
+                    } else {
+                        nav.openDestination(target)
+                    }
+                },
+                onSearchMentions: { date in
+                    nav.calendarPresented = false
+                    scheduleModal {
+                        nav.presentJump(query: "date:\(date)", autoFocus: false)
+                    }
+                },
+                onClose: { nav.calendarPresented = false }
+            )
+            .preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $nav.trashPresented) {
+            RecentlyDeletedSheet(store: store) { nav.trashPresented = false }
                 .preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $nav.settingsPresented) {
+            SettingsView(store: store, showsSelfHosted: showsSelfHosted) { nav.settingsPresented = false }
+                .preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $batchMoving.value) {
+            let selected = Array(nav.focusedPageModel?.selectedIDs ?? [])
+            BulletPickerSheet(store: store, mode: .moveTo(excluding: selected)) { target in
+                batchMoving.value = false
+                if let target {
+                    nav.focusedPageModel?.moveSelected(to: target.id)
+                }
+            }
+            .preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $batchMirroring.value) {
+            BulletPickerSheet(store: store, mode: .mirrorTo) { target in
+                batchMirroring.value = false
+                if let target {
+                    nav.focusedPageModel?.mirrorSelected(to: target.id)
+                }
+            }
+            .preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $importingDocument.value) {
+            ImportDocumentPicker(
+                store: store,
+                resolveTargetParent: {
+                    guard let page = nav.focusedPageModel else { return (nil, nil) }
+                    let pageTitle = nav.title(nav.focusedPageRef)
+                    if case .day(let day) = page.kind {
+                        if page.root == nil {
+                            _ = store.openJournalDay(day)
+                        }
+                        let resolved = (try? store.outline.journalDay(date: day)) ?? page.root
+                        return (resolved, pageTitle)
+                    }
+                    return (page.root, page.root == nil ? nil : pageTitle)
+                },
+                onDismiss: { importingDocument.value = false }
+            )
+            .preferredColorScheme(scheme)
+        }
+        .sheet(isPresented: $exportingDocument.value) {
+            ExportSheet(
+                store: store,
+                pageRoot: nav.focusedPageModel?.root,
+                pageTitle: nav.title(nav.focusedPageRef),
+                onClose: { exportingDocument.value = false }
+            )
+            .preferredColorScheme(scheme)
         }
         .sheet(item: Binding(
             get: { store.pendingPackageImport },
@@ -458,15 +818,15 @@ public struct FlowieShell: View {
         }
         .tint(Color(uiColor: FlowieTheme.accent))
         .preferredColorScheme(scheme)
-        // Back, Forward, Zoom Out, the panes and the sidebar in the menu bar and with their
-        // keys (FlowieCommands).
         .focusedSceneObject(nav)
-        .onChange(of: wide) { _, wide in nav.setWide(wide) }
+        .onChange(of: compactDensity) { _, value in
+            store.setCompactDensity(value)
+        }
         .onAppear {
             guard !started.value else { return }
             started.value = true
             nav.store = store
-            nav.setWide(wide)
+            store.syncCompactDensityFromDefaults()
             if window.isEmpty { window = UUID().uuidString }
             nav.start(LaunchMemory.start(window: window), store: store)
             if let page = opened.value {
@@ -481,7 +841,6 @@ public struct FlowieShell: View {
         }
         .onChange(of: store.capture) { _, _ in showCapture() }
         .onChange(of: store.opening) { _, _ in showOpening() }
-        // Handoff: the page with the focus, to go on with on another iPhone or iPad.
         .userActivity(PageActivity.type, element: PageActivity.handsOff(handedOff) ? handedOff : nil) { page, activity in
             PageActivity.fill(activity, page: page, title: nav.title(page))
         }
@@ -489,7 +848,6 @@ public struct FlowieShell: View {
             guard let page = PageActivity.page(of: activity) else { return }
             if case .bullet(let id) = page, store.bullet(id) == nil { return }
             if PageActivity.opensWindow(activity) {
-                // This window was opened for the page: its history starts there.
                 if started.value {
                     nav.start(.place(LaunchMemory.Place(tab: AppTab(for: page).rawValue, history: PageHistory(page))), store: store)
                 } else {
@@ -504,7 +862,6 @@ public struct FlowieShell: View {
             case .background:
                 LaunchMemory.leave(nav.place, window: window)
             case .active where old == .background:
-                // Back after a while, or on another day: today's journal.
                 if case .today = LaunchMemory.start(window: window) {
                     nav.showToday()
                 }
@@ -514,25 +871,30 @@ public struct FlowieShell: View {
         }
     }
 
-    /// A capture was asked for: its day, where the page puts the caret on its row.
     private func showCapture() {
         guard started.value, let capture = store.capture else { return }
-        settings.value = false
+        nav.settingsPresented = false
+        nav.trashPresented = false
+        nav.jumpPresented = false
         nav.sidebar = false
-        nav.showDay(capture.day)
+        if capture.caret > 0 || nav.focusedPageRef == .day(capture.day) {
+            nav.openDestination(.day(capture.day))
+        } else {
+            _ = store.consumePendingCapture()
+            nav.capturePresented = true
+        }
     }
 
-    /// The page with the focus, which Handoff offers.
     private var handedOff: PageRef {
-        let key = nav.key
-        let history = nav.history(key)
-        return history.entries[min(nav.focusedPosition(key), history.entries.count - 1)].page
+        nav.focusedPageRef
     }
 
-    /// A page asked for from outside: shown once.
     private func showOpening() {
         guard started.value, let page = store.takeOpening() else { return }
-        settings.value = false
+        nav.settingsPresented = false
+        nav.trashPresented = false
+        nav.jumpPresented = false
+        nav.capturePresented = false
         nav.sidebar = false
         nav.show(page)
     }
@@ -544,20 +906,12 @@ public struct FlowieShell: View {
         default: return nil
         }
     }
-
-    private func tab(_ tab: AppTab) -> some View {
-        PagesView(store: store, nav: nav, key: .tab(tab), onSettings: tab == .home ? { settings.value = true } : nil)
-    }
 }
 
-/// Handoff of the page shown: an iPhone or iPad signed in to the same
-/// iCloud account opens it. The activity names the page (`PageRef`, as JSON) and, for a bullet's
-/// page, its id as the desktop's links do (`flowie:<id>`), so a Mac app could take it too.
+/// Handoff and multi-window user activity support.
 enum PageActivity {
-    /// Declared in the app's Info.plist (`NSUserActivityTypes`, Project.swift).
     static let type = "flowie.spokey.cn.page"
 
-    /// Pages worth going on with elsewhere: the outline's, and a search typed.
     static func handsOff(_ page: PageRef) -> Bool {
         switch page {
         case .home, .bullet, .day: return true
@@ -569,7 +923,6 @@ enum PageActivity {
     static func fill(_ activity: NSUserActivity, page: PageRef, title: String) {
         activity.title = title
         activity.isEligibleForHandoff = true
-        // Spotlight has the pages already (the app's index), and Siri's suggestions the intents.
         activity.isEligibleForSearch = false
         activity.isEligibleForPrediction = false
         var info: [String: Any] = [:]
@@ -587,8 +940,6 @@ enum PageActivity {
         activity.needsSave = true
     }
 
-    /// An activity that opens `page` in a new window of its own, its history starting there: Open
-    /// in New Window, or a bullet dragged to the screen's edge.
     static func newWindow(_ page: PageRef, title: String) -> NSUserActivity {
         let activity = NSUserActivity(activityType: type)
         fill(activity, page: page, title: title)
@@ -598,17 +949,14 @@ enum PageActivity {
         return activity
     }
 
-    /// Whether an activity opens its page in a new window (`newWindow`), not Handoff's.
     static func opensWindow(_ activity: NSUserActivity) -> Bool {
         activity.userInfo?["window"] as? Bool ?? false
     }
 
-    /// Whether this device opens pages in windows of their own: an iPad.
     @MainActor static var opensWindows: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && UIApplication.shared.supportsMultipleScenes
     }
 
-    /// Open `page` in a new window, beside `scene`'s.
     @MainActor static func openWindow(_ page: PageRef, title: String, from scene: UIScene?) {
         let options = UIScene.ActivationRequestOptions()
         options.requestingScene = scene
@@ -618,7 +966,6 @@ enum PageActivity {
         }
     }
 
-    /// The page an activity names: from `page`, or a bare `id` (from another kind of app).
     static func page(of activity: NSUserActivity) -> PageRef? {
         if let data = activity.userInfo?["page"] as? Data, let page = try? JSONDecoder().decode(PageRef.self, from: data) {
             return page
@@ -627,51 +974,57 @@ enum PageActivity {
     }
 }
 
-/// A history's pages side by side: the current page, and the one before
-/// it on the left when the window is wide, landscape and at least 1000pt across. A history of
-/// one page fills the window; in landscape it narrows into the left pane as a second page comes
-/// in, and widens back when the history is down to one again. Pages on either side of
-/// those on screen are kept ready (off screen), so Back and Forward slide them in, and a
-/// sideways swipe drags them along: let go past half a pane, or quickly, and it goes; at
-/// the ends of the history the pages pull like a rubber band, and a swipe right at the start
-/// brings out the sidebar.
+/// Horizontal page strip supporting single-pane and landscape two-pane layout, sideways swipe
+/// Back/Forward (`PageSwipe`), and two-finger pane pinch (`PagePinch`).
 struct PagesView: View {
     @ObservedObject var store: OutlineStore
     @ObservedObject var nav: Navigation
-    let key: HistoryKey
-    /// Home's settings button, in the tabs.
-    let onSettings: (() -> Void)?
-    /// How far the pages are dragged across.
+    let showsSidebarButton: Bool
+    let onOpenSettings: () -> Void
+    let onOpenTrash: () -> Void
+    let onOpenImport: () -> Void
+    let onOpenExport: () -> Void
+
     @StateObject private var drag = Local<CGFloat>(0)
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let history = nav.history(key)
-            let layout = PaneLayout(width: size.width, twoUp: key == .window && nav.twoPanes)
+            let history = nav.history(.window)
+            let layout = PaneLayout(width: size.width, twoUp: nav.twoPanes)
             let two = layout.twoUp && history.index > 0
             let first = two ? history.index - 1 : history.index
             let step = layout.step
-            // A swipe goes part of the way to the page before or after, if there is one.
             let target = drag.value > 0 ? (history.canGoBack ? history.index - 1 : nil) : (drag.value < 0 && history.canGoForward ? history.index + 1 : nil)
             let root = layout.place(0, at: history.index, dragged: drag.value, towards: target)
-            let moving = nav.moving == key
+            let moving = nav.moving == .window
             let mounted = moving ? max(0, first - 1)...min(history.entries.count - 1, history.index + 1) : first...history.index
+
             HStack(spacing: 0) {
                 ForEach(Array(history.entries.enumerated()), id: \.element.id) { position, entry in
                     let shown = (first...history.index).contains(position)
-                    // Lightweight slots stay in history order. Only the first slot changes width
-                    // when a full-width page gives way to two panes.
                     Color.clear
                         .frame(width: position == 0 ? root.width : step, height: size.height)
                         .overlay(alignment: .topLeading) {
                             if mounted.contains(position) {
-                                PaneContent(store: store, nav: nav, slot: PaneSlot(
-                                    key: key, position: position, leading: position == first,
-                                    highlight: two && position == first ? history.current.opener : nil,
-                                    focused: shown && nav.focusedPosition(key) == position,
-                                    onSettings: onSettings), entry: entry)
+                                PaneContent(
+                                    store: store,
+                                    nav: nav,
+                                    slot: PaneSlot(
+                                        position: position,
+                                        leading: position == first,
+                                        showsSidebarButton: showsSidebarButton,
+                                        highlight: two && position == first ? history.current.opener : nil,
+                                        focused: shown && nav.focusedPosition(.window) == position,
+                                        twoPanes: two,
+                                        onOpenSettings: onOpenSettings,
+                                        onOpenTrash: onOpenTrash,
+                                        onOpenImport: onOpenImport,
+                                        onOpenExport: onOpenExport
+                                    ),
+                                    entry: entry
+                                )
                                 .frame(width: layout.place(position, at: history.index).width, height: size.height)
                                 .background(Color(uiColor: FlowieTheme.bg))
                                 .overlay(alignment: .leading) {
@@ -690,8 +1043,6 @@ struct PagesView: View {
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
-            // Translate the strip as a single view. Applying animated offsets and clips to
-            // individual NavigationStacks can move their masks ahead of their UIKit content.
             .geometryGroup()
             .offset(x: root.x)
             .frame(width: size.width, height: size.height, alignment: .topLeading)
@@ -704,19 +1055,19 @@ struct PagesView: View {
                     withAnimation(Navigation.slideAnimation) {
                         drag.value = 0
                         if back {
-                            if nav.history(key).canGoBack { goBack() } else { nav.sidebar = true }
+                            if nav.history(.window).canGoBack { nav.back() } else if nav.wide { nav.sidebar = true }
                         } else {
-                            goForward()
+                            nav.forward()
                         }
                     }
                 } else {
                     withAnimation(Navigation.slideAnimation) { drag.value = 0 }
-                    nav.move(key)
+                    nav.move(.window)
                 }
             }))
             .gesture(PagePinch(
-                canExpand: { key == .window && nav.canExpandToSinglePane },
-                canCollapse: { key == .window && nav.canCollapseToTwoPanes },
+                canExpand: { nav.canExpandToSinglePane },
+                canCollapse: { nav.canCollapseToTwoPanes },
                 trigger: { expand, leftHalf in
                     UISelectionFeedbackGenerator().selectionChanged()
                     if expand {
@@ -726,72 +1077,46 @@ struct PagesView: View {
                     }
                 }
             ))
-            // VoiceOver's three-finger swipes go back and forward too.
             .accessibilityScrollAction { edge in
                 switch edge {
-                case .leading: if nav.history(key).canGoBack { goBack() }
-                case .trailing: if nav.history(key).canGoForward { goForward() }
+                case .leading: if nav.history(.window).canGoBack { nav.back() }
+                case .trailing: if nav.history(.window).canGoForward { nav.forward() }
                 default: break
                 }
             }
-            .onAppear { updateSplit(size) }
-            .onChange(of: size) { _, size in updateSplit(size) }
         }
         .ignoresSafeArea(.keyboard)
     }
 
-    /// The pages follow the finger; past the ends of the history (nothing to go to), they pull
-    /// less and less. At the start of a wide window's history, the sidebar is to the left.
     private func dragged(_ dx: CGFloat, width: CGFloat) {
-        nav.move(key, settling: false)
-        let history = nav.history(key)
+        nav.move(.window, settling: false)
+        let history = nav.history(.window)
         let open = dx > 0 ? (history.canGoBack || nav.wide) : history.canGoForward
         drag.value = open ? max(-width, min(width, dx)) : rubberBand(dx, width: width)
     }
 
-    /// Where a swipe let go goes: back (true), forward (false), or nowhere.
     private func settle(_ dx: CGFloat, speed: CGFloat, width: CGFloat) -> Bool? {
-        let history = nav.history(key)
+        let history = nav.history(.window)
         let far = abs(dx) > width / 2 || (abs(speed) > 600 && speed * dx > 0)
         guard far else { return nil }
         if dx > 0 { return history.canGoBack || nav.wide ? true : nil }
         return history.canGoForward ? false : nil
     }
-
-    private func goBack() {
-        nav.back()
-    }
-
-    private func goForward() {
-        nav.forward()
-    }
-
-    /// Two panes only in iPad landscape: wider than tall and at least 1000pt.
-    private func updateSplit(_ size: CGSize) {
-        guard key == .window else { return }
-        let can = size.width > size.height && size.width >= 1000
-        if nav.canSplit != can {
-            nav.canSplit = can
-        }
-    }
 }
 
-/// Where a pane is: its history, the place of its page in it, and what it shows besides.
 struct PaneSlot {
-    let key: HistoryKey
     let position: Int
-    /// The first pane on screen: it has the sidebar, Back and Forward buttons.
     let leading: Bool
-    /// The row of this page that opened the right pane.
+    let showsSidebarButton: Bool
     let highlight: String?
-    /// It has the focus: the keyboard's commands act on it.
     let focused: Bool
-
-    let onSettings: (() -> Void)?
+    let twoPanes: Bool
+    let onOpenSettings: () -> Void
+    let onOpenTrash: () -> Void
+    let onOpenImport: () -> Void
+    let onOpenExport: () -> Void
 }
 
-/// The page of an entry of a history in its own navigation bar, with the sidebar, Back and
-/// Forward buttons in the first pane.
 struct PaneContent: View {
     @ObservedObject var store: OutlineStore
     @ObservedObject var nav: Navigation
@@ -799,193 +1124,489 @@ struct PaneContent: View {
     let entry: PageEntry
 
     var body: some View {
-        NavigationStack {
-            Group {
-                switch entry.page {
-                case .home, .bullet, .day:
-                    PageScreen(store: store, entry: entry, nav: nav, slot: slot)
-                case .stars:
-                    StarsScreen(store: store, nav: nav, slot: slot)
-                case .search(let query):
-                    SearchScreen(store: store, nav: nav, slot: slot, query: query)
-                }
-            }
-            // Another day of the journal is another page; a search stays one while it is typed.
-            .id(entry.page.identity)
-            .toolbar {
-                if slot.leading {
-                    if nav.wide {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button(NSLocalizedString("Show Sidebar", comment: "Opens the sidebar drawer"), systemImage: "sidebar.leading") {
-                                withAnimation(.snappy) { nav.sidebar = true }
-                            }
-                        }
-                    }
-                    HistoryButtons(nav: nav, history: nav.history(slot.key))
-                }
+        Group {
+            switch entry.page {
+            case .home, .bullet, .day:
+                PageScreen(store: store, entry: entry, nav: nav, slot: slot)
+            case .stars, .search:
+                PageScreen(store: store, entry: PageEntry(.home), nav: nav, slot: slot)
             }
         }
+        .id(entry.page.identity)
     }
 }
 
-/// Back and Forward at the top left, each listing the history its way when held, as in Safari: for
-/// those who don't swipe.
-struct HistoryButtons: ToolbarContent {
-    let nav: Navigation
-    let history: PageHistory
+/// Full-bleed outline pane overlaid with `FloatingTopBar` at its top edge.
+struct PageScreen: View {
+    @ObservedObject var store: OutlineStore
+    @StateObject private var page: PageModel
+    @StateObject private var showingPageMenu = Local(false)
+    @StateObject private var movingPage = Local(false)
+    @ObservedObject var nav: Navigation
+    let slot: PaneSlot
+    let entry: PageEntry
 
-    var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarLeading) {
-            if history.canGoBack {
-                Menu {
-                    list(history.backList)
-                } label: {
-                    Label(NSLocalizedString("Back", comment: "Goes back to the page before in the history"), systemImage: "chevron.backward")
-                } primaryAction: {
-                    nav.back()
-                }
+    init(store: OutlineStore, entry: PageEntry, nav: Navigation, slot: PaneSlot) {
+        self.entry = entry
+        self.store = store
+        _page = StateObject(wrappedValue: {
+            let page = store.page(entry.page.kind ?? .home)
+            page.reveal = nav.memory(of: entry).topRow == nil ? entry.reveal : nil
+            return page
+        }())
+        self.nav = nav
+        self.slot = slot
+    }
+
+    private var pageTitle: String {
+        switch page.kind {
+        case .home: return NSLocalizedString("Home", comment: "Title of the outline's top page")
+        case .bullet: return page.info?.title ?? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
+        case .day(let day): return DayNames.title(day)
+        }
+    }
+
+    private func replaceWith(_ target: PageRef, reveal: String? = nil) {
+        let opener: String? = if case .bullet(let id) = target { id } else { nil }
+        nav.replace(at: slot.position, with: target, opener: opener, reveal: reveal, in: .window)
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            OutlinePage(
+                page: page,
+                open: { id, opener in
+                    nav.open(PageEntry(store.pageRef(bullet: id), opener: opener), from: slot.position, in: .window)
+                },
+                openLink: { target, opener in
+                    let linkOpener = (slot.twoPanes && slot.leading) ? opener : (!slot.twoPanes ? opener : nil)
+                    nav.openDestination(target, opener: linkOpener)
+                },
+                search: { query in
+                    nav.presentJump(query: query, autoFocus: false)
+                },
+                openHome: {
+                    nav.openDestination(.home)
+                },
+                highlight: slot.highlight,
+                focused: slot.focused,
+                onFocus: { [nav, entry] in
+                    if nav.focused != entry.id { nav.focused = entry.id }
+                },
+                memory: nav.memory(of: entry),
+                remember: { [nav, entry] memory in nav.remember(entry.id, memory) }
+            )
+            .ignoresSafeArea(.keyboard)
+            .ignoresSafeArea(.container, edges: .bottom)
+
+            VStack(spacing: 4) {
+                FloatingTopBar(
+                    store: store,
+                    page: page,
+                    nav: nav,
+                    leadingPane: slot.leading,
+                    showsSidebarButton: slot.showsSidebarButton,
+                    onReplacePage: { target, reveal in replaceWith(target, reveal: reveal) },
+                    onChooseDate: { nav.calendarPresented = true },
+                    onOpenPageMenu: {
+                        store.finishEditing()
+                        showingPageMenu.value = true
+                    }
+                )
+
+                statusBanner
             }
-            if history.canGoForward {
-                Menu {
-                    list(history.forwardList)
-                } label: {
-                    Label(NSLocalizedString("Forward", comment: "Goes forward to the next page in the history"), systemImage: "chevron.forward")
-                } primaryAction: {
-                    nav.forward()
+        }
+        .onAppear {
+            nav.registerPageModel(page, for: entry.id)
+            if entry.reveal != nil {
+                nav.clearReveal(entry.id, in: .window)
+            }
+        }
+        .onDisappear {
+            nav.unregisterPageModel(for: entry.id)
+        }
+        .sheet(isPresented: $showingPageMenu.value) {
+            PageMenuSheet(
+                store: store,
+                page: page,
+                nav: nav,
+                pageTitle: pageTitle,
+                onMovePage: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        movingPage.value = true
+                    }
+                },
+                onEditNote: {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        page.onEditPageNote?()
+                    }
+                },
+                onImport: slot.onOpenImport,
+                onExport: slot.onOpenExport,
+                onRecentlyDeleted: slot.onOpenTrash,
+                onSettings: slot.onOpenSettings,
+                onClose: { showingPageMenu.value = false }
+            )
+        }
+        .sheet(isPresented: $movingPage.value) {
+            if let rootID = page.root {
+                BulletPickerSheet(store: store, mode: .moveTo(excluding: [rootID])) { target in
+                    movingPage.value = false
+                    if let target {
+                        page.move(rootID, to: target.id)
+                        page.readInfo()
+                    }
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func list(_ items: [(position: Int, entry: PageEntry)]) -> some View {
-        ForEach(items, id: \.entry.id) { item in
-            Button(nav.title(item.entry.page), systemImage: Self.symbol(item.entry.page)) {
-                nav.go(to: item.position)
+    private var statusBanner: some View {
+        if let problem = store.problem {
+            Text(problem)
+                .font(.footnote)
+                .foregroundStyle(Color(uiColor: FlowieTheme.danger))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color(uiColor: FlowieTheme.surface)))
+                .overlay(Capsule().strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1))
+        } else if let notice = store.notice {
+            Text(notice)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Color(uiColor: FlowieTheme.accent))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color(uiColor: FlowieTheme.accentSoft)))
+        } else if store.fetchingFirst && page.kind == .home {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Syncing your outline from iCloud…")
             }
-        }
-    }
-
-    static func symbol(_ page: PageRef) -> String {
-        switch page {
-        case .home: return "house"
-        case .bullet: return "circle.fill"
-        case .day: return "sun.max"
-        case .stars: return "star"
-        case .search: return "magnifyingglass"
+            .font(.footnote)
+            .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Color(uiColor: FlowieTheme.surface)))
         }
     }
 }
 
-/// The sidebar drawer of wide windows: Today, Home, Search, each
-/// starred page and the saved searches, opened as a new page; settings at its foot. It slides
-/// in over the pages from the left, which dim; a tap on them puts it away.
+// MARK: - Sidebar Drawer
+
 struct Sidebar: View {
     @ObservedObject var store: OutlineStore
     @ObservedObject var nav: Navigation
+    let onJump: () -> Void
+    let onRecentlyDeleted: () -> Void
     let onSettings: () -> Void
 
-    static let width: CGFloat = 320
+    static let width: CGFloat = 308
 
     var body: some View {
         ZStack(alignment: .leading) {
             if nav.sidebar {
-                Color.black.opacity(0.2)
+                Color.black.opacity(0.22)
                     .ignoresSafeArea()
                     .onTapGesture { withAnimation(.snappy) { nav.sidebar = false } }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(NSLocalizedString("Hide Sidebar", comment: "Puts the sidebar drawer away"))
                     .transition(.opacity)
-                list
+
+                drawerContent
                     .frame(width: Self.width)
-                    .background(Color(uiColor: .systemBackground))
-                    .shadow(color: .black.opacity(0.15), radius: 12)
+                    .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
+                    .overlay(alignment: .trailing) {
+                        Rectangle().fill(Color(uiColor: FlowieTheme.guide)).frame(width: 1)
+                    }
                     .transition(.move(edge: .leading))
             }
         }
     }
 
-    private var list: some View {
-        // Read again as stars and saved searches change.
+    private var drawerContent: some View {
         let _ = store.revision
         let stars = store.starred()
+        let recent = store.validRecentPages(excludingStarred: true)
         let searches = store.savedSearches()
-        return NavigationStack {
-            List {
-                Section {
-                    row(NSLocalizedString("Today", comment: "Title of today's journal page"), "sun.max", .day(LaunchMemory.today))
-                    row(NSLocalizedString("Home", comment: "Title of the outline's top page"), "house", .home)
-                    row(NSLocalizedString("Search", comment: "Title of the Search tab"), "magnifyingglass", .search(""))
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Flowie")
+                    .font(.headline)
+                    .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                Spacer()
+                Button {
+                    withAnimation(.snappy) { nav.sidebar = false }
+                } label: {
+                    Image(systemName: "sidebar.leading")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+                        .frame(width: 36, height: 36)
                 }
-                if !stars.isEmpty {
-                    Section(NSLocalizedString("Stars", comment: "Title of the Stars tab")) {
+                .buttonStyle(.plain)
+                .accessibilityLabel(NSLocalizedString("Hide Sidebar", comment: "Puts the sidebar drawer away"))
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            Button {
+                nav.sidebar = false
+                onJump()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14, weight: .medium))
+                    Text(NSLocalizedString("Jump", comment: "Sidebar Jump button"))
+                        .font(.subheadline)
+                    Spacer()
+                    Text("⌘K")
+                        .font(.caption)
+                        .foregroundStyle(Color(uiColor: FlowieTheme.faint))
+                }
+                .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(uiColor: FlowieTheme.surface))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    sidebarRow(
+                        title: NSLocalizedString("Today", comment: "Title of today's journal page"),
+                        symbol: "sun.max",
+                        shortcut: "⌘T",
+                        active: nav.focusedPageRef == .day(LaunchMemory.today)
+                    ) {
+                        nav.openFromSidebar(.day(LaunchMemory.today))
+                    }
+
+                    sidebarRow(
+                        title: NSLocalizedString("Home", comment: "Title of the outline's top page"),
+                        symbol: "house",
+                        shortcut: nil,
+                        active: nav.focusedPageRef == .home
+                    ) {
+                        nav.openFromSidebar(.home)
+                    }
+
+                    if !stars.isEmpty {
+                        sidebarHeading(NSLocalizedString("Starred", comment: "Sidebar section for starred pages"))
                         ForEach(stars, id: \.id) { bullet in
-                            row(bullet.title, "star", .bullet(bullet.id))
+                            let ref = store.pageRef(bullet: bullet.id)
+                            sidebarRow(
+                                title: bullet.title,
+                                symbol: "circle.fill",
+                                dotColor: Color(uiColor: FlowieTheme.accent),
+                                active: nav.focusedPageRef == ref
+                            ) {
+                                nav.openFromSidebar(ref)
+                            }
+                        }
+                    }
+
+                    if !recent.isEmpty {
+                        sidebarHeading(NSLocalizedString("Recent", comment: "Sidebar section for recent pages"))
+                        ForEach(recent, id: \.self) { ref in
+                            sidebarRow(
+                                title: nav.title(ref),
+                                symbol: "circle.fill",
+                                dotColor: Color(uiColor: FlowieTheme.faint),
+                                active: nav.focusedPageRef == ref
+                            ) {
+                                nav.openFromSidebar(ref)
+                            }
+                        }
+                    }
+
+                    if !searches.isEmpty {
+                        sidebarHeading(NSLocalizedString("Saved Searches", comment: "Sidebar section: the searches saved on the desktop"))
+                        ForEach(searches, id: \.self) { saved in
+                            sidebarRow(
+                                title: saved,
+                                symbol: "magnifyingglass",
+                                shortcut: nil,
+                                active: false
+                            ) {
+                                nav.presentJump(query: saved, autoFocus: false)
+                            }
                         }
                     }
                 }
-                if !searches.isEmpty {
-                    Section(NSLocalizedString("Saved Searches", comment: "Sidebar section: the searches saved on the desktop")) {
-                        ForEach(searches, id: \.self) { query in
-                            row(query, "magnifyingglass", .search(query))
-                        }
-                    }
-                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 12)
             }
-            .listStyle(.sidebar)
-            .navigationTitle("Flowie")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(NSLocalizedString("Hide Sidebar", comment: "Puts the sidebar drawer away"), systemImage: "sidebar.leading") {
-                        withAnimation(.snappy) { nav.sidebar = false }
-                    }
+
+            HStack(spacing: 8) {
+                Button {
+                    nav.sidebar = false
+                    onRecentlyDeleted()
+                } label: {
+                    Label(NSLocalizedString("Recently Deleted", comment: "Settings row"), systemImage: "trash")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(Color(uiColor: FlowieTheme.surface))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1)
+                        )
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(NSLocalizedString("Settings", comment: "Opens the settings sheet"), systemImage: "gearshape") {
-                        nav.sidebar = false
-                        onSettings()
-                    }
+                .buttonStyle(.plain)
+
+                Button {
+                    nav.sidebar = false
+                    onSettings()
+                } label: {
+                    Label(NSLocalizedString("Settings", comment: "Opens the settings sheet"), systemImage: "gearshape")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(Color(uiColor: FlowieTheme.surface))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1)
+                        )
                 }
+                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
         }
     }
 
-    private func row(_ title: String, _ symbol: String, _ page: PageRef) -> some View {
-        Button {
-            withAnimation(.snappy) { nav.openFromSidebar(page) }
-        } label: {
-            Label(title, systemImage: symbol)
+    private func sidebarHeading(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+            .padding(.horizontal, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+    }
+
+    private func sidebarRow(
+        title: String,
+        symbol: String,
+        dotColor: Color? = nil,
+        shortcut: String? = nil,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                        .frame(width: 18)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(active ? Color(uiColor: FlowieTheme.accent) : Color(uiColor: FlowieTheme.muted))
+                        .frame(width: 18)
+                }
+                Text(verbatim: title)
+                    .font(.subheadline.weight(active ? .semibold : .regular))
+                    .foregroundStyle(active ? Color(uiColor: FlowieTheme.accent) : Color(uiColor: FlowieTheme.text))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.caption)
+                        .foregroundStyle(Color(uiColor: FlowieTheme.faint))
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 38)
+            .background {
+                if active {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color(uiColor: FlowieTheme.accentSoft))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
-        .foregroundStyle(.primary)
+        .buttonStyle(.plain)
     }
 }
 
-/// The history's keys, as on the desktop (`keymap.rs`), in the iPad menu bar and the list shown
-/// while ⌘ is held: ⌥⌘← Back, ⌥⌘→ Forward, ⌘[ Zoom Out (⌘] Zoom In is the edited row's); and
-/// the panes' own: ⌃⌘← ⌃⌘→ the focus to the left or right pane, ⌘\ the sidebar.
+// MARK: - Hardware Commands
+
 public struct FlowieCommands: Commands {
     @FocusedObject private var nav: Navigation?
 
     public init() {}
 
     public var body: some Commands {
-        CommandMenu(Text("Go", comment: "Menu bar menu with Back, Forward and Zoom Out")) {
-            Button(NSLocalizedString("Back", comment: "Goes back to the page before in the history")) { nav?.back() }
-                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-                .disabled(!(nav?.canGoBack ?? false))
-            Button(NSLocalizedString("Forward", comment: "Goes forward to the next page in the history")) { nav?.forward() }
-                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-                .disabled(!(nav?.canGoForward ?? false))
-            Button(NSLocalizedString("Zoom Out", comment: "Opens the page above the current one")) { nav?.zoomOut() }
-                .keyboardShortcut("[", modifiers: .command)
+        CommandMenu(Text("Go", comment: "Menu bar menu with navigation commands")) {
+            Button(NSLocalizedString("Jump", comment: "Menu bar item: open Jump palette")) {
+                nav?.presentJump()
+            }
+            .keyboardShortcut("k", modifiers: .command)
+
+            Button(NSLocalizedString("New Bullet", comment: "Menu bar item: quick capture")) {
+                nav?.triggerCaptureTap()
+            }
+            .keyboardShortcut("n", modifiers: .command)
+
+            Button(NSLocalizedString("Today", comment: "Title of today's journal page")) {
+                nav?.showToday()
+            }
+            .keyboardShortcut("t", modifiers: .command)
+
+            Button(NSLocalizedString("Up a Level", comment: "Opens the page above the current one")) {
+                nav?.upLevel()
+            }
+            .keyboardShortcut(.upArrow, modifiers: .command)
+
             Divider()
-            Button(NSLocalizedString("Focus Left Pane", comment: "Menu bar item: the keyboard acts on the left pane")) { nav?.focusPane(left: true) }
-                .keyboardShortcut(.leftArrow, modifiers: [.command, .control])
-                .disabled(!(nav?.twoPanes ?? false))
-            Button(NSLocalizedString("Focus Right Pane", comment: "Menu bar item: the keyboard acts on the right pane")) { nav?.focusPane(left: false) }
-                .keyboardShortcut(.rightArrow, modifiers: [.command, .control])
-                .disabled(!(nav?.twoPanes ?? false))
+
+            Button(NSLocalizedString("Back", comment: "Goes back to the page before in the history")) {
+                nav?.back()
+            }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(!(nav?.canGoBack ?? false))
+
+            Button(NSLocalizedString("Forward", comment: "Goes forward to the next page in the history")) {
+                nav?.forward()
+            }
+            .keyboardShortcut("]", modifiers: .command)
+            .disabled(!(nav?.canGoForward ?? false))
+
+            Divider()
+
+            Button(NSLocalizedString("Focus Left Pane", comment: "Menu bar item: the keyboard acts on the left pane")) {
+                nav?.focusPane(left: true)
+            }
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .control])
+            .disabled(!(nav?.twoPanes ?? false))
+
+            Button(NSLocalizedString("Focus Right Pane", comment: "Menu bar item: the keyboard acts on the right pane")) {
+                nav?.focusPane(left: false)
+            }
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .control])
+            .disabled(!(nav?.twoPanes ?? false))
+
             Button(nav?.sidebar == true
                    ? NSLocalizedString("Hide Sidebar", comment: "Puts the sidebar drawer away")
                    : NSLocalizedString("Show Sidebar", comment: "Opens the sidebar drawer")) {
@@ -997,1013 +1618,8 @@ public struct FlowieCommands: Commands {
     }
 }
 
-// MARK: Pages
+// MARK: - Shared Lists & Pickers
 
-/// A page of the outline with its title, the path to it, and its "…" menu. Top
-/// pages of the tabs (Today, Home) have large titles; others a small one, the bullet's text,
-/// with the path to it below, cut in the middle: a menu of the pages above it, each opened in
-/// this pane when chosen (the breadcrumbs).
-struct PageScreen: View {
-    @ObservedObject var store: OutlineStore
-    @StateObject private var page: PageModel
-    @StateObject private var customizingToolbar = Local(false)
-    @StateObject private var choosingDate = Local(false)
-    @StateObject private var batchMoving = Local(false)
-    @StateObject private var batchMirroring = Local(false)
-    @StateObject private var importingDocument = Local(false)
-    @StateObject private var exportingDocument = Local(false)
-    @ObservedObject var nav: Navigation
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    let slot: PaneSlot
-    let entry: PageEntry
-
-    init(store: OutlineStore, entry: PageEntry, nav: Navigation, slot: PaneSlot) {
-        self.entry = entry
-        self.store = store
-        _page = StateObject(wrappedValue: {
-            let page = store.page(entry.page.kind ?? .home)
-            // A search result is pointed out the first time only: back to it, it is as it was left.
-            page.reveal = nav.memory(of: entry).topRow == nil ? entry.reveal : nil
-            return page
-        }())
-        self.nav = nav
-        self.slot = slot
-    }
-
-    /// The first page of a tab: a large title, and on Home the settings entry.
-    private var top: Bool {
-        if case .tab = slot.key { return slot.position == 0 }
-        return false
-    }
-
-    private var title: String {
-        switch page.kind {
-        case .home: return NSLocalizedString("Home", comment: "Title of the outline's top page")
-        case .bullet: return page.info?.title ?? ""
-        case .day(let day): return DayNames.title(day)
-        }
-    }
-
-    private var subtitle: String? {
-        switch page.kind {
-        case .home: return nil
-        case .bullet: return page.info?.pathLine(limit: 40)
-        case .day(let day): return DayNames.subtitle(day)
-        }
-    }
-
-    private func open(_ page: PageRef, opener: String? = nil) {
-        nav.open(PageEntry(page, opener: opener), from: slot.position, in: slot.key)
-    }
-
-    /// Switch this pane in place (Up a Level, breadcrumbs), keeping the other pane and the rest
-    /// of the history untouched.
-    private func replaceWith(_ target: PageRef, reveal: String? = nil) {
-        let opener: String? = if case .bullet(let id) = target { id } else { nil }
-        nav.replace(at: slot.position, with: target, opener: opener, reveal: reveal, in: slot.key)
-    }
-
-    private func upLevel() {
-        guard case .bullet = page.kind, let info = page.info else { return }
-        let parent = info.path.last.map { store.pageRef(bullet: $0.id) } ?? .home
-        replaceWith(parent, reveal: info.id)
-    }
-
-    /// Maximum custom buttons shown beside "…" in the top-right bar. In compact width (iPhone,
-    /// narrow iPad Split View), iOS 26 collapses overflowing items—including "…" itself—into a
-    /// nested system overflow menu, so cap to what fits and keep the rest in `PageMenu`.
-    private var maxToolbarButtons: Int {
-        guard sizeClass == .compact else { return .max }
-        return top ? 3 : 1
-    }
-
-    private func isActionApplicable(_ action: ToolbarAction) -> Bool {
-        switch action {
-        case .upLevel:
-            if case .bullet = page.kind, page.info != nil { return true }
-            return false
-        case .star:
-            return page.info != nil
-        case .readingMode, .hideCompleted:
-            return true
-        case .twoPanes:
-            return nav.wide && nav.canSplit
-        case .copyLink:
-            return page.root != nil
-        case .fold:
-            return page.canFold
-        }
-    }
-
-    private var visibleToolbarActions: [ToolbarAction] {
-        Array(store.toolbarActions.filter(isActionApplicable).prefix(maxToolbarButtons))
-    }
-
-    var body: some View {
-        let shown = visibleToolbarActions
-        OutlinePage(
-            page: page,
-            open: { id, opener in open(.bullet(id), opener: opener) },
-            search: { query in nav.showSearch(query, from: slot.position) },
-            openHome: { open(.home) },
-            highlight: slot.highlight,
-            focused: slot.focused,
-            onFocus: { [nav, entry] in
-                if nav.focused != entry.id { nav.focused = entry.id }
-            },
-            memory: nav.memory(of: entry),
-            remember: { [nav, entry] memory in nav.remember(entry.id, memory) }
-        )
-            // The page keeps its rows above the keyboard itself (an inset), and
-            // its list scrolls under the tab bar.
-            .ignoresSafeArea(.keyboard)
-            .ignoresSafeArea(.container, edges: .bottom)
-            .navigationTitle(page.isSelecting
-                ? String.localizedStringWithFormat(NSLocalizedString("%lld Selected", comment: "Navigation title during multi-select mode"), page.selectedIDs.count)
-                : title)
-            .modifier(Subtitle(text: page.isSelecting || (sizeClass == .compact && !top) ? nil : subtitle))
-            .navigationBarTitleDisplayMode(top && !page.isSelecting ? .large : .inline)
-            .modifier(Breadcrumbs(info: page.isSelecting || (sizeClass == .compact && !top) ? nil : page.root.flatMap { page.kind == .bullet($0) ? page.info : nil }, store: store) { target, reveal in
-                replaceWith(target, reveal: reveal)
-            })
-            .onAppear {
-                if entry.reveal != nil {
-                    nav.clearReveal(entry.id, in: slot.key)
-                }
-            }
-            // While typing or multi-selecting, hide the tab bar so bottom action controls sit cleanly.
-            .toolbar((page.isEditing || page.isSelecting) ? .hidden : .automatic, for: .tabBar)
-            .navigationBarBackButtonHidden(page.isSelecting)
-            .toolbar {
-                if page.isSelecting {
-                    ToolbarItem(placement: .topBarLeading) {
-                        let allSelected = !page.rows.isEmpty && page.selectedIDs.count == page.rows.count
-                        Button(allSelected
-                            ? NSLocalizedString("Deselect All", comment: "Multi-select toolbar button")
-                            : NSLocalizedString("Select All", comment: "Multi-select toolbar button")
-                        ) {
-                            if allSelected {
-                                page.selectedIDs = []
-                            } else {
-                                page.selectAll()
-                            }
-                        }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(NSLocalizedString("Done", comment: "Exits multi-select mode")) {
-                            page.exitSelection()
-                        }
-                        .fontWeight(.semibold)
-                    }
-                } else {
-                    if case .day(let day) = page.kind {
-                        ToolbarItemGroup(placement: .topBarLeading) {
-                            Button(NSLocalizedString("Previous Day", comment: "Journal toolbar button"), systemImage: "calendar.day.timeline.left") {
-                                nav.replace(at: slot.position, with: .day(LaunchMemory.day(day, offset: -1)), in: slot.key)
-                            }
-                            Button(NSLocalizedString("Next Day", comment: "Journal toolbar button"), systemImage: "calendar.day.timeline.right") {
-                                nav.replace(at: slot.position, with: .day(LaunchMemory.day(day, offset: 1)), in: slot.key)
-                            }
-                            if top {
-                                Button(NSLocalizedString("Choose Date…", comment: "Journal toolbar button to open calendar"), systemImage: "calendar") {
-                                    choosingDate.value = true
-                                }
-                            }
-                        }
-                    }
-                    if sizeClass == .compact && !top {
-                        ToolbarItem(placement: .principal) {
-                            InlineTitlePrincipal(
-                                title: title,
-                                subtitle: subtitle,
-                                info: page.root.flatMap { page.kind == .bullet($0) ? page.info : nil },
-                                store: store
-                            ) { target, reveal in
-                                replaceWith(target, reveal: reveal)
-                            }
-                        }
-                    }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        ForEach(shown, id: \.self) { action in
-                            toolbarActionView(for: action)
-                        }
-                        PageMenu(
-                            store: store,
-                            page: page,
-                            nav: nav,
-                            shownInToolbar: Set(shown),
-                            onUpLevel: upLevel,
-                            onChooseDate: { choosingDate.value = true },
-                            onImport: { importingDocument.value = true },
-                            onExport: { exportingDocument.value = true },
-                            onCustomizeToolbar: { customizingToolbar.value = true },
-                            onSettings: top && page.kind == .home ? slot.onSettings : nil
-                        ) { day in
-                            nav.replace(at: slot.position, with: .day(day), in: slot.key)
-                        }
-                    }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if page.isSelecting {
-                    SelectionActionBar(
-                        page: page,
-                        onMoveTo: { batchMoving.value = true },
-                        onMirrorTo: { batchMirroring.value = true }
-                    )
-                }
-            }
-            .sheet(isPresented: $batchMoving.value) {
-                BulletPickerSheet(store: store, mode: .moveTo(excluding: Array(page.selectedIDs))) { target in
-                    batchMoving.value = false
-                    if let target {
-                        page.moveSelected(to: target.id)
-                    }
-                }
-            }
-            .sheet(isPresented: $batchMirroring.value) {
-                BulletPickerSheet(store: store, mode: .mirrorTo) { target in
-                    batchMirroring.value = false
-                    if let target {
-                        page.mirrorSelected(to: target.id)
-                    }
-                }
-            }
-            .sheet(isPresented: $choosingDate.value) {
-                let currentDay: String? = if case .day(let day) = page.kind { day } else { nil }
-                CalendarPickerSheet(
-                    store: store,
-                    selectedDay: currentDay,
-                    onSelectDay: { date in
-                        let target = store.openJournalDay(date)
-                        choosingDate.value = false
-                        if case .day = page.kind {
-                            nav.replace(at: slot.position, with: target, in: slot.key)
-                        } else {
-                            nav.showDay(date)
-                        }
-                    },
-                    onSearchMentions: { date in
-                        choosingDate.value = false
-                        nav.showSearch("date:\(date)", from: slot.position)
-                    },
-                    onClose: {
-                        choosingDate.value = false
-                    }
-                )
-            }
-            .sheet(isPresented: $importingDocument.value) {
-                ImportDocumentPicker(
-                    store: store,
-                    resolveTargetParent: {
-                        if case .day(let day) = page.kind {
-                            if page.root == nil {
-                                _ = store.openJournalDay(day)
-                            }
-                            let resolved = (try? store.outline.journalDay(date: day)) ?? page.root
-                            return (resolved, title)
-                        }
-                        return (page.root, page.root == nil ? nil : title)
-                    },
-                    onDismiss: { importingDocument.value = false }
-                )
-            }
-            .sheet(isPresented: $exportingDocument.value) {
-                ExportSheet(
-                    store: store,
-                    pageRoot: page.root,
-                    pageTitle: title,
-                    onClose: { exportingDocument.value = false }
-                )
-            }
-            .sheet(isPresented: $customizingToolbar.value) {
-                ToolbarSettingsView(store: store, showsTwoPanes: UIDevice.current.userInterfaceIdiom == .pad) {
-                    customizingToolbar.value = false
-                }
-            }
-            .safeAreaInset(edge: .top) {
-                if let problem = store.problem {
-                    Text(problem).font(.footnote).foregroundStyle(Color(uiColor: FlowieTheme.danger)).padding(8)
-                } else if let notice = store.notice {
-                    Text(notice)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(Color(uiColor: FlowieTheme.accent))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color(uiColor: FlowieTheme.accentSoft)))
-                        .padding(.top, 4)
-                } else if store.fetchingFirst && (top || page.kind == .home) {
-                    // A new install of someone with a Mac: their outline is on its way.
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("Syncing your outline from iCloud…")
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(8)
-                }
-            }
-    }
-
-    @ViewBuilder
-    private func toolbarActionView(for action: ToolbarAction) -> some View {
-        switch action {
-        case .upLevel:
-            if case .bullet = page.kind, page.info != nil {
-                Button(NSLocalizedString("Up a Level", comment: "Navigation bar button that opens the page of the bullet above this one"), systemImage: "arrow.turn.left.up", action: upLevel)
-            }
-        case .star:
-            if let info = page.info {
-                Button(
-                    info.starred ? NSLocalizedString("Unstar", comment: "Menu item") : NSLocalizedString("Star", comment: "Menu item"),
-                    systemImage: info.starred ? "star.fill" : "star"
-                ) {
-                    store.setStarred(info.id, !info.starred)
-                }
-                .tint(info.starred ? .accentColor : nil)
-            }
-        case .readingMode:
-            Button(
-                store.readingMode
-                    ? NSLocalizedString("Turn Off Reading Mode", comment: "Navigation bar button shown while reading mode is on")
-                    : NSLocalizedString("Reading Mode", comment: "Page menu toggle: nothing can be edited while on"),
-                systemImage: store.readingMode ? "book.fill" : "book"
-            ) {
-                store.setReadingMode(!store.readingMode)
-            }
-            .tint(store.readingMode ? .accentColor : nil)
-        case .hideCompleted:
-            Button(
-                store.hideCompleted ? NSLocalizedString("Show Completed", comment: "Menu item") : NSLocalizedString("Hide Completed", comment: "Menu item"),
-                systemImage: store.hideCompleted ? "eye.slash" : "checklist"
-            ) {
-                store.setHideCompleted(!store.hideCompleted)
-            }
-            .tint(store.hideCompleted ? .accentColor : nil)
-        case .twoPanes:
-            if nav.wide && nav.canSplit {
-                Button(
-                    NSLocalizedString("Two Panes", comment: "Page menu toggle: the page before shows beside the current one (iPad landscape)"),
-                    systemImage: nav.singlePane ? "rectangle.split.2x1" : "rectangle.split.2x1.fill"
-                ) {
-                    withAnimation(.snappy) { nav.singlePane.toggle() }
-                }
-                .tint(!nav.singlePane ? .accentColor : nil)
-            }
-        case .copyLink:
-            if let id = page.root {
-                Button(NSLocalizedString("Copy Link", comment: "Menu item"), systemImage: "link") {
-                    if let link = store.link(id) { UIPasteboard.general.string = link }
-                }
-            }
-        case .fold:
-            if page.canFold {
-                FoldButton(page: page)
-            }
-        }
-    }
-}
-
-/// Breadcrumb menu items for a bullet's ancestors.
-private struct BreadcrumbItems: View {
-    let info: BulletView
-    let store: OutlineStore
-    let select: (PageRef, String) -> Void
-
-    var body: some View {
-        Button(NSLocalizedString("Home", comment: "Title of the outline's top page"), systemImage: "house") {
-            select(.home, info.path.first?.id ?? info.id)
-        }
-        ForEach(Array(info.path.enumerated()), id: \.element.id) { index, crumb in
-            Button(crumb.text.isEmpty ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text") : crumb.text, systemImage: "circle.fill") {
-                select(store.pageRef(bullet: crumb.id), index + 1 < info.path.count ? info.path[index + 1].id : info.id)
-            }
-        }
-    }
-}
-
-/// Compact inline navigation title that truncates instead of pushing trailing toolbar buttons into
-/// iOS 26's system overflow menu.
-private struct InlineTitlePrincipal: UIViewRepresentable {
-    let title: String
-    let subtitle: String?
-    let info: BulletView?
-    let store: OutlineStore
-    let select: (PageRef, String) -> Void
-
-    func makeUIView(context: Context) -> InlineTitleControl {
-        InlineTitleControl()
-    }
-
-    func updateUIView(_ view: InlineTitleControl, context: Context) {
-        view.configure(title: title, subtitle: subtitle, info: info, store: store, select: select)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: InlineTitleControl, context: Context) -> CGSize? {
-        let fitting = uiView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        let width = proposal.width.map { min($0, fitting.width) } ?? min(fitting.width, 200)
-        return CGSize(width: max(0, width), height: fitting.height)
-    }
-}
-
-/// UIKit title + subtitle + breadcrumb menu for `InlineTitlePrincipal` so UIKit compresses it
-/// cleanly between the back button and the trailing toolbar pill.
-private final class InlineTitleControl: UIButton {
-    private let titleLabelView = UILabel()
-    private let chevronView = UIImageView()
-    private let subtitleLabelView = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        clipsToBounds = true
-
-        titleLabelView.font = .preferredFont(forTextStyle: .headline)
-        titleLabelView.textColor = .label
-        titleLabelView.lineBreakMode = .byTruncatingTail
-        titleLabelView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let chevronConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-        chevronView.image = UIImage(systemName: "chevron.down", withConfiguration: chevronConfig)
-        chevronView.tintColor = .secondaryLabel
-        chevronView.setContentHuggingPriority(.required, for: .horizontal)
-        chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let topRow = UIStackView(arrangedSubviews: [titleLabelView, chevronView])
-        topRow.axis = .horizontal
-        topRow.alignment = .center
-        topRow.spacing = 4
-        topRow.isUserInteractionEnabled = false
-
-        subtitleLabelView.font = .preferredFont(forTextStyle: .caption1)
-        subtitleLabelView.textColor = .secondaryLabel
-        subtitleLabelView.lineBreakMode = .byTruncatingMiddle
-        subtitleLabelView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let stack = UIStackView(arrangedSubviews: [topRow, subtitleLabelView])
-        stack.axis = .vertical
-        stack.alignment = .leading
-        stack.spacing = 0
-        stack.isUserInteractionEnabled = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("not from a storyboard")
-    }
-
-    func configure(title: String, subtitle: String?, info: BulletView?, store: OutlineStore, select: @escaping (PageRef, String) -> Void) {
-        titleLabelView.text = title
-        subtitleLabelView.text = subtitle
-        subtitleLabelView.isHidden = subtitle == nil
-        chevronView.isHidden = info == nil
-        accessibilityLabel = [title, subtitle].compactMap { $0 }.joined(separator: ", ")
-
-        if let info {
-            var actions: [UIAction] = [
-                UIAction(
-                    title: NSLocalizedString("Home", comment: "Title of the outline's top page"),
-                    image: UIImage(systemName: "house")
-                ) { _ in
-                    select(.home, info.path.first?.id ?? info.id)
-                }
-            ]
-            for (index, crumb) in info.path.enumerated() {
-                let name = crumb.text.isEmpty
-                    ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
-                    : crumb.text
-                let reveal = index + 1 < info.path.count ? info.path[index + 1].id : info.id
-                actions.append(UIAction(title: name, image: UIImage(systemName: "circle.fill")) { _ in
-                    select(store.pageRef(bullet: crumb.id), reveal)
-                })
-            }
-            menu = UIMenu(children: actions)
-            showsMenuAsPrimaryAction = true
-        } else {
-            menu = nil
-            showsMenuAsPrimaryAction = false
-        }
-    }
-}
-
-/// The breadcrumbs of a bullet's page: its title is a menu of the pages above it, each shown in
-/// place in the same pane when chosen, its row there pointed out.
-private struct Breadcrumbs: ViewModifier {
-    let info: BulletView?
-    let store: OutlineStore
-    let select: (PageRef, String) -> Void
-
-    func body(content: Content) -> some View {
-        if let info {
-            content.toolbarTitleMenu {
-                BreadcrumbItems(info: info, store: store, select: select)
-            }
-        } else {
-            content
-        }
-    }
-}
-
-/// `navigationSubtitle`, when there is one.
-private struct Subtitle: ViewModifier {
-    let text: String?
-
-    func body(content: Content) -> some View {
-        if let text {
-            content.navigationSubtitle(text)
-        } else {
-            content
-        }
-    }
-}
-
-/// Fold the whole page, beside its "…" menu: each tap goes to the next of Collapse All, Show 2
-/// Levels and (when the page goes deeper than two levels) Expand All, the symbol showing the
-/// state the page is in (a neutral one once rows were folded by hand, the next tap collapsing
-/// all). Works in reading mode.
-struct FoldButton: View {
-    @ObservedObject var page: PageModel
-
-    var body: some View {
-        let next = FoldLevel.after(page.foldState, deep: page.hasDeepLevels)
-        Button {
-            page.fold(to: next)
-        } label: {
-            Label(NSLocalizedString("Fold", comment: "Navigation bar button that folds the page a step further each tap"), systemImage: page.foldState?.symbol ?? FoldLevel.neutralSymbol)
-        }
-        .accessibilityValue(page.foldState?.title ?? "")
-        .accessibilityHint(next.title)
-    }
-}
-
-/// A page's "…" menu, at its top right: actions not pinned to the toolbar, submenus for folding
-/// and view options, and "Customize Toolbar…" to pick which buttons stay beside "…".
-struct PageMenu: View {
-    @ObservedObject var store: OutlineStore
-    @ObservedObject var page: PageModel
-    @ObservedObject var nav: Navigation
-    let shownInToolbar: Set<ToolbarAction>
-    let onUpLevel: () -> Void
-    let onChooseDate: () -> Void
-    let onImport: () -> Void
-    let onExport: () -> Void
-    let onCustomizeToolbar: () -> Void
-    let onSettings: (() -> Void)?
-    let showDay: (String) -> Void
-
-    var body: some View {
-        Menu {
-            if case .bullet = page.kind, page.info != nil, !shownInToolbar.contains(.upLevel) {
-                Button(NSLocalizedString("Up a Level", comment: "Navigation bar button that opens the page of the bullet above this one"), systemImage: "arrow.turn.left.up", action: onUpLevel)
-            }
-            if let info = page.info, !shownInToolbar.contains(.star) {
-                Button(
-                    info.starred ? NSLocalizedString("Unstar", comment: "Menu item") : NSLocalizedString("Star", comment: "Menu item"),
-                    systemImage: info.starred ? "star.slash" : "star"
-                ) {
-                    store.setStarred(info.id, !info.starred)
-                }
-            }
-            if let id = page.root, !shownInToolbar.contains(.copyLink) {
-                Button(NSLocalizedString("Copy Link", comment: "Menu item"), systemImage: "link") {
-                    if let link = store.link(id) { UIPasteboard.general.string = link }
-                }
-            }
-            if case .day(let day) = page.kind, day != LaunchMemory.today {
-                Button(NSLocalizedString("Go to Today", comment: "Menu item"), systemImage: "sun.max") {
-                    showDay(LaunchMemory.today)
-                }
-            }
-            Button(NSLocalizedString("Choose Date…", comment: "Menu item to open the calendar date picker"), systemImage: "calendar", action: onChooseDate)
-            if !store.readingMode {
-                if !page.rows.isEmpty {
-                    Button(NSLocalizedString("Select Bullets", comment: "Page menu item: enter multi-select mode"), systemImage: "checkmark.circle") {
-                        page.enterSelection()
-                    }
-                }
-                Button(NSLocalizedString("Insert Image…", comment: "Page menu item: insert an image on this page"), systemImage: "photo.badge.plus") {
-                    page.onPickImage?()
-                }
-            }
-            if page.canFold {
-                Menu(NSLocalizedString("Folding", comment: "Submenu in the page … menu for folding levels"), systemImage: "list.bullet.indent") {
-                    ForEach(FoldLevel.available(deep: page.hasDeepLevels), id: \.self) { level in
-                        Button {
-                            page.fold(to: level)
-                        } label: {
-                            Label(level.title, systemImage: page.foldState == level ? "checkmark" : level.symbol)
-                        }
-                    }
-                }
-            }
-            Menu(NSLocalizedString("View Options", comment: "Submenu in the page … menu for reading mode, completed rows and panes"), systemImage: "eyeglasses") {
-                Toggle(isOn: Binding(get: { store.readingMode }, set: { store.setReadingMode($0) })) {
-                    Label(NSLocalizedString("Reading Mode", comment: "Page menu toggle: nothing can be edited while on"), systemImage: store.readingMode ? "book.fill" : "book")
-                }
-                Toggle(isOn: Binding(get: { store.hideCompleted }, set: { store.setHideCompleted($0) })) {
-                    Label(NSLocalizedString("Hide Completed", comment: "Menu item"), systemImage: store.hideCompleted ? "eye.slash" : "checklist")
-                }
-                if nav.wide && nav.canSplit {
-                    // Landscape only: portrait has one pane anyway.
-                    Toggle(isOn: Binding(get: { !nav.singlePane }, set: { two in withAnimation(.snappy) { nav.singlePane = !two } })) {
-                        Label(NSLocalizedString("Two Panes", comment: "Page menu toggle: the page before shows beside the current one (iPad landscape)"), systemImage: nav.singlePane ? "rectangle.split.2x1" : "rectangle.split.2x1.fill")
-                    }
-                }
-            }
-            Divider()
-            if !store.readingMode {
-                Button(NSLocalizedString("Import…", comment: "Page menu item: import Markdown, Plain Text, OPML, or Flowie package"), systemImage: "square.and.arrow.down", action: onImport)
-            }
-            Button(NSLocalizedString("Export / Share…", comment: "Page menu item: export or share current page or outline"), systemImage: "square.and.arrow.up", action: onExport)
-            Divider()
-            Button(NSLocalizedString("Customize Toolbar…", comment: "Page menu item: opens a sheet to pick top-right toolbar buttons"), systemImage: "slider.horizontal.3", action: onCustomizeToolbar)
-            if let onSettings {
-                Button(NSLocalizedString("Settings", comment: "Opens the settings sheet"), systemImage: "gearshape", action: onSettings)
-            }
-        } label: {
-            Label(NSLocalizedString("More", comment: "The page menu's button"), systemImage: "ellipsis")
-        }
-    }
-}
-
-/// Floating bottom pill bar for multi-select batch operations.
-private struct SelectionActionBar: View {
-    @ObservedObject var page: PageModel
-    let onMoveTo: () -> Void
-    let onMirrorTo: () -> Void
-
-    var body: some View {
-        let empty = page.selectedIDs.isEmpty
-        HStack(spacing: 4) {
-            actionButton(NSLocalizedString("Complete", comment: "Batch action"), "checkmark.circle", disabled: empty) {
-                page.completeSelected()
-            }
-            actionButton(NSLocalizedString("Outdent", comment: "Batch action"), "decrease.indent", disabled: empty) {
-                page.outdentSelected()
-            }
-            actionButton(NSLocalizedString("Indent", comment: "Batch action"), "increase.indent", disabled: empty) {
-                page.indentSelected()
-            }
-            actionButton(NSLocalizedString("Move To…", comment: "Batch action"), "arrow.turn.down.right", disabled: empty, action: onMoveTo)
-
-            Menu {
-                Button(NSLocalizedString("Move Up", comment: "Batch action"), systemImage: "arrow.up") {
-                    page.moveUpSelected()
-                }
-                Button(NSLocalizedString("Move Down", comment: "Batch action"), systemImage: "arrow.down") {
-                    page.moveDownSelected()
-                }
-                Button(NSLocalizedString("Duplicate", comment: "Batch action"), systemImage: "plus.square.on.square") {
-                    page.duplicateSelected()
-                }
-                Button(NSLocalizedString("Mirror To…", comment: "Batch action"), systemImage: "square.on.square", action: onMirrorTo)
-                Menu(NSLocalizedString("Block Type", comment: "Batch submenu for block kinds"), systemImage: "square.grid.2x2") {
-                    ForEach(BlockKindOption.allCases, id: \.self) { opt in
-                        Button(opt.title, systemImage: opt.symbol) {
-                            page.setKindSelected(opt.rawValue)
-                        }
-                    }
-                }
-                Menu(NSLocalizedString("Text Color", comment: "Batch submenu for semantic text colors"), systemImage: "paintpalette") {
-                    ForEach(Array(TextColorOption.allCases.enumerated()), id: \.offset) { _, opt in
-                        Button {
-                            page.setColorSelected(opt.colorIndex)
-                        } label: {
-                            if let swatch = opt.swatchImage {
-                                Label {
-                                    Text(opt.title)
-                                } icon: {
-                                    Image(uiImage: swatch)
-                                }
-                            } else {
-                                Label(opt.title, systemImage: "circle.slash")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(empty ? Color(uiColor: FlowieTheme.faint) : Color(uiColor: FlowieTheme.text))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .disabled(empty)
-            .accessibilityLabel(NSLocalizedString("More Actions", comment: "Batch actions overflow menu"))
-
-            Button(role: .destructive) {
-                page.deleteSelected()
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(empty ? Color(uiColor: FlowieTheme.faint) : Color(uiColor: FlowieTheme.danger))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .disabled(empty)
-            .accessibilityLabel(NSLocalizedString("Delete", comment: "Batch delete action"))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .frame(maxWidth: 420)
-        .background(
-            Capsule()
-                .fill(Color(uiColor: FlowieTheme.surface))
-                .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
-        )
-        .overlay(
-            Capsule()
-                .strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1)
-        )
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-    }
-
-    private func actionButton(_ label: String, _ symbol: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(disabled ? Color(uiColor: FlowieTheme.faint) : Color(uiColor: FlowieTheme.text))
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .accessibilityLabel(label)
-    }
-}
-
-/// Half-height card opened from "…" → Customize Toolbar…: two inset-grouped sections separated by
-/// a real group gap; drag buttons between sections or reorder within a section to set priority.
-struct ToolbarSettingsView: View {
-    @ObservedObject var store: OutlineStore
-    let showsTwoPanes: Bool
-    let close: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            ToolbarReorderList(store: store, showsTwoPanes: showsTwoPanes)
-                .navigationTitle(NSLocalizedString("Customize Toolbar", comment: "Title of the Customize Toolbar sheet"))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(NSLocalizedString("Done", comment: "Closes the settings sheet"), systemImage: "checkmark", action: close)
-                    }
-                }
-        }
-        .presentationDetents([.fraction(0.75), .large])
-        .presentationDragIndicator(.visible)
-    }
-}
-
-/// UIKit inset-grouped table for `ToolbarSettingsView`: unlike SwiftUI `List.onMove`, `UITableView`
-/// natively drags rows across separate rounded sections (toolbar vs. "…" menu) with live animation.
-/// Wrapped in `UITableViewController` so UIKit manages navigation-bar safe areas and sticky headers.
-private struct ToolbarReorderList: UIViewControllerRepresentable {
-    @ObservedObject var store: OutlineStore
-    let showsTwoPanes: Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(store: store, showsTwoPanes: showsTwoPanes)
-    }
-
-    func makeUIViewController(context: Context) -> UITableViewController {
-        let controller = UITableViewController(style: .insetGrouped)
-        let table = controller.tableView!
-        table.dataSource = context.coordinator
-        table.delegate = context.coordinator
-        table.isEditing = true
-        table.allowsSelectionDuringEditing = true
-        table.register(UITableViewCell.self, forCellReuseIdentifier: "Action")
-        table.register(UITableViewCell.self, forCellReuseIdentifier: "Placeholder")
-        table.register(UITableViewCell.self, forCellReuseIdentifier: "Reset")
-        context.coordinator.sync(from: store, tableView: table, force: true)
-        return controller
-    }
-
-    func updateUIViewController(_ controller: UITableViewController, context: Context) {
-        context.coordinator.showsTwoPanes = showsTwoPanes
-        context.coordinator.sync(from: store, tableView: controller.tableView, force: false)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
-        let store: OutlineStore
-        var showsTwoPanes: Bool
-        var pinned: [ToolbarAction] = []
-        var menu: [ToolbarAction] = []
-        var customized = false
-        var isMoving = false
-
-        init(store: OutlineStore, showsTwoPanes: Bool) {
-            self.store = store
-            self.showsTwoPanes = showsTwoPanes
-        }
-
-        func sync(from store: OutlineStore, tableView: UITableView, force: Bool) {
-            guard !isMoving else { return }
-            let nextPinned = store.toolbarActions.filter { showsTwoPanes || $0 != .twoPanes }
-            let nextMenu = store.toolbarMenuActions.filter { showsTwoPanes || $0 != .twoPanes }
-            let nextCustomized = store.isToolbarCustomized
-            guard force || nextPinned != pinned || nextMenu != menu || nextCustomized != customized else { return }
-            pinned = nextPinned
-            menu = nextMenu
-            customized = nextCustomized
-            tableView.reloadData()
-        }
-
-        private func save() {
-            var fullPinned = pinned
-            var fullMenu = menu
-            if !showsTwoPanes {
-                if store.toolbarActions.contains(.twoPanes) {
-                    fullPinned.append(.twoPanes)
-                } else {
-                    fullMenu.append(.twoPanes)
-                }
-            }
-            isMoving = true
-            store.setToolbarOrder(pinned: fullPinned, menu: fullMenu)
-            customized = store.isToolbarCustomized
-            isMoving = false
-        }
-
-        func numberOfSections(in tableView: UITableView) -> Int {
-            customized ? 3 : 2
-        }
-
-        func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-            switch section {
-            case 0: max(1, pinned.count)
-            case 1: max(1, menu.count)
-            default: 1
-            }
-        }
-
-        func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-            switch section {
-            case 0: NSLocalizedString("Top-Right Toolbar", comment: "Section header in Customize Toolbar sheet")
-            case 1: NSLocalizedString("Always in … Menu", comment: "Section header in Customize Toolbar sheet: items here stay in the … menu")
-            default: nil
-            }
-        }
-
-        func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-            guard section == 1 else { return nil }
-            return NSLocalizedString("Drag to reorder. Buttons in the top section appear in the toolbar in priority order as space allows.", comment: "Footer in Customize Toolbar sheet")
-        }
-
-        func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-            if indexPath.section == 2 {
-                let cell = tableView.dequeueReusableCell(withIdentifier: "Reset", for: indexPath)
-                var config = cell.defaultContentConfiguration()
-                config.text = NSLocalizedString("Reset to Default", comment: "Customize Toolbar sheet button")
-                config.textProperties.color = tableView.tintColor
-                cell.contentConfiguration = config
-                return cell
-            }
-            let actions = indexPath.section == 0 ? pinned : menu
-            if actions.isEmpty {
-                let cell = tableView.dequeueReusableCell(withIdentifier: "Placeholder", for: indexPath)
-                var config = cell.defaultContentConfiguration()
-                config.text = NSLocalizedString("Drag buttons here", comment: "Placeholder when a Customize Toolbar section is empty")
-                config.textProperties.color = .secondaryLabel
-                cell.contentConfiguration = config
-                cell.selectionStyle = .none
-                return cell
-            }
-            let action = actions[indexPath.row]
-            let cell = tableView.dequeueReusableCell(withIdentifier: "Action", for: indexPath)
-            var config = cell.defaultContentConfiguration()
-            config.text = action.title
-            config.image = UIImage(systemName: action.symbol)
-            config.imageProperties.tintColor = tableView.tintColor
-            cell.contentConfiguration = config
-            cell.showsReorderControl = true
-            cell.selectionStyle = .none
-            return cell
-        }
-
-        func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
-            .none
-        }
-
-        func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
-            false
-        }
-
-        func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
-            switch indexPath.section {
-            case 0: !pinned.isEmpty
-            case 1: !menu.isEmpty
-            default: false
-            }
-        }
-
-        func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposed: IndexPath) -> IndexPath {
-            if proposed.section >= 2 {
-                return IndexPath(row: menu.count, section: 1)
-            }
-            if proposed.section == 0 && pinned.isEmpty {
-                return IndexPath(row: 0, section: 0)
-            }
-            if proposed.section == 1 && menu.isEmpty {
-                return IndexPath(row: 0, section: 1)
-            }
-            if proposed.section == 0 && sourceIndexPath.section == 0 && proposed.row >= pinned.count {
-                return IndexPath(row: max(0, pinned.count - 1), section: 0)
-            }
-            if proposed.section == 1 && sourceIndexPath.section == 1 && proposed.row >= menu.count {
-                return IndexPath(row: max(0, menu.count - 1), section: 1)
-            }
-            return proposed
-        }
-
-        func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
-            let wasPinnedEmpty = pinned.isEmpty
-            let wasMenuEmpty = menu.isEmpty
-            let wasCustomized = customized
-            let moved = sourceIndexPath.section == 0
-                ? pinned.remove(at: sourceIndexPath.row)
-                : menu.remove(at: sourceIndexPath.row)
-            let destRow: Int
-            if destinationIndexPath.section == 0 {
-                destRow = min(destinationIndexPath.row, pinned.count)
-                pinned.insert(moved, at: destRow)
-            } else {
-                destRow = min(destinationIndexPath.row, menu.count)
-                menu.insert(moved, at: destRow)
-            }
-            save()
-            // Reconcile placeholder rows and Reset section with targeted batch updates (avoid
-            // `reloadData()` during the drop animation, which leaves moved cells overlapping).
-            let needsUpdates = (sourceIndexPath.section != destinationIndexPath.section &&
-                (pinned.isEmpty || menu.isEmpty || wasPinnedEmpty || wasMenuEmpty)) ||
-                customized != wasCustomized
-            if needsUpdates {
-                tableView.performBatchUpdates {
-                    if sourceIndexPath.section != destinationIndexPath.section {
-                        if sourceIndexPath.section == 0 && pinned.isEmpty {
-                            tableView.insertRows(at: [IndexPath(row: 0, section: 0)], with: .fade)
-                        } else if sourceIndexPath.section == 1 && menu.isEmpty {
-                            tableView.insertRows(at: [IndexPath(row: 0, section: 1)], with: .fade)
-                        }
-                        if destinationIndexPath.section == 0 && wasPinnedEmpty {
-                            tableView.deleteRows(at: [IndexPath(row: destRow == 0 ? 1 : 0, section: 0)], with: .fade)
-                        } else if destinationIndexPath.section == 1 && wasMenuEmpty {
-                            tableView.deleteRows(at: [IndexPath(row: destRow == 0 ? 1 : 0, section: 1)], with: .fade)
-                        }
-                    }
-                    if customized != wasCustomized {
-                        if customized {
-                            tableView.insertSections(IndexSet(integer: 2), with: .fade)
-                        } else {
-                            tableView.deleteSections(IndexSet(integer: 2), with: .fade)
-                        }
-                    }
-                }
-            }
-        }
-
-        func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-            tableView.deselectRow(at: indexPath, animated: true)
-            guard indexPath.section == 2 else { return }
-            store.resetToolbar()
-        }
-    }
-}
-
-/// What the journal's days are called.
-enum DayNames {
-    static func title(_ day: String) -> String {
-        let today = LaunchMemory.today
-        switch day {
-        case today: return NSLocalizedString("Today", comment: "Title of today's journal page")
-        case LaunchMemory.day(today, offset: -1): return NSLocalizedString("Yesterday", comment: "Title of yesterday's journal page")
-        case LaunchMemory.day(today, offset: 1): return NSLocalizedString("Tomorrow", comment: "Title of tomorrow's journal page")
-        default:
-            guard let date = LaunchMemory.date(of: day) else { return day }
-            return date.formatted(.dateTime.month(.abbreviated).day().weekday(.abbreviated))
-        }
-    }
-
-    static func subtitle(_ day: String) -> String? {
-        guard let date = LaunchMemory.date(of: day) else { return nil }
-        return date.formatted(date: .complete, time: .omitted)
-    }
-}
-
-// MARK: Lists
-
-/// A bullet in a list: its text and the path to it.
 struct BulletLine: View {
     let bullet: BulletView
 
@@ -2011,144 +1627,13 @@ struct BulletLine: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: bullet.title)
                 .strikethrough(bullet.completed)
-                .foregroundStyle(bullet.completed ? .secondary : .primary)
+                .foregroundStyle(bullet.completed ? Color(uiColor: FlowieTheme.faint) : Color(uiColor: FlowieTheme.text))
                 .lineLimit(2)
             Text(verbatim: bullet.pathLine())
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(uiColor: FlowieTheme.muted))
                 .lineLimit(1)
                 .truncationMode(.middle)
-        }
-    }
-}
-
-/// The Stars tab: the starred bullets; tapping one opens its page.
-struct StarsScreen: View {
-    @ObservedObject var store: OutlineStore
-    @ObservedObject var nav: Navigation
-    let slot: PaneSlot
-
-    var body: some View {
-        let stars = store.starred()
-        Group {
-            if stars.isEmpty {
-                ContentUnavailableView(
-                    NSLocalizedString("No Stars Yet", comment: "Stars tab when empty"),
-                    systemImage: "star",
-                    description: Text("Star a page from its … menu, or hold a bullet to star it.")
-                )
-            } else {
-                List {
-                    ForEach(stars, id: \.id) { bullet in
-                        Button {
-                            nav.open(PageEntry(.bullet(bullet.id), opener: bullet.id), from: slot.position, in: slot.key)
-                        } label: {
-                            BulletLine(bullet: bullet)
-                        }
-                        .foregroundStyle(.primary)
-                        // The left pane: the star that opened the right one.
-                        .listRowBackground(slot.highlight == bullet.id ? Color.accentColor.opacity(0.15) : nil)
-                        // Sideways swipes go back and forward: Unstar is
-                        // in the menu held open.
-                        .contextMenu {
-                            Button(NSLocalizedString("Unstar", comment: "Menu item"), systemImage: "star.slash") {
-                                store.setStarred(bullet.id, false)
-                            }
-                        }
-                    }
-                }
-                .listStyle(.plain)
-            }
-        }
-        .navigationTitle(NSLocalizedString("Stars", comment: "Title of the Stars tab"))
-        .navigationBarTitleDisplayMode(.large)
-    }
-}
-
-/// The Search tab: search with the desktop's filter syntax; tapping a result opens the page
-/// it is on, pointing it out.
-struct SearchScreen: View {
-    @ObservedObject var store: OutlineStore
-    @ObservedObject var nav: Navigation
-    let slot: PaneSlot
-    @StateObject private var query: Local<String>
-    @FocusState private var fieldFocused: Bool
-
-    init(store: OutlineStore, nav: Navigation, slot: PaneSlot, query: String) {
-        self.store = store
-        self.nav = nav
-        self.slot = slot
-        _query = StateObject(wrappedValue: Local(query))
-    }
-
-    /// Filters to start from: what to type, and what it finds.
-    private let filters: [(String, String)] = [
-        ("#", NSLocalizedString("#tag: bullets with a tag", comment: "Search filter help")),
-        ("is:open ", NSLocalizedString("is:open: not completed", comment: "Search filter help")),
-        ("is:done ", NSLocalizedString("is:done: completed", comment: "Search filter help")),
-        ("has:note ", NSLocalizedString("has:note: with a note", comment: "Search filter help")),
-        ("date:today ", NSLocalizedString("date:today: mentioning today’s date", comment: "Search filter help")),
-        ("changed:7d ", NSLocalizedString("changed:7d: changed in the last 7 days", comment: "Search filter help")),
-        ("-", NSLocalizedString("-word: without a word", comment: "Search filter help")),
-        ("\"", NSLocalizedString("\"a phrase\": the words together", comment: "Search filter help")),
-    ]
-
-    var body: some View {
-        let text = query.value.trimmingCharacters(in: .whitespaces)
-        let hits = text.isEmpty ? [] : store.search(query.value)
-        List {
-            if text.isEmpty {
-                Section(NSLocalizedString("Filters", comment: "Search: heading of the filter list")) {
-                    ForEach(filters, id: \.0) { insert, help in
-                        Button {
-                            query.value += (query.value.isEmpty || query.value.hasSuffix(" ") ? "" : " ") + insert
-                        } label: {
-                            Text(verbatim: help).foregroundStyle(.primary)
-                        }
-                    }
-                }
-            } else {
-                ForEach(hits, id: \.id) { bullet in
-                    Button {
-                        // The search can stay in the left pane. Release its keyboard even then.
-                        fieldFocused = false
-                        nav.open(PageEntry(bullet.path.last.map { .bullet($0.id) } ?? .home, opener: bullet.id, reveal: bullet.id), from: slot.position, in: slot.key)
-                    } label: {
-                        BulletLine(bullet: bullet)
-                    }
-                    .foregroundStyle(.primary)
-                    .listRowBackground(slot.highlight == bullet.id ? Color.accentColor.opacity(0.15) : nil)
-                }
-            }
-        }
-        .listStyle(.plain)
-        .overlay {
-            if !text.isEmpty && hits.isEmpty {
-                ContentUnavailableView.search(text: text)
-            }
-        }
-        .navigationTitle(NSLocalizedString("Search", comment: "Title of the Search tab"))
-        // Always shown: on the tab view, the search tab didn't turn the tab bar into a search
-        // field (iOS 27.2 Simulator), and the field stayed hidden.
-        .searchable(text: $query.value, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Search or filter"))
-        .searchFocused($fieldFocused)
-        .searchPresentationToolbarBehavior(.avoidHidingContent)
-        .onSubmit(of: .search) { fieldFocused = false }
-        .scrollDismissesKeyboard(.interactively)
-        .toolbar {
-            if fieldFocused {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(NSLocalizedString("Hide Keyboard", comment: "Dismisses the search keyboard"), systemImage: "keyboard.chevron.compact.down") {
-                        fieldFocused = false
-                    }
-                }
-            }
-        }
-        .autocorrectionDisabled()
-        .textInputAutocapitalization(.never)
-        // The history keeps what was searched for, to come back to.
-        .onChange(of: query.value) { _, value in
-            nav.replace(at: slot.position, with: .search(value), in: slot.key)
         }
     }
 }
@@ -2227,7 +1712,8 @@ public struct BulletPickerSheet: View {
                     } label: {
                         Label(NSLocalizedString("Home", comment: "Title of the outline's top page"), systemImage: "house")
                     }
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                    .listRowBackground(Color.clear)
                 }
                 ForEach(bullets, id: \.id) { bullet in
                     Button {
@@ -2235,10 +1721,13 @@ public struct BulletPickerSheet: View {
                     } label: {
                         BulletLine(bullet: bullet)
                     }
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                    .listRowBackground(Color.clear)
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
             .overlay {
                 if !showsHome && bullets.isEmpty {
                     ContentUnavailableView.search(text: query.value)
@@ -2256,12 +1745,35 @@ public struct BulletPickerSheet: View {
             }
         }
         .tint(Color(uiColor: FlowieTheme.accent))
+        .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
+        .presentationBackground(Color(uiColor: FlowieTheme.bg))
     }
 }
 
-// MARK: Settings
+// MARK: - Settings & Recently Deleted
 
-/// Settings, in a sheet from Home: sync, Recently Deleted, appearance, about.
+struct RecentlyDeletedSheet: View {
+    @ObservedObject var store: OutlineStore
+    let close: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            RecentlyDeletedView(store: store)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(NSLocalizedString("Done", comment: "Closes a sheet"), systemImage: "checkmark", action: close)
+                    }
+                }
+        }
+        .tint(Color(uiColor: FlowieTheme.accent))
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
+        .presentationBackground(Color(uiColor: FlowieTheme.bg))
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var store: OutlineStore
     let showsSelfHosted: Bool
@@ -2275,7 +1787,6 @@ struct SettingsView: View {
         return "\(short) (\(build))"
     }
 
-    /// iCloud sync's state, in a few words.
     private var iCloudStatus: String {
         switch store.iCloud {
         case .off: return NSLocalizedString("Off", comment: "iCloud sync status")
@@ -2293,7 +1804,6 @@ struct SettingsView: View {
         }
     }
 
-    /// What iCloud sync's state means, and what to do about it.
     private var iCloudFooter: String {
         switch store.iCloud {
         case .off:
@@ -2330,13 +1840,15 @@ struct SettingsView: View {
             Form {
                 Section {
                     LabeledContent(NSLocalizedString("iCloud Sync", comment: "Settings row")) {
-                        Text(iCloudStatus).foregroundStyle(.secondary)
+                        Text(iCloudStatus).foregroundStyle(Color(uiColor: FlowieTheme.muted))
                     }
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     if showsSelfHosted {
                         NavigationLink(NSLocalizedString("Self-Hosted Server", comment: "Settings row")) {
                             SyncSettingsView(store: store)
                                 .navigationTitle(NSLocalizedString("Self-Hosted Server", comment: "Settings row"))
                         }
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     }
                 } header: {
                     Text("Sync")
@@ -2354,6 +1866,7 @@ struct SettingsView: View {
                     } label: {
                         Label(NSLocalizedString("Recently Deleted", comment: "Settings row"), systemImage: "trash")
                     }
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
                 Section(NSLocalizedString("Appearance", comment: "Settings section")) {
                     Picker(NSLocalizedString("Appearance", comment: "Settings section"), selection: $appearance) {
@@ -2363,18 +1876,27 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
                 Section(NSLocalizedString("About", comment: "Settings section")) {
                     LabeledContent(NSLocalizedString("Version", comment: "Settings row"), value: version)
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     Link(NSLocalizedString("Website", comment: "Settings row"), destination: URL(string: "https://wesleyel.github.io/flowie/")!)
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     Link(NSLocalizedString("Support", comment: "Settings row"), destination: URL(string: "https://wesleyel.github.io/flowie/#support")!)
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     Link(NSLocalizedString("Privacy Policy", comment: "Settings row"), destination: URL(string: "https://wesleyel.github.io/flowie/privacy.html")!)
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     Link(NSLocalizedString("Terms of Use", comment: "Settings row"), destination: URL(string: "https://wesleyel.github.io/flowie/terms.html")!)
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     NavigationLink(NSLocalizedString("Open-Source Notices", comment: "Settings row")) {
                         ThirdPartyNoticesView()
                     }
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
             .navigationTitle(NSLocalizedString("Settings", comment: "Opens the settings sheet"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2383,15 +1905,17 @@ struct SettingsView: View {
                 }
             }
         }
+        .tint(Color(uiColor: FlowieTheme.accent))
+        .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
+        .presentationBackground(Color(uiColor: FlowieTheme.bg))
     }
 }
 
-/// Recently Deleted: what is in the Trash, to restore. Nothing is deleted for good from
-/// here: entries go by themselves after 30 days.
 struct RecentlyDeletedView: View {
     @ObservedObject var store: OutlineStore
 
     var body: some View {
+        let _ = store.revision
         let entries = store.trashed()
         List {
             Section {
@@ -2400,24 +1924,25 @@ struct RecentlyDeletedView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: entry.text.trimmingCharacters(in: .whitespaces).isEmpty
                                 ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text") : entry.text)
+                                .foregroundStyle(Color(uiColor: FlowieTheme.text))
                                 .lineLimit(2)
                             Text(verbatim: detail(entry))
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color(uiColor: FlowieTheme.muted))
                         }
                         Spacer()
                         Button(NSLocalizedString("Restore", comment: "Brings back a deleted bullet")) {
                             store.restore(entry.id)
                         }
                         .buttonStyle(.borderless)
-                        // Reading mode: nothing is edited, restoring included.
                         .disabled(store.readingMode)
                     }
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     .swipeActions {
                         Button(NSLocalizedString("Restore", comment: "Brings back a deleted bullet"), systemImage: "arrow.uturn.backward") {
                             store.restore(entry.id)
                         }
-                        .tint(.accentColor)
+                        .tint(Color(uiColor: FlowieTheme.accent))
                         .disabled(store.readingMode)
                     }
                 }
@@ -2425,6 +1950,8 @@ struct RecentlyDeletedView: View {
                 Text("Deleted bullets are kept for 30 days.")
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
         .overlay {
             if entries.isEmpty {
                 ContentUnavailableView(NSLocalizedString("Nothing Deleted", comment: "Recently Deleted when empty"), systemImage: "trash")

@@ -23,8 +23,8 @@ large_enum_variant = "allow"
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
 gpui_web = { package = "gpui-pre-web", version = "=0.3.14", default-features = false }
-ratex-parser = "0.1.16"
-ratex-layout = "0.1.16"
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-layout = { version = "0.1.16", default-features = false }
 ratex-types = "0.1.16"
 ratex-katex-fonts = "0.1.16"
 flowie-core = { path = "crates/flowie-core" }

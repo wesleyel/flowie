@@ -22,6 +22,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Bulk fold and active search edits**: folds and unfolds hundreds of thousands of items without cloning node records and updates active search results incrementally when inserting, indenting, or deleting bullets.
 - **Inline completion**: caches tag, mention, and page-title completion indices incrementally so `#`, `@`, and `[[` menus open without rescanning large outlines on every keystroke.
 - **Tag and date pills**: `#tags`, `@mentions`, and ISO dates (`YYYY-MM-DD`) render with rounded pill backgrounds without shifting character widths when editing, and past dates on open to-dos highlight as overdue.
+- **Cursor-aware math folding**: formulas (`$…$` and `$$…$$`) stay typeset while editing the rest of a bullet and expand to raw LaTeX only when the cursor or selection touches them, replacing the separate preview bar below the bullet.
 
 ### Fixed
 

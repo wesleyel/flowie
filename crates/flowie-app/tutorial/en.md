@@ -90,7 +90,7 @@
       - Inline math with `$…$` or {{key:math}}: $e^{i\pi}+1=0$
       - Display math with `$$…$$`
         - $$\int_0^1 x^2\,dx=\frac{1}{3}$$
-      - [ ] Click a formula to edit it — a live preview shows under the line
+      - [ ] Click a formula or move the cursor onto it to edit its LaTeX; move away to render it again
       - Prices like $5 and $6 stay plain text
     - ## Images {{collapsed}}
       - Paste an image, drop one on a bullet or use {{key:insert-image}}; the bullet's text is its caption

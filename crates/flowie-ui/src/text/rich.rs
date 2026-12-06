@@ -3,12 +3,16 @@
 //! caret/selection (internal `flowie:` links always stay folded).
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use flowie_core::markup::{self, Kind};
 use flowie_core::search::find_highlights;
+use flowie_math::MathLayout;
 use gpui::{Font, FontStyle, FontWeight, Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle};
 
 use crate::ui::theme::Theme;
+
+pub const MATH_SCALE: f32 = 1.1;
 
 #[derive(Clone, Debug)]
 pub enum Click {
@@ -37,6 +41,8 @@ pub enum Piece {
     Math {
         source: SharedString,
         display: bool,
+        raw_range: Range<usize>,
+        layout: Option<Arc<MathLayout>>,
     },
 }
 
@@ -161,6 +167,7 @@ fn span_active(range: &Range<usize>, sel: &Range<usize>) -> bool {
     sel.start <= range.end && range.start <= sel.end
 }
 
+#[derive(Clone, Copy)]
 enum FoldMode<'a> {
     ExpandAll,
     FoldAll,
@@ -169,19 +176,30 @@ enum FoldMode<'a> {
 
 /// Which syntax an edit-mode view hides, from one parse.
 struct Folding {
-    /// Hidden raw ranges, sorted and disjoint (each exactly one marker run).
+    /// Hidden raw ranges, sorted and disjoint (markers and folded math formulas).
     hidden: Vec<Range<usize>>,
     /// Each internal link's raw range and its label's raw range.
     internal_links: Vec<(Range<usize>, Range<usize>)>,
-    /// External links currently folded (raw ranges).
+    /// External links and math formulas currently folded (raw ranges), skipped by word motion.
     folded_links: Vec<Range<usize>>,
+    /// Folded math formulas (raw ranges), counted as one column by vertical motion.
+    folded_math: Vec<Range<usize>>,
+    /// Pre-queried layouts for folded math formulas, keyed by raw start offset.
+    math_layouts: Vec<(usize, Arc<MathLayout>)>,
     /// Style markers longer than one character (`**`, `{red}`, `{/}`).
     tokens: Vec<Range<usize>>,
 }
 
 impl Folding {
-    fn new(spans: &[markup::Span], mode: FoldMode<'_>) -> Folding {
-        let mut f = Folding { hidden: Vec::new(), internal_links: Vec::new(), folded_links: Vec::new(), tokens: Vec::new() };
+    fn new(raw: &str, spans: &[markup::Span], mode: FoldMode<'_>) -> Folding {
+        let mut f = Folding {
+            hidden: Vec::new(),
+            internal_links: Vec::new(),
+            folded_links: Vec::new(),
+            folded_math: Vec::new(),
+            math_layouts: Vec::new(),
+            tokens: Vec::new(),
+        };
         for span in spans {
             if span.kind == markup::SpanKind::Style {
                 f.tokens.extend(span.markers().filter(|m| m.len() > 1));
@@ -197,6 +215,32 @@ impl Folding {
                 FoldMode::FoldAll => false,
                 FoldMode::AtSelection(sel) => span_active(&span.range, sel),
             };
+            if let markup::SpanKind::Math { source, display } = &span.kind {
+                if active {
+                    continue;
+                }
+                let src = &raw[source.clone()];
+                if src.trim().is_empty() {
+                    continue;
+                }
+                match (mode, flowie_math::layout(src, *display)) {
+                    (_, Ok(laid)) => {
+                        f.math_layouts.push((span.range.start, laid));
+                        f.hidden.push(span.range.clone());
+                        f.folded_links.push(span.range.clone());
+                        f.folded_math.push(span.range.clone());
+                    }
+                    // Display mode still emits Piece::Math so MathElement shows the error in red;
+                    // edit mode leaves invalid LaTeX expanded so the user can edit the raw source.
+                    (FoldMode::FoldAll, Err(_)) => {
+                        f.hidden.push(span.range.clone());
+                        f.folded_links.push(span.range.clone());
+                        f.folded_math.push(span.range.clone());
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             // A span with nothing inside (`****`, `{red}{/}`) would vanish: keep it shown.
             if active || span.is_empty() {
                 continue;
@@ -207,6 +251,8 @@ impl Folding {
             }
         }
         f.hidden.sort_unstable_by_key(|r| r.start);
+        f.folded_math.sort_unstable_by_key(|r| r.start);
+        f.math_layouts.sort_unstable_by_key(|(s, _)| *s);
         f.tokens.sort_unstable_by_key(|r| r.start);
         f
     }
@@ -228,27 +274,47 @@ pub struct EditMap {
     segs: Vec<(usize, usize, usize)>,
     /// Each internal link's raw range and its label's display range.
     atoms: Vec<(Range<usize>, Range<usize>)>,
-    /// External links currently folded (raw ranges), treated as units by word motion.
+    /// External links and math formulas currently folded (raw ranges), treated as units by word motion.
     folded_links: Vec<Range<usize>>,
+    /// Folded math formulas (raw ranges), treated as one column by vertical column mapping.
+    folded_math: Vec<Range<usize>>,
     /// Multi-character markers, which word motion never stops inside.
     tokens: Vec<Range<usize>>,
 }
 
 impl EditMap {
     pub fn column(&self, raw: &str, offset: usize) -> usize {
+        let offset = raw.floor_char_boundary(offset.min(raw.len()));
         let display = self.to_display(offset);
-        self.segs
+        let text_cols: usize = self
+            .segs
             .iter()
-            .map(|&(start, source, length)| raw[source..source + display.saturating_sub(start).min(length)].chars().count())
-            .sum()
+            .map(|&(start, source, length)| {
+                let take = display.saturating_sub(start).min(length);
+                raw[source..raw.floor_char_boundary(source + take)].chars().count()
+            })
+            .sum();
+        let math_cols = self.folded_math.iter().filter(|m| m.end <= offset).count();
+        text_cols + math_cols
     }
 
     pub fn offset_for_column(&self, raw: &str, mut column: usize) -> usize {
+        let mut math_ix = 0;
         for &(start, source, length) in &self.segs {
+            while let Some(m) = self.folded_math.get(math_ix).filter(|m| m.end <= source) {
+                if column == 0 {
+                    return m.start;
+                }
+                column -= 1;
+                math_ix += 1;
+                if column == 0 && length == 0 {
+                    return m.end;
+                }
+            }
             let segment = &raw[source..source + length];
             if let Some((offset, _)) = segment.char_indices().nth(column) {
                 let disp = start + offset;
-                if disp == 0 {
+                if disp == 0 && math_ix == 0 {
                     return 0;
                 }
                 if let Some((link, label)) = self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end) {
@@ -257,6 +323,16 @@ impl EditMap {
                 return source + offset;
             }
             column -= segment.chars().count();
+        }
+        while let Some(m) = self.folded_math.get(math_ix) {
+            if column == 0 {
+                return m.start;
+            }
+            column -= 1;
+            math_ix += 1;
+            if column == 0 && self.folded_math.get(math_ix).is_none() {
+                return m.end;
+            }
         }
         raw.len()
     }
@@ -280,11 +356,11 @@ impl EditMap {
         if code {
             return EditMap { raw_len: raw.len(), segs: vec![(0, 0, raw.len())], ..EditMap::default() };
         }
-        Self::from_folding(raw, Folding::new(&markup::parse_markup(raw).spans, mode))
+        Self::from_folding(raw, Folding::new(raw, &markup::parse_markup(raw).spans, mode))
     }
 
     fn from_folding(raw: &str, folding: Folding) -> EditMap {
-        let Folding { hidden, internal_links, folded_links, tokens } = folding;
+        let Folding { hidden, internal_links, folded_links, folded_math, tokens, .. } = folding;
         let mut segs = Vec::new();
         let (mut at, mut disp) = (0, 0);
         for m in hidden {
@@ -307,7 +383,7 @@ impl EditMap {
                 (link, d0..d0 + label.len())
             })
             .collect();
-        EditMap { raw_len: raw.len(), segs, atoms, folded_links, tokens }
+        EditMap { raw_len: raw.len(), segs, atoms, folded_links, folded_math, tokens }
     }
 
     /// Where the shown text ends.
@@ -347,6 +423,11 @@ impl EditMap {
     /// The link whose label shows at display offset `disp` (strictly inside it).
     pub fn atom_at_display(&self, disp: usize) -> Option<Range<usize>> {
         self.atoms.iter().find(|(_, d)| d.start < disp && disp < d.end).map(|(l, _)| l.clone())
+    }
+
+    /// The link whose label includes or touches display offset `disp`.
+    pub fn atom_for_edge(&self, disp: usize) -> Option<Range<usize>> {
+        self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end).map(|(l, _)| l.clone())
     }
 
     /// Move a raw offset out of any internal link: to its start (`forward` false) or end.
@@ -400,57 +481,55 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
 /// Build the display-mode pieces and folded `EditMap` for `raw` from one parse.
 pub fn build_display(raw: &str, style: &Style) -> (Vec<Piece>, EditMap) {
     if style.code {
-        return (build_runs(raw, false, Vec::new(), &[], style), EditMap::new(raw, true));
+        return (build_runs(raw, false, Vec::new(), &[], &[], style), EditMap::new(raw, true));
     }
     let parsed = markup::parse_markup(raw);
-    let folding = Folding::new(&parsed.spans, FoldMode::FoldAll);
-    let pieces = build_runs(raw, false, parsed.runs, &folding.hidden, style);
+    let folding = Folding::new(raw, &parsed.spans, FoldMode::FoldAll);
+    let pieces = build_runs(raw, false, parsed.runs, &folding.hidden, &folding.math_layouts, style);
     let map = EditMap::from_folding(raw, folding);
     (pieces, map)
 }
 
 /// The editor's view of a bullet being edited, built from one parse.
 pub struct EditView {
-    pub text: String,
-    pub runs: Vec<TextRun>,
-    pub pills: Vec<PillSpan>,
-    /// How `text` maps to the raw text; the same as `EditMap::for_selection`.
+    pub pieces: Vec<Piece>,
+    /// How visible text maps to the raw text; the same as `EditMap::for_selection`.
     pub map: EditMap,
-    /// Each `$…$` / `$$…$$` formula's source and whether it is display math.
-    pub formulas: Vec<(String, bool)>,
 }
 
-/// Build the edit-mode view of `raw`, expanding only the markup the caret or
-/// selection `sel` touches (internal `flowie:` links always stay folded).
+/// Build the edit-mode view of `raw`, expanding only the markup (and formulas) the caret
+/// or selection `sel` touches (internal `flowie:` links always stay folded).
 pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
-    let folding = Folding::new(&parsed.spans, FoldMode::AtSelection(sel));
-    let formulas = parsed
-        .runs
-        .iter()
-        .filter_map(|r| match &r.kind {
-            Kind::Math { source, display } => Some((raw[source.clone()].to_string(), *display)),
-            _ => None,
-        })
-        .collect();
-    let pieces = build_runs(raw, true, parsed.runs, &folding.hidden, style);
+    let folding = Folding::new(raw, &parsed.spans, FoldMode::AtSelection(sel));
+    let pieces = build_runs(raw, true, parsed.runs, &folding.hidden, &folding.math_layouts, style);
     let map = if style.code { EditMap::new(raw, true) } else { EditMap::from_folding(raw, folding) };
-    let (text, runs, pills) = match pieces.into_iter().next() {
-        Some(Piece::Text { text, runs, pills, .. }) => (text, runs, pills),
-        _ => (String::new(), Vec::new(), Vec::new()),
-    };
-    debug_assert_eq!(text.len(), map.display_len(), "edit text and its map disagree for {raw:?}");
-    EditView { text, runs, pills, map, formulas }
+    let shown_text_len: usize = pieces
+        .iter()
+        .map(|p| match p {
+            Piece::Text { text, .. } => text.len(),
+            Piece::Math { .. } => 0,
+        })
+        .sum();
+    debug_assert_eq!(shown_text_len, map.display_len(), "edit text and its map disagree for {raw:?}");
+    EditView { pieces, map }
 }
 
 fn build_with(raw: &str, edit: bool, mode: FoldMode<'_>, style: &Style) -> Vec<Piece> {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
     // Display mode folds like an editor with no caret, so a click maps through `EditMap::folded`.
-    let hidden = Folding::new(&parsed.spans, if edit { mode } else { FoldMode::FoldAll }).hidden;
-    build_runs(raw, edit, parsed.runs, &hidden, style)
+    let folding = Folding::new(raw, &parsed.spans, if edit { mode } else { FoldMode::FoldAll });
+    build_runs(raw, edit, parsed.runs, &folding.hidden, &folding.math_layouts, style)
 }
 
-fn build_runs(raw: &str, edit: bool, runs: Vec<markup::Run>, hidden: &[Range<usize>], style: &Style) -> Vec<Piece> {
+fn build_runs(
+    raw: &str,
+    edit: bool,
+    runs: Vec<markup::Run>,
+    hidden: &[Range<usize>],
+    math_layouts: &[(usize, Arc<MathLayout>)],
+    style: &Style,
+) -> Vec<Piece> {
     let theme = style.theme;
     let mut b = Builder {
         style,
@@ -502,13 +581,21 @@ fn build_runs(raw: &str, edit: bool, runs: Vec<markup::Run>, hidden: &[Range<usi
                 b.push(run.range, &t, None, None);
             }
             Kind::Math { source, display } => {
-                if edit {
-                    t.font = code_font(style.theme);
-                    t.color = theme.colors.accent;
-                    b.push(run.range.clone(), &t, None, None);
-                } else {
+                if hides(hidden, &run.range) {
                     b.flush_text();
-                    b.pieces.push(Piece::Math { source: raw[source.clone()].to_string().into(), display: *display });
+                    let layout = math_layouts.binary_search_by_key(&run.range.start, |(s, _)| *s).ok().map(|ix| math_layouts[ix].1.clone());
+                    b.pieces.push(Piece::Math {
+                        source: raw[source.clone()].to_string().into(),
+                        display: *display,
+                        raw_range: run.range,
+                        layout,
+                    });
+                } else {
+                    if edit {
+                        t.font = code_font(style.theme);
+                        t.color = theme.colors.accent;
+                    }
+                    b.push(run.range.clone(), &t, None, None);
                 }
             }
             Kind::Link { url } => {
@@ -697,10 +784,25 @@ mod tests {
             overdue_before: None,
         };
         let view = build_edit(raw, &sel, &style);
-        assert_eq!(view.runs.iter().map(|r| r.len).sum::<usize>(), view.text.len());
-        assert_eq!(view.map.display_len(), view.text.len());
+        let text: String = view
+            .pieces
+            .into_iter()
+            .map(|p| match p {
+                Piece::Text { text, runs, .. } => {
+                    assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+                    text
+                }
+                Piece::Math { source, display, .. } => {
+                    if display {
+                        format!("[math:$${source}$$]")
+                    } else {
+                        format!("[math:${source}$]")
+                    }
+                }
+            })
+            .collect();
         assert_eq!(view.map.display_len(), EditMap::for_selection(raw, false, &sel).display_len());
-        view.text
+        text
     }
 
     #[test]
@@ -902,13 +1004,86 @@ mod tests {
         let hit_terms = vec!["2026-12-06".to_string()];
         let hit_style = Style { highlights: &hit_terms, ..style };
         let edit = build_edit(raw, &(0..0), &hit_style);
-        assert_eq!(edit.pills[0], PillSpan { disp_range: 21..31, bg: theme.colors.date_bg });
-        assert!(edit.runs.iter().any(|r| r.background_color == Some(theme.colors.search_hit)));
+        let Some(Piece::Text { runs: edit_runs, pills: edit_pills, .. }) = edit.pieces.first() else { panic!("expected text") };
+        assert_eq!(edit_pills[0], PillSpan { disp_range: 21..31, bg: theme.colors.date_bg });
+        assert!(edit_runs.iter().any(|r| r.background_color == Some(theme.colors.search_hit)));
 
         // Slicing pills to a token rebases offsets cleanly.
         assert_eq!(
             slice_pills(&pills, 48..60),
             vec![PillSpan { disp_range: 1..6, bg: theme.colors.tag_bg }, PillSpan { disp_range: 7..11, bg: theme.colors.tag_bg },]
         );
+    }
+
+    #[test]
+    fn math_folds_outside_selection_and_expands_on_outer_edges_or_invalid_latex() {
+        let raw = "前😀$x^2$中$$\\frac{1}{2}$$后";
+        // "前" = 0..3, "😀" = 3..7, "$x^2$" = 7..12, "中" = 12..15, "$$\\frac{1}{2}$$" = 15..30, "后" = 30..33
+        assert_eq!(edit_shown(raw, 0..0), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
+        assert_eq!(edit_shown(raw, 3..3), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
+        assert_eq!(edit_shown(raw, 33..33), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
+
+        // Touching either outer edge or strictly inside unfolds only that formula.
+        for ix in 7..=12 {
+            assert_eq!(edit_shown(raw, ix..ix), "前😀$x^2$中[math:$$\\frac{1}{2}$$]后", "at {ix}");
+        }
+        for ix in 15..=30 {
+            assert_eq!(edit_shown(raw, ix..ix), "前😀[math:$x^2$]中$$\\frac{1}{2}$$后", "at {ix}");
+        }
+
+        // Select-all or partial Shift-selection across both unfolds every touched formula.
+        assert_eq!(edit_shown(raw, 0..raw.len()), raw);
+        assert_eq!(edit_shown(raw, 7..15), raw);
+
+        // Empty `$$` / `$$$$`, whitespace-only `$$   $$`, and invalid LaTeX stay expanded in edit mode,
+        // and escaped `\$y$` folds only the `\` escape marker (never folding as math).
+        for stay_raw in ["x $$ y", "x $$$$ y", "x $$   $$ y", "x $\\frac{1$ y"] {
+            assert_eq!(edit_shown(stay_raw, 0..0), stay_raw, "{stay_raw:?}");
+        }
+        assert_eq!(edit_shown("x \\$y$ z", 0..0), "x $y$ z");
+
+        // Display mode still emits Piece::Math for invalid LaTeX so MathElement can show the error in red.
+        let theme = Theme::light();
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        let (disp_pieces, _) = build_display("bad $\\frac{1$ end", &style);
+        assert!(disp_pieces.iter().any(|p| matches!(p, Piece::Math { .. })));
+    }
+
+    #[test]
+    fn math_columns_and_word_snapping_handle_utf8_cjk_and_emoji() {
+        let raw = "前😀$x^2$后";
+        let map = EditMap::for_selection(raw, false, &(0..0));
+        // Folded math is NOT in `atoms` (so Left/Right step onto 7 and 12), but IS in `folded_links` for word motion.
+        assert_eq!(map.snap(9, false), 9);
+        assert_eq!(map.snap_word(9, false), 7);
+        assert_eq!(map.snap_word(9, true), 12);
+
+        // Column mapping treats folded math as 1 column and never panics on non-char boundaries.
+        let expected = [(0, 0), (3, 1), (7, 2), (12, 3), (15, 4)];
+        for (byte_ix, col) in expected {
+            assert_eq!(map.column(raw, byte_ix), col, "column at {byte_ix}");
+            assert_eq!(map.offset_for_column(raw, col), byte_ix, "offset_for_column({col})");
+        }
+        for i in 0..=raw.len() {
+            let _ = map.column(raw, i);
+        }
+
+        // Adjacent folded formulas with zero surrounding text also round-trip columns cleanly.
+        let pair = "$a$$b$";
+        let pair_map = EditMap::folded(pair, false);
+        assert_eq!(pair_map.offset_for_column(pair, 0), 0);
+        assert_eq!(pair_map.offset_for_column(pair, 1), 3);
+        assert_eq!(pair_map.offset_for_column(pair, 2), 6);
+        assert_eq!(pair_map.column(pair, 0), 0);
+        assert_eq!(pair_map.column(pair, 3), 1);
+        assert_eq!(pair_map.column(pair, 6), 2);
     }
 }

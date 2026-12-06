@@ -767,7 +767,7 @@ impl NodePage {
         predicted
     }
 
-    fn predict_row_height(
+    pub(super) fn predict_row_height(
         &mut self,
         id: NodeId,
         depth: u16,
@@ -776,11 +776,12 @@ impl NodePage {
         window: &Window,
         cx: &App,
     ) -> f64 {
-        let tree = &self.session.read(cx).ws.tree;
-        let kind = tree.node(id).kind;
-        let src = tree.node(tree.source(id));
-        let text = if kind == BlockKind::Code { std::borrow::Cow::Borrowed(src.text.as_str()) } else { markup::plain_text_cow(&src.text) };
-        let note_text = (!src.note.is_empty()).then(|| markup::plain_text_cow(&src.note));
+        let (kind, raw_text, raw_note) = {
+            let tree = &self.session.read(cx).ws.tree;
+            let kind = tree.node(id).kind;
+            let src = tree.node(tree.source(id));
+            (kind, src.text.clone(), src.note.clone())
+        };
         let theme = cx.theme();
         let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
         let bottom_pad = 3.0 + spacing.extra_row_pad();
@@ -790,15 +791,82 @@ impl NodePage {
         let image = image_box.map_or(0., |(_, h)| h + 6.);
         let bold = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
         let family = if code { theme.fonts.mono } else { theme.fonts.content };
-        let lines = self.count_lines(&text, width, font_size, bold, family, window);
-        let mut h = top_pad + bottom_pad + lines as f32 * line_h + image;
+        let text_h = self.predict_content_height(&raw_text, code, width, font_size, line_h, bold, family, window);
+        let mut h = top_pad + bottom_pad + text_h + image;
         if code {
             h += 8.;
         }
-        if let Some(note) = note_text {
-            h += self.count_lines(&note, width, theme.content.note.size, false, theme.fonts.content, window) as f32 * note_line_h;
+        if !raw_note.is_empty() {
+            h += self.predict_content_height(
+                &raw_note,
+                false,
+                width,
+                theme.content.note.size,
+                note_line_h,
+                false,
+                theme.fonts.content,
+                window,
+            );
         }
         f64::from(h)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn predict_content_height(
+        &mut self,
+        raw: &str,
+        code: bool,
+        width: f32,
+        size: f32,
+        line_h: f32,
+        bold: bool,
+        family: &'static str,
+        window: &Window,
+    ) -> f32 {
+        if code {
+            return self.count_lines(raw, width, size, bold, family, window) as f32 * line_h;
+        }
+        if !raw.contains("$$") {
+            let plain = markup::plain_text_cow(raw);
+            return self.count_lines(&plain, width, size, bold, family, window) as f32 * line_h;
+        }
+        let mfs = size * crate::text::rich::MATH_SCALE;
+        let mut buf = String::new();
+        let mut total = 0.0_f32;
+        let mut any_block = false;
+        let mut after_block = false;
+        for run in markup::parse(raw) {
+            match run.kind {
+                markup::Kind::Marker => {}
+                markup::Kind::Math { source, display: true } => {
+                    let src = &raw[source];
+                    if !src.trim().is_empty() {
+                        if let Ok(laid) = flowie_math::layout(src, true) {
+                            let s = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
+                            if !s.is_empty() {
+                                let seg = s.strip_suffix('\n').unwrap_or(s);
+                                total += self.count_lines(seg, width, size, bold, family, window) as f32 * line_h;
+                            }
+                            buf.clear();
+                            total += (laid.total_height() * mfs + 8.0).max(line_h);
+                            any_block = true;
+                            after_block = true;
+                            continue;
+                        }
+                    }
+                    buf.push_str(&raw[run.range]);
+                }
+                _ => buf.push_str(&raw[run.range]),
+            }
+        }
+        if !any_block {
+            return self.count_lines(&buf, width, size, bold, family, window) as f32 * line_h;
+        }
+        let tail = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
+        if !tail.is_empty() {
+            total += self.count_lines(tail, width, size, bold, family, window) as f32 * line_h;
+        }
+        total
     }
 
     fn count_lines(&mut self, text: &str, width: f32, size: f32, bold: bool, family: &'static str, window: &Window) -> usize {

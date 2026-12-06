@@ -13,14 +13,13 @@ use gpui::{
 use crate::i18n::t;
 use crate::pages::{note_metrics, row_metrics_with, PageEvent};
 use crate::platform;
-use crate::text::editor::{caret_index_for_position, paint_selection, PilledText};
-use crate::text::rich::{self, Click, EditMap, Piece, PillSpan, Style};
+use crate::text::editor::{caret_index_for_position, paint_selection, EditLayout, PilledText};
+use crate::text::rich::{self, Click, EditMap, Piece, PillSpan, Style, MATH_SCALE};
+use crate::text::segmented::SegmentedText;
 use crate::ui::theme::ActiveTheme;
 
 use super::popover::PopoverKind;
 use super::{NodePage, Target};
-
-const MATH_SCALE: f32 = 1.1;
 
 impl NodePage {
     fn base_style(&self, window: &Window, completed: bool, cx: &App) -> (gpui::Font, Hsla) {
@@ -68,32 +67,47 @@ impl NodePage {
         let terms = self.highlight_terms.clone();
         let code = !note && kind == BlockKind::Code;
         let today = (!note && kind == BlockKind::Todo && !completed).then(flowie_core::search::today);
-        let style =
-            Style { theme: &theme, font, color, completed: completed && !note, highlights: &terms, code, overdue_before: today.as_deref() };
+        let style = Style {
+            theme: &theme,
+            font: font.clone(),
+            color,
+            completed: completed && !note,
+            highlights: &terms,
+            code,
+            overdue_before: today.as_deref(),
+        };
 
         if let Some(sel) = editing_sel {
-            let rich::EditView { text, runs, pills, map, formulas } = rich::build_edit(&raw, &sel, &style);
+            let rich::EditView { mut pieces, map } = rich::build_edit(&raw, &sel, &style);
             if let Some(e) = self.edit.as_mut() {
                 e.cached_map = Some((revision, sel, code, map.clone()));
             }
-            let editor = self.editor_element(text, runs, pills, map, theme.colors.caret, theme.colors.selection, cx);
-            let preview = (!formulas.is_empty()).then(|| {
-                div()
-                    .mt(px(2.))
-                    .mb(px(2.))
-                    .px_2()
-                    .py(px(4.))
-                    .rounded_md()
-                    .bg(theme.colors.code_bg)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_4()
-                    .children(formulas.into_iter().map(|(src, display)| {
-                        math(src, display).font_size(px(theme.content.body.size * MATH_SCALE)).color(theme.colors.text)
-                    }))
-            });
-            return self.editor_mouse(cx).child(editor).children(preview).into_any_element();
+            let has_folded_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
+            let editor = if !has_folded_math {
+                let (text, runs, pills) = match pieces.pop() {
+                    Some(Piece::Text { text, runs, pills, .. }) => (text, runs, pills),
+                    _ => (String::new(), Vec::new(), Vec::new()),
+                };
+                self.editor_element(text, runs, pills, map, theme.colors.caret, theme.colors.selection, cx)
+            } else {
+                let line_h_px = window.pixel_snap(px(line_h));
+                let focused = self.focus.is_focused(window);
+                self.segmented_editor_element(
+                    pieces,
+                    map,
+                    raw.len(),
+                    font,
+                    px(font_size),
+                    line_h_px,
+                    color,
+                    math_align,
+                    theme.colors.caret,
+                    theme.colors.selection,
+                    focused,
+                    cx,
+                )
+            };
+            return self.editor_mouse(cx).child(editor).into_any_element();
         }
 
         // Clicks map through the same folded view the editor opens with, so a
@@ -174,6 +188,7 @@ impl NodePage {
             Math {
                 source: gpui::SharedString,
                 display: bool,
+                raw_range: Range<usize>,
                 laid: Result<std::sync::Arc<flowie_math::MathLayout>, String>,
             },
         }
@@ -181,9 +196,12 @@ impl NodePage {
             .into_iter()
             .map(|p| match p {
                 Piece::Text { text, runs, map, clicks, pills } => ResolvedPiece::Text { text, runs, map, clicks, pills },
-                Piece::Math { source, display } => {
-                    let laid = flowie_math::layout(&source, display);
-                    ResolvedPiece::Math { source, display, laid }
+                Piece::Math { source, display, raw_range, layout } => {
+                    let laid = match layout {
+                        Some(l) => Ok(l),
+                        None => flowie_math::layout(&source, display),
+                    };
+                    ResolvedPiece::Math { source, display, raw_range, laid }
                 }
             })
             .collect();
@@ -248,7 +266,7 @@ impl NodePage {
                         );
                     }
                 }
-                ResolvedPiece::Math { source, display, laid } => {
+                ResolvedPiece::Math { source, display, raw_range, laid } => {
                     let pad = if display {
                         px(0.)
                     } else {
@@ -257,16 +275,40 @@ impl NodePage {
                             Err(_) => extra_depth,
                         }
                     };
-                    let el = math(source, display).font_size(px(mfs)).color(color).with_layout(laid);
+                    let math_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+                    let mb_record = math_bounds.clone();
+                    let el = div()
+                        .relative()
+                        .child(math(source, display).font_size(px(mfs)).color(color).with_layout(laid))
+                        .child(canvas(move |b, _, _| mb_record.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
+                    let click_math = cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        let b = math_bounds.get();
+                        let raw_ix = if ev.position.x - b.origin.x < b.size.width * 0.5 { raw_range.start } else { raw_range.end };
+                        this.press_text(id, target, raw_ix.min(raw_len), None, ev, window, cx);
+                    });
                     if display {
-                        let row = div().w_full().flex().py_1().child(el);
+                        let row = div()
+                            .id((if note { "note-math" } else { "row-math" }, id.as_usize() ^ raw_range.start))
+                            .w_full()
+                            .flex()
+                            .py_1()
+                            .on_mouse_down(MouseButton::Left, click_math)
+                            .child(el);
                         let row = match math_align {
                             crate::config::MathAlign::Center => row.justify_center(),
                             crate::config::MathAlign::Left => row.justify_start(),
                         };
                         children.push(row.into_any_element());
                     } else {
-                        children.push(div().pb(pad).px(px(1.)).child(el).into_any_element());
+                        children.push(
+                            div()
+                                .id((if note { "note-math" } else { "row-math" }, id.as_usize() ^ raw_range.start))
+                                .pb(pad)
+                                .px(px(1.))
+                                .on_mouse_down(MouseButton::Left, click_math)
+                                .child(el)
+                                .into_any_element(),
+                        );
                     }
                 }
             }
@@ -477,7 +519,7 @@ impl NodePage {
                         entity.update(cx, |this, _| {
                             this.reveal_input_caret = false;
                             if let Some(e) = this.edit.as_mut() {
-                                e.layout = Some(layout);
+                                e.layout = Some(EditLayout::Plain { layout, bounds });
                                 e.bounds = Some(bounds);
                             }
                         });
@@ -491,32 +533,75 @@ impl NodePage {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn segmented_editor_element(
+        &self,
+        pieces: Vec<Piece>,
+        map: EditMap,
+        raw_len: usize,
+        font: gpui::Font,
+        font_size: Pixels,
+        line_height: Pixels,
+        text_color: Hsla,
+        math_align: crate::config::MathAlign,
+        caret_color: Hsla,
+        sel_color: Hsla,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(edit) = self.edit.as_ref() else { return div().into_any_element() };
+        let sel_raw = edit.sel.clone();
+        let marked_raw = edit.marked.clone();
+        let caret_raw = edit.caret();
+        let entity = cx.entity();
+        let autoscroll = self.reveal_input_caret;
+        let radius = cx.theme().radius.sm;
+        let show_caret = sel_raw.is_empty() && focused;
+        SegmentedText::new(
+            pieces,
+            map,
+            raw_len,
+            font,
+            font_size,
+            line_height,
+            text_color,
+            math_align,
+            radius,
+            sel_raw,
+            marked_raw,
+            caret_raw,
+            caret_color,
+            sel_color,
+            show_caret,
+            autoscroll,
+            move |seg, bounds, _window, cx| {
+                entity.update(cx, |this, _| {
+                    this.reveal_input_caret = false;
+                    if let Some(e) = this.edit.as_mut() {
+                        e.layout = Some(EditLayout::Segmented(seg));
+                        e.bounds = Some(bounds);
+                    }
+                });
+            },
+        )
+        .into_any_element()
+    }
+
     pub fn index_for_point(&self, p: Point<Pixels>, cx: &App) -> Option<usize> {
         let layout = self.edit.as_ref()?.layout.as_ref()?;
-        let ix = match caret_index_for_position(layout, p) {
-            Ok(i) | Err(i) => i,
-        };
-        let text = self.edit_text(cx);
-        Some(self.edit_map(cx).to_raw(ix).min(text.len()))
+        let raw_len = self.edit_text(cx).len();
+        Some(layout.index_for_point(p, true, &self.edit_map(cx), raw_len))
     }
 
     pub fn link_at_point(&self, p: Point<Pixels>, cx: &App) -> Option<Range<usize>> {
         let layout = self.edit.as_ref()?.layout.as_ref()?;
-        let ix = match layout.index_for_position(p) {
-            Ok(i) => i,
-            Err(_) => return None,
-        };
-        let map = self.edit_map(cx);
-        map.atom_at_display(ix).or_else(|| map.atom_at_display(ix + 1))
+        layout.link_at_point(p, &self.edit_map(cx))
     }
 
     fn char_index_for_point(&self, p: Point<Pixels>, cx: &App) -> Option<usize> {
         let layout = self.edit.as_ref()?.layout.as_ref()?;
-        let ix = match layout.index_for_position(p) {
-            Ok(i) | Err(i) => i,
-        };
-        let text = self.edit_text(cx);
-        Some(self.edit_map(cx).to_raw(ix).min(text.len()))
+        let raw_len = self.edit_text(cx).len();
+        Some(layout.index_for_point(p, false, &self.edit_map(cx), raw_len))
     }
 
     fn range_to_utf16(&self, r: &Range<usize>, cx: &App) -> Range<usize> {
@@ -608,14 +693,11 @@ impl EntityInputHandler for NodePage {
     ) -> Option<Bounds<Pixels>> {
         self.edit.as_ref()?.layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16, cx);
-        let (start_disp, end_disp) = {
-            let map = self.ensure_edit_map(cx);
-            (map.to_display(range.start), map.to_display(range.end))
-        };
-        let layout = self.edit.as_ref()?.layout.as_ref()?;
-        let lh = layout.line_height();
-        let start = layout.position_for_index(start_disp).unwrap_or(element_bounds.origin);
-        let end = layout.position_for_index(end_disp).unwrap_or(start);
+        let _ = self.ensure_edit_map(cx);
+        let layout = self.edit.as_ref()?.layout.clone()?;
+        let map = self.edit_map(cx);
+        let (start, lh) = layout.position_for_raw(range.start, &map).unwrap_or((element_bounds.origin, layout.base_line_height()));
+        let end = layout.position_for_raw(range.end, &map).map_or(start, |(p, _)| p);
         let right = if (end.y - start.y).abs() < px(1.) { end.x } else { start.x + px(1.) };
         Some(Bounds::from_corners(start, point(right.max(start.x + px(1.)), start.y + lh)))
     }

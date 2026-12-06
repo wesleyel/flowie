@@ -225,6 +225,8 @@ pub enum SpanKind {
     Code,
     /// `[label](url)`; `internal` when `url` is a valid `flowie:ID`.
     Link { label: Range<usize>, internal: bool },
+    /// `$…$` or `$$…$$` formula.
+    Math { source: Range<usize>, display: bool },
 }
 
 impl Span {
@@ -396,7 +398,14 @@ pub fn parse_markup(s: &str) -> Markup {
             if let Some(end) = after.find("$$") {
                 if end > 0 {
                     let src = i + 2..i + 2 + end;
-                    p.emit(i, i..src.end + 2, Kind::Math { source: src, display: true });
+                    let full = i..src.end + 2;
+                    p.emit(i, full.clone(), Kind::Math { source: src.clone(), display: true });
+                    p.spans.push(Span {
+                        range: full,
+                        open: i..i + 2,
+                        close: Some(src.end..src.end + 2),
+                        kind: SpanKind::Math { source: src, display: true },
+                    });
                     i = i + 2 + end + 2;
                     continue;
                 }
@@ -407,7 +416,14 @@ pub fn parse_markup(s: &str) -> Markup {
         if c == '$' {
             if let Some(end) = find_inline_math_end(s, i) {
                 let src = i + 1..end;
-                p.emit(i, i..end + 1, Kind::Math { source: src, display: false });
+                let full = i..end + 1;
+                p.emit(i, full.clone(), Kind::Math { source: src.clone(), display: false });
+                p.spans.push(Span {
+                    range: full,
+                    open: i..i + 1,
+                    close: Some(end..end + 1),
+                    kind: SpanKind::Math { source: src, display: false },
+                });
                 i = end + 1;
                 continue;
             }

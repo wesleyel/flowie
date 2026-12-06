@@ -1,0 +1,874 @@
+//! Multi-segment wrapped line layout and GPUI element for edited rows containing
+//! folded `$…$` / `$$…$$` math formulas alongside styled text and inline pills.
+
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use flowie_math::MathLayout;
+use gpui::{
+    fill, point, px, size, App, AvailableSpace, Bounds, Element, ElementId, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId,
+    Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign, TextRun, Window,
+};
+
+use crate::config::MathAlign;
+use crate::text::rich::{self, EditMap, Piece, PillSpan, MATH_SCALE};
+
+enum LineSeg {
+    Text {
+        x: Pixels,
+        width: Pixels,
+        shaped: ShapedLine,
+        disp_range: Range<usize>,
+        raw_map: Vec<(usize, usize, usize)>,
+        raw_range: Range<usize>,
+        pills: Vec<PillSpan>,
+    },
+    Math {
+        x: Pixels,
+        width: Pixels,
+        paint_offset: Point<Pixels>,
+        font_size: Pixels,
+        laid: Arc<MathLayout>,
+        raw_range: Range<usize>,
+        display: bool,
+    },
+}
+
+impl LineSeg {
+    fn x(&self) -> Pixels {
+        match self {
+            Self::Text { x, .. } | Self::Math { x, .. } => *x,
+        }
+    }
+
+    fn width(&self) -> Pixels {
+        match self {
+            Self::Text { width, .. } | Self::Math { width, .. } => *width,
+        }
+    }
+
+    fn raw_range(&self) -> &Range<usize> {
+        match self {
+            Self::Text { raw_range, .. } | Self::Math { raw_range, .. } => raw_range,
+        }
+    }
+}
+
+struct VisualLine {
+    y: Pixels,
+    height: Pixels,
+    text_y_offset: Pixels,
+    raw_range: Range<usize>,
+    segs: Vec<LineSeg>,
+}
+
+/// Laid-out multi-segment editor lines combining shaped text tokens and `MathLayout` boxes.
+pub struct SegmentedLayout {
+    bounds: Cell<Bounds<Pixels>>,
+    wrap_width: Option<Pixels>,
+    pub line_height: Pixels,
+    raw_len: usize,
+    lines: Vec<VisualLine>,
+}
+
+#[derive(Clone)]
+enum PreItem {
+    Text {
+        text: SharedString,
+        runs: Vec<TextRun>,
+        disp_range: Range<usize>,
+        raw_map: Vec<(usize, usize, usize)>,
+        raw_range: Range<usize>,
+        pills: Vec<PillSpan>,
+    },
+    InlineMath {
+        laid: Arc<MathLayout>,
+        raw_range: Range<usize>,
+        width: Pixels,
+        ascent: Pixels,
+        depth: Pixels,
+        font_size: Pixels,
+    },
+    DisplayMath {
+        laid: Arc<MathLayout>,
+        raw_range: Range<usize>,
+        math_width: Pixels,
+        height: Pixels,
+        font_size: Pixels,
+    },
+    Newline {
+        raw_offset: usize,
+    },
+}
+
+fn slice_raw_map(map: &[(usize, usize, usize)], range: &Range<usize>) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    for &(d, r, len) in map {
+        let a = d.max(range.start);
+        let b = (d + len).min(range.end);
+        if a < b {
+            out.push((a - range.start, r + (a - d), b - a));
+        }
+    }
+    out
+}
+
+fn effective_text_raw_range(raw_map: &[(usize, usize, usize)], disp_range: &Range<usize>, edit_map: &EditMap) -> Range<usize> {
+    let mut start = raw_map.first().map_or(0, |&(_, r, _)| r);
+    let mut end = raw_map.last().map_or(start, |&(_, r, len)| r + len);
+    if let Some(link) = edit_map.atom_at_display(disp_range.start.saturating_add(1)).or_else(|| edit_map.atom_for_edge(disp_range.start)) {
+        if link.start <= start && start <= link.end {
+            start = start.min(link.start);
+        }
+    }
+    if let Some(link) = edit_map.atom_at_display(disp_range.end.saturating_sub(1)).or_else(|| edit_map.atom_for_edge(disp_range.end)) {
+        if link.start <= end && end <= link.end {
+            end = end.max(link.end);
+        }
+    }
+    start..end
+}
+
+fn build_pre_items(pieces: &[Piece], edit_map: &EditMap, font_size: Pixels, line_height: Pixels) -> Vec<PreItem> {
+    let mfs = f32::from(font_size) * MATH_SCALE;
+    let mut items = Vec::new();
+    let mut global_disp = 0usize;
+    for piece in pieces {
+        match piece {
+            Piece::Text { text, runs, map, pills, .. } => {
+                let mut part_start = 0usize;
+                let mut iter = text.match_indices('\n').map(|(i, _)| (i, true)).chain(std::iter::once((text.len(), false)));
+                for (part_end, has_nl) in &mut iter {
+                    let part = part_start..part_end;
+                    if !part.is_empty() {
+                        for rel_tok in rich::tokens(&text[part.clone()]) {
+                            let tok = (part.start + rel_tok.start)..(part.start + rel_tok.end);
+                            let disp_range = (global_disp + tok.start)..(global_disp + tok.end);
+                            let raw_map = slice_raw_map(map, &tok);
+                            let raw_range = effective_text_raw_range(&raw_map, &disp_range, edit_map);
+                            items.push(PreItem::Text {
+                                text: SharedString::from(text[tok.clone()].to_string()),
+                                runs: rich::slice_runs(runs, tok.clone()),
+                                disp_range,
+                                raw_map,
+                                raw_range,
+                                pills: rich::slice_pills(pills, tok),
+                            });
+                        }
+                    }
+                    if has_nl {
+                        let nl_raw = rich::display_to_raw(map, part_end);
+                        items.push(PreItem::Newline { raw_offset: nl_raw });
+                        part_start = part_end + 1;
+                    }
+                }
+                global_disp += text.len();
+            }
+            Piece::Math { source, display, raw_range, layout } => {
+                let laid = layout.clone().or_else(|| flowie_math::layout(source, *display).ok());
+                let Some(laid) = laid else { continue };
+                if *display {
+                    let math_width = px(laid.width * mfs);
+                    let height = (px(laid.total_height() * mfs) + px(8.)).max(line_height);
+                    items.push(PreItem::DisplayMath { laid, raw_range: raw_range.clone(), math_width, height, font_size: px(mfs) });
+                } else {
+                    items.push(PreItem::InlineMath {
+                        width: px(laid.width * mfs) + px(2.),
+                        ascent: px(laid.height * mfs),
+                        depth: px(laid.depth * mfs),
+                        laid,
+                        raw_range: raw_range.clone(),
+                        font_size: px(mfs),
+                    });
+                }
+            }
+        }
+    }
+    items
+}
+
+enum PendingSeg {
+    Text {
+        x: Pixels,
+        width: Pixels,
+        shaped: ShapedLine,
+        disp_range: Range<usize>,
+        raw_map: Vec<(usize, usize, usize)>,
+        raw_range: Range<usize>,
+        pills: Vec<PillSpan>,
+    },
+    InlineMath {
+        x: Pixels,
+        width: Pixels,
+        ascent: Pixels,
+        depth: Pixels,
+        font_size: Pixels,
+        laid: Arc<MathLayout>,
+        raw_range: Range<usize>,
+    },
+}
+
+impl PendingSeg {
+    fn raw_range(&self) -> &Range<usize> {
+        match self {
+            Self::Text { raw_range, .. } | Self::InlineMath { raw_range, .. } => raw_range,
+        }
+    }
+}
+
+impl SegmentedLayout {
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        pre: &[PreItem],
+        edit_map: &EditMap,
+        raw_len: usize,
+        font: &Font,
+        font_size: Pixels,
+        line_height: Pixels,
+        math_align: MathAlign,
+        wrap_width: Option<Pixels>,
+        window: &Window,
+    ) -> Self {
+        let ref_run =
+            TextRun { len: 1, font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let ref_line = window.text_system().shape_line(" ".into(), font_size, &[ref_run], None);
+        let base_from_top = (line_height - ref_line.ascent - ref_line.descent) * 0.5 + ref_line.ascent;
+        let base_from_bottom = line_height - base_from_top;
+
+        let mut lines: Vec<VisualLine> = Vec::new();
+        let mut cur_y = px(0.);
+        let mut cur_x = px(0.);
+        let mut pending: Vec<PendingSeg> = Vec::new();
+        let mut line_raw_start: usize = 0;
+        let mut has_open_logical_line = true;
+        let mut just_closed_display_math_end: Option<usize> = None;
+
+        let flush_pending = |pending: &mut Vec<PendingSeg>,
+                             lines: &mut Vec<VisualLine>,
+                             cur_y: &mut Pixels,
+                             cur_x: &mut Pixels,
+                             raw_start: usize,
+                             raw_end_override: Option<usize>| {
+            let mut extra_above = px(0.);
+            let mut extra_below = px(0.);
+            for seg in pending.iter() {
+                if let PendingSeg::InlineMath { ascent, depth, .. } = seg {
+                    extra_above = extra_above.max((*ascent - base_from_top).max(px(0.)));
+                    extra_below = extra_below.max((*depth - base_from_bottom).max(px(0.)));
+                }
+            }
+            let height = line_height + extra_above + extra_below;
+            let baseline_y = extra_above + base_from_top;
+            let seg_start = pending.first().map_or(raw_start, |s| s.raw_range().start.min(raw_start));
+            let seg_end = pending.last().map_or(seg_start, |s| s.raw_range().end);
+            let raw_end = raw_end_override.map_or(seg_end, |e| e.max(seg_end));
+            let segs = std::mem::take(pending)
+                .into_iter()
+                .map(|s| match s {
+                    PendingSeg::Text { x, width, shaped, disp_range, raw_map, raw_range, pills } => {
+                        LineSeg::Text { x, width, shaped, disp_range, raw_map, raw_range, pills }
+                    }
+                    PendingSeg::InlineMath { x, width, ascent, font_size, laid, raw_range, .. } => LineSeg::Math {
+                        x,
+                        width,
+                        paint_offset: point(x + px(1.), *cur_y + baseline_y - ascent),
+                        font_size,
+                        laid,
+                        raw_range,
+                        display: false,
+                    },
+                })
+                .collect();
+            lines.push(VisualLine { y: *cur_y, height, text_y_offset: extra_above, raw_range: seg_start..raw_end, segs });
+            *cur_y += height;
+            *cur_x = px(0.);
+        };
+
+        for item in pre {
+            match item {
+                PreItem::Newline { raw_offset } => {
+                    if just_closed_display_math_end == Some(*raw_offset) {
+                        just_closed_display_math_end = None;
+                        line_raw_start = raw_offset + 1;
+                        has_open_logical_line = true;
+                        continue;
+                    }
+                    just_closed_display_math_end = None;
+                    flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(*raw_offset));
+                    line_raw_start = raw_offset + 1;
+                    has_open_logical_line = true;
+                }
+                PreItem::DisplayMath { laid, raw_range, math_width, height, font_size } => {
+                    if !pending.is_empty() {
+                        flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(raw_range.start));
+                    }
+                    let x = match (math_align, wrap_width) {
+                        (MathAlign::Center, Some(avail)) => ((avail - *math_width) * 0.5).max(px(0.)),
+                        _ => px(0.),
+                    };
+                    let start = line_raw_start.min(raw_range.start);
+                    lines.push(VisualLine {
+                        y: cur_y,
+                        height: *height,
+                        text_y_offset: (*height - line_height) * 0.5,
+                        raw_range: start..raw_range.end,
+                        segs: vec![LineSeg::Math {
+                            x,
+                            width: *math_width,
+                            paint_offset: point(x, cur_y + px(4.)),
+                            font_size: *font_size,
+                            laid: laid.clone(),
+                            raw_range: raw_range.clone(),
+                            display: true,
+                        }],
+                    });
+                    cur_y += *height;
+                    cur_x = px(0.);
+                    line_raw_start = raw_range.end;
+                    has_open_logical_line = false;
+                    just_closed_display_math_end = Some(raw_range.end);
+                }
+                PreItem::InlineMath { laid, raw_range, width, ascent, depth, font_size } => {
+                    just_closed_display_math_end = None;
+                    has_open_logical_line = true;
+                    if let Some(avail) = wrap_width {
+                        if !pending.is_empty() && cur_x + *width > avail {
+                            let prev_end = pending.last().map(|s| s.raw_range().end);
+                            flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, prev_end);
+                            line_raw_start = raw_range.start;
+                        }
+                    }
+                    let x = cur_x;
+                    cur_x += *width;
+                    pending.push(PendingSeg::InlineMath {
+                        x,
+                        width: *width,
+                        ascent: *ascent,
+                        depth: *depth,
+                        font_size: *font_size,
+                        laid: laid.clone(),
+                        raw_range: raw_range.clone(),
+                    });
+                }
+                PreItem::Text { text, runs, disp_range, raw_map, raw_range, pills } => {
+                    just_closed_display_math_end = None;
+                    has_open_logical_line = true;
+                    let mut cur_shaped = window.text_system().shape_line(text.clone(), font_size, runs, None);
+                    let mut cur_disp = disp_range.clone();
+                    let mut cur_map = raw_map.clone();
+                    let mut cur_pills = pills.clone();
+                    let mut cur_raw = raw_range.clone();
+
+                    loop {
+                        if let Some(avail) = wrap_width {
+                            if !pending.is_empty() && cur_x + cur_shaped.width > avail {
+                                let prev_end = pending.last().map(|s| s.raw_range().end);
+                                flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, prev_end);
+                                line_raw_start = cur_raw.start;
+                            }
+                            if pending.is_empty() && cur_shaped.width > avail && cur_shaped.text.chars().nth(1).is_some() {
+                                let mut cut = 0usize;
+                                for (idx, ch) in cur_shaped.text.char_indices() {
+                                    let end = idx + ch.len_utf8();
+                                    if cur_shaped.x_for_index(end) <= avail || cut == 0 {
+                                        cut = end;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                if cut > 0 && cut < cur_shaped.len() {
+                                    let full_len = cur_shaped.len();
+                                    let (head_shaped, tail_shaped) = cur_shaped.split_at(cut);
+                                    let head_disp = cur_disp.start..(cur_disp.start + cut);
+                                    let tail_disp = (cur_disp.start + cut)..cur_disp.end;
+                                    let head_map = slice_raw_map(&cur_map, &(0..cut));
+                                    let tail_map = slice_raw_map(&cur_map, &(cut..full_len));
+                                    let head_raw = effective_text_raw_range(&head_map, &head_disp, edit_map);
+                                    let tail_raw = effective_text_raw_range(&tail_map, &tail_disp, edit_map);
+                                    let head_pills = rich::slice_pills(&cur_pills, 0..cut);
+                                    let tail_pills = rich::slice_pills(&cur_pills, cut..full_len);
+                                    let w = head_shaped.width;
+                                    pending.push(PendingSeg::Text {
+                                        x: px(0.),
+                                        width: w,
+                                        shaped: head_shaped,
+                                        disp_range: head_disp,
+                                        raw_map: head_map,
+                                        raw_range: head_raw.clone(),
+                                        pills: head_pills,
+                                    });
+                                    flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(head_raw.end));
+                                    line_raw_start = tail_raw.start;
+                                    cur_shaped = tail_shaped;
+                                    cur_disp = tail_disp;
+                                    cur_map = tail_map;
+                                    cur_pills = tail_pills;
+                                    cur_raw = tail_raw;
+                                    continue;
+                                }
+                            }
+                        }
+                        let x = cur_x;
+                        let w = cur_shaped.width;
+                        cur_x += w;
+                        pending.push(PendingSeg::Text {
+                            x,
+                            width: w,
+                            shaped: cur_shaped,
+                            disp_range: cur_disp,
+                            raw_map: cur_map,
+                            raw_range: cur_raw,
+                            pills: cur_pills,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !pending.is_empty() || has_open_logical_line || lines.is_empty() {
+            flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(raw_len));
+        } else if let Some(last) = lines.last_mut() {
+            last.raw_range.end = last.raw_range.end.max(raw_len);
+        }
+
+        Self { bounds: Cell::new(Bounds::default()), wrap_width, line_height, raw_len, lines }
+    }
+
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds.get()
+    }
+
+    fn size(&self) -> Size<Pixels> {
+        let total_h = self.lines.last().map_or(self.line_height, |l| l.y + l.height);
+        let max_w = self
+            .wrap_width
+            .unwrap_or_else(|| self.lines.iter().filter_map(|l| l.segs.last().map(|s| s.x() + s.width())).fold(px(0.), Pixels::max));
+        size(max_w, total_h)
+    }
+
+    fn line_index_for_raw(&self, raw_ix: usize) -> usize {
+        self.lines.iter().rposition(|l| l.raw_range.start <= raw_ix).unwrap_or(0)
+    }
+
+    fn line_x_for_raw(&self, line: &VisualLine, raw_ix: usize, map: &EditMap) -> (Pixels, Pixels, Pixels) {
+        if line.segs.is_empty() {
+            return (px(0.), line.y + line.text_y_offset, self.line_height);
+        }
+        for (idx, seg) in line.segs.iter().enumerate() {
+            let next_start = line.segs.get(idx + 1).map(|s| s.raw_range().start);
+            let claims = next_start.is_none_or(|ns| raw_ix < ns) || raw_ix <= seg.raw_range().end;
+            if !claims {
+                continue;
+            }
+            match seg {
+                LineSeg::Text { x, width, shaped, disp_range, raw_range, .. } => {
+                    let px_x = if raw_ix <= raw_range.start {
+                        *x
+                    } else if raw_ix >= raw_range.end {
+                        *x + *width
+                    } else {
+                        let disp = map.to_display(raw_ix).clamp(disp_range.start, disp_range.end);
+                        *x + shaped.x_for_index(disp - disp_range.start)
+                    };
+                    return (px_x, line.y + line.text_y_offset, self.line_height);
+                }
+                LineSeg::Math { x, width, raw_range, display, .. } => {
+                    let (y, h) = if *display { (line.y, line.height) } else { (line.y + line.text_y_offset, self.line_height) };
+                    let px_x = if raw_ix <= raw_range.start {
+                        *x
+                    } else if raw_ix >= raw_range.end || raw_range.is_empty() {
+                        *x + *width
+                    } else {
+                        let frac = (raw_ix - raw_range.start) as f32 / raw_range.len() as f32;
+                        *x + *width * frac
+                    };
+                    return (px_x, y, h);
+                }
+            }
+        }
+        let last = line.segs.last().expect("non-empty segs");
+        (last.x() + last.width(), line.y + line.text_y_offset, self.line_height)
+    }
+
+    pub fn position_for_raw(&self, raw_ix: usize, map: &EditMap) -> Option<(Point<Pixels>, Pixels)> {
+        let bounds = self.bounds.get();
+        let raw_ix = raw_ix.min(self.raw_len);
+        let line = self.lines.get(self.line_index_for_raw(raw_ix))?;
+        let (x, y, h) = self.line_x_for_raw(line, raw_ix, map);
+        Some((point(bounds.origin.x + x, bounds.origin.y + y), h))
+    }
+
+    fn is_soft_wrapped(&self, line_ix: usize) -> bool {
+        self.lines.get(line_ix + 1).is_some_and(|next| next.raw_range.start == self.lines[line_ix].raw_range.end)
+    }
+
+    fn line_end_raw(&self, line_ix: usize, map: &EditMap, raw_len: usize) -> usize {
+        let line = &self.lines[line_ix];
+        if self.is_soft_wrapped(line_ix) {
+            if let Some(LineSeg::Text { shaped, raw_map, .. }) = line.segs.last() {
+                let trimmed = shaped.text.trim_end().len();
+                if trimmed < shaped.len() {
+                    return map.snap(rich::display_to_raw(raw_map, trimmed).min(raw_len), true);
+                }
+            }
+        }
+        map.snap(line.raw_range.end.min(raw_len), true)
+    }
+
+    fn raw_for_x_on_line(&self, line_ix: usize, rel_x: Pixels, caret_snap: bool, map: &EditMap, raw_len: usize) -> usize {
+        let line = &self.lines[line_ix];
+        if line.segs.is_empty() {
+            return map.snap(line.raw_range.start.min(raw_len), false);
+        }
+        let first = &line.segs[0];
+        if rel_x <= first.x() {
+            return match first {
+                LineSeg::Text { raw_range, .. } => map.snap_nearest(raw_range.start.min(raw_len)),
+                LineSeg::Math { raw_range, .. } => raw_range.start.min(raw_len),
+            };
+        }
+        for seg in &line.segs {
+            if rel_x <= seg.x() + seg.width() {
+                return match seg {
+                    LineSeg::Math { x, width, raw_range, .. } => {
+                        if rel_x - *x < *width * 0.5 {
+                            raw_range.start.min(raw_len)
+                        } else {
+                            raw_range.end.min(raw_len)
+                        }
+                    }
+                    LineSeg::Text { x, shaped, raw_map, .. } => {
+                        let sx = (rel_x - *x).max(px(0.));
+                        let local =
+                            if caret_snap { shaped.closest_index_for_x(sx) } else { shaped.index_for_x(sx).unwrap_or(shaped.len()) };
+                        map.snap_nearest(rich::display_to_raw(raw_map, local).min(raw_len))
+                    }
+                };
+            }
+        }
+        self.line_end_raw(line_ix, map, raw_len)
+    }
+
+    pub fn index_for_point(&self, p: Point<Pixels>, caret_snap: bool, map: &EditMap, raw_len: usize) -> usize {
+        let bounds = self.bounds.get();
+        if self.lines.is_empty() || p.y < bounds.top() {
+            return 0;
+        }
+        let rel_y = p.y - bounds.origin.y;
+        let Some(line_ix) = self.lines.iter().position(|l| rel_y <= l.y + l.height) else {
+            return raw_len;
+        };
+        let rel_x = p.x - bounds.origin.x;
+        self.raw_for_x_on_line(line_ix, rel_x, caret_snap, map, raw_len)
+    }
+
+    pub fn link_at_point(&self, p: Point<Pixels>, map: &EditMap) -> Option<Range<usize>> {
+        let bounds = self.bounds.get();
+        if p.y < bounds.top() || p.y > bounds.bottom() {
+            return None;
+        }
+        let rel_y = p.y - bounds.origin.y;
+        let line = self.lines.iter().find(|l| rel_y >= l.y && rel_y <= l.y + l.height)?;
+        let rel_x = p.x - bounds.origin.x;
+        for seg in &line.segs {
+            if let LineSeg::Text { x, width, shaped, disp_range, .. } = seg {
+                if rel_x >= *x && rel_x <= *x + *width {
+                    let local = shaped.index_for_x(rel_x - *x)?;
+                    let disp = disp_range.start + local;
+                    return map.atom_at_display(disp).or_else(|| map.atom_at_display(disp + 1));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn move_y(&self, text: &str, caret: usize, dy: Pixels, map: &EditMap) -> Option<usize> {
+        if self.lines.is_empty() || dy == Pixels::ZERO {
+            return None;
+        }
+        let caret = caret.min(text.len());
+        let line_ix = self.line_index_for_raw(caret);
+        let cur_line = &self.lines[line_ix];
+        let (rel_x, _, _) = self.line_x_for_raw(cur_line, caret, map);
+        let target_y = cur_line.y + cur_line.height * 0.5 + dy;
+        let target_ix = if dy < Pixels::ZERO {
+            if line_ix == 0 {
+                return None;
+            }
+            if target_y < px(0.) {
+                if (-dy) > self.line_height * 1.5 {
+                    0
+                } else {
+                    return None;
+                }
+            } else {
+                let hit = self.lines.iter().position(|l| target_y <= l.y + l.height).unwrap_or(0);
+                hit.min(line_ix - 1)
+            }
+        } else {
+            if line_ix + 1 >= self.lines.len() {
+                return None;
+            }
+            let total_h = self.lines.last().map_or(px(0.), |l| l.y + l.height);
+            if target_y > total_h {
+                if dy > self.line_height * 1.5 {
+                    self.lines.len() - 1
+                } else {
+                    return None;
+                }
+            } else {
+                let hit = self.lines.iter().position(|l| target_y <= l.y + l.height).unwrap_or(self.lines.len() - 1);
+                hit.max(line_ix + 1)
+            }
+        };
+        Some(self.raw_for_x_on_line(target_ix, rel_x, true, map, text.len()))
+    }
+
+    pub fn visual_line_edge(&self, text: &str, caret: usize, map: &EditMap, forward: bool) -> usize {
+        if text.is_empty() || self.lines.is_empty() {
+            return 0;
+        }
+        let line_ix = self.line_index_for_raw(caret.min(text.len()));
+        if forward {
+            self.line_end_raw(line_ix, map, text.len())
+        } else {
+            map.snap(self.lines[line_ix].raw_range.start.min(text.len()), false)
+        }
+    }
+}
+
+type OnPainted = Box<dyn FnOnce(Rc<SegmentedLayout>, Bounds<Pixels>, &mut Window, &mut App)>;
+
+/// GPUI element rendering a multi-segment edited row (folded math + styled text + pills + selection + caret).
+pub struct SegmentedText {
+    pieces: Vec<Piece>,
+    map: EditMap,
+    raw_len: usize,
+    font: Font,
+    font_size: Pixels,
+    line_height: Pixels,
+    text_color: Hsla,
+    math_align: MathAlign,
+    pill_radius: Pixels,
+    sel_raw: Range<usize>,
+    marked_raw: Option<Range<usize>>,
+    caret_raw: usize,
+    caret_color: Hsla,
+    sel_color: Hsla,
+    show_caret: bool,
+    autoscroll: bool,
+    on_painted: Option<OnPainted>,
+}
+
+impl SegmentedText {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        pieces: Vec<Piece>,
+        map: EditMap,
+        raw_len: usize,
+        font: Font,
+        font_size: Pixels,
+        line_height: Pixels,
+        text_color: Hsla,
+        math_align: MathAlign,
+        pill_radius: Pixels,
+        sel_raw: Range<usize>,
+        marked_raw: Option<Range<usize>>,
+        caret_raw: usize,
+        caret_color: Hsla,
+        sel_color: Hsla,
+        show_caret: bool,
+        autoscroll: bool,
+        on_painted: impl FnOnce(Rc<SegmentedLayout>, Bounds<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            pieces,
+            map,
+            raw_len,
+            font,
+            font_size,
+            line_height,
+            text_color,
+            math_align,
+            pill_radius,
+            sel_raw,
+            marked_raw,
+            caret_raw,
+            caret_color,
+            sel_color,
+            show_caret,
+            autoscroll,
+            on_painted: Some(Box::new(on_painted)),
+        }
+    }
+
+    fn paint_raw_range(&self, layout: &SegmentedLayout, range: &Range<usize>, color: Hsla, bounds: Bounds<Pixels>, window: &mut Window) {
+        if range.is_empty() {
+            return;
+        }
+        for (line_ix, line) in layout.lines.iter().enumerate() {
+            let next_line_start = layout.lines.get(line_ix + 1).map(|n| n.raw_range.start);
+            let spans_newline = next_line_start.is_some_and(|ns| ns > line.raw_range.end && range.end >= ns);
+            if range.end <= line.raw_range.start && !line.raw_range.is_empty() {
+                continue;
+            }
+            if range.start > line.raw_range.end && !spans_newline {
+                continue;
+            }
+            if range.start == line.raw_range.end && !spans_newline {
+                continue;
+            }
+            let x0 = if range.start < line.raw_range.start {
+                bounds.left()
+            } else {
+                bounds.origin.x + layout.line_x_for_raw(line, range.start, &self.map).0
+            };
+            let x1 = if range.end > line.raw_range.end {
+                bounds.right()
+            } else {
+                bounds.origin.x + layout.line_x_for_raw(line, range.end, &self.map).0
+            };
+            let right = if spans_newline { bounds.right() } else { x1 };
+            if right > x0 {
+                let quad = Bounds::from_corners(point(x0, bounds.origin.y + line.y), point(right, bounds.origin.y + line.y + line.height));
+                window.paint_quad(fill(quad, color));
+            }
+        }
+    }
+}
+
+impl Element for SegmentedText {
+    type RequestLayoutState = Rc<RefCell<Option<Rc<SegmentedLayout>>>>;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let state: Rc<RefCell<Option<Rc<SegmentedLayout>>>> = Rc::new(RefCell::new(None));
+        let pre = Rc::new(build_pre_items(&self.pieces, &self.map, self.font_size, self.line_height));
+        let map = self.map.clone();
+        let raw_len = self.raw_len;
+        let font = self.font.clone();
+        let font_size = self.font_size;
+        let line_height = self.line_height;
+        let math_align = self.math_align;
+        let state_measure = state.clone();
+
+        let layout_id = window.request_measured_layout(LayoutStyle::default(), move |known_dimensions, available_space, window, _cx| {
+            let wrap_width = known_dimensions.width.or(match available_space.width {
+                AvailableSpace::Definite(x) => Some(x),
+                _ => None,
+            });
+            if let Some(cached) = state_measure.borrow().as_ref() {
+                if cached.wrap_width == wrap_width {
+                    return cached.size();
+                }
+            }
+            let built = Rc::new(SegmentedLayout::build(&pre, &map, raw_len, &font, font_size, line_height, math_align, wrap_width, window));
+            let sz = built.size();
+            *state_measure.borrow_mut() = Some(built);
+            sz
+        });
+        (layout_id, state)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        if let Some(seg) = state.borrow().as_ref() {
+            seg.bounds.set(bounds);
+            if self.autoscroll {
+                if let Some((pt, lh)) = seg.position_for_raw(self.caret_raw, &self.map) {
+                    window.request_autoscroll(Bounds::new(pt, size(px(1.), lh)));
+                }
+            }
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(seg) = state.borrow().clone() else { return };
+        seg.bounds.set(bounds);
+        let lh = seg.line_height;
+        let pill_h = (lh - px(4.)).max(px(1.));
+
+        // 1. Rounded pill underlays behind tags, mentions, and dates.
+        for line in &seg.lines {
+            let y = bounds.origin.y + line.y + line.text_y_offset;
+            for s in &line.segs {
+                if let LineSeg::Text { x, shaped, pills, .. } = s {
+                    for pill in pills {
+                        let x0 = bounds.origin.x + *x + shaped.x_for_index(pill.disp_range.start);
+                        let x1 = bounds.origin.x + *x + shaped.x_for_index(pill.disp_range.end);
+                        if x1 > x0 {
+                            let quad = Bounds::new(point(x0 - px(1.5), y + px(2.)), size(x1 - x0 + px(3.), pill_h));
+                            window.paint_quad(fill(quad, pill.bg).corner_radii(self.pill_radius));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Selection and IME marked-text highlights.
+        self.paint_raw_range(&seg, &self.sel_raw, self.sel_color, bounds, window);
+        if let Some(marked) = &self.marked_raw {
+            self.paint_raw_range(&seg, marked, self.sel_color.opacity(0.5), bounds, window);
+        }
+
+        // 3. Text runs & glyphs and folded KaTeX formulas.
+        for line in &seg.lines {
+            for s in &line.segs {
+                match s {
+                    LineSeg::Text { x, shaped, .. } => {
+                        let origin = point(bounds.origin.x + *x, bounds.origin.y + line.y + line.text_y_offset);
+                        let _ = shaped.paint_background(origin, lh, TextAlign::Left, None, window, cx);
+                        let _ = shaped.paint(origin, lh, TextAlign::Left, None, window, cx);
+                    }
+                    LineSeg::Math { paint_offset, font_size, laid, .. } => {
+                        flowie_math::paint(laid, bounds.origin + *paint_offset, *font_size, self.text_color, window);
+                    }
+                }
+            }
+        }
+
+        // 4. 2px active caret.
+        if self.show_caret {
+            if let Some((p, h)) = seg.position_for_raw(self.caret_raw, &self.map) {
+                window.paint_quad(fill(Bounds::new(point(p.x - px(0.5), p.y + h * 0.12), size(px(2.), h * 0.76)), self.caret_color));
+            }
+        }
+
+        if let Some(cb) = self.on_painted.take() {
+            cb(seg, bounds, window, cx);
+        }
+    }
+}

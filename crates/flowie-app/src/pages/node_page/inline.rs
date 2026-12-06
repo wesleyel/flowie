@@ -373,10 +373,9 @@ impl NodePage {
         let i = self.inline.clone()?;
         self.edit.as_ref()?.layout.as_ref()?;
         let text_len = self.edit_text(cx).len();
-        let disp = self.ensure_edit_map(cx).to_display(i.start.min(text_len));
-        let layout = self.edit.as_ref()?.layout.as_ref()?;
-        let pos = layout.position_for_index(disp)?;
-        let lh = layout.line_height();
+        let _ = self.ensure_edit_map(cx);
+        let layout = self.edit.as_ref()?.layout.clone()?;
+        let (pos, lh) = layout.position_for_raw(i.start.min(text_len), &self.edit_map(cx))?;
         let entries = self.cached_inline_entries(cx);
         if entries.is_empty() {
             return None;

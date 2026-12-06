@@ -1975,6 +1975,7 @@ dependencies = [
  "dirs",
  "flowie-core",
  "flowie-doc",
+ "flowie-math",
  "flowie-sync",
  "futures",
  "gpui-pre",

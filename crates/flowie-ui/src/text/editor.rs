@@ -1,11 +1,85 @@
 //! Pure text layout & selection geometry helpers used by rich node editors and `TextField`.
 
+use std::ops::Range;
+use std::rc::Rc;
+
 use gpui::{
     fill, point, px, size, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point,
     SharedString, StyledText, TextLayout, TextRun, Window,
 };
 
-use crate::text::rich::PillSpan;
+use crate::text::rich::{EditMap, PillSpan};
+use crate::text::segmented::SegmentedLayout;
+
+/// Active editor layout: zero-overhead `Plain` `TextLayout` when no folded math
+/// formula exists on the edited row, or `Segmented` multi-segment layout otherwise.
+#[derive(Clone)]
+pub enum EditLayout {
+    Plain { layout: TextLayout, bounds: Bounds<Pixels> },
+    Segmented(Rc<SegmentedLayout>),
+}
+
+impl EditLayout {
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Plain { bounds, .. } => *bounds,
+            Self::Segmented(seg) => seg.bounds(),
+        }
+    }
+
+    pub fn base_line_height(&self) -> Pixels {
+        match self {
+            Self::Plain { layout, .. } => layout.line_height(),
+            Self::Segmented(seg) => seg.line_height,
+        }
+    }
+
+    pub fn position_for_raw(&self, raw_ix: usize, map: &EditMap) -> Option<(Point<Pixels>, Pixels)> {
+        match self {
+            Self::Plain { layout, .. } => {
+                let disp = map.to_display(raw_ix).min(layout.len());
+                layout.position_for_index(disp).map(|p| (p, layout.line_height()))
+            }
+            Self::Segmented(seg) => seg.position_for_raw(raw_ix, map),
+        }
+    }
+
+    pub fn index_for_point(&self, p: Point<Pixels>, caret_snap: bool, map: &EditMap, raw_len: usize) -> usize {
+        match self {
+            Self::Plain { layout, .. } => {
+                let ix = match if caret_snap { caret_index_for_position(layout, p) } else { layout.index_for_position(p) } {
+                    Ok(i) | Err(i) => i,
+                };
+                map.to_raw(ix).min(raw_len)
+            }
+            Self::Segmented(seg) => seg.index_for_point(p, caret_snap, map, raw_len),
+        }
+    }
+
+    pub fn link_at_point(&self, p: Point<Pixels>, map: &EditMap) -> Option<Range<usize>> {
+        match self {
+            Self::Plain { layout, .. } => {
+                let ix = layout.index_for_position(p).ok()?;
+                map.atom_at_display(ix).or_else(|| map.atom_at_display(ix + 1))
+            }
+            Self::Segmented(seg) => seg.link_at_point(p, map),
+        }
+    }
+
+    pub fn move_y(&self, text: &str, caret: usize, dy: Pixels, map: &EditMap) -> Option<usize> {
+        match self {
+            Self::Plain { layout, bounds } => layout_move_y(text, caret, dy, map, layout, *bounds),
+            Self::Segmented(seg) => seg.move_y(text, caret, dy, map),
+        }
+    }
+
+    pub fn visual_line_edge(&self, text: &str, caret: usize, map: &EditMap, forward: bool) -> usize {
+        match self {
+            Self::Plain { layout, bounds } => visual_line_edge(text, caret, map, Some(layout), Some(*bounds), forward),
+            Self::Segmented(seg) => seg.visual_line_edge(text, caret, map, forward),
+        }
+    }
+}
 
 /// Start or end byte offset of the `\n`-delimited logical line containing `caret`.
 pub fn logical_line_edge(text: &str, caret: usize, forward: bool) -> usize {

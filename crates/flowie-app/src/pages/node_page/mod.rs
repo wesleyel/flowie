@@ -25,8 +25,7 @@ use std::ops::Range;
 use flowie_core::{io, Caret, DisplayRow, Node, NodeId, NodeIdMap, Row, ROOT};
 use gpui::{
     canvas, div, list, prelude::*, px, AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, HitboxBehavior,
-    KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, TextLayout,
-    Window,
+    KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, Window,
 };
 
 use crate::command_schema::{CommandArgs, CommandId};
@@ -55,7 +54,7 @@ pub struct Edit {
     pub sel: Range<usize>,
     pub reversed: bool,
     pub marked: Option<Range<usize>>,
-    pub layout: Option<TextLayout>,
+    pub layout: Option<crate::text::editor::EditLayout>,
     pub bounds: Option<Bounds<Pixels>>,
     pub cached_map: Option<(u64, Range<usize>, bool, crate::text::rich::EditMap)>,
     pub selecting_with_mouse: bool,

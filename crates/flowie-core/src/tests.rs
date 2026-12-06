@@ -1308,3 +1308,31 @@ fn plain_text_range_strips_enclosing_markers_even_on_partial_selections() {
     assert_eq!(markup::plain_text_range(&full, b..b + 8, true), "**bold**");
     assert_eq!(markup::plain_text_range(&full, 5..5, false), "");
 }
+
+#[test]
+fn parse_markup_emits_foldable_spans_for_inline_and_display_math() {
+    let m = markup::parse_markup("前$x^2$中$$\\frac{1}{2}$$后");
+    let math_spans: Vec<_> = m
+        .spans
+        .iter()
+        .filter_map(|sp| match &sp.kind {
+            markup::SpanKind::Math { source, display } => {
+                Some((sp.range.clone(), sp.open.clone(), sp.close.clone(), source.clone(), *display))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(math_spans, vec![(3..8, 3..4, Some(7..8), 4..7, false), (11..26, 11..13, Some(24..26), 13..24, true),]);
+
+    for non_math in ["$$", "$$$$", "\\$x$", "$5 and $6"] {
+        assert!(
+            !markup::parse_markup(non_math).spans.iter().any(|s| matches!(s.kind, markup::SpanKind::Math { .. })),
+            "{non_math:?} must not emit a math span"
+        );
+    }
+    let ws = markup::parse_markup("$$   $$");
+    assert_eq!(
+        ws.spans,
+        vec![markup::Span { range: 0..7, open: 0..2, close: Some(5..7), kind: markup::SpanKind::Math { source: 2..5, display: true } }]
+    );
+}

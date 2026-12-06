@@ -725,13 +725,13 @@ fn navigation_history_visits_restore_reading_and_editing_independently(cx: &mut 
     // On this visit the default caret is at the far end of the tall reading row.
     cx.simulate_keystrokes("z");
     cx.run_until_parked();
-    page.read_with(cx, |p, _| {
+    page.read_with(cx, |p, cx| {
         let edit = p.edit.as_ref().unwrap();
         assert_eq!(edit.target, Target::Text(reader));
         let layout = edit.layout.as_ref().unwrap();
-        let caret_y = layout.position_for_index(edit.caret()).unwrap().y;
+        let (caret_pos, lh) = layout.position_for_raw(edit.caret(), &p.edit_map(cx)).unwrap();
         let view = p.list.viewport_bounds();
-        assert!(caret_y >= view.top() && caret_y + layout.line_height() <= view.bottom() + px(1.));
+        assert!(caret_pos.y >= view.top() && caret_pos.y + lh <= view.bottom() + px(1.));
     });
 }
 
@@ -1334,4 +1334,216 @@ fn copy_plain_strips_markup_for_selections_whole_bullet_and_blocks(cx: &mut Test
     h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.a, head: h.a }), cx));
     h.command(cx, "edit.copy_plain");
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("see bold and docs end\nnote detail\n\tshown child\n".to_string()));
+}
+
+#[gpui::test]
+fn math_editing_unfolds_on_arrow_edges_selection_click_utf16_and_backspace(cx: &mut TestAppContext) {
+    use crate::text::editor::EditLayout;
+    use gpui::{point, px, size, Bounds, EntityInputHandler};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let raw = "前😀$x^2$后";
+    // "前" = 0..3 (1 UTF-16), "😀" = 3..7 (2 UTF-16), "$x^2$" = 7..12 (5 UTF-16), "后" = 12..15 (1 UTF-16)
+    let (zoomed, row, stay_row, bs_display_row, bs_esc_row) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
+        let row = s.ws.tree.create_at(zoomed, 0, raw);
+        let stay_row = s.ws.tree.create_at(zoomed, 1, "x $$ y $$$$ z $$   $$ w $\\frac{1$ end");
+        let bs_display_row = s.ws.tree.create_at(zoomed, 2, "a$$b$$c");
+        let bs_esc_row = s.ws.tree.create_at(zoomed, 3, "a\\$b");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, row, stay_row, bs_display_row, bs_esc_row)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+
+    let run_cmd = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, id: &str| {
+        cx.update(|window, cx| {
+            page.update(cx, |p, cx| p.handle_command(&CommandId::new(id), &json!({}), window, cx)).unwrap();
+        });
+        cx.run_until_parked();
+    };
+
+    // 1. Caret at 0: `$x^2$` is folded and rendered via `EditLayout::Segmented`.
+    page.update(cx, |p, cx| p.begin_edit(Target::Text(row), 0, false, cx));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_))));
+    });
+
+    // 2. Clicking left half vs right half of folded `$x^2$` snaps to `raw_range.start` (7) vs `raw_range.end` (12).
+    page.read_with(cx, |p, cx| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        let map = p.edit_map(cx);
+        let (left_pt, lh) = layout.position_for_raw(7, &map).unwrap();
+        let (right_pt, _) = layout.position_for_raw(12, &map).unwrap();
+        assert!(right_pt.x > left_pt.x + px(2.));
+        let mid_y = left_pt.y + lh * 0.5;
+        assert_eq!(p.index_for_point(point(left_pt.x + px(0.5), mid_y), cx), Some(7));
+        assert_eq!(p.index_for_point(point(right_pt.x - px(0.5), mid_y), cx), Some(12));
+    });
+
+    // 3. UTF-16 `EntityInputHandler` queries work accurately while `$x^2$` is folded next to emoji.
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            let sel16 = p.selected_text_range(false, window, cx).unwrap();
+            assert_eq!(sel16.range, 0..0);
+            let mut actual = None;
+            assert_eq!(p.text_for_range(0..9, &mut actual, window, cx).as_deref(), Some("前😀$x^2$后"));
+            assert_eq!(actual, Some(0..9));
+            let b_emoji = p.bounds_for_range(1..3, Bounds::default(), window, cx).unwrap();
+            let b_tail = p.bounds_for_range(8..9, Bounds::default(), window, cx).unwrap();
+            assert!(b_tail.origin.x > b_emoji.origin.x);
+            let end_utf16 = p.character_index_for_point(point(b_tail.right() + px(20.), b_tail.center().y), window, cx);
+            assert_eq!(end_utf16, Some(9));
+            // Replace trailing "后" (UTF-16 8..9) via IME `replace_text_in_range` and restore it.
+            p.replace_text_in_range(Some(8..9), "末", window, cx);
+            assert_eq!(p.edit_text(cx), "前😀$x^2$末");
+            p.replace_text_in_range(Some(8..9), "后", window, cx);
+            p.move_caret(0, false, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // 4. Right arrow steps onto 3 ("😀"), then 7 (left edge of `$x^2$`) which unfolds into `Plain`.
+    run_cmd(&page, cx, "edit.right");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 3..3);
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
+
+    run_cmd(&page, cx, "edit.right");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 7..7);
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
+
+    // Step across `$x^2$` (`7 -> 8 -> 9 -> 10 -> 11 -> 12`): stays unfolded on right outer edge (12), refolds at 15.
+    for expected in 8..=12 {
+        run_cmd(&page, cx, "edit.right");
+        assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), expected..expected);
+        assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
+    }
+    run_cmd(&page, cx, "edit.right");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 15..15);
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
+
+    // Left arrow from 15 steps onto 12 (right outer edge) and immediately unfolds `$x^2$` again.
+    run_cmd(&page, cx, "edit.left");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 12..12);
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
+
+    // 5. Shift-selection and Select All unfold touched math; collapsing away refolds it.
+    page.update(cx, |p, cx| p.move_caret(3, false, cx));
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
+    run_cmd(&page, cx, "edit.select_right");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 3..7);
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
+
+    page.update(cx, |p, cx| p.move_caret(0, false, cx));
+    cx.run_until_parked();
+    run_cmd(&page, cx, "edit.select_all");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 0..15);
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
+
+    // 6. Empty `$$`, `$$$$`, whitespace `$$   $$`, escaped `\$`, and invalid LaTeX `$\frac{1$` stay expanded (`Plain`).
+    for stay_text in ["x $$ y", "x $$$$ y", "x $$   $$ y", "x \\$y$ z", "x $\\frac{1$ end"] {
+        session.update(cx, |s, cx| {
+            s.ws.tree.set_text(stay_row, stay_text);
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        page.update(cx, |p, cx| p.begin_edit(Target::Text(stay_row), 0, false, cx));
+        cx.run_until_parked();
+        assert!(
+            page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))),
+            "{stay_text:?} should stay expanded as Plain"
+        );
+    }
+
+    // 7. Backspace at `$`, `$$`, and `\$` boundaries removes the visible syntax byte cleanly.
+    page.update(cx, |p, cx| p.begin_edit(Target::Text(row), 12, false, cx));
+    cx.run_until_parked();
+    run_cmd(&page, cx, "edit.backspace");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "前😀$x^2后");
+
+    page.update(cx, |p, cx| p.begin_edit(Target::Text(bs_display_row), 6, false, cx));
+    cx.run_until_parked();
+    run_cmd(&page, cx, "edit.backspace");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_display_row).text.clone()), "a$$b$c");
+
+    page.update(cx, |p, cx| p.begin_edit(Target::Text(bs_esc_row), 3, false, cx));
+    cx.run_until_parked();
+    run_cmd(&page, cx, "edit.backspace");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_esc_row).text.clone()), "a\\b");
+}
+
+#[gpui::test]
+fn segmented_multiline_and_display_math_vertical_navigation_and_heights(cx: &mut TestAppContext) {
+    use crate::text::editor::EditLayout;
+    use gpui::{px, size};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let raw = "alpha $\\frac{a}{b}$ beta\n$$\\int_0^1 x\\,dx$$\ngamma $\\sqrt{y}$ delta";
+    let (zoomed, plain_row, math_row) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
+        let plain_row = s.ws.tree.create_at(zoomed, 0, "single line");
+        let math_row = s.ws.tree.create_at(zoomed, 1, raw);
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, plain_row, math_row)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Height prediction accounts for `$$…$$` display math blocks.
+    let (plain_h, math_h) = cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            let spacing = p.config.read(cx).config().line_spacing;
+            let h0 = p.predict_row_height(plain_row, 1, None, spacing, window, cx);
+            let h1 = p.predict_row_height(math_row, 1, None, spacing, window, cx);
+            (h0, h1)
+        })
+    });
+    assert!(math_h > plain_h * 2.2, "display math + 2 text lines ({math_h}) must exceed 2 plain lines ({plain_h})");
+
+    let run_cmd = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, id: &str| {
+        cx.update(|window, cx| {
+            page.update(cx, |p, cx| p.handle_command(&CommandId::new(id), &json!({}), window, cx)).unwrap();
+        });
+        cx.run_until_parked();
+    };
+
+    // Start on line 1 ("alpha $\frac{a}{b}$ beta", indices 0..24).
+    page.update(cx, |p, cx| p.begin_edit(Target::Text(math_row), 0, false, cx));
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
+
+    // `edit.end` and `edit.home` span the full `VisualLine` containing folded inline math.
+    run_cmd(&page, cx, "edit.end");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 24..24);
+    run_cmd(&page, cx, "edit.home");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 0..0);
+
+    // Word motion skips across folded inline math `$\frac{a}{b}$` (6..19) as a single unit.
+    run_cmd(&page, cx, "edit.word_right");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret()), 5);
+    run_cmd(&page, cx, "edit.word_right");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret()), 19);
+    page.update(cx, |p, cx| p.move_caret(0, false, cx));
+    cx.run_until_parked();
+
+    // `edit.down` moves from line 1 onto line 2 (`$$\int_0^1 x\,dx$$`, indices 25..43), unfolding it while inline math stays folded.
+    run_cmd(&page, cx, "edit.down");
+    let on_display_math = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
+    assert!((25..=43).contains(&on_display_math), "expected caret on display math line, got {on_display_math}");
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
+
+    // `edit.down` again moves onto line 3 ("gamma $\sqrt{y}$ delta", indices 44..66).
+    run_cmd(&page, cx, "edit.down");
+    let on_line3 = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
+    assert!(on_line3 >= 44, "expected caret on line 3, got {on_line3}");
+
+    // `edit.up` twice returns back to line 1.
+    run_cmd(&page, cx, "edit.up");
+    run_cmd(&page, cx, "edit.up");
+    let back_on_line1 = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
+    assert!(back_on_line1 <= 24, "expected caret back on line 1, got {back_on_line1}");
 }

@@ -3,11 +3,12 @@
 use std::ops::Range;
 
 use flowie_core::{BlockKind, NodeId, ROOT};
-use gpui::{App, Bounds, Context, Pixels, TextLayout, Window};
+use gpui::{App, Context, Pixels, Window};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::config::ParagraphEnter;
 use crate::pages::PageEvent;
+use crate::text::editor::EditLayout;
 use crate::text::rich::EditMap;
 
 use super::{BlockSel, Edit, NodePage, Target};
@@ -496,7 +497,10 @@ impl NodePage {
             let bounds = e.bounds;
             let text = self.edit_text(cx);
             let map = self.ensure_edit_map(cx);
-            let to = crate::text::editor::visual_line_edge(&text, caret, map, layout.as_ref(), bounds, forward);
+            let to = match &layout {
+                Some(layout) => layout.visual_line_edge(&text, caret, map, forward),
+                None => crate::text::editor::visual_line_edge(&text, caret, map, None, bounds, forward),
+            };
             self.move_caret(to, select, cx);
             return;
         }
@@ -517,9 +521,9 @@ impl NodePage {
 
     pub(super) fn vertical(&mut self, dir: isize, select: bool, cx: &mut Context<Self>) -> bool {
         let Some(e) = self.edit.as_ref() else { return false };
-        let (Some(layout), Some(bounds)) = (e.layout.clone(), e.bounds) else { return false };
-        let offset_y = layout.line_height() * dir as f32;
-        self.move_in_layout_y(offset_y, select, &layout, bounds, cx)
+        let Some(layout) = e.layout.clone() else { return false };
+        let offset_y = layout.base_line_height() * dir as f32;
+        self.move_in_layout_y(offset_y, select, &layout, cx)
     }
 
     pub(super) fn page_in_editor(&mut self, dir: isize, select: bool, page_step: f32, cx: &mut Context<Self>) -> bool {
@@ -527,23 +531,16 @@ impl NodePage {
             return false;
         }
         let Some(e) = self.edit.as_ref() else { return false };
-        let (Some(layout), Some(bounds)) = (e.layout.clone(), e.bounds) else { return false };
+        let Some(layout) = e.layout.clone() else { return false };
         let offset_y = gpui::px(dir as f32 * page_step);
-        self.move_in_layout_y(offset_y, select, &layout, bounds, cx)
+        self.move_in_layout_y(offset_y, select, &layout, cx)
     }
 
-    fn move_in_layout_y(
-        &mut self,
-        offset_y: Pixels,
-        select: bool,
-        layout: &TextLayout,
-        bounds: Bounds<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn move_in_layout_y(&mut self, offset_y: Pixels, select: bool, layout: &EditLayout, cx: &mut Context<Self>) -> bool {
         let Some(caret) = self.edit.as_ref().map(Edit::caret) else { return false };
         let text = self.edit_text(cx);
         let map = self.ensure_edit_map(cx);
-        let Some(to) = crate::text::editor::layout_move_y(&text, caret, offset_y, map, layout, bounds) else {
+        let Some(to) = layout.move_y(&text, caret, offset_y, map) else {
             return false;
         };
         self.move_caret(to, select, cx);

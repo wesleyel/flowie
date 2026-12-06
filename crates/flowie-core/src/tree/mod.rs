@@ -29,7 +29,8 @@ mod id;
 mod node;
 mod ops;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::hlc::{Clocks, Hlc, HlcClock, Reg, ALL_REGS, REMOVED};
 
@@ -40,8 +41,13 @@ pub use node::{now_millis, set_clock, system_millis, BlockKind, Clock, Node, Nod
 /// How long a deleted subtree stays in the Trash before it is deleted for good.
 pub const TRASH_DAYS: i64 = 30;
 
-#[derive(Debug, Default)]
+const RECENT_RECORDS_CAP: usize = 256;
+static NEXT_TREE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug)]
 pub struct Tree {
+    /// Unique identifier for this `Tree` instance so external caches detect replacements.
+    instance_id: u64,
     /// The records layer: every node, reachable or not.
     nodes: NodeIdMap<Node>,
     /// The derived layer.
@@ -58,6 +64,14 @@ pub struct Tree {
     dirty_collapsed: NodeIdMap<bool>,
     /// Bumped on every mutation; lets views cache derived data.
     revision: u64,
+    /// Bumped on structural / reachability mutations (untouched by `set_collapsed` or pure content edits).
+    structure_rev: u64,
+    /// Bumped on any non-fold content or structural mutation (untouched by `set_collapsed`).
+    content_rev: u64,
+    /// Bounded log `(content_rev, NodeId)` of recently modified/flipped records (capped at 256).
+    recent_records: VecDeque<(u64, NodeId)>,
+    /// Minimum `content_rev` baseline for which `recent_records` is still complete.
+    recent_floor_rev: u64,
     /// Virtual row id -> real node id (rows inside mirrors).
     virtuals: NodeIdMap<NodeId>,
     /// Stamps every local write (`Node::sync`); see `Tree::set_actor`.
@@ -68,6 +82,30 @@ pub struct Tree {
     /// For the outbox: which synced fields of each record changed since the last
     /// `take_dirty` (`hlc::Reg::bit`s, or `hlc::REMOVED`).
     unsent: NodeIdMap<u16>,
+}
+
+impl Default for Tree {
+    fn default() -> Self {
+        Self {
+            instance_id: NEXT_TREE_ID.fetch_add(1, Ordering::Relaxed),
+            nodes: NodeIdMap::default(),
+            index: Index::default(),
+            journal: Vec::new(),
+            journal_has_removals: false,
+            journal_needs_compact: false,
+            dirty: NodeIdSet::default(),
+            dirty_collapsed: NodeIdMap::default(),
+            revision: 0,
+            structure_rev: 0,
+            content_rev: 0,
+            recent_records: VecDeque::new(),
+            recent_floor_rev: 0,
+            virtuals: NodeIdMap::default(),
+            clock: HlcClock::default(),
+            purged: NodeIdMap::default(),
+            unsent: NodeIdMap::default(),
+        }
+    }
 }
 
 /// What changed since the last [`Tree::take_dirty`], for saving.
@@ -588,13 +626,44 @@ impl Tree {
     /// change (a new record can adopt records that were waiting for their parent).
     fn update_reach(&mut self, id: NodeId, force: bool) {
         let mut stack = vec![(id, force)];
-        while let Some((id, force)) = stack.pop() {
-            let hide = self.derive_hidden(id);
-            let changed = if hide { self.index.hidden.insert(id) } else { self.index.hidden.remove(&id) };
+        let mut flipped = 0usize;
+        while let Some((cur, force)) = stack.pop() {
+            let hide = self.derive_hidden(cur);
+            let changed = if hide { self.index.hidden.insert(cur) } else { self.index.hidden.remove(&cur) };
+            if changed {
+                flipped += 1;
+                if flipped <= RECENT_RECORDS_CAP {
+                    self.record_recent(cur);
+                }
+            }
             if changed || force {
-                stack.extend(self.index.children.get(&id).into_iter().flatten().map(|&c| (c, false)));
+                stack.extend(self.index.children.get(&cur).into_iter().flatten().map(|&c| (c, false)));
             }
         }
+        if flipped > RECENT_RECORDS_CAP {
+            self.reset_recent_records();
+        }
+    }
+
+    fn record_recent(&mut self, id: NodeId) {
+        self.content_rev += 1;
+        let rev = self.content_rev;
+        if let Some(last) = self.recent_records.back_mut().filter(|&&mut (_, last_id)| last_id == id) {
+            last.0 = rev;
+            return;
+        }
+        if self.recent_records.len() == RECENT_RECORDS_CAP {
+            if let Some((evicted_rev, _)) = self.recent_records.pop_front() {
+                self.recent_floor_rev = evicted_rev;
+            }
+        }
+        self.recent_records.push_back((rev, id));
+    }
+
+    fn reset_recent_records(&mut self) {
+        self.content_rev += 1;
+        self.recent_records.clear();
+        self.recent_floor_rev = self.content_rev;
     }
 
     /// Number of reachable nodes (not counting the root).
@@ -606,8 +675,34 @@ impl Tree {
         self.len() == 0
     }
 
+    #[inline]
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    #[inline]
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    #[inline]
+    pub fn structure_rev(&self) -> u64 {
+        self.structure_rev
+    }
+
+    #[inline]
+    pub fn content_rev(&self) -> u64 {
+        self.content_rev
+    }
+
+    /// Records modified or reachability-flipped since `since_content_rev` when incremental
+    /// replay is still complete. Returns `None` if `recent_records` overflowed or a full
+    /// reindex invalidated the window.
+    pub fn recent_records_since(&self, since_content_rev: u64) -> Option<impl ExactSizeIterator<Item = NodeId> + '_> {
+        (since_content_rev >= self.recent_floor_rev && since_content_rev <= self.content_rev).then(|| {
+            let start = self.recent_records.partition_point(|&(rev, _)| rev <= since_content_rev);
+            self.recent_records.range(start..).map(|&(_, id)| id)
+        })
     }
 
     /// The real node behind a (possibly virtual) id.
@@ -966,6 +1061,7 @@ impl Tree {
         } else if reordered || visibility_changed {
             // Text and fold edits leave sibling order and reachability intact. Relisting a
             // wide parent per changed child made bulk folding quadratic in its child count.
+            self.structure_rev += 1;
             self.relist(parent);
             if let Some(p) = old_parent.filter(|p| *p != parent) {
                 self.relist(p);
@@ -973,7 +1069,10 @@ impl Tree {
             if old_parent.is_none() {
                 self.relist(id); // A new record may adopt children waiting for it.
             }
+            self.record_recent(id);
             self.update_reach(id, old_parent.is_none());
+        } else {
+            self.record_recent(id);
         }
     }
 
@@ -1065,12 +1164,15 @@ impl Tree {
         self.relist(parent);
         self.index.hidden.remove(&id);
         // Records still under it (callers normally remove them first) lose the root's reach.
+        self.structure_rev += 1;
+        self.record_recent(id);
         let orphans = self.index.children.remove(&id).unwrap_or_default();
         if !orphans.is_empty() {
             for &c in &orphans {
                 self.update_reach(c, false);
             }
             self.index.children.insert(id, orphans);
+            self.reset_recent_records();
         }
         self.relist(id);
         self.sync_index(Some(&before), None);
@@ -1236,6 +1338,12 @@ impl Tree {
             // links, mirrors and stars have already been refreshed above.
             if inverse.iter().any(|c| matches!(c.field(), None | Some(Field::Position | Field::Deleted))) {
                 self.reindex();
+            } else {
+                for c in &inverse {
+                    if !matches!(c.edit, Edit::Fold { .. }) {
+                        self.record_recent(c.id);
+                    }
+                }
             }
             self.revision += 1;
         }
@@ -1263,6 +1371,8 @@ impl Tree {
         self.index.revived = self.revivals(&children);
         self.index.children = children;
         self.derive_reach();
+        self.structure_rev += 1;
+        self.reset_recent_records();
     }
 }
 
@@ -1617,5 +1727,42 @@ mod tests {
             record(e, gone, 1, Some(10)),
         ]);
         assert_eq!(t.trashed(), [d, e]);
+    }
+
+    #[test]
+    fn fold_leaves_structure_and_content_revs_untouched_while_edits_track_recent_records() {
+        let (mut t, [a, b, c, _]) = sample();
+        let s0 = t.structure_rev();
+        let c0 = t.content_rev();
+        let r0 = t.revision();
+
+        // Folding, bulk level changes, and reverting folds must not touch structure_rev,
+        // content_rev, or recent_records.
+        let mark = t.journal_mark();
+        t.set_collapsed(a, true);
+        t.expand_to_level(ROOT, 1);
+        assert!(t.revision() > r0);
+        assert_eq!((t.structure_rev(), t.content_rev()), (s0, c0));
+        assert_eq!(t.recent_records_since(c0).unwrap().count(), 0);
+        t.rollback_to(mark);
+        assert_eq!((t.structure_rev(), t.content_rev()), (s0, c0));
+
+        // Consecutive text edits on the same node keep structure_rev steady and coalesce in recent_records.
+        t.set_text(c, "t1");
+        t.set_text(c, "t2");
+        t.set_note(c, "n1");
+        assert_eq!(t.structure_rev(), s0);
+        assert_eq!(t.content_rev(), c0 + 3);
+        assert_eq!(t.recent_records_since(c0).unwrap().collect::<Vec<_>>(), [c]);
+
+        // Overflowing the 256-entry window invalidates older baselines while keeping newer ones exact.
+        let mut created = Vec::new();
+        for i in 0..260 {
+            created.push(t.create_at(b, i, "leaf"));
+        }
+        assert!(t.structure_rev() > s0);
+        assert!(t.recent_records_since(c0).is_none());
+        let before_last_two = t.content_rev() - 2;
+        assert_eq!(t.recent_records_since(before_last_two).unwrap().collect::<Vec<_>>(), created[258..]);
     }
 }

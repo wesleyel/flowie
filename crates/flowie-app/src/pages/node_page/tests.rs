@@ -1178,3 +1178,78 @@ fn local_structural_edits_update_active_search_incrementally_and_keep_new_rows(c
         assert!(p.rows.is_empty(), "expected folder to prune once its last match was deleted: {:?}", p.rows);
     });
 }
+
+#[gpui::test]
+fn inline_completion_caches_entries_across_render_move_and_confirm(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, draft) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "First");
+        s.ws.tree.create_at(zoomed, 0, "Tagged #roadmap #rust @alice");
+        s.ws.tree.create_at(zoomed, 1, "More #rust @bob");
+        let draft = s.ws.tree.create_at(zoomed, 2, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, draft)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let type_char = |ch: &str, page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext| {
+        page.update_in(cx, |p, _, cx| {
+            let caret = p.edit.as_ref().unwrap().caret();
+            p.replace_edit_text(caret..caret, ch, false, cx);
+            p.check_inline(ch, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+
+    // Start editing `draft` and type `#`: `check_inline` computes once, and `render_inline` + `inline_move` + `inline_confirm` reuse it.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(draft), 0, window, cx));
+    cx.run_until_parked();
+
+    type_char("#", &page, cx);
+    let computes_after_open = page.read_with(cx, |p, app| {
+        assert_eq!(
+            p.inline_entries(app).iter().map(|e| (&e.label[..], &e.detail[..])).collect::<Vec<_>>(),
+            [("#rust", "2"), ("#roadmap", "1")]
+        );
+        p.inline_cache.borrow().computes
+    });
+    assert_eq!(computes_after_open, 1);
+
+    page.update_in(cx, |p, _, cx| {
+        assert!(p.inline_move(1, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.inline_cache.borrow().computes), 1, "inline_move + render_inline must not rescan");
+
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.inline_confirm(None, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.inline_cache.borrow().computes), 1, "inline_confirm must reuse cached entries");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(draft).text.clone()), "#roadmap ");
+
+    // `[[` suppresses "New Page" when a bullet's plain-text label already matches (case-insensitively).
+    type_char("[", &page, cx);
+    type_char("[", &page, cx);
+    for ch in ["f", "i", "r", "s", "t"] {
+        type_char(ch, &page, cx);
+    }
+    page.read_with(cx, |p, app| {
+        let entries = p.inline_entries(app);
+        assert!(!entries.iter().any(|e| matches!(e.exec, super::inline::InlineExec::LinkNewPage(_))));
+    });
+
+    for ch in ["n", "e", "w"] {
+        type_char(ch, &page, cx);
+    }
+    page.read_with(cx, |p, app| {
+        let entries = p.inline_entries(app);
+        assert!(entries.iter().any(|e| matches!(&e.exec, super::inline::InlineExec::LinkNewPage(name) if name == "firstnew")));
+    });
+}

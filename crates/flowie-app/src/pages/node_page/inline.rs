@@ -1,9 +1,9 @@
 //! Inline autocomplete popup at the caret inside `NodePage`:
 //! `/` slash commands, `#tag` / `@mention` completion, and `[[` bullet links.
 
-use std::collections::HashMap;
+use std::rc::Rc;
 
-use flowie_core::{markup, search::today, Caret, NodeId, ROOT};
+use flowie_core::{search::today, Caret, NodeId, ROOT};
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
 use crate::command_schema::BindingTarget;
@@ -39,6 +39,28 @@ pub struct InlineEntry {
     pub exec: InlineExec,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InlineKey {
+    tree_id: u64,
+    content_rev: u64,
+    kind: InlineKind,
+    node: NodeId,
+    start: usize,
+    query: String,
+}
+
+#[derive(Default)]
+pub(super) struct InlineCache {
+    memo: Option<(InlineKey, Rc<[InlineEntry]>)>,
+    pub(super) computes: u64,
+}
+
+impl InlineCache {
+    pub(super) fn clear(&mut self) {
+        self.memo = None;
+    }
+}
+
 const SLASH_TRIGGERS: [char; 2] = ['/', '、'];
 
 pub(crate) fn slash_trigger(text: &str, caret: usize) -> Option<(char, usize)> {
@@ -56,24 +78,6 @@ fn trigger_len(kind: InlineKind) -> usize {
 }
 
 impl NodePage {
-    fn tags(&self, sigil: char, cx: &App) -> Vec<(String, usize)> {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        let s = self.session.read(cx);
-        for n in s.ws.tree.nodes() {
-            if !n.text.contains(sigil) {
-                continue;
-            }
-            for r in markup::parse(&n.text) {
-                if matches!(r.kind, markup::Kind::Tag | markup::Kind::Mention) && n.text[r.range.clone()].starts_with(sigil) {
-                    *counts.entry(n.text[r.range].to_string()).or_default() += 1;
-                }
-            }
-        }
-        let mut v: Vec<_> = counts.into_iter().collect();
-        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        v
-    }
-
     fn inline_query(&self, cx: &App) -> Option<String> {
         let i = self.inline.as_ref()?;
         let e = self.edit.as_ref()?;
@@ -84,71 +88,96 @@ impl NodePage {
         (caret >= from && caret <= text.len()).then(|| text[from..caret].to_string())
     }
 
-    pub fn inline_entries(&self, cx: &App) -> Vec<InlineEntry> {
-        let Some(i) = self.inline.as_ref() else { return Vec::new() };
+    fn cached_inline_entries(&self, cx: &App) -> Rc<[InlineEntry]> {
+        let Some(i) = self.inline.as_ref() else { return Rc::from([]) };
         let q_raw = self.inline_query(cx).unwrap_or_default();
-        let q = q_raw.to_lowercase();
-        match i.kind {
-            InlineKind::Slash(_) => SLASH
-                .iter()
-                .filter(|c| q.is_empty() || c.label().to_lowercase().contains(&q) || c.id.contains(&q) || c.aliases.contains(&q))
-                .map(|c| {
-                    let bt = (c.target)();
-                    let exec = match &bt {
-                        BindingTarget::Command { id, args } if id.as_str() == "format.color" => {
-                            let color_name = match args.get("color").and_then(|v| v.as_str()) {
-                                Some("red") => "red",
-                                Some("orange") => "orange",
-                                Some("yellow") => "yellow",
-                                Some("green") => "green",
-                                Some("blue") => "blue",
-                                Some("purple") => "purple",
-                                Some("gray") => "gray",
-                                _ => "none",
-                            };
-                            InlineExec::ColorTyping(color_name)
-                        }
-                        _ => InlineExec::Dispatch(bt),
-                    };
-                    InlineEntry { label: c.label().into(), detail: String::new(), icon: c.icon, exec }
-                })
-                .collect(),
-            InlineKind::Tag(sigil) => self
-                .tags(sigil, cx)
-                .into_iter()
-                .filter(|(tag, _)| tag[1..].to_lowercase().starts_with(&q) && tag.len() > q.len() + 1)
-                .take(8)
-                .map(|(tag, n)| InlineEntry {
-                    label: tag.clone(),
-                    detail: format!("{n}"),
-                    icon: if sigil == '@' { "at-sign" } else { "hash" },
-                    exec: InlineExec::InsertText(format!("{tag} ")),
-                })
-                .collect(),
+        let (tree_id, content_rev) = {
+            let tree = &self.session.read(cx).ws.tree;
+            (tree.instance_id(), tree.content_rev())
+        };
+        if let Some((key, entries)) = &self.inline_cache.borrow().memo {
+            if key.tree_id == tree_id
+                && key.content_rev == content_rev
+                && key.kind == i.kind
+                && key.node == i.node
+                && key.start == i.start
+                && key.query == q_raw
+            {
+                return Rc::clone(entries);
+            }
+        }
+
+        let computed: Vec<InlineEntry> = match i.kind {
+            InlineKind::Slash(_) => {
+                let q = q_raw.to_lowercase();
+                SLASH
+                    .iter()
+                    .filter(|c| q.is_empty() || c.label().to_lowercase().contains(&q) || c.id.contains(&q) || c.aliases.contains(&q))
+                    .map(|c| {
+                        let bt = (c.target)();
+                        let exec = match &bt {
+                            BindingTarget::Command { id, args } if id.as_str() == "format.color" => {
+                                let color_name = match args.get("color").and_then(|v| v.as_str()) {
+                                    Some("red") => "red",
+                                    Some("orange") => "orange",
+                                    Some("yellow") => "yellow",
+                                    Some("green") => "green",
+                                    Some("blue") => "blue",
+                                    Some("purple") => "purple",
+                                    Some("gray") => "gray",
+                                    _ => "none",
+                                };
+                                InlineExec::ColorTyping(color_name)
+                            }
+                            _ => InlineExec::Dispatch(bt),
+                        };
+                        InlineEntry { label: c.label().into(), detail: String::new(), icon: c.icon, exec }
+                    })
+                    .collect()
+            }
+            InlineKind::Tag(sigil) => {
+                let s = self.session.read(cx);
+                s.ws.complete_tags(sigil, &q_raw, 8)
+                    .into_iter()
+                    .map(|(tag, n)| InlineEntry {
+                        label: tag.clone(),
+                        detail: format!("{n}"),
+                        icon: if sigil == '@' { "at-sign" } else { "hash" },
+                        exec: InlineExec::InsertText(format!("{tag} ")),
+                    })
+                    .collect()
+            }
             InlineKind::Link => {
                 let s = self.session.read(cx);
-                let mut entries: Vec<InlineEntry> = flowie_doc::find::quick_find(&s.ws.tree, &q, 9, &[])
+                let mut entries: Vec<InlineEntry> = flowie_doc::find::quick_find(&s.ws.tree, &q_raw, 9, &[])
                     .into_iter()
                     .filter(|id| *id != i.node)
                     .take(8)
                     .map(|id| InlineEntry { label: s.node_label(id), detail: String::new(), icon: "link", exec: InlineExec::LinkNode(id) })
                     .collect();
                 let name = q_raw.trim();
-                if !name.is_empty() {
-                    let lower = name.to_lowercase();
-                    let exists = s.ws.tree.nodes().any(|n| n.mirror == ROOT && markup::plain_text(&n.text).trim().to_lowercase() == lower);
-                    if !exists {
-                        entries.push(InlineEntry {
-                            label: t!("palette.new_page", name = name),
-                            detail: t!("palette.on_home").into(),
-                            icon: "plus",
-                            exec: InlineExec::LinkNewPage(name.to_string()),
-                        });
-                    }
+                if !name.is_empty() && !s.ws.has_page_label(name) {
+                    entries.push(InlineEntry {
+                        label: t!("palette.new_page", name = name),
+                        detail: t!("palette.on_home").into(),
+                        icon: "plus",
+                        exec: InlineExec::LinkNewPage(name.to_string()),
+                    });
                 }
                 entries
             }
-        }
+        };
+
+        let entries: Rc<[InlineEntry]> = computed.into();
+        let key = InlineKey { tree_id, content_rev, kind: i.kind, node: i.node, start: i.start, query: q_raw };
+        let mut cache = self.inline_cache.borrow_mut();
+        cache.computes += 1;
+        cache.memo = Some((key, Rc::clone(&entries)));
+        entries
+    }
+
+    pub fn inline_entries(&self, cx: &App) -> Vec<InlineEntry> {
+        self.cached_inline_entries(cx).to_vec()
     }
 
     pub fn check_inline(&mut self, inserted: &str, cx: &mut Context<Self>) {
@@ -179,7 +208,7 @@ impl NodePage {
                     i.selected = 0;
                 }
                 self.popup_scroll.scroll_to_item(0);
-                self.inline_entries_len = self.inline_entries(cx).len();
+                self.inline_entries_len = self.cached_inline_entries(cx).len();
                 if self.inline_entries_len == 0 && !matches!(self.inline.as_ref().map(|i| i.kind), Some(InlineKind::Link)) {
                     self.inline = None;
                 }
@@ -206,7 +235,7 @@ impl NodePage {
         if let Some((kind, start)) = kind {
             self.inline = Some(Inline { kind, node, start, selected: 0 });
             self.popup_scroll.scroll_to_item(0);
-            self.inline_entries_len = self.inline_entries(cx).len();
+            self.inline_entries_len = self.cached_inline_entries(cx).len();
             if self.inline_entries_len == 0 && kind != InlineKind::Link {
                 self.inline = None;
             }
@@ -237,7 +266,7 @@ impl NodePage {
 
     pub fn inline_confirm(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(i) = self.inline.clone() else { return false };
-        let entries = self.inline_entries(cx);
+        let entries = self.cached_inline_entries(cx);
         let Some(entry) = entries.get(ix.unwrap_or(i.selected)).cloned() else {
             self.inline = None;
             cx.notify();
@@ -347,13 +376,13 @@ impl NodePage {
         let text = self.edit_text(cx);
         let pos = layout.position_for_index(self.edit_map(cx).to_display(i.start.min(text.len())))?;
         let lh = layout.line_height();
-        let entries = self.inline_entries(cx);
+        let entries = self.cached_inline_entries(cx);
         if entries.is_empty() {
             return None;
         }
         let theme = cx.theme();
         let at = point(pos.x - px(8.), pos.y + lh + px(2.));
-        let items = entries.into_iter().enumerate().map(|(ix, en)| {
+        let items = entries.iter().enumerate().map(|(ix, en)| {
             let on = ix == i.selected;
             let icon_el = match &en.exec {
                 InlineExec::ColorTyping(name) => {
@@ -373,8 +402,8 @@ impl NodePage {
             };
             ListRow::new(("inline", ix), on)
                 .child(icon_el)
-                .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(en.label))
-                .child(div().text_size(theme.font_size.xs).text_color(detail_color(theme, on)).child(en.detail))
+                .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(en.label.clone()))
+                .child(div().text_size(theme.font_size.xs).text_color(detail_color(theme, on)).child(en.detail.clone()))
                 .on_left_mouse_down(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.inline_confirm(Some(ix), window, cx);

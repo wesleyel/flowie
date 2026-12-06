@@ -71,6 +71,8 @@ pub struct Workspace {
     tx_depth: usize,
     /// Import state updates deferred until the outermost transaction commits.
     pending_tx_imports: Option<(ImportState, ImportState)>,
+    /// Lazy incremental `#tag` / `@mention` / page-label completion index.
+    pub(crate) find_index: std::sync::Mutex<find::FindIndex>,
 }
 
 impl Workspace {
@@ -89,6 +91,7 @@ impl Workspace {
             tracker: None,
             tx_depth: 0,
             pending_tx_imports: None,
+            find_index: std::sync::Mutex::new(find::FindIndex::new()),
         }
     }
 
@@ -125,6 +128,7 @@ impl Workspace {
             tracker: None,
             tx_depth: 0,
             pending_tx_imports: None,
+            find_index: std::sync::Mutex::new(find::FindIndex::new()),
         };
         let actor = meta.iter().find(|(k, _)| k == "actor.app").and_then(|(_, v)| v.parse::<u64>().ok()).filter(|a| *a != 0);
         let actor = actor.unwrap_or_else(|| {
@@ -214,6 +218,19 @@ impl Workspace {
 
     pub fn cursor(&self) -> Option<String> {
         flowie_sync::RecordStore::cursor(self)
+    }
+
+    /// Complete `#tag` or `@mention` tokens starting with `query` (case-insensitive),
+    /// ordered by frequency descending then token ascending, up to `limit`.
+    pub fn complete_tags(&self, sigil: char, query: &str, limit: usize) -> Vec<(String, usize)> {
+        let mut idx = self.find_index.lock().unwrap_or_else(|e| e.into_inner());
+        idx.complete_tags(&self.tree, sigil, query, limit)
+    }
+
+    /// Whether any reachable non-mirror bullet has normalized plain-text label `query`.
+    pub fn has_page_label(&self, query: &str) -> bool {
+        let mut idx = self.find_index.lock().unwrap_or_else(|e| e.into_inner());
+        idx.has_page_label(&self.tree, query)
     }
 
     pub fn set_import_state(&mut self, state: ImportState) {

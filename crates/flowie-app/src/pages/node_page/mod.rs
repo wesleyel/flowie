@@ -130,6 +130,8 @@ pub struct NodePage {
     rows_gen: u64,
     /// `targets()` for one state of the tree, rows and selection (`selection::TargetsKey`).
     targets_cache: std::cell::RefCell<Option<selection::TargetsMemo>>,
+    /// Active inline completion popup entries keyed by `(tree_id, content_rev, kind, node, start, query)`.
+    inline_cache: std::cell::RefCell<inline::InlineCache>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -197,6 +199,7 @@ impl NodePage {
                 this.page_scrolls.clear();
                 this.block = None;
                 this.set_edit_only(None, cx);
+                this.inline_cache.borrow_mut().clear();
                 this.query.clear();
                 this.search_field.update(cx, |f, cx| f.set_text("", false, cx));
                 this.refresh_reset(cx);
@@ -261,6 +264,7 @@ impl NodePage {
             history_seen: 0,
             rows_gen: 0,
             targets_cache: Default::default(),
+            inline_cache: Default::default(),
             _subscriptions: vec![sub_search, sub_session, sub_config],
         };
         page.refresh_reset(cx);

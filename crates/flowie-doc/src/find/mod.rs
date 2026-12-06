@@ -1,11 +1,15 @@
 //! Finding bullets: the palette's quick find (go to, move to, link to), search with the filter
-//! syntax (`flowie_core::search`), and the Markdown link to a bullet. The desktop and the native
-//! apps (flowie-ffi) both call these.
+//! syntax (`flowie_core::search`), incremental completion indices (`FindIndex`), and the Markdown
+//! link to a bullet. The desktop and the native apps (flowie-ffi) both call these.
+
+mod index;
 
 use std::collections::BinaryHeap;
 
 use flowie_core::search::{OutlineCursor, Query, SearchScratch, TextMatcher};
 use flowie_core::{markup, NodeId, NodeIdSet, Tree, ROOT};
+
+pub use index::FindIndex;
 
 /// Bullets whose text has every word of `query` (any case), best first: starred ones, then
 /// ones starting with the first word, then short, shallow and recently changed ones. Mirrors,

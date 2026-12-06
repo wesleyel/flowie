@@ -4,7 +4,8 @@
 //! outline the same way; each adds its own sync on top of [`Outline::ws`]. Ids are 32 hex digits,
 //! as on the wire; text offsets are UTF-16 code units (what UIKit and JavaScript count).
 
-use std::path::Path;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 use flowie_core::images::ImageDir;
 use flowie_core::search::Query;
@@ -12,6 +13,9 @@ use flowie_core::{flatten_mapped, journal, markup, Caret, NodeId, Row, Tree, Vie
 
 use crate::{find, utf16, Outcome, Workspace};
 
+mod batch;
+mod completions;
+mod files;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -19,17 +23,27 @@ mod text;
 mod types;
 
 pub use rows::pack_rows;
-pub use text::{markup, toggle_format};
+pub use text::{active_text_color, detect_inline_trigger, markup, recolor_text, toggle_format};
 pub use types::*;
 
 /// An open outline.
 pub struct Outline {
     /// The document layer underneath, for a binding's sync (and tests).
     pub ws: Workspace,
+    /// Path to the open SQLite file (`None` for an in-memory outline).
+    db_path: Option<PathBuf>,
     /// Completed rows are left off pages (this device's setting, as on the desktop).
     hide_completed: bool,
     /// The tutorial this device last added (`tutorial::TUTORIAL_META`).
     tutorial: Option<NodeId>,
+}
+
+fn normalize_newlines(s: &str) -> Cow<'_, str> {
+    if s.contains('\r') {
+        Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(s)
+    }
 }
 
 fn parse(id: &str) -> Result<NodeId, Error> {
@@ -71,12 +85,12 @@ impl Outline {
         let (ws, meta) = Workspace::open(db, ImageDir::beside(db), |_| {})?;
         let hide_completed = meta.iter().any(|(k, v)| k == "hide_completed" && v == "1");
         let tutorial = meta.iter().find(|(k, _)| k == crate::tutorial::TUTORIAL_META).and_then(|(_, v)| v.parse().ok());
-        Ok(Outline { ws, hide_completed, tutorial })
+        Ok(Outline { ws, db_path: Some(db.to_path_buf()), hide_completed, tutorial })
     }
 
     /// An outline kept only in memory (previews and tests).
     pub fn in_memory() -> Outline {
-        Outline { ws: Workspace::new(Tree::new()), hide_completed: false, tutorial: None }
+        Outline { ws: Workspace::new(Tree::new()), db_path: None, hide_completed: false, tutorial: None }
     }
 
     fn view(&self, query: Option<Query>) -> ViewOptions {
@@ -111,15 +125,20 @@ impl Outline {
     pub fn page_matching(&mut self, root: Option<&str>, query: Option<&str>) -> Result<Vec<RowView>, Error> {
         let root = self.page_root(root)?;
         let query = query.filter(|q| !q.trim().is_empty()).map(Query::parse);
-        Ok(self.page_rows(root, query).into_iter().filter_map(|row| rows::row_view(&self.ws, row.id, row.depth)).collect())
+        let hide_completed = self.hide_completed;
+        Ok(self.page_rows(root, query).into_iter().filter_map(|row| rows::row_view(&self.ws, row.id, row.depth, hide_completed)).collect())
     }
 
     /// [`page`](Self::page) as one byte buffer, which Swift reads into rows far faster than
     /// UniFFI reads the list field by field: 20 000 rows took 45–75 ms that way on iOS, which
-    /// every structural edit paid. Little-endian: the row count (u32),
-    /// then per row its depth (u16), flags (u8: 1 completed, 2 collapsed, 4 has children, 8
-    /// image, 16 image file), id, text, note and kind as strings (u32 byte length, UTF-8), and
-    /// for an image its width and height (u32) and file path (a string, with flag 16).
+    /// every structural edit paid. Little-endian: the row count (`u32`), then per row:
+    /// - `depth` (`u16`)
+    /// - `flags` (`u8`: `1` completed, `2` collapsed, `4` has_children, `8` image,
+    ///   `16` image file path, `32` is_mirror, `64` numbered / `number > 0`)
+    /// - `id`, `text`, `note`, and `kind` as strings (`u32` byte length, UTF-8)
+    /// - when flag `8` is set: `width` (`u32`), `height` (`u32`), and when flag `16` is set,
+    ///   `path` as a string
+    /// - when flag `64` is set: `number` (`u32`, 1-based ordinal)
     pub fn page_packed(&mut self, root: Option<&str>) -> Result<Vec<u8>, Error> {
         Ok(pack_rows(&self.page(root)?))
     }
@@ -151,7 +170,7 @@ impl Outline {
                     page.as_ref().and_then(|rows| rows.iter().find(|row| row.id == id)).map(|row| row.depth)
                 }
             };
-            if let Some(row) = depth.and_then(|depth| rows::row_view(&self.ws, id, depth)) {
+            if let Some(row) = depth.and_then(|depth| rows::row_view(&self.ws, id, depth, self.hide_completed)) {
                 out.push(row);
             }
         }
@@ -162,7 +181,7 @@ impl Outline {
     /// the end of its text. An undo step.
     pub fn create(&mut self, parent: Option<&str>, index: u32, text: &str) -> Result<EditOutcome, Error> {
         let parent = self.page_root(parent)?;
-        let text = text.replace('\n', " ");
+        let text = normalize_newlines(text);
         let (id, mut outcome) = self.ws.tracked(|ws| {
             let id = ws.tree.create_at(parent, index as usize, &text);
             ws.commit_with_imports(None, None, None);
@@ -179,7 +198,7 @@ impl Outline {
         if !self.ws.tree.contains(sibling) {
             return Err(Error::NoSuchBullet { id: sibling.to_string() });
         }
-        let text = text.replace('\n', " ");
+        let text = normalize_newlines(text);
         let (id, mut outcome) = self.ws.tracked(|ws| {
             let id = ws.tree.create_after(sibling, &text);
             ws.commit_with_imports(None, None, None);
@@ -191,7 +210,7 @@ impl Outline {
 
     /// Replace a bullet's text. Typing in one bullet merges into one undo step.
     pub fn set_text(&mut self, id: &str, text: &str) -> Result<EditOutcome, Error> {
-        let text = text.replace('\n', " ");
+        let text = normalize_newlines(text);
         self.edit_text(id, |ws, id| {
             ws.tree.set_text(id, &text);
             ws.commit_typing(id, None, None);
@@ -656,6 +675,36 @@ impl Outline {
         Ok(self.tracked(false, |ws| Some(ws.journal_capture(date))))
     }
 
+    /// Existing journal day pages (`YYYY-MM-DD`, sorted) and ISO date counts across reachable
+    /// non-mirror bullets, for marking days on a month calendar.
+    pub fn calendar_marks(&self) -> CalendarMarks {
+        let tree = &self.ws.tree;
+        let mut journal_days: Vec<String> = journal::find_journal(tree)
+            .map(|j| {
+                tree.children(j)
+                    .iter()
+                    .filter_map(|&id| {
+                        let n = tree.node(id);
+                        (n.mirror == ROOT && journal::is_date(&n.text)).then(|| n.text.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        journal_days.sort();
+        journal_days.dedup();
+
+        let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+        for n in tree.nodes() {
+            if n.mirror == ROOT && n.text.len() >= 10 && n.text.contains('-') {
+                for d in markup::dates(&n.text) {
+                    *counts.entry(d.to_string()).or_default() += 1;
+                }
+            }
+        }
+        let dated_counts = counts.into_iter().map(|(date, count)| DateCount { date, count }).collect();
+        CalendarMarks { journal_days, dated_counts }
+    }
+
     /// The conflict copies sync kept, oldest first (Settings → Sync lists them newest first).
     pub fn lost_copies(&self) -> Vec<LostCopyView> {
         let tree = &self.ws.tree;
@@ -693,7 +742,7 @@ impl Outline {
                 tree.set_note(id, &copy.value);
                 (id, 0)
             } else {
-                let text = copy.value.replace('\n', " ");
+                let text = normalize_newlines(&copy.value);
                 (tree.create_at(parent, at, &text), text.len())
             };
             ws.commit_with_imports(None, None, None);

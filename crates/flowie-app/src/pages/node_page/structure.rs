@@ -411,15 +411,5 @@ impl NodePage {
 /// Inserts a copy of each of `ids` (with its children) right after it. Returns the copies'
 /// roots, in the order of `ids`.
 pub fn duplicate_in(tree: &mut flowie_core::Tree, ids: &[NodeId]) -> Vec<NodeId> {
-    let mut copies = Vec::with_capacity(ids.len());
-    for &id in ids {
-        if !tree.contains(id) {
-            continue;
-        }
-        let parent = tree.parent(id);
-        let index = tree.index_in_parent(id) + 1;
-        let items = tree.to_items(&[id]);
-        copies.extend(tree.insert_items(parent, index, &items).first().copied());
-    }
-    copies
+    tree.duplicate(ids)
 }

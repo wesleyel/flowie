@@ -11,10 +11,12 @@ extension Outline {
     }
 }
 
-/// Reads `Outline::page_packed`'s format: little-endian, the row count (u32), then per row its
-/// depth (u16), flags (u8: 1 completed, 2 collapsed, 4 has children, 8 image, 16 image file),
-/// id, text, note and kind as strings (u32 byte length, UTF-8), and for an image its width and
-/// height (u32) and file path (a string, with flag 16).
+/// Reads `Outline::page_packed`'s format: little-endian, the row count (`u32`), then per row its
+/// depth (`u16`), flags (`u8`: `1` completed, `2` collapsed, `4` has_children, `8` image,
+/// `16` image file path, `32` is_mirror, `64` numbered / `number > 0`), `id`, `text`, `note` and
+/// `kind` as strings (`u32` byte length, UTF-8), for an image its width and height (`u32`) and
+/// file path (a string, with flag `16`), and for a numbered row (`flag 64`) its 1-based `number`
+/// (`u32`).
 enum PackedRows {
     struct Truncated: Error {}
 
@@ -40,9 +42,11 @@ enum PackedRows {
                     let width = try u32(), height = try u32()
                     image = ImageView(path: flags & 16 != 0 ? try string() : nil, width: width, height: height)
                 }
+                let number: UInt32 = flags & 64 != 0 ? try u32() : 0
                 rows.append(RowView(
                     id: id, depth: depth, text: text, note: note, kind: kind,
                     completed: flags & 1 != 0, collapsed: flags & 2 != 0, hasChildren: flags & 4 != 0,
+                    isMirror: flags & 32 != 0, number: number,
                     image: image
                 ))
             }

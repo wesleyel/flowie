@@ -1,0 +1,307 @@
+//! Image file insertion, Markdown / plain-text / OPML import & export, and `.flowie` share
+//! package operations.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use flowie_core::images::{self, BlobInfo, ImageError};
+use flowie_core::package::{compare_package, package_import_state, ExportMeta, ExportOptions, ImportOptions, Package, Person};
+use flowie_core::store::ImportState;
+use flowie_core::{io, markup, BlockKind, Caret, Item, NodeId, ROOT};
+
+use super::{
+    rows, EditOutcome, Error, ExportFormat, ImportOutcome, Outline, PackageConflictView, PackageInspection, PackagePreviewRow,
+    PackageUpdatePreview,
+};
+
+impl Outline {
+    /// Insert image files from `paths`: validates each file, stores it in `image_dir` when backed
+    /// by a database, reuses `at` when `at` is a non-image non-mirror bullet (preserving its text
+    /// as caption), inserts any remaining images after it (or at the end of `page`), unfolds the
+    /// parent, commits as one undo step, and focuses the last inserted image bullet.
+    pub fn insert_images(&mut self, paths: &[String], at: Option<&str>, page: Option<&str>) -> Result<EditOutcome, Error> {
+        let at_node = match at {
+            Some(s) => {
+                let node = self.existing(s)?;
+                (node != ROOT).then_some(node)
+            }
+            None => None,
+        };
+        let page_root = if at_node.is_none() { self.page_root(page)? } else { ROOT };
+        if paths.is_empty() {
+            return Ok(EditOutcome::default());
+        }
+
+        let mut infos = Vec::with_capacity(paths.len());
+        for path in paths {
+            let meta = std::fs::metadata(path).map_err(|e| Error::Storage { message: format!("{path}: {e}") })?;
+            if meta.len() > images::MAX_BYTES as u64 {
+                return Err(Error::Storage { message: ImageError::TooLarge.to_string() });
+            }
+            let bytes = std::fs::read(path).map_err(|e| Error::Storage { message: format!("{path}: {e}") })?;
+            let info = match &self.ws.image_dir {
+                Some(dir) => dir.put(&bytes).map_err(|e| Error::Storage { message: e.to_string() })?,
+                None => images::info(&bytes).map_err(|e| Error::Storage { message: e.to_string() })?,
+            };
+            infos.push(info);
+        }
+
+        Ok(self.tracked(false, |ws| {
+            let (parent, mut index, mut reuse) = match at_node {
+                Some(id) => {
+                    let real = ws.tree.resolve(id);
+                    let n = ws.tree.node(real);
+                    let reuse = (n.kind != BlockKind::Image && n.mirror == ROOT).then_some(real);
+                    (ws.tree.parent(real), ws.tree.index_in_parent(real) + 1, reuse)
+                }
+                None => {
+                    let parent = ws.tree.source(page_root);
+                    (parent, ws.tree.children(parent).len(), None)
+                }
+            };
+            let mut last = None;
+            for info in infos {
+                let name = info.name.clone();
+                ws.record_blob(info);
+                let id = reuse.take().unwrap_or_else(|| {
+                    let created = ws.tree.create_at(parent, index, "");
+                    index += 1;
+                    created
+                });
+                let mut node = ws.tree.node(id).clone();
+                node.kind = BlockKind::Image;
+                node.image = name;
+                ws.tree.put(node);
+                last = Some(id);
+            }
+            let last_id = last?;
+            ws.tree.set_collapsed(parent, false);
+            let after = Some(Caret { node: last_id, offset: ws.tree.node(last_id).text.len() });
+            ws.commit_with_imports(None, after, None);
+            after
+        }))
+    }
+
+    /// Export page `root` (`None`: Home) as Markdown, plain text, or OPML.
+    pub fn export_text(&self, format: ExportFormat, root: Option<&str>) -> Result<String, Error> {
+        let parent = self.page_root(root)?;
+        let parent_src = self.ws.tree.source(parent);
+        let roots = self.ws.tree.children(parent_src).to_vec();
+        match format {
+            ExportFormat::Markdown => Ok(io::to_markdown(&self.ws.tree.to_items(&roots))),
+            ExportFormat::PlainText => Ok(io::to_plain_text(&self.ws.tree.to_items(&roots))),
+            ExportFormat::Opml => {
+                let title = if parent == ROOT {
+                    "Flowie".to_string()
+                } else {
+                    let plain = rows::plain(&self.ws.tree, parent);
+                    if plain.trim().is_empty() {
+                        "Flowie".to_string()
+                    } else {
+                        plain
+                    }
+                };
+                Ok(io::to_opml(&title, &self.ws.tree.to_opml_items(&roots)))
+            }
+        }
+    }
+
+    /// Import Markdown, indented plain text, or OPML at the end of `parent` (`None`: Home),
+    /// unfolding `parent`, as one undo step.
+    pub fn import_text(&mut self, content: &str, parent: Option<&str>) -> Result<ImportOutcome, Error> {
+        let parent = self.page_root(parent)?;
+        let items = io::parse_any(content);
+        let count = Item::count(&items) as u32;
+        if count == 0 {
+            return Ok(ImportOutcome { count: 0, outcome: EditOutcome::default() });
+        }
+        let outcome = self.tracked(false, |ws| {
+            let target = ws.tree.source(parent);
+            let index = ws.tree.children(target).len();
+            let roots = ws.tree.insert_items(target, index, &items);
+            ws.tree.set_collapsed(parent, false);
+            let after = roots.last().map(|&id| Caret { node: id, offset: ws.tree.node(ws.tree.source(id)).text.len() });
+            ws.commit_with_imports(None, after, None);
+            after
+        });
+        Ok(ImportOutcome { count, outcome })
+    }
+
+    /// Export `root` (`None`: Home's top-level bullets; `Some(id)`: that bullet's subtree) to a
+    /// `.flowie` share package at `dest_path`.
+    pub fn export_package_to_path(
+        &self,
+        root: Option<&str>,
+        dest_path: &str,
+        include_completion: bool,
+        include_notes: bool,
+        include_images: bool,
+        author_name: &str,
+    ) -> Result<(), Error> {
+        let parent = self.page_root(root)?;
+        let tree = &self.ws.tree;
+        let (roots, raw_title) = if parent == ROOT {
+            (tree.children(ROOT).to_vec(), String::new())
+        } else {
+            (vec![tree.resolve(parent)], rows::plain(tree, parent))
+        };
+        if roots.is_empty() {
+            return Err(Error::Storage { message: "there is nothing to export".into() });
+        }
+        let title = if raw_title.trim().is_empty() { "Flowie".to_string() } else { raw_title.trim().to_string() };
+        let meta = ExportMeta {
+            title,
+            author: Person { name: author_name.trim().to_string(), ..Default::default() },
+            app: format!("Flowie {}", env!("CARGO_PKG_VERSION")),
+            ..Default::default()
+        };
+        let opts = ExportOptions { include_completed: include_completion };
+        let mut package = Package::export_with(tree, &roots, opts, meta, |name| {
+            if include_images {
+                self.ws.image_dir.as_ref().and_then(|d| d.read(name).ok())
+            } else {
+                None
+            }
+        });
+        if !include_notes {
+            package = package.without_notes();
+        }
+        let bytes = package.to_bytes();
+        if let Some(dir) = Path::new(dest_path).parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| Error::Storage { message: e.to_string() })?;
+        }
+        std::fs::write(dest_path, bytes).map_err(|e| Error::Storage { message: e.to_string() })
+    }
+
+    fn read_package(&self, path: &str) -> Result<Package, Error> {
+        let bytes = std::fs::read(path).map_err(|e| Error::Storage { message: format!("{path}: {e}") })?;
+        Package::read(&bytes).map_err(|e| Error::Storage { message: e.to_string() })
+    }
+
+    fn store_package_images(&self, package: &Package) -> Result<Vec<BlobInfo>, Error> {
+        match &self.ws.image_dir {
+            Some(dir) => package.write_images(dir).map_err(|e| Error::Storage { message: e.to_string() }),
+            None => {
+                package.images.values().map(|bytes| images::info(bytes).map_err(|e| Error::Storage { message: e.to_string() })).collect()
+            }
+        }
+    }
+
+    /// Inspect a `.flowie` package at `path` and compute its three-way merge preview against this
+    /// outline.
+    pub fn inspect_package_at_path(&self, path: &str) -> Result<PackageInspection, Error> {
+        let package = self.read_package(path)?;
+        if let Some(writer) = &self.ws.writer {
+            writer.flush().map_err(|message| Error::Storage { message })?;
+        }
+        let comparison = compare_package(&package, &self.ws.tree, &self.ws.imports, self.db_path.as_deref())
+            .map_err(|e| Error::Storage { message: e.to_string() })?;
+
+        let preview_items = package.preview_items(40, 2);
+        fn collect_preview(items: &[Item], depth: u16, out: &mut Vec<PackagePreviewRow>) {
+            for item in items {
+                if out.len() >= 40 {
+                    return;
+                }
+                out.push(PackagePreviewRow { depth, text: markup::plain_text(&item.text) });
+                collect_preview(&item.children, depth + 1, out);
+            }
+        }
+        let mut preview = Vec::new();
+        collect_preview(&preview_items, 0, &mut preview);
+
+        let tree = &self.ws.tree;
+        let update = comparison.update.as_ref().filter(|plan| !plan.is_empty()).map(|plan| {
+            let conflicts = plan
+                .conflicts
+                .iter()
+                .filter_map(|&id| {
+                    Some(PackageConflictView {
+                        id: id.to_string(),
+                        mine: markup::plain_text(&tree.get(id)?.text),
+                        theirs: markup::plain_text(&package.update_conflict(plan, id)?.text),
+                    })
+                })
+                .collect();
+            PackageUpdatePreview {
+                changed: plan.changed.len() as u32,
+                added: plan.added.len() as u32,
+                removed: plan.removed.len() as u32,
+                deleted_here: plan.deleted_here as u32,
+                conflicts,
+            }
+        });
+
+        Ok(PackageInspection {
+            title: package.manifest.title,
+            author: package.manifest.exported_by.name,
+            node_count: package.outline.nodes.len() as u32,
+            image_count: package.images.len() as u32,
+            preview,
+            already_imported: comparison.already,
+            update,
+        })
+    }
+
+    /// Import a `.flowie` package from `path` at the end of `parent` (`None`: Home), keeping
+    /// package IDs on first import or generating fresh IDs when already imported, as one undo step.
+    pub fn import_package_at_path(&mut self, path: &str, parent: Option<&str>, keep_completion: bool) -> Result<ImportOutcome, Error> {
+        let parent = self.page_root(parent)?;
+        let package = self.read_package(path)?;
+        self.flush()?;
+        let comparison = compare_package(&package, &self.ws.tree, &self.ws.imports, self.db_path.as_deref())
+            .map_err(|e| Error::Storage { message: e.to_string() })?;
+        let blobs = self.store_package_images(&package)?;
+        let count = package.outline.nodes.len() as u32;
+        let already = comparison.already;
+        let before_comp = comparison.before;
+
+        let outcome = self.tracked(false, |ws| {
+            for blob in blobs {
+                ws.record_blob(blob);
+            }
+            let target = ws.tree.source(parent);
+            let index = ws.tree.children(target).len();
+            let opts = ImportOptions { fresh_ids: already, keep_completion };
+            let (roots, id_map) = package.insert_into_mapped(&mut ws.tree, target, index, opts);
+            ws.tree.set_collapsed(parent, false);
+            let before = if already { ImportState { roots: roots.clone(), ..Default::default() } } else { before_comp };
+            let after_state = package_import_state(&package, &id_map, flowie_core::tree::now_millis());
+            let focus = roots.first().map(|&id| Caret { node: id, offset: ws.tree.node(ws.tree.source(id)).text.len() });
+            ws.commit_with_imports(None, focus, Some((before, after_state)));
+            focus
+        });
+        Ok(ImportOutcome { count, outcome })
+    }
+
+    /// Apply a three-way update from the `.flowie` package at `path`, taking the package's side
+    /// for conflicts listed in `take_theirs`, as one undo step.
+    pub fn update_package_at_path(&mut self, path: &str, take_theirs: &[String]) -> Result<EditOutcome, Error> {
+        let package = self.read_package(path)?;
+        self.flush()?;
+        let comparison = compare_package(&package, &self.ws.tree, &self.ws.imports, self.db_path.as_deref())
+            .map_err(|e| Error::Storage { message: e.to_string() })?;
+        let Some(plan) = comparison.update.as_ref() else {
+            return Err(Error::Storage { message: "this package has no update to apply".into() });
+        };
+        if plan.is_empty() {
+            return Ok(EditOutcome::default());
+        }
+        let blobs = self.store_package_images(&package)?;
+        let take_theirs_set: HashSet<NodeId> = take_theirs.iter().filter_map(|s| s.parse().ok()).collect();
+        let before = comparison.before;
+
+        Ok(self.tracked(false, |ws| {
+            for blob in blobs {
+                ws.record_blob(blob);
+            }
+            package.apply_update(&mut ws.tree, plan, &take_theirs_set);
+            for &id in &plan.removed {
+                ws.tree.trash(id);
+            }
+            let after_state = package_import_state(&package, plan.id_map(), flowie_core::tree::now_millis());
+            ws.commit_with_imports(None, None, Some((before, after_state)));
+            None
+        }))
+    }
+}

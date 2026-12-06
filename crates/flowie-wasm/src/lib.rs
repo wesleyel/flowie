@@ -91,6 +91,8 @@ pub struct WebRow {
     pub completed: bool,
     pub collapsed: bool,
     pub has_children: bool,
+    pub is_mirror: bool,
+    pub number: u32,
     pub starred: bool,
     /// The image file an image row shows (`<sha256>.<ext>`, fetched from the server's
     /// `/v1/blobs/`), or empty.
@@ -129,8 +131,8 @@ pub fn markup(text: &str) -> String {
 }
 
 /// Format the selection `start..end` (UTF-16) of `text` with `format` (`bold`, `italic`,
-/// `strikethrough`, `code`, `highlight` or `link`), as the desktop does; JSON
-/// `{text, start, end}`: `flowie_doc::api::toggle_format`.
+/// `strikethrough`, `code`, `highlight`, `math`, `display_math` or `link`), as the desktop does;
+/// JSON `{text, start, end}`: `flowie_doc::api::toggle_format`.
 #[wasm_bindgen]
 pub fn toggle_format(text: &str, start: u32, end: u32, format: &str) -> Result<String, JsError> {
     let format: TextFormat = serde_json::from_value(serde_json::Value::String(format.into())).map_err(error)?;
@@ -950,6 +952,8 @@ impl Outline {
                     completed: row.completed,
                     collapsed: row.collapsed,
                     has_children: row.has_children,
+                    is_mirror: row.is_mirror,
+                    number: row.number,
                 })
             })
             .collect()

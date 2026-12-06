@@ -162,6 +162,10 @@ fn markup_formats_search_links_journal_and_trash() {
     assert_eq!(runs.as_array().unwrap().last().unwrap()["kind"]["type"], "tag");
     let formatted = value(&flowie_wasm::toggle_format("a b", 2, 3, "bold").unwrap());
     assert_eq!(formatted, serde_json::json!({ "text": "a **b**", "start": 4, "end": 5 }));
+    let math = value(&flowie_wasm::toggle_format("a x", 2, 3, "math").unwrap());
+    assert_eq!(math, serde_json::json!({ "text": "a $x$", "start": 3, "end": 4 }));
+    let display_math = value(&flowie_wasm::toggle_format("a x", 2, 3, "display_math").unwrap());
+    assert_eq!(display_math, serde_json::json!({ "text": "a $$x$$", "start": 4, "end": 5 }));
     assert!(flowie_wasm::toggle_format("a", 0, 1, "loud").is_err());
 
     let mut o = Outline::open("lists.sqlite", Some("memory".into())).unwrap();
@@ -193,7 +197,13 @@ fn markup_formats_search_links_journal_and_trash() {
     assert_eq!((trash[0]["id"].as_str(), trash[0]["count"].as_u64()), (Some(milk.as_str()), Some(1)));
     assert_eq!(value(&o.restore(&milk).unwrap())["focus"]["id"], milk.as_str());
     o.set_kind(&milk, "todo").unwrap();
-    assert_eq!(value(&o.rows(vec![milk.clone()], Some(a)).unwrap())[0]["kind"], "todo");
+    assert_eq!(value(&o.rows(vec![milk.clone()], Some(a.clone())).unwrap())[0]["kind"], "todo");
+    assert_eq!(value(&o.rows(vec![milk.clone()], Some(a.clone())).unwrap())[0]["is_mirror"], false);
+    assert_eq!(value(&o.rows(vec![milk.clone()], Some(a.clone())).unwrap())[0]["number"], 0);
+    o.set_kind(&milk, "numbered").unwrap();
+    assert_eq!(value(&o.rows(vec![milk.clone()], Some(a)).unwrap())[0]["number"], 1);
+    let multi = o.create(None, 2, "line1\r\nline2").unwrap();
+    assert_eq!(value(&o.rows(vec![multi], None).unwrap())[0]["text"], "line1\nline2");
     assert!(o.set_kind(&milk, "image").is_err());
     assert!(!o.is_empty());
 }

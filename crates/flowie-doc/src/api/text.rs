@@ -3,7 +3,7 @@
 
 use flowie_core::{markup, NodeId};
 
-use super::{FormattedText, MarkupRun, RunKind, TextFormat};
+use super::{FormattedText, InlineTrigger, InlineTriggerKind, MarkupRun, RunKind, TextFormat};
 use crate::utf16;
 
 /// The markup runs of a bullet's text, for showing it formatted when it isn't being edited; the row
@@ -51,10 +51,117 @@ pub fn toggle_format(text: &str, start: u32, end: u32, format: TextFormat) -> Fo
         TextFormat::Strikethrough => markup::toggle_wrap(text, sel, "~~", "~~"),
         TextFormat::Code => markup::toggle_wrap(text, sel, "`", "`"),
         TextFormat::Highlight => markup::toggle_wrap(text, sel, "==", "=="),
+        TextFormat::Math => markup::toggle_wrap(text, sel, "$", "$"),
+        TextFormat::DisplayMath => markup::toggle_wrap(text, sel, "$$", "$$"),
         TextFormat::Link => markup::insert_link(text, sel),
     };
     let text = edit.apply(text);
     let start = utf16::to_utf16(&text, edit.sel.start) as u32;
     let end = utf16::to_utf16(&text, edit.sel.end) as u32;
     FormattedText { text, start, end }
+}
+
+/// Set or clear (`None`) the text color of `start..end` (UTF-16; a caret recolors the whole
+/// bullet's text and keeps the caret mapped across the rewritten `{color}…{/}` markers).
+pub fn recolor_text(text: &str, start: u32, end: u32, color: Option<u8>) -> FormattedText {
+    let color = color.filter(|&c| (c as usize) < markup::COLORS.len());
+    let (a, b) = (utf16::from_utf16(text, start as usize), utf16::from_utf16(text, end as usize));
+    let sel = a.min(b)..a.max(b);
+    let range = if sel.is_empty() { 0..text.len() } else { sel.clone() };
+    let colors = markup::colors_in(text, range.clone());
+    if colors.is_empty() {
+        if sel.is_empty() {
+            let stripped = markup::recolor(text, 0..text.len(), None).text;
+            if stripped.is_empty() {
+                return match color {
+                    Some(c) => {
+                        let open = format!("{{{}}}", markup::COLORS[c as usize]);
+                        let pos = open.encode_utf16().count() as u32;
+                        FormattedText { text: format!("{open}{{/}}"), start: pos, end: pos }
+                    }
+                    None => FormattedText { text: String::new(), start: 0, end: 0 },
+                };
+            }
+        }
+        let s = utf16::to_utf16(text, sel.start) as u32;
+        let e = utf16::to_utf16(text, sel.end) as u32;
+        return FormattedText { text: text.to_string(), start: s, end: e };
+    }
+    let r = markup::recolor(text, range, color);
+    let (start, end) = if sel.is_empty() {
+        let c = utf16::to_utf16(&r.text, r.map(sel.start)) as u32;
+        (c, c)
+    } else {
+        (utf16::to_utf16(&r.text, r.range.start) as u32, utf16::to_utf16(&r.text, r.range.end) as u32)
+    };
+    FormattedText { text: r.text, start, end }
+}
+
+/// The active color (`0..7`) when every non-marker character in UTF-16 `start..end` (or at the
+/// caret when `start == end`) shares a single color `Some(c)`; `None` otherwise.
+pub fn active_text_color(text: &str, start: u32, end: u32) -> Option<u8> {
+    let (a, b) = (utf16::from_utf16(text, start as usize), utf16::from_utf16(text, end as usize));
+    let sel = a.min(b)..a.max(b);
+    if !sel.is_empty() {
+        let cs = markup::colors_in(text, sel);
+        let first = (*cs.first()?)?;
+        return cs.iter().all(|&c| c == Some(first)).then_some(first);
+    }
+    let pos = sel.start;
+    let parsed = markup::parse_markup(text);
+    for span in &parsed.spans {
+        if let Some(close) = &span.close {
+            if text[span.open.clone()].starts_with('{') && span.open.end <= pos && pos <= close.start {
+                let name = &text[span.open.start + 1..span.open.end - 1];
+                return markup::COLORS.iter().position(|&c| c == name).map(|i| i as u8);
+            }
+        }
+    }
+    let cs = markup::colors_in(text, 0..text.len());
+    let first = (*cs.first()?)?;
+    cs.iter().all(|&c| c == Some(first)).then_some(first)
+}
+
+/// Detect an inline completion trigger (`[[`, `/`, `、`, `#`, `@`) immediately before
+/// `caret_utf16` in `text`, returning UTF-16 `start..end` of the trigger token and its `query`.
+pub fn detect_inline_trigger(text: &str, caret_utf16: u32) -> Option<InlineTrigger> {
+    let caret = utf16::from_utf16(text, caret_utf16 as usize);
+    if caret == 0 {
+        return None;
+    }
+    let end = utf16::to_utf16(text, caret) as u32;
+    let before = &text[..caret];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line = &before[line_start..];
+    if let Some(rel) = line.rfind("[[") {
+        let open = line_start + rel;
+        let query = &before[open + 2..];
+        if !query.contains(']') {
+            return Some(InlineTrigger {
+                kind: InlineTriggerKind::Link,
+                start: utf16::to_utf16(text, open) as u32,
+                end,
+                query: query.to_string(),
+            });
+        }
+    }
+    let token_start = before.char_indices().rev().find(|&(_, ch)| ch.is_whitespace()).map_or(0, |(i, ch)| i + ch.len_utf8());
+    let token = &before[token_start..];
+    let trigger = token.chars().next()?;
+    let kind = match trigger {
+        '/' | '、' => InlineTriggerKind::Slash,
+        '#' => InlineTriggerKind::Tag,
+        '@' => InlineTriggerKind::Mention,
+        _ => return None,
+    };
+    if matches!(kind, InlineTriggerKind::Tag | InlineTriggerKind::Mention) {
+        let inside_link_url = markup::parse_markup(text).spans.iter().any(|sp| {
+            matches!(sp.kind, markup::SpanKind::Link { .. })
+                && sp.close.as_ref().is_some_and(|c| c.start <= token_start && token_start < c.end)
+        });
+        if inside_link_url {
+            return None;
+        }
+    }
+    Some(InlineTrigger { kind, start: utf16::to_utf16(text, token_start) as u32, end, query: token[trigger.len_utf8()..].to_string() })
 }

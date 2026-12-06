@@ -391,6 +391,23 @@ impl Tree {
         self.revision() != revision
     }
 
+    /// Insert a copy of each reachable node in `ids` (with its subtree) right after itself.
+    /// Returns the copies' roots, in the order of `ids`.
+    pub fn duplicate(&mut self, ids: &[NodeId]) -> Vec<NodeId> {
+        let mut copies = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let real = self.resolve(id);
+            if real == ROOT || !self.contains(real) {
+                continue;
+            }
+            let parent = self.parent(real);
+            let index = self.index_in_parent(real) + 1;
+            let items = self.to_items(&[real]);
+            copies.extend(self.insert_items(parent, index, &items).first().copied());
+        }
+        copies
+    }
+
     /// Nodes whose text links to `id` (`[label](flowie:ID)`).
     pub fn backlinks(&self, id: NodeId) -> Vec<NodeId> {
         self.links_to(id).collect()

@@ -1336,3 +1336,40 @@ fn parse_markup_emits_foldable_spans_for_inline_and_display_math() {
         vec![markup::Span { range: 0..7, open: 0..2, close: Some(5..7), kind: markup::SpanKind::Math { source: 2..5, display: true } }]
     );
 }
+
+#[test]
+fn duplicate_clones_subtrees_after_each_target_and_skips_invalid_ids() {
+    let mut t = Tree::new();
+    let a = t.create_at(ROOT, 0, "a");
+    let a1 = t.create_at(a, 0, "a1");
+    t.set_note(a1, "note-a1");
+    let b = t.create_at(ROOT, 1, "b");
+    let gone = t.create_at(ROOT, 2, "gone");
+    t.trash(gone);
+
+    let copies = t.duplicate(&[ROOT, a, gone, b]);
+    assert_eq!(copies.len(), 2);
+    assert_eq!(t.children(ROOT), &[a, copies[0], b, copies[1]]);
+    assert_eq!(t.node(copies[0]).text, "a");
+    let copy_a1 = t.children(copies[0])[0];
+    assert_ne!(copy_a1, a1);
+    assert_eq!(t.node(copy_a1).text, "a1");
+    assert_eq!(t.node(copy_a1).note, "note-a1");
+    assert_eq!(t.node(copies[1]).text, "b");
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn package_without_notes_clears_notes_and_updates_checksum() {
+    use crate::package::{ExportMeta, ExportOptions, Package};
+    let mut t = Tree::new();
+    let root = t.create_at(ROOT, 0, "Root");
+    t.set_note(root, "secret root note");
+    let child = t.create_at(root, 0, "Child");
+    t.set_note(child, "secret child note");
+
+    let pkg = Package::export(&t, &[root], ExportOptions::default(), ExportMeta::default(), None).without_notes();
+    assert!(pkg.outline.nodes.iter().all(|n| n.note.is_empty()));
+    let roundtrip = Package::read(&pkg.to_bytes()).expect("updated checksum validates");
+    assert!(roundtrip.outline.nodes.iter().all(|n| n.note.is_empty()));
+}

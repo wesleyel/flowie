@@ -38,7 +38,26 @@ pub(super) fn kind_name(kind: BlockKind) -> String {
     format!("{kind:?}").to_lowercase()
 }
 
-pub(super) fn row_view(ws: &Workspace, id: NodeId, depth: u16) -> Option<RowView> {
+fn numbered_ordinal(tree: &Tree, id: NodeId, hide_completed: bool) -> u32 {
+    let real = tree.resolve(id);
+    let parent = tree.parent(real);
+    let sibs = tree.children(parent);
+    let ix = sibs.iter().position(|&x| x == real).unwrap_or(0);
+    let mut n = 1u32;
+    for &prev in sibs[..ix].iter().rev() {
+        if hide_completed && tree.node(tree.source(prev)).completed {
+            continue;
+        }
+        if tree.node(prev).kind == BlockKind::Numbered {
+            n += 1;
+        } else {
+            break;
+        }
+    }
+    n
+}
+
+pub(super) fn row_view(ws: &Workspace, id: NodeId, depth: u16, hide_completed: bool) -> Option<RowView> {
     let tree = &ws.tree;
     let node = tree.get(id)?;
     let source = tree.node(tree.source(id));
@@ -60,6 +79,8 @@ pub(super) fn row_view(ws: &Workspace, id: NodeId, depth: u16) -> Option<RowView
         completed: source.completed,
         collapsed: node.collapsed,
         has_children: tree.has_children(source.id),
+        is_mirror: node.mirror != ROOT,
+        number: if node.kind == BlockKind::Numbered { numbered_ordinal(tree, id, hide_completed) } else { 0 },
         image,
     })
 }
@@ -79,7 +100,9 @@ pub fn pack_rows(rows: &[RowView]) -> Vec<u8> {
             | u8::from(row.collapsed) << 1
             | u8::from(row.has_children) << 2
             | u8::from(image.is_some()) << 3
-            | u8::from(image.is_some_and(|i| i.path.is_some())) << 4;
+            | u8::from(image.is_some_and(|i| i.path.is_some())) << 4
+            | u8::from(row.is_mirror) << 5
+            | u8::from(row.number > 0) << 6;
         out.extend_from_slice(&row.depth.to_le_bytes());
         out.push(flags);
         for s in [&row.id, &row.text, &row.note, &row.kind] {
@@ -91,6 +114,9 @@ pub fn pack_rows(rows: &[RowView]) -> Vec<u8> {
             if let Some(path) = &image.path {
                 string(&mut out, path);
             }
+        }
+        if row.number > 0 {
+            out.extend_from_slice(&row.number.to_le_bytes());
         }
     }
     out

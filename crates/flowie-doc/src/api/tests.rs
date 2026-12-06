@@ -88,6 +88,10 @@ fn format_commands_write_the_desktops_markup_in_utf16() {
     assert_eq!(f("a b", 2, 3, TextFormat::Strikethrough).0, "a ~~b~~");
     assert_eq!(f("a b", 2, 3, TextFormat::Code).0, "a `b`");
     assert_eq!(f("ab", 1, 1, TextFormat::Highlight), ("a====b".into(), 3, 3));
+    assert_eq!(f("a x", 2, 3, TextFormat::Math), ("a $x$".into(), 3, 4));
+    assert_eq!(f("a $x$", 3, 4, TextFormat::Math), ("a x".into(), 2, 3));
+    assert_eq!(f("a x", 2, 3, TextFormat::DisplayMath), ("a $$x$$".into(), 4, 5));
+    assert_eq!(f("a $$x$$", 4, 5, TextFormat::DisplayMath), ("a x".into(), 2, 3));
     assert_eq!(f("a b", 2, 3, TextFormat::Link), ("a [b](https://)".into(), 6, 14));
     assert_eq!(f("", 0, 0, TextFormat::Link), ("[link](https://)".into(), 7, 15));
 }
@@ -613,6 +617,7 @@ fn a_packed_page_reads_back_as_the_page() {
                 let [id, text, note, kind] = std::array::from_fn(|_| r.string());
                 let image =
                     (flags & 8 != 0).then(|| ImageView { width: r.u32(), height: r.u32(), path: (flags & 16 != 0).then(|| r.string()) });
+                let number = if flags & 64 != 0 { r.u32() } else { 0 };
                 RowView {
                     id,
                     depth,
@@ -622,6 +627,8 @@ fn a_packed_page_reads_back_as_the_page() {
                     completed: flags & 1 != 0,
                     collapsed: flags & 2 != 0,
                     has_children: flags & 4 != 0,
+                    is_mirror: flags & 32 != 0,
+                    number,
                     image,
                 }
             })
@@ -640,7 +647,9 @@ fn a_packed_page_reads_back_as_the_page() {
     let image = |path: Option<&str>| ImageView { path: path.map(str::to_string), width: 300, height: 200 };
     let mut rows = page;
     rows[0].collapsed = true;
+    rows[0].is_mirror = true;
     rows[1].image = Some(image(Some("/images/ab/cd.png")));
+    rows[1].number = 3;
     rows[2].image = Some(image(None));
     assert_eq!(unpack(&pack_rows(&rows)), rows);
     assert_eq!(unpack(&pack_rows(&[])), vec![]);
@@ -753,7 +762,7 @@ fn create_after_and_a_search_page() {
     let b = out.focus.clone().unwrap().id;
     assert_eq!(out.focus.map(|f| (f.start, f.end)), Some((10, 10)), "at the end of its text");
     add(&mut outline, Some(&a), 0, "buy #milk");
-    assert_eq!(texts(&mut outline), [("groceries".into(), 0), ("buy #milk".into(), 1), ("work later".into(), 0)]);
+    assert_eq!(texts(&mut outline), [("groceries".into(), 0), ("buy #milk".into(), 1), ("work\nlater".into(), 0)]);
     let found = outline.page_matching(None, Some("#milk")).unwrap();
     assert_eq!(found.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["groceries", "buy #milk"], "the match and above it");
     assert_eq!(outline.page_matching(None, Some("  ")).unwrap().len(), 3, "a blank query is none");
@@ -768,6 +777,8 @@ fn results_serialize_as_the_browser_reads_them() {
     assert_eq!(serde_json::to_value(&run.kind).unwrap(), serde_json::json!({ "type": "link", "url": "https://x.org", "bullet": null }));
     assert_eq!(serde_json::to_value(RunKind::Math { display: true }).unwrap(), serde_json::json!({ "type": "math", "display": true }));
     assert_eq!(serde_json::from_str::<TextFormat>("\"strikethrough\"").unwrap(), TextFormat::Strikethrough);
+    assert_eq!(serde_json::to_value(TextFormat::DisplayMath).unwrap(), serde_json::json!("display_math"));
+    assert_eq!(serde_json::from_str::<TextFormat>("\"display_math\"").unwrap(), TextFormat::DisplayMath);
     let place: DropPlace = serde_json::from_str(r#"{"parent":null,"index":2,"depth":0}"#).unwrap();
     assert_eq!(place, DropPlace { parent: None, index: 2, depth: 0 });
     let mut outline = Outline::in_memory();
@@ -794,10 +805,10 @@ fn conflict_copies_are_restored_as_bullets_or_dismissed() {
         [(0, "text", Some("a")), (1, "note", Some("a")), (2, "text", None)]
     );
 
-    // Text goes after its bullet, on one line; the focus is at its end.
+    // Text goes after its bullet, keeping line breaks; the focus is at its end.
     let out = outline.restore_lost(0);
-    assert_eq!(out.focus.as_ref().map(|f| f.start), Some("a, from the other device".len() as u32));
-    assert_eq!(texts(&mut outline), [("a".into(), 0), ("a, from the other device".into(), 0)]);
+    assert_eq!(out.focus.as_ref().map(|f| f.start), Some("a, from the\nother device".len() as u32));
+    assert_eq!(texts(&mut outline), [("a".into(), 0), ("a, from the\nother device".into(), 0)]);
     assert_eq!(outline.lost_copies().len(), 2);
     // A copy from a deleted bullet goes to the end of Home; a note becomes an empty bullet's.
     outline.restore_lost(1);
@@ -814,4 +825,381 @@ fn conflict_copies_are_restored_as_bullets_or_dismissed() {
     assert!(outline.dismiss_lost(0));
     assert!(!outline.dismiss_lost(0));
     assert!(outline.lost_copies().is_empty());
+}
+
+#[test]
+fn multiline_text_and_code_blocks_preserve_newlines_and_normalize_crlf() {
+    let mut outline = Outline::in_memory();
+    let out = outline.create(None, 0, "fn main() {\r\n    println!(\"hi\");\r}").unwrap();
+    let id = out.focus.clone().unwrap().id;
+    let expected = "fn main() {\n    println!(\"hi\");\n}";
+    assert_eq!(out.focus.map(|f| f.start), Some(expected.encode_utf16().count() as u32));
+    outline.set_kind(&id, "code").unwrap();
+    assert_eq!(outline.page(None).unwrap()[0].text, expected);
+    assert_eq!(outline.page(None).unwrap()[0].kind, "code");
+
+    outline.set_text(&id, "first\r\nsecond\nthird").unwrap();
+    assert_eq!(outline.rows(std::slice::from_ref(&id), None).unwrap()[0].text, "first\nsecond\nthird");
+}
+
+#[test]
+fn numbered_rows_and_mirror_flags_respect_visibility() {
+    let mut outline = Outline::in_memory();
+    let n1 = add(&mut outline, None, 0, "step one");
+    let n2 = add(&mut outline, None, 1, "step two");
+    let n3 = add(&mut outline, None, 2, "step three");
+    let brk = add(&mut outline, None, 3, "interlude");
+    let n4 = add(&mut outline, None, 4, "restarts");
+    add(&mut outline, Some(&n1), 0, "inside one");
+    for id in [&n1, &n2, &n3, &n4] {
+        outline.set_kind(id, "numbered").unwrap();
+    }
+    let mirror = outline.mirror_to(std::slice::from_ref(&n1), None).unwrap().focus.unwrap().id;
+
+    let page = outline.page(None).unwrap();
+    let nums: Vec<(&str, u32, bool)> = page.iter().map(|r| (r.text.as_str(), r.number, r.is_mirror)).collect();
+    assert_eq!(
+        nums,
+        [
+            ("step one", 1, false),
+            ("inside one", 0, false),
+            ("step two", 2, false),
+            ("step three", 3, false),
+            ("interlude", 0, false),
+            ("restarts", 1, false),
+            ("step one", 2, true),
+            ("inside one", 0, false),
+        ]
+    );
+    assert_eq!(outline.rows(std::slice::from_ref(&n3), None).unwrap()[0].number, 3);
+    assert!(outline.rows(std::slice::from_ref(&mirror), None).unwrap()[0].is_mirror);
+
+    // Hiding completed rows renumbers visible contiguous numbered siblings.
+    outline.set_completed(&n2, true).unwrap();
+    outline.set_completed(&brk, true).unwrap();
+    outline.set_hide_completed(true);
+    let visible_rows = outline.page(None).unwrap();
+    let visible: Vec<(&str, u32)> = visible_rows.iter().map(|r| (r.text.as_str(), r.number)).collect();
+    assert_eq!(visible, [("step one", 1), ("inside one", 0), ("step three", 2), ("restarts", 3), ("step one", 4), ("inside one", 0)]);
+}
+
+#[test]
+fn recolor_text_and_active_text_color_handle_selections_and_carets_in_utf16() {
+    // Emoji 😀 is 2 UTF-16 units; "彩色" is 2 UTF-16 units -> selection 2..4.
+    let colored = recolor_text("😀彩色 ok", 2, 4, Some(0));
+    assert_eq!(colored, FormattedText { text: "😀{red}彩色{/} ok".into(), start: 7, end: 9 });
+    assert_eq!(active_text_color(&colored.text, 7, 9), Some(0));
+    assert_eq!(active_text_color(&colored.text, 8, 8), Some(0), "caret inside colored span");
+    assert_eq!(active_text_color(&colored.text, 14, 14), None, "caret outside colored span");
+    assert_eq!(active_text_color(&colored.text, 7, 15), None, "mixed selection");
+
+    // Caret in a single-color bullet recolors the whole bullet and maps the caret.
+    let whole = recolor_text("hello", 2, 2, Some(4));
+    assert_eq!(whole, FormattedText { text: "{blue}hello{/}".into(), start: 8, end: 8 });
+    assert_eq!(active_text_color(&whole.text, 0, 0), Some(4));
+    let cleared = recolor_text(&whole.text, 8, 8, None);
+    assert_eq!(cleared, FormattedText { text: "hello".into(), start: 2, end: 2 });
+
+    // Empty bullet gets `{color}{/}` with caret placed inside.
+    let empty = recolor_text("", 0, 0, Some(3));
+    assert_eq!(empty, FormattedText { text: "{green}{/}".into(), start: 7, end: 7 });
+    assert_eq!(active_text_color(&empty.text, 7, 7), Some(3));
+    assert_eq!(recolor_text(&empty.text, 7, 7, None), FormattedText { text: String::new(), start: 0, end: 0 });
+}
+
+#[test]
+fn calendar_marks_aggregate_journal_days_and_dated_bullets_without_mirrors() {
+    let mut outline = Outline::in_memory();
+    outline.open_day("2026-12-08").unwrap();
+    outline.open_day("2026-12-01").unwrap();
+    let a = add(&mut outline, None, 0, "due 2026-12-08 and 2026-12-08");
+    add(&mut outline, None, 1, "kickoff 2026-12-01");
+    outline.mirror_to(std::slice::from_ref(&a), None).unwrap();
+
+    let marks = outline.calendar_marks();
+    assert_eq!(marks.journal_days, ["2026-12-01", "2026-12-08"]);
+    assert_eq!(
+        marks.dated_counts,
+        [
+            DateCount { date: "2026-12-01".into(), count: 2 }, // journal day title + bullet
+            DateCount { date: "2026-12-08".into(), count: 3 }, // journal day title + 2 in `a` (mirror excluded)
+        ]
+    );
+}
+
+#[test]
+fn detect_inline_trigger_recognizes_links_slash_tags_and_mentions_in_utf16() {
+    assert_eq!(detect_inline_trigger("", 0), None);
+    assert_eq!(
+        detect_inline_trigger("/h2", 3),
+        Some(InlineTrigger { kind: InlineTriggerKind::Slash, start: 0, end: 3, query: "h2".into() })
+    );
+    assert_eq!(
+        detect_inline_trigger("买 、todo", 7),
+        Some(InlineTrigger { kind: InlineTriggerKind::Slash, start: 2, end: 7, query: "todo".into() })
+    );
+    assert_eq!(detect_inline_trigger("苹果、", 3), None);
+    assert_eq!(detect_inline_trigger("https://example.com/path#frag", 29), None);
+    assert_eq!(detect_inline_trigger("mail@example.com", 16), None);
+    assert_eq!(
+        detect_inline_trigger("😀 #work", 8),
+        Some(InlineTrigger { kind: InlineTriggerKind::Tag, start: 3, end: 8, query: "work".into() })
+    );
+    assert_eq!(
+        detect_inline_trigger("ping @alice", 11),
+        Some(InlineTrigger { kind: InlineTriggerKind::Mention, start: 5, end: 11, query: "alice".into() })
+    );
+    assert_eq!(
+        detect_inline_trigger("see [[Project Plan", 18),
+        Some(InlineTrigger { kind: InlineTriggerKind::Link, start: 4, end: 18, query: "Project Plan".into() })
+    );
+    assert_eq!(detect_inline_trigger("see [[done]] after", 18), None);
+    assert_eq!(detect_inline_trigger("see [[\nnext line", 16), None);
+}
+
+#[test]
+fn completions_and_create_page_and_link_commit_as_one_step() {
+    let mut outline = Outline::in_memory();
+    let p1 = add(&mut outline, None, 0, "Project Alpha");
+    add(&mut outline, Some(&p1), 0, "ship #work #work-q4 @alice");
+    let editing = add(&mut outline, None, 1, "see [[Project Alpha #work @alice");
+
+    let tags = outline.complete_tags("#", "wo", 10);
+    assert_eq!(tags, [TagCompletion { tag: "#work".into(), count: 2 }, TagCompletion { tag: "#work-q4".into(), count: 1 }]);
+    let mentions = outline.complete_tags("@", "al", 10);
+    assert_eq!(mentions, [TagCompletion { tag: "@alice".into(), count: 2 }]);
+    assert!(outline.complete_tags("!", "x", 10).is_empty());
+
+    let existing = outline.complete_links("Project Alpha", Some(editing.as_str()), 8);
+    assert_eq!(existing.bullets.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), [p1.as_str()]);
+    assert!(!existing.can_create, "exact page label already exists");
+
+    let fresh = outline.complete_links("Project Beta", Some(editing.as_str()), 8);
+    assert!(fresh.can_create);
+
+    // Replace `[[Project Alpha` (UTF-16 4..19) with a newly created page link in one undo step.
+    let out = outline.create_page_and_link(&editing, 4, 19, "Project Beta").unwrap();
+    assert!(out.structure_changed && out.focus.is_some());
+    let rows = outline.page(None).unwrap();
+    assert_eq!(rows.last().map(|r| r.text.as_str()), Some("Project Beta"));
+    let beta_id = rows.last().unwrap().id.clone();
+    assert_eq!(
+        outline.rows(std::slice::from_ref(&editing), None).unwrap()[0].text,
+        format!("see [Project Beta](flowie:{beta_id}) #work @alice")
+    );
+    // One undo reverts both the new page and the link text.
+    outline.undo();
+    assert_eq!(outline.rows(std::slice::from_ref(&editing), None).unwrap()[0].text, "see [[Project Alpha #work @alice");
+    assert!(outline.bullet(&beta_id).is_err());
+}
+
+#[test]
+fn templates_save_list_and_expand_in_one_undo_step() {
+    let mut outline = Outline::in_memory();
+    let tpl = add(&mut outline, None, 0, "Daily Standup");
+    add(&mut outline, Some(&tpl), 0, "Log for {{date}} ({{weekday}})");
+    let empty_slot = add(&mut outline, Some(&tpl), 1, "");
+    outline.set_kind(&empty_slot, "todo").unwrap();
+
+    assert!(!outline.is_template(&tpl));
+    outline.set_template(&tpl, true).unwrap();
+    assert!(outline.is_template(&tpl));
+    assert_eq!(outline.templates().iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), [tpl.as_str()]);
+
+    let target = add(&mut outline, None, 1, "/daily");
+    let out = outline.insert_template(&target, 0, 6, &tpl, None, Some("星期一")).unwrap();
+    assert!(out.structure_changed);
+    let focus = out.focus.expect("focuses the empty todo inside the inserted template");
+    assert_eq!((focus.start, focus.end), (0, 0));
+    let target_row = &outline.rows(std::slice::from_ref(&target), None).unwrap()[0];
+    assert!(target_row.text.contains("(星期一)"), "got: {}", target_row.text);
+
+    // Single undo step restores `/daily` and removes expanded children.
+    outline.undo();
+    assert_eq!(outline.rows(std::slice::from_ref(&target), None).unwrap()[0].text, "/daily");
+
+    outline.set_template(&tpl, false).unwrap();
+    assert!(outline.templates().is_empty());
+}
+
+#[test]
+fn mirror_to_and_insert_mirror_replace_empty_or_append_and_reject_cycles() {
+    let mut outline = Outline::in_memory();
+    let src = add(&mut outline, None, 0, "Shared Goal");
+    let child = add(&mut outline, Some(&src), 0, "sub-goal");
+    let empty = add(&mut outline, None, 1, "/mirror");
+    let filled = add(&mut outline, None, 2, "Existing /mirror");
+
+    // Empty bullet `/mirror` is replaced in-place by the mirror.
+    let out = outline.insert_mirror(&empty, 0, 7, &src).unwrap();
+    let m1 = out.focus.unwrap().id;
+    assert_ne!(m1, empty);
+    assert!(outline.bullet(&empty).is_err());
+    assert!(outline.rows(std::slice::from_ref(&m1), None).unwrap()[0].is_mirror);
+
+    // Single undo brings `/mirror` back and removes the mirror.
+    outline.undo();
+    assert_eq!(outline.rows(std::slice::from_ref(&empty), None).unwrap()[0].text, "/mirror");
+
+    // Non-empty bullet strips `/mirror` and places the mirror right after it.
+    let out = outline.insert_mirror(&filled, 9, 16, &src).unwrap();
+    let m2 = out.focus.unwrap().id;
+    assert_eq!(outline.rows(std::slice::from_ref(&filled), None).unwrap()[0].text, "Existing ");
+    assert!(outline.rows(std::slice::from_ref(&m2), None).unwrap()[0].is_mirror);
+
+    // Mirroring an ancestor inside its own child rolls back cleanly without stripping text.
+    let self_attempt = outline.insert_mirror(&child, 0, 3, &src).unwrap();
+    assert!(self_attempt.is_empty());
+    assert_eq!(outline.rows(std::slice::from_ref(&child), None).unwrap()[0].text, "sub-goal");
+}
+
+#[test]
+fn insert_images_validates_reuses_caption_and_stores_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("outline.sqlite");
+    let mut outline = Outline::open(&db).unwrap();
+
+    let mut png1 = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png1.extend(40u32.to_be_bytes());
+    png1.extend(30u32.to_be_bytes());
+    png1.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let p1 = dir.path().join("one.png");
+    std::fs::write(&p1, &png1).unwrap();
+
+    let gif2 = b"GIF89a\x10\x00\x08\x00";
+    let p2 = dir.path().join("two.gif");
+    std::fs::write(&p2, gif2).unwrap();
+
+    let bad = dir.path().join("bad.txt");
+    std::fs::write(&bad, b"not an image").unwrap();
+
+    let caption = add(&mut outline, None, 0, "Diagram caption");
+    assert!(outline.insert_images(&[bad.to_string_lossy().into_owned()], Some(&caption), None).is_err());
+    assert_eq!(outline.page(None).unwrap()[0].kind, "bullet", "invalid image leaves bullet untouched");
+
+    let out = outline.insert_images(&[p1.to_string_lossy().into_owned(), p2.to_string_lossy().into_owned()], Some(&caption), None).unwrap();
+    assert!(out.structure_changed);
+    let page = outline.page(None).unwrap();
+    assert_eq!(page.len(), 2);
+    assert_eq!((page[0].id.as_str(), page[0].kind.as_str(), page[0].text.as_str()), (caption.as_str(), "image", "Diagram caption"));
+    assert_eq!(page[0].image.as_ref().map(|i| (i.width, i.height)), Some((40, 30)));
+    assert_eq!(page[1].image.as_ref().map(|i| (i.width, i.height)), Some((16, 8)));
+    assert_eq!(out.focus.map(|f| f.id), Some(page[1].id.clone()));
+
+    outline.undo();
+    let reverted = outline.page(None).unwrap();
+    assert_eq!(reverted.len(), 1);
+    assert_eq!((reverted[0].kind.as_str(), reverted[0].text.as_str()), ("bullet", "Diagram caption"));
+}
+
+#[test]
+fn batch_operations_deduplicate_roots_preserve_order_and_undo_once() {
+    let mut outline = Outline::in_memory();
+    let p = add(&mut outline, None, 0, "parent");
+    let a = add(&mut outline, None, 1, "a");
+    let a1 = add(&mut outline, Some(&a), 0, "a1");
+    let b = add(&mut outline, None, 2, "b");
+    let dest = add(&mut outline, None, 3, "dest");
+
+    // `block_roots` excludes `root`, keeps input order for off-page ids,orders top-down on the page, and drops descendants.
+    assert_eq!(outline.block_roots(&[b.clone(), a1.clone(), a.clone(), p.clone()], Some(&p)).unwrap(), vec![b.clone(), a.clone()]);
+    assert_eq!(outline.block_roots(&[b.clone(), a1.clone(), a.clone()], None).unwrap(), vec![a.clone(), b.clone()]);
+
+    // `indent_many` puts `[a, b]` under `p` in order; one undo reverts both.
+    outline.indent_many(&[a.clone(), a1.clone(), b.clone()], None).unwrap();
+    assert_eq!(texts(&mut outline), [("parent".into(), 0), ("a".into(), 1), ("a1".into(), 2), ("b".into(), 1), ("dest".into(), 0)]);
+    outline.outdent_many(&[a.clone(), b.clone()], None).unwrap();
+    assert_eq!(texts(&mut outline), [("parent".into(), 0), ("a".into(), 0), ("a1".into(), 1), ("b".into(), 0), ("dest".into(), 0)]);
+
+    // `move_up_many` and `move_down_many` preserve block order and stay put at edges.
+    outline.move_up_many(&[a.clone(), b.clone()], None).unwrap();
+    assert_eq!(texts(&mut outline), [("a".into(), 0), ("a1".into(), 1), ("b".into(), 0), ("parent".into(), 0), ("dest".into(), 0)]);
+    assert!(outline.move_up_many(&[a.clone(), b.clone()], None).unwrap().is_empty(), "pinned at top");
+    outline.move_down_many(&[a.clone(), b.clone()], None).unwrap();
+    assert_eq!(texts(&mut outline)[0], ("parent".into(), 0));
+
+    // `set_completed_many`, `set_kind_many`, `set_color_many`.
+    outline.set_completed_many(&[a.clone(), b.clone()], None).unwrap();
+    assert!(outline.rows(&[a.clone(), b.clone()], None).unwrap().iter().all(|r| r.completed));
+    outline.set_completed_many(&[a.clone(), b.clone()], None).unwrap();
+    assert!(outline.rows(&[a.clone(), b.clone()], None).unwrap().iter().all(|r| !r.completed));
+
+    outline.set_kind_many(&[a.clone(), b.clone()], "todo").unwrap();
+    assert!(outline.rows(&[a.clone(), b.clone()], None).unwrap().iter().all(|r| r.kind == "todo"));
+
+    outline.set_color_many(&[a.clone(), b.clone()], Some(0)).unwrap();
+    assert_eq!(outline.rows(&[a.clone(), b.clone()], None).unwrap()[0].text, "{red}a{/}");
+    outline.set_color_many(&[a.clone(), b.clone()], Some(0)).unwrap();
+    assert_eq!(outline.rows(&[a.clone(), b.clone()], None).unwrap()[0].text, "a", "toggles off when all match");
+
+    // `duplicate_many` and `move_many_to` and `delete_many`.
+    let dup = outline.duplicate_many(&[a.clone(), b.clone()]).unwrap();
+    assert_eq!(dup.ids.len(), 2);
+    outline.undo();
+    outline.move_many_to(&[a.clone(), a1.clone(), b.clone()], Some(&dest)).unwrap();
+    assert_eq!(
+        outline.page(Some(&dest)).unwrap().iter().map(|r| (r.text.as_str(), r.depth)).collect::<Vec<_>>(),
+        [("a", 0), ("a1", 1), ("b", 0)]
+    );
+    outline.delete_many(&[a.clone(), b.clone()]).unwrap();
+    assert!(outline.page(Some(&dest)).unwrap().is_empty());
+    outline.undo();
+    assert_eq!(outline.page(Some(&dest)).unwrap().len(), 3, "delete_many undoes in one step");
+}
+
+#[test]
+fn text_and_package_import_export_and_three_way_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let sender_db = dir.path().join("sender.sqlite");
+    let receiver_db = dir.path().join("receiver.sqlite");
+    let mut sender = Outline::open(&sender_db).unwrap();
+    let mut receiver = Outline::open(&receiver_db).unwrap();
+
+    let imp = sender.import_text("- Shared\n  - [x] Done item\n  - Open item\n", None).unwrap();
+    assert_eq!(imp.count, 3);
+    let shared = sender.page(None).unwrap()[0].id.clone();
+    let open_item = sender.page(Some(&shared)).unwrap()[1].id.clone();
+    sender.set_note(&open_item, "internal note").unwrap();
+
+    assert!(sender.export_text(ExportFormat::Markdown, Some(&shared)).unwrap().contains("Open item"));
+    assert!(sender.export_text(ExportFormat::PlainText, Some(&shared)).unwrap().contains("Open item"));
+    assert!(sender.export_text(ExportFormat::Opml, Some(&shared)).unwrap().contains("<title>Shared</title>"));
+
+    // Export without notes or completed descendants, then export full v1 for collaborative merge.
+    let stripped_pkg = dir.path().join("stripped.flowie").to_string_lossy().into_owned();
+    sender.export_package_to_path(Some(&shared), &stripped_pkg, false, false, false, "Alice").unwrap();
+    let stripped_info = receiver.inspect_package_at_path(&stripped_pkg).unwrap();
+    assert_eq!((stripped_info.title.as_str(), stripped_info.author.as_str(), stripped_info.node_count), ("Shared", "Alice", 2));
+
+    let v1_path = dir.path().join("v1.flowie").to_string_lossy().into_owned();
+    sender.export_package_to_path(Some(&shared), &v1_path, true, true, true, "Alice").unwrap();
+    let imported = receiver.import_package_at_path(&v1_path, None, true).unwrap();
+    assert_eq!(imported.count, 3);
+    let again_info = receiver.inspect_package_at_path(&v1_path).unwrap();
+    assert!(again_info.already_imported && again_info.update.is_none());
+
+    // Edit on both sides to produce a conflict, plus add a new bullet on sender.
+    sender.set_text(&open_item, "Open item (sender)").unwrap();
+    add(&mut sender, Some(&shared), 2, "Added by sender");
+    receiver.set_text(&open_item, "Open item (receiver)").unwrap();
+
+    let v2_path = dir.path().join("v2.flowie").to_string_lossy().into_owned();
+    sender.export_package_to_path(Some(&shared), &v2_path, true, true, true, "Alice").unwrap();
+    let v2_info = receiver.inspect_package_at_path(&v2_path).unwrap();
+    let upd = v2_info.update.expect("has update plan");
+    assert_eq!((upd.added, upd.conflicts.len()), (1, 1));
+    assert_eq!(
+        upd.conflicts[0],
+        PackageConflictView { id: open_item.clone(), mine: "Open item (receiver)".into(), theirs: "Open item (sender)".into() }
+    );
+
+    let applied = receiver.update_package_at_path(&v2_path, std::slice::from_ref(&open_item)).unwrap();
+    assert!(applied.structure_changed);
+    let updated_texts: Vec<String> = receiver.page(Some(&shared)).unwrap().into_iter().map(|r| r.text).collect();
+    assert_eq!(updated_texts, ["Done item", "Open item (sender)", "Added by sender"]);
+
+    // Updating is one undo step.
+    receiver.undo();
+    let reverted_texts: Vec<String> = receiver.page(Some(&shared)).unwrap().into_iter().map(|r| r.text).collect();
+    assert_eq!(reverted_texts, ["Done item", "Open item (receiver)"]);
 }

@@ -72,6 +72,10 @@ pub struct RowView {
     pub completed: bool,
     pub collapsed: bool,
     pub has_children: bool,
+    /// Whether this row is a mirror bullet itself (`node.mirror != ROOT`).
+    pub is_mirror: bool,
+    /// 1-based ordinal among contiguous visible `numbered` siblings (`0` when not `numbered`).
+    pub number: u32,
     /// The picture of an image row (`kind` is `image`; `text` is its caption).
     pub image: Option<ImageView>,
 }
@@ -133,16 +137,19 @@ pub enum RunKind {
 }
 
 /// A format command of the text being typed in: the desktop's Bold (⌘B), Italic (⌘I),
-/// Strikethrough, Code (⌘E), Highlight (⇧⌘Y) and Link (⌘K). As JSON, its name in lower case.
+/// Strikethrough, Code (⌘E), Highlight (⇧⌘Y), Math (⌃⌘M), Display Math and Link (⌘K). As JSON,
+/// its name in `snake_case`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum TextFormat {
     Bold,
     Italic,
     Strikethrough,
     Code,
     Highlight,
+    Math,
+    DisplayMath,
     Link,
 }
 
@@ -293,4 +300,131 @@ pub struct LostCopyView {
     pub bullet: Option<String>,
     /// When it was noticed, in milliseconds since 1970.
     pub at: i64,
+}
+
+/// Dates the outline marks on a calendar: existing journal day pages and bullets mentioning
+/// ISO dates (`YYYY-MM-DD`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CalendarMarks {
+    /// Sorted `YYYY-MM-DD` strings of existing journal day pages.
+    pub journal_days: Vec<String>,
+    /// Sorted `YYYY-MM-DD` counts aggregated across reachable non-mirror bullets.
+    pub dated_counts: Vec<DateCount>,
+}
+
+/// How many occurrences of an ISO date (`YYYY-MM-DD`) appear in reachable bullets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DateCount {
+    pub date: String,
+    pub count: u32,
+}
+
+/// Which inline completion popup the caret sits inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum InlineTriggerKind {
+    Slash,
+    Link,
+    Tag,
+    Mention,
+}
+
+/// An active inline trigger (`/`, `、`, `[[`, `#`, `@`) at the caret, in UTF-16 offsets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct InlineTrigger {
+    pub kind: InlineTriggerKind,
+    /// UTF-16 index of the trigger character (or the first `[` of `[[`).
+    pub start: u32,
+    /// UTF-16 index of the caret.
+    pub end: u32,
+    /// Text typed after the trigger up to the caret.
+    pub query: String,
+}
+
+/// One `#tag` or `@mention` completion candidate, with how often it occurs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct TagCompletion {
+    pub tag: String,
+    pub count: u32,
+}
+
+/// Completion candidates for `[[` bullet links, and whether a new page with the typed name can
+/// be created (no existing page already has that normalized plain-text label).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct LinkCompletion {
+    pub bullets: Vec<BulletView>,
+    pub can_create: bool,
+}
+
+/// What a batch edit changed, together with the newly created bullet ids (e.g. `duplicate_many`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct BatchEditOutcome {
+    pub outcome: EditOutcome,
+    pub ids: Vec<String>,
+}
+
+/// Plain-file export format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Markdown,
+    PlainText,
+    Opml,
+}
+
+/// What importing text or a `.flowie` package added, and its edit outcome.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ImportOutcome {
+    pub count: u32,
+    pub outcome: EditOutcome,
+}
+
+/// One line in a `.flowie` share package preview.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PackagePreviewRow {
+    pub depth: u16,
+    pub text: String,
+}
+
+/// One bullet edited on both sides of a `.flowie` package update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PackageConflictView {
+    pub id: String,
+    pub mine: String,
+    pub theirs: String,
+}
+
+/// Three-way merge summary for updating a previously imported `.flowie` package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PackageUpdatePreview {
+    pub changed: u32,
+    pub added: u32,
+    pub removed: u32,
+    pub deleted_here: u32,
+    pub conflicts: Vec<PackageConflictView>,
+}
+
+/// Metadata, preview rows, and three-way merge inspection of a `.flowie` package file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PackageInspection {
+    pub title: String,
+    pub author: String,
+    pub node_count: u32,
+    pub image_count: u32,
+    pub preview: Vec<PackagePreviewRow>,
+    pub already_imported: bool,
+    pub update: Option<PackageUpdatePreview>,
 }

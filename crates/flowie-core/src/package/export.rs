@@ -156,4 +156,19 @@ impl Package {
         };
         Package { manifest, outline, images: files }
     }
+
+    /// Return this package with every bullet's note cleared and the manifest's
+    /// `outline_sha256` and `stats.bytes` updated to match.
+    pub fn without_notes(mut self) -> Self {
+        if self.outline.nodes.iter().any(|n| !n.note.is_empty()) {
+            for n in &mut self.outline.nodes {
+                n.note.clear();
+            }
+            let json = outline_json(&self.outline);
+            let image_bytes: u64 = self.images.values().map(|b| b.len() as u64).sum();
+            self.manifest.stats.bytes = json.len() as u64 + image_bytes;
+            self.manifest.outline_sha256 = hex(&Sha256::digest(&json));
+        }
+        self
+    }
 }

@@ -21,6 +21,7 @@ use super::{NodePage, HEAD};
 const MIN_TEXT_WIDTH: f32 = 16.;
 // Regular outlines settle in one render. On large pages keep prediction out of the input path.
 const EAGER_ROWS: usize = 256;
+const FAST_SEED_LIMIT: usize = 20_000;
 const LOCAL_ABOVE: usize = 96;
 const LOCAL_BELOW: usize = 64;
 const REFINE_BUDGET: Duration = Duration::from_millis(2);
@@ -341,6 +342,8 @@ impl NodePage {
     }
 
     fn seed_heights<'a>(&'a self, rows: &'a [DisplayRow], cx: &'a App) -> impl Iterator<Item = f64> + 'a {
+        let fast_per_row = rows.len() <= FAST_SEED_LIMIT;
+        let fallback = if !fast_per_row { f64::from(self.row_height_hint(rows, cx)) } else { 0. };
         let spacing = self.config.read(cx).config().line_spacing;
         let theme = cx.theme();
         let column = self.heights.column.max(MIN_TEXT_WIDTH);
@@ -349,8 +352,10 @@ impl NodePage {
                 0.
             } else if let Some(cached) = self.heights.cached_height(d.row.id, d.row.depth) {
                 f64::from(cached)
-            } else {
+            } else if fast_per_row {
                 self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, &theme, cx)
+            } else {
+                fallback
             }
         })
     }
@@ -478,21 +483,25 @@ impl NodePage {
         for ix in (above_start..anchor).rev() {
             if self.refine_row(ix, spacing, window, cx) {
                 steps += 1;
+                if n > EAGER_ROWS && steps.is_multiple_of(16) && start.elapsed() >= REFINE_BUDGET {
+                    return;
+                }
             }
         }
         let below_end = (anchor + LOCAL_BELOW).min(n);
         for ix in anchor..below_end {
             if self.refine_row(ix, spacing, window, cx) {
                 steps += 1;
+                if n > EAGER_ROWS && steps.is_multiple_of(16) && start.elapsed() >= REFINE_BUDGET {
+                    return;
+                }
             }
-        }
-        if n > EAGER_ROWS && start.elapsed() >= REFINE_BUDGET {
-            return;
         }
         if anchor.abs_diff(self.heights.last_anchor) > 32 {
             self.heights.last_anchor = anchor;
             self.heights.refine_dist = 0;
         }
+        let mut iters = 0usize;
         while steps < MAX_ROWS_PER_FRAME && self.heights.refined_count < n {
             let dist = self.heights.refine_dist;
             let left = above_start.checked_sub(dist + 1);
@@ -503,7 +512,8 @@ impl NodePage {
                     self.heights.refine_cursor += 1;
                     if self.refine_row(ix, spacing, window, cx) {
                         steps += 1;
-                        if n > EAGER_ROWS && steps % 16 == 15 && start.elapsed() >= REFINE_BUDGET {
+                        iters += 1;
+                        if n > EAGER_ROWS && iters.is_multiple_of(16) && start.elapsed() >= REFINE_BUDGET {
                             return;
                         }
                     }
@@ -521,7 +531,8 @@ impl NodePage {
                 }
             }
             self.heights.refine_dist += 1;
-            if n > EAGER_ROWS && steps % 16 == 15 && start.elapsed() >= REFINE_BUDGET {
+            iters += 1;
+            if n > EAGER_ROWS && iters.is_multiple_of(16) && start.elapsed() >= REFINE_BUDGET {
                 break;
             }
         }

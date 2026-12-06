@@ -436,6 +436,23 @@ func checkRendering() throws {
     check(RenderedText("**not** markup", code: true).string == "**not** markup", "code blocks show as stored")
     check(RenderedText("").pieces.isEmpty && RenderedText("").storedOffset(0) == 0, "empty")
 
+    // RaTeX math attachment UTF-16 invariant: valid formulas emit 1-unit `\u{FFFC}`, keeping
+    // links and tags after the formula aligned to exact UTF-16 coordinates.
+    let mathStored = "See $x^2 + y^2$ and [link](flowie:\(id)) #tag"
+    let mathShown = RenderedText(mathStored, renderMath: true)
+    check(mathShown.string == "See \u{FFFC} and link #tag", "math emits attachment placeholder: \(mathShown.string)")
+    check(mathShown.hasMathAttachment && mathShown.accessibleString == "See $x^2 + y^2$ and link #tag", "accessible string preserves LaTeX")
+    let mathPiece = mathShown.piece(at: 4)
+    check(mathPiece?.math?.display == false && mathPiece?.shown == 4..<5 && mathPiece?.stored == 4..<15, "math piece shown=1 stored=11")
+    let afterMathLink = mathShown.piece(at: 10)
+    check(afterMathLink?.text == "link" && afterMathLink?.shown == 10..<14 && afterMathLink?.stored == 21..<25, "link after math keeps exact UTF-16 shown/stored ranges")
+    let afterMathTag = mathShown.piece(at: 15)
+    check(afterMathTag?.text == "#tag" && afterMathTag?.shown == 15..<19 && afterMathTag?.stored == (mathStored.utf16.count - 4)..<mathStored.utf16.count, "tag after math keeps exact UTF-16 shown/stored ranges")
+    check(mathShown.storedOffset(4) == 4 && mathShown.storedOffset(5) == 15, "math attachment edges map to $...$ bounds")
+    check(mathShown.storedOffset(10) == 20 && mathShown.storedOffset(11) == 22 && mathShown.storedOffset(14) == 25 && mathShown.storedOffset(15) == mathStored.utf16.count - 4, "storedOffset past math attachment stays exact")
+    let invalidMath = RenderedText(#"Broken $\sqrt{$ and #tag"#, renderMath: true)
+    check(!invalidMath.hasMathAttachment && invalidMath.piece(at: invalidMath.string.utf16.count - 4)?.text == "#tag", "incomplete LaTeX falls back to raw source")
+
     // Thumbnails: at most 64pt high, the pixel size at 2×, and a placeholder of the same size
     // when the size isn't known.
     check(Thumbnail.size(width: 400, height: 100, maxWidth: 300) == CGSize(width: 200, height: 50), "small enough: half its pixels")

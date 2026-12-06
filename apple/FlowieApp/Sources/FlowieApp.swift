@@ -22,6 +22,12 @@ struct FlowieApp: App {
                             store.show(store.pageRef(bullet: id))
                         }
                     }
+                    // A `.flowie` share package opened from Files, AirDrop, or Mail.
+                    .onOpenURL { url in
+                        if url.isFileURL, url.pathExtension.lowercased() == "flowie" {
+                            store.openImportedPackage(url)
+                        }
+                    }
             } else if let error = launch.error {
                 OpenFailureView(error: error, database: launch.database)
             }

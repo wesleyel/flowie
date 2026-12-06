@@ -184,12 +184,12 @@ struct RowMetrics: Equatable {
         }
     }
 
-    func textAttributes(kind: String = "bullet", completed: Bool) -> [NSAttributedString.Key: Any] {
+    func textAttributes(kind: String = "bullet", completed: Bool, allowsTallLines: Bool = false) -> [NSAttributedString.Key: Any] {
         let rowFont = font(for: kind)
         let rowLineHeight = lineHeight(for: kind)
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = rowLineHeight
-        paragraph.maximumLineHeight = rowLineHeight
+        paragraph.maximumLineHeight = allowsTallLines ? 0 : rowLineHeight
         let foreground: UIColor = completed
             ? FlowieTheme.faint
             : (kind == "quote" ? FlowieTheme.muted : FlowieTheme.text)
@@ -197,7 +197,7 @@ struct RowMetrics: Equatable {
             .font: rowFont,
             .paragraphStyle: paragraph,
             .foregroundColor: foreground,
-            .baselineOffset: (rowLineHeight - rowFont.lineHeight) / 4,
+            .baselineOffset: allowsTallLines ? 0 : (rowLineHeight - rowFont.lineHeight) / 4,
         ]
         if completed {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
@@ -2530,7 +2530,7 @@ final class RowCell: UICollectionViewCell {
             if row?.image != nil {
                 parts.append(picture.accessibilityLabel ?? "")
             }
-            let text = (rendered?.string ?? row?.text ?? "").trimmingCharacters(in: .whitespaces)
+            let text = (rendered?.accessibleString ?? row?.text ?? "").trimmingCharacters(in: .whitespaces)
             if !text.isEmpty { parts.append(text) }
             if hasNote, let note = note.attributedText?.string, !note.isEmpty { parts.append(note) }
             return parts.joined(separator: ", ")
@@ -2585,8 +2585,9 @@ final class RowCell: UICollectionViewCell {
             let text = RenderedText(row.text, code: row.kind == "code")
             rendered = text
             renderedFor = (row.text, row.kind, row.completed, metrics)
-            let attributes = metrics.textAttributes(kind: row.kind, completed: row.completed)
-            textView.attributedText = text.attributed(base: attributes, font: metrics.font(for: row.kind), completed: row.completed)
+            let attributes = metrics.textAttributes(kind: row.kind, completed: row.completed, allowsTallLines: text.hasMathAttachment)
+            let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3
+            textView.attributedText = text.attributed(base: attributes, font: metrics.font(for: row.kind), completed: row.completed, scale: scale)
             if resize { resizeIfNeeded() }
         }
     }
@@ -2610,12 +2611,24 @@ final class RowCell: UICollectionViewCell {
             case .link(let address, let bullet): tap = bullet.map(TextTap.bullet) ?? RenderedText.webURL(address).map(TextTap.url)
             case .tag, .mention: tap = .search(piece.text)
             case .date: tap = .search("date:\(piece.text)")
+            case .math(let display) where piece.math != nil:
+                let delim = display ? 2 : 1
+                let insideEnd = max(piece.stored.lowerBound + delim, piece.stored.upperBound - delim)
+                tap = .caret(insideEnd)
             default: tap = nil
             }
             guard let tap, let from = textView.position(from: start, offset: piece.shown.lowerBound),
                   let to = textView.position(from: start, offset: piece.shown.upperBound),
                   let range = textView.textRange(from: from, to: to) else { continue }
-            if textView.selectionRects(for: range).contains(where: { !$0.rect.isEmpty && $0.rect.insetBy(dx: -1, dy: -2).contains(point) }) {
+            let rects = textView.selectionRects(for: range).map(\.rect).filter { !$0.isEmpty }
+            let hit: Bool
+            if rects.isEmpty {
+                let first = textView.firstRect(for: range)
+                hit = !first.isNull && !first.isEmpty && first.insetBy(dx: -2, dy: -2).contains(point)
+            } else {
+                hit = rects.contains { $0.insetBy(dx: -1, dy: -2).contains(point) }
+            }
+            if hit {
                 onTextTap?(tap)
                 return
             }

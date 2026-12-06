@@ -26,6 +26,7 @@ Homebrew cask follows the newest version, including candidates.
 - **iOS block types, bullet duplication, and text colors**: format bullets as headings, interactive to-dos, numbered items, quotes, code cards, or paragraphs, duplicate subtrees, insert soft line breaks, and apply inline math or semantic text colors.
 - **iOS inline slash commands, link and tag completion, and mirrors**: type `/` (or `、`), `[[`, `#`, or `@` while editing to insert block commands, templates, page links, tags, or mentions from a floating completion bar, and create live mirrors of any bullet.
 - **iOS image insertion, SVG rendering, and multi-select actions**: attach photos and files with inline thumbnails and vector SVG rendering, and select multiple bullets to complete, indent, outdent, move, duplicate, or delete in a single undo step.
+- **iOS import/export, `.flowie` packages, and RaTeX math**: export and import Markdown, plain text, OPML, and `.flowie` packages with three-way conflict resolution, and render `$…$` and `$$…$$` formulas inline with RaTeX.
 
 ### Changed
 

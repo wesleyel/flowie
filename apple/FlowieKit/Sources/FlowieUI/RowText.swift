@@ -29,7 +29,7 @@ enum MarkupColors {
 extension RenderedText {
     /// The shown text with its markup's look, over `base` (the row's font, lines and color), as
     /// the desktop draws rows not being edited (`flowie-ui/src/text/rich.rs`).
-    func attributed(base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool) -> NSAttributedString {
+    func attributed(base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool, scale: CGFloat = 3) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for piece in pieces {
             var attributes = base
@@ -50,6 +50,26 @@ extension RenderedText {
             }
             if run.strike || completed {
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if let math = piece.math {
+                let fg = (attributes[.foregroundColor] as? UIColor) ?? (completed ? FlowieTheme.faint : FlowieTheme.text)
+                let attachment = MathAttachment.make(math: math, font: currentFont, foreground: fg, scale: scale)
+                let attached = NSMutableAttributedString(attachment: attachment)
+                var attachmentAttrs: [NSAttributedString.Key: Any] = [:]
+                if let para = attributes[.paragraphStyle] {
+                    attachmentAttrs[.paragraphStyle] = para
+                }
+                if let bg = attributes[.backgroundColor] {
+                    attachmentAttrs[.backgroundColor] = bg
+                }
+                if let strike = attributes[.strikethroughStyle] {
+                    attachmentAttrs[.strikethroughStyle] = strike
+                }
+                if !attachmentAttrs.isEmpty {
+                    attached.addAttributes(attachmentAttrs, range: NSRange(location: 0, length: attached.length))
+                }
+                out.append(attached)
+                continue
             }
             let mono = UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.94, weight: run.bold ? .semibold : .regular)
             switch run.kind {

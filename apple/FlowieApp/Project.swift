@@ -67,6 +67,20 @@ let project = Project(
                 // CKSyncEngine's silent pushes wake the app to fetch iCloud changes.
                 "UIBackgroundModes": ["remote-notification"],
                 "ITSAppUsesNonExemptEncryption": false,
+                "LSSupportsOpeningDocumentsInPlace": false,
+                "UTExportedTypeDeclarations": [[
+                    "UTTypeIdentifier": "flowie.spokey.cn.package",
+                    "UTTypeDescription": "Flowie Package",
+                    "UTTypeConformsTo": ["public.data", "public.content"],
+                    "UTTypeTagSpecification": [
+                        "public.filename-extension": ["flowie"],
+                    ],
+                ]],
+                "CFBundleDocumentTypes": [[
+                    "CFBundleTypeName": "Flowie Package",
+                    "LSHandlerRank": "Owner",
+                    "LSItemContentTypes": ["flowie.spokey.cn.package"],
+                ]],
                 // arm64 only (iOS 26); Tuist's default asks for armv7.
                 "UIRequiredDeviceCapabilities": ["arm64"],
             ]),
@@ -97,6 +111,7 @@ let project = Project(
                 // What the Rust code needs besides libSystem (rustc --print native-static-libs).
                 .sdk(name: "iconv", type: .library),
                 .sdk(name: "CoreFoundation", type: .framework),
+                .sdk(name: "Security", type: .framework),
             ],
             settings: .settings(base: ["ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon"])
         ),

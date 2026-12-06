@@ -444,6 +444,18 @@ public struct FlowieShell: View {
             SettingsView(store: store, showsSelfHosted: showsSelfHosted) { settings.value = false }
                 .preferredColorScheme(scheme)
         }
+        .sheet(item: Binding(
+            get: { store.pendingPackageImport },
+            set: { if $0 == nil { store.dismissPendingPackageImport() } }
+        )) { item in
+            PackageImportSheet(store: store, item: item)
+                .preferredColorScheme(scheme)
+        }
+        .onOpenURL { url in
+            if url.isFileURL, url.pathExtension.lowercased() == "flowie" {
+                store.openImportedPackage(url)
+            }
+        }
         .tint(Color(uiColor: FlowieTheme.accent))
         .preferredColorScheme(scheme)
         // Back, Forward, Zoom Out, the panes and the sidebar in the menu bar and with their
@@ -998,6 +1010,8 @@ struct PageScreen: View {
     @StateObject private var choosingDate = Local(false)
     @StateObject private var batchMoving = Local(false)
     @StateObject private var batchMirroring = Local(false)
+    @StateObject private var importingDocument = Local(false)
+    @StateObject private var exportingDocument = Local(false)
     @ObservedObject var nav: Navigation
     @Environment(\.horizontalSizeClass) private var sizeClass
     let slot: PaneSlot
@@ -1180,6 +1194,8 @@ struct PageScreen: View {
                             shownInToolbar: Set(shown),
                             onUpLevel: upLevel,
                             onChooseDate: { choosingDate.value = true },
+                            onImport: { importingDocument.value = true },
+                            onExport: { exportingDocument.value = true },
                             onCustomizeToolbar: { customizingToolbar.value = true },
                             onSettings: top && page.kind == .home ? slot.onSettings : nil
                         ) { day in
@@ -1236,6 +1252,30 @@ struct PageScreen: View {
                     }
                 )
             }
+            .sheet(isPresented: $importingDocument.value) {
+                ImportDocumentPicker(
+                    store: store,
+                    resolveTargetParent: {
+                        if case .day(let day) = page.kind {
+                            if page.root == nil {
+                                _ = store.openJournalDay(day)
+                            }
+                            let resolved = (try? store.outline.journalDay(date: day)) ?? page.root
+                            return (resolved, title)
+                        }
+                        return (page.root, page.root == nil ? nil : title)
+                    },
+                    onDismiss: { importingDocument.value = false }
+                )
+            }
+            .sheet(isPresented: $exportingDocument.value) {
+                ExportSheet(
+                    store: store,
+                    pageRoot: page.root,
+                    pageTitle: title,
+                    onClose: { exportingDocument.value = false }
+                )
+            }
             .sheet(isPresented: $customizingToolbar.value) {
                 ToolbarSettingsView(store: store, showsTwoPanes: UIDevice.current.userInterfaceIdiom == .pad) {
                     customizingToolbar.value = false
@@ -1243,7 +1283,15 @@ struct PageScreen: View {
             }
             .safeAreaInset(edge: .top) {
                 if let problem = store.problem {
-                    Text(problem).font(.footnote).foregroundStyle(.red).padding(8)
+                    Text(problem).font(.footnote).foregroundStyle(Color(uiColor: FlowieTheme.danger)).padding(8)
+                } else if let notice = store.notice {
+                    Text(notice)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color(uiColor: FlowieTheme.accent))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color(uiColor: FlowieTheme.accentSoft)))
+                        .padding(.top, 4)
                 } else if store.fetchingFirst && (top || page.kind == .home) {
                     // A new install of someone with a Mac: their outline is on its way.
                     HStack(spacing: 8) {
@@ -1505,6 +1553,8 @@ struct PageMenu: View {
     let shownInToolbar: Set<ToolbarAction>
     let onUpLevel: () -> Void
     let onChooseDate: () -> Void
+    let onImport: () -> Void
+    let onExport: () -> Void
     let onCustomizeToolbar: () -> Void
     let onSettings: (() -> Void)?
     let showDay: (String) -> Void
@@ -1568,6 +1618,11 @@ struct PageMenu: View {
                     }
                 }
             }
+            Divider()
+            if !store.readingMode {
+                Button(NSLocalizedString("Import…", comment: "Page menu item: import Markdown, Plain Text, OPML, or Flowie package"), systemImage: "square.and.arrow.down", action: onImport)
+            }
+            Button(NSLocalizedString("Export / Share…", comment: "Page menu item: export or share current page or outline"), systemImage: "square.and.arrow.up", action: onExport)
             Divider()
             Button(NSLocalizedString("Customize Toolbar…", comment: "Page menu item: opens a sheet to pick top-right toolbar buttons"), systemImage: "slider.horizontal.3", action: onCustomizeToolbar)
             if let onSettings {

@@ -20,6 +20,11 @@ public final class OutlineStore: ObservableObject {
     var cloudStateURL: URL?
     /// The last edit that failed, to show.
     @Published public var problem: String?
+    /// Transient confirmation banner message (e.g. after importing bullets or updating a package).
+    @Published public var notice: String?
+    /// A `.flowie` share package inspected and waiting for user confirmation in `PackageImportSheet`.
+    @Published public var pendingPackageImport: PendingPackageImport?
+    private var lastOpenedPackageURL: (url: URL, time: Date)?
     /// Whether pages leave out completed rows (this device's setting, as on the desktop).
     @Published public private(set) var hideCompleted: Bool
     /// Reading mode: nothing on the pages can be edited (rows don't take the caret, menus leave
@@ -402,6 +407,107 @@ public final class OutlineStore: ObservableObject {
             edited(outcome, from: nil)
         } catch {
             problem = String(describing: error)
+        }
+    }
+
+    // MARK: Import & Export
+
+    private func showNotice(_ message: String) {
+        notice = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self] in
+            if self?.notice == message {
+                self?.notice = nil
+            }
+        }
+    }
+
+    /// Inspect an incoming `.flowie` file (from Files picker or `.onOpenURL`) and stage `PackageImportSheet`.
+    public func openImportedPackage(_ url: URL, targetParent: String? = nil, targetPageTitle: String? = nil) {
+        let now = Date()
+        if let last = lastOpenedPackageURL, last.url == url, now.timeIntervalSince(last.time) < 0.5 {
+            return
+        }
+        lastOpenedPackageURL = (url, now)
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("flowie-import-\(UUID().uuidString).flowie")
+            if FileManager.default.fileExists(atPath: tempURL.path) {
+                try? FileManager.default.removeItem(at: tempURL)
+            }
+            try FileManager.default.copyItem(at: url, to: tempURL)
+            let inspection = try outline.inspectPackageAtPath(path: tempURL.path)
+            problem = nil
+            pendingPackageImport = PendingPackageImport(
+                path: tempURL.path,
+                inspection: inspection,
+                targetParent: targetParent,
+                targetPageTitle: targetPageTitle
+            )
+        } catch {
+            problem = String(describing: error)
+        }
+    }
+
+    /// Import Markdown, Plain Text, or OPML at the end of `parent` (`nil`: Home).
+    public func importText(_ content: String, parent: String?) {
+        setReadingMode(false)
+        finishEditing()
+        do {
+            let res = try outline.importText(content: content, parent: parent)
+            problem = nil
+            if res.count > 0 {
+                edited(res.outcome, from: nil)
+            }
+            showNotice(String.localizedStringWithFormat(
+                NSLocalizedString("Imported %lld bullets", comment: "Confirmation banner after importing text or package"),
+                Int(res.count)
+            ))
+        } catch {
+            problem = String(describing: error)
+        }
+    }
+
+    /// Import a `.flowie` share package at the end of `parent` (`nil`: Home).
+    public func importPackage(atPath path: String, parent: String?, keepCompletion: Bool) {
+        setReadingMode(false)
+        finishEditing()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        do {
+            let res = try outline.importPackageAtPath(path: path, parent: parent, keepCompletion: keepCompletion)
+            problem = nil
+            pendingPackageImport = nil
+            edited(res.outcome, from: nil)
+            showNotice(String.localizedStringWithFormat(
+                NSLocalizedString("Imported %lld bullets", comment: "Confirmation banner after importing text or package"),
+                Int(res.count)
+            ))
+        } catch {
+            problem = String(describing: error)
+        }
+    }
+
+    /// Apply a 3-way merge update from the `.flowie` package at `path`.
+    public func updatePackage(atPath path: String, takeTheirs: [String]) {
+        setReadingMode(false)
+        finishEditing()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        do {
+            let outcome = try outline.updatePackageAtPath(path: path, takeTheirs: takeTheirs)
+            problem = nil
+            pendingPackageImport = nil
+            edited(outcome, from: nil)
+            showNotice(NSLocalizedString("Updated shared package", comment: "Confirmation banner after 3-way package update"))
+        } catch {
+            problem = String(describing: error)
+        }
+    }
+
+    public func dismissPendingPackageImport() {
+        if let pending = pendingPackageImport {
+            try? FileManager.default.removeItem(atPath: pending.path)
+            pendingPackageImport = nil
         }
     }
 
@@ -1073,6 +1179,15 @@ public struct Focus: Equatable {
 public struct OpenRequest: Equatable, Sendable {
     public let page: PageRef
     let serial: Int
+}
+
+/// A `.flowie` package inspected and ready to import or 3-way merge.
+public struct PendingPackageImport: Identifiable, Equatable {
+    public let id = UUID()
+    public let path: String
+    public let inspection: PackageInspection
+    public let targetParent: String?
+    public let targetPageTitle: String?
 }
 
 /// Sync's threads say when there is something to take; the store takes it on the main actor.

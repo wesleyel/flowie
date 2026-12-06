@@ -85,6 +85,40 @@ try outline.flush()
 let again = try Outline.open(db: db)
 check(try again.page(root: nil).map(\.text) == saved, "reopened")
 
+// Extended API & RaTeX math scene over UniFFI.
+let colored = recolorText(text: "😀彩色", start: 2, end: 4, color: 0)
+check(colored.text == "😀{red}彩色{/}" && activeTextColor(text: colored.text, start: 7, end: 9) == 0, "recolorText & activeTextColor")
+let trigger = detectInlineTrigger(text: "see [[From", caretUtf16: 10)
+check(trigger?.kind == .link && trigger?.start == 4 && trigger?.query == "From", "detectInlineTrigger")
+let mathFormatted = toggleFormat(text: "x", start: 0, end: 1, format: .math)
+check(mathFormatted.text == "$x$", "math format")
+
+let frac = layoutMath(source: #"\frac{a}{b} + \text{中文}"#, display: true)
+check(frac != nil && frac!.width > 0 && frac!.height > 0, "layoutMath valid")
+check(frac!.items.contains { if case .rule = $0 { return true }; return false }, "layoutMath emits fraction rule")
+check(frac!.items.contains { if case .text(_, _, _, let s, _, _, _) = $0 { return s == "中" }; return false }, "layoutMath CJK fallback")
+check(layoutMath(source: #"\frac{1"#, display: false) == nil, "layoutMath invalid returns nil")
+
+let numA = try again.create(parent: nil, index: 0, text: "Step A").focus!.id
+let numB = try again.createAfter(sibling: numA, text: "Step B").focus!.id
+_ = try again.setKindMany(ids: [numA, numB], kind: "numbered")
+let mirrorOut = try again.mirrorTo(ids: [numA], parent: nil)
+let mirrorId = mirrorOut.focus!.id
+let rowsCheck = try again.rows(ids: [numA, numB, mirrorId], root: nil)
+check(rowsCheck[0].number == 1 && rowsCheck[1].number == 2 && rowsCheck[2].isMirror, "numbered & mirror rows")
+let dupBatch = try again.duplicateMany(ids: [numA, numB])
+check(dupBatch.ids.count == 2, "duplicateMany")
+_ = try again.deleteMany(ids: dupBatch.ids)
+
+let pkgPath = dir.appendingPathComponent("export.flowie").path
+try again.exportPackageToPath(root: first, destPath: pkgPath, includeCompletion: true, includeNotes: true, includeImages: true, authorName: "Swift")
+let targetDb = dir.appendingPathComponent("imported.sqlite").path
+let receiver = try Outline.open(db: targetDb)
+let inspected = try receiver.inspectPackageAtPath(path: pkgPath)
+check(inspected.author == "Swift" && !inspected.alreadyImported, "inspectPackageAtPath")
+let importedPkg = try receiver.importPackageAtPath(path: pkgPath, parent: nil, keepCompletion: true)
+check(importedPkg.count >= 1, "importPackageAtPath")
+
 // Sync against a server that isn't there: offline, the edits kept.
 outline.startSync(server: "http://127.0.0.1:9", token: "t", observer: Waker())
 let deadline = Date().addingTimeInterval(10)

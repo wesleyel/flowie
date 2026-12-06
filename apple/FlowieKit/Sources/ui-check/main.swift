@@ -466,6 +466,55 @@ func checkRendering() throws {
     print("Rendering check: ok")
 }
 
+/// Extended bridge check: PackedRows (`isMirror`, `number`), `layoutMath`, `recolorText`,
+/// `detectInlineTrigger`, batch edits, and `.flowie` share packages.
+@MainActor
+func checkExtendedBridge() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("flowie-bridge-check-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let docs = try OutlineStore.open(databaseAt: dir.appendingPathComponent("outline.sqlite"))
+    let o = docs.outline
+    let a = try o.create(parent: nil, index: 0, text: "First\nLine 2").focus!.id
+    let b = try o.createAfter(sibling: a, text: "Second #tag").focus!.id
+    _ = try o.setKindMany(ids: [a, b], kind: "numbered")
+    _ = try o.mirrorTo(ids: [a], parent: nil)
+
+    // PackedRows decodes `isMirror` and `number` identically to `page(root:)`.
+    let packed = try o.pageRows(root: nil)
+    let unpacked = try o.page(root: nil)
+    check(packed == unpacked, "pageRows matches page with numbered & mirror rows")
+    check(packed[0].text == "First\nLine 2" && packed[0].number == 1 && packed[1].number == 2 && packed[2].isMirror, "multiline, numbers, and mirror flag")
+
+    // Formatting, color, inline triggers, and RaTeX math scene.
+    let recolored = recolorText(text: "hello", start: 0, end: 5, color: 4)
+    check(recolored.text == "{blue}hello{/}" && activeTextColor(text: recolored.text, start: 6, end: 11) == 4, "recolorText & activeTextColor")
+    let trig = detectInlineTrigger(text: "buy #ta", caretUtf16: 7)
+    check(trig?.kind == .tag && trig?.query == "ta", "detectInlineTrigger")
+    check(o.completeTags(sigil: "#", query: "ta", limit: 5).first?.tag == "#tag", "completeTags")
+    let scene = layoutMath(source: #"\sqrt{x} + \sum_{i=1}^n i + \color{red}{y} + \text{中文}"#, display: true)
+    check(scene != nil && !scene!.items.isEmpty, "layoutMath builds scene")
+    check(layoutMath(source: #"\sqrt{"#, display: false) == nil, "invalid math returns nil")
+
+    // Batch edits & `.flowie` package round-trip.
+    let dups = try o.duplicateMany(ids: [a, b])
+    check(dups.ids.count == 2, "duplicateMany")
+    _ = try o.indentMany(ids: dups.ids, root: nil)
+    _ = try o.outdentMany(ids: dups.ids, root: nil)
+    _ = try o.deleteMany(ids: dups.ids)
+
+    let pkgPath = dir.appendingPathComponent("shared.flowie").path
+    try o.exportPackageToPath(root: a, destPath: pkgPath, includeCompletion: true, includeNotes: true, includeImages: true, authorName: "Tester")
+    let other = try OutlineStore.open(databaseAt: dir.appendingPathComponent("other.sqlite")).outline
+    let info = try other.inspectPackageAtPath(path: pkgPath)
+    check(info.author == "Tester" && !info.alreadyImported, "inspectPackageAtPath")
+    let imp = try other.importPackageAtPath(path: pkgPath, parent: nil, keepCompletion: true)
+    let afterInfo = try other.inspectPackageAtPath(path: pkgPath)
+    check(imp.count == 1 && afterInfo.alreadyImported, "importPackageAtPath")
+    print("Extended bridge check: ok")
+}
+
 /// Reading mode: the page's edits do nothing, folding and stars still work, the setting is
 /// kept for the next launch, and a capture turns it off ("Add to Today's Journal" writes past it).
 @MainActor
@@ -603,5 +652,6 @@ try MainActor.assumeIsolated {
     checkPageHistory()
     checkPaneLayout()
     try checkRendering()
+    try checkExtendedBridge()
     try checkReadingMode()
 }

@@ -1893,6 +1893,7 @@ dependencies = [
  "chrono",
  "flowie-core",
  "flowie-doc",
+ "flowie-math",
  "flowie-sync",
  "rusqlite",
  "serde_json",

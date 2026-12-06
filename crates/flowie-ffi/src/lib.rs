@@ -10,12 +10,16 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flowie_doc::api::{
-    self, BacklinkView, BulletView, DropPlace, EditOutcome, FormattedText, IndexedPage, MarkupRun, RowView, TextFormat, TrashView,
+    self, BacklinkView, BatchEditOutcome, BulletView, CalendarMarks, DropPlace, EditOutcome, ExportFormat, FormattedText, ImportOutcome,
+    IndexedPage, InlineTrigger, LinkCompletion, LostCopyView, MarkupRun, PackageInspection, RowView, TagCompletion, TextFormat, TrashView,
 };
 use flowie_doc::{FileTaken, NativeSaved, NativeSync, SyncDriver, SyncPhase, Wire, WireFile};
 use flowie_sync::http::HttpBackend;
 
+pub mod math;
+
 pub use flowie_doc::api::FlowieError;
+pub use math::*;
 
 uniffi::setup_scaffolding!();
 
@@ -32,6 +36,27 @@ pub fn markup(text: String) -> Vec<MarkupRun> {
 #[uniffi::export]
 pub fn toggle_format(text: String, start: u32, end: u32, format: TextFormat) -> FormattedText {
     api::toggle_format(&text, start, end, format)
+}
+
+/// Set or clear (`None`) the text color of `start..end` (UTF-16) in `text`
+/// (`flowie_doc::api::recolor_text`).
+#[uniffi::export]
+pub fn recolor_text(text: String, start: u32, end: u32, color: Option<u8>) -> FormattedText {
+    api::recolor_text(&text, start, end, color)
+}
+
+/// The active color (`0..7`) when every non-marker character in UTF-16 `start..end` (or at the
+/// caret) shares a single color (`flowie_doc::api::active_text_color`).
+#[uniffi::export]
+pub fn active_text_color(text: String, start: u32, end: u32) -> Option<u8> {
+    api::active_text_color(&text, start, end)
+}
+
+/// Detect an inline completion trigger (`[[`, `/`, `、`, `#`, `@`) at `caret_utf16`
+/// (`flowie_doc::api::detect_inline_trigger`).
+#[uniffi::export]
+pub fn detect_inline_trigger(text: String, caret_utf16: u32) -> Option<InlineTrigger> {
+    api::detect_inline_trigger(&text, caret_utf16)
 }
 
 /// Where sync stands.
@@ -183,6 +208,10 @@ impl Outline {
         self.with(|o| o.page(root.as_deref()))
     }
 
+    pub fn page_matching(&self, root: Option<String>, query: Option<String>) -> Result<Vec<RowView>, FlowieError> {
+        self.with(|o| o.page_matching(root.as_deref(), query.as_deref()))
+    }
+
     pub fn page_packed(&self, root: Option<String>) -> Result<Vec<u8>, FlowieError> {
         self.with(|o| o.page_packed(root.as_deref()))
     }
@@ -199,6 +228,10 @@ impl Outline {
         self.with(|o| o.create(parent.as_deref(), index, &text))
     }
 
+    pub fn create_after(&self, sibling: String, text: String) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.create_after(&sibling, &text))
+    }
+
     pub fn set_text(&self, id: String, text: String) -> Result<EditOutcome, FlowieError> {
         self.with(|o| o.set_text(&id, &text))
     }
@@ -209,6 +242,10 @@ impl Outline {
 
     pub fn set_completed(&self, id: String, completed: bool) -> Result<EditOutcome, FlowieError> {
         self.with(|o| o.set_completed(&id, completed))
+    }
+
+    pub fn set_kind(&self, id: String, kind: String) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.set_kind(&id, &kind))
     }
 
     pub fn indent(&self, id: String) -> Result<EditOutcome, FlowieError> {
@@ -357,6 +394,181 @@ impl Outline {
 
     pub fn journal_capture(&self, date: String) -> Result<EditOutcome, FlowieError> {
         self.with(|o| o.journal_capture(&date))
+    }
+
+    pub fn calendar_marks(&self) -> CalendarMarks {
+        self.with(|o| o.calendar_marks())
+    }
+
+    pub fn complete_tags(&self, sigil: String, query: String, limit: u32) -> Vec<TagCompletion> {
+        self.with(|o| o.complete_tags(&sigil, &query, limit))
+    }
+
+    pub fn complete_links(&self, query: String, exclude_id: Option<String>, limit: u32) -> LinkCompletion {
+        self.with(|o| o.complete_links(&query, exclude_id.as_deref(), limit))
+    }
+
+    pub fn create_page_and_link(
+        &self,
+        id: String,
+        replace_start: u32,
+        replace_end: u32,
+        title: String,
+    ) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.create_page_and_link(&id, replace_start, replace_end, &title))
+    }
+
+    pub fn templates(&self) -> Vec<BulletView> {
+        self.with(|o| o.templates())
+    }
+
+    pub fn is_template(&self, id: String) -> bool {
+        self.with(|o| o.is_template(&id))
+    }
+
+    pub fn set_template(&self, id: String, enabled: bool) -> Result<(), FlowieError> {
+        self.with(|o| o.set_template(&id, enabled))
+    }
+
+    pub fn insert_template(
+        &self,
+        id: String,
+        replace_start: u32,
+        replace_end: u32,
+        template_id: String,
+        root: Option<String>,
+        weekday: Option<String>,
+    ) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.insert_template(&id, replace_start, replace_end, &template_id, root.as_deref(), weekday.as_deref()))
+    }
+
+    pub fn mirror_to(&self, ids: Vec<String>, parent: Option<String>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.mirror_to(&ids, parent.as_deref()))
+    }
+
+    pub fn insert_mirror(
+        &self,
+        at_id: String,
+        replace_start: u32,
+        replace_end: u32,
+        source_id: String,
+    ) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.insert_mirror(&at_id, replace_start, replace_end, &source_id))
+    }
+
+    pub fn insert_images(&self, paths: Vec<String>, at: Option<String>, page: Option<String>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.insert_images(&paths, at.as_deref(), page.as_deref()))
+    }
+
+    pub fn block_roots(&self, ids: Vec<String>, root: Option<String>) -> Result<Vec<String>, FlowieError> {
+        self.with(|o| o.block_roots(&ids, root.as_deref()))
+    }
+
+    pub fn duplicate(&self, id: String) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.duplicate(&id))
+    }
+
+    pub fn duplicate_many(&self, ids: Vec<String>) -> Result<BatchEditOutcome, FlowieError> {
+        self.with(|o| o.duplicate_many(&ids))
+    }
+
+    pub fn indent_many(&self, ids: Vec<String>, root: Option<String>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.indent_many(&ids, root.as_deref()))
+    }
+
+    pub fn outdent_many(&self, ids: Vec<String>, root: Option<String>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.outdent_many(&ids, root.as_deref()))
+    }
+
+    pub fn move_up_many(&self, ids: Vec<String>, root: Option<String>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.move_up_many(&ids, root.as_deref()))
+    }
+
+    pub fn move_down_many(&self, ids: Vec<String>, root: Option<String>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.move_down_many(&ids, root.as_deref()))
+    }
+
+    pub fn move_many_to(&self, ids: Vec<String>, parent: Option<String>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.move_many_to(&ids, parent.as_deref()))
+    }
+
+    pub fn set_completed_many(&self, ids: Vec<String>, completed: Option<bool>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.set_completed_many(&ids, completed))
+    }
+
+    pub fn set_kind_many(&self, ids: Vec<String>, kind: String) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.set_kind_many(&ids, &kind))
+    }
+
+    pub fn set_color_many(&self, ids: Vec<String>, color: Option<u8>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.set_color_many(&ids, color))
+    }
+
+    pub fn delete_many(&self, ids: Vec<String>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.delete_many(&ids))
+    }
+
+    pub fn export_text(&self, format: ExportFormat, root: Option<String>) -> Result<String, FlowieError> {
+        self.with(|o| o.export_text(format, root.as_deref()))
+    }
+
+    pub fn import_text(&self, content: String, parent: Option<String>) -> Result<ImportOutcome, FlowieError> {
+        self.with(|o| o.import_text(&content, parent.as_deref()))
+    }
+
+    pub fn export_package_to_path(
+        &self,
+        root: Option<String>,
+        dest_path: String,
+        include_completion: bool,
+        include_notes: bool,
+        include_images: bool,
+        author_name: String,
+    ) -> Result<(), FlowieError> {
+        self.with(|o| {
+            o.export_package_to_path(root.as_deref(), &dest_path, include_completion, include_notes, include_images, &author_name)
+        })
+    }
+
+    pub fn inspect_package_at_path(&self, path: String) -> Result<PackageInspection, FlowieError> {
+        self.with(|o| o.inspect_package_at_path(&path))
+    }
+
+    pub fn import_package_at_path(
+        &self,
+        path: String,
+        parent: Option<String>,
+        keep_completion: bool,
+    ) -> Result<ImportOutcome, FlowieError> {
+        self.with(|o| o.import_package_at_path(&path, parent.as_deref(), keep_completion))
+    }
+
+    pub fn update_package_at_path(&self, path: String, take_theirs: Vec<String>) -> Result<EditOutcome, FlowieError> {
+        self.with(|o| o.update_package_at_path(&path, &take_theirs))
+    }
+
+    pub fn insert_tutorial(&self, text: String, icon: Option<String>, seed: bool) -> String {
+        self.with(|o| o.insert_tutorial(&text, icon.as_deref(), seed))
+    }
+
+    pub fn untouched_tutorial(&self) -> Option<String> {
+        self.with(|o| o.untouched_tutorial())
+    }
+
+    pub fn discard_tutorial(&self, id: String) -> bool {
+        self.with(|o| o.discard_tutorial(&id))
+    }
+
+    pub fn lost_copies(&self) -> Vec<LostCopyView> {
+        self.with(|o| o.lost_copies())
+    }
+
+    pub fn restore_lost(&self, index: u32) -> EditOutcome {
+        self.with(|o| o.restore_lost(index))
+    }
+
+    pub fn dismiss_lost(&self, index: u32) -> bool {
+        self.with(|o| o.dismiss_lost(index))
     }
 
     pub fn set_editing(&self, id: Option<String>) -> Result<(), FlowieError> {
@@ -643,5 +855,110 @@ mod tests {
             Ok(_) => panic!("opened"),
         }
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file is untouched");
+    }
+
+    #[test]
+    fn extended_outline_operations_reach_the_facade() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ffi.sqlite").to_string_lossy().into_owned();
+        let outline = Outline::open(db).unwrap();
+
+        let a = add(&outline, None, 0, "Project #work");
+        let b = outline.create_after(a.clone(), "Step 1".into()).unwrap().focus.unwrap().id;
+        outline.set_kind(b.clone(), "numbered".into()).unwrap();
+        assert_eq!(outline.rows(vec![b.clone()], None).unwrap()[0].number, 1);
+
+        // Text helpers & triggers
+        let colored = recolor_text("hello".into(), 0, 5, Some(0));
+        assert_eq!(colored.text, "{red}hello{/}");
+        assert_eq!(active_text_color(colored.text, 5, 10), Some(0));
+        assert_eq!(
+            detect_inline_trigger("see [[Proj".into(), 10).map(|t| (t.kind, t.start, t.query)),
+            Some((api::InlineTriggerKind::Link, 4, "Proj".into()))
+        );
+
+        // Completions, templates, mirrors, calendar marks
+        assert_eq!(outline.complete_tags("#".into(), "wo".into(), 5)[0].tag, "#work");
+        assert!(!outline.complete_links("Project".into(), None, 5).bullets.is_empty());
+        let linked = outline.create_page_and_link(b.clone(), 6, 6, "Spec".into()).unwrap();
+        assert!(linked.structure_changed);
+
+        outline.set_template(a.clone(), true).unwrap();
+        assert!(outline.is_template(a.clone()));
+        assert_eq!(outline.templates().len(), 1);
+        let tpl_target = add(&outline, None, 2, "/proj");
+        outline.insert_template(tpl_target, 0, 5, a.clone(), None, Some("Monday".into())).unwrap();
+
+        let mirror_out = outline.mirror_to(vec![a.clone()], None).unwrap();
+        let m_id = mirror_out.focus.unwrap().id;
+        assert!(outline.rows(vec![m_id], None).unwrap()[0].is_mirror);
+
+        outline.open_day("2026-12-07".into()).unwrap();
+        assert_eq!(outline.calendar_marks().journal_days, ["2026-12-07"]);
+
+        // Batch operations & packages
+        let dup = outline.duplicate_many(vec![b.clone()]).unwrap();
+        assert_eq!(dup.ids.len(), 1);
+        let c = dup.ids[0].clone();
+        assert_eq!(outline.block_roots(vec![c.clone(), b.clone()], None).unwrap(), vec![b.clone(), c.clone()]);
+        outline.indent_many(vec![b.clone(), c.clone()], None).unwrap();
+        outline.outdent_many(vec![b.clone(), c.clone()], None).unwrap();
+        outline.set_completed_many(vec![b.clone(), c.clone()], Some(true)).unwrap();
+        outline.set_color_many(vec![b.clone(), c.clone()], Some(4)).unwrap();
+        outline.set_kind_many(vec![b.clone(), c.clone()], "todo".into()).unwrap();
+
+        let md = outline.export_text(ExportFormat::Markdown, None).unwrap();
+        assert!(md.contains("Project"));
+        let pkg_path = dir.path().join("shared.flowie").to_string_lossy().into_owned();
+        outline.export_package_to_path(Some(a), pkg_path.clone(), true, true, true, "Tester".into()).unwrap();
+
+        let other_db = dir.path().join("other.sqlite").to_string_lossy().into_owned();
+        let other = Outline::open(other_db).unwrap();
+        let inspection = other.inspect_package_at_path(pkg_path.clone()).unwrap();
+        assert!(!inspection.already_imported);
+        assert!(other.import_package_at_path(pkg_path, None, true).unwrap().count >= 1);
+
+        outline.delete_many(vec![b, c]).unwrap();
+    }
+
+    #[test]
+    fn layout_math_emits_paths_rules_colors_and_cjk_fallback_text() {
+        assert_eq!(layout_math(r"\frac{1".into(), false), None);
+        assert!(validate_math(r"\frac{1".into(), false).is_some());
+        assert_eq!(validate_math(r"x^2".into(), false), None);
+
+        // Fraction produces glyph paths + horizontal fraction bar rule.
+        let frac = layout_math(r"\frac{a}{b}".into(), true).expect("fraction lays out");
+        assert!(frac.width > 0.0 && frac.height > 0.0 && frac.depth > 0.0);
+        assert!(frac.items.iter().any(|i| matches!(i, MathDrawItem::Rule { width, thickness, .. } if *width > 0.0 && *thickness > 0.0)));
+        assert!(frac
+            .items
+            .iter()
+            .any(|i| matches!(i, MathDrawItem::Path { commands, fill: true, color } if !commands.is_empty() && color.uses_foreground)));
+
+        // Radical sign (`\sqrt{x}`) and summation (`\sum_{i=1}^n`) lay out in both inline & display.
+        let sqrt_scene = layout_math(r"\sqrt{x}".into(), false).expect("sqrt");
+        assert!(sqrt_scene.items.iter().any(|i| matches!(i, MathDrawItem::Path { .. })));
+        for formula in [r"\sum_{i=1}^n i", r"\frac{1}{2}"] {
+            let inline = layout_math(formula.into(), false).expect("inline");
+            let disp = layout_math(formula.into(), true).expect("display");
+            assert!(disp.height + disp.depth > inline.height + inline.depth);
+        }
+
+        // Explicit color sets `uses_foreground = false`.
+        let red = layout_math(r"\color{red}{x}".into(), false).expect("colored");
+        assert!(red.items.iter().any(|i| matches!(i, MathDrawItem::Path { color, .. } if !color.uses_foreground && color.r > 0.5)));
+
+        // Non-KaTeX glyphs inside `\text{中文}` fall back to `MathDrawItem::Text`.
+        let cjk = layout_math(r"x + \text{中文}".into(), false).expect("cjk");
+        let texts: String = cjk
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                MathDrawItem::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, "中文");
     }
 }

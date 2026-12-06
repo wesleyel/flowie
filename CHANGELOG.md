@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Changed
 
 - **Browser app**: loads web fonts as cached static assets instead of embedding them in the WebAssembly binary and optimizes the compiled module size for faster initial downloads while keeping full offline PWA support.
+- **Quick jump and search**: accelerates tree traversal and case-insensitive matching so finding pages and bullets across hundreds of thousands of items responds faster.
 
 ### Fixed
 

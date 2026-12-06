@@ -42,10 +42,10 @@ pub(crate) fn large_test_tree() -> flowie_core::Tree {
 pub(crate) fn run_slice(mut advance: impl FnMut(usize) -> bool) -> bool {
     let start = Instant::now();
     loop {
-        if advance(64) {
+        if advance(512) {
             return true;
         }
-        if start.elapsed() >= Duration::from_millis(3) {
+        if start.elapsed() >= Duration::from_millis(4) {
             return false;
         }
     }

@@ -32,7 +32,7 @@ pub use history::{Caret, History, Kind as HistoryKind};
 pub use io::Item;
 pub use search::Query;
 pub use short_id::ShortIds;
-pub use tree::{BlockKind, Node, NodeId, Tree, ROOT};
+pub use tree::{BlockKind, Node, NodeId, NodeIdBuildHasher, NodeIdHasher, NodeIdMap, NodeIdSet, Tree, ROOT};
 
 #[cfg(test)]
 mod tests;

@@ -1,9 +1,9 @@
 //! Turns the tree into the flat list of rows the UI shows.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use crate::search::{OutlineCursor, Query};
-use crate::tree::{now_millis, virtual_id, NodeId, Tree, ROOT};
+use crate::search::{OutlineCursor, Query, SearchScratch};
+use crate::tree::{now_millis, virtual_id, NodeId, NodeIdSet, Tree, ROOT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -94,6 +94,7 @@ pub struct FilterRows {
     query: Query,
     hide_completed: bool,
     now: i64,
+    scratch: SearchScratch,
     path: Vec<(Row, NodeId)>,
     emitted: usize,
     rows: Vec<Row>,
@@ -108,6 +109,7 @@ impl FilterRows {
             query,
             hide_completed,
             now: now_millis(),
+            scratch: SearchScratch::default(),
             path: Vec::new(),
             emitted: 0,
             rows: Vec::new(),
@@ -129,7 +131,7 @@ impl FilterRows {
             self.emitted = self.emitted.min(depth);
             let key = self.virtual_root.map_or(id, |root| virtual_id(self.path.last().map_or(root, |(r, _)| r.id), id));
             self.path.push((Row { id: key, depth: depth.min(u16::MAX as usize) as u16 }, id));
-            if (!self.hide_completed || !node.completed) && self.query.matches_at(node, self.now) {
+            if (!self.hide_completed || !node.completed) && self.query.matches_with(node, self.now, &mut self.scratch) {
                 for &(row, real) in &self.path[self.emitted..] {
                     self.rows.push(row);
                     if row.id != real {
@@ -158,7 +160,7 @@ pub struct DisplayRow {
 /// leaving row right after the row that preceded it before, so it can
 /// shrink in place instead of vanishing.
 pub fn merge_leaving(old: &[Row], new: &[Row]) -> Vec<DisplayRow> {
-    let new_ids: HashSet<NodeId> = new.iter().map(|r| r.id).collect();
+    let new_ids: NodeIdSet = new.iter().map(|r| r.id).collect();
     // anchor (an id present in `new`, or None for the top) -> leaving rows after it
     let mut after: HashMap<Option<NodeId>, Vec<Row>> = HashMap::new();
     let mut anchor = None;

@@ -290,6 +290,7 @@ impl Tree {
     }
 
     /// The node whose content `id` shows: itself, or the source of a mirror.
+    #[inline]
     pub fn source(&self, id: NodeId) -> NodeId {
         let id = self.resolve(id);
         match self.get(id) {

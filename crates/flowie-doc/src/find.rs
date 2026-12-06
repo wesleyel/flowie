@@ -2,10 +2,10 @@
 //! syntax (`flowie_core::search`), and the Markdown link to a bullet. The desktop and the native
 //! apps (flowie-ffi) both call these.
 
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::BinaryHeap;
 
-use flowie_core::search::{OutlineCursor, Query};
-use flowie_core::{markup, NodeId, Tree, ROOT};
+use flowie_core::search::{OutlineCursor, Query, SearchScratch, TextMatcher};
+use flowie_core::{markup, NodeId, NodeIdSet, Tree, ROOT};
 
 /// Bullets whose text has every word of `query` (any case), best first: starred ones, then
 /// ones starting with the first word, then short, shallow and recently changed ones. Mirrors,
@@ -22,42 +22,57 @@ pub fn quick_find(tree: &Tree, query: &str, limit: usize, exclude: &[NodeId]) ->
 /// an existing page anywhere in the outline suppresses “New Page”.
 pub struct QuickFind {
     cursor: OutlineCursor,
-    words: Vec<String>,
+    words: Vec<TextMatcher>,
     limit: usize,
     best: BinaryHeap<(i64, NodeId)>,
-    exclude: HashSet<NodeId>,
+    exclude: NodeIdSet,
+    has_exclude: bool,
+    exclude_root: bool,
     excluded_depth: Option<usize>,
-    exact: Option<String>,
+    exact: Option<TextMatcher>,
     label_exists: bool,
+    scratch: String,
 }
 
 impl QuickFind {
     pub fn new(tree: &Tree, query: &str, limit: usize, exclude: &[NodeId], check_label: bool) -> Self {
+        let exclude_set: NodeIdSet = exclude.iter().map(|id| tree.resolve(*id)).collect();
+        let has_exclude = !exclude_set.is_empty();
+        let exclude_root = has_exclude && exclude_set.contains(&ROOT);
+        let exact = (check_label && !query.trim().is_empty()).then(|| TextMatcher::new(query.trim()));
         Self {
             cursor: OutlineCursor::below(ROOT),
-            words: query.split_whitespace().map(str::to_lowercase).collect(),
+            words: query.split_whitespace().map(TextMatcher::new).collect(),
             limit,
-            best: BinaryHeap::new(),
-            exclude: exclude.iter().map(|id| tree.resolve(*id)).collect(),
+            best: BinaryHeap::with_capacity(limit.min(64)),
+            exclude: exclude_set,
+            has_exclude,
+            exclude_root,
             excluded_depth: None,
-            exact: (check_label && !query.trim().is_empty()).then(|| query.trim().to_lowercase()),
+            exact,
             label_exists: false,
+            scratch: String::new(),
         }
     }
 
     /// Process at most `budget` nodes. Restart if the tree changes between batches.
     pub fn advance(&mut self, tree: &Tree, budget: usize) -> bool {
+        if (self.exclude_root || self.limit == 0) && (self.exact.is_none() || self.label_exists) {
+            return true;
+        }
         for _ in 0..budget {
             let Some((id, depth)) = self.cursor.next(tree) else { return true };
-            if self.excluded_depth.is_some_and(|d| depth <= d) {
-                self.excluded_depth = None;
-            }
-            if self.excluded_depth.is_none() && (self.exclude.contains(&id) || self.exclude.contains(&ROOT)) {
-                self.excluded_depth = Some(depth);
-            }
-            if self.excluded_depth.is_some() && (self.exact.is_none() || self.label_exists) {
-                self.cursor.skip_children();
-                continue;
+            if self.has_exclude {
+                if self.excluded_depth.is_some_and(|d| depth <= d) {
+                    self.excluded_depth = None;
+                }
+                if self.excluded_depth.is_none() && (self.exclude_root || self.exclude.contains(&id)) {
+                    self.excluded_depth = Some(depth);
+                }
+                if self.excluded_depth.is_some() && (self.exact.is_none() || self.label_exists) {
+                    self.cursor.skip_children();
+                    continue;
+                }
             }
             let n = tree.node(id);
             if n.mirror != ROOT || n.text.is_empty() {
@@ -65,23 +80,26 @@ impl QuickFind {
             }
             if !self.label_exists {
                 if let Some(exact) = &self.exact {
-                    let label = markup::plain_text_cow(&n.text);
-                    let label = label.trim();
-                    self.label_exists = if label.is_ascii() { label.eq_ignore_ascii_case(exact) } else { label.to_lowercase() == *exact };
+                    if exact.matches_plain_label(&n.text, &mut self.scratch) {
+                        self.label_exists = true;
+                        if self.exclude_root || self.limit == 0 {
+                            return true;
+                        }
+                    }
                 }
             }
             if self.excluded_depth.is_some() || self.limit == 0 {
                 continue;
             }
-            let text = if self.words.is_empty() { String::new() } else { n.text.to_lowercase() };
-            if !self.words.iter().all(|w| text.contains(w.as_str())) {
+            let mut folded = false;
+            if !self.words.iter().all(|w| w.contains_in(&n.text, &mut self.scratch, &mut folded)) {
                 continue;
             }
             let mut score = n.text.len() as i64 + depth as i64 * 8 - (n.modified / 3_600_000) % 1000;
             if !n.star.is_empty() {
                 score -= 1_000_000;
             }
-            if self.words.first().is_some_and(|w| text.starts_with(w.as_str())) {
+            if self.words.first().is_some_and(|w| w.starts_with_in(&n.text, &mut self.scratch, &mut folded)) {
                 score -= 10_000;
             }
             let candidate = (score, id);
@@ -104,7 +122,9 @@ impl QuickFind {
 /// Every bullet `query` matches (mirrors left out), the most recently changed first.
 pub fn search(tree: &Tree, query: &Query) -> Vec<NodeId> {
     let now = flowie_core::tree::now_millis();
-    let mut hits: Vec<NodeId> = tree.nodes().filter(|n| n.mirror == ROOT && query.matches_at(n, now)).map(|n| n.id).collect();
+    let mut scratch = SearchScratch::default();
+    let mut hits: Vec<NodeId> =
+        tree.nodes().filter(|n| n.mirror == ROOT && query.matches_with(n, now, &mut scratch)).map(|n| n.id).collect();
     hits.sort_by_key(|id| std::cmp::Reverse(tree.node(*id).modified));
     hits
 }
@@ -157,6 +177,9 @@ mod tests {
             while !scan.advance(&t, budget) {}
             assert_eq!(scan.finish(), (expected.clone(), true));
         }
+        let mut root_excluded = QuickFind::new(&t, "  ÉTÉ  ", 40, &[ROOT], true);
+        while !root_excluded.advance(&t, 5) {}
+        assert_eq!(root_excluded.finish(), (Vec::new(), true), "excluding ROOT still checks plain labels");
         assert!(quick_find(&t, "", 40, &[ROOT]).is_empty());
         assert!(quick_find(&t, "", 0, &[]).is_empty());
     }

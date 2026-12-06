@@ -29,12 +29,12 @@ mod id;
 mod node;
 mod ops;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
 use crate::hlc::{Clocks, Hlc, HlcClock, Reg, ALL_REGS, REMOVED};
 
 pub use change::{Change, Edit, Field, Patch, Value};
-pub use id::{virtual_id, NodeId, ROOT};
+pub use id::{virtual_id, NodeId, NodeIdBuildHasher, NodeIdHasher, NodeIdMap, NodeIdSet, ROOT};
 pub use node::{now_millis, set_clock, system_millis, BlockKind, Clock, Node, NodeSync};
 
 /// How long a deleted subtree stays in the Trash before it is deleted for good.
@@ -43,25 +43,25 @@ pub const TRASH_DAYS: i64 = 30;
 #[derive(Debug, Default)]
 pub struct Tree {
     /// The records layer: every node, reachable or not.
-    nodes: HashMap<NodeId, Node>,
+    nodes: NodeIdMap<Node>,
     /// The derived layer.
     index: Index,
     /// Changes since the last `take_journal` (undo grouping).
     journal: Vec<Change>,
     /// Node ids changed since the last `take_dirty` (persistence).
-    dirty: HashSet<NodeId>,
+    dirty: NodeIdSet,
     /// Bumped on every mutation; lets views cache derived data.
     revision: u64,
     /// Virtual row id -> real node id (rows inside mirrors).
-    virtuals: HashMap<NodeId, NodeId>,
+    virtuals: NodeIdMap<NodeId>,
     /// Stamps every local write (`Node::sync`); see `Tree::set_actor`.
     clock: HlcClock,
     /// Records removed for good, with when: they are never shown again unless written to
     /// later, and a record whose parent is here shows at the top level.
-    purged: HashMap<NodeId, Hlc>,
+    purged: NodeIdMap<Hlc>,
     /// For the outbox: which synced fields of each record changed since the last
     /// `take_dirty` (`hlc::Reg::bit`s, or `hlc::REMOVED`).
-    unsent: HashMap<NodeId, u16>,
+    unsent: NodeIdMap<u16>,
 }
 
 /// What changed since the last [`Tree::take_dirty`], for saving.
@@ -96,30 +96,30 @@ impl Dirty {
 #[derive(Debug, Default)]
 struct Index {
     /// Parent -> every record under it, in the Trash or not, in sibling order (rank, then id).
-    children: HashMap<NodeId, Vec<NodeId>>,
+    children: NodeIdMap<Vec<NodeId>>,
     /// Parent -> the records under it that are not deleted, in the same order: what
     /// `Tree::children` returns.
-    live: HashMap<NodeId, Vec<NodeId>>,
+    live: NodeIdMap<Vec<NodeId>>,
     /// Records the root cannot reach: deleted subtree roots, everything below them, and
     /// records whose parent chain hits a missing record.
-    hidden: HashSet<NodeId>,
+    hidden: NodeIdSet,
     /// Records the view shows somewhere other than under their parent: the latest move in a
     /// parent cycle, undone to the top level (`Tree::undo_cycles`). Usually empty.
-    moved: HashMap<NodeId, NodeId>,
+    moved: NodeIdMap<NodeId>,
     /// Deleted records whose deletion doesn't stand: something not deleted was created under
     /// them afterwards (`Tree::revivals`). Usually empty.
-    revived: HashSet<NodeId>,
+    revived: NodeIdSet,
     /// Reverse indexes over all records: target -> nodes linking to it (`flowie:ID`),
     /// source -> mirrors of it. Readers keep the reachable ones.
-    links: HashMap<NodeId, BTreeSet<NodeId>>,
-    mirrors: HashMap<NodeId, BTreeSet<NodeId>>,
+    links: NodeIdMap<BTreeSet<NodeId>>,
+    mirrors: NodeIdMap<BTreeSet<NodeId>>,
     /// Starred nodes in starred-list order: (star key, id).
     stars: BTreeSet<(String, NodeId)>,
 }
 
 /// Internal link targets (`flowie:ID`) in a node's text and note.
-fn link_targets(node: &Node) -> HashSet<NodeId> {
-    let mut out = HashSet::new();
+fn link_targets(node: &Node) -> NodeIdSet {
+    let mut out = NodeIdSet::default();
     for text in [&node.text, &node.note] {
         // Cheap prefilter: almost no bullet contains a link.
         if !text.contains("flowie:") {
@@ -321,7 +321,7 @@ impl Tree {
                 self.index.stars.remove(&key);
             }
         }
-        let edit = |map: &mut HashMap<NodeId, BTreeSet<NodeId>>, key: NodeId| {
+        let edit = |map: &mut NodeIdMap<BTreeSet<NodeId>>, key: NodeId| {
             if add {
                 map.entry(key).or_default().insert(node.id);
             } else if let Some(set) = map.get_mut(&key) {
@@ -427,9 +427,9 @@ impl Tree {
     /// top level when that parent is gone or the node closes a cycle there too. Settles one
     /// cycle at a time, finding them in id order, so every device holding the same records
     /// settles them the same way. Returns node -> where it shows instead.
-    fn undo_cycles(&self) -> HashMap<NodeId, NodeId> {
-        let mut moved: HashMap<NodeId, NodeId> = HashMap::new();
-        let mut undone: HashMap<NodeId, u32> = HashMap::new();
+    fn undo_cycles(&self) -> NodeIdMap<NodeId> {
+        let mut moved: NodeIdMap<NodeId> = NodeIdMap::default();
+        let mut undone: NodeIdMap<u32> = NodeIdMap::default();
         let mut ids: Vec<NodeId> = self.nodes.keys().copied().filter(|id| *id != ROOT).collect();
         ids.sort();
         while let Some(cycle) = self.find_cycle(&ids, &moved) {
@@ -445,11 +445,11 @@ impl Tree {
 
     /// The first parent cycle found walking up from `ids` in order, with `moved` overriding
     /// records' parents. A missing parent ends a walk: that record waits for it.
-    fn find_cycle(&self, ids: &[NodeId], moved: &HashMap<NodeId, NodeId>) -> Option<Vec<NodeId>> {
-        let mut done: HashSet<NodeId> = HashSet::new();
+    fn find_cycle(&self, ids: &[NodeId], moved: &NodeIdMap<NodeId>) -> Option<Vec<NodeId>> {
+        let mut done: NodeIdSet = NodeIdSet::default();
         for &start in ids {
             let mut path = Vec::new();
-            let mut on_path: HashMap<NodeId, usize> = HashMap::new();
+            let mut on_path: NodeIdMap<usize> = NodeIdMap::default();
             let mut n = start;
             while n != ROOT && !done.contains(&n) {
                 let Some(node) = self.nodes.get(&n) else { break };
@@ -480,10 +480,10 @@ impl Tree {
     /// Computed bottom-up, once per record: each subtree reports the latest creation in it that
     /// no standing deletion hides. A deleted record passes on what is below it if that revives
     /// it (its own creation doesn't count), and nothing otherwise.
-    fn revivals(&self, children: &HashMap<NodeId, Vec<NodeId>>) -> HashSet<NodeId> {
-        let mut out = HashSet::new();
+    fn revivals(&self, children: &NodeIdMap<Vec<NodeId>>) -> NodeIdSet {
+        let mut out = NodeIdSet::default();
         // The latest creation each finished subtree reports, its root included.
-        let mut newest: HashMap<NodeId, Option<Hlc>> = HashMap::new();
+        let mut newest: NodeIdMap<Option<Hlc>> = NodeIdMap::default();
         // Every record hangs below the root or below a record that is missing (the view has
         // no cycles), so walking down from those reaches them all.
         let tops = children.keys().copied().filter(|id| *id == ROOT || !self.nodes.contains_key(id));
@@ -543,7 +543,7 @@ impl Tree {
         for parent in parents {
             self.relist(parent);
         }
-        let mut seen = HashSet::new();
+        let mut seen = NodeIdSet::with_capacity_and_hasher(self.nodes.len(), Default::default());
         let mut stack = vec![ROOT];
         while let Some(id) = stack.pop() {
             if seen.insert(id) {
@@ -617,34 +617,48 @@ impl Tree {
         }
     }
 
+    #[inline]
+    fn is_hidden(&self, id: NodeId) -> bool {
+        !self.index.hidden.is_empty() && self.index.hidden.contains(&id)
+    }
+
     /// A reachable node.
+    #[inline]
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         let id = self.resolve(id);
-        self.nodes.get(&id).filter(|_| !self.index.hidden.contains(&id))
+        if self.is_hidden(id) {
+            return None;
+        }
+        self.nodes.get(&id)
     }
 
     /// The record of `id`, reachable or not. Panics if there is none.
+    #[inline]
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[&self.resolve(id)]
     }
 
     /// Whether `id` is a node the root can reach.
+    #[inline]
     pub fn contains(&self, id: NodeId) -> bool {
         let id = self.resolve(id);
-        self.nodes.contains_key(&id) && !self.index.hidden.contains(&id)
+        !self.is_hidden(id) && self.nodes.contains_key(&id)
     }
 
     /// Every reachable node except the root, in no particular order.
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
-        self.nodes.values().filter(|n| n.id != ROOT && !self.index.hidden.contains(&n.id))
+        let has_hidden = !self.index.hidden.is_empty();
+        self.nodes.values().filter(move |n| n.id != ROOT && (!has_hidden || !self.index.hidden.contains(&n.id)))
     }
 
     /// The record of `id`, reachable or not.
+    #[inline]
     pub fn record(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&self.resolve(id))
     }
 
     /// Whether there is a record for `id`, reachable or not.
+    #[inline]
     pub fn has_record(&self, id: NodeId) -> bool {
         self.nodes.contains_key(&self.resolve(id))
     }
@@ -657,7 +671,8 @@ impl Tree {
     /// Reachable starred nodes, in starred-list order (star key, then id). A star on a
     /// record the root can't reach stays on the record and counts again once it is back.
     pub fn starred(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.index.stars.iter().map(|(_, id)| *id).filter(|id| !self.index.hidden.contains(id))
+        let has_hidden = !self.index.hidden.is_empty();
+        self.index.stars.iter().map(|(_, id)| *id).filter(move |id| !has_hidden || !self.index.hidden.contains(id))
     }
 
     pub fn is_starred(&self, id: NodeId) -> bool {
@@ -665,12 +680,19 @@ impl Tree {
     }
 
     /// The children of a reachable node, in order (none for one the root can't reach).
+    #[inline]
     pub fn children(&self, id: NodeId) -> &[NodeId] {
         let id = self.resolve(id);
-        if self.index.hidden.contains(&id) {
+        if self.is_hidden(id) {
             return &[];
         }
         self.index.live.get(&id).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Fast live-children check for a known-reachable real node (`OutlineCursor`).
+    #[inline]
+    pub(crate) fn has_children_unchecked(&self, id: NodeId) -> bool {
+        self.index.live.get(&id).is_some_and(|v| !v.is_empty())
     }
 
     /// Move `id` and its subtree to the Trash. Only `id`'s record changes (`deleted_at`);
@@ -760,7 +782,7 @@ impl Tree {
         for &n in ids.iter().rev() {
             self.remove_record(n);
         }
-        let gone: HashSet<NodeId> = ids.iter().copied().collect();
+        let gone: NodeIdSet = ids.iter().copied().collect();
         self.journal.retain(|c| !gone.contains(&c.id));
         self.reindex();
         ids
@@ -775,6 +797,7 @@ impl Tree {
         expired.into_iter().flat_map(|id| self.purge(id)).collect()
     }
 
+    #[inline]
     pub fn has_children(&self, id: NodeId) -> bool {
         !self.children(id).is_empty()
     }
@@ -1138,7 +1161,7 @@ impl Tree {
     /// `needs_reindex` sends here).
     fn reindex(&mut self) {
         self.index.moved = self.undo_cycles();
-        let mut children: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        let mut children: NodeIdMap<Vec<NodeId>> = NodeIdMap::with_capacity_and_hasher(self.nodes.len(), Default::default());
         for id in self.nodes.keys() {
             children.entry(*id).or_default();
         }
@@ -1168,8 +1191,7 @@ mod tests {
         assert_eq!(t.index.hidden, fresh.index.hidden);
         assert_eq!(t.index.moved, fresh.index.moved);
         assert_eq!(t.index.revived, fresh.index.revived);
-        let order =
-            |m: &HashMap<NodeId, Vec<NodeId>>| m.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (*k, v.clone())).collect::<Vec<_>>();
+        let order = |m: &NodeIdMap<Vec<NodeId>>| m.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (*k, v.clone())).collect::<Vec<_>>();
         for (mine, theirs) in [(&t.index.children, &fresh.index.children), (&t.index.live, &fresh.index.live)] {
             let (mut a, mut b) = (order(mine), order(theirs));
             a.sort();
@@ -1444,7 +1466,7 @@ mod tests {
         // `b` (deleted at 100) back but not `a` (deleted at 300), though the record of `b` says
         // it was created at 350.
         let t = Tree::from_nodes([record(a, ROOT, 50, Some(300)), record(b, a, 350, Some(100)), record(c, b, 200, None)]);
-        assert_eq!(t.index.revived, [b].into());
+        assert_eq!(t.index.revived, NodeIdSet::from_iter([b]));
         assert!(!t.contains(a) && !t.contains(b) && !t.contains(c));
         assert_eq!(t.trashed(), [a]);
         assert_derived(&t);

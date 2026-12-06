@@ -93,3 +93,37 @@ pub fn virtual_id(parent_key: NodeId, child: NodeId) -> NodeId {
     let bits = ((hi as u128) << 64) | lo as u128;
     NodeId((bits & !VERSION_MASK & !VARIANT_MASK) | VIRTUAL_VERSION | VARIANT_RFC)
 }
+
+/// Fast 64-bit mixing hasher specialized for [`NodeId`] keys.
+///
+/// Mixes both 64-bit halves of the `u128` via Fibonacci multiplication and folds the top half
+/// down so both random UUIDv4s and sequential test IDs (`NodeId(1..=N)`) spread evenly across
+/// SwissTable's bucket index (low bits) and H2 control tag (top 7 bits).
+#[derive(Clone, Copy, Default)]
+pub struct NodeIdHasher(u64);
+
+impl std::hash::Hasher for NodeIdHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u128(&mut self, i: u128) {
+        let mixed = (i as u64) ^ ((i >> 64) as u64);
+        self.0 = mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+pub type NodeIdBuildHasher = std::hash::BuildHasherDefault<NodeIdHasher>;
+pub type NodeIdMap<V> = std::collections::HashMap<NodeId, V, NodeIdBuildHasher>;
+pub type NodeIdSet = std::collections::HashSet<NodeId, NodeIdBuildHasher>;

@@ -209,6 +209,10 @@
         "hint": "Horizontal alignment of standalone $$…$$ equations.",
         "center": "Center",
         "left": "Left"
+      },
+      "typewriter_mode": {
+        "label": "Typewriter mode",
+        "hint": "Keep the line you're editing centered on screen as you type. {shortcut} toggles it."
       }
     },
     "general": {
@@ -533,6 +537,7 @@
       "level_4": "Show 4 Levels",
       "toggle_completed": "Show/Hide Completed",
       "content_width": "Switch Content Width",
+      "typewriter_mode": "Typewriter Mode",
       "scroll_top": "Scroll to Top",
       "scroll_bottom": "Scroll to Bottom"
     }
@@ -614,6 +619,7 @@
     "duplicate": "Duplicate bullet",
     "toggle-completed": "Show / hide completed",
     "content-width": "Switch content width",
+    "typewriter-mode": "Typewriter mode",
     "scroll-top": "Scroll to top",
     "scroll-bottom": "Scroll to bottom",
     "page-up": "Page up",

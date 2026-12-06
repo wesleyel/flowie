@@ -153,6 +153,13 @@ impl WheelScroll {
         self.pending += distance;
     }
 
+    pub fn set(&mut self, distance: Pixels) {
+        if !self.running() {
+            self.last_frame = Some(Instant::now());
+        }
+        self.pending = distance;
+    }
+
     pub(super) fn step_with(&mut self, apply: impl FnMut(Pixels) -> bool) {
         if !self.running() {
             return;
@@ -182,6 +189,16 @@ impl WheelScroll {
             self.stop();
         }
     }
+}
+
+/// Scroll delta needed to place `caret_center_y` at 45% of `view`'s height.
+pub(super) fn typewriter_scroll_delta(caret_center_y: Pixels, view: gpui::Bounds<Pixels>) -> Option<Pixels> {
+    if view.size.height <= px(0.) {
+        return None;
+    }
+    let target_y = view.top() + view.size.height * 0.45;
+    let delta = caret_center_y - target_y;
+    (delta.abs() >= px(1.5)).then_some(delta)
 }
 
 /// Whether clicking an internal link `[label](flowie:id)` should zoom into `id`
@@ -386,7 +403,30 @@ impl NodePage {
     pub(super) fn on_user_scroll(&mut self) {
         self.title_settle_suppressed.set(false);
         self.restored_top = None;
+        self.reveal_input_caret = false;
         self.heights.note_scroll();
+    }
+
+    /// Scroll the list so the caret's visual line sits at 45% of the viewport height.
+    pub(super) fn align_caret_typewriter(&mut self, caret_center_y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.list.viewport_bounds();
+        let Some(delta) = typewriter_scroll_delta(caret_center_y, view) else {
+            return;
+        };
+        if delta < px(0.) && self.scroll_px(cx) <= 0.5 {
+            return;
+        }
+        if self.config.read(cx).config().smooth_scroll {
+            self.wheel.set(delta);
+            window.request_animation_frame();
+        } else {
+            let before = self.list.logical_scroll_top();
+            self.scroll_by_pixels(delta, window, cx);
+            if self.list.logical_scroll_top() != before {
+                window.refresh();
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn restore_top(&mut self, top: gpui::ListOffset) {

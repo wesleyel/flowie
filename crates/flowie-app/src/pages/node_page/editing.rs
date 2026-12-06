@@ -171,6 +171,7 @@ impl NodePage {
             _ => Edit::new(target, off),
         };
         self.edit = Some(edit);
+        self.reveal_input_caret = true;
         self.session.update(cx, |s, _| s.set_editing_node(id));
         if reveal {
             if let Some(id) = id {
@@ -206,6 +207,7 @@ impl NodePage {
         }
         e.marked = None;
         self.inline = None;
+        self.reveal_input_caret = true;
         cx.notify();
     }
 

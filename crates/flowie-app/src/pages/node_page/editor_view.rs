@@ -409,6 +409,7 @@ impl NodePage {
                             e.selecting_with_mouse = true;
                         }
                         this.inline = None;
+                        this.reveal_input_caret = true;
                     }
                     cx.stop_propagation();
                     cx.notify();
@@ -473,7 +474,8 @@ impl NodePage {
         let caret = map.to_display(edit.caret());
         let marked = edit.marked.as_ref().map(|m| map.to_display(m.start)..map.to_display(m.end));
         let text_len = text.len();
-        let reveal_layout = self.reveal_input_caret.then(|| layout.clone());
+        let typewriter = self.config.read(cx).config().typewriter_mode;
+        let reveal_layout = (self.reveal_input_caret && !typewriter).then(|| layout.clone());
         let entity = cx.entity();
         let focus = self.focus.clone();
         div()
@@ -492,6 +494,7 @@ impl NodePage {
                     move |bounds, _, window, cx| {
                         let lh = layout.line_height();
                         let pos = |ix: usize| layout.position_for_index(ix.min(text_len));
+                        let caret_center_y = pos(caret).map(|p| p.y + lh * 0.5);
                         if !sel.is_empty() {
                             if let (Some(a), Some(b)) = (pos(sel.start), pos(sel.end)) {
                                 paint_selection(a, b, lh, bounds, sel_color, window);
@@ -510,13 +513,24 @@ impl NodePage {
                                 ));
                             }
                         }
-                        entity.update(cx, |this, _| {
-                            this.reveal_input_caret = false;
+                        let reveal = entity.update(cx, |this, _| {
+                            let reveal = std::mem::take(&mut this.reveal_input_caret);
                             if let Some(e) = this.edit.as_mut() {
                                 e.layout = Some(EditLayout::Plain { layout, bounds });
                                 e.bounds = Some(bounds);
                             }
+                            reveal
                         });
+                        if reveal && typewriter {
+                            if let Some(cy) = caret_center_y {
+                                let target = entity.clone();
+                                window.defer(cx, move |window, cx| {
+                                    target.update(cx, |this, cx| {
+                                        this.align_caret_typewriter(cy, window, cx);
+                                    });
+                                });
+                            }
+                        }
                     },
                 )
                 .absolute()

@@ -3,7 +3,7 @@
 use gpui::{prelude::*, AnyElement, Context, SharedString};
 
 use crate::commands::keymap;
-use crate::components::{Choice, Segment, Segmented, SettingRow, SettingsGroup};
+use crate::components::{Choice, Segment, Segmented, SettingRow, SettingsGroup, Switch};
 use crate::config::{ContentWidth, LineSpacing, MathAlign, ParagraphEnter};
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
@@ -68,6 +68,13 @@ impl SettingsPage {
             ))
         }));
 
+        let typewriter_on = cfg.typewriter_mode;
+        let typewriter = Switch::new("typewriter-mode", typewriter_on).on_click(cx.listener(move |this, _, _, cx| {
+            this.config.update(cx, |store, cx| {
+                store.update_mut(cx, |c| c.typewriter_mode = !typewriter_on);
+            });
+        }));
+
         let group = SettingsGroup::new()
             .child(SettingRow::new(t!("settings.editor.paragraph_enter.label")).description(desc).control(paragraph))
             .child(
@@ -84,6 +91,11 @@ impl SettingsPage {
                 SettingRow::new(t!("settings.editor.math_align.label"))
                     .description(t!("settings.editor.math_align.hint"))
                     .control(math_aligns),
+            )
+            .child(
+                SettingRow::new(t!("settings.editor.typewriter_mode.label"))
+                    .description(t!("settings.editor.typewriter_mode.hint", shortcut = keymap::hint("typewriter-mode", &cfg)))
+                    .control(typewriter),
             );
         self.tab_body("editor", cx, [group.into_any_element()])
     }

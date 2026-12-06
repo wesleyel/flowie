@@ -165,4 +165,23 @@ pub(super) fn register(reg: &mut CommandRegistry) {
             Ok(CommandOutput::Void)
         },
     });
+
+    reg.register(CommandSpec {
+        id: CommandId::new("outline.typewriter_mode"),
+        category: CommandCategory::Outline,
+        capability: ui_cap,
+        undo: CommandUndoPolicy::None,
+        title_key: "menu.outline.typewriter_mode",
+        default_when: Some("Outline"),
+        icon: None,
+        evaluate: |host, _, cx| CommandState {
+            enabled: true,
+            checked: host.config().read(cx).config().typewriter_mode,
+            label_override: None,
+        },
+        run: |host, _, window, cx| {
+            host.toggle_typewriter_mode(window, cx);
+            Ok(CommandOutput::Void)
+        },
+    });
 }

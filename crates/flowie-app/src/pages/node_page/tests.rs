@@ -1681,3 +1681,75 @@ fn backlink_inline_expansion_is_local_clears_on_zoom_and_invalidates_footer(cx: 
     cx.run_until_parked();
     page.read_with(cx, |p, _| assert!(!p.expanded_backlinks.contains(&linker)));
 }
+
+#[gpui::test]
+fn typewriter_mode_centers_active_line_and_allows_free_wheel_scroll(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, Bounds, ScrollDelta, ScrollEvent};
+
+    assert_eq!(super::footer::footer_min_height(800., false, false), 240.);
+    assert!((super::footer::footer_min_height(800., false, true) - 440.).abs() < 0.1);
+    let view = Bounds::new(point(px(40.), px(40.)), size(px(800.), px(600.)));
+    let delta = super::navigation::typewriter_scroll_delta(px(450.), view).unwrap();
+    // 40 + 600 * 0.45 = 310 -> 450 - 310 = +140
+    assert!((delta - px(140.)).abs() < px(0.5));
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (wiki, target_row) = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Long doc");
+        let mut target = ROOT;
+        for i in 0..80 {
+            let id = s.ws.tree.create_at(wiki, i, &format!("Bullet line number {i}"));
+            if i == 70 {
+                target = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (wiki, target)
+    });
+    let config = cx.new(|_| {
+        let mut cfg = AppConfig::default();
+        cfg.smooth_scroll = false;
+        cfg.typewriter_mode = true;
+        ConfigStore::new(cfg)
+    });
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config.clone(), wiki, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Begin editing row 70 (near the bottom) and type a character -> should center around 45% of viewport.
+    page.update(cx, |p, cx| {
+        p.begin_edit(Target::Text(target_row), 0, true, cx);
+        p.replace_edit_text(0..0, "X", false, cx);
+    });
+    cx.run_until_parked();
+
+    let centered_top = page.read_with(cx, |p, cx| {
+        let view = p.list.viewport_bounds();
+        let ix = p.list_item(target_row).unwrap();
+        let b = p.list.bounds_for_item(ix).expect("edited row must be visible");
+        let center_y = b.top() + b.size.height * 0.5 - view.top();
+        let target_y = view.size.height * 0.45;
+        assert!((center_y - target_y).abs() < px(8.), "expected caret row at 45% ({target_y:?}), got {center_y:?}");
+        p.scroll_px(cx)
+    });
+
+    // Free wheel scroll must NOT snap back to the caret.
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let after_wheel = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(
+        (after_wheel - centered_top).abs() > 40.,
+        "free wheel scroll should move away from centered position ({centered_top} -> {after_wheel})"
+    );
+
+    // Toggling typewriter_mode invalidates the cached footer height.
+    page.update(cx, |p, _| p.heights.edges.1 = Some(500.));
+    config.update(cx, |store, cx| store.update(cx, |c| c.typewriter_mode = false));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.heights.edges.1.is_none_or(|h| (h - 500.).abs() > 1.)));
+}

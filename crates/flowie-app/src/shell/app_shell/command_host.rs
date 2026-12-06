@@ -258,6 +258,22 @@ impl CommandHost for AppShell {
         self.toast = Some(t!("toast.content_width", width = next.label()));
     }
 
+    fn toggle_typewriter_mode(&mut self, _window: &mut Window, cx: &mut App) {
+        let enabled = self.config.update(cx, |store, cx| {
+            let next = !store.config().typewriter_mode;
+            store.update(cx, |c| c.typewriter_mode = next);
+            next
+        });
+        if enabled {
+            if let Some(np) = self.page_host.read(cx).active_node_page(cx) {
+                np.update(cx, |np, cx| {
+                    np.request_caret_reveal();
+                    cx.notify();
+                });
+            }
+        }
+    }
+
     fn save_current_search(&mut self, _window: &mut Window, cx: &mut App) {
         let Some(np) = self.page_host.read(cx).active_node_page(cx) else { return };
         if np.read(cx).ephemeral {

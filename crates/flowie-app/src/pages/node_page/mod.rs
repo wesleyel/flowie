@@ -222,7 +222,13 @@ impl NodePage {
 
         let sub_config = cx.subscribe(&config, |this, _, event: &ConfigEvent, cx| {
             if matches!(event, ConfigEvent::Changed { .. } | ConfigEvent::ReloadedFromDisk) {
+                this.heights.edges.1 = None;
+                this.heights.bounds_stale = true;
                 this.heights.invalidate();
+                let footer_ix = this.display.len() + HEAD;
+                if footer_ix < this.list.item_count() {
+                    this.list.remeasure_items(footer_ix..footer_ix + 1);
+                }
                 cx.notify();
             }
         });
@@ -295,6 +301,12 @@ impl NodePage {
         self.edit.as_ref().map(|e| Caret { node: e.target.node(), offset: e.caret() })
     }
 
+    pub fn request_caret_reveal(&mut self) {
+        if self.edit.is_some() {
+            self.reveal_input_caret = true;
+        }
+    }
+
     pub fn set_edit_only(&mut self, edit: Option<Edit>, cx: &mut App) {
         let node = edit.as_ref().map(|e| e.target.node());
         self.reveal_input_caret = false;
@@ -341,6 +353,9 @@ impl NodePage {
         }
         if follow {
             self.follow_edit();
+            if self.edit.is_some() {
+                self.reveal_input_caret = true;
+            }
         }
         cx.notify();
     }

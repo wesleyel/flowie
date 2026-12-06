@@ -176,6 +176,10 @@
         "hint": "独立 $$…$$ 公式的水平对齐方式。",
         "center": "居中",
         "left": "左对齐"
+      },
+      "typewriter_mode": {
+        "label": "打字机模式",
+        "hint": "打字时让当前编辑的行保持在屏幕中央附近。按 {shortcut} 开关。"
       }
     },
     "general": {
@@ -500,6 +504,7 @@
       "level_4": "显示 4 层",
       "toggle_completed": "显示 / 隐藏已完成",
       "content_width": "切换内容宽度",
+      "typewriter_mode": "打字机模式",
       "scroll_top": "滚动到顶部",
       "scroll_bottom": "滚动到底部"
     }
@@ -581,6 +586,7 @@
     "duplicate": "创建副本",
     "toggle-completed": "显示 / 隐藏已完成",
     "content-width": "切换内容宽度",
+    "typewriter-mode": "打字机模式",
     "scroll-top": "滚动到顶部",
     "scroll-bottom": "滚动到底部",
     "page-up": "向上翻页",

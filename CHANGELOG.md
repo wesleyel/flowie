@@ -15,6 +15,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Copy as plain text with ⌘⌥C** (Alt+Shift+C on Windows and Linux): copies the selected text or bullets without Markdown formatting, bullet prefixes, or notes, while keeping nested indentation.
 - **Display math alignment**: Settings → Editor lets you align `$$…$$` display formulas to the left or center.
 - **Expand backlink children inline**: backlinks with children show a disclosure chevron so you can inspect nested sub-bullets directly inside the backlinks section or reference popover without leaving the page.
+- **Typewriter mode with ⌘⌥T** (Alt+Shift+T on Windows and Linux): keeps the line you are typing near the vertical center of the window while still letting you scroll freely with the trackpad or mouse wheel.
 
 ### Changed
 

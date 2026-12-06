@@ -20,9 +20,9 @@ impl AppShell {
     pub(super) fn handle_config_event(&mut self, ev: &ConfigEvent, cx: &mut Context<Self>) {
         let cfg = self.config.read(cx).config().clone();
         let plat = platform::host(cx);
-        let (language_changed, bindings_changed, sync_changed, theme_changed) = match ev {
-            ConfigEvent::Changed { language, bindings, sync, theme, .. } => (*language, *bindings, *sync, *theme),
-            ConfigEvent::ReloadedFromDisk => (true, true, true, true),
+        let (language_changed, bindings_changed, layout_changed, sync_changed, theme_changed) = match ev {
+            ConfigEvent::Changed { language, bindings, layout, sync, theme, .. } => (*language, *bindings, *layout, *sync, *theme),
+            ConfigEvent::ReloadedFromDisk => (true, true, true, true, true),
         };
         if theme_changed {
             ThemeRegistry::with_custom(&cfg.themes).install(cx);
@@ -36,7 +36,7 @@ impl AppShell {
             KeymapEngine::install(&cfg, plat.as_ref(), cx);
             self.last_menu_signature = None;
         }
-        if language_changed || bindings_changed {
+        if language_changed || bindings_changed || layout_changed {
             self.sync_native_menus_if_needed(cx);
         }
         if sync_changed {

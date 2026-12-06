@@ -83,9 +83,11 @@ impl NodePage {
                 cx,
             ));
         }
-        let max_width = self.config.read(cx).config().content_width.max_px();
+        let cfg = self.config.read(cx).config();
+        let max_width = cfg.content_width.max_px();
+        let typewriter = cfg.typewriter_mode;
         let side_pad = crate::pages::header_side_pad(max_width, window);
-        let min_h = if self.display.is_empty() { (f32::from(window.viewport_size().height) - 160.).max(240.) } else { 240. };
+        let min_h = footer_min_height(f32::from(window.viewport_size().height), self.display.is_empty(), typewriter);
         div()
             .id("footer")
             .w_full()
@@ -101,5 +103,14 @@ impl NodePage {
                 }),
             )
             .into_any_element()
+    }
+}
+
+pub(super) fn footer_min_height(viewport_h: f32, display_empty: bool, typewriter_mode: bool) -> f32 {
+    let base = if display_empty { (viewport_h - 160.).max(240.) } else { 240. };
+    if typewriter_mode {
+        base.max((viewport_h * 0.55).max(240.))
+    } else {
+        base
     }
 }

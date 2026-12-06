@@ -196,6 +196,7 @@ pub trait CommandHost {
     fn open_tutorial(&mut self, window: &mut Window, cx: &mut App);
     fn toggle_completed_visibility(&mut self, window: &mut Window, cx: &mut App);
     fn cycle_content_width(&mut self, window: &mut Window, cx: &mut App);
+    fn toggle_typewriter_mode(&mut self, window: &mut Window, cx: &mut App);
     fn save_current_search(&mut self, window: &mut Window, cx: &mut App);
     fn open_today_journal(&mut self, window: &mut Window, cx: &mut App);
     fn toast(&mut self, msg: String, cx: &mut App);

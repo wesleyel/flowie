@@ -378,6 +378,8 @@ pub struct AppConfig {
     pub whats_new_after_updates: bool,
     pub close_action: CloseAction,
     pub paragraph_enter: ParagraphEnter,
+    #[serde(default)]
+    pub typewriter_mode: bool,
     pub sync: SyncConfig,
 }
 
@@ -405,6 +407,7 @@ impl Default for AppConfig {
             whats_new_after_updates: true,
             close_action: CloseAction::default(),
             paragraph_enter: ParagraphEnter::default(),
+            typewriter_mode: false,
             sync: SyncConfig::default(),
         }
     }
@@ -660,10 +663,11 @@ impl ConfigStore {
             || fonts;
         let language = prev.language != self.config.language;
         let bindings = prev.bindings != self.config.bindings || language;
-        // Fonts change row heights, so they relayout the outline too.
+        // Fonts, math alignment, and typewriter mode change row/footer heights, so they relayout the outline too.
         let layout = prev.content_width != self.config.content_width
             || prev.line_spacing != self.config.line_spacing
             || prev.math_align != self.config.math_align
+            || prev.typewriter_mode != self.config.typewriter_mode
             || fonts;
         let sync = prev.sync != self.config.sync;
         let agent = prev.agent != self.config.agent || prev.agent_follow_edits != self.config.agent_follow_edits;

@@ -335,6 +335,22 @@ public final class OutlineStore: ObservableObject {
         outline.quickFind(query: query, exclude: exclude, limit: UInt32(limit))
     }
 
+    public func templates() -> [BulletView] {
+        outline.templates()
+    }
+
+    public func isTemplate(_ id: String) -> Bool {
+        outline.isTemplate(id: id)
+    }
+
+    public func setTemplate(_ id: String, _ enabled: Bool) {
+        guard !readingMode else { return }
+        try? outline.setTemplate(id: id, enabled: enabled)
+        revision += 1
+        _ = outline.pumpSync()
+        queueForICloud()
+    }
+
     /// A Markdown link to a bullet, as the desktop's Copy Link makes it.
     public func link(_ id: String) -> String? {
         try? outline.link(id: id, untitled: NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text"))
@@ -763,6 +779,50 @@ public final class PageModel: ObservableObject {
     /// desktop's Move To. One undo step.
     public func move(_ id: String, to parent: String?) {
         edit { try store.outline.moveTo(id: id, parent: parent) }
+    }
+
+    /// Create mirrors of `ids` at the end of `parent` (nil: Home) as one undo step.
+    public func mirror(_ ids: [String], to parent: String?) {
+        edit { try store.outline.mirrorTo(ids: ids, parent: parent) }
+    }
+
+    /// Replace UTF-16 `replaceStart..<replaceEnd` on `rowID` and insert a live mirror of `sourceID`.
+    public func insertMirror(at rowID: String, replaceStart: Int = 0, replaceEnd: Int = 0, sourceID: String) {
+        edit {
+            try store.outline.insertMirror(
+                atId: rowID,
+                replaceStart: UInt32(max(0, replaceStart)),
+                replaceEnd: UInt32(max(replaceStart, replaceEnd)),
+                sourceId: sourceID
+            )
+        }
+    }
+
+    /// Create a new page at the end of Home and replace UTF-16 `replaceStart..<replaceEnd` in `id` with its link.
+    public func createPageAndLink(id: String, replaceStart: Int, replaceEnd: Int, title: String) {
+        edit {
+            try store.outline.createPageAndLink(
+                id: id,
+                replaceStart: UInt32(max(0, replaceStart)),
+                replaceEnd: UInt32(max(replaceStart, replaceEnd)),
+                title: title
+            )
+        }
+    }
+
+    /// Expand and insert user template `templateID` at `id`, replacing UTF-16 `replaceStart..<replaceEnd`.
+    public func insertTemplate(id: String, replaceStart: Int, replaceEnd: Int, templateID: String) {
+        let weekday = Date().formatted(.dateTime.weekday(.wide))
+        edit {
+            try store.outline.insertTemplate(
+                id: id,
+                replaceStart: UInt32(max(0, replaceStart)),
+                replaceEnd: UInt32(max(replaceStart, replaceEnd)),
+                templateId: templateID,
+                root: root,
+                weekday: weekday
+            )
+        }
     }
 
     /// Where a bullet dragged over the page lands in the gap below `above` (none: the top of

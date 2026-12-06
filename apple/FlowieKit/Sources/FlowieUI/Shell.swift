@@ -1930,38 +1930,85 @@ struct SearchScreen: View {
     }
 }
 
-/// Where Move To sends a bullet: under a bullet, or to Home (nil).
-struct MoveTarget {
-    let id: String?
+/// Destination or source bullet chosen from `BulletPickerSheet` (`id == nil` represents Home).
+public struct BulletPickTarget: Equatable {
+    public let id: String?
+
+    public init(id: String?) {
+        self.id = id
+    }
 }
 
-/// Move To: find where a bullet goes, by name, as the desktop's palette finds bullets.
-struct MoveToPicker: View {
+/// Shared searchable bullet picker supporting Move To, Mirror To, and Pick Mirror Source modes.
+public struct BulletPickerSheet: View {
+    public enum Mode: Equatable {
+        case moveTo(excluding: [String])
+        case mirrorTo
+        case pickMirrorSource(excluding: [String])
+
+        var title: String {
+            switch self {
+            case .moveTo:
+                return NSLocalizedString("Move To", comment: "Title of the Move To picker")
+            case .mirrorTo:
+                return NSLocalizedString("Mirror To", comment: "Title of the Mirror To destination picker")
+            case .pickMirrorSource:
+                return NSLocalizedString("Insert Mirror", comment: "Title of the picker choosing a bullet to mirror")
+            }
+        }
+
+        var allowsHome: Bool {
+            switch self {
+            case .moveTo, .mirrorTo:
+                return true
+            case .pickMirrorSource:
+                return false
+            }
+        }
+
+        var excludedIDs: [String] {
+            switch self {
+            case .moveTo(let ids), .pickMirrorSource(let ids):
+                return ids
+            case .mirrorTo:
+                return []
+            }
+        }
+    }
+
     @ObservedObject var store: OutlineStore
-    let moving: RowView
-    let done: (MoveTarget?) -> Void
+    let mode: Mode
+    let done: (BulletPickTarget?) -> Void
     @StateObject private var query = Local("")
 
+    public init(store: OutlineStore, mode: Mode, done: @escaping (BulletPickTarget?) -> Void) {
+        self.store = store
+        self.mode = mode
+        self.done = done
+    }
+
     private var showsHome: Bool {
+        guard mode.allowsHome else { return false }
         let q = query.value.trimmingCharacters(in: .whitespaces).lowercased()
         let home = NSLocalizedString("Home", comment: "Title of the outline's top page").lowercased()
         return q.isEmpty || "home".hasPrefix(q) || home.contains(q)
     }
 
-    var body: some View {
-        NavigationStack {
+    public var body: some View {
+        let bullets = store.quickFind(query.value, excluding: mode.excludedIDs)
+        return NavigationStack {
             List {
                 if showsHome {
                     Button {
-                        done(MoveTarget(id: nil))
+                        done(BulletPickTarget(id: nil))
                     } label: {
                         Label(NSLocalizedString("Home", comment: "Title of the outline's top page"), systemImage: "house")
                     }
                     .foregroundStyle(.primary)
                 }
-                ForEach(store.quickFind(query.value, excluding: [moving.id]), id: \.id) { bullet in
+                ForEach(bullets, id: \.id) { bullet in
                     Button {
-                        done(MoveTarget(id: bullet.id))
+                        done(BulletPickTarget(id: bullet.id))
                     } label: {
                         BulletLine(bullet: bullet)
                     }
@@ -1969,7 +2016,12 @@ struct MoveToPicker: View {
                 }
             }
             .listStyle(.plain)
-            .navigationTitle(NSLocalizedString("Move To", comment: "Title of the Move To picker"))
+            .overlay {
+                if !showsHome && bullets.isEmpty {
+                    ContentUnavailableView.search(text: query.value)
+                }
+            }
+            .navigationTitle(mode.title)
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query.value, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Find a bullet"))
             .autocorrectionDisabled()
@@ -1980,6 +2032,7 @@ struct MoveToPicker: View {
                 }
             }
         }
+        .tint(Color(uiColor: FlowieTheme.accent))
     }
 }
 

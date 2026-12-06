@@ -290,6 +290,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     private let undoToast = UndoToast()
     /// Keeps the toast above the docked keyboard (and its bar).
     private var toastBottom: NSLayoutConstraint!
+    /// Floating card for `/`, `[[`, `#`, and `@` inline completions.
+    private let completionView = InlineCompletionView()
+    private var completionBottom: NSLayoutConstraint!
+    private var dismissedTrigger: (rowID: String, start: UInt32, kind: InlineTriggerKind)?
     /// Where a dragged bullet would land: a line at its depth between two rows.
     fileprivate let dropIndicator = DropIndicator()
 
@@ -387,6 +391,22 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             toastBottom,
             undoToast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             undoToast.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -32),
+        ])
+
+        completionView.onConfirm = { [weak self] item, trigger in
+            self?.applyInlineCompletion(item, trigger: trigger)
+        }
+        view.addSubview(completionView)
+        completionBottom = completionView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8)
+        let completionFill = completionView.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -24)
+        completionFill.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            completionBottom,
+            completionView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            completionView.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 12),
+            completionView.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -12),
+            completionView.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            completionFill,
         ])
 
         // The text size, or the width class (Split View, Stage Manager, rotation): rows are
@@ -535,6 +555,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         collectionView.contentInset.bottom = covered
         collectionView.verticalScrollIndicatorInsets.bottom = covered
         toastBottom.constant = -12 - covered
+        completionBottom.constant = -8 - covered
     }
 
     public override func viewWillLayoutSubviews() {
@@ -913,6 +934,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     /// End typing (the app is leaving, or a capture moves the caret): text still being
     /// composed is kept, and so is an open note; the keyboard goes.
     private func finishEditor() {
+        hideInlineCompletion()
         noteSheet?.saveDraft()
         guard let editingID else { return }
         if let editor = cell(for: editingID)?.textView, editor.isFirstResponder, let row = row(of: editor) {
@@ -1112,9 +1134,21 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             items.insert(UIAction(title: NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
                 self?.page.duplicate(row)
             }, at: 1)
+            items.insert(UIAction(title: NSLocalizedString("Mirror To…", comment: "Menu item: create a live mirror in another page"), image: UIImage(systemName: "square.on.square")) { [weak self] _ in
+                self?.presentMirrorTo(row)
+            }, at: 2)
             items.insert(UIAction(title: NSLocalizedString("Move To…", comment: "Menu item"), image: UIImage(systemName: "arrow.turn.down.right")) { [weak self] _ in
                 self?.presentMoveTo(row)
-            }, at: 2)
+            }, at: 3)
+            let isTpl = store.isTemplate(row.id)
+            items.append(UIAction(
+                title: isTpl
+                    ? NSLocalizedString("Remove Template", comment: "Menu item: unmark bullet as template")
+                    : NSLocalizedString("Make Template", comment: "Menu item: mark bullet as reusable slash template"),
+                image: UIImage(systemName: isTpl ? "doc.badge.minus" : "doc.on.doc")
+            ) { _ in
+                store.setTemplate(row.id, !isTpl)
+            })
             items.append(UIMenu(options: .displayInline, children: rowFormatMenus(for: row)))
             items.append(UIMenu(options: .displayInline, children: [
                 UIAction(title: NSLocalizedString("Delete", comment: "Menu item: move a bullet to Recently Deleted"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
@@ -1197,6 +1231,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         ]
         if !readOnly {
             actions.append(action(NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), "plus.square.on.square") { $0.page.duplicate($1) })
+            actions.append(action(NSLocalizedString("Mirror To…", comment: "Menu item: create a live mirror in another page"), "square.on.square") { $0.presentMirrorTo($1) })
             actions.append(action(NSLocalizedString("Move To…", comment: "Menu item"), "arrow.turn.down.right") { $0.presentMoveTo($1) })
         }
         actions += [
@@ -1266,16 +1301,14 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         UIAccessibility.post(notification: .layoutChanged, argument: element)
     }
 
-    // MARK: Move To
+    // MARK: Move To & Mirror
 
-    /// Pick where a bullet goes (built on search), then move it there as the last child.
-    func presentMoveTo(_ row: RowView) {
+    private func presentBulletPicker(mode: BulletPickerSheet.Mode, onPick: @escaping (BulletPickTarget) -> Void) {
         view.endEditing(true)
-        let page = self.page
         var host: UIViewController?
-        let picker = MoveToPicker(store: page.store, moving: row) { target in
+        let picker = BulletPickerSheet(store: page.store, mode: mode) { target in
             if let target {
-                page.move(row.id, to: target.id)
+                onPick(target)
             }
             host?.dismiss(animated: true)
         }
@@ -1287,6 +1320,35 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
         present(controller, animated: true)
     }
+
+    /// Pick where a bullet goes (built on search), then move it there as the last child.
+    func presentMoveTo(_ row: RowView) {
+        let page = self.page
+        presentBulletPicker(mode: .moveTo(excluding: [row.id])) { target in
+            page.move(row.id, to: target.id)
+        }
+    }
+
+    /// Pick a destination page (including Home) and create a live mirror of `row` there.
+    func presentMirrorTo(_ row: RowView) {
+        let page = self.page
+        presentBulletPicker(mode: .mirrorTo) { target in
+            page.mirror([row.id], to: target.id)
+        }
+    }
+
+    /// Pick any bullet to mirror at `row` (replacing `row` if empty, or inserting right below it).
+    func presentInsertMirror(_ row: RowView) {
+        let page = self.page
+        presentBulletPicker(mode: .pickMirrorSource(excluding: [row.id])) { target in
+            if let sourceID = target.id {
+                page.insertMirror(at: row.id, sourceID: sourceID)
+            }
+        }
+    }
+
+    /// Present image picker at `row` (wired in Stage C1 image insertion).
+    public func presentImagePicker(at row: RowView?) {}
 
     func moveTo() {
         if let row = editingRow { presentMoveTo(row) }
@@ -1528,8 +1590,33 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         page.fold(to: level)
     }
 
+    private lazy var completionKeyCommands: [UIKeyCommand] = {
+        func key(_ input: String, _ action: Selector) -> UIKeyCommand {
+            let cmd = UIKeyCommand(input: input, modifierFlags: [], action: action)
+            cmd.wantsPriorityOverSystemBehavior = true
+            return cmd
+        }
+        return [
+            key(UIKeyCommand.inputUpArrow, #selector(completionMoveUp)),
+            key(UIKeyCommand.inputDownArrow, #selector(completionMoveDown)),
+            key("\r", #selector(completionConfirm)),
+            key(UIKeyCommand.inputEscape, #selector(completionEscape)),
+        ]
+    }()
+
+    @objc private func completionMoveUp() { completionView.moveSelection(delta: -1) }
+    @objc private func completionMoveDown() { completionView.moveSelection(delta: 1) }
+    @objc private func completionConfirm() { _ = completionView.confirmSelection() }
+    @objc private func completionEscape() {
+        if let id = editingID, let trigger = completionView.activeTrigger {
+            dismissedTrigger = (rowID: id, start: trigger.start, kind: trigger.kind)
+        }
+        hideInlineCompletion()
+    }
+
     public override var keyCommands: [UIKeyCommand]? {
-        (editingID == nil ? super.keyCommands ?? [] : rowKeyCommands) + pageKeyCommands
+        let activeCompletion = (!completionView.isHidden && editingID != nil) ? completionKeyCommands : []
+        return activeCompletion + (editingID == nil ? super.keyCommands ?? [] : rowKeyCommands) + pageKeyCommands
     }
 
     /// The shortcuts bars' Aa buttons, hidden in reading mode.
@@ -1614,6 +1701,11 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     }
 
     public func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        if text == "\n", textView.markedTextRange == nil, !completionView.isHidden {
+            if completionView.confirmSelection() {
+                return false
+            }
+        }
         // While composing, the keyboard owns Return (it confirms the composition).
         guard (text.contains("\n") || text.contains("\r") || text.contains("\t")), textView.markedTextRange == nil, let row = row(of: textView) else { return true }
         if row.kind == "code" {
@@ -1663,6 +1755,227 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         if let cell = cell(for: row.id), cell.needsResize() {
             cell.invalidateIntrinsicContentSize()
         }
+        updateInlineCompletion(for: textView, row: rowsByID[row.id] ?? row)
+    }
+
+    public func textViewDidChangeSelection(_ textView: UITextView) {
+        guard textView.isFirstResponder, textView.markedTextRange == nil, let row = row(of: textView) else {
+            hideInlineCompletion()
+            return
+        }
+        updateInlineCompletion(for: textView, row: row)
+    }
+
+    // MARK: Inline completions (`/`, `[[`, `#`, `@`)
+
+    /// Insert `"[["`, `"#"`, `"@"`, or an ISO date at the caret and refresh `InlineCompletionView`.
+    public func insertTrigger(_ text: String) {
+        guard !page.isReadOnly, let id = editingID, let editor = cell(for: id)?.textView,
+              editor.isFirstResponder, editor.markedTextRange == nil else { return }
+        let range = editor.selectedRange
+        let current = (editor.text ?? "") as NSString
+        var prefix = ""
+        if (text == "#" || text == "@") && range.location > 0 && range.location <= current.length {
+            let prevScalar = current.character(at: range.location - 1)
+            if let scalar = UnicodeScalar(prevScalar), !CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                prefix = " "
+            }
+        }
+        let inserted = prefix + text
+        dismissedTrigger = nil
+        editor.textStorage.replaceCharacters(in: range, with: NSAttributedString(string: inserted, attributes: editor.typingAttributes))
+        editor.selectedRange = NSRange(location: range.location + (inserted as NSString).length, length: 0)
+        textViewDidChange(editor)
+    }
+
+    private func hideInlineCompletion() {
+        completionView.hide()
+    }
+
+    private func updateInlineCompletion(for textView: UITextView, row: RowView) {
+        guard !page.isReadOnly, textView.isFirstResponder, textView.markedTextRange == nil else {
+            hideInlineCompletion()
+            return
+        }
+        let selection = textView.selectedRange
+        guard selection.length == 0 else {
+            hideInlineCompletion()
+            return
+        }
+        let raw = textView.text ?? ""
+        guard let trigger = detectInlineTrigger(text: raw, caretUtf16: UInt32(max(0, selection.location))) else {
+            dismissedTrigger = nil
+            hideInlineCompletion()
+            return
+        }
+        if row.kind == "code" && !(trigger.kind == .slash && trigger.start == 0) {
+            hideInlineCompletion()
+            return
+        }
+        if let dismissed = dismissedTrigger {
+            if dismissed.rowID == row.id && dismissed.start == trigger.start && dismissed.kind == trigger.kind {
+                hideInlineCompletion()
+                return
+            }
+            dismissedTrigger = nil
+        }
+
+        let outline = page.store.outline
+        var items: [InlineCompletionItem] = []
+        switch trigger.kind {
+        case .slash:
+            items = SlashCatalog.filter(query: trigger.query, templates: outline.templates())
+        case .link:
+            let completion = outline.completeLinks(query: trigger.query, excludeId: row.id, limit: 8)
+            items = completion.bullets.map { bullet in
+                InlineCompletionItem(
+                    id: "link:\(bullet.id)",
+                    title: bullet.title,
+                    subtitle: bullet.pathLine(),
+                    badge: nil,
+                    image: UIImage(systemName: "circle.fill"),
+                    tintColor: FlowieTheme.accent,
+                    action: .linkBullet(bullet)
+                )
+            }
+            let trimmed = trigger.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if completion.canCreate && !trimmed.isEmpty {
+                let label = String(format: NSLocalizedString("New Page “%@”", comment: "Link completion option to create a new page and link to it"), trimmed)
+                items.append(InlineCompletionItem(
+                    id: "new:\(trimmed)",
+                    title: label,
+                    subtitle: NSLocalizedString("Create in Home and link", comment: "Subtitle for New Page option in [[ completion"),
+                    badge: nil,
+                    image: UIImage(systemName: "plus.circle.fill"),
+                    tintColor: FlowieTheme.accent,
+                    action: .createPageAndLink(trimmed)
+                ))
+            }
+        case .tag, .mention:
+            let sigil = trigger.kind == .mention ? "@" : "#"
+            let tags = outline.completeTags(sigil: sigil, query: trigger.query, limit: 8)
+            items = tags.map { entry in
+                InlineCompletionItem(
+                    id: "tag:\(entry.tag)",
+                    title: entry.tag,
+                    subtitle: nil,
+                    badge: "\(entry.count)",
+                    image: UIImage(systemName: trigger.kind == .mention ? "at" : "number"),
+                    tintColor: FlowieTheme.muted,
+                    action: .tag(entry.tag)
+                )
+            }
+        }
+        completionView.show(items: items, trigger: trigger)
+    }
+
+    private func replaceTrigger(_ trigger: InlineTrigger, with replacement: String, stripTrailingSpaceAtStart: Bool = false) -> (row: RowView, caret: Int)? {
+        guard !page.isReadOnly, let id = editingID, let editor = cell(for: id)?.textView,
+              let row = rowsByID[id] else { return nil }
+        let nsText = (editor.text ?? "") as NSString
+        let start = min(Int(trigger.start), nsText.length)
+        var end = min(max(start, Int(trigger.end)), nsText.length)
+        if stripTrailingSpaceAtStart && start == 0 && replacement.isEmpty && end < nsText.length {
+            if nsText.character(at: end) == 0x20 {
+                end += 1
+            }
+        }
+        let range = NSRange(location: start, length: end - start)
+        editor.textStorage.replaceCharacters(in: range, with: NSAttributedString(string: replacement, attributes: editor.typingAttributes))
+        let newCaret = start + (replacement as NSString).length
+        editor.selectedRange = NSRange(location: newCaret, length: 0)
+        textViewDidChange(editor)
+        return (rowsByID[id] ?? row, newCaret)
+    }
+
+    private func applyInlineCompletion(_ item: InlineCompletionItem, trigger: InlineTrigger) {
+        guard !page.isReadOnly, let id = editingID, let row = rowsByID[id] else { return }
+        dismissedTrigger = nil
+        switch item.action {
+        case .template(let tplID):
+            page.insertTemplate(id: row.id, replaceStart: Int(trigger.start), replaceEnd: Int(trigger.end), templateID: tplID)
+        case .createPageAndLink(let title):
+            page.createPageAndLink(id: row.id, replaceStart: Int(trigger.start), replaceEnd: Int(trigger.end), title: title)
+        case .linkBullet(let bullet):
+            let cleanLabel = String(bullet.title.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "").prefix(48))
+            let markdown = "[\(cleanLabel)](flowie:\(bullet.id))"
+            _ = replaceTrigger(trigger, with: markdown)
+        case .tag(let tag):
+            _ = replaceTrigger(trigger, with: "\(tag) ")
+        case .insertText(let text):
+            _ = replaceTrigger(trigger, with: text)
+        case .pickDate:
+            guard let (updatedRow, caret) = replaceTrigger(trigger, with: "") else { return }
+            presentDateInsertionSheet(for: updatedRow.id, at: caret)
+        case .kind(let kind):
+            guard let (updatedRow, _) = replaceTrigger(trigger, with: "", stripTrailingSpaceAtStart: true) else { return }
+            if updatedRow.kind != kind {
+                page.setKind(updatedRow, kind)
+            }
+        case .format(let fmt):
+            guard replaceTrigger(trigger, with: "") != nil else { return }
+            format(fmt)
+        case .color(let color):
+            guard replaceTrigger(trigger, with: "") != nil else { return }
+            applyTextColor(color)
+        case .note:
+            guard let (updatedRow, _) = replaceTrigger(trigger, with: "") else { return }
+            presentNote(updatedRow)
+        case .duplicate:
+            guard let (updatedRow, _) = replaceTrigger(trigger, with: "") else { return }
+            page.duplicate(updatedRow)
+        case .mirror:
+            guard let (updatedRow, _) = replaceTrigger(trigger, with: "") else { return }
+            presentInsertMirror(updatedRow)
+        case .image:
+            guard let (updatedRow, _) = replaceTrigger(trigger, with: "") else { return }
+            presentImagePicker(at: updatedRow)
+        case .moveTo:
+            guard let (updatedRow, _) = replaceTrigger(trigger, with: "") else { return }
+            presentMoveTo(updatedRow)
+        case .star:
+            guard let (updatedRow, _) = replaceTrigger(trigger, with: "") else { return }
+            let starred = page.store.bullet(updatedRow.id)?.starred ?? false
+            page.store.setStarred(updatedRow.id, !starred)
+        case .complete:
+            guard let (updatedRow, _) = replaceTrigger(trigger, with: "") else { return }
+            page.toggle(updatedRow)
+        case .delete:
+            guard let (updatedRow, _) = replaceTrigger(trigger, with: "") else { return }
+            delete(updatedRow)
+        }
+    }
+
+    private func presentDateInsertionSheet(for rowID: String, at caret: Int) {
+        view.endEditing(true)
+        var host: UIViewController?
+        let sheet = CalendarPickerSheet(
+            store: page.store,
+            selectedDay: LaunchMemory.today,
+            onSelectDay: { [weak self] date in
+                host?.dismiss(animated: true) {
+                    guard let self, let current = self.rowsByID[rowID] else { return }
+                    let ns = current.text as NSString
+                    let pos = min(max(0, caret), ns.length)
+                    let inserted = "\(date) "
+                    let updated = ns.replacingCharacters(in: NSRange(location: pos, length: 0), with: inserted)
+                    self.page.setText(current, updated)
+                    let newCaret = pos + (inserted as NSString).length
+                    self.place(Focus(id: rowID, start: newCaret, end: newCaret))
+                }
+            },
+            onSearchMentions: { [weak self] date in
+                host?.dismiss(animated: true) {
+                    self?.search("date:\(date)")
+                }
+            },
+            onClose: {
+                host?.dismiss(animated: true)
+            }
+        )
+        let controller = UIHostingController(rootView: sheet)
+        host = controller
+        present(controller, animated: true)
     }
 
     public func textViewDidBeginEditing(_ textView: UITextView) {
@@ -1678,6 +1991,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     }
 
     public func textViewDidEndEditing(_ textView: UITextView) {
+        hideInlineCompletion()
         // The row shows its markup rendered again.
         if let cell = sequence(first: textView as UIView, next: { $0.superview }).first(where: { $0 is RowCell }) as? RowCell {
             cell.showRendered()

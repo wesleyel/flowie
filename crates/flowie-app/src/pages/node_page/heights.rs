@@ -2,20 +2,27 @@
 
 use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
-use flowie_core::{markup, BlockKind, NodeId, Tree, ROOT};
+use flowie_core::{markup, BlockKind, DisplayRow, NodeId, Tree, ROOT};
 use flowie_editor::heights::{wrap_lines, HeightMap, RowKey, ScrollTarget};
 use gpui::{px, App, ListOffset, ListState, Pixels, Window};
 
 use crate::config::LineSpacing;
 use crate::pages::{row_metrics_with, INDENT, PAD_X};
+use crate::platform::Instant;
 use crate::ui::anim::Channel;
-use crate::ui::theme::ActiveTheme;
+use crate::ui::theme::{ActiveTheme, ContentMetrics, Fonts};
 
 use super::{NodePage, HEAD};
 
 const MIN_TEXT_WIDTH: f32 = 16.;
+// Regular outlines settle in one render. On large pages keep prediction out of the input path.
+const EAGER_ROWS: usize = 256;
+const REFINE_BUDGET: Duration = Duration::from_millis(2);
+const MAX_ROWS_PER_FRAME: usize = 2048;
 
 fn row_text_width(column: f32, depth: u16, kind: BlockKind) -> f32 {
     let extra = match kind {
@@ -70,11 +77,19 @@ pub struct Heights {
     /// `dirty`: only the display rows showing them are recomputed.
     dirty_sources: Vec<NodeId>,
     rows: HashMap<NodeId, Cached>,
+    /// Next off-screen row whose seed still needs validating against content and layout.
+    refine_from: usize,
+    /// Small newly inserted ranges take priority over the off-screen sweep.
+    inserted: Range<usize>,
+    revision: u64,
+    /// The list's last paint may predate a splice, edit, or page/column change.
+    bounds_stale: bool,
     zoom: Option<(NodeId, bool)>,
     edges: (Option<f64>, Option<f64>),
     glyphs: HashMap<(char, u32, bool, &'static str), f32>,
     column: f32,
     line_spacing: LineSpacing,
+    typography: Option<(ContentMetrics, Fonts)>,
 }
 
 impl Heights {
@@ -190,12 +205,17 @@ impl crate::ui::scrollbar::ScrollModel for MappedScroll {
 impl NodePage {
     pub(super) fn update_heights(&mut self, window: &Window, cx: &App) {
         let list_w = f32::from(self.list.viewport_bounds().size.width);
-        self.sync_heights(list_w, window, cx);
+        let needs_measurement = self.sync_heights(list_w, window, cx);
+        let refining = self.heights.refine_from < self.display.len() && !self.heights.map.borrow().is_frozen();
+        if needs_measurement || refining {
+            window.request_animation_frame();
+        }
     }
 
-    pub(super) fn sync_heights(&mut self, list_w: f32, window: &Window, cx: &App) {
+    /// Returns true when the next paint will provide fresh viewport measurements.
+    pub(super) fn sync_heights(&mut self, list_w: f32, window: &Window, cx: &App) -> bool {
         if list_w <= 0. {
-            return;
+            return self.heights.dirty;
         }
         let (max_width, line_spacing) = {
             let cfg = self.config.read(cx).config();
@@ -203,14 +223,17 @@ impl NodePage {
         };
         let column = max_width.map_or(list_w, |max| list_w.min(max));
         let has_header = (self.rows.is_empty() && !self.query.is_empty()) || (self.zoom == ROOT && self.root_title.is_some());
-        let mut stale_bounds = self.heights.sync_zoom(self.zoom, has_header);
-        if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != line_spacing {
+        self.heights.sync_zoom(self.zoom, has_header);
+        let theme = cx.theme();
+        let typography = Some((theme.content, theme.fonts));
+        if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != line_spacing || self.heights.typography != typography
+        {
             self.heights.column = column;
+            self.heights.typography = typography;
             self.heights.line_spacing = line_spacing;
             self.heights.rows.clear();
             self.heights.edges = (None, None);
             self.heights.dirty = true;
-            stale_bounds = true;
         }
         if self.heights.dirty {
             self.heights.dirty = false;
@@ -220,17 +243,85 @@ impl NodePage {
             }
             let mut values = Vec::with_capacity(self.display.len() + HEAD + 1);
             values.push(self.heights.header_height(self.zoom, has_header));
-            for ix in 0..self.display.len() {
-                values.push(self.row_height(ix, line_spacing, window, cx));
-            }
+            values.extend(self.seed_heights(&self.display, cx));
             values.push(self.heights.edges.1.unwrap_or(40.));
-            self.heights.dirty_sources.clear();
             self.heights.map.borrow_mut().reset(values);
-        } else if !self.heights.dirty_sources.is_empty() {
+            self.heights.refine_from = 0;
+            self.heights.inserted = 0..0;
+            self.heights.revision = self.session.read(cx).ws.tree.revision();
+            self.heights.bounds_stale = true;
+        }
+        // Bounds available during render come from the previous paint. Only attribute them to
+        // current row content once the list has had a chance to draw the new rows.
+        let stale = std::mem::take(&mut self.heights.bounds_stale) || !self.heights.dirty_sources.is_empty();
+        if !stale {
+            self.measure_drawn_items(cx);
+        }
+        if !self.heights.dirty_sources.is_empty() {
             self.refresh_dirty_rows(line_spacing, window, cx);
         }
-        if !stale_bounds {
-            self.measure_drawn_items(cx);
+        self.refine_estimates(line_spacing, window, cx);
+        stale
+    }
+
+    fn seed_heights<'a>(&'a self, rows: &'a [DisplayRow], cx: &App) -> impl Iterator<Item = f64> + 'a {
+        let estimate = f64::from(self.row_height_hint(rows, cx));
+        rows.iter().map(
+            move |d| {
+                if d.leaving {
+                    0.
+                } else {
+                    self.heights.cached_height(d.row.id, d.row.depth).map(f64::from).unwrap_or(estimate)
+                }
+            },
+        )
+    }
+
+    /// The prefix and suffix keep their current measurements when an edit changes row order.
+    /// A refresh can also carry arbitrary content changes outside its splice (undo, sync, etc.).
+    /// Revalidate those seeds in later frames when the tree revision has changed.
+    pub(super) fn splice_height_estimates(&mut self, display: &[DisplayRow], removed: Range<usize>, inserted: Range<usize>, cx: &App) {
+        if self.heights.dirty {
+            return;
+        }
+        let revision = self.session.read(cx).ws.tree.revision();
+        if revision != self.heights.revision {
+            self.heights.refine_from = 0;
+            self.heights.revision = revision;
+            self.heights.bounds_stale = true;
+        }
+        if removed.is_empty() && inserted.is_empty() {
+            return;
+        }
+        let estimates = self.seed_heights(&display[inserted.clone()], cx).collect();
+        self.heights.map.borrow_mut().splice(removed.start + HEAD..removed.end + HEAD, estimates);
+        self.heights.refine_from = self.heights.refine_from.min(inserted.start);
+        self.heights.inserted = if inserted.len() <= EAGER_ROWS { inserted } else { 0..0 };
+        self.heights.bounds_stale = true;
+    }
+
+    fn refine_estimates(&mut self, spacing: LineSpacing, window: &Window, cx: &App) {
+        // Dragging uses a frozen map. Don't queue thousands of refinements for release.
+        if self.heights.map.borrow().is_frozen() {
+            return;
+        }
+        let start = Instant::now();
+        let n = self.display.len();
+        for step in 0..MAX_ROWS_PER_FRAME {
+            let ix = if let Some(ix) = self.heights.inserted.next() {
+                ix
+            } else if self.heights.refine_from < n {
+                let ix = self.heights.refine_from;
+                self.heights.refine_from += 1;
+                ix
+            } else {
+                break;
+            };
+            let height = self.row_height(ix, spacing, window, cx);
+            self.heights.map.borrow_mut().set(ix + HEAD, height);
+            if n > EAGER_ROWS && step % 16 == 15 && start.elapsed() >= REFINE_BUDGET {
+                break;
+            }
         }
     }
 
@@ -238,15 +329,13 @@ impl NodePage {
     /// place so unrelated rows and the scroll position are untouched.
     fn refresh_dirty_rows(&mut self, spacing: LineSpacing, window: &Window, cx: &App) {
         let sources = std::mem::take(&mut self.heights.dirty_sources);
-        let hits: Vec<usize> = {
-            let tree = &self.session.read(cx).ws.tree;
-            (0..self.display.len())
-                .filter(|&ix| {
-                    let id = self.display[ix].row.id;
-                    sources.contains(&id) || (tree.contains(id) && sources.contains(&tree.source(id)))
-                })
-                .collect()
-        };
+        let tree = &self.session.read(cx).ws.tree;
+        let mut hits = Vec::new();
+        for &src in &sources {
+            hits.extend(self.display_index(src));
+            hits.extend(tree.mirrors_of(src).into_iter().filter_map(|id| self.display_index(id)));
+        }
+        hits.extend(self.virtual_rows.iter().filter(|&&id| sources.contains(&tree.source(id))).filter_map(|&id| self.display_index(id)));
         for ix in hits {
             let h = self.row_height(ix, spacing, window, cx);
             self.heights.map.borrow_mut().set(ix + HEAD, h);
@@ -256,8 +345,12 @@ impl NodePage {
     fn measure_drawn_items(&mut self, cx: &App) {
         let count = self.display.len() + HEAD + 1;
         let mut ix = self.list.logical_scroll_top().item_ix;
+        let bottom = self.list.viewport_bounds().bottom();
         while ix < count {
             let Some(bounds) = self.list.bounds_for_item(ix) else { break };
+            if bounds.top() >= bottom {
+                break;
+            }
             let h = f64::from(f32::from(bounds.size.height));
             if ix == 0 {
                 self.heights.edges.0 = Some(h);
@@ -270,12 +363,10 @@ impl NodePage {
                     ix += 1;
                     continue;
                 }
-                let changed = self.heights.rows.get(&d.row.id).is_some_and(|c| c.measured.is_none_or(|prev| (prev - h).abs() >= 0.5));
+                let changed = self.heights.rows.get(&d.row.id).is_none_or(|c| c.measured.is_none_or(|prev| (prev - h).abs() >= 0.5));
                 if changed {
-                    let key = self.row_key(d.row.id, d.row.depth, cx).map(|(k, _)| k);
-                    if let Some(cached) = self.heights.rows.get_mut(&d.row.id) {
-                        cached.key = key.unwrap_or(cached.key);
-                        cached.measured = Some(h);
+                    if let Some((key, _)) = self.row_key(d.row.id, d.row.depth, cx) {
+                        self.heights.rows.insert(d.row.id, Cached { key, predicted: h, measured: Some(h) });
                     }
                 }
             }
@@ -289,7 +380,11 @@ impl NodePage {
         let tree = &s.ws.tree;
         let node = tree.get(id)?;
         let src = tree.node(tree.source(id));
-        let image_box = self.row_image(id, cx).map(|(_, info)| crate::image::image_box(info));
+        let image_box = if node.kind == BlockKind::Image && !src.image.is_empty() {
+            self.row_image(id, cx).map(|(_, info)| crate::image::image_box(info))
+        } else {
+            None
+        };
         let key = RowKey::new(&src.text, &src.note, &src.image, image_box, node.kind, depth, self.heights.column);
         Some((key, image_box))
     }
@@ -317,15 +412,11 @@ impl NodePage {
         window: &Window,
         cx: &App,
     ) -> f64 {
-        let (kind, text, note_text) = {
-            let s = self.session.read(cx);
-            let tree = &s.ws.tree;
-            let kind = tree.node(id).kind;
-            let src = tree.node(tree.source(id));
-            let text = if kind == BlockKind::Code { src.text.clone() } else { markup::plain_text(&src.text) };
-            let note = (!src.note.is_empty()).then(|| markup::plain_text(&src.note));
-            (kind, text, note)
-        };
+        let tree = &self.session.read(cx).ws.tree;
+        let kind = tree.node(id).kind;
+        let src = tree.node(tree.source(id));
+        let text = if kind == BlockKind::Code { std::borrow::Cow::Borrowed(src.text.as_str()) } else { markup::plain_text_cow(&src.text) };
+        let note_text = (!src.note.is_empty()).then(|| markup::plain_text_cow(&src.note));
         let theme = cx.theme();
         let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
         let bottom_pad = 3.0 + spacing.extra_row_pad();
@@ -367,6 +458,67 @@ impl NodePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cold page has a complete offset map immediately. Settling, folding and editing a
+    /// mirrored row must all retain the association between a display occurrence and its height.
+    #[gpui::test]
+    fn provisional_heights_settle_and_follow_the_display_splice(cx: &mut gpui::TestAppContext) {
+        use crate::config::{AppConfig, ConfigStore};
+        use crate::services::session::DocumentSession;
+        use flowie_doc::Workspace;
+        use gpui::AppContext as _;
+
+        let mut tree = Tree::new();
+        let folder = tree.create_at(ROOT, 0, "folder");
+        let child = tree.create_at(folder, 0, "child");
+        let projected = flowie_core::tree::virtual_id(tree.create_mirror(folder, ROOT, 1).unwrap(), child);
+        let mirror = tree.create_mirror(child, ROOT, 2).unwrap();
+        for i in 0..MAX_ROWS_PER_FRAME {
+            tree.create_at(ROOT, i + 3, "short");
+        }
+        let last = tree.create_at(ROOT, MAX_ROWS_PER_FRAME + 3, "last");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let page = cx.add_window(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        page.update(cx, |p, w, cx| {
+            // Pin the starting state independent of any paint the test window performed.
+            p.heights = Heights::default();
+            p.sync_heights(600., w, cx);
+            assert_eq!(p.heights.map.borrow().sums.len(), p.display.len() + HEAD + 1);
+            assert!(p.heights.refine_from < p.display.len());
+            assert!(p.heights.cached_height(last, 0).is_none());
+            while p.heights.refine_from < p.display.len() {
+                let before = p.heights.refine_from;
+                p.sync_heights(600., w, cx);
+                assert!(p.heights.refine_from > before);
+            }
+            let height = |p: &NodePage, id| p.heights.map.borrow().sums.get(p.display_index(id).unwrap() + HEAD);
+            let short = height(p, last);
+            assert_eq!(p.heights.cached_height(last, 0).map(f64::from), Some(short));
+            let long = "wrapping word ".repeat(100);
+            p.session.update(cx, |s, _| s.ws.tree.set_text(child, &long));
+            p.heights.invalidate_row(child);
+            p.sync_heights(600., w, cx);
+            for id in [child, projected, mirror] {
+                assert!(height(p, id) > short);
+            }
+            assert_eq!(height(p, last), short);
+
+            p.list.scroll_to(ListOffset { item_ix: p.list_item(child).unwrap(), offset_in_item: px(5.) });
+            p.session.update(cx, |s, _| s.ws.tree.set_collapsed(folder, true));
+            p.refresh(true, cx);
+            // Leave rows remain in the display for the shrink animation, but logical row indices
+            // immediately match the flattened tree. Force its completion deterministically.
+            assert_eq!(p.row_index(child), None);
+            assert_eq!(p.row_index(mirror).map(|i| p.rows[i].id), Some(mirror));
+            p.anims.clear();
+            p.tick(cx);
+            assert_eq!(p.list.logical_scroll_top().item_ix, p.list_item(folder).unwrap());
+            assert_eq!(height(p, last), short);
+            assert_eq!(p.heights.map.borrow().sums.len(), p.display.len() + HEAD + 1);
+        })
+        .unwrap();
+    }
 
     #[test]
     fn zoom_change_invalidates_cached_header_height() {

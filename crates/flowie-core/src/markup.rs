@@ -596,7 +596,17 @@ fn find_link(s: &str) -> Option<(usize, usize)> {
 
 /// Text with markers removed, e.g. for window titles and breadcrumbs.
 pub fn plain_text(s: &str) -> String {
-    parse(s).into_iter().filter(|r| r.kind != Kind::Marker).map(|r| &s[r.range]).collect()
+    plain_text_cow(s).into_owned()
+}
+
+/// Borrow marker-free labels for callers that only compare them. Tags, dates, bare links
+/// and math retain their original text in `plain_text`.
+pub fn plain_text_cow(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.bytes().any(|b| matches!(b, b'\\' | b'`' | b'[' | b'*' | b'_' | b'~' | b'=' | b'{')) {
+        std::borrow::Cow::Owned(parse(s).into_iter().filter(|r| r.kind != Kind::Marker).map(|r| &s[r.range]).collect())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
 }
 
 /// What `rewrite_links` does with one `[label](url)` link.

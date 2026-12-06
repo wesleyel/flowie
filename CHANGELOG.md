@@ -14,6 +14,7 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Pasting code**: pasting a multiline snippet into a code bullet keeps it in that bullet, including indentation and blank lines. One undo restores the previous text.
 - **Markdown code blocks**: a fenced block imports as one code bullet. Each plain code bullet exports as its own fenced block.
+- **Opening large outlines**: the first screen appears while Flowie refines the heights of off-screen rows.
 
 ### Fixed
 

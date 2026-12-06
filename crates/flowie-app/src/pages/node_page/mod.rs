@@ -88,7 +88,10 @@ pub struct NodePage {
     pub search_tween: Option<(Tween, f32)>,
     pub rows: Vec<Row>,
     pub display: Vec<DisplayRow>,
-    pub row_pos: HashMap<NodeId, usize>,
+    /// Sorted display indices of rows animating out. The other display rows correspond 1:1 to `rows`.
+    leaving_indices: Vec<usize>,
+    /// Projected rows inside mirrors may share a source with an edited row.
+    virtual_rows: Vec<NodeId>,
     pub display_pos: HashMap<NodeId, usize>,
     pub list: ListState,
     pub edit: Option<Edit>,
@@ -214,7 +217,8 @@ impl NodePage {
             search_tween: None,
             rows: Vec::new(),
             display: Vec::new(),
-            row_pos: HashMap::new(),
+            leaving_indices: Vec::new(),
+            virtual_rows: Vec::new(),
             display_pos: HashMap::new(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             edit: None,

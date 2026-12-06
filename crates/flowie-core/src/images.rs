@@ -114,40 +114,324 @@ fn raster_size(b: &[u8]) -> Option<(&'static str, u32, u32)> {
     Some((ext, u32::try_from(size.width).ok()?, u32::try_from(size.height).ok()?))
 }
 
-fn parse_svg_length(s: &str) -> Option<(f64, bool)> {
-    let l: svgtypes::Length = s.trim().parse().ok()?;
-    if !l.number.is_finite() || l.number < 0.0 {
+fn is_xml_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+fn trim_xml_ws(s: &str) -> &str {
+    s.trim_start_matches([' ', '\t', '\r', '\n'])
+}
+
+/// Consume one SVG `<number>` prefix (`[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?`).
+fn take_svg_number(s: &str) -> Option<(f64, &str)> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && matches!(bytes[i], b'+' | b'-') {
+        i += 1;
+    }
+    let int_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let has_int = i > int_start;
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        let frac_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if !has_int && i == frac_start {
+            return None;
+        }
+    } else if !has_int {
         return None;
     }
-    let px = match l.unit {
-        svgtypes::LengthUnit::Percent => return Some((l.number, true)),
-        svgtypes::LengthUnit::None | svgtypes::LengthUnit::Px => l.number,
-        svgtypes::LengthUnit::Pt => l.number * 96.0 / 72.0,
-        svgtypes::LengthUnit::Pc => l.number * 16.0,
-        svgtypes::LengthUnit::In => l.number * 96.0,
-        svgtypes::LengthUnit::Cm => l.number * 96.0 / 2.54,
-        svgtypes::LengthUnit::Mm => l.number * 96.0 / 25.4,
-        svgtypes::LengthUnit::Em => l.number * 16.0,
-        svgtypes::LengthUnit::Ex => l.number * 8.0,
+    if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+        let mut exp = i + 1;
+        if exp < bytes.len() && matches!(bytes[exp], b'+' | b'-') {
+            exp += 1;
+        }
+        let digits = exp;
+        while exp < bytes.len() && bytes[exp].is_ascii_digit() {
+            exp += 1;
+        }
+        if exp > digits {
+            i = exp;
+        }
+    }
+    let n: f64 = s[..i].parse().ok()?;
+    n.is_finite().then_some((n, &s[i..]))
+}
+
+fn parse_svg_length(s: &str) -> Option<(f64, bool)> {
+    let s = trim_xml_ws(s).trim_end_matches([' ', '\t', '\r', '\n']);
+    let (n, unit) = take_svg_number(s)?;
+    if n < 0.0 {
+        return None;
+    }
+    if unit == "%" {
+        return Some((n, true));
+    }
+    let px = if unit.is_empty() || unit.eq_ignore_ascii_case("px") {
+        n
+    } else if unit.eq_ignore_ascii_case("pt") {
+        n * 96.0 / 72.0
+    } else if unit.eq_ignore_ascii_case("pc") {
+        n * 16.0
+    } else if unit.eq_ignore_ascii_case("in") {
+        n * 96.0
+    } else if unit.eq_ignore_ascii_case("cm") {
+        n * 96.0 / 2.54
+    } else if unit.eq_ignore_ascii_case("mm") {
+        n * 96.0 / 25.4
+    } else if unit.eq_ignore_ascii_case("em") {
+        n * 16.0
+    } else if unit.eq_ignore_ascii_case("ex") {
+        n * 8.0
+    } else {
+        return None;
     };
-    Some((px, false))
+    px.is_finite().then_some((px, false))
+}
+
+fn parse_svg_view_box(s: &str) -> Option<(f64, f64)> {
+    let mut rest = trim_xml_ws(s);
+    let mut nums = [0.0; 4];
+    for (idx, slot) in nums.iter_mut().enumerate() {
+        if idx > 0 {
+            let before = rest.len();
+            rest = trim_xml_ws(rest);
+            let had_ws = rest.len() < before;
+            if let Some(after_comma) = rest.strip_prefix(',') {
+                rest = trim_xml_ws(after_comma);
+            } else if !had_ws && !rest.starts_with(['+', '-']) {
+                return None;
+            }
+        }
+        let (n, next) = take_svg_number(rest)?;
+        *slot = n;
+        rest = next;
+    }
+    if !trim_xml_ws(rest).is_empty() {
+        return None;
+    }
+    let (vb_w, vb_h) = (nums[2], nums[3]);
+    (vb_w > 0.0 && vb_h > 0.0).then_some((vb_w, vb_h))
+}
+
+/// Skip XML declarations, processing instructions, comments and `<!DOCTYPE ...>` before the root tag.
+fn skip_xml_prolog(mut s: &str) -> Option<&str> {
+    loop {
+        s = trim_xml_ws(s);
+        if let Some(rest) = s.strip_prefix("<?") {
+            let end = rest.find("?>")?;
+            s = &rest[end + 2..];
+        } else if let Some(rest) = s.strip_prefix("<!--") {
+            let end = rest.find("-->")?;
+            if rest[..end].contains("--") {
+                return None;
+            }
+            s = &rest[end + 3..];
+        } else if let Some(rest) = s.strip_prefix("<!DOCTYPE") {
+            if !rest.as_bytes().first().is_some_and(|b| is_xml_ws(*b)) {
+                return None;
+            }
+            s = skip_doctype(rest)?;
+        } else {
+            return Some(s);
+        }
+    }
+}
+
+fn skip_doctype(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut bracket_depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                if i >= bytes.len() {
+                    return None;
+                }
+                i += 1;
+            }
+            b'<' if bracket_depth > 0 && s[i..].starts_with("<!--") => {
+                let end = s[i + 4..].find("-->")?;
+                i += 4 + end + 3;
+            }
+            b'<' if bracket_depth > 0 && s[i..].starts_with("<?") => {
+                let end = s[i + 2..].find("?>")?;
+                i += 2 + end + 2;
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' if bracket_depth > 0 => {
+                bracket_depth -= 1;
+                i += 1;
+            }
+            b'>' if bracket_depth == 0 => return Some(&s[i + 1..]),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn is_xml_name_char(c: char, start: bool) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphabetic() || matches!(c, '_' | ':') || (!start && (c.is_ascii_digit() || matches!(c, '-' | '.')))
+    } else {
+        !c.is_whitespace() && !matches!(c, '<' | '>' | '/' | '=' | '"' | '\'')
+    }
+}
+
+fn take_xml_name(s: &str) -> Option<(&str, &str)> {
+    let mut chars = s.char_indices();
+    let (_, first) = chars.next()?;
+    if !is_xml_name_char(first, true) {
+        return None;
+    }
+    let end = chars.find(|&(_, c)| !is_xml_name_char(c, false)).map_or(s.len(), |(idx, _)| idx);
+    Some((&s[..end], &s[end..]))
+}
+
+fn unescape_xml_attr(raw: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if !raw.contains('&') {
+        return Some(std::borrow::Cow::Borrowed(raw));
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let semi = after.find(';')?;
+        let entity = &after[..semi];
+        let ch = match entity {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)?
+            }
+            _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32)?,
+            _ => return None,
+        };
+        out.push(ch);
+        rest = &after[semi + 1..];
+    }
+    out.push_str(rest);
+    Some(std::borrow::Cow::Owned(out))
+}
+
+#[derive(Default)]
+struct SvgRootAttrs {
+    width: Option<(f64, bool)>,
+    height: Option<(f64, bool)>,
+    view_box: Option<(f64, f64)>,
+}
+
+/// Scan only the root `<svg ...>` opening tag and extract its sizing attributes.
+fn scan_svg_root(text: &str) -> Option<SvgRootAttrs> {
+    let rest = skip_xml_prolog(text.strip_prefix('\u{feff}').unwrap_or(text))?;
+    let rest = rest.strip_prefix('<')?;
+    let (qname, mut rest) = take_xml_name(rest)?;
+    let (prefix, local) = match qname.split_once(':') {
+        Some((p, l)) if !p.is_empty() && !l.contains(':') => (Some(p), l),
+        None => (None, qname),
+        Some(_) => return None,
+    };
+    if local != "svg" {
+        return None;
+    }
+
+    let xmlns_attr = prefix.map(|p| format!("xmlns:{p}"));
+    let mut ns_matched = prefix.is_none();
+    let mut seen_attrs: Vec<&str> = Vec::new();
+    let mut attrs = SvgRootAttrs::default();
+
+    loop {
+        let before = rest.len();
+        rest = trim_xml_ws(rest);
+        let had_ws = rest.len() < before;
+        if let Some(after) = rest.strip_prefix("/>") {
+            if skip_xml_prolog(after)?.is_empty() {
+                break;
+            }
+            return None;
+        }
+        if let Some(after) = rest.strip_prefix('>') {
+            let close_tag = format!("</{qname}");
+            let close_pos = after.rfind(&close_tag)?;
+            let tail = trim_xml_ws(&after[close_pos + close_tag.len()..]).strip_prefix('>')?;
+            if !skip_xml_prolog(tail)?.is_empty() {
+                return None;
+            }
+            break;
+        }
+        if !had_ws {
+            return None;
+        }
+        let (attr_name, next) = take_xml_name(rest)?;
+        if seen_attrs.contains(&attr_name) {
+            return None;
+        }
+        seen_attrs.push(attr_name);
+        rest = trim_xml_ws(next).strip_prefix('=')?;
+        rest = trim_xml_ws(rest);
+        let quote = *rest.as_bytes().first().filter(|&&b| b == b'"' || b == b'\'')? as char;
+        rest = &rest[1..];
+        let end_quote = rest.find(quote)?;
+        let raw_val = &rest[..end_quote];
+        if raw_val.contains('<') {
+            return None;
+        }
+        rest = &rest[end_quote + 1..];
+
+        match attr_name {
+            "xmlns" if prefix.is_none() => {
+                let val = unescape_xml_attr(raw_val)?;
+                if val.as_ref() != "http://www.w3.org/2000/svg" {
+                    return None;
+                }
+            }
+            name if xmlns_attr.as_deref() == Some(name) => {
+                let val = unescape_xml_attr(raw_val)?;
+                if val.as_ref() != "http://www.w3.org/2000/svg" {
+                    return None;
+                }
+                ns_matched = true;
+            }
+            "width" => {
+                let val = unescape_xml_attr(raw_val)?;
+                attrs.width = parse_svg_length(&val);
+            }
+            "height" => {
+                let val = unescape_xml_attr(raw_val)?;
+                attrs.height = parse_svg_length(&val);
+            }
+            "viewBox" => {
+                let val = unescape_xml_attr(raw_val)?;
+                attrs.view_box = parse_svg_view_box(&val);
+            }
+            _ => {}
+        }
+    }
+
+    ns_matched.then_some(attrs)
 }
 
 /// Sniff an SVG document and return its logical size in CSS pixels.
 fn svg_size(b: &[u8]) -> Option<(u32, u32)> {
     let text = std::str::from_utf8(b).ok()?;
-    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
-    if !trimmed.starts_with('<') {
-        return None;
-    }
-    let doc = roxmltree::Document::parse_with_options(trimmed, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).ok()?;
-    let root = doc.root_element();
-    if root.tag_name().name() != "svg" || !matches!(root.tag_name().namespace(), None | Some("http://www.w3.org/2000/svg")) {
-        return None;
-    }
-    let width = root.attribute("width").and_then(parse_svg_length);
-    let height = root.attribute("height").and_then(parse_svg_length);
-    let view_box = root.attribute("viewBox").and_then(|s| s.trim().parse::<svgtypes::ViewBox>().ok()).map(|vb| (vb.w, vb.h));
+    let SvgRootAttrs { width, height, view_box } = scan_svg_root(text)?;
     let (w, h) = match (width, height, view_box) {
         (Some((w, false)), Some((h, false)), _) => (w, h),
         (_, _, Some((vb_w, vb_h))) => {
@@ -351,6 +635,18 @@ pub(crate) mod tests {
         );
         assert_eq!(sniff(b"<svg viewBox=\"0, 0, 200, 100\" width=\"400px\"/>"), Some(("svg", "image/svg+xml", 400, 200)));
         assert_eq!(sniff(b"<svg width=\"72pt\" height=\"1in\"/>"), Some(("svg", "image/svg+xml", 96, 96)));
+        assert_eq!(
+            sniff(
+                b"\xef\xbb\xbf<?xml version=\"1.0\"?><!-- header --><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" [<!ENTITY foo \"bar\">]>\n<svg:svg xmlns:svg='http://www.w3.org/2000/svg' viewBox='-10 -20 150.5 80.25'><g><rect width='10' height='10'/></g></svg:svg><!-- tail -->"
+            ),
+            Some(("svg", "image/svg+xml", 151, 80))
+        );
+        assert_eq!(sniff(b"<svg width='2.54cm' height='25.4mm'></svg>"), Some(("svg", "image/svg+xml", 96, 96)));
+        assert_eq!(sniff(b"<svg width='2em' height='4ex' viewBox='0 0 10 10'/>"), Some(("svg", "image/svg+xml", 32, 32)));
+        assert_eq!(sniff(b"<svg xmlns='http://www.w3.org/1999/xhtml' width='50' height='50'/>"), None);
+        assert_eq!(sniff(b"<svg:svg width='50' height='50'/>"), None);
+        assert_eq!(sniff(b"<svg width='50' height='50'>"), None);
+        assert_eq!(sniff(b"<svg width='50' width='60' height='50'/>"), None);
     }
 
     #[cfg(feature = "store")]

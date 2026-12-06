@@ -10,6 +10,11 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **Pasting code**: pasting a multiline snippet into a code bullet keeps it in that bullet, including indentation and blank lines. One undo restores the previous text.
+- **Markdown code blocks**: a fenced block imports as one code bullet. Each plain code bullet exports as its own fenced block.
+
 ### Fixed
 
 - **Desktop windows**: a window closed while maximized reopens maximized, with its title-bar controls available.

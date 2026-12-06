@@ -7,46 +7,30 @@ use crate::BlockKind;
 /// indented lines without a bullet marker.
 pub fn to_markdown(items: &[Item]) -> String {
     let mut out = String::new();
-    write_md_list(items, 0, &mut out);
-    out
-}
-
-/// A code row that can sit inside a fenced block: nothing a fence can't hold.
-fn fenceable(it: &Item) -> bool {
-    it.kind == BlockKind::Code && it.note.is_empty() && it.children.is_empty() && !it.completed
-}
-
-/// Siblings at `depth`, with each run of plain code rows written as one fenced
-/// block, which `parse_text` reads back as code rows.
-fn write_md_list(items: &[Item], depth: usize, out: &mut String) {
-    let mut ix = 0;
-    while ix < items.len() {
-        let run = items[ix..].iter().take_while(|it| fenceable(it)).count();
-        if run == 0 {
-            write_md(&items[ix], depth, out);
-            ix += 1;
-            continue;
-        }
-        let lines = &items[ix..ix + run];
-        // Longer than any run of backticks inside, so no line can close it early.
-        let longest = lines.iter().flat_map(|it| it.text.split(|c| c != '`')).map(str::len).max().unwrap_or(0);
-        let fence = "`".repeat((longest + 1).max(3));
-        let pad = "  ".repeat(depth);
-        out.push_str(&format!("{pad}{fence}\n"));
-        for it in lines {
-            if !it.text.is_empty() {
-                out.push_str(&pad);
-                out.push_str(&it.text);
-            }
-            out.push('\n');
-        }
-        out.push_str(&format!("{pad}{fence}\n"));
-        ix += run;
+    for item in items {
+        write_md(item, 0, &mut out);
     }
+    out
 }
 
 fn write_md(it: &Item, depth: usize, out: &mut String) {
     let pad = "  ".repeat(depth);
+    // A fence holds all the lines of one code node, including an empty final line.
+    // A node with notes, children or a completion marker needs the list-item form below.
+    if it.kind == BlockKind::Code && it.note.is_empty() && it.children.is_empty() && !it.completed {
+        let longest = it.text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat((longest + 1).max(3));
+        out.push_str(&format!("{pad}{fence}\n"));
+        for line in it.text.split('\n') {
+            if !line.is_empty() {
+                out.push_str(&pad);
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        out.push_str(&format!("{pad}{fence}\n"));
+        return;
+    }
     out.push_str(&pad);
     // A line break in the text (Shift-Enter) continues the item on an indented line, as
     // Markdown list items do, so it doesn't end the list.
@@ -72,7 +56,9 @@ fn write_md(it: &Item, depth: usize, out: &mut String) {
         out.push_str(line);
         out.push('\n');
     }
-    write_md_list(&it.children, depth + 1, out);
+    for child in &it.children {
+        write_md(child, depth + 1, out);
+    }
 }
 
 /// Where Markdown export puts an image: `images/<name>` beside the file.
@@ -209,8 +195,8 @@ struct Fence {
 /// - Headings (`#` to `######`, without a list marker) open sections: what
 ///   follows, down to the next heading of the same or a higher level, goes
 ///   under them. Levels below 3 become H3 rows.
-/// - Fenced code blocks (```` ``` ```` or `~~~`) keep each line verbatim as a
-///   `Code` row (indentation relative to the fence), without interpreting
+/// - Fenced code blocks (```` ``` ```` or `~~~`) keep each block in one
+///   `Code` row with verbatim lines (indentation relative to the fence), without interpreting
 ///   headings or list markers inside them.
 /// - If any line outside a fenced code block has a list marker or heading, a
 ///   line without a list marker is a continuation of the item above (its note)
@@ -231,8 +217,6 @@ pub fn parse_text(text: &str) -> Vec<Item> {
                 fence = None;
                 entries.push(Entry::Code { indent, lines });
                 blank = true;
-            } else if trimmed.is_empty() {
-                open.lines.push(String::new());
             } else {
                 open.lines.push(strip_indent(raw, open.indent));
             }
@@ -250,7 +234,7 @@ pub fn parse_text(text: &str) -> Vec<Item> {
         }
         entries.push(Entry::Line { indent, text: trimmed, blank_before: std::mem::take(&mut blank) });
     }
-    if let Some(open) = fence {
+    if let Some(open) = fence.filter(|f| !f.lines.is_empty()) {
         entries.push(Entry::Code { indent: open.indent, lines: open.lines });
     }
 
@@ -304,9 +288,7 @@ pub fn parse_text(text: &str) -> Vec<Item> {
                     stack.pop();
                 }
                 let parent = stack.last().or(sections.last()).map(|(_, p)| p.clone());
-                for line in lines {
-                    attach(&mut roots, parent.as_deref(), Item { text: line, kind: BlockKind::Code, ..Default::default() });
-                }
+                attach(&mut roots, parent.as_deref(), Item { text: lines.join("\n"), kind: BlockKind::Code, ..Default::default() });
                 paragraph = None;
             }
             Entry::Line { indent, text: line, blank_before } => {

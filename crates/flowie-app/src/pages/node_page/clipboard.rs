@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use flowie_core::{io, Item, NodeId};
+use flowie_core::{io, BlockKind, Item, NodeId};
 use gpui::{App, ClipboardItem, Context};
 
 use crate::i18n::t;
@@ -18,17 +18,6 @@ fn items_to_clipboard(items: Vec<Item>, host: &dyn platform::PlatformHost) -> Cl
 }
 
 impl NodePage {
-    fn editing_code_row(&self, cx: &App) -> Option<NodeId> {
-        let s = self.session.read(cx);
-        match self.edit_target() {
-            Some(Target::Text(id)) if id != self.zoom => {
-                let node = s.ws.tree.get(id)?;
-                (node.kind == flowie_core::BlockKind::Code && node.mirror == flowie_core::ROOT).then_some(id)
-            }
-            _ => None,
-        }
-    }
-
     pub fn filter_shown(&self, cx: &App) -> Option<HashSet<NodeId>> {
         let s = self.session.read(cx);
         self.view_options(cx).query.is_some().then(|| self.rows.iter().map(|r| s.ws.tree.resolve(r.id)).collect())
@@ -108,12 +97,20 @@ impl NodePage {
             })
             .or_else(|| platform::host(cx).cached_copied_items(&text));
 
-        if let (None, Some(id), Some(sel)) = (&copied, self.editing_code_row(cx), self.edit.as_ref().map(|e| e.sel.clone())) {
-            if text.trim_end_matches(['\n', '\r']).contains(['\n', '\r']) {
-                let before = self.caret();
-                let (row, off) = self.session.update(cx, |s, _| s.ws.tree.paste_code_lines(id, sel, &text));
-                self.set_edit_only(Some(Edit::new(Target::Text(row), off)), cx);
-                self.commit_structure(before, false, cx);
+        let edit = self.edit.as_ref().map(|e| (e.target, e.sel.clone()));
+        if let (None, Some((_, sel))) = (&copied, &edit) {
+            if text.contains(['\n', '\r']) && self.edit_body_kind(cx) == Some(BlockKind::Code) {
+                // A copied snippet commonly ends in a line terminator. Keep interior blank lines
+                // and a paste made entirely of line breaks.
+                let snippet = if text.trim_matches(['\n', '\r']).is_empty() {
+                    text.as_str()
+                } else {
+                    text.strip_suffix("\r\n").or_else(|| text.strip_suffix(['\n', '\r'])).unwrap_or(&text)
+                };
+                // Undo should isolate the paste from typing on either side.
+                self.session.update(cx, |s, _| s.ws.history.seal());
+                self.replace_edit_text(sel.clone(), snippet, false, cx);
+                self.session.update(cx, |s, _| s.ws.history.seal());
                 return;
             }
         }
@@ -122,7 +119,7 @@ impl NodePage {
             copied.unwrap_or_else(|| if text.trim_end_matches('\n').contains('\n') { io::parse_any(&text) } else { Vec::new() });
         self.resolve_item_images(&mut items, None, cx);
         let multiline = !items.is_empty();
-        match self.edit.as_ref().map(|e| (e.target, e.sel.clone())) {
+        match edit {
             Some((Target::Text(id), _)) if multiline && id != self.zoom => {
                 let before = self.caret();
                 let last = self.session.update(cx, |s, _| {

@@ -22,6 +22,15 @@ impl NodePage {
         }
     }
 
+    /// Kind of the outline row being edited. Page titles and notes have their own editing rules.
+    pub(super) fn edit_body_kind(&self, cx: &App) -> Option<BlockKind> {
+        let Target::Text(id) = self.edit_target()? else { return None };
+        if id == self.zoom {
+            return None;
+        }
+        self.session.read(cx).ws.tree.get(id).map(|node| node.kind)
+    }
+
     pub fn edit_map(&self, cx: &App) -> EditMap {
         let Some(e) = self.edit.as_ref() else {
             return EditMap::folded("", true);
@@ -57,17 +66,13 @@ impl NodePage {
         let before = self.caret();
         let old = self.edit_text(cx);
         let range = range.start.min(old.len())..range.end.min(old.len());
-        let allow_newline = line_break || {
-            let para_enter = self.config.read(cx).config().paragraph_enter;
-            let s = self.session.read(cx);
-            match target {
-                Target::Note(_) => true,
-                Target::Text(id) if id != self.zoom => {
-                    para_enter == ParagraphEnter::Newline && s.ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Paragraph)
-                }
+        let allow_newline = line_break
+            || matches!(target, Target::Note(_))
+            || match self.edit_body_kind(cx) {
+                Some(BlockKind::Code) => true,
+                Some(BlockKind::Paragraph) => self.config.read(cx).config().paragraph_enter == ParagraphEnter::Newline,
                 _ => false,
-            }
-        };
+            };
         let new = if allow_newline { new.replace("\r\n", "\n").replace('\r', "\n") } else { new.replace(['\n', '\r'], " ") };
         let text = format!("{}{}{}", &old[..range.start], new, &old[range.end..]);
         let caret = range.start + new.len();

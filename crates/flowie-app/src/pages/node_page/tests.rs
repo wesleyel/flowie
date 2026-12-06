@@ -372,26 +372,66 @@ fn double_click_beside_markup_selects_the_wrapped_word() {
 fn pasting_multiline_code_into_code_block_stays_in_one_node(cx: &mut TestAppContext) {
     cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
     let h = Harness::new(cx);
-    h.session.update(cx, |s, cx| {
+    let child = h.session.update(cx, |s, cx| {
         s.ws.tree.set_kind(h.a, flowie_core::BlockKind::Code);
-        s.ws.tree.set_text(h.a, "");
+        s.ws.tree.set_text(h.a, "x;");
+        s.ws.tree.set_note(h.a, "existing note");
+        let child = s.ws.tree.create_at(h.a, 0, "existing child");
         s.commit_structure(None, None, None, false, false, cx);
+        child
     });
     cx.run_until_parked();
     h.edit(cx, Target::Text(h.a), 0..0);
+    h.page.update(cx, |p, cx| p.replace_edit_text(0..0, "é = ", false, cx));
+    let start = "é = ".len();
+    h.edit(cx, Target::Text(h.a), start..start + 1);
 
-    let code = "fn main() {\n    println!(\"hello\");\n}\n";
-    let item = gpui::ClipboardItem::new_string(code.to_string());
+    let code = "{\r\n\t# comment  \r\n\r    - α\n}";
+    let item = gpui::ClipboardItem::new_string(format!("{code}\r\n"));
     h.page.update(cx, |p, cx| p.paste_clipboard_item(&item, cx));
+    let expected = "é = {\n\t# comment  \n\n    - α\n};";
+    let caret = expected.len() - 1;
+    let check = |cx: &mut TestAppContext, text: &str, offset: usize| {
+        h.page.read_with(cx, |p, cx| {
+            let tree = &h.session.read(cx).ws.tree;
+            assert_eq!(tree.children(h.zoomed), &[h.a, h.b]);
+            assert_eq!(tree.children(h.a), &[child]);
+            assert_eq!(tree.node(h.a).note, "existing note");
+            assert_eq!(tree.node(h.a).text, text);
+            assert_eq!(p.caret(), Some(flowie_core::Caret { node: h.a, offset }));
+        });
+    };
+    check(cx, expected, caret);
+    h.page.update(cx, |p, cx| p.replace_edit_text(caret..caret, "!", false, cx));
+    h.command(cx, "edit.undo");
+    check(cx, expected, caret);
+    h.command(cx, "edit.undo");
+    check(cx, "é = x;", start + 1);
+    h.command(cx, "edit.redo");
+    check(cx, expected, caret);
+}
 
+#[gpui::test]
+fn pasting_copied_outline_into_code_block_keeps_its_structure(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    let item = h.session.update(cx, |s, cx| {
+        s.ws.tree.set_kind(h.a, flowie_core::BlockKind::Code);
+        s.ws.tree.create_at(h.b, 0, "nested");
+        s.commit_structure(None, None, None, false, false, cx);
+        let items = s.ws.tree.to_items(&[h.b]);
+        gpui::ClipboardItem::new_string_with_json_metadata(flowie_core::io::to_markdown(&items), items)
+    });
+    cx.run_until_parked();
+    h.edit(cx, Target::Text(h.a), 0..0);
+    h.page.update(cx, |p, cx| p.paste_clipboard_item(&item, cx));
     h.session.read_with(cx, |s, _| {
-        assert_eq!(
-            s.ws.tree.children(h.zoomed),
-            &[h.a, h.b],
-            "BUG confirmed: pasting multiline code into a code block split it into {} nodes instead of keeping 1 code block node",
-            s.ws.tree.children(h.zoomed).len().saturating_sub(1)
-        );
-        assert_eq!(s.ws.tree.node(h.a).text, code.trim_end_matches('\n'));
+        let tree = &s.ws.tree;
+        let &[first, pasted, last] = tree.children(h.zoomed) else { panic!("expected one new sibling") };
+        assert_eq!((first, last), (h.a, h.b));
+        assert_eq!(tree.node(h.a).text, "héllo wörld");
+        assert_eq!(tree.node(pasted).text, "second");
+        assert_eq!(tree.node(tree.children(pasted)[0]).text, "nested");
     });
 }
 

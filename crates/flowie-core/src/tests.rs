@@ -45,22 +45,6 @@ fn indent_outdent() {
 }
 
 #[test]
-fn paste_code_lines_keeps_each_line_verbatim() {
-    let (mut t, [a, b, ..]) = sample();
-    t.set_kind(a, BlockKind::Code);
-    t.set_text(a, "let x = ();");
-    // Paste over "x" with lines that would parse as a heading and nested items.
-    let (row, caret) = t.paste_code_lines(a, 4..5, "y = {\r\n# not a heading\n    - nested\n}\n");
-    assert_eq!(texts(&t, ROOT), ["let y = {", "# not a heading", "    - nested", "} = ();", "b", "c"]);
-    assert!(t.children(ROOT)[..4].iter().all(|&id| t.node(id).kind == BlockKind::Code));
-    assert_eq!((t.node(row).text.as_str(), caret), ("} = ();", 1));
-    assert_eq!(t.children(ROOT)[4], b);
-    // A single line goes in place.
-    let (row, caret) = t.paste_code_lines(a, 0..0, "// ");
-    assert_eq!((row, caret, t.node(a).text.as_str()), (a, 3, "// let y = {"));
-}
-
-#[test]
 fn to_items_where_drops_rows_it_rejects() {
     let (t, [_a, b, _c, d]) = sample();
     let all = t.to_items(&[b]);
@@ -440,8 +424,11 @@ fn store_roundtrip() {
     let dir = std::env::temp_dir().join(format!("flowie-test-{}", std::process::id()));
     let path = dir.join("t.sqlite");
     let _ = std::fs::remove_file(&path);
-    let (mut t, [a, b, ..]) = sample();
+    let (mut t, [a, b, c, ..]) = sample();
+    t.set_kind(a, BlockKind::Code);
+    t.set_text(a, "{\n\tβ\n}");
     t.set_note(a, "note");
+    t.set_kind(c, BlockKind::Code);
     {
         let w = store::Writer::spawn(store::open(&path).unwrap());
         w.write(t.take_dirty());
@@ -453,8 +440,9 @@ fn store_roundtrip() {
     let conn = store::open(&path).unwrap();
     let (nodes, meta) = store::load(&conn).unwrap();
     let t2 = Tree::from_nodes(nodes);
-    assert_eq!(outline(&t2, ROOT), "a\nc");
-    assert_eq!(t2.node(a).note, "note");
+    assert_eq!(t2.children(ROOT), &[a, c]);
+    assert_eq!((t2.node(a).kind, t2.node(a).text.as_str(), t2.node(a).note.as_str()), (BlockKind::Code, "{\n\tβ\n}", "note"));
+    assert_eq!((t2.node(c).kind, t2.node(c).text.as_str()), (BlockKind::Code, "c"));
     assert!(meta.contains(&("zoom".to_string(), "0".to_string())));
     assert!(meta.contains(&("min_reader".to_string(), store::MIN_READER.to_string())));
     let _ = std::fs::remove_dir_all(dir);
@@ -582,29 +570,21 @@ fn main() {}
         kids,
         [
             (BlockKind::Paragraph, "Intro with ```inline``` code."),
-            (BlockKind::Code, "# comment, not a heading"),
-            (BlockKind::Code, "- not a list item"),
-            (BlockKind::Code, ""),
-            (BlockKind::Code, "def fib(n):"),
-            (BlockKind::Code, "    return n"),
+            (BlockKind::Code, "# comment, not a heading\n- not a list item\n\ndef fib(n):\n    return n"),
             (BlockKind::Paragraph, "After code."),
-            (BlockKind::Code, "# shell comment"),
-            (BlockKind::Code, "```"),
-            (BlockKind::Code, "still inside tilde fence"),
-            (BlockKind::Code, "```rust"),
-            (BlockKind::Code, "fn main() {}"),
-            (BlockKind::Code, "```"),
+            (BlockKind::Code, "# shell comment\n```\nstill inside tilde fence"),
+            (BlockKind::Code, "```rust\nfn main() {}\n```"),
             (BlockKind::Bullet, "step"),
             (BlockKind::Bullet, "next"),
         ]
     );
-    let step = &guide.children[13];
-    assert_eq!(step.children.iter().map(shape).collect::<Vec<_>>(), [(BlockKind::Code, "# run"), (BlockKind::Code, "  indented")]);
+    let step = &guide.children[5];
+    assert_eq!(step.children.iter().map(shape).collect::<Vec<_>>(), [(BlockKind::Code, "# run\n  indented")]);
 
-    // Unclosed fence at EOF flushes cleanly as code rows without panicking.
+    // An unclosed fence keeps the code through EOF.
     let unclosed = io::parse_text("# Notes\n\n```python\n# comment\n- item");
     assert_eq!(unclosed.len(), 1);
-    assert_eq!(unclosed[0].children.iter().map(shape).collect::<Vec<_>>(), [(BlockKind::Code, "# comment"), (BlockKind::Code, "- item")]);
+    assert_eq!(unclosed[0].children.iter().map(shape).collect::<Vec<_>>(), [(BlockKind::Code, "# comment\n- item")]);
     assert!(io::parse_text("```python").is_empty());
 
     // Markers and headings inside a fence do not turn plain indented text into Markdown.
@@ -613,12 +593,7 @@ fn main() {}
     assert_eq!(shape(&plain[0]), (BlockKind::Bullet, "parent"));
     assert_eq!(
         plain[0].children.iter().map(shape).collect::<Vec<_>>(),
-        [
-            (BlockKind::Bullet, "child"),
-            (BlockKind::Code, "- not a marker"),
-            (BlockKind::Code, "# not a heading"),
-            (BlockKind::Bullet, "sibling"),
-        ]
+        [(BlockKind::Bullet, "child"), (BlockKind::Code, "- not a marker\n# not a heading"), (BlockKind::Bullet, "sibling"),]
     );
 }
 
@@ -630,11 +605,9 @@ fn markdown_export_fences_code_rows_and_reads_them_back() {
         bullet(
             "step",
             vec![
-                code("# run"),
-                code("  indented *not bold*"),
+                code("# run\n  indented *not bold*\n\t  \n\n```\necho ````\n"),
+                code("distinct adjacent row"),
                 code(""),
-                code("```"),
-                code("echo ````"),
                 bullet("after", vec![]),
                 code("second block"),
             ],

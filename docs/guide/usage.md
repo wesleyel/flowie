@@ -49,6 +49,8 @@ Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys
 | ⌘⌥⌫ (Ctrl+Shift+Delete on Windows and Linux) | Trash |
 | ⌘, | Settings |
 
+While editing the body of a code bullet, pasting a plain-text snippet keeps its indentation and internal line breaks in that bullet. Use Shift-Enter to add another line, or Enter to split the bullet. Copying and pasting whole outline bullets keeps their structure.
+
 ## Import, export and Trash
 
 The File menu exports OPML, Markdown or plain text (the selection or the whole page) and opens the Trash, which keeps deleted bullets for 30 days.

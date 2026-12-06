@@ -20,11 +20,11 @@ use crate::ui::theme::{ActiveTheme, Theme};
 /// whose full height the scrolling element can't know.
 pub trait ScrollModel {
     /// How far the content is scrolled, ≥ 0.
-    fn top(&self) -> Pixels;
-    /// How far it can scroll.
-    fn max(&self) -> Pixels;
+    fn top(&self) -> f64;
+    /// How far it can scroll. Document-space pixels can exceed the precision of GPUI's `Pixels`.
+    fn max(&self) -> f64;
     /// Scroll to `top` (clamped to 0…max by the caller).
-    fn set_top(&self, top: Pixels);
+    fn set_top(&self, top: f64);
     /// A thumb drag starts or ends.
     fn drag(&self, _on: bool) {}
 }
@@ -57,35 +57,35 @@ impl From<&ListState> for Source {
 
 impl Source {
     /// How far the content is scrolled, ≥ 0.
-    fn top(&self) -> Pixels {
+    fn top(&self) -> f64 {
         match self {
-            Source::Handle(h) => -h.offset().y,
-            Source::List(l) => -l.scroll_px_offset_for_scrollbar().y,
+            Source::Handle(h) => f64::from(-h.offset().y),
+            Source::List(l) => f64::from(-l.scroll_px_offset_for_scrollbar().y),
             Source::Model(m) => m.top(),
         }
     }
 
-    fn max(&self) -> Pixels {
+    fn max(&self) -> f64 {
         match self {
-            Source::Handle(h) => h.max_offset().y,
-            Source::List(l) => l.max_offset_for_scrollbar().y,
+            Source::Handle(h) => f64::from(h.max_offset().y),
+            Source::List(l) => f64::from(l.max_offset_for_scrollbar().y),
             Source::Model(m) => m.max(),
         }
     }
 
-    fn set_top(&self, top: Pixels) {
+    fn set_top(&self, top: f64) {
         let max = self.max();
-        let top = top.clamp(Pixels::ZERO, max);
+        let top = top.clamp(0., max);
         match self {
-            Source::Handle(h) => h.set_offset(point(h.offset().x, -top)),
+            Source::Handle(h) => h.set_offset(point(h.offset().x, px(-top as f32))),
             // A list knows only the heights of the rows it has drawn and estimates the
             // rest, and drawing the rows it scrolls to corrects the total. So the thumb's
             // place is kept as a fraction of the current total (not pixels of the total
             // when the drag began), and its ends are the page's ends: the end is laid out
             // back from the last row, so it is reached however tall the rows turn out.
-            Source::List(l) if top >= max - px(0.5) => l.scroll_to_end(),
-            Source::List(l) if top <= Pixels::ZERO => l.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: Pixels::ZERO }),
-            Source::List(l) => l.set_offset_from_scrollbar(point(Pixels::ZERO, -top)),
+            Source::List(l) if top == 0. => l.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: Pixels::ZERO }),
+            Source::List(l) if top == max => l.scroll_to_end(),
+            Source::List(l) => l.set_offset_from_scrollbar(point(Pixels::ZERO, px(-top as f32))),
             Source::Model(m) => m.set_top(top),
         }
     }
@@ -109,11 +109,23 @@ const FADE: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 struct State {
-    last_top: Option<Pixels>,
+    last_top: Option<f64>,
     shown_at: Option<Instant>,
     hovered: bool,
-    /// While dragging: where in the thumb it was grabbed.
-    grab: Option<Pixels>,
+    drag: Option<Drag>,
+}
+
+/// Owning the dragged source pairs freeze/thaw even if the element disappears (e.g. on zoom).
+struct Drag {
+    source: Source,
+    grab: Pixels,
+    last_pointer: Pixels,
+}
+
+impl Drop for Drag {
+    fn drop(&mut self) {
+        self.source.drag(false);
+    }
 }
 
 struct Frame {
@@ -121,7 +133,15 @@ struct Frame {
     /// Thumb top and height, relative to the strip; `None` when nothing overflows.
     thumb: Option<(Pixels, Pixels)>,
     track: Pixels,
-    max: Pixels,
+    max: f64,
+}
+
+fn top_for_pointer(pointer: Pixels, grab: Pixels, track: Pixels, max: f64) -> f64 {
+    if track <= Pixels::ZERO {
+        return 0.;
+    }
+    let fraction = (f64::from(pointer) - f64::from(grab)) / f64::from(track);
+    max * fraction.clamp(0., 1.)
 }
 
 pub fn scrollbar(id: impl Into<ElementId>, source: impl Into<Source>, theme: Theme) -> impl IntoElement {
@@ -133,29 +153,30 @@ pub fn scrollbar(id: impl Into<ElementId>, source: impl Into<Source>, theme: The
             let state = window.use_keyed_state(id, cx, |_, _| State::default());
             let (top, max) = (src.top(), src.max());
             state.update(cx, |s, _| {
-                if s.last_top.is_some_and(|t| (t - top).abs() > px(0.5)) {
+                if s.last_top.is_some_and(|t| (t - top).abs() > 0.5) {
                     s.shown_at = Some(Instant::now());
                 }
                 s.last_top = Some(top);
             });
             let view = bounds.size.height;
-            if max <= px(0.5) || view <= px(2. * INSET + MIN_THUMB) {
+            if max <= 0.5 || view <= px(2. * INSET + MIN_THUMB) {
+                state.update(cx, |s, _| s.drag = None);
                 return Frame { state, thumb: None, track: Pixels::ZERO, max };
             }
             let room = view - px(2. * INSET);
-            let thumb_h = (room * (view / (view + max))).max(px(MIN_THUMB)).min(room);
+            let view = f64::from(view);
+            let thumb_h = px((f64::from(room) * view / (view + max)) as f32).max(px(MIN_THUMB)).min(room);
             let track = room - thumb_h;
-            let y = px(INSET) + track * (top / max).clamp(0., 1.);
+            let y = px(INSET) + px((f64::from(track) * (top / max).clamp(0., 1.)) as f32);
             Frame { state, thumb: Some((y, thumb_h)), track, max }
         },
         move |bounds, frame, window, cx| {
             let Some((y, thumb_h)) = frame.thumb else { return };
             let state = frame.state.clone();
-            let (hovered, grab, shown_at) = {
+            let (active, shown_at) = {
                 let s = state.read(cx);
-                (s.hovered, s.grab, s.shown_at)
+                (s.hovered || s.drag.is_some(), s.shown_at)
             };
-            let active = hovered || grab.is_some();
             let alpha = if active {
                 1.
             } else {
@@ -183,18 +204,13 @@ pub fn scrollbar(id: impl Into<ElementId>, source: impl Into<Source>, theme: The
                 window.paint_quad(fill(thumb, fg.opacity(a * alpha)).corner_radii(w / 2.));
             }
 
-            let (track, max, src) = (frame.track, frame.max, source.clone());
+            let (track, max) = (frame.track, frame.max);
             // Where the thumb would be grabbed for a pointer at `py`.
-            let top_for = move |py: Pixels, grab: Pixels| {
-                if track <= Pixels::ZERO {
-                    return Pixels::ZERO;
-                }
-                max * ((py - bounds.top() - px(INSET) - grab) / track)
-            };
+            let top_for = move |py: Pixels, grab: Pixels| top_for_pointer(py - bounds.top() - px(INSET), grab, track, max);
 
             let st = state.clone();
             let visible = alpha > 0.;
-            let s2 = src.clone();
+            let s2 = source.clone();
             window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left || !bounds.contains(&ev.position) {
                     return;
@@ -204,31 +220,44 @@ pub fn scrollbar(id: impl Into<ElementId>, source: impl Into<Source>, theme: The
                 }
                 let rel = ev.position.y - bounds.top();
                 // On the thumb: keep the grab point; on the track: center the thumb there.
-                let grab = if rel >= y && rel <= y + thumb_h { rel - y } else { thumb_h / 2. };
-                s2.drag(true);
-                s2.set_top(top_for(ev.position.y, grab));
-                st.update(cx, |s, _| s.grab = Some(grab));
+                let on_thumb = rel >= y && rel <= y + thumb_h;
+                let grab = if on_thumb { rel - y } else { thumb_h / 2. };
+                st.update(cx, |s, _| {
+                    s.drag = None;
+                    s2.drag(true);
+                    s.drag = Some(Drag { source: s2.clone(), grab, last_pointer: ev.position.y });
+                });
+                // Grabbing the thumb without moving must not round-trip through screen coordinates.
+                if !on_thumb {
+                    s2.set_top(top_for(ev.position.y, grab));
+                }
                 cx.stop_propagation();
                 window.refresh();
             });
             let st = state.clone();
-            let s2 = src.clone();
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
                 let over = bounds.contains(&ev.position);
-                let (was, grab) = {
-                    let s = st.read(cx);
-                    (s.hovered, s.grab)
-                };
-                if let Some(grab) = grab {
+                let was = st.read(cx).hovered;
+                if st.read(cx).drag.is_some() {
                     if ev.pressed_button == Some(MouseButton::Left) {
-                        s2.set_top(top_for(ev.position.y, grab));
+                        st.update(cx, |s, _| {
+                            if let Some(drag) = &mut s.drag {
+                                if ev.position.y != drag.last_pointer {
+                                    drag.last_pointer = ev.position.y;
+                                    drag.source.set_top(top_for(ev.position.y, drag.grab));
+                                }
+                            }
+                        });
                         window.refresh();
                         cx.stop_propagation();
                         return;
                     }
+                    // The mouse-up may have happened outside the window.
+                    st.update(cx, |s, _| s.drag = None);
+                    window.refresh();
                 }
                 if over != was {
                     st.update(cx, |s, _| {
@@ -241,15 +270,13 @@ pub fn scrollbar(id: impl Into<ElementId>, source: impl Into<Source>, theme: The
                     window.refresh();
                 }
             });
-            let s2 = src.clone();
             window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
                     return;
                 }
-                if state.read(cx).grab.is_some() {
-                    s2.drag(false);
+                if state.read(cx).drag.is_some() {
                     state.update(cx, |s, _| {
-                        s.grab = None;
+                        s.drag = None;
                         s.shown_at = Some(Instant::now());
                     });
                     cx.stop_propagation();
@@ -292,5 +319,73 @@ impl RenderOnce for ScrollArea {
         let mut base = div().relative().child(self.scroller).child(scrollbar(self.id, self.source, theme));
         base.style().refine(&self.style);
         base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[derive(Default)]
+    struct Model {
+        top: Cell<f64>,
+        grabbed: Cell<bool>,
+    }
+
+    impl ScrollModel for Model {
+        fn top(&self) -> f64 {
+            self.top.get()
+        }
+        fn max(&self) -> f64 {
+            32_000_000.25
+        }
+        fn set_top(&self, top: f64) {
+            self.top.set(top);
+        }
+        fn drag(&self, on: bool) {
+            self.grabbed.set(on);
+        }
+    }
+
+    struct View(Option<Rc<Model>>);
+    impl Render for View {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().relative().size_full().children(self.0.clone().map(|m| scrollbar("bar", m as Rc<dyn ScrollModel>, Theme::light())))
+        }
+    }
+
+    #[gpui::test]
+    fn dragging_a_long_document_preserves_the_grab_and_reaches_both_ends(cx: &mut gpui::TestAppContext) {
+        let model = Rc::new(Model::default());
+        let start = model.max() / 2. + 0.25;
+        model.set_top(start);
+        let (view, cx) = cx.add_window_view(|_, _| View(Some(model.clone())));
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+        let pointer = |y| point(px(796.), px(y));
+        cx.simulate_mouse_move(pointer(300.), None, Default::default());
+        cx.simulate_mouse_down(pointer(300.), MouseButton::Left, Default::default());
+        assert!(model.grabbed.get());
+        cx.simulate_mouse_move(pointer(300.), MouseButton::Left, Default::default());
+        assert_eq!(model.top(), start);
+        cx.simulate_mouse_move(pointer(600.), MouseButton::Left, Default::default());
+        assert_eq!(model.top(), model.max());
+        cx.simulate_mouse_move(pointer(0.), MouseButton::Left, Default::default());
+        assert_eq!(model.top(), 0.);
+        cx.simulate_mouse_up(pointer(0.), MouseButton::Left, Default::default());
+        assert!(!model.grabbed.get());
+
+        // Navigation can remove the scrollbar without delivering its mouse-up.
+        cx.simulate_mouse_move(pointer(12.), None, Default::default());
+        cx.simulate_mouse_down(pointer(12.), MouseButton::Left, Default::default());
+        assert!(model.grabbed.get());
+        view.update(cx, |v, cx| {
+            v.0 = None;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert!(!model.grabbed.get());
     }
 }

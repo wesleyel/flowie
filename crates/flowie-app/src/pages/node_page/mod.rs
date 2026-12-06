@@ -700,9 +700,15 @@ impl Render for NodePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick(cx);
         let theme = cx.theme();
-        self.wheel.step(&self.list);
-        self.watch_title_scroll(cx);
         self.update_heights(window, cx);
+        if self.wheel.running() {
+            if let Some(map) = self.heights.current_map(self.zoom) {
+                self.wheel.step(&self.list, &map);
+            } else {
+                self.wheel.stop();
+            }
+        }
+        self.watch_title_scroll(cx);
         let max_width = self.config.read(cx).config().content_width.max_px();
 
         let entity = cx.entity();
@@ -730,16 +736,19 @@ impl Render for NodePage {
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
                 window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture || e.delta.precise() || !hitbox.should_handle_scroll(window) {
+                    if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                         return;
                     }
                     let dy = e.delta.pixel_delta(px(20.)).y;
                     let taken = dy != Pixels::ZERO
                         && wheel_target.update(cx, |this, cx| {
-                            if !this.config.read(cx).config().smooth_scroll {
-                                return false;
+                            if !e.delta.precise() && this.config.read(cx).config().smooth_scroll {
+                                this.wheel.push(-dy);
+                            } else {
+                                this.wheel.stop();
+                                let Some(map) = this.heights.current_map(this.zoom) else { return false };
+                                heights::scroll_by(&map, &this.list, -dy);
                             }
-                            this.wheel.push(-dy);
                             this.popover.close();
                             cx.notify();
                             true

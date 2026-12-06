@@ -2,7 +2,7 @@
 //! hold still while the scrollbar is dragged, row cache keys, and word-wrap line counting. Pure
 //! numbers, no UI types, so the arithmetic is tested without GPUI.
 
-use std::collections::hash_map::DefaultHasher;
+use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::hash::{Hash, Hasher};
 
 use flowie_core::BlockKind;
@@ -98,7 +98,8 @@ pub enum ScrollTarget {
 pub struct HeightMap {
     pub sums: Fenwick,
     frozen: bool,
-    pending: Vec<(usize, f64)>,
+    // At most one measurement per item, even during a long drag.
+    pending: HashMap<usize, f64>,
 }
 
 impl HeightMap {
@@ -107,15 +108,51 @@ impl HeightMap {
         self.pending.clear();
     }
 
-    pub fn set(&mut self, i: usize, value: f64) {
-        if (self.sums.get(i) - value).abs() < 0.5 {
+    /// Replace a contiguous run of display items. Equal-length replacements only touch those
+    /// Fenwick entries. Otherwise rebuild the index, keeping untouched heights and any pending
+    /// measurements attached to their original items across the splice.
+    pub fn splice(&mut self, range: std::ops::Range<usize>, replacement: Vec<f64>) {
+        if range.len() == replacement.len() {
+            for (i, value) in range.zip(replacement) {
+                self.set(i, value);
+            }
             return;
         }
+        if !self.pending.is_empty() {
+            self.pending = self
+                .pending
+                .drain()
+                .filter_map(|(i, value)| {
+                    if i < range.start {
+                        Some((i, value))
+                    } else if i >= range.end {
+                        Some((range.start + replacement.len() + (i - range.end), value))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+        }
+        let mut values = std::mem::take(&mut self.sums.values);
+        values.splice(range, replacement);
+        self.sums = Fenwick::new(values);
+    }
+
+    pub fn set(&mut self, i: usize, value: f64) {
+        let changed = (self.sums.get(i) - value).abs() >= 0.5;
         if self.frozen {
-            self.pending.push((i, value));
-        } else {
+            if changed {
+                self.pending.insert(i, value);
+            } else {
+                self.pending.remove(&i);
+            }
+        } else if changed {
             self.sums.set(i, value);
         }
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
     }
 
     pub fn freeze(&mut self, on: bool) {
@@ -128,21 +165,24 @@ impl HeightMap {
     }
 
     /// Pixels above the viewport's top, given the list's top item and the offset into it.
-    pub fn scroll_px(&self, item_ix: usize, offset_in_item: f32) -> f32 {
-        (self.sums.prefix(item_ix) as f32 + offset_in_item).max(0.)
+    pub fn scroll_px(&self, item_ix: usize, offset_in_item: f32) -> f64 {
+        (self.sums.prefix(item_ix) + f64::from(offset_in_item)).max(0.)
     }
 
-    pub fn max_scroll(&self, viewport_height: f32) -> f32 {
-        (self.sums.total() as f32 - viewport_height).max(0.)
+    pub fn max_scroll(&self, viewport_height: f64) -> f64 {
+        (self.sums.total() - viewport_height).max(0.)
     }
 
-    pub fn scroll_target(&self, viewport_height: f32, top_px: f32) -> ScrollTarget {
+    pub fn scroll_target(&self, viewport_height: f64, top_px: f64) -> ScrollTarget {
         let max = self.max_scroll(viewport_height);
         let top_px = top_px.clamp(0., max);
-        if max > 0. && top_px >= max - 0.5 {
+        if top_px == 0. {
+            return ScrollTarget::At { item_ix: 0, into: 0. };
+        }
+        if top_px == max {
             return ScrollTarget::End;
         }
-        let (item_ix, into) = self.sums.find(f64::from(top_px));
+        let (item_ix, into) = self.sums.find(top_px);
         ScrollTarget::At { item_ix, into: into as f32 }
     }
 }
@@ -262,10 +302,32 @@ mod tests {
         let mut m = HeightMap::default();
         m.reset(vec![10., 10., 10.]);
         m.freeze(true);
+        m.set(1, 40.);
         m.set(1, 50.);
+        m.set(2, 80.);
+        m.set(2, 10.);
         assert_eq!(m.sums.total(), 30.);
+        assert_eq!(m.pending.len(), 1);
         m.freeze(false);
         assert_eq!(m.sums.total(), 70.);
+    }
+
+    #[test]
+    fn splicing_frozen_rows_keeps_measurements_with_their_original_items() {
+        let mut m = HeightMap::default();
+        m.reset(vec![10., 20., 30., 40., 50.]);
+        m.freeze(true);
+        for i in 0..m.sums.len() {
+            m.set(i, m.sums.get(i) + 1.);
+        }
+        m.splice(1..3, vec![80.]);
+        assert_eq!(m.sums.values, [10., 80., 40., 50.]);
+        m.splice(1..1, vec![21., 31.]);
+        m.splice(4..5, vec![60.]);
+        assert_eq!(m.sums.values, [10., 21., 31., 80., 40., 50.]);
+        m.freeze(false);
+        assert_eq!(m.sums.values, [11., 21., 31., 80., 60., 51.]);
+        assert_eq!(m.sums.total(), 254.);
     }
 
     #[test]
@@ -300,6 +362,20 @@ mod tests {
         assert_eq!(m.sums.total(), 140.);
         m.freeze(false);
         assert_eq!(m.sums.total(), 100.);
+    }
+
+    #[test]
+    fn scroll_coordinates_retain_fractional_pixels_and_resolve_both_ends() {
+        let mut m = HeightMap::default();
+        m.reset(vec![0., 32_000_000., 27.5, 60.]);
+        let top = m.scroll_px(2, 12.25);
+        assert_eq!(top, 32_000_012.25);
+        assert_eq!(m.scroll_target(48., top), ScrollTarget::At { item_ix: 2, into: 12.25 });
+        assert_eq!(m.scroll_target(48., -1.), ScrollTarget::At { item_ix: 0, into: 0. });
+        let max = m.max_scroll(48.);
+        assert_eq!(max, 32_000_039.5);
+        assert_eq!(m.scroll_target(48., max + 1.), ScrollTarget::End);
+        assert_eq!(m.scroll_target(48., max - 0.25), ScrollTarget::At { item_ix: 3, into: 11.75 });
     }
 
     #[test]

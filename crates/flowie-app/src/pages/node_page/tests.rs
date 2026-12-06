@@ -476,32 +476,87 @@ fn wheel_scroll_near_bottom_of_large_outline_moves_same_distance_as_top(cx: &mut
     // Simulate zoom-in/zoom-out after initial layout so uniform height hints stay intact.
     list_state.reset_with_uniform_height(300_000, px(60.));
 
-    let mut run_wheel = |start_ix: usize, distance: f32, dt: f32| -> f32 {
+    let mut map = flowie_editor::heights::HeightMap::default();
+    map.reset(vec![60.; 300_000]);
+    let top = || {
+        let anchor = list_state.logical_scroll_top();
+        // Independent oracle, without GPUI's rounded absolute pixel coordinate.
+        anchor.item_ix as f64 * 60. + f64::from(anchor.offset_in_item)
+    };
+    let mut run_wheel = |start_ix: usize, distance: f32, dt: f32| -> f64 {
         view.update(cx, |v, cx| {
             v.0.scroll_to(ListOffset { item_ix: start_ix, offset_in_item: px(0.) });
             cx.notify();
         });
         cx.run_until_parked();
 
-        let before = f32::from(-list_state.scroll_px_offset_for_scrollbar().y);
+        let before = top();
         let mut wheel = super::navigation::WheelScroll::default();
         wheel.push(px(distance));
-        for _ in 0..60 {
+        for _ in 0..120 {
             if !wheel.running() {
                 break;
             }
-            wheel.step_dt(&list_state, dt);
+            wheel.step_dt(&list_state, &map, dt);
         }
-        let after = f32::from(-list_state.scroll_px_offset_for_scrollbar().y);
-        after - before
+        assert!(!wheel.running());
+        top() - before
     };
 
-    let moved_top = run_wheel(10, 60., 1. / 60.);
-    let moved_bottom = run_wheel(280_000, 60., 1. / 60.);
-    assert!(
-        (moved_bottom - moved_top).abs() < 2.0,
-        "BUG confirmed: 60px wheel scroll moved {moved_top}px near top (row 10) but only {moved_bottom}px near bottom (row 280000)"
-    );
+    for distance in [60., -61.25, 0.25] {
+        for start in [10, 280_000] {
+            let moved = run_wheel(start, distance, 1. / 120.);
+            assert!((moved - f64::from(distance)).abs() < 0.001, "row {start}: requested {distance}, moved {moved}");
+        }
+    }
+
+    // Resolving the end sentinel before layout must not swallow an immediate reversal.
+    list_state.scroll_to_end();
+    let max = map.max_scroll(f64::from(list_state.viewport_bounds().size.height));
+    assert!(super::heights::scroll_by(&map, &list_state, px(-0.25)));
+    assert_eq!(top(), max - 0.25);
+    assert!(!super::heights::scroll_by(&map, &list_state, px(0.5)));
+    assert_eq!(list_state.logical_scroll_top().item_ix, 300_000);
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(top(), max);
+}
+
+#[gpui::test]
+fn precise_and_unsmoothed_scrolling_apply_each_event_immediately(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    session.update(cx, |s, cx| {
+        for i in 0..100 {
+            s.ws.tree.create_at(ROOT, i, "row");
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let config = cx.new(|_| {
+        let mut config = AppConfig::default();
+        config.smooth_scroll = false;
+        ConfigStore::new(config)
+    });
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config.clone(), ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    page.update(cx, |p, cx| {
+        p.list.scroll_to(ListOffset { item_ix: 21, offset_in_item: px(1.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let top = |p: &NodePage| {
+        let at = p.list.logical_scroll_top();
+        p.heights.current_map(ROOT).unwrap().scroll_px(at.item_ix, at.offset_in_item.into())
+    };
+    for (delta, expected) in [(ScrollDelta::Pixels(point(px(0.), px(-0.25))), 0.25), (ScrollDelta::Lines(point(0., -1.)), 20.)] {
+        let before = page.read_with(cx, |p, _| top(p));
+        cx.simulate_event(ScrollEvent { position: point(px(400.), px(300.)), delta, ..Default::default() });
+        page.read_with(cx, |p, _| {
+            assert_eq!(top(p) - before, expected);
+            assert!(!p.wheel.running());
+        });
+    }
 }
 
 #[gpui::test]

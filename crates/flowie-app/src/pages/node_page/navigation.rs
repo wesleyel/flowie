@@ -1,6 +1,7 @@
 //! Zoom navigation, scroll restoration, live search bar, and smooth wheel scroll.
 
 use flowie_core::{NodeId, Query, ViewOptions, ROOT};
+use flowie_editor::heights::HeightMap;
 use gpui::{div, prelude::*, px, AnyElement, App, Context, ListState, Pixels, Window};
 
 use crate::components::IconButton;
@@ -62,17 +63,17 @@ impl WheelScroll {
         self.pending += distance;
     }
 
-    pub fn step(&mut self, list: &ListState) {
+    pub fn step(&mut self, list: &ListState, map: &HeightMap) {
         if !self.running() {
             return;
         }
         let now = Instant::now();
         let dt = self.last_frame.map_or(1. / 60., |t| now.duration_since(t).as_secs_f32()).min(0.05);
         self.last_frame = Some(now);
-        self.step_dt(list, dt);
+        self.step_dt(list, map, dt);
     }
 
-    pub(super) fn step_dt(&mut self, list: &ListState, dt: f32) {
+    pub(super) fn step_dt(&mut self, list: &ListState, map: &HeightMap, dt: f32) {
         if !self.running() {
             return;
         }
@@ -80,13 +81,10 @@ impl WheelScroll {
         if (self.pending - step).abs() < px(0.5) {
             step = self.pending;
         }
-        let top = -list.scroll_px_offset_for_scrollbar().y;
-        list.set_offset_from_scrollbar(gpui::point(Pixels::ZERO, -(top + step)));
-        let moved = -list.scroll_px_offset_for_scrollbar().y - top;
-        if (moved - step).abs() > px(0.5) {
-            self.pending = Pixels::ZERO;
-        } else {
+        if super::heights::scroll_by(map, list, step) {
             self.pending -= step;
+        } else {
+            self.stop();
         }
     }
 }

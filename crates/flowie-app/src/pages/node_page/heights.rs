@@ -1,6 +1,6 @@
 //! The outline's height map for virtualized list scrolling and scrollbar accuracy.
 
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -32,20 +32,34 @@ struct Cached {
     measured: Option<f64>,
 }
 
-fn scroll_px(map: &HeightMap, list: &ListState) -> f32 {
+fn scroll_px(map: &HeightMap, list: &ListState) -> f64 {
     let top = list.logical_scroll_top();
     map.scroll_px(top.item_ix, f32::from(top.offset_in_item))
 }
 
-fn max_scroll(map: &HeightMap, list: &ListState) -> f32 {
-    map.max_scroll(f32::from(list.viewport_bounds().size.height))
+fn max_scroll(map: &HeightMap, list: &ListState) -> f64 {
+    map.max_scroll(f64::from(list.viewport_bounds().size.height))
 }
 
-fn scroll_list_to(map: &HeightMap, list: &ListState, top_px: f32) {
-    match map.scroll_target(f32::from(list.viewport_bounds().size.height), top_px) {
+fn scroll_list_to(map: &HeightMap, list: &ListState, top_px: f64) {
+    match map.scroll_target(f64::from(list.viewport_bounds().size.height), top_px) {
         ScrollTarget::End => list.scroll_to_end(),
         ScrollTarget::At { item_ix, into } => list.scroll_to(ListOffset { item_ix, offset_in_item: px(into) }),
     }
+}
+
+/// Apply a real pixel delta to the current logical anchor. No absolute coordinate survives
+/// a frame: layout, a scrollbar jump or remeasurement can change the anchor. Returns false
+/// when movement should stop in this direction.
+pub(super) fn scroll_by(map: &HeightMap, list: &ListState, delta: Pixels) -> bool {
+    if map.is_frozen() || list.viewport_bounds().size.height <= Pixels::ZERO {
+        return false;
+    }
+    let max = max_scroll(map, list);
+    // scroll_to_end() uses a past-the-last-item sentinel until layout resolves it.
+    let target = scroll_px(map, list).min(max) + f64::from(delta);
+    scroll_list_to(map, list, target);
+    target > 0. && target < max
 }
 
 #[derive(Default)]
@@ -102,15 +116,16 @@ impl Heights {
         self.rows.get(&id).filter(|c| c.key.depth == depth).map(|c| c.measured.unwrap_or(c.predicted) as f32)
     }
 
-    pub(super) fn scroll_top(&self, list: &ListState, zoom: NodeId) -> Option<f32> {
+    pub(super) fn current_map(&self, zoom: NodeId) -> Option<Ref<'_, HeightMap>> {
         if self.dirty || self.zoom.is_none_or(|(z, _)| z != zoom) {
             return None;
         }
         let map = self.map.borrow();
-        if map.sums.is_empty() {
-            return None;
-        }
-        Some(scroll_px(&map, list))
+        (!map.sums.is_empty()).then_some(map)
+    }
+
+    pub(super) fn scroll_top(&self, list: &ListState, zoom: NodeId) -> Option<f32> {
+        self.current_map(zoom).map(|map| scroll_px(&map, list) as f32)
     }
 
     pub(super) fn viewport_height(list: &ListState) -> f32 {
@@ -140,7 +155,7 @@ impl Heights {
         if map.sums.is_empty() {
             return false;
         }
-        scroll_list_to(&map, list, top_px);
+        scroll_list_to(&map, list, f64::from(top_px));
         true
     }
 
@@ -155,16 +170,16 @@ struct MappedScroll {
 }
 
 impl crate::ui::scrollbar::ScrollModel for MappedScroll {
-    fn top(&self) -> Pixels {
-        px(scroll_px(&self.map.borrow(), &self.list))
+    fn top(&self) -> f64 {
+        scroll_px(&self.map.borrow(), &self.list)
     }
 
-    fn max(&self) -> Pixels {
-        px(max_scroll(&self.map.borrow(), &self.list))
+    fn max(&self) -> f64 {
+        max_scroll(&self.map.borrow(), &self.list)
     }
 
-    fn set_top(&self, top: Pixels) {
-        scroll_list_to(&self.map.borrow(), &self.list, f32::from(top));
+    fn set_top(&self, top: f64) {
+        scroll_list_to(&self.map.borrow(), &self.list, top);
     }
 
     fn drag(&self, on: bool) {

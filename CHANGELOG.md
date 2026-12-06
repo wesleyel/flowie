@@ -21,6 +21,8 @@ Homebrew cask follows the newest version, including candidates.
 - **Quick jump**: arrow keys stop at the ends of the results and keep the selected entry visible, including after resizing the window.
 - **Large outlines**: expanding or collapsing all levels is faster on pages with thousands of sibling bullets.
 - **Branch menus**: Expand all below and Collapse all below act on the selected branches. Other branches keep their fold state.
+- **Scrolling**: a wheel or trackpad movement covers the same distance deep in a long outline as it does near the top.
+- **Scrollbar**: the outline stays in place when you grab the thumb, and dragging to either end reaches the first or last row.
 
 ## [1.1.8] - 2026-12-04
 

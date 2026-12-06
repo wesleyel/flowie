@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Wrap a built binary into a minimal macOS .app bundle.
-# usage: scripts/bundle-macos.sh <binary> <AppName> <bundle.id> [outdir]
+# usage: scripts/release/bundle-macos.sh <binary> <AppName> <bundle.id> [outdir]
 set -euo pipefail
 BIN="$1"; NAME="$2"; BID="$3"; OUT="${4:-build}"
 APP="$OUT/$NAME.app"

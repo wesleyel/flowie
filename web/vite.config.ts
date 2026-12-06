@@ -1,4 +1,4 @@
-// Builds the browser version: flowie-app compiled to wasm (web/pkg, from scripts/build-web.sh)
+// Builds the browser version: flowie-app compiled to wasm (web/pkg, from scripts/release/build-web.sh)
 // and its Vite canvas/OPFS/PWA shell into web/dist, which `flowie-server serve --web web/dist`
 // serves. `npm run dev` serves the sources and proxies /v1/ to FLOWIE_SERVER (default
 // http://127.0.0.1:8787).

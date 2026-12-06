@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Package a built Linux binary as a tar.gz and an AppImage.
-# usage: scripts/bundle-linux.sh <binary> [outdir]
+# usage: scripts/release/bundle-linux.sh <binary> [outdir]
 #
 # The tar.gz holds an install prefix (bin/, share/): extract it into ~/.local with
 # `tar -xzf Flowie-*.tar.gz -C ~/.local --strip-components=1`. The AppImage runs as is.
@@ -21,7 +21,7 @@ ARCH="${ARCH:-$(uname -m)}"
 VERSION="${FLOWIE_VERSION:-$(cargo metadata --no-deps --format-version 1 \
   | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="flowie-app"))')}"
 NAME="Flowie-$VERSION-linux-$ARCH"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
 [ -x "$BIN" ] || { echo "bundle-linux: $BIN is not an executable" >&2; exit 1; }
 mkdir -p "$OUT"

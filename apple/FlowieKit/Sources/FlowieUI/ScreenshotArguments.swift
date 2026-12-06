@@ -1,7 +1,7 @@
 #if DEBUG && canImport(UIKit)
 import Foundation
 
-/// Debug builds only: the states of the App Store screenshots (scripts/ios-screenshots.py), set
+/// Debug builds only: the states of the App Store screenshots (scripts/screenshots/ios.py), set
 /// by launch arguments. The page to open is the launch rule's (`LaunchMemory`), whose keys are
 /// given as arguments too (`-launch.tab home -launch.path '(id1,id2)' …`); on top of that:
 ///

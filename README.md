@@ -89,7 +89,7 @@ cargo run -p flowie-app
 
 ## Fast with big outlines
 
-Measured on an Apple M4 with Bike's *Moby-Dick* outline imported five times, 13,505 bullets ([benchmark](crates/flowie-core/benches/large_outline.rs): `scripts/fetch-bench-data.sh`, then `cargo bench -p flowie-core --bench large_outline`):
+Measured on an Apple M4 with Bike's *Moby-Dick* outline imported five times, 13,505 bullets ([benchmark](crates/flowie-core/benches/large_outline.rs): `python3 scripts/bench/fetch.py moby-dick`, then `cargo bench -p flowie-core --bench large_outline`):
 
 | Benchmark | Result |
 |---|---:|

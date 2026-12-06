@@ -3,7 +3,7 @@
 //! reports in https://github.com/wesleyel/flowie/discussions/7 (#16–#19).
 //!
 //! ```text
-//! scripts/fetch-bench-data.sh                                 # optional: the real moby_dick.opml
+//! python3 scripts/bench/fetch.py moby-dick                  # optional: the real moby_dick.opml
 //! cargo bench -p flowie-core --bench large_outline            # the novel ×5, as in the report
 //! FLOWIE_BENCH_SCALE=20 cargo bench -p flowie-core --bench large_outline
 //! ```
@@ -14,66 +14,17 @@
 //! No benchmark framework: each step runs once on a fresh tree, timed with `Instant`, and a
 //! counting global allocator reports the heap that stays live after it.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
-
+use flowie_bench_support::{format_mb as mb, live_bytes as live, CountingAllocator, Report, Words};
 use flowie_core::{flatten, io, store, BlockKind, History, HistoryKind, Item, Tree, ViewOptions, ROOT};
 
-struct Counting;
-
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let p = unsafe { System.alloc(layout) };
-        if !p.is_null() {
-            LIVE.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        p
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) };
-        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let p = unsafe { System.realloc(ptr, layout, new_size) };
-        if !p.is_null() {
-            LIVE.fetch_add(new_size, Ordering::Relaxed);
-            LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-        }
-        p
-    }
-}
-
 #[global_allocator]
-static ALLOC: Counting = Counting;
+static ALLOC: CountingAllocator = CountingAllocator::new();
 
-fn live() -> usize {
-    LIVE.load(Ordering::Relaxed)
-}
-
-fn mb(bytes: usize) -> String {
-    format!("{:.1} MB", bytes as f64 / 1e6)
-}
-
-/// Deterministic filler text: words from a small vocabulary, picked by a xorshift generator.
-struct Words(u64);
-
-impl Words {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    fn sentence(&mut self, words: usize) -> String {
-        const VOCAB: [&str; 16] = [
-            "whale", "sea", "ship", "captain", "harpoon", "voyage", "the", "and", "of", "deep", "white", "crew", "storm", "oil", "wind",
-            "sail",
-        ];
-        (0..words).map(|_| VOCAB[(self.next() % 16) as usize]).collect::<Vec<_>>().join(" ")
-    }
+fn sentence(words: &mut Words, count: usize) -> String {
+    const VOCAB: [&str; 16] = [
+        "whale", "sea", "ship", "captain", "harpoon", "voyage", "the", "and", "of", "deep", "white", "crew", "storm", "oil", "wind", "sail",
+    ];
+    words.pick(&VOCAB, count, " ")
 }
 
 /// One novel-sized outline (about the size of Bike's MobyDick.opml): 135 chapters, each a
@@ -83,7 +34,7 @@ fn novel(words: &mut Words) -> Item {
         .map(|c| Item {
             text: format!("Chapter {c}"),
             kind: BlockKind::H2,
-            children: (0..20).map(|_| Item { text: words.sentence(70), kind: BlockKind::Paragraph, ..Default::default() }).collect(),
+            children: (0..20).map(|_| Item { text: sentence(words, 70), kind: BlockKind::Paragraph, ..Default::default() }).collect(),
             ..Default::default()
         })
         .collect();
@@ -95,42 +46,21 @@ fn novel(words: &mut Words) -> Item {
 fn wiki_markdown(words: &mut Words, articles: usize) -> String {
     let mut md = String::new();
     for a in 0..articles {
-        md.push_str(&format!("# Article {a}\n\n{}\n\n", words.sentence(60)));
+        md.push_str(&format!("# Article {a}\n\n{}\n\n", sentence(words, 60)));
         for s in 0..4 {
-            md.push_str(&format!("## Section {s}\n\n{}\n\n{}\n\n", words.sentence(80), words.sentence(80)));
-            md.push_str(&format!("### Part\n\n{}\n\n#### Detail\n\n{}\n\n", words.sentence(50), words.sentence(50)));
-            md.push_str(&format!("- {}\n- {}\n\n", words.sentence(8), words.sentence(8)));
+            md.push_str(&format!("## Section {s}\n\n{}\n\n{}\n\n", sentence(words, 80), sentence(words, 80)));
+            md.push_str(&format!("### Part\n\n{}\n\n#### Detail\n\n{}\n\n", sentence(words, 50), sentence(words, 50)));
+            md.push_str(&format!("- {}\n- {}\n\n", sentence(words, 8), sentence(words, 8)));
         }
     }
     md
 }
 
-struct Report(Vec<(String, Duration, String)>);
-
-impl Report {
-    fn step<T>(&mut self, name: &str, f: impl FnOnce() -> T) -> T {
-        let start = Instant::now();
-        let out = f();
-        self.0.push((name.to_string(), start.elapsed(), mb(live())));
-        out
-    }
-    fn note(&mut self, name: &str, value: String) {
-        self.0.push((name.to_string(), Duration::ZERO, value));
-    }
-    fn print(&self) {
-        println!("| step | time | live heap / value |\n|---|---:|---:|");
-        for (name, time, value) in &self.0 {
-            let time = if time.is_zero() { String::new() } else { format!("{:.1} ms", time.as_secs_f64() * 1e3) };
-            println!("| {name} | {time} | {value} |");
-        }
-    }
-}
-
 fn main() {
     // `cargo test --benches` runs this with --bench too; keep that run small.
     let scale: usize = std::env::var("FLOWIE_BENCH_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
-    let mut words = Words(0x9E37_79B9_7F4A_7C15);
-    let mut r = Report(Vec::new());
+    let mut words = Words::new(0x9E37_79B9_7F4A_7C15);
+    let mut r = Report::new();
     let base = live();
     r.note("baseline", mb(base));
 

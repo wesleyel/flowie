@@ -1,4 +1,4 @@
-// The installed app's icons, drawn at build time from the same shapes as scripts/make-icon.swift
+// The installed app's icons, drawn at build time from the same shapes as scripts/assets/make-icon.swift
 // (three outline rows on a blue-to-violet gradient), so they stay sharp at any size without an
 // image library: each shape is a signed distance, antialiased by its pixel coverage, and the
 // result is written as PNG with node:zlib. Written to public/icons/ (git-ignored).

@@ -1,4 +1,4 @@
-//! Real Markdown fixtures for the repeated-process benchmark in scripts/bench-wikipedia.py.
+//! Real Markdown fixtures for the repeated-process benchmark in scripts/bench/wikipedia.py.
 
 use std::error::Error;
 use std::ffi::OsStr;

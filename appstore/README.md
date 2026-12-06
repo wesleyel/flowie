@@ -8,12 +8,12 @@ appstore/
   fastlane/            Appfile, Deliverfile, Fastfile (lanes), .env (git-ignored)
     macos/             the Mac listing
       metadata/        listing text per locale, categories, copyright, review notes
-      screenshots-source/  2400×1500 app captures per locale (scripts/screenshots.py)
-      screenshots/     2880×1800 framed screenshots per locale (scripts/appstore-screenshots.py)
+      screenshots-source/  2400×1500 app captures per locale (scripts/screenshots/macos.py)
+      screenshots/     2880×1800 framed screenshots per locale (scripts/screenshots/macos_frame.py)
     ios/               the iPhone and iPad listing (same App Store record: Universal Purchase)
       metadata/        its own description, keywords, promotional text, release notes and review
                        notes; everything both listings share is a symlink into macos/metadata/
-      screenshots-source/  full-resolution Simulator captures (scripts/ios-screenshots.py)
+      screenshots-source/  full-resolution Simulator captures (scripts/screenshots/ios.py)
       screenshots/     framed iPhone 6.9" portrait and iPad 13" landscape PNGs for upload
   macos/               sandbox entitlements, privacy manifest, cargo-about notices
                        (+ embedded.provisionprofile, git-ignored)
@@ -32,7 +32,7 @@ create them, and fastlane skips them.
 
 ## What the build does
 
-`scripts/package-appstore.sh` produces `build/appstore/Flowie-<version>-<build>.pkg`:
+`scripts/release/package-appstore.sh` produces `build/appstore/Flowie-<version>-<build>.pkg`:
 
 - Universal binary (arm64 + x86_64), built in its own target dir `target/appstore`.
 - Info.plist: version from `Cargo.toml`, build number = git commit count
@@ -50,17 +50,17 @@ create them, and fastlane skips them.
   built-in themes' palettes).
   Their licenses (MIT, Apache-2.0, BSD, ISC, OFL…) require shipping these
   notices with the binary; the file isn't shown anywhere in the UI. The iOS app
-  ships the same notices for flowie-ffi (`scripts/package-ios.sh`) and shows them in
+  ships the same notices for flowie-ffi (`scripts/release/package-ios.sh`) and shows them in
   Settings → About → Open-Source Notices.
 - Signed with your **Apple Distribution** identity and the provisioning profile,
   then wrapped in a `.pkg` signed with **3rd Party Mac Developer Installer**.
 
-`scripts/package-appstore.sh --local` makes the same app, sandboxed and ad-hoc
+`scripts/release/package-appstore.sh --local` makes the same app, sandboxed and ad-hoc
 signed, for testing on this Mac (no profile needed). Use another bundle id so
 the test container doesn't mix with the real one:
 
 ```bash
-FLOWIE_BUNDLE_ID=dev.flowie.sandboxtest scripts/package-appstore.sh --local
+FLOWIE_BUNDLE_ID=dev.flowie.sandboxtest scripts/release/package-appstore.sh --local
 ```
 
 ## Sandbox behaviour (tested)
@@ -83,26 +83,26 @@ cp ~/Library/Application\ Support/Flowie/flowie.sqlite* ~/Library/Application\ S
 
 ## Screenshots
 
-Ten shots per language, in two steps. `scripts/screenshots.py` retakes the app captures
+Ten shots per language, in two steps. `scripts/screenshots/macos.py` retakes the app captures
 from the current code: 2400×1500 PNGs in `fastlane/macos/screenshots-source/<locale>/` and the
 website's 1600×1000 JPEGs in `website/images/`. It builds Flowie with the `screenshots`
 feature (into `target/screenshots`), runs it on a throwaway database with a 1200×750
 window, fills it with demo pages through the agent socket and captures each state with
 `screencapture`. The demo text and the list of shots are at the top of the script.
-`scripts/appstore-screenshots.py` then frames each capture under its headline as the
+`scripts/screenshots/macos_frame.py` then frames each capture under its headline as the
 2880×1800 App Store screenshots in `fastlane/macos/screenshots/<locale>/`; the headlines are at
 the top of that script.
 
 ```bash
-scripts/screenshots.py
+scripts/screenshots/macos.py
 ```
 
 ```bash
-scripts/screenshots.py --locale zh-Hans --only 03 focus
+scripts/screenshots/macos.py --locale zh-Hans --only 03 focus
 ```
 
 ```bash
-scripts/appstore-screenshots.py
+scripts/screenshots/macos_frame.py
 ```
 
 It needs a Retina display and Screen Recording permission for the terminal, and the
@@ -114,13 +114,13 @@ Home, Today, a bullet opened as a page (two pages on iPad), tag search and quick
 From the repository root, run one of these commands on macOS:
 
 ```bash
-scripts/ios-screenshots.py
-scripts/ios-screenshots.py --frame-only
+scripts/screenshots/ios.py
+scripts/screenshots/ios.py --frame-only
 ```
 
 The first command takes fresh captures in the Simulator, updates the website’s four unframed
 Home images and frames the store set. The second reads the saved captures. Both accept
-`--device`, `--locale` and `--only`. Edit the headlines in `scripts/ios_store_artwork.py`.
+`--device`, `--locale` and `--only`. Edit the headlines in `scripts/screenshots/ios_artwork.py`.
 The upload directory is `fastlane/ios/screenshots/<locale>/`. [Simulator setup](../docs/dev/building.md#ios-in-development)
 
 ## iOS submission checklist
@@ -158,7 +158,7 @@ before running either platform’s metadata lane.
 | `fastlane mac screenshots` | Make the remote screenshots match `macos/screenshots/<locale>/` (2880×1800) |
 | `fastlane mac pricing` | US$4.99, other storefronts equalized by Apple; every storefront except mainland China |
 | `fastlane mac check` | precheck the listing (placeholder text, broken URLs, …) |
-| `fastlane mac build` | `scripts/package-appstore.sh` on a clean tree → `build/appstore/Flowie-<version>-<build>.pkg` |
+| `fastlane mac build` | `scripts/release/package-appstore.sh` on a clean tree → `build/appstore/Flowie-<version>-<build>.pkg` |
 | `fastlane mac upload` | Upload the newest pkg with the App Store Connect Build Upload API (no Xcode or Transporter) |
 | `fastlane ios metadata` | Push `ios/metadata/` (the iPhone and iPad listing; the shared fields are the same files as the Mac's) |
 | `fastlane ios screenshots` | Make the remote iPhone and iPad screenshots match `ios/screenshots/<locale>/` |
@@ -166,7 +166,7 @@ before running either platform’s metadata lane.
 | `fastlane mac beta` | build + upload, then wait until TestFlight's Internal group (all builds) can install it |
 | `fastlane mac cancel` | Withdraw the submission waiting for review, to fix the version and submit again |
 | `fastlane ios check` | precheck the iPhone and iPad listing |
-| `fastlane ios submit` | Attach the newest `build/ios/appstore/Flowie-<version>-<build>.ipa` build (uploaded with `scripts/package-ios.sh --upload`) to the iOS version and submit it for review; the same version checks as `mac submit`, released automatically once approved |
+| `fastlane ios submit` | Attach the newest `build/ios/appstore/Flowie-<version>-<build>.ipa` build (uploaded with `scripts/release/package-ios.sh --upload`) to the iOS version and submit it for review; the same version checks as `mac submit`, released automatically once approved |
 | `fastlane ios cancel` | Withdraw the iOS submission waiting for review |
 
 ## Releasing a new version

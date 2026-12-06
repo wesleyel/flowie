@@ -3,7 +3,7 @@
 # build/ios/FlowieFFI.xcframework, then generate its Swift bindings into apple/FlowieKit
 # (FlowieFFI and its C module). The iOS app (apple/FlowieApp) links both. Needs Xcode.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 targets="aarch64-apple-ios aarch64-apple-ios-sim"
 # rusqlite's bundled SQLite and the Rust code target the app's minimum iOS.
 export IPHONEOS_DEPLOYMENT_TARGET=26.0
@@ -20,16 +20,5 @@ xcodebuild -create-xcframework \
     -library target/aarch64-apple-ios-sim/release/libflowie_ffi.a \
     -output "$out/FlowieFFI.xcframework"
 
-pkg=apple/FlowieKit
-gen="$out/bindings"
-rm -rf "$gen" && mkdir -p "$gen"
-cargo run -q -p flowie-ffi --features bindgen --bin uniffi-bindgen --locked -- \
-    generate --library target/aarch64-apple-ios-sim/release/libflowie_ffi.a --language swift --out-dir "$gen"
-mkdir -p "$pkg/Sources/FlowieFFI" "$pkg/Sources/flowie_ffiFFI/include"
-# UniFFI writes one binding per crate with exported types: the facade's (flowie-doc) and
-# flowie-ffi's. Both go into FlowieFFI, their C modules into one module map.
-cp "$gen/flowie_doc.swift" "$gen/flowie_ffi.swift" "$pkg/Sources/FlowieFFI/"
-cp "$gen/flowie_docFFI.h" "$gen/flowie_ffiFFI.h" "$pkg/Sources/flowie_ffiFFI/include/"
-for module in flowie_docFFI flowie_ffiFFI; do cat "$gen/$module.modulemap"; echo; done \
-    >"$pkg/Sources/flowie_ffiFFI/include/module.modulemap"
+scripts/apple/gen-ffi.sh target/aarch64-apple-ios-sim/release/libflowie_ffi.a "$out/bindings" --install-kit
 echo "Built $out/FlowieFFI.xcframework"

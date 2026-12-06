@@ -4,7 +4,7 @@
 # llvm-tools (SQLite's C code is archived with llvm-ar; the system ar can't index wasm). The
 # wasm-bindgen test runner matching Cargo.lock is installed under target/ when missing.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
 tools="$PWD/target/wasm-tools/$version"
 if [ ! -x "$tools/bin/wasm-bindgen-test-runner" ]; then

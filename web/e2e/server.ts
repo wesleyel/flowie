@@ -29,7 +29,7 @@ const TYPES: Record<string, string> = {
 };
 
 export default async function setup(): Promise<() => Promise<void>> {
-  if (!existsSync(join(dist, "index.html"))) throw new Error("build the browser version first: scripts/build-web.sh");
+  if (!existsSync(join(dist, "index.html"))) throw new Error("build the browser version first: scripts/release/build-web.sh");
   const bin = process.env.FLOWIE_SERVER_BIN ?? join(root, "target/debug/flowie-server");
   if (!process.env.FLOWIE_SERVER_BIN) execFileSync("cargo", ["build", "-p", "flowie-server", "--locked"], { cwd: root, stdio: "inherit" });
   const dir = mkdtempSync(join(tmpdir(), "flowie-e2e-"));

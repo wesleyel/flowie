@@ -1,7 +1,7 @@
 // Checks what can be checked without iCloud: a Flowie record makes a CKRecord and comes back
 // the same, so does an image file as a `Blob`, the system fields of a saved one restore its id, the outline answers CloudKit's
 // saves and conflicts through its host, and a build without the iCloud entitlements says so
-// instead of touching CloudKit. Run by scripts/apple-package-check.sh.
+// instead of touching CloudKit. Run by scripts/apple/package-check.sh.
 import CloudKit
 import CryptoKit
 import FlowieCloudKit

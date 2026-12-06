@@ -13,12 +13,12 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | `flowie-server` | Self-hosted sync server (axum + SQLite); can also serve `web/dist`. |
 | `flowie-ffi` | UniFFI bindings for the Apple apps. |
 | `flowie-cloudkit` | iCloud sync on macOS (Swift built by `build.rs`); see [iCloud Sync Internals](icloud.md). |
-| `flowie-wasm` | The first browser client's core; the app no longer uses it, but CI still runs its tests (`scripts/wasm-check.sh`). |
+| `flowie-wasm` | The first browser client's core; the app no longer uses it, but CI still runs its tests (`scripts/ci/wasm-check.sh`). |
 | `flowie-math` | KaTeX-compatible math layout (RaTeX) and its GPUI element. |
 | `flowie-ui` | The app's bottom layers (GPUI): `i18n` (`t!`, `locales/`), `platform`, `command_schema`, `image`, `ui`, `text`, `components`, `config`. A crate of its own so editing the layers above doesn't recompile it, and so it can't import them. |
 | `flowie-services` | The app's service layer (GPUI): `DocumentSession`, `FileService` and the sync runtime. Builds on `flowie-ui` and knows nothing of commands, pages or the shell. |
 | `flowie-app` | The GPUI app for desktop and browser (binary `flowie`, also `flowie mcp`), on top of `flowie-ui` and `flowie-services`. |
-| `third_party/gpui-pre-*` | Patched GPUI backends (macOS without private APIs, for the App Store; web). Keep the patches when bumping `gpui-kit`; `scripts/check-gpui-patches.sh --check` diffs them against their crates.io sources. |
+| `third_party/gpui-pre-*` | Patched GPUI backends (macOS without private APIs, for the App Store; web). Keep the patches when bumping `gpui-kit`; `scripts/ci/check-gpui-patches.sh --check` diffs them against their crates.io sources. |
 
 ## `flowie-ui/src`, `flowie-services/src` and `flowie-app/src`
 
@@ -60,7 +60,7 @@ Per-target code sits behind one `#[cfg]` at module level: the parent declares `#
 
 - `apple/`: `FlowieKit` (Swift package: CloudKit, iOS UI, share inbox) and `FlowieApp` (the iOS app, built with Tuist).
 - `web/`: Vite shell that runs `flowie-app` on a `<canvas>` via `gpui_web`, with an OPFS storage worker, a PWA service worker and Playwright tests.
-- `scripts/`: build, packaging and check scripts.
+- `scripts/`: build, packaging, benchmark, screenshot and check scripts (`ci/`, `release/`, `apple/`, `bench/`, `screenshots/`, `assets/`).
 - `appstore/`: App Store metadata and packaging config.
 - `website/`: the GitHub Pages site.
 - `wiki/`: local clone of the todo wiki, never committed ([Todo Wiki](wiki.md)).

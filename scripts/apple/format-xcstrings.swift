@@ -2,7 +2,7 @@
 // Foundation's pretty-printed JSON with sorted keys, and every string marked
 // `"extractionState" : "manual"` (strings are added by hand; Xcode marks strings it can't find in
 // the app's own sources, such as FlowieKit's, "stale" otherwise). Run it after editing the catalog.
-// usage: swift scripts/format-xcstrings.swift [--check] [catalog.xcstrings]
+// usage: swift scripts/apple/format-xcstrings.swift [--check] [catalog.xcstrings]
 //        (default: apple/FlowieApp/Resources/Localizable.xcstrings; --check only reports, exit 1
 //        if the file would change)
 import Foundation
@@ -31,7 +31,7 @@ let formatted = try JSONSerialization.data(
 
 if formatted == original { exit(0) }
 if check {
-    FileHandle.standardError.write(Data("\(path) isn't in Xcode's format; run swift scripts/format-xcstrings.swift\n".utf8))
+    FileHandle.standardError.write(Data("\(path) isn't in Xcode's format; run swift scripts/apple/format-xcstrings.swift\n".utf8))
     exit(1)
 }
 try formatted.write(to: url)

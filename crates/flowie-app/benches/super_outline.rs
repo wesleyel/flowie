@@ -16,90 +16,46 @@
 #[path = "wikipedia/fixture.rs"]
 mod fixture;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use flowie_app::config::{AppConfig, ConfigStore};
 use flowie_app::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
 use flowie_app::pages::node_page::{NodePage, Target};
 use flowie_app::services::session::DocumentSession;
+use flowie_bench_support::{format_mb as mb, CountingAllocator, Report, Words};
 use flowie_core::{images::ImageDir, store, BlockKind, Item, NodeId, Tree, ROOT};
 use flowie_doc::{find, Workspace};
 use gpui::{px, size, AppContext as _, Entity, TestAppContext, TestDispatcher, WindowBounds, WindowOptions};
 
-struct Counting;
-
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let p = unsafe { System.alloc(layout) };
-        if !p.is_null() {
-            LIVE.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        p
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) };
-        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let p = unsafe { System.realloc(ptr, layout, new_size) };
-        if !p.is_null() {
-            LIVE.fetch_add(new_size, Ordering::Relaxed);
-            LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-        }
-        p
-    }
-}
-
 #[global_allocator]
-static ALLOC: Counting = Counting;
+static ALLOC: CountingAllocator = CountingAllocator::new();
 
-fn live() -> usize {
-    LIVE.load(Ordering::Relaxed)
+fn en_words(w: &mut Words, count: usize) -> String {
+    const VOCAB: [&str; 16] = [
+        "whale", "ocean", "history", "article", "section", "theory", "system", "outline", "bridge", "signal", "memory", "layout", "index",
+        "vector", "branch", "search",
+    ];
+    w.pick(&VOCAB, count, " ")
 }
 
-fn mb(bytes: usize) -> String {
-    format!("{:.1} MB", bytes as f64 / 1e6)
-}
-
-struct Words(u64);
-
-impl Words {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    fn en(&mut self, count: usize) -> String {
-        const VOCAB: [&str; 16] = [
-            "whale", "ocean", "history", "article", "section", "theory", "system", "outline", "bridge", "signal", "memory", "layout",
-            "index", "vector", "branch", "search",
-        ];
-        (0..count).map(|_| VOCAB[(self.next() % 16) as usize]).collect::<Vec<_>>().join(" ")
-    }
-    fn cjk(&mut self, count: usize) -> String {
-        const VOCAB: [&str; 12] = ["另外", "维基百科", "大纲", "性能", "测试", "节点", "搜索", "结构", "缓存", "算法", "索引", "渲染"];
-        (0..count).map(|_| VOCAB[(self.next() % 12) as usize]).collect::<String>()
-    }
+fn cjk_words(w: &mut Words, count: usize) -> String {
+    const VOCAB: [&str; 12] = ["另外", "维基百科", "大纲", "性能", "测试", "节点", "搜索", "结构", "缓存", "算法", "索引", "渲染"];
+    w.pick(&VOCAB, count, "")
 }
 
 /// Builds `1 + articles * 13` nodes: `Wikipedia` with `articles` children, each having 2 sections
 /// and 10 paragraphs/bullets (~247,001 nodes when `articles = 19_000`).
 fn build_wikipedia_items(articles: usize) -> Item {
-    let mut w = Words(0x9E37_79B9_7F4A_7C15);
+    let mut w = Words::new(0x9E37_79B9_7F4A_7C15);
     let children = (0..articles)
         .map(|a| {
-            let lead = if a % 2 == 0 { w.en(24) } else { w.cjk(18) };
+            let lead = if a % 2 == 0 { en_words(&mut w, 24) } else { cjk_words(&mut w, 18) };
             let sec1 = Item {
                 text: format!("Section {a}.1"),
                 kind: BlockKind::H2,
                 children: (0..4)
                     .map(|k| Item {
-                        text: if (a + k) % 3 == 0 { w.cjk(22) } else { w.en(28) },
+                        text: if (a + k) % 3 == 0 { cjk_words(&mut w, 22) } else { en_words(&mut w, 28) },
                         kind: BlockKind::Paragraph,
                         ..Default::default()
                     })
@@ -110,7 +66,11 @@ fn build_wikipedia_items(articles: usize) -> Item {
                 text: format!("Section {a}.2"),
                 kind: BlockKind::H2,
                 children: (0..5)
-                    .map(|k| Item { text: if k % 2 == 0 { w.en(16) } else { w.cjk(14) }, kind: BlockKind::Bullet, ..Default::default() })
+                    .map(|k| Item {
+                        text: if k % 2 == 0 { en_words(&mut w, 16) } else { cjk_words(&mut w, 14) },
+                        kind: BlockKind::Bullet,
+                        ..Default::default()
+                    })
                     .collect(),
                 ..Default::default()
             };
@@ -123,27 +83,6 @@ fn build_wikipedia_items(articles: usize) -> Item {
         })
         .collect();
     Item { text: "Wikipedia".into(), kind: BlockKind::H1, children, ..Default::default() }
-}
-
-struct Report(Vec<(String, Duration, String)>);
-
-impl Report {
-    fn step<T>(&mut self, name: &str, f: impl FnOnce() -> T) -> T {
-        let start = Instant::now();
-        let out = f();
-        self.0.push((name.to_string(), start.elapsed(), mb(live())));
-        out
-    }
-    fn note(&mut self, name: &str, value: String) {
-        self.0.push((name.to_string(), Duration::ZERO, value));
-    }
-    fn print(&self) {
-        println!("| step | time | live heap / value |\n|---|---:|---:|");
-        for (name, time, value) in &self.0 {
-            let time = if time.is_zero() { String::new() } else { format!("{:.1} ms", time.as_secs_f64() * 1e3) };
-            println!("| {name} | {time} | {value} |");
-        }
-    }
 }
 
 fn test_session(ws: Workspace) -> (TestAppContext, Entity<DocumentSession>) {
@@ -177,7 +116,7 @@ fn main() {
     let default_articles = if cfg!(debug_assertions) { 500 } else { 19_000 };
     let articles: usize = std::env::var("FLOWIE_BENCH_ARTICLES").ok().and_then(|s| s.parse().ok()).unwrap_or(default_articles);
     assert!(articles > 0, "FLOWIE_BENCH_ARTICLES must be positive");
-    let mut r = Report(Vec::new());
+    let mut r = Report::new();
     r.note("articles / expected nodes", format!("{articles} / {}", 1 + articles * 13));
 
     // Build and persist SQLite database.

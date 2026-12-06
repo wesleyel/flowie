@@ -1,4 +1,4 @@
-// Not a test: scripts/ios-screenshots.py runs it to turn the iPad Simulator to landscape before
+// Not a test: scripts/screenshots/ios.py runs it to turn the iPad Simulator to landscape before
 // the iPad screenshots. simctl can't turn a Simulator, and an iPad app can't choose its own
 // orientation; XCTest can turn the device.
 import XCTest

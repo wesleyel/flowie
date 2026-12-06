@@ -1,5 +1,5 @@
 // A Swift program over the generated bindings: opens an outline, edits it, reads a page.
-// Built and run by scripts/ffi-swift-smoke.sh; exits non-zero if anything is off.
+// Built and run by scripts/apple/ffi-swift-smoke.sh; exits non-zero if anything is off.
 import Foundation
 
 func check(_ ok: Bool, _ what: String) {

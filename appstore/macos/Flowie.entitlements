@@ -4,7 +4,7 @@
      picks in Open / Save panels (import, export), bookmarks that reopen the
      folder chosen for agents' images (Settings → Agent), and outgoing connections
      for sync with a server the user sets up (Settings → Sync). The data
-     lives in the sandbox container. scripts/package-appstore.sh adds the
+     lives in the sandbox container. scripts/release/package-appstore.sh adds the
      application and team identifiers, and iCloud (the container, CloudKit
      and push) for sync through iCloud, to the signed build only. -->
 <plist version="1.0">

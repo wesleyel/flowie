@@ -3,9 +3,9 @@
 # and types), then web/dist (the GPUI canvas page, OPFS storage worker, service worker, and wasm,
 # bundled by Vite).
 # Serve it with: flowie-server serve --web web/dist
-# Needs the wasm32-unknown-unknown target and rustup's llvm-tools (see scripts/wasm-check.sh).
+# Needs the wasm32-unknown-unknown target and rustup's llvm-tools (see scripts/ci/wasm-check.sh).
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
 tools="$PWD/target/wasm-tools/$version"
 if [ ! -x "$tools/bin/wasm-bindgen" ]; then

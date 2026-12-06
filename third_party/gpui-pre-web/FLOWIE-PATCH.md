@@ -16,7 +16,7 @@ The changes, each marked `Flowie patch`, fix two browser IME bugs:
 
 ## Changed files
 
-Checked against the pristine crate by `scripts/check-gpui-patches.sh --check`; keep this list in sync.
+Checked against the pristine crate by `scripts/ci/check-gpui-patches.sh --check`; keep this list in sync.
 
 - `src/events.rs`
 - `src/ime_mirror.rs`
@@ -25,4 +25,4 @@ Checked against the pristine crate by `scripts/check-gpui-patches.sh --check`; k
 Reapply when upgrading gpui-kit, or drop this copy once upstream includes equivalent fixes.
 
 To see exactly what differs from upstream (and verify the list above), run
-`scripts/check-gpui-patches.sh [--check]` from the repository root.
+`scripts/ci/check-gpui-patches.sh [--check]` from the repository root.

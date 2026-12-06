@@ -1,6 +1,6 @@
 // Checks FlowieUI's store without drawing anything: pages, edits, undo, the shell's journal,
 // stars, search, Move To and Recently Deleted, the launch rule, the share extension's inbox, and
-// sync to a server that isn't there. Run by scripts/apple-package-check.sh.
+// sync to a server that isn't there. Run by scripts/apple/package-check.sh.
 import FlowieFFI
 import FlowieInbox
 import FlowieUI

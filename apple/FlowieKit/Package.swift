@@ -6,7 +6,7 @@
 // - FlowieUI: the iOS app's SwiftUI layer: the outline as pages of
 //   bullets, editing, and sync with a self-hosted server. It builds for macOS too, so it can be
 //   compiled and checked without Xcode; the iOS app target adds only its shell.
-// The generated bindings (FlowieFFI and its C module) come from scripts/apple-package-check.sh,
+// The generated bindings (FlowieFFI and its C module) come from scripts/apple/package-check.sh,
 // which builds and checks the package.
 import PackageDescription
 

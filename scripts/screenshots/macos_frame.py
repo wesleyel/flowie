@@ -3,7 +3,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["Pillow>=11.0.0"]
 # ///
-"""Frame the app captures (screenshots-source/, from scripts/screenshots.py) as bilingual
+"""Frame the app captures (screenshots-source/, from scripts/screenshots/macos.py) as bilingual
 App Store screenshots (screenshots/, 2880×1800): a centered headline over the window."""
 
 from __future__ import annotations
@@ -12,9 +12,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from appstore_style import INK, PALETTES, SECONDARY, typefaces
+from style import INK, PALETTES, SECONDARY, typefaces
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 SCREENSHOTS = ROOT / "appstore/fastlane/macos/screenshots"
 SOURCES = ROOT / "appstore/fastlane/macos/screenshots-source"
 SIZE = (2880, 1800)

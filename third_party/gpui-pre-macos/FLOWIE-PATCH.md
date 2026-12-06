@@ -21,7 +21,7 @@ remained:
 
 ## Changed files
 
-Checked against the pristine crate by `scripts/check-gpui-patches.sh --check`; keep this list in sync.
+Checked against the pristine crate by `scripts/ci/check-gpui-patches.sh --check`; keep this list in sync.
 
 - `src/window.rs`
 
@@ -32,4 +32,4 @@ copy once upstream no longer needs it. To check a build, both of these must prin
     strings <binary> | grep -E '^_(opaqueRect|windowRestoration|zoomFill|windowResize)|CAChameleon'
 
 To see exactly what differs from upstream (and verify the list above), run
-`scripts/check-gpui-patches.sh [--check]` from the repository root.
+`scripts/ci/check-gpui-patches.sh [--check]` from the repository root.

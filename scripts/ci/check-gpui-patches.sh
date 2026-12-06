@@ -2,8 +2,8 @@
 # Diff each patched GPUI crate in third_party/ against its pristine crates.io source.
 #
 # Usage:
-#   bash scripts/check-gpui-patches.sh           # print a diff summary per crate
-#   bash scripts/check-gpui-patches.sh --check   # also fail if the changed files differ from
+#   bash scripts/ci/check-gpui-patches.sh           # print a diff summary per crate
+#   bash scripts/ci/check-gpui-patches.sh --check   # also fail if the changed files differ from
 #                                                # the "Changed files" list in FLOWIE-PATCH.md
 #
 # The upstream version is the `version` in the crate's own Cargo.toml (the patch is a copy of
@@ -11,7 +11,7 @@
 # fetched with `cargo fetch` first if it is missing. Run it when bumping gpui-kit, to see what a
 # new upstream release changes under the patches.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 check=0
 case "${1:-}" in

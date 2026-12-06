@@ -1,4 +1,4 @@
-//! The demo outline of the iOS App Store screenshots (scripts/ios-screenshots.py), written
+//! The demo outline of the iOS App Store screenshots (scripts/screenshots/ios.py), written
 //! through the same calls the app makes. Never the user's outline: it writes a new database.
 //!
 //!     cargo run -p flowie-ffi --example demo_outline -- <db path> <en-US|zh-Hans> <today YYYY-MM-DD>

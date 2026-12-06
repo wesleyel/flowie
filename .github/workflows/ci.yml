@@ -56,9 +56,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - name: Check bilingual changelogs
-        run: bash scripts/release-notes.sh --check
+        run: bash scripts/release/release-notes.sh --check
       - name: Check database formats
-        run: bash scripts/check-formats.sh
+        run: bash scripts/ci/check-formats.sh
       - run: cargo check --locked -p flowie-core -p flowie-sync --no-default-features --target wasm32-unknown-unknown
 
   web:
@@ -77,9 +77,9 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Run flowie-wasm tests under Node
-        run: sh scripts/wasm-check.sh
+        run: sh scripts/ci/wasm-check.sh
       # flowie-wasm into web/pkg, then the page's type check and Vite build into web/dist
-      - run: sh scripts/build-web.sh
+      - run: sh scripts/release/build-web.sh
       - name: Build flowie-server for end-to-end tests
         run: cargo build -p flowie-server --locked
       - name: Install Chromium for Playwright
@@ -124,7 +124,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: bash scripts/linux-deps.sh
+        run: bash scripts/release/linux-deps.sh
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:

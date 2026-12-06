@@ -3,15 +3,15 @@
 # writes keep columns they don't know about.
 #
 # Usage:
-#   bash scripts/check-formats.sh            # CI mode (PRs / pushes to main)
-#   bash scripts/check-formats.sh 1.1.0-rc.1 # Release mode (tag v1.1.0-rc.1)
+#   bash scripts/ci/check-formats.sh            # CI mode (PRs / pushes to main)
+#   bash scripts/ci/check-formats.sh 1.1.0-rc.1 # Release mode (tag v1.1.0-rc.1)
 #
 # The snapshot files are the source of truth for formats here: the newest
 # formats/v<N>.sql is the current format. `cargo test -p flowie-core` checks that
 # they match BASELINE, MIGRATIONS and SCHEMA in store/mod.rs, so this script
 # never reads Rust source.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 python3 - "${1:-}" <<'PY'
 import re

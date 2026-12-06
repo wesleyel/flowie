@@ -38,7 +38,7 @@
 //! 3. Test it: `every_format_snapshot_upgrades_to_match_a_fresh_database`
 //!    automatically upgrades every `formats/v*.sql` snapshot and checks its
 //!    layout (`store/layout.rs`) against a fresh database. Also add a data
-//!    test for the new step, and run `scripts/check-formats.sh`, which also
+//!    test for the new step, and run `scripts/ci/check-formats.sh`, which also
 //!    rejects `INSERT OR REPLACE`/`REPLACE INTO` in code that writes the
 //!    database. The framework itself is tested in `store/migrate.rs`.
 //! 4. Add a CHANGELOG entry: an upgrade is user-visible, since it leaves a

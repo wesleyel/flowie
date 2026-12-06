@@ -1,4 +1,4 @@
-//! Screenshot mode (cargo feature `screenshots`, used by `scripts/screenshots.py`).
+//! Screenshot mode (cargo feature `screenshots`, used by `scripts/screenshots/macos.py`).
 
 use flowie_core::{BlockKind, Caret, NodeId, ROOT};
 use gpui::{point, px, Context};

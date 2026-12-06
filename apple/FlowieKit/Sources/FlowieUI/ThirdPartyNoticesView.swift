@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Settings → About → Open-Source Notices: the licenses of the open-source components in the
 /// app, which their licenses (MIT, Apache-2.0, BSD, MPL-2.0…) ask to ship with the binary.
-/// `scripts/package-ios.sh` generates `ThirdPartyNotices.txt` with cargo-about before archiving;
+/// `scripts/release/package-ios.sh` generates `ThirdPartyNotices.txt` with cargo-about before archiving;
 /// builds made without it (Xcode runs, screenshots) show a note instead.
 struct ThirdPartyNoticesView: View {
     /// The file split at its `====` rules, one block per license, so a long list stays lazy.

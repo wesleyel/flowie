@@ -4,8 +4,8 @@
 # .ipa. Uploading to App Store Connect (TestFlight) only happens with --upload.
 #
 # usage:
-#   scripts/package-ios.sh             build/ios/appstore/Flowie-<version>-<build>.ipa
-#   scripts/package-ios.sh --upload    the same, then upload it to App Store Connect
+#   scripts/release/package-ios.sh             build/ios/appstore/Flowie-<version>-<build>.ipa
+#   scripts/release/package-ios.sh --upload    the same, then upload it to App Store Connect
 #
 # Signing is automatic with the team in apple/FlowieApp/Project.swift: Xcode makes or updates
 # the App Store profiles for flowie.spokey.cn, flowie.spokey.cn.JournalControl and
@@ -20,7 +20,7 @@
 #                  Lets xcodebuild manage profiles and upload without an Xcode account; without
 #                  it, the account signed in to Xcode is used.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 UPLOAD=0
 case "${1:-}" in
@@ -62,7 +62,7 @@ fi
 echo "== $NAME for iOS $VERSION ($BUILD), $BID, team $TEAM"
 
 # ---------------------------------------------------------------- build
-scripts/build-ios-ffi.sh
+scripts/apple/build-ios-ffi.sh
 # The licenses of the bundled Rust crates, shown in Settings → About → Open-Source Notices.
 # Generated before tuist so the Resources/** glob picks the file up.
 cargo about generate -c appstore/macos/about.toml -m crates/flowie-ffi/Cargo.toml \

@@ -89,7 +89,7 @@ cargo run -p flowie-app
 
 ## 大纲再大也快
 
-在 Apple M4 上，把 Bike 的《白鲸》大纲导入五遍，共 13,505 个条目（[benchmark](crates/flowie-core/benches/large_outline.rs)：先运行 `scripts/fetch-bench-data.sh`，再运行 `cargo bench -p flowie-core --bench large_outline`）：
+在 Apple M4 上，把 Bike 的《白鲸》大纲导入五遍，共 13,505 个条目（[benchmark](crates/flowie-core/benches/large_outline.rs)：先运行 `python3 scripts/bench/fetch.py moby-dick`，再运行 `cargo bench -p flowie-core --bench large_outline`）：
 
 | 测试项目 | 结果 |
 |---|---:|

@@ -1,6 +1,6 @@
-// The iOS app, generated with Tuist: `tuist generate` here (after scripts/build-ios-ffi.sh,
+// The iOS app, generated with Tuist: `tuist generate` here (after scripts/apple/build-ios-ffi.sh,
 // which builds the Rust core it links). Simulator builds need no signing; device builds and
-// App Store archives (scripts/package-ios.sh) sign automatically with the team below.
+// App Store archives (scripts/release/package-ios.sh) sign automatically with the team below.
 import ProjectDescription
 
 let project = Project(
@@ -9,17 +9,17 @@ let project = Project(
     settings: .settings(
         base: [
             // Like the desktop: the version is the workspace's in Cargo.toml and the build number
-            // the git commit count. scripts/package-ios.sh sets both when it archives; these are
+            // the git commit count. scripts/release/package-ios.sh sets both when it archives; these are
             // what Simulator builds show.
             "MARKETING_VERSION": "1.1.9",
             "CURRENT_PROJECT_VERSION": "1",
             "DEVELOPMENT_TEAM": "5D26F33GNM",
             "CODE_SIGN_STYLE": "Automatic",
-            // The Rust core is built for Apple-silicon Simulators only (scripts/build-ios-ffi.sh),
+            // The Rust core is built for Apple-silicon Simulators only (scripts/apple/build-ios-ffi.sh),
             // so Release Simulator builds, which build every architecture, leave Intel out.
             "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "x86_64",
             // Resources/Localizable.xcstrings is kept by hand, its strings marked "manual"
-            // (scripts/format-xcstrings.swift, docs/dev/translations.md). Left on, Xcode's string
+            // (scripts/apple/format-xcstrings.swift, docs/dev/translations.md). Left on, Xcode's string
             // extraction marks FlowieKit's strings, which it doesn't see from here, stale and
             // rewrites the catalog after every build.
             "LOCALIZATION_EXPORT_SUPPORTED": "NO",
@@ -72,7 +72,7 @@ let project = Project(
             ]),
             sources: ["Sources/**", "Shared/**"],
             // The app's own strings in English and Simplified Chinese, the app icon
-            // (`swift scripts/make-icon.swift --ios …`), and the Mac app's privacy manifest:
+            // (`swift scripts/assets/make-icon.swift --ios …`), and the Mac app's privacy manifest:
             // no tracking, no data collected.
             resources: ["Resources/**", "../../appstore/macos/PrivacyInfo.xcprivacy"],
             // The outline lives in the App Group container, and syncs through iCloud's private
@@ -92,7 +92,7 @@ let project = Project(
                 .target(name: "Share"),
                 .package(product: "FlowieUI"),
                 .package(product: "FlowieInbox"),
-                // flowie-ffi's static library, from scripts/build-ios-ffi.sh.
+                // flowie-ffi's static library, from scripts/apple/build-ios-ffi.sh.
                 .xcframework(path: "../../build/ios/FlowieFFI.xcframework"),
                 // What the Rust code needs besides libSystem (rustc --print native-static-libs).
                 .sdk(name: "iconv", type: .library),
@@ -150,7 +150,7 @@ let project = Project(
             dependencies: [.package(product: "FlowieInbox")]
         ),
         // Turns the iPad Simulator to landscape for the App Store screenshots
-        // (scripts/ios-screenshots.py): only XCTest can turn a Simulator. Not part of the app.
+        // (scripts/screenshots/ios.py): only XCTest can turn a Simulator. Not part of the app.
         .target(
             name: "ScreenshotTests", destinations: [.iPhone, .iPad], product: .uiTests,
             bundleId: "flowie.spokey.cn.ScreenshotTests", deploymentTargets: .iOS("26.0"),

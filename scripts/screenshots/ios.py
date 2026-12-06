@@ -5,15 +5,15 @@
 # ///
 """Retake the iPhone and iPad App Store screenshots from the current code, in the iOS Simulator.
 
-    scripts/ios-screenshots.py                     # every device, locale and shot
-    scripts/ios-screenshots.py --device iphone     # one device (iphone or ipad)
-    scripts/ios-screenshots.py --locale zh-Hans    # one locale
-    scripts/ios-screenshots.py --only 03 search    # some shots (by number or name)
-    scripts/ios-screenshots.py --frame-only        # reframe saved captures, without a Simulator
-    scripts/ios-screenshots.py --no-build          # reuse the last Simulator build
-    scripts/ios-screenshots.py --jobs 2            # at most two Simulators at a time
+    scripts/screenshots/ios.py                     # every device, locale and shot
+    scripts/screenshots/ios.py --device iphone     # one device (iphone or ipad)
+    scripts/screenshots/ios.py --locale zh-Hans    # one locale
+    scripts/screenshots/ios.py --only 03 search    # some shots (by number or name)
+    scripts/screenshots/ios.py --frame-only        # reframe saved captures, without a Simulator
+    scripts/screenshots/ios.py --no-build          # reuse the last Simulator build
+    scripts/screenshots/ios.py --jobs 2            # at most two Simulators at a time
 
-Builds the app's Debug configuration for the Simulator (scripts/build-ios-ffi.sh, tuist,
+Builds the app's Debug configuration for the Simulator (scripts/apple/build-ios-ffi.sh, tuist,
 xcodebuild into build/ios/DerivedData, with the ScreenshotTests UI-test target, which turns the
 iPad to landscape: simctl can't) and writes a demo outline per locale with
 `cargo run -p flowie-ffi --example demo_outline` (crates/flowie-ffi/examples/demo_outline.rs,
@@ -26,7 +26,7 @@ and in debug builds -FlowieSearch and -FlowieCapture
 language, its status bar is fixed at 9:41 with full bars, and the appearance is light.
 
 Saves captures in appstore/fastlane/ios/screenshots-source/<locale>/ and frames them with the
-headlines in ios_store_artwork.py for screenshots/<locale>/iPhone-NN-name.png (1320×2868,
+headlines in ios_artwork.py for screenshots/<locale>/iPhone-NN-name.png (1320×2868,
 iPhone 6.9") and iPad-NN-name.png (2752×2064, iPad 13" landscape). `fastlane ios screenshots`
 uploads the framed set. The raw home shot also goes to website/images/iphone-01-home-<locale>.jpg
 (600×1304) and ipad-01-home-<locale>.jpg (1200×900). Dates follow today.
@@ -48,9 +48,9 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 
-from ios_store_artwork import compose
+from ios_artwork import compose
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 APP_DIR = ROOT / "apple" / "FlowieApp"
 DERIVED = ROOT / "build" / "ios" / "DerivedData"
 APP = DERIVED / "Build" / "Products" / "Debug-iphonesimulator" / "Flowie.app"
@@ -116,7 +116,7 @@ def output(*args):
 
 
 def build():
-    run(ROOT / "scripts" / "build-ios-ffi.sh", cwd=ROOT)
+    run(ROOT / "scripts" / "apple" / "build-ios-ffi.sh", cwd=ROOT)
     run("tuist", "generate", "--no-open", cwd=APP_DIR)
     # The UI-test target, and the app it tests.
     run("xcodebuild", "-quiet", "-workspace", "Flowie.xcworkspace", "-scheme", "ScreenshotTests",

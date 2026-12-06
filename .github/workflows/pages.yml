@@ -10,7 +10,7 @@ on:
     paths:
       - 'website/**'
       - 'web/**'
-      - 'scripts/build-web.sh'
+      - 'scripts/release/build-web.sh'
       - 'assets/icon.png'
       - 'crates/flowie-app/**'
       - 'crates/flowie-ui/**'
@@ -28,7 +28,7 @@ on:
     paths:
       - 'website/**'
       - 'web/**'
-      - 'scripts/build-web.sh'
+      - 'scripts/release/build-web.sh'
       - 'assets/icon.png'
       - 'crates/flowie-app/**'
       - 'crates/flowie-ui/**'
@@ -68,7 +68,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Build browser app
-        run: sh scripts/build-web.sh
+        run: sh scripts/release/build-web.sh
       - name: Build with Jekyll
         uses: actions/jekyll-build-pages@v1
         with:

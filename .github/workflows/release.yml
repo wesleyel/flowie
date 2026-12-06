@@ -30,14 +30,14 @@ jobs:
           persist-credentials: false
       - id: version
         run: |
-          marketing=$(bash scripts/release-notes.sh --version)
+          marketing=$(bash scripts/release/release-notes.sh --version)
           echo "marketing=$marketing" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version=${GITHUB_REF_NAME#v}
-            bash scripts/release-notes.sh "$version" > /dev/null
-            bash scripts/check-formats.sh "$version"
+            bash scripts/release/release-notes.sh "$version" > /dev/null
+            bash scripts/ci/check-formats.sh "$version"
           else
-            bash scripts/check-formats.sh
+            bash scripts/ci/check-formats.sh
           fi
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
@@ -75,7 +75,7 @@ jobs:
           persist-credentials: false
       - name: Install Linux packaging dependencies
         if: runner.os == 'Linux'
-        run: bash scripts/linux-deps.sh package
+        run: bash scripts/release/linux-deps.sh package
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -103,7 +103,7 @@ jobs:
               exit 1
             fi
           done
-          app=$(FLOWIE_VERSION="$MARKETING_VERSION" scripts/bundle-macos.sh build/flowie Flowie flowie.spokey.cn)
+          app=$(FLOWIE_VERSION="$MARKETING_VERSION" scripts/release/bundle-macos.sh build/flowie Flowie flowie.spokey.cn)
           plist="$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(git rev-list --count HEAD)" "$plist"
           /usr/libexec/PlistBuddy -c "Add :LSApplicationCategoryType string public.app-category.productivity" "$plist"
@@ -157,7 +157,7 @@ jobs:
           fi
           ditto -x -k "$zip" "$RUNNER_TEMP/smoke"
           executable="$RUNNER_TEMP/smoke/Flowie.app/Contents/MacOS/Flowie"
-          python3 scripts/smoke-mcp.py "$executable"
+          python3 scripts/ci/smoke-mcp.py "$executable"
           export FLOWIE_DB="$RUNNER_TEMP/smoke.sqlite"
           "$executable" &
           pid=$!
@@ -182,7 +182,7 @@ jobs:
           $zip = "dist/Flowie-$env:VERSION-windows-x64.zip"
           Compress-Archive -Path build/Flowie -DestinationPath $zip
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/smoke"
-          python scripts/smoke-mcp.py "$env:RUNNER_TEMP/smoke/Flowie/Flowie.exe"
+          python scripts/ci/smoke-mcp.py "$env:RUNNER_TEMP/smoke/Flowie/Flowie.exe"
       - name: Build and smoke-test Linux preview packages
         if: runner.os == 'Linux'
         run: |
@@ -194,13 +194,13 @@ jobs:
           cargo build --release --locked -p flowie-app
           desktop-file-validate assets/linux/flowie.spokey.cn.desktop
           xmllint --noout assets/linux/flowie.spokey.cn.xml
-          APPIMAGETOOL="$tool" FLOWIE_VERSION="$VERSION" scripts/bundle-linux.sh target/release/flowie dist
+          APPIMAGETOOL="$tool" FLOWIE_VERSION="$VERSION" scripts/release/bundle-linux.sh target/release/flowie dist
           base="dist/Flowie-$VERSION-linux-x86_64"
           mkdir -p "$RUNNER_TEMP/prefix"
           tar -xzf "$base.tar.gz" -C "$RUNNER_TEMP/prefix" --strip-components=1
-          python3 scripts/smoke-mcp.py "$RUNNER_TEMP/prefix/bin/flowie"
-          APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/smoke-mcp.py "$base.AppImage"
-          # The bundled xkbcommon libraries must win over the system's (scripts/bundle-linux.sh).
+          python3 scripts/ci/smoke-mcp.py "$RUNNER_TEMP/prefix/bin/flowie"
+          APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/ci/smoke-mcp.py "$base.AppImage"
+          # The bundled xkbcommon libraries must win over the system's (scripts/release/bundle-linux.sh).
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$base.AppImage" --appimage-extract >/dev/null)
           ldd "$RUNNER_TEMP/squashfs-root/usr/bin/flowie" > "$RUNNER_TEMP/ldd.txt"
           grep -E 'xkbcommon|xcb-xkb' "$RUNNER_TEMP/ldd.txt"
@@ -247,7 +247,7 @@ jobs:
           done
       - name: Publish from a draft after all uploads succeed
         run: |
-          bash scripts/release-notes.sh "$VERSION" --github > "$RUNNER_TEMP/notes.md"
+          bash scripts/release/release-notes.sh "$VERSION" --github > "$RUNNER_TEMP/notes.md"
           prerelease=false
           latest_flag=--latest=false
           if [[ "$VERSION" == *-rc.* ]]; then
@@ -302,4 +302,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
           CHECKSUM: ${{ steps.newest.outputs.checksum }}
-        run: scripts/update-tap-cask.sh "$VERSION" "$CHECKSUM"
+        run: scripts/release/update-tap-cask.sh "$VERSION" "$CHECKSUM"

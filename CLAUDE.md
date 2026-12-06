@@ -19,8 +19,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked
 cargo test --workspace --locked
 cargo check -p flowie-core -p flowie-sync --no-default-features --target wasm32-unknown-unknown
-scripts/check-formats.sh                        # SQLite format snapshot & upsert checks
-scripts/release-notes.sh --check                # verify CHANGELOG.md and CHANGELOG.zh-CN.md match
+scripts/ci/check-formats.sh                     # SQLite format snapshot & upsert checks
+scripts/release/release-notes.sh --check        # verify CHANGELOG.md and CHANGELOG.zh-CN.md match
 scripts/setup-wiki.sh                           # bootstrap local wiki/ clone (todo list), .to, excludes, and `to` CLI
 ```
 
@@ -44,7 +44,7 @@ and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publ
   What's New shows in Chinese. Then run `fmt` and `clippy` as above.
 - **Database compatibility**: follow [docs/dev/versioning.md](docs/dev/versioning.md) — keep `BASELINE = 5`,
   never edit released `formats/v*.sql` snapshots or earlier migrations, use column-preserving upserts
-  (`ON CONFLICT … DO UPDATE`), and pass `scripts/check-formats.sh`.
+  (`ON CONFLICT … DO UPDATE`), and pass `scripts/ci/check-formats.sh`.
 - **UI text & tutorial**: route strings through `t!(…)`, validate `en.json` and `zh-CN.json` with
   `cargo test -p flowie-ui -p flowie-app i18n`, and add new features to `crates/flowie-app/tutorial/<locale>.md`
   (see [docs/dev/translations.md](docs/dev/translations.md)).

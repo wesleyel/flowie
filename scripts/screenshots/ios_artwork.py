@@ -1,11 +1,11 @@
-"""Frame iOS Simulator captures for the store. Run scripts/ios-screenshots.py --frame-only."""
+"""Frame iOS Simulator captures for the store. Run scripts/screenshots/ios.py --frame-only."""
 
 import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
-from appstore_style import INK, PALETTES, SECONDARY, typefaces
+from style import INK, PALETTES, SECONDARY, typefaces
 
 COPY = {
     "en-US": {

@@ -1807,6 +1807,7 @@ name = "flowie-app"
 version = "1.1.9"
 dependencies = [
  "chrono",
+ "flowie-bench-support",
  "flowie-cloudkit",
  "flowie-core",
  "flowie-doc",
@@ -1834,6 +1835,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowie-bench-support"
+version = "1.1.9"
+
+[[package]]
 name = "flowie-cloudkit"
 version = "1.1.9"
 dependencies = [
@@ -1849,6 +1854,7 @@ dependencies = [
  "chrono",
  "crc32fast",
  "flate2",
+ "flowie-bench-support",
  "imagesize",
  "proptest",
  "roxmltree 0.21.2",

@@ -51,7 +51,7 @@ In **Settings → Sync**, choose **My own server** and enter the address and the
 
 <https://wesleyel.github.io/flowie/app/> works without a server and stores the outline in the browser's private storage (OPFS). It runs offline and can be installed as an app. Turn on sync in **Settings → Sync** as above.
 
-You can also host it yourself: build `web/dist` with `scripts/build-web.sh` and serve it from any HTTPS host or with `flowie-server serve --web web/dist`. Browsers may clear a site's storage (Safari does after 7 days unused unless installed), so install the app, turn on sync, or export a backup now and then. Where OPFS isn't available (such as Safari Private Browsing), the outline isn't saved: **Settings → About** shows *In memory (not saved)*.
+You can also host it yourself: build `web/dist` with `scripts/release/build-web.sh` and serve it from any HTTPS host or with `flowie-server serve --web web/dist`. Browsers may clear a site's storage (Safari does after 7 days unused unless installed), so install the app, turn on sync, or export a backup now and then. Where OPFS isn't available (such as Safari Private Browsing), the outline isn't saved: **Settings → About** shows *In memory (not saved)*.
 
 ## iCloud (App Store editions, coming soon)
 

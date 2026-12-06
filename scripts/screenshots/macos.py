@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Retake every App Store and website screenshot from the current code.
 
-    scripts/screenshots.py                  # all locales, all shots
-    scripts/screenshots.py --locale en-US   # one locale
-    scripts/screenshots.py --only 03 06     # some shots (by number or name)
-    scripts/screenshots.py --no-build       # reuse the last screenshot build
+    scripts/screenshots/macos.py                  # all locales, all shots
+    scripts/screenshots/macos.py --locale en-US   # one locale
+    scripts/screenshots/macos.py --only 03 06     # some shots (by number or name)
+    scripts/screenshots/macos.py --no-build       # reuse the last screenshot build
 
 Builds Flowie with the `screenshots` feature (target/screenshots), starts it on a
 throwaway database with a 1200×750 window, fills it with demo pages through the
@@ -14,7 +14,7 @@ agent socket, puts the window into each state with the `shot.*` methods
 
 Writes
     appstore/fastlane/macos/screenshots-source/<locale>/NN-name.png   2400×1500 captures (10 per locale);
-        scripts/appstore-screenshots.py frames them as screenshots/<locale>/, 2880×1800
+        scripts/screenshots/macos_frame.py frames them as screenshots/<locale>/, 2880×1800
     website/images/NN-name-<locale>.jpg                  1600×1000 (website)
 
 Needs a Retina display (2× scale) and Screen Recording permission for the app
@@ -37,10 +37,10 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 TARGET = ROOT / "target" / "screenshots"
 BINARY = TARGET / "release" / "flowie"
-APPSTORE = ROOT / "appstore" / "fastlane" / "macos" / "screenshots-source"  # framed by appstore-screenshots.py
+APPSTORE = ROOT / "appstore" / "fastlane" / "macos" / "screenshots-source"  # framed by macos_frame.py
 WEBSITE = ROOT / "website" / "images"
 WINDOW = (1200, 750)  # points with the title bar; 2400×1500 pixels on a Retina display (16:10)
 TITLEBAR = 32  # points; FLOWIE_WINDOW_SIZE is the content size
@@ -501,7 +501,7 @@ def shot_agent(app, c, ids):
 def shot_images(app, content, ids):
     """Math and an image together: a chart under the forgetting-curve bullet."""
     image = app.dir / "forgetting-curve.png"
-    subprocess.run(["sips", "-s", "format", "png", str(ROOT / "scripts" / "fixtures" / "forgetting-curve.svg"),
+    subprocess.run(["sips", "-s", "format", "png", str(ROOT / "scripts" / "screenshots" / "fixtures" / "forgetting-curve.svg"),
                     "--out", str(image)], check=True, capture_output=True)
     parent = first_id(ids["research/all"], "Forgetting curve" if content is EN else "遗忘曲线")
     result = app.call("attach_image", parent=parent, caption=content["image_caption"],

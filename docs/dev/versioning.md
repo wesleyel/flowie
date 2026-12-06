@@ -17,7 +17,7 @@ Releases follow [Semantic Versioning](https://semver.org/) (`X.Y.Z`, with `-rc.N
 - **Patch**: fixes only. No database, package or wire format change; no MCP break.
 - **Minor**: features, and at most one database format step. An additive migration keeps `min_reader`, so older builds keep working (every write updates only the columns it knows, via `ON CONFLICT … DO UPDATE`); a non-additive one raises it, and older builds refuse the database.
 - **Major**: breaking changes only.
-- **Release candidates**: the database format is frozen at `rc.1`. Released `formats/v*.sql` snapshots and migrations are never edited. `scripts/check-formats.sh` (in CI and releases) enforces this and rejects row-replacing writes (`INSERT OR REPLACE`).
+- **Release candidates**: the database format is frozen at `rc.1`. Released `formats/v*.sql` snapshots and migrations are never edited. `scripts/ci/check-formats.sh` (in CI and releases) enforces this and rejects row-replacing writes (`INSERT OR REPLACE`).
 - **Changelogs**: each RC lists changes since the previous RC; the final release sums them up.
 
 ## Database format upgrades

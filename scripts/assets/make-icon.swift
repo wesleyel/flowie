@@ -1,7 +1,7 @@
 // Draws the Flowie app icon: three outline rows (bullet + bar, indented like an outline) on a
 // blue-to-violet gradient.
-// usage: swift scripts/make-icon.swift <out.iconset>            all macOS icon sizes
-//        swift scripts/make-icon.swift --ios <AppIcon.appiconset> the iOS app icon: one 1024 px
+// usage: swift scripts/assets/make-icon.swift <out.iconset>            all macOS icon sizes
+//        swift scripts/assets/make-icon.swift --ios <AppIcon.appiconset> the iOS app icon: one 1024 px
 //            square each for the light, dark and tinted appearances, plus Contents.json
 import AppKit
 import ImageIO

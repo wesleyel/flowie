@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
+
+section() {
+  local version=$1 changelog=${2:-CHANGELOG.md}
+  local notes
+  notes=$(awk -v v="$version" '
+    /^## \[/ { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+    /^\[[^]]+\]: / { next }
+    found { print }
+  ' "$changelog" | sed -e '/./,$!d')
+  if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
+    echo "$changelog has no entry for $version" >&2
+    exit 1
+  fi
+  printf '%s\n' "$notes"
+}
 
 marketing=$(sed -nE '/^\[workspace.package\]/,/^\[/ s/^version = "(.*)"/\1/p' Cargo.toml)
 version=${1:?Expected --version, --check or a release version}
@@ -12,7 +27,7 @@ case "$version" in
     ;;
   --check)
     version=$marketing
-    if ! scripts/changelog-section.sh "$version" > /dev/null 2>&1; then
+    if ! section "$version" CHANGELOG.md > /dev/null 2>&1; then
       version=$(awk -v prefix="## [${marketing}-rc." 'index($0, prefix) == 1 { split($0, parts, /[\[\]]/); print parts[2]; exit }' CHANGELOG.md)
     fi
     ;;
@@ -22,8 +37,8 @@ if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ && ${version%%-*} == 
   echo "Expected changelog notes matching Cargo.toml ($marketing); got '$version'" >&2
   exit 1
 fi
-english=$(scripts/changelog-section.sh "$version")
-chinese=$(scripts/changelog-section.sh "$version" CHANGELOG.zh-CN.md)
+english=$(section "$version" CHANGELOG.md)
+chinese=$(section "$version" CHANGELOG.zh-CN.md)
 if [[ ${1:-} == --check ]]; then exit 0; fi
 
 printf '%s\n\n---\n\n## 中文更新日志\n\n%s\n' "$english" "$chinese"

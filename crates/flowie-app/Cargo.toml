@@ -20,7 +20,7 @@ path = "src/main.rs"
 test = false
 
 [features]
-# `shot.*` agent methods and a fixed window size, for scripts/screenshots.py. Not for releases.
+# `shot.*` agent methods and a fixed window size, for scripts/screenshots/macos.py. Not for releases.
 screenshots = ["flowie-ui/screenshots"]
 
 [dependencies]
@@ -90,6 +90,7 @@ winresource = "0.1"
 # `#[gpui::test]` / `TestAppContext` for page and session tests (no window server needed).
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+flowie-bench-support = { path = "../flowie-bench-support" }
 
 [[bench]]
 name = "super_outline"

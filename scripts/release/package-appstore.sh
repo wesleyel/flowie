@@ -4,9 +4,9 @@
 # ready for Transporter.
 #
 # usage:
-#   scripts/package-appstore.sh              signed build/appstore/Flowie.pkg
-#   scripts/package-appstore.sh --local      sandboxed, ad-hoc signed app for testing (no .pkg)
-#   scripts/package-appstore.sh --dev        development-signed app for this Mac's architecture,
+#   scripts/release/package-appstore.sh              signed build/appstore/Flowie.pkg
+#   scripts/release/package-appstore.sh --local      sandboxed, ad-hoc signed app for testing (no .pkg)
+#   scripts/release/package-appstore.sh --dev        development-signed app for this Mac's architecture,
 #                                            syncing with the CloudKit Development environment (no .pkg)
 #
 # environment (signed build):
@@ -19,7 +19,7 @@
 #   APP_IDENTITY       default: the first "Apple Distribution" / "3rd Party Mac Developer Application" identity
 #   INSTALLER_IDENTITY default: the first "3rd Party Mac Developer Installer" identity
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 LOCAL=0
 DEV=0
@@ -92,7 +92,7 @@ for t in $TARGETS; do
 done
 mkdir -p "$OUT"
 lipo -create -output "$OUT/flowie" $(for t in $TARGETS; do echo "$TD/$t/release/flowie"; done)
-scripts/bundle-macos.sh "$OUT/flowie" "$NAME" "$BID" "$OUT" >/dev/null
+scripts/release/bundle-macos.sh "$OUT/flowie" "$NAME" "$BID" "$OUT" >/dev/null
 rm -f "$OUT/flowie"
 
 # ---------------------------------------------------------------- Info.plist

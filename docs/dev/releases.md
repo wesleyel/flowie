@@ -20,14 +20,14 @@
 
 ## Mac App Store build (coming soon)
 
-Built and uploaded by the maintainer with fastlane; see [`appstore/README.md`](../../appstore/README.md). `scripts/package-appstore.sh --local` makes an ad-hoc signed sandboxed build for local testing.
+Built and uploaded by the maintainer with fastlane; see [`appstore/README.md`](../../appstore/README.md). `scripts/release/package-appstore.sh --local` makes an ad-hoc signed sandboxed build for local testing.
 
 ## iOS build & screenshots (coming soon)
 
 ```bash
-scripts/ios-screenshots.py         # App Store screenshots (iPhone and iPad, English and Chinese), framed
-scripts/package-ios.sh             # build/ios/appstore/Flowie-<version>-<build>.ipa
-scripts/package-ios.sh --upload    # the same, then upload to TestFlight (needs a clean tree)
+scripts/screenshots/ios.py         # App Store screenshots (iPhone and iPad, English and Chinese), framed
+scripts/release/package-ios.sh     # build/ios/appstore/Flowie-<version>-<build>.ipa
+scripts/release/package-ios.sh --upload    # the same, then upload to TestFlight (needs a clean tree)
 ```
 
 The version comes from `Cargo.toml` and the build number from the git commit count (or `FLOWIE_BUILD`). Signing and the App Store Connect key are covered in [`appstore/README.md`](../../appstore/README.md#ios-submission-checklist).

@@ -165,13 +165,13 @@ def upload_pkg(pkg)
   UI.important("Upload not finished after 10 minutes — check TestFlight in App Store Connect")
 end
 
-# The newest .ipa scripts/package-ios.sh produced: build/ios/appstore/Flowie-<version>-<build>.ipa
+# The newest .ipa scripts/release/package-ios.sh produced: build/ios/appstore/Flowie-<version>-<build>.ipa
 # (its --upload sends the same build to App Store Connect).
 IPA_DIR = File.join(ROOT, "build/ios/appstore")
 
 def latest_ipa
   ipas = Dir.glob(File.join(IPA_DIR, "Flowie-*-*.ipa"))
-  UI.user_error!("No .ipa in #{IPA_DIR} — run scripts/package-ios.sh --upload first") if ipas.empty?
+  UI.user_error!("No .ipa in #{IPA_DIR} — run scripts/release/package-ios.sh --upload first") if ipas.empty?
   ipas.max_by { |p| p[/-(\d+)\.ipa\z/, 1].to_i }
 end
 
@@ -195,7 +195,7 @@ end
 # workspace version is the source, the package and the store version follow it.
 def ensure_versions_match(pkg_version, platform = "MAC_OS")
   cargo = marketing_version
-  rebuild = platform == "IOS" ? "scripts/package-ios.sh --upload" : "`fastlane mac build`"
+  rebuild = platform == "IOS" ? "scripts/release/package-ios.sh --upload" : "`fastlane mac build`"
   UI.user_error!("The build is #{pkg_version} but Cargo.toml says #{cargo} — run #{rebuild}") unless pkg_version == cargo
   store = editable_version(platform)
   UI.user_error!("No App Store version is open for #{cargo} — create it in App Store Connect") unless store
@@ -250,7 +250,7 @@ platform :mac do
   desc "Build and sign build/appstore/Flowie-<version>-<build>.pkg (build = git commit count)"
   lane :build do
     ensure_git_status_clean
-    sh("cd #{ROOT.shellescape} && scripts/package-appstore.sh")
+    sh("cd #{ROOT.shellescape} && scripts/release/package-appstore.sh")
   end
 
   desc "Upload the newest package in build/appstore to App Store Connect"
@@ -388,8 +388,8 @@ platform :mac do
 end
 
 # The iOS app ships under the same App Store record (Universal Purchase), with its own listing in
-# ios/. Its build and upload are scripts/package-ios.sh --upload (see docs/dev/releases.md); these
-# lanes push the text and the screenshots (scripts/ios-screenshots.py), check the listing and
+# ios/. Its build and upload are scripts/release/package-ios.sh --upload (see docs/dev/releases.md); these
+# lanes push the text and the screenshots (scripts/screenshots/ios.py), check the listing and
 # submit the uploaded build.
 platform :ios do
   desc "Push the iPhone and iPad listing text in ios/metadata (no screenshots, no binary)"

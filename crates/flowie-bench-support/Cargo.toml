@@ -1,0 +1,9 @@
+[package]
+name = "flowie-bench-support"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+
+[lints]
+workspace = true

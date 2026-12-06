@@ -119,6 +119,13 @@ impl Heights {
         self.dirty = true;
     }
 
+    pub fn invalidate_fonts(&mut self) {
+        self.glyphs.clear();
+        self.rows.clear();
+        self.edges = (None, None);
+        self.dirty = true;
+    }
+
     pub(super) fn note_scroll(&self) {
         self.scroll_epoch.set(self.scroll_epoch.get().wrapping_add(1));
     }
@@ -307,9 +314,7 @@ impl NodePage {
             self.heights.column = column;
             self.heights.typography = typography;
             self.heights.line_spacing = line_spacing;
-            self.heights.rows.clear();
-            self.heights.edges = (None, None);
-            self.heights.dirty = true;
+            self.heights.invalidate_fonts();
         }
         if self.heights.dirty {
             self.heights.dirty = false;

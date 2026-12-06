@@ -55,8 +55,7 @@ function serviceWorker(): Plugin {
           .sort();
         const hash = createHash("sha256");
         for (const path of written) hash.update(path).update("\0").update(readFileSync(join(outDir, path)));
-        const precached = written.filter((path) => !/\.(woff|ttf)$/.test(path));
-        const list = ["./", ...precached.map((path) => `./${path}`)];
+        const list = ["./", ...written.map((path) => `./${path}`)];
         const source = readFileSync(join(here, "sw.js"), "utf8")
           .replace("self.__FLOWIE_FILES__", JSON.stringify(list))
           .replace("self.__FLOWIE_VERSION__", JSON.stringify(hash.digest("hex").slice(0, 16)));
@@ -86,6 +85,7 @@ export default defineConfig({
   worker: { format: "es", rolldownOptions: { output: { entryFileNames: "assets/worker-[hash].js" } } },
   build: { outDir: "dist", emptyOutDir: true, target: "es2022" },
   server: {
+    fs: { allow: [".."] },
     proxy: { "/v1": { target: process.env.FLOWIE_SERVER ?? "http://127.0.0.1:8787", changeOrigin: true } },
   },
 });

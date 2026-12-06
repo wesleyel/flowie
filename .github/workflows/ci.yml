@@ -78,6 +78,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Run flowie-wasm tests under Node
         run: sh scripts/ci/wasm-check.sh
+      - uses: taiki-e/install-action@wasm-opt
       # flowie-wasm into web/pkg, then the page's type check and Vite build into web/dist
       - run: sh scripts/release/build-web.sh
       - name: Build flowie-server for end-to-end tests

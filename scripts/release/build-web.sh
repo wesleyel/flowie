@@ -15,6 +15,24 @@ host=$(rustc -vV | sed -n 's/^host: //p')
 AR_wasm32_unknown_unknown="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-ar" \
     cargo rustc -p flowie-app --lib --crate-type cdylib --target wasm32-unknown-unknown --release --locked
 "$tools/bin/wasm-bindgen" --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/flowie_app.wasm
+if command -v wasm-opt >/dev/null 2>&1; then
+    wasm-opt -Os \
+        --enable-bulk-memory \
+        --enable-nontrapping-float-to-int \
+        --enable-sign-ext \
+        --enable-mutable-globals \
+        --enable-reference-types \
+        --enable-simd \
+        --strip-debug \
+        --strip-producers \
+        -o web/pkg/flowie_app_bg.wasm.opt web/pkg/flowie_app_bg.wasm
+    mv web/pkg/flowie_app_bg.wasm.opt web/pkg/flowie_app_bg.wasm
+elif [ -n "${CI:-}" ] || [ -n "${FLOWIE_REQUIRE_WASM_OPT:-}" ]; then
+    echo "error: wasm-opt not found (install binaryen)" >&2
+    exit 1
+else
+    echo "warning: wasm-opt not found; skipping wasm size optimization" >&2
+fi
 # Settings → About → Open-Source Notices: the Rust crates' licenses (cargo-about, when it is
 # installed), then the npm packages' (web/scripts/notices.mjs). Kept out of git.
 mkdir -p web/public

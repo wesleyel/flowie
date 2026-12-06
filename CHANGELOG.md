@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **Browser app**: loads web fonts as cached static assets instead of embedding them in the WebAssembly binary and optimizes the compiled module size for faster initial downloads while keeping full offline PWA support.
+
 ### Fixed
 
 - **Zooming out**: jumping back across multiple levels via breadcrumbs or through intermediate ancestors keeps earlier parent scroll positions intact; zooming out to an unvisited parent places the returned bullet (or its collapsed ancestor) near the upper third of the viewport without title-snap drift.

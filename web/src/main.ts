@@ -1,3 +1,4 @@
+import { loadBootFonts, loadDeferredFonts } from "./fonts";
 import { registerServiceWorker } from "./pwa";
 
 interface ImageEntry {
@@ -110,13 +111,18 @@ function startStorageWorker(): Promise<StorageBridge> {
 
 async function boot(): Promise<void> {
   registerServiceWorker();
-  const storage = await startStorageWorker();
+  const [storage, wasm, bootFonts] = await Promise.all([
+    startStorageWorker(),
+    import("../pkg/flowie_app.js").then(async (m) => {
+      await m.default();
+      return m;
+    }),
+    loadBootFonts(),
+  ]);
   globalThis.__flowieStorage = storage;
   globalThis.__flowieFlush = () => storage.flush();
 
-  const { default: init, start_flowie } = await import("../pkg/flowie_app.js");
-  await init();
-  start_flowie();
+  wasm.start_flowie(bootFonts, loadDeferredFonts());
 }
 
 boot().catch((err) => {

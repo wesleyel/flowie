@@ -24,6 +24,7 @@ const TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".woff2": "font/woff2",
   ".woff": "font/woff",
+  ".otf": "font/otf",
   ".ttf": "font/ttf",
   ".txt": "text/plain; charset=utf-8",
 };

@@ -26,22 +26,23 @@ use crate::share;
 use crate::shell::app_shell::AppShell;
 use crate::{components, Assets};
 
-const WEB_FONTS: &[&[u8]] = &[
-    include_bytes!("../../assets/web-fonts/IBMPlexSans-Regular.otf"),
-    include_bytes!("../../assets/web-fonts/IBMPlexSans-Medium.otf"),
-    include_bytes!("../../assets/web-fonts/IBMPlexSans-SemiBold.otf"),
-    include_bytes!("../../assets/web-fonts/IBMPlexSans-Bold.otf"),
-    include_bytes!("../../assets/web-fonts/IBMPlexSans-Italic.otf"),
-    include_bytes!("../../assets/web-fonts/IBMPlexSans-BoldItalic.otf"),
-    include_bytes!("../../assets/web-fonts/LiberationMono-Regular.ttf"),
-    include_bytes!("../../assets/web-fonts/LiberationMono-Bold.ttf"),
-    include_bytes!("../../assets/web-fonts/FlowieSymbols.ttf"),
-];
+fn extract_font_buffers(array: &js_sys::Array) -> Vec<Cow<'static, [u8]>> {
+    let mut fonts = Vec::with_capacity(array.length() as usize);
+    for i in 0..array.length() {
+        let buf = js_sys::Uint8Array::new(&array.get(i));
+        if buf.byte_length() > 0 {
+            fonts.push(Cow::Owned(buf.to_vec()));
+        }
+    }
+    fonts
+}
 
-fn load_web_fonts(cx: &App) {
-    let fonts = WEB_FONTS.iter().map(|b| Cow::Borrowed(*b)).collect();
+fn add_web_fonts(cx: &App, fonts: Vec<Cow<'static, [u8]>>) {
+    if fonts.is_empty() {
+        return;
+    }
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        opfs::web_error(&format!("flowie: failed to load bundled web fonts: {err}"));
+        opfs::web_error(&format!("flowie: failed to load web fonts: {err}"));
     }
 }
 
@@ -283,7 +284,9 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
 }
 
 #[wasm_bindgen]
-pub fn start_flowie() {
+pub fn start_flowie(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
+    let initial_fonts = extract_font_buffers(&boot_fonts);
+    drop(boot_fonts);
     gpui_platform::web_init();
 
     opfs::init_sqlite_and_import_db();
@@ -320,7 +323,7 @@ pub fn start_flowie() {
     let app = gpui::Application::with_platform(Rc::new(web_plat)).with_http_client(http_client).with_assets(Assets);
 
     app.run(move |cx: &mut App| {
-        load_web_fonts(cx);
+        add_web_fonts(cx, initial_fonts);
         components::prompt::install(cx);
 
         platform::install_platform(host_platform.clone(), cx);
@@ -347,6 +350,30 @@ pub fn start_flowie() {
         }
 
         attach_browser_listeners(shell.downgrade(), cx.to_async());
+        if let Some(promise) = deferred_fonts {
+            let shell_fonts = shell.downgrade();
+            let mut cx_fonts = cx.to_async();
+            wasm_bindgen_futures::spawn_local(async move {
+                match wasm_bindgen_futures::JsFuture::from(promise).await {
+                    Ok(val) => {
+                        let fonts = extract_font_buffers(&js_sys::Array::from(&val));
+                        let _ = shell_fonts.update(&mut cx_fonts, |s, cx| {
+                            add_web_fonts(cx, fonts);
+                            s.page_host.update(cx, |ph, cx| {
+                                ph.node_page.update(cx, |np, cx| {
+                                    np.heights.invalidate_fonts();
+                                    cx.notify();
+                                });
+                            });
+                            cx.notify();
+                        });
+                    }
+                    Err(err) => {
+                        opfs::web_error(&format!("flowie: failed to fetch deferred web fonts: {err:?}"));
+                    }
+                }
+            });
+        }
         let shell_stars = shell.downgrade();
         let mut cx_stars = cx.to_async();
         web::start_stars_fetch(cx.http_client(), move || {

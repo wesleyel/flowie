@@ -359,6 +359,33 @@ public final class OutlineStore: ObservableObject {
         return .day(date)
     }
 
+    /// Change a row's block kind, toggling back to `"bullet"` when re-selecting the same non-bullet kind.
+    public func setKind(_ row: RowView, _ kind: String) {
+        guard !readingMode, row.kind != "image" else { return }
+        let target = (row.kind == kind && kind != "bullet") ? "bullet" : kind
+        guard target != row.kind else { return }
+        do {
+            var outcome = try outline.setKind(id: row.id, kind: target)
+            if row.kind == "numbered" || target == "numbered" {
+                outcome.structureChanged = true
+            }
+            edited(outcome, from: nil)
+        } catch {
+            problem = String(describing: error)
+        }
+    }
+
+    /// Duplicate a bullet (and its subtree) directly below itself.
+    public func duplicate(_ row: RowView) {
+        guard !readingMode else { return }
+        do {
+            let outcome = try outline.duplicate(id: row.id)
+            edited(outcome, from: nil)
+        } catch {
+            problem = String(describing: error)
+        }
+    }
+
     /// Bring back a deleted bullet where it was (an undo step). Returns it, with the path to
     /// it, to go to. Nothing in reading mode.
     @discardableResult
@@ -638,8 +665,34 @@ public final class PageModel: ObservableObject {
         edit { try store.outline.setNote(id: row.id, note: note) }
     }
 
-    public func toggle(_ row: RowView) {
-        edit { try store.outline.setCompleted(id: row.id, completed: !row.completed) }
+    public func toggle(_ row: RowView, allowInReadingMode: Bool = false) {
+        edit(writes: !allowInReadingMode) { try store.outline.setCompleted(id: row.id, completed: !row.completed) }
+    }
+
+    /// Change a row's block kind, toggling back to `"bullet"` when re-selecting the same non-bullet kind.
+    public func setKind(_ row: RowView, _ kind: String) {
+        guard row.kind != "image" else { return }
+        let target = (row.kind == kind && kind != "bullet") ? "bullet" : kind
+        guard target != row.kind else { return }
+        edit {
+            var outcome = try store.outline.setKind(id: row.id, kind: target)
+            if row.kind == "numbered" || target == "numbered" {
+                outcome.structureChanged = true
+            }
+            return outcome
+        }
+    }
+
+    /// Set or toggle a row's full-row text color (`nil` clears custom color).
+    public func setColor(_ row: RowView, _ color: UInt8?) {
+        let current = activeTextColor(text: row.text, start: 0, end: UInt32(row.text.utf16.count))
+        let target: UInt8? = (color != nil && current == color) ? nil : color
+        edit { try store.outline.setColorMany(ids: [row.id], color: target) }
+    }
+
+    /// Duplicate a bullet (and its subtree) directly below itself.
+    public func duplicate(_ row: RowView) {
+        edit { try store.outline.duplicate(id: row.id) }
     }
 
     /// Fold a bullet with children, or unfold it (one undo step). The fold button goes neutral.

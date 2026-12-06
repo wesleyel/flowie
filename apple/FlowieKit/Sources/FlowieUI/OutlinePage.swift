@@ -74,6 +74,17 @@ public struct OutlinePage: UIViewControllerRepresentable {
 struct RowMetrics: Equatable {
     var font: UIFont
     var lineHeight: CGFloat
+    var h1Font: UIFont
+    var h1LineHeight: CGFloat
+    var h1TopPad: CGFloat
+    var h2Font: UIFont
+    var h2LineHeight: CGFloat
+    var h2TopPad: CGFloat
+    var h3Font: UIFont
+    var h3LineHeight: CGFloat
+    var h3TopPad: CGFloat
+    var codeFont: UIFont
+    var codeLineHeight: CGFloat
     var noteFont: UIFont
     var noteLineHeight: CGFloat
     var pad: CGFloat = 3
@@ -82,6 +93,8 @@ struct RowMetrics: Equatable {
     var slot: CGFloat
     var bullet: CGFloat
     var completedRing: CGFloat
+    var checkboxSize: CGFloat
+    var checkboxRadius: CGFloat
     var ring: CGFloat
     var indent: CGFloat
     /// Rows deeper than this stop moving right, so the text keeps at least 55% of the width.
@@ -93,11 +106,24 @@ struct RowMetrics: Equatable {
         let regular = traits.horizontalSizeClass == .regular
         font = body.scaledFont(for: .systemFont(ofSize: 17), compatibleWith: traits)
         lineHeight = ceil(body.scaledValue(for: 22, compatibleWith: traits))
+        h1Font = body.scaledFont(for: .systemFont(ofSize: 24, weight: .bold), compatibleWith: traits)
+        h1LineHeight = ceil(body.scaledValue(for: 30, compatibleWith: traits))
+        h1TopPad = ceil(body.scaledValue(for: 6, compatibleWith: traits))
+        h2Font = body.scaledFont(for: .systemFont(ofSize: 20, weight: .semibold), compatibleWith: traits)
+        h2LineHeight = ceil(body.scaledValue(for: 26, compatibleWith: traits))
+        h2TopPad = ceil(body.scaledValue(for: 5, compatibleWith: traits))
+        h3Font = body.scaledFont(for: .systemFont(ofSize: 18, weight: .semibold), compatibleWith: traits)
+        h3LineHeight = ceil(body.scaledValue(for: 24, compatibleWith: traits))
+        h3TopPad = ceil(body.scaledValue(for: 4, compatibleWith: traits))
+        codeFont = .monospacedSystemFont(ofSize: font.pointSize * 0.92, weight: .regular)
+        codeLineHeight = ceil(body.scaledValue(for: 21, compatibleWith: traits))
         noteFont = footnote.scaledFont(for: .systemFont(ofSize: 13), compatibleWith: traits)
         noteLineHeight = ceil(footnote.scaledValue(for: 18, compatibleWith: traits))
         slot = body.scaledValue(for: 20, compatibleWith: traits)
         bullet = body.scaledValue(for: 7, compatibleWith: traits)
         completedRing = body.scaledValue(for: 8, compatibleWith: traits)
+        checkboxSize = body.scaledValue(for: 16, compatibleWith: traits)
+        checkboxRadius = body.scaledValue(for: 4.5, compatibleWith: traits)
         ring = body.scaledValue(for: 16, compatibleWith: traits)
         pad = regular ? 2 : 3
         indent = regular ? min(body.scaledValue(for: 14, compatibleWith: traits), 20) : min(body.scaledValue(for: 16, compatibleWith: traits), 22)
@@ -108,10 +134,11 @@ struct RowMetrics: Equatable {
     /// Whether everything except `maxIndent` (which depends on width) is the same.
     func sameStyle(as other: RowMetrics) -> Bool {
         font == other.font && lineHeight == other.lineHeight &&
+        h1Font == other.h1Font && h2Font == other.h2Font && h3Font == other.h3Font &&
         noteFont == other.noteFont && noteLineHeight == other.noteLineHeight &&
         pad == other.pad && leading == other.leading && trailing == other.trailing &&
         slot == other.slot && bullet == other.bullet && completedRing == other.completedRing &&
-        ring == other.ring && indent == other.indent
+        checkboxSize == other.checkboxSize && ring == other.ring && indent == other.indent
     }
 
     /// How far right a row at `depth` sits, in levels.
@@ -128,15 +155,49 @@ struct RowMetrics: Equatable {
         leading + CGFloat(shown(depth)) * indent + slot
     }
 
-    func textAttributes(completed: Bool) -> [NSAttributedString.Key: Any] {
+    func font(for kind: String) -> UIFont {
+        switch kind {
+        case "h1": return h1Font
+        case "h2": return h2Font
+        case "h3": return h3Font
+        case "code": return codeFont
+        default: return font
+        }
+    }
+
+    func lineHeight(for kind: String) -> CGFloat {
+        switch kind {
+        case "h1": return h1LineHeight
+        case "h2": return h2LineHeight
+        case "h3": return h3LineHeight
+        case "code": return codeLineHeight
+        default: return lineHeight
+        }
+    }
+
+    func topPad(for kind: String) -> CGFloat {
+        switch kind {
+        case "h1": return h1TopPad
+        case "h2": return h2TopPad
+        case "h3": return h3TopPad
+        default: return pad
+        }
+    }
+
+    func textAttributes(kind: String = "bullet", completed: Bool) -> [NSAttributedString.Key: Any] {
+        let rowFont = font(for: kind)
+        let rowLineHeight = lineHeight(for: kind)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = lineHeight
-        paragraph.maximumLineHeight = lineHeight
+        paragraph.minimumLineHeight = rowLineHeight
+        paragraph.maximumLineHeight = rowLineHeight
+        let foreground: UIColor = completed
+            ? FlowieTheme.faint
+            : (kind == "quote" ? FlowieTheme.muted : FlowieTheme.text)
         var attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
+            .font: rowFont,
             .paragraphStyle: paragraph,
-            .foregroundColor: completed ? FlowieTheme.faint : FlowieTheme.text,
-            .baselineOffset: (lineHeight - font.lineHeight) / 4,
+            .foregroundColor: foreground,
+            .baselineOffset: (rowLineHeight - rowFont.lineHeight) / 4,
         ]
         if completed {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
@@ -601,6 +662,11 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 placing = true
                 dataSource.apply(snapshot, animatingDifferences: false)
                 placing = false
+                for id in shown {
+                    if let cell = cell(for: id), cell.needsResize() {
+                        cell.invalidateIntrinsicContentSize()
+                    }
+                }
             }
         }
         if let focus {
@@ -734,6 +800,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         cell.slot.onTap = { [weak self, weak cell] in
             guard let self, let id = cell?.textView.rowID, let row = rowsByID[id] else { return }
             zoom(into: row)
+        }
+        cell.slot.onToggleTodo = { [weak self, weak cell] in
+            guard let self, let id = cell?.textView.rowID, let row = rowsByID[id] else { return }
+            page.toggle(row, allowInReadingMode: true)
         }
         cell.slot.onDoubleTap = { [weak self, weak cell] in
             guard let self, let id = cell?.textView.rowID, let row = rowsByID[id] else { return }
@@ -1039,9 +1109,13 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             })
         }
         if !readOnly {
+            items.insert(UIAction(title: NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
+                self?.page.duplicate(row)
+            }, at: 1)
             items.insert(UIAction(title: NSLocalizedString("Move To…", comment: "Menu item"), image: UIImage(systemName: "arrow.turn.down.right")) { [weak self] _ in
                 self?.presentMoveTo(row)
-            }, at: 1)
+            }, at: 2)
+            items.append(UIMenu(options: .displayInline, children: rowFormatMenus(for: row)))
             items.append(UIMenu(options: .displayInline, children: [
                 UIAction(title: NSLocalizedString("Delete", comment: "Menu item: move a bullet to Recently Deleted"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                     self?.delete(row)
@@ -1073,6 +1147,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             parts.append(row.collapsed
                 ? NSLocalizedString("Collapsed", comment: "VoiceOver: a bullet whose children are hidden")
                 : NSLocalizedString("Expanded", comment: "VoiceOver: a bullet whose children show"))
+        }
+        if let kindOption = BlockKindOption(rawValue: row.kind), kindOption != .bullet {
+            parts.append(kindOption.title)
         }
         if row.completed {
             parts.append(NSLocalizedString("Completed", comment: "A completed bullet, for VoiceOver"))
@@ -1119,6 +1196,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             action(NSLocalizedString("Zoom In", comment: "Opens a bullet as the page, for VoiceOver"), "arrow.up.left.and.arrow.down.right") { $0.zoom(into: $1) },
         ]
         if !readOnly {
+            actions.append(action(NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), "plus.square.on.square") { $0.page.duplicate($1) })
             actions.append(action(NSLocalizedString("Move To…", comment: "Menu item"), "arrow.turn.down.right") { $0.presentMoveTo($1) })
         }
         actions += [
@@ -1232,7 +1310,17 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     @objc func collapse() { if let row = editingRow, row.hasChildren, !row.collapsed { page.toggleFold(row) } }
     @objc func expand() { if let row = editingRow, row.collapsed { page.toggleFold(row) } }
     @objc func zoomIntoEdited() { if let row = editingRow { zoom(into: row) } }
+    @objc func duplicateEdited() { if let row = editingRow { page.duplicate(row) } }
     @objc func deleteEdited() { if let row = editingRow { delete(row) } }
+    @objc func insertLineBreak() {
+        guard !page.isReadOnly, let id = editingID, let editor = cell(for: id)?.textView,
+              editor.isFirstResponder, editor.markedTextRange == nil else { return }
+        let range = editor.selectedRange
+        let attrs = editor.typingAttributes
+        editor.textStorage.replaceCharacters(in: range, with: NSAttributedString(string: "\n", attributes: attrs))
+        editor.selectedRange = NSRange(location: range.location + 1, length: 0)
+        textViewDidChange(editor)
+    }
 
     /// Move a bullet to Recently Deleted, offering to undo it for a few seconds.
     func delete(_ row: RowView) {
@@ -1258,10 +1346,129 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         textViewDidChange(editor)
     }
 
-    /// The Aa menu: the format commands, with the desktop's keys.
-    lazy var formatMenu: UIMenu = UIMenu(title: NSLocalizedString("Format", comment: "Keyboard bar button: the menu of bold, italic, …"), children: TextFormat.allCases.map { format in
-        UIAction(title: format.title, image: UIImage(systemName: format.symbol)) { [weak self] _ in self?.format(format) }
-    })
+    /// Set or toggle the selection's (or edited row's) semantic text color (`nil` clears color).
+    public func applyTextColor(_ color: UInt8?) {
+        guard !page.isReadOnly else { return }
+        if let id = editingID, let editor = cell(for: id)?.textView,
+           editor.isFirstResponder, editor.markedTextRange == nil {
+            let (text, selection) = TextColorOption.apply(color: color, to: editor.text ?? "", range: editor.selectedRange)
+            let attributes = editor.typingAttributes
+            editor.textStorage.replaceCharacters(in: NSRange(location: 0, length: editor.textStorage.length),
+                                                 with: NSAttributedString(string: text, attributes: attributes))
+            editor.selectedRange = selection
+            textViewDidChange(editor)
+        } else if let row = editingRow {
+            page.setColor(row, color)
+        }
+    }
+
+    /// Change the edited row's block kind (`h1`, `todo`, `code`, …; toggles back to `bullet`).
+    public func setEditedKind(_ kind: String) {
+        guard !page.isReadOnly, let row = editingRow else { return }
+        page.setKind(row, kind)
+    }
+
+    private func buildFormatMenus(currentKind: String?, activeColor: UInt8?, onKind: @escaping (String) -> Void, onFormat: @escaping (TextFormat) -> Void, onColor: @escaping (UInt8?) -> Void) -> [UIMenuElement] {
+        var menus: [UIMenuElement] = []
+        if currentKind != "image" {
+            let kindActions = BlockKindOption.allCases.map { option in
+                UIAction(
+                    title: option.title,
+                    image: UIImage(systemName: option.symbol),
+                    state: currentKind == option.rawValue ? .on : .off
+                ) { _ in onKind(option.rawValue) }
+            }
+            menus.append(UIMenu(
+                title: NSLocalizedString("Block Type", comment: "Submenu for block kinds: H1, To-do, Code, …"),
+                image: UIImage(systemName: "square.grid.2x2"),
+                children: kindActions
+            ))
+        }
+        let formatActions = TextFormat.allCases.map { fmt in
+            UIAction(title: fmt.title, image: UIImage(systemName: fmt.symbol)) { _ in onFormat(fmt) }
+        }
+        menus.append(UIMenu(
+            title: NSLocalizedString("Format", comment: "Submenu of inline text formatting commands"),
+            image: UIImage(systemName: "textformat"),
+            children: formatActions
+        ))
+        let colorActions = TextColorOption.allCases.map { option in
+            UIAction(
+                title: option.title,
+                image: option.swatchImage,
+                state: activeColor == option.colorIndex ? .on : .off
+            ) { _ in onColor(option.colorIndex) }
+        }
+        menus.append(UIMenu(
+            title: NSLocalizedString("Text Color", comment: "Submenu for semantic text colors"),
+            image: UIImage(systemName: "paintpalette"),
+            children: colorActions
+        ))
+        return menus
+    }
+
+    private func rowFormatMenus(for row: RowView) -> [UIMenuElement] {
+        let active = activeTextColor(text: row.text, start: 0, end: UInt32(row.text.utf16.count))
+        return buildFormatMenus(
+            currentKind: row.kind,
+            activeColor: active,
+            onKind: { [weak self] kind in
+                guard let self, let latest = rowsByID[row.id] else { return }
+                page.setKind(latest, kind)
+            },
+            onFormat: { [weak self] fmt in
+                guard let self, let latest = rowsByID[row.id] else { return }
+                if editingID == latest.id {
+                    format(fmt)
+                } else {
+                    let fullRange = NSRange(location: 0, length: (latest.text as NSString).length)
+                    let (updated, sel) = fmt.apply(to: latest.text, range: fullRange)
+                    page.setText(latest, updated)
+                    if fmt == .link || latest.text.isEmpty {
+                        place(Focus(id: latest.id, start: sel.location, end: sel.location + sel.length))
+                    }
+                }
+            },
+            onColor: { [weak self] color in
+                guard let self, let latest = rowsByID[row.id] else { return }
+                if editingID == latest.id {
+                    applyTextColor(color)
+                } else {
+                    page.setColor(latest, color)
+                }
+            }
+        )
+    }
+
+    /// The Aa menu: Block Type, Format, and Text Color with live checkmarks for the edited row.
+    lazy var formatMenu: UIMenu = UIMenu(
+        title: NSLocalizedString("Format", comment: "Keyboard bar button: the menu of bold, italic, …"),
+        children: [
+            UIDeferredMenuElement.uncached { [weak self] completion in
+                guard let self else {
+                    completion([])
+                    return
+                }
+                let row = editingRow
+                let active: UInt8?
+                if let id = editingID, let editor = cell(for: id)?.textView, editor.isFirstResponder {
+                    active = TextColorOption.activeColor(in: editor.text ?? "", range: editor.selectedRange)
+                } else if let row {
+                    active = activeTextColor(text: row.text, start: 0, end: UInt32(row.text.utf16.count))
+                } else {
+                    active = nil
+                }
+                let elements = buildFormatMenus(
+                    currentKind: row?.kind,
+                    activeColor: active,
+                    onKind: { [weak self] kind in self?.setEditedKind(kind) },
+                    onFormat: { [weak self] fmt in self?.format(fmt) },
+                    onColor: { [weak self] color in self?.applyTextColor(color) }
+                )
+                completion(elements)
+            }
+        ]
+    )
 
     @objc func formatFromKey(_ command: UIKeyCommand) {
         guard let index = command.propertyList as? Int, TextFormat.allCases.indices.contains(index) else { return }
@@ -1288,7 +1495,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         return [
             key(NSLocalizedString("Indent", comment: "Keyboard bar button"), "\t", [], #selector(indent)),
             key(NSLocalizedString("Outdent", comment: "Keyboard bar button"), "\t", .shift, #selector(outdent)),
+            key(NSLocalizedString("Insert Line Break", comment: "Hardware keyboard command: Shift-Return"), "\r", .shift, #selector(insertLineBreak)),
             key(NSLocalizedString("Complete", comment: "Keyboard bar button"), "\r", .command, #selector(complete)),
+            key(NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), "d", .command, #selector(duplicateEdited)),
             key(NSLocalizedString("Move Up", comment: "Keyboard bar button"), UIKeyCommand.inputUpArrow, [.command, .shift], #selector(moveUp)),
             key(NSLocalizedString("Move Down", comment: "Keyboard bar button"), UIKeyCommand.inputDownArrow, [.command, .shift], #selector(moveDown)),
             key(NSLocalizedString("Collapse", comment: "Menu item: hide a bullet's children"), UIKeyCommand.inputUpArrow, .command, #selector(collapse)),
@@ -1406,7 +1615,24 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     public func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         // While composing, the keyboard owns Return (it confirms the composition).
-        guard (text.contains("\n") || text.contains("\t")), textView.markedTextRange == nil, let row = row(of: textView) else { return true }
+        guard (text.contains("\n") || text.contains("\r") || text.contains("\t")), textView.markedTextRange == nil, let row = row(of: textView) else { return true }
+        if row.kind == "code" {
+            if text == "\n" {
+                return true
+            }
+            if text == "\t" {
+                page.indent(row)
+                return false
+            }
+            let normalized = text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .replacingOccurrences(of: "\t", with: "    ")
+            textView.textStorage.replaceCharacters(in: range, with: NSAttributedString(string: normalized, attributes: textView.typingAttributes))
+            textView.selectedRange = NSRange(location: range.location + (normalized as NSString).length, length: 0)
+            textViewDidChange(textView)
+            return false
+        }
         if text == "\n" {
             page.enter(row, from: range.location, to: range.location + range.length)
         } else if text == "\t" {
@@ -1414,7 +1640,11 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             page.indent(row)
         } else {
             // A bullet's text is one line: pasted newlines and tabs become spaces, as on the desktop.
-            let line = text.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
+            let line = text
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\t", with: " ")
             textView.textStorage.replaceCharacters(in: range, with: line)
             textView.selectedRange = NSRange(location: range.location + (line as NSString).length, length: 0)
             textViewDidChange(textView)
@@ -1671,12 +1901,18 @@ final class RowCell: UICollectionViewCell {
     private let textTap = UITapGestureRecognizer()
     /// An accent bar at the left of the row that opened the right pane.
     private let marker = UIView()
+    /// Vertical bar along the left edge of `quote` rows.
+    private let quoteBar = UIView()
+    /// Rounded card behind `code` block rows.
+    private let codeCard = UIView()
+    private static let codeCardPad: CGFloat = 8
+    private static let quoteTextIndent: CGFloat = 10
     private var metrics: RowMetrics?
     private var row: RowView?
     private var depth = 0
     private var hasNote = false
     /// What the stored text's attributes were made for (while edited).
-    private var styled: (completed: Bool, metrics: RowMetrics)?
+    private var styled: (kind: String, completed: Bool, metrics: RowMetrics)?
     /// The text shown while the row isn't edited, and what it was made from.
     private var rendered: RenderedText?
     private var renderedFor: (text: String, kind: String, completed: Bool, metrics: RowMetrics)?
@@ -1742,12 +1978,28 @@ final class RowCell: UICollectionViewCell {
         picture.addSubview(notSynced)
         contentView.addSubview(slot)
         contentView.addSubview(picture)
+        quoteBar.backgroundColor = FlowieTheme.accent.withAlphaComponent(0.35)
+        quoteBar.layer.cornerRadius = 1.5
+        quoteBar.isUserInteractionEnabled = false
+        quoteBar.isHidden = true
+        contentView.addSubview(quoteBar)
+        codeCard.backgroundColor = FlowieTheme.surface
+        codeCard.layer.cornerRadius = 10
+        codeCard.layer.cornerCurve = .continuous
+        codeCard.layer.borderWidth = 1
+        codeCard.layer.borderColor = FlowieTheme.stroke.cgColor
+        codeCard.isUserInteractionEnabled = false
+        codeCard.isHidden = true
+        contentView.addSubview(codeCard)
         contentView.addSubview(textView)
         contentView.addSubview(note)
         marker.backgroundColor = FlowieTheme.accent
         marker.layer.cornerRadius = 1.5
         marker.isHidden = true
         contentView.addSubview(marker)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.codeCard.layer.borderColor = FlowieTheme.stroke.cgColor
+        }
     }
 
     /// Point the row out as the one that opened the page beside.
@@ -1775,7 +2027,10 @@ final class RowCell: UICollectionViewCell {
         self.row = row
         self.metrics = metrics
         depth = Int(row.depth)
-        let attributes = metrics.textAttributes(completed: row.completed)
+        quoteBar.isHidden = row.kind != "quote"
+        codeCard.isHidden = row.kind != "code"
+        codeCard.layer.borderColor = FlowieTheme.stroke.cgColor
+        let attributes = metrics.textAttributes(kind: row.kind, completed: row.completed)
         if textView.isFirstResponder {
             // Never under an unfinished composition (pinyin).
             if textView.markedTextRange == nil {
@@ -1786,12 +2041,12 @@ final class RowCell: UICollectionViewCell {
                         let length = (row.text as NSString).length
                         textView.selectedRange = NSRange(location: min(selection.location, length), length: 0)
                     }
-                } else if styled.map({ $0.completed != row.completed || $0.metrics != metrics }) ?? true {
+                } else if styled.map({ $0.kind != row.kind || $0.completed != row.completed || $0.metrics != metrics }) ?? true {
                     let selection = textView.selectedRange
                     textView.textStorage.setAttributes(attributes, range: NSRange(location: 0, length: textView.textStorage.length))
                     textView.selectedRange = selection
                 }
-                styled = (row.completed, metrics)
+                styled = (row.kind, row.completed, metrics)
             }
         } else {
             showRendered(resize: false)
@@ -1814,13 +2069,17 @@ final class RowCell: UICollectionViewCell {
         picture.alpha = row.completed ? 0.55 : 1
         configurePicture(row.image)
 
+        let topPad = metrics.topPad(for: row.kind)
+        let firstLineOffset: CGFloat = row.kind == "code" ? Self.codeCardPad : 0
         let deep = depth > metrics.maxIndent
         slot.update(
             guides: (0..<metrics.shown(depth)).map { metrics.bulletX($0) },
             strong: strong,
             bulletX: metrics.bulletX(depth),
-            bulletY: metrics.pad + metrics.lineHeight / 2,
+            bulletY: topPad + firstLineOffset + metrics.lineHeight(for: row.kind) / 2,
             metrics: metrics,
+            kind: row.kind,
+            ordinal: row.kind == "numbered" ? max(1, Int(row.number)) : nil,
             ring: row.collapsed && row.hasChildren,
             number: deep ? String(depth + 1) : nil,
             completed: row.completed,
@@ -1885,8 +2144,8 @@ final class RowCell: UICollectionViewCell {
         textTap.isEnabled = false
         guard !showsStored else { return }
         showsStored = true
-        textView.attributedText = NSAttributedString(string: row.text, attributes: metrics.textAttributes(completed: row.completed))
-        styled = (row.completed, metrics)
+        textView.attributedText = NSAttributedString(string: row.text, attributes: metrics.textAttributes(kind: row.kind, completed: row.completed))
+        styled = (row.kind, row.completed, metrics)
         resizeIfNeeded()
     }
 
@@ -1902,11 +2161,8 @@ final class RowCell: UICollectionViewCell {
             let text = RenderedText(row.text, code: row.kind == "code")
             rendered = text
             renderedFor = (row.text, row.kind, row.completed, metrics)
-            var attributes = metrics.textAttributes(completed: row.completed)
-            if row.kind == "code" {
-                attributes[.font] = UIFont.monospacedSystemFont(ofSize: metrics.font.pointSize * 0.94, weight: .regular)
-            }
-            textView.attributedText = text.attributed(base: attributes, font: metrics.font, completed: row.completed)
+            let attributes = metrics.textAttributes(kind: row.kind, completed: row.completed)
+            textView.attributedText = text.attributed(base: attributes, font: metrics.font(for: row.kind), completed: row.completed)
             if resize { resizeIfNeeded() }
         }
     }
@@ -1997,10 +2253,24 @@ final class RowCell: UICollectionViewCell {
 
     // MARK: Layout
 
+    private func textLayoutWidth(totalWidth: CGFloat, kind: String) -> CGFloat {
+        guard let metrics else { return max(1, totalWidth) }
+        let base = totalWidth - metrics.textX(depth) - metrics.trailing
+        switch kind {
+        case "quote":
+            return max(1, base - Self.quoteTextIndent)
+        case "code":
+            return max(1, base - Self.codeCardPad * 2)
+        default:
+            return max(1, base)
+        }
+    }
+
     private func textHeight(width: CGFloat) -> CGFloat {
         guard let metrics else { return 22 }
+        let kind = row?.kind ?? "bullet"
         let fitted = textView.sizeThatFits(CGSize(width: max(1, width), height: .greatestFiniteMagnitude)).height
-        return max(metrics.lineHeight, ceil(fitted))
+        return max(metrics.lineHeight(for: kind), ceil(fitted))
     }
 
     /// The picture's height and the gap below it (none without one).
@@ -2010,8 +2280,12 @@ final class RowCell: UICollectionViewCell {
 
     private func height(width: CGFloat) -> CGFloat {
         guard let metrics else { return 28 }
-        let textWidth = width - metrics.textX(depth) - metrics.trailing
-        return metrics.pad + pictureBlock(width: width) + textHeight(width: textWidth) + (hasNote ? metrics.noteLineHeight : 0) + metrics.pad
+        let kind = row?.kind ?? "bullet"
+        let topPad = metrics.topPad(for: kind)
+        let innerTextWidth = textLayoutWidth(totalWidth: width, kind: kind)
+        let textH = textHeight(width: innerTextWidth)
+        let blockExtra: CGFloat = kind == "code" ? Self.codeCardPad * 2 + (hasNote ? 2 : 0) : 0
+        return topPad + pictureBlock(width: width) + textH + blockExtra + (hasNote ? metrics.noteLineHeight : 0) + metrics.pad
     }
 
     /// Whether the text no longer fits its height (typing wrapped a line or unwrapped one).
@@ -2022,9 +2296,10 @@ final class RowCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let metrics else { return }
+        let kind = row?.kind ?? "bullet"
         let x = metrics.textX(depth)
-        let width = bounds.width - x - metrics.trailing
-        var y = metrics.pad
+        let fullWidth = max(0, bounds.width - x - metrics.trailing)
+        var y = metrics.topPad(for: kind)
         if let size = pictureSize(width: bounds.width) {
             picture.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
             placeholder.frame = picture.bounds
@@ -2038,11 +2313,24 @@ final class RowCell: UICollectionViewCell {
             }
             y += size.height + 4
         }
-        let height = textHeight(width: width)
+        let innerWidth = textLayoutWidth(totalWidth: bounds.width, kind: kind)
+        let textH = textHeight(width: innerWidth)
         marker.frame = CGRect(x: 2, y: 2, width: 3, height: bounds.height - 4)
         slot.frame = CGRect(x: 0, y: 0, width: x, height: bounds.height)
-        textView.frame = CGRect(x: x, y: y, width: width, height: height)
-        note.frame = CGRect(x: x, y: y + height, width: width, height: hasNote ? metrics.noteLineHeight : 0)
+        if kind == "quote" {
+            quoteBar.frame = CGRect(x: x, y: y + 2, width: 3, height: max(4, textH - 4))
+            textView.frame = CGRect(x: x + Self.quoteTextIndent, y: y, width: innerWidth, height: textH)
+            note.frame = CGRect(x: x, y: y + textH, width: fullWidth, height: hasNote ? metrics.noteLineHeight : 0)
+        } else if kind == "code" {
+            let cardHeight = textH + Self.codeCardPad * 2
+            codeCard.frame = CGRect(x: x, y: y, width: fullWidth, height: cardHeight)
+            textView.frame = CGRect(x: x + Self.codeCardPad, y: y + Self.codeCardPad, width: innerWidth, height: textH)
+            let noteY = y + cardHeight + (hasNote ? 2 : 0)
+            note.frame = CGRect(x: x, y: noteY, width: fullWidth, height: hasNote ? metrics.noteLineHeight : 0)
+        } else {
+            textView.frame = CGRect(x: x, y: y, width: innerWidth, height: textH)
+            note.frame = CGRect(x: x, y: y + textH, width: fullWidth, height: hasNote ? metrics.noteLineHeight : 0)
+        }
     }
 
     override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
@@ -2058,6 +2346,8 @@ final class RowCell: UICollectionViewCell {
 /// row with children; holding it opens the row's menu.
 final class SlotView: UIView, UIPointerInteractionDelegate {
     var onTap: (() -> Void)?
+    /// Tapping a `todo` checkbox toggles completion even in Reading Mode.
+    var onToggleTodo: (() -> Void)?
     /// ⌘-clicking or ⌥-tapping the bullet opens the row in a new window (iPad).
     var onOpenWindow: (() -> Void)?
     /// Double-tapping the bullet of a row with children folds or unfolds it.
@@ -2069,6 +2359,8 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
     private var bulletX: CGFloat = 0
     private var bulletY: CGFloat = 0
     private var metrics: RowMetrics?
+    private var kind = "bullet"
+    private var ordinal: Int?
     private var ring = false
     private var number: String?
     private var completed = false
@@ -2103,17 +2395,26 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         fatalError("not from a storyboard")
     }
 
-    func update(guides: [CGFloat], strong: Int, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, ring: Bool, number: String?, completed: Bool, isMirror: Bool, foldable: Bool) {
+    func update(guides: [CGFloat], strong: Int, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, kind: String = "bullet", ordinal: Int? = nil, ring: Bool, number: String?, completed: Bool, isMirror: Bool, foldable: Bool) {
         doubleTap.isEnabled = foldable
         self.guides = guides
         self.strong = strong
         self.bulletX = bulletX
         self.bulletY = bulletY
         self.metrics = metrics
+        self.kind = kind
+        self.ordinal = ordinal
         self.ring = ring
         self.number = number
         self.completed = completed
         self.isMirror = isMirror
+        if kind == "todo" {
+            accessibilityLabel = completed
+                ? NSLocalizedString("Mark Not Completed", comment: "VoiceOver action: mark a completed bullet as not completed")
+                : NSLocalizedString("Complete", comment: "Keyboard bar button")
+        } else {
+            accessibilityLabel = NSLocalizedString("Zoom In", comment: "Opens a bullet as the page, for VoiceOver")
+        }
         setNeedsDisplay()
     }
 
@@ -2142,6 +2443,8 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
     @objc private func tapped() {
         if PageActivity.opensWindows, !tap.modifierFlags.isDisjoint(with: [.command, .alternate]), let onOpenWindow {
             onOpenWindow()
+        } else if kind == "todo", let onToggleTodo {
+            onToggleTodo()
         } else {
             onTap?()
         }
@@ -2178,6 +2481,63 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
             guideColor.setFill()
             UIRectFill(CGRect(x: x - lineWidth / 2, y: 0, width: lineWidth, height: bounds.height))
         }
+        if kind == "todo" {
+            let box = metrics.checkboxSize
+            if ring {
+                let haloSize = box + 6
+                let haloRect = CGRect(x: bulletX - haloSize / 2, y: bulletY - haloSize / 2, width: haloSize, height: haloSize)
+                let halo = UIBezierPath(roundedRect: haloRect, cornerRadius: metrics.checkboxRadius + 2.5)
+                FlowieTheme.accentSoft.setFill()
+                halo.fill()
+                FlowieTheme.accent.withAlphaComponent(0.22).setStroke()
+                halo.lineWidth = 1
+                halo.stroke()
+            }
+            if completed {
+                let boxRect = CGRect(x: bulletX - box / 2, y: bulletY - box / 2, width: box, height: box)
+                let rounded = UIBezierPath(roundedRect: boxRect, cornerRadius: metrics.checkboxRadius)
+                FlowieTheme.accent.setFill()
+                rounded.fill()
+
+                let scale = box / 16
+                let check = UIBezierPath()
+                check.move(to: CGPoint(x: bulletX - 3.8 * scale, y: bulletY + 0.2 * scale))
+                check.addLine(to: CGPoint(x: bulletX - 1.0 * scale, y: bulletY + 3.0 * scale))
+                check.addLine(to: CGPoint(x: bulletX + 4.0 * scale, y: bulletY - 2.6 * scale))
+                check.lineWidth = max(1.6, 1.8 * scale)
+                check.lineCapStyle = .round
+                check.lineJoinStyle = .round
+                UIColor.white.setStroke()
+                check.stroke()
+            } else {
+                let strokeWidth: CGFloat = 1.5
+                let inset = strokeWidth / 2
+                let boxRect = CGRect(x: bulletX - box / 2 + inset, y: bulletY - box / 2 + inset, width: box - strokeWidth, height: box - strokeWidth)
+                let rounded = UIBezierPath(roundedRect: boxRect, cornerRadius: max(2, metrics.checkboxRadius - inset / 2))
+                rounded.lineWidth = strokeWidth
+                (isMirror ? FlowieTheme.accent : FlowieTheme.muted).setStroke()
+                rounded.stroke()
+            }
+            return
+        }
+        if let ordinal {
+            let font = UIFont.monospacedDigitSystemFont(ofSize: metrics.font.pointSize * 0.86, weight: .medium)
+            let fg = completed ? FlowieTheme.faint : FlowieTheme.muted
+            let label = "\(ordinal)."
+            let text = NSAttributedString(string: label, attributes: [.font: font, .foregroundColor: fg])
+            let size = text.size()
+            if ring {
+                let d = max(metrics.ring, size.width + 6)
+                let halo = UIBezierPath(roundedRect: CGRect(x: bulletX - d / 2, y: bulletY - metrics.ring / 2, width: d, height: metrics.ring), cornerRadius: metrics.ring / 2)
+                FlowieTheme.accentSoft.setFill()
+                halo.fill()
+                FlowieTheme.accent.withAlphaComponent(0.22).setStroke()
+                halo.lineWidth = 1
+                halo.stroke()
+            }
+            text.draw(at: CGPoint(x: bulletX - size.width / 2, y: bulletY - size.height / 2))
+            return
+        }
         if let number {
             let font = UIFont.monospacedDigitSystemFont(ofSize: metrics.noteFont.pointSize - 2, weight: .medium)
             let fg = completed ? FlowieTheme.faint : FlowieTheme.muted
@@ -2193,6 +2553,21 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
                 halo.stroke()
             }
             text.draw(at: CGPoint(x: bulletX - size.width / 2, y: bulletY - size.height / 2))
+            return
+        }
+        if kind == "paragraph" {
+            if ring {
+                let r = metrics.ring / 2
+                let halo = UIBezierPath(ovalIn: CGRect(x: bulletX - r, y: bulletY - r, width: 2 * r, height: 2 * r))
+                FlowieTheme.accentSoft.setFill()
+                halo.fill()
+                FlowieTheme.accent.withAlphaComponent(0.22).setStroke()
+                halo.lineWidth = 1
+                halo.stroke()
+                FlowieTheme.muted.setFill()
+                let dotR = max(2, metrics.bullet * 0.35)
+                UIBezierPath(ovalIn: CGRect(x: bulletX - dotR, y: bulletY - dotR, width: 2 * dotR, height: 2 * dotR)).fill()
+            }
             return
         }
         if ring {

@@ -506,19 +506,13 @@ mod tests {
         assert!(!h.can_forward());
 
         let (n1, n2, n10) = (NodeId::random(), NodeId::random(), NodeId::random());
-        let anchor = PageScroll { top_row: n10, offset: gpui::px(12.) };
+        let (_, anchor) = PageScroll::decode(&format!("{n1}:{n10}:12")).unwrap();
+        let edit = crate::pages::SavedEdit { target: flowie_editor::Target::Note(n10), selection: 4..9, reversed: true };
         h.push(
             PageRoute::Node(n1),
-            PageViewState {
-                scroll_y: 120.0,
-                anchor: Some(anchor),
-                focus_node: Some(n10),
-                caret: Some(4),
-                in_note: true,
-                ..Default::default()
-            },
+            PageViewState { scroll_y: 120.0, anchor: Some(anchor.clone()), edit: Some(edit.clone()), ..Default::default() },
         );
-        h.push(PageRoute::Node(n2), PageViewState { scroll_y: 45.0, focus_node: None, caret: None, ..Default::default() });
+        h.push(PageRoute::Node(n2), PageViewState { scroll_y: 45.0, ..Default::default() });
         h.push(PageRoute::Trash, PageViewState { scroll_y: 80.0, ..Default::default() });
         h.push(
             PageRoute::Settings(crate::commands::SettingsTabId::Appearance),
@@ -541,9 +535,7 @@ mod tests {
 
         let e4 = h.go_back(e3.route, e3.view_state).unwrap();
         assert_eq!(e4.route, PageRoute::Node(n1));
-        assert_eq!(e4.view_state.focus_node, Some(n10));
-        assert_eq!(e4.view_state.caret, Some(4));
-        assert!(e4.view_state.in_note);
+        assert_eq!(e4.view_state.edit, Some(edit));
         assert_eq!(e4.view_state.anchor, Some(anchor));
         assert!(!h.can_back());
 

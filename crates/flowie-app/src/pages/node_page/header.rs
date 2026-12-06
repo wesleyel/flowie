@@ -310,6 +310,11 @@ impl NodePage {
 
     pub(super) fn watch_title_scroll(&mut self, cx: &mut Context<Self>) {
         let s = self.scroll_px(cx);
+        if self.restored_top == Some(self.list.logical_scroll_top()) {
+            self.title_scroll = s;
+            return;
+        }
+        self.restored_top = None;
         if (s - self.title_scroll).abs() < 0.5 {
             return;
         }

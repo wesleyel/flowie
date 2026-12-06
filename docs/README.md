@@ -15,6 +15,7 @@ Documentation is organized into **User Guides** (using Flowie, syncing, and MCP)
 | Guide | Covers |
 |---|---|
 | [Workspace Layout](dev/workspace.md) | Rust crates, desktop app modules, Apple (`apple/`) and browser (`web/`) layers, and data flow |
+| [Outline Navigation](dev/outline-navigation.md) | Accepted behavior for history, zooming out, and an off-screen editing caret |
 | [UI Framework](dev/ui-framework.md) | Design tokens, themes and theme files, fonts and sizes, and how components use them |
 | [Building from Source](dev/building.md) | Platform toolchains, building and running macOS / Windows / Linux / iOS / Web, and local CI checks |
 | [Releases & Packaging](dev/releases.md) | Desktop releases (`release.yml`), Docker GHCR publishing (`docker.yml`), GitHub Pages, and App Store packaging |

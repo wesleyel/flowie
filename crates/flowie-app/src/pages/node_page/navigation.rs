@@ -14,23 +14,81 @@ use crate::ui::theme::ActiveTheme;
 use super::{Edit, NodePage, Target, HEAD};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollRow {
+    Header,
+    Bullet(NodeId),
+    Footer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PageScroll {
-    pub top_row: NodeId,
+    pub row: ScrollRow,
     pub offset: Pixels,
+    // Visible ancestors (nearest first), then the neighboring occurrences. The old index
+    // also gives us a nearby row if an entire branch was removed.
+    nearby: Vec<NodeId>,
+    index: usize,
 }
 
 impl PageScroll {
-    pub fn encode(self, zoom: NodeId) -> String {
-        format!("{zoom}:{}:{}", self.top_row, f32::from(self.offset))
+    pub fn encode(&self, zoom: NodeId) -> String {
+        let row = match self.row {
+            ScrollRow::Header => zoom.to_string(),
+            ScrollRow::Bullet(id) => id.to_string(),
+            ScrollRow::Footer => "footer".to_owned(),
+        };
+        let mut s = format!("{zoom}:{row}:{}:{}", f32::from(self.offset), self.index);
+        for id in &self.nearby {
+            use std::fmt::Write as _;
+            write!(s, ":{id}").unwrap();
+        }
+        s
     }
 
     pub fn decode(v: &str) -> Option<(NodeId, Self)> {
         let mut it = v.split(':');
         let zoom = it.next()?.parse().ok()?;
-        let top_row = it.next()?.parse().ok()?;
-        let offset = px(it.next()?.parse().ok()?);
-        Some((zoom, PageScroll { top_row, offset }))
+        let row = match it.next()? {
+            "footer" => ScrollRow::Footer,
+            id => match id.parse().ok()? {
+                id if id == zoom => ScrollRow::Header,
+                id => ScrollRow::Bullet(id),
+            },
+        };
+        let offset: f32 = it.next()?.parse().ok()?;
+        if !offset.is_finite() || offset < 0. {
+            return None;
+        }
+        // Older workspaces store just zoom, row and offset.
+        let index = it.next().map(str::parse).transpose().ok()?.unwrap_or(0);
+        let nearby = it.map(str::parse).collect::<Result<_, _>>().ok()?;
+        Some((zoom, Self { row, offset: px(offset), nearby, index }))
     }
+}
+
+/// The outline occurrence through which this visit was reached. Going up consumes one
+/// level. Back and Forward restore the chain belonging to that particular visit.
+#[derive(Clone, Debug)]
+pub struct ZoomOrigin {
+    parent: NodeId,
+    up: NodeId,
+    screen_y: Option<Pixels>,
+    outer: Option<std::rc::Rc<ZoomOrigin>>,
+}
+
+pub(super) struct PreparedZoom {
+    from: NodeId,
+    id: NodeId,
+    revision: u64,
+    returning: bool,
+    child_y: Option<Pixels>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ChildPlacement {
+    child: NodeId,
+    screen_y: Option<Pixels>,
+    start: gpui::ListOffset,
 }
 
 pub(super) const SEARCH_CLOSED_W: f32 = 28.;
@@ -114,117 +172,204 @@ impl NodePage {
         if !self.query.is_empty() {
             return;
         }
-        let anchor = self.scroll_anchor();
-        if anchor.top_row == self.zoom {
-            self.page_scrolls.remove(&self.zoom);
-        } else {
-            self.page_scrolls.insert(self.zoom, anchor);
-        }
+        self.page_scrolls.insert(self.zoom, self.scroll_anchor());
     }
 
-    /// Where the page is scrolled, as the row at the top and how far into it. The page's own
-    /// title stands for the header above the rows. Rows keep their place when heights change,
-    /// which a pixel offset doesn't once the page has been rebuilt.
+    /// Keep occurrence IDs, including virtual rows inside a mirror. Capture the old path
+    /// while the outline is still here, since a removed row no longer has a tree parent.
     pub fn scroll_anchor(&self) -> PageScroll {
-        let scroll = self.list.logical_scroll_top();
-        let top_row = scroll.item_ix.checked_sub(HEAD).and_then(|ix| self.display.get(ix)).map_or(self.zoom, |d| d.row.id);
-        PageScroll { top_row, offset: scroll.offset_in_item }
-    }
-
-    /// Scroll back to what [`Self::scroll_anchor`] saw; false when that row is no longer shown.
-    pub fn scroll_to_anchor(&mut self, anchor: PageScroll) -> bool {
-        let item_ix = if anchor.top_row == self.zoom {
-            0
-        } else {
-            match self.display_index(anchor.top_row) {
-                Some(ix) => ix + HEAD,
-                None => return false,
+        let mut scroll = self.list.logical_scroll_top();
+        // At an exact row boundary GPUI may report the end of the preceding row.
+        while let Some(bounds) = self.list.bounds_for_item(scroll.item_ix) {
+            if scroll.offset_in_item < bounds.size.height || scroll.item_ix >= self.display.len() + HEAD {
+                break;
             }
+            scroll.offset_in_item -= bounds.size.height;
+            scroll.item_ix += 1;
+        }
+        let ix = scroll.item_ix.saturating_sub(HEAD);
+        let mut nearby = Vec::new();
+        let row = if scroll.item_ix < HEAD {
+            ScrollRow::Header
+        } else if let Some(d) = self.display.get(ix) {
+            let mut depth = d.row.depth;
+            for prev in self.display[..ix].iter().rev() {
+                if depth == 0 {
+                    break;
+                }
+                if !prev.leaving && prev.row.depth < depth {
+                    nearby.push(prev.row.id);
+                    depth = prev.row.depth;
+                }
+            }
+            nearby.extend(self.display[ix + 1..].iter().find(|d| !d.leaving).map(|d| d.row.id));
+            nearby.extend(self.display[..ix].iter().rev().find(|d| !d.leaving).map(|d| d.row.id));
+            ScrollRow::Bullet(d.row.id)
+        } else {
+            ScrollRow::Footer
         };
-        self.wheel.stop();
-        self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: anchor.offset });
-        true
+        PageScroll { row, offset: scroll.offset_in_item, index: ix, nearby }
     }
 
-    /// Switch to `id` while the page isn't being drawn (no window at hand yet). Saves where
-    /// the page being left was scrolled and which page it was, so the `open_zoom` that
-    /// follows can bring both back: rebuilding the rows first would lose them.
-    pub fn prepare_zoom(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        if id == self.zoom {
-            return;
+    pub(super) fn resolve_anchor(&self, anchor: &PageScroll) -> gpui::ListOffset {
+        let ix = match anchor.row {
+            ScrollRow::Header => Some(0),
+            ScrollRow::Footer => Some(self.display.len() + HEAD),
+            ScrollRow::Bullet(id) => self.display_index(id).map(|ix| ix + HEAD),
+        };
+        if let Some(item_ix) = ix {
+            return gpui::ListOffset { item_ix, offset_in_item: anchor.offset };
         }
-        if self.left_from.is_none() {
-            self.remember_scroll();
-            self.left_from = Some(self.zoom);
+        let row = anchor.nearby.iter().find_map(|&id| self.display_index(id)).or_else(|| {
+            let ix = anchor.index.min(self.rows.len().saturating_sub(1));
+            self.rows.get(ix).and_then(|row| self.display_index(row.id))
+        });
+        gpui::ListOffset { item_ix: row.map_or(0, |ix| ix + HEAD), offset_in_item: px(0.) }
+    }
+
+    pub(super) fn restore_top(&mut self, top: gpui::ListOffset) {
+        self.wheel.stop();
+        self.follow_edit = 0;
+        self.child_placement = None;
+        self.title_settle = None;
+        self.restored_top = Some(top);
+        self.list.scroll_to(top);
+        if top.offset_in_item > px(0.) {
+            // Clamp a saved offset against this row's *actual* height on its next layout.
+            self.list.remeasure_items(top.item_ix..top.item_ix + 1);
         }
-        self.zoom = id;
-        self.refresh_reset(cx);
     }
 
     pub fn restore_scroll(&mut self) -> Option<NodeId> {
         if !self.query.is_empty() {
             return None;
         }
-        let s = *self.page_scrolls.get(&self.zoom)?;
-        let row = self.display_index(s.top_row)?;
-        if row == 0 && s.offset <= px(0.) {
-            return None;
-        }
-        self.list.scroll_to(gpui::ListOffset { item_ix: row + HEAD, offset_in_item: s.offset });
-        Some(s.top_row)
+        let anchor = self.page_scrolls.get(&self.zoom)?;
+        let top = self.resolve_anchor(anchor);
+        self.restore_top(top);
+        top.item_ix.checked_sub(HEAD).and_then(|ix| self.display.get(ix)).map(|d| d.row.id)
     }
 
-    pub fn open_zoom(&mut self, id: NodeId, pick_default_caret: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let id = {
-            let s = self.session.read(cx);
-            if s.ws.tree.contains(id) {
-                id
+    fn switch_zoom(&mut self, id: NodeId, cx: &mut Context<Self>) -> PreparedZoom {
+        self.remember_scroll();
+        let from = self.zoom;
+        let origin = self.zoom_origin.clone();
+        self.zoom_origin = if id == from { origin.clone() } else { None };
+        let returning = origin.as_ref().is_some_and(|o| o.parent == id) || self.session.read(cx).ws.tree.is_ancestor(id, from);
+        let mut child_y = None;
+        if let Some(o) = origin.as_ref().filter(|o| o.parent == id) {
+            self.zoom_origin = o.outer.clone();
+            child_y = o.screen_y;
+        } else if let Some(ix) = self.display_index(id) {
+            // Inside a mirror the stored tree parent belongs to the source. Keep the parent
+            // occurrence from the displayed path so Up goes back through this same mirror.
+            let depth = self.display[ix].row.depth;
+            let up = if depth == 0 {
+                from
             } else {
-                ROOT
-            }
-        };
-        self.popover.close();
-        let came_from = match self.left_from.take() {
-            Some(from) => from,
-            None => {
-                self.remember_scroll();
-                self.zoom
-            }
-        };
+                self.display[..ix].iter().rev().find(|d| !d.leaving && d.row.depth < depth).map_or(from, |d| d.row.id)
+            };
+            let view = self.list.viewport_bounds();
+            let screen_y = self
+                .list
+                .bounds_for_item(ix + HEAD)
+                .filter(|b| b.top() < view.bottom() && b.bottom() > view.top())
+                .map(|b| b.top() - view.top());
+            self.zoom_origin = Some(std::rc::Rc::new(ZoomOrigin { parent: from, up, screen_y, outer: origin }));
+        }
+        self.child_placement = None;
+        self.restored_top = None;
+        self.title_settle = None;
+        self.follow_edit = 0;
+        self.wheel.stop();
         self.zoom = id;
+        self.set_edit_only(None, cx);
+        self.block = None;
+        self.inline = None;
+        self.anims.clear();
         self.session.update(cx, |s, _| {
             s.see_around(id);
             s.ws.history.seal();
             s.ws.set_meta("zoom", &id.to_string());
         });
-        self.block = None;
-        self.inline = None;
-        self.anims.clear();
         self.refresh_reset(cx);
+        PreparedZoom { from, id, revision: self.session.read(cx).ws.tree.revision(), returning, child_y }
+    }
+
+    /// The host needs the new route and rows before it has a window. Finish the same switch
+    /// in open_zoom once the window is available.
+    pub fn prepare_zoom(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if id != self.zoom {
+            self.prepared_zoom = Some(self.switch_zoom(id, cx));
+        }
+    }
+
+    pub fn open_zoom(&mut self, id: NodeId, pick_default_caret: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let id = if self.session.read(cx).ws.tree.contains(id) { id } else { ROOT };
+        self.popover.close();
+        let transition = match self.prepared_zoom.take().filter(|p| p.id == id && self.zoom == id) {
+            Some(p) => {
+                if p.revision != self.session.read(cx).ws.tree.revision() {
+                    self.refresh_reset(cx);
+                }
+                p
+            }
+            None => self.switch_zoom(id, cx),
+        };
         self.zoom_tween = Some(Tween::new(anim::ZOOM));
         let top = self.restore_scroll();
         if pick_default_caret {
-            let s = self.session.read(cx);
-            let target = if s.ws.tree.is_ancestor(id, came_from) && self.row_index(came_from).is_some() {
-                Some(came_from)
+            let child = transition.from;
+            let returning = transition.returning && child != id && self.display_index(child).is_some();
+            let target = if returning {
+                self.child_placement = Some(ChildPlacement { child, screen_y: transition.child_y, start: self.list.logical_scroll_top() });
+                Some(child)
             } else {
-                top.filter(|&t| self.row_index(t).is_some()).or_else(|| self.rows.first().map(|r| r.id))
+                top.or_else(|| self.rows.first().map(|r| r.id)).or_else(|| (id != ROOT).then_some(id))
             };
-            match target {
-                Some(t) => {
-                    let len = s.ws.tree.node(t).text.len();
-                    self.set_edit_only(Some(Edit::new(Target::Text(t), len)), cx);
-                    self.reveal(t);
-                }
-                None if id != ROOT => {
-                    let len = s.ws.tree.node(id).text.len();
-                    self.set_edit_only(Some(Edit::new(Target::Text(id), len)), cx);
-                }
-                None => self.set_edit_only(None, cx),
-            }
+            let edit = target.map(|node| {
+                let tree = &self.session.read(cx).ws.tree;
+                Edit::new(Target::Text(node), tree.node(tree.source(node)).text.len())
+            });
+            self.set_edit_only(edit, cx);
             window.focus(&self.focus, cx);
         }
         cx.notify();
+    }
+
+    /// GPUI's list anchors its *top* item. Convert a child's screen position into one such
+    /// anchor using real layout for just the rows between the child and the viewport top.
+    /// The regular list pass that follows can then replace every height hint without drift.
+    pub(super) fn place_returned_child(&mut self, viewport: gpui::Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.child_placement.take() else { return };
+        let Some(child) = self.list_item(place.child) else { return };
+        let start = self.list.logical_scroll_top();
+        if start != place.start || viewport.height <= px(0.) {
+            return;
+        }
+        let max_width = self.config.read(cx).config().content_width.max_px();
+        let mut measure = |ix| {
+            let mut el = crate::pages::in_content_column(max_width, self.render_row(ix, window, cx));
+            el.layout_as_root(gpui::size(gpui::AvailableSpace::Definite(viewport.width), gpui::AvailableSpace::MinContent), window, cx)
+                .height
+        };
+        let child_height = measure(child);
+        let y = match place.screen_y {
+            Some(y) => y.clamp(-(child_height - px(1.)).max(px(0.)), (viewport.height - px(1.)).max(px(0.))),
+            None if child < start.item_ix => px(0.),
+            None if child == start.item_ix => return,
+            None => (viewport.height - child_height).max(px(0.)),
+        };
+        let mut top = gpui::ListOffset { item_ix: child, offset_in_item: -y };
+        while top.offset_in_item < px(0.) && top.item_ix > 0 {
+            top.item_ix -= 1;
+            top.offset_in_item += measure(top.item_ix);
+        }
+        top.offset_in_item = top.offset_in_item.max(px(0.));
+        if place.screen_y.is_none() && child > start.item_ix && (top.item_ix, top.offset_in_item) <= (start.item_ix, start.offset_in_item) {
+            return;
+        }
+        self.restore_top(top);
     }
 
     pub fn zoom_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -238,7 +383,13 @@ impl NodePage {
 
     pub fn zoom_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.zoom != ROOT {
-            let parent = self.session.read(cx).ws.tree.parent(self.zoom);
+            let tree = &self.session.read(cx).ws.tree;
+            let parent = self
+                .zoom_origin
+                .as_ref()
+                .map(|o| o.up)
+                .filter(|&p| self.zoom.is_virtual() && tree.contains(p))
+                .unwrap_or_else(|| tree.parent(self.zoom));
             self.zoom_to(parent, window, cx);
         }
     }

@@ -80,8 +80,11 @@ pub struct NodePage {
     pub focus: FocusHandle,
     pub zoom: NodeId,
     pub page_scrolls: HashMap<NodeId, PageScroll>,
-    /// The page left by [`Self::prepare_zoom`], until `open_zoom` shows the new one.
-    left_from: Option<NodeId>,
+    prepared_zoom: Option<navigation::PreparedZoom>,
+    zoom_origin: Option<std::rc::Rc<navigation::ZoomOrigin>>,
+    child_placement: Option<navigation::ChildPlacement>,
+    /// Suppress title snapping at a restored offset until the viewport moves.
+    restored_top: Option<gpui::ListOffset>,
     pub query: String,
     pub search_field: Entity<TextField>,
     pub search_open: bool,
@@ -114,6 +117,8 @@ pub struct NodePage {
     pub wheel: WheelScroll,
     pub heights: Heights,
     pub follow_edit: u8,
+    /// Request the edited line once it has been laid out after text input.
+    reveal_input_caret: bool,
     pub ephemeral: bool,
     pub root_title: Option<gpui::SharedString>,
     /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
@@ -187,6 +192,11 @@ impl NodePage {
                 this.ghosts.clear();
                 this.anims.clear();
                 this.zoom = ROOT;
+                this.prepared_zoom = None;
+                this.zoom_origin = None;
+                this.child_placement = None;
+                this.restored_top = None;
+                this.page_scrolls.clear();
                 this.block = None;
                 this.set_edit_only(None, cx);
                 this.query.clear();
@@ -210,7 +220,10 @@ impl NodePage {
             focus,
             zoom: initial_zoom,
             page_scrolls: initial_scrolls,
-            left_from: None,
+            prepared_zoom: None,
+            zoom_origin: None,
+            child_placement: None,
+            restored_top: None,
             query: String::new(),
             search_field,
             search_open: false,
@@ -241,6 +254,7 @@ impl NodePage {
             wheel: WheelScroll::default(),
             heights: Heights::default(),
             follow_edit: 0,
+            reveal_input_caret: false,
             ephemeral: false,
             root_title: None,
             history_seen: 0,
@@ -265,6 +279,7 @@ impl NodePage {
 
     pub fn set_edit_only(&mut self, edit: Option<Edit>, cx: &mut App) {
         let node = edit.as_ref().map(|e| e.target.node());
+        self.reveal_input_caret = false;
         self.edit = edit;
         if self.edit.is_some() {
             self.block = None;
@@ -304,7 +319,13 @@ impl NodePage {
         let origin = cx.entity_id();
         self.session.update(cx, |s, cx| s.commit_typing(origin, src, before, after, cx));
         self.heights.invalidate_row(src);
-        self.reveal_edit();
+        self.reveal_input_caret = self.edit.is_some();
+        if let Some(id) = self.editing_node().filter(|&id| !self.row_on_screen(id)) {
+            // Start layout at the unmounted row, independent of its estimated height.
+            if let Some(item_ix) = self.list_item(id) {
+                self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: px(0.) });
+            }
+        }
         cx.notify();
     }
 
@@ -441,7 +462,7 @@ impl NodePage {
 
     pub fn save_scroll_meta(&mut self, cx: &mut Context<Self>) {
         self.remember_scroll();
-        if let Some(s) = self.page_scrolls.get(&self.zoom).copied() {
+        if let Some(s) = self.page_scrolls.get(&self.zoom) {
             self.session.update(cx, |sess, _| sess.ws.set_meta("scroll", &s.encode(self.zoom)));
         }
     }
@@ -512,46 +533,40 @@ impl Page for NodePage {
     }
 
     fn capture_view_state(&self, cx: &App) -> PageViewState {
-        let _ = cx;
         PageViewState {
             scroll_y: self.scroll_px(cx),
             anchor: Some(self.scroll_anchor()),
-            focus_node: self.edit.as_ref().map(|e| e.target.node()),
-            caret: self.edit.as_ref().map(Edit::caret),
-            in_note: matches!(self.edit_target(), Some(Target::Note(_))),
+            edit: self.edit.as_ref().map(|e| crate::pages::SavedEdit { target: e.target, selection: e.sel.clone(), reversed: e.reversed }),
+            zoom_origin: self.zoom_origin.clone(),
             ..Default::default()
         }
     }
 
     fn restore_view_state(&mut self, state: &PageViewState, window: &mut Window, cx: &mut Context<Self>) {
-        // The height map may still describe the page just left, so a pixel offset would land
-        // on the wrong row: go back to the row that was at the top instead.
-        match state.anchor {
-            Some(anchor) => {
-                self.scroll_to_anchor(anchor);
-            }
-            None => {
-                self.heights.scroll_to_px(&self.list, state.scroll_y);
-            }
+        self.zoom_origin = state.zoom_origin.clone();
+        if let Some(anchor) = state.anchor.as_ref() {
+            self.restore_top(self.resolve_anchor(anchor));
+        } else {
+            self.heights.scroll_to_px(&self.list, state.scroll_y);
         }
-        let focus = state.focus_node.filter(|&n| self.session.read(cx).ws.tree.contains(n));
-        match focus {
-            Some(node) => {
-                let has_note = {
-                    let s = self.session.read(cx);
-                    !s.ws.tree.node(s.ws.tree.source(node)).note.is_empty()
-                };
-                let target = if state.in_note && has_note { Target::Note(node) } else { Target::Text(node) };
-                self.begin_edit(target, state.caret.unwrap_or(0), false, cx);
+        let tree = &self.session.read(cx).ws.tree;
+        let edit = state.edit.as_ref().and_then(|saved| {
+            let id = saved.target.node();
+            if !tree.contains(id) || (id != self.zoom && self.row_index(id).is_none()) {
+                return None;
             }
-            // Nothing was being edited here: don't leave the caret in a bullet of the page
-            // just left that this page doesn't show.
-            None => {
-                if self.editing_node().is_some_and(|n| n != self.zoom && self.row_index(n).is_none()) {
-                    self.set_edit_only(None, cx);
-                }
-            }
-        }
+            let src = tree.node(tree.source(id));
+            let text = match saved.target {
+                Target::Note(_) => &src.note,
+                Target::Text(_) => &src.text,
+            };
+            let clamp = |offset: usize| text.floor_char_boundary(offset.min(text.len()));
+            let mut edit = Edit::new(saved.target, 0);
+            edit.sel = clamp(saved.selection.start)..clamp(saved.selection.end);
+            edit.reversed = saved.reversed;
+            Some(edit)
+        });
+        self.set_edit_only(edit, cx);
         self.focus_in(window, cx);
     }
 
@@ -717,6 +732,32 @@ impl Render for NodePage {
 
         let entity = cx.entity();
         let wheel_target = entity.clone();
+        let placement_target = entity.clone();
+        let placement = self.child_placement.map(|_| {
+            canvas(
+                move |bounds, window, cx| {
+                    placement_target.update(cx, |page, cx| page.place_returned_child(bounds.size, window, cx));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        });
+        // An offscreen editor is virtualized away. Keep the page's text input handler active
+        // so the very first keystroke (including IME input) reaches the saved selection.
+        let input = self.edit.as_ref().map(|_| {
+            let page = entity.clone();
+            let focus = self.focus.clone();
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let editor_bounds = page.read(cx).edit.as_ref().and_then(|e| e.bounds).unwrap_or(bounds);
+                    window.handle_input(&focus, gpui::ElementInputHandler::new(editor_bounds, page.clone()), cx);
+                },
+            )
+            .absolute()
+            .size_full()
+        });
 
         let list_body = div()
             .id("outline-scroll")
@@ -805,8 +846,10 @@ impl Render for NodePage {
             .on_drop(cx.listener(|this, dragged: &structure::DragNode, _, cx| {
                 this.perform_drop(dragged.id, cx);
             }))
+            .children(placement)
             .child(wheel_catcher)
             .child(list_body)
+            .children(input)
             .child(crate::ui::scrollbar::scrollbar("outline-bar", self.heights.scroll_model(&self.list), theme))
             .child(self.render_top_fade(cx))
             .children(inline_el)

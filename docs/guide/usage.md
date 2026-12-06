@@ -49,6 +49,8 @@ Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys
 | ⌘⌥⌫ (Ctrl+Shift+Delete on Windows and Linux) | Trash |
 | ⌘, | Settings |
 
+Back and Forward restore the part of the page you were reading. If you scrolled away from the caret, typing in the editor brings the caret back into view. Zooming out one level shows the bullet you just left in its parent.
+
 While editing the body of a code bullet, pasting a plain-text snippet keeps its indentation and internal line breaks in that bullet. Use Shift-Enter to add another line, or Enter to split the bullet. Copying and pasting whole outline bullets keeps their structure.
 
 ## Import, export and Trash

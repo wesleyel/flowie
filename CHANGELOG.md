@@ -24,6 +24,8 @@ Homebrew cask follows the newest version, including candidates.
 - **Branch menus**: Expand all below and Collapse all below act on the selected branches. Other branches keep their fold state.
 - **Scrolling**: a wheel or trackpad movement covers the same distance deep in a long outline as it does near the top.
 - **Scrollbar**: the outline stays in place when you grab the thumb, and dragging to either end reaches the first or last row.
+- **Back and Forward**: returning to a page restores the passage you were reading, even if the text selection is elsewhere. Typing resumes at that selection.
+- **Zooming out**: returning to the parent keeps the bullet you just left visible, near its previous position on screen.
 
 ## [1.1.8] - 2026-12-04
 

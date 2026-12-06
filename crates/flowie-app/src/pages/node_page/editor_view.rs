@@ -6,8 +6,8 @@ use flowie_core::{markup, BlockKind, NodeId};
 use flowie_doc::utf16::{from_utf16, to_utf16};
 use flowie_math::math;
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
-    FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, StyledText, TextRun, UTF16Selection, Window,
+    canvas, div, fill, point, prelude::*, px, AnyElement, App, Bounds, ClipboardItem, Context, EntityInputHandler, FontWeight, Hsla,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, StyledText, TextRun, UTF16Selection, Window,
 };
 
 use crate::i18n::t;
@@ -395,6 +395,7 @@ impl NodePage {
         let caret = map.to_display(edit.caret());
         let marked = edit.marked.as_ref().map(|m| map.to_display(m.start)..map.to_display(m.end));
         let text_len = text.len();
+        let reveal_layout = self.reveal_input_caret.then(|| layout.clone());
         let entity = cx.entity();
         let focus = self.focus.clone();
         div()
@@ -403,7 +404,13 @@ impl NodePage {
             .child(styled)
             .child(
                 canvas(
-                    |_, _, _| {},
+                    move |_, window, _| {
+                        if let Some(layout) = reveal_layout {
+                            if let Some(point) = layout.position_for_index(caret.min(text_len)) {
+                                window.request_autoscroll(Bounds::new(point, gpui::size(px(1.), layout.line_height())));
+                            }
+                        }
+                    },
                     move |bounds, _, window, cx| {
                         let lh = layout.line_height();
                         let pos = |ix: usize| layout.position_for_index(ix.min(text_len));
@@ -425,8 +432,8 @@ impl NodePage {
                                 ));
                             }
                         }
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                         entity.update(cx, |this, _| {
+                            this.reveal_input_caret = false;
                             if let Some(e) = this.edit.as_mut() {
                                 e.layout = Some(layout);
                                 e.bounds = Some(bounds);

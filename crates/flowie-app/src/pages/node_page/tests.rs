@@ -560,7 +560,7 @@ fn precise_and_unsmoothed_scrolling_apply_each_event_immediately(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn zoom_out_after_zoom_in_keeps_target_node_in_viewport(cx: &mut TestAppContext) {
+fn navigation_zoom_out_keeps_the_child_at_its_measured_height(cx: &mut TestAppContext) {
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (wiki, kids) = session.update(cx, |s, cx| {
         let wiki = s.ws.tree.create_at(ROOT, 0, "Wikipedia");
@@ -585,19 +585,26 @@ fn zoom_out_after_zoom_in_keeps_target_node_in_viewport(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
 
-    let target =
-        page.read_with(cx, |p, _| kids.iter().copied().rev().find(|&id| p.row_on_screen(id)).expect("some child visible on screen"));
-    assert!(page.read_with(cx, |p, _| p.row_on_screen(target)));
-
-    // Zoom into target, then zoom back out to Wikipedia.
+    let target = page.read_with(cx, |p, _| kids.iter().copied().rev().find(|&id| p.row_on_screen(id)).unwrap());
+    let relative_y = |p: &NodePage| {
+        let b = p.list.bounds_for_item(p.list_item(target).unwrap()).expect("target is laid out");
+        b.top() - p.list.viewport_bounds().top()
+    };
+    let before = page.read_with(cx, |p, _| relative_y(p));
+    assert!(before > gpui::px(400.));
     cx.update(|window, cx| {
         page.update(cx, |p, cx| {
+            let generation = p.rows_gen;
             p.prepare_zoom(target, cx);
             p.open_zoom(target, true, window, cx);
+            assert_eq!(p.rows_gen, generation + 1);
         });
     });
     cx.run_until_parked();
-
+    session.update(cx, |s, cx| {
+        s.ws.tree.create_at(wiki, 2, &"inserted paragraph ".repeat(90));
+        s.commit_structure(None, None, None, false, false, cx);
+    });
     cx.update(|window, cx| {
         page.update(cx, |p, cx| {
             p.prepare_zoom(wiki, cx);
@@ -605,17 +612,209 @@ fn zoom_out_after_zoom_in_keeps_target_node_in_viewport(cx: &mut TestAppContext)
         });
     });
     cx.run_until_parked();
+    let after = page.read_with(cx, |p, _| relative_y(p));
+    assert!((after - before).abs() < gpui::px(1.), "child moved from {before:?} to {after:?}");
+    page.update(cx, |p, cx| p.scroll_to_top(cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.list.logical_scroll_top().item_ix), 0);
+}
 
-    let on_screen = page.read_with(cx, |p, _| p.row_on_screen(target));
-    let below = page.read_with(cx, |p, _| {
-        let ix = p.list_item(target).unwrap();
-        let b = p.list.bounds_for_item(ix);
-        let view = p.list.viewport_bounds();
-        (p.list.logical_scroll_top(), ix, b, view)
+#[gpui::test]
+fn navigation_history_visits_restore_reading_and_editing_independently(cx: &mut TestAppContext) {
+    use crate::pages::{PageRoute, PageViewState};
+    use crate::shell::page_host::PageHistory;
+    use gpui::{px, ListOffset};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (page_id, other, note, reader) = session.update(cx, |s, _| {
+        let page = s.ws.tree.create_at(ROOT, 0, "Notes");
+        let other = s.ws.tree.create_at(ROOT, 1, "Linked page");
+        let ids: Vec<_> = (0..250).map(|i| s.ws.tree.create_at(page, i, "short row")).collect();
+        s.ws.tree.set_note(ids[20], "abcde");
+        s.ws.tree.set_text(ids[200], &"long wrapped paragraph ".repeat(650));
+        (page, other, ids[20], ids[200])
     });
-    assert!(
-        on_screen,
-        "BUG confirmed: after zooming out to Wikipedia, target node dropped out of viewport (scroll_top={:?}, target_ix={}, item_bounds={:?}, viewport={:?})",
-        below.0, below.1, below.2, below.3
-    );
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, page_id, Default::default(), cx));
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    let mut history = PageHistory::default();
+    let capture = |p: &NodePage, cx: &gpui::App| p.capture_view_state(cx);
+    let restore = |p: &mut NodePage, state: &PageViewState, window: &mut Window, cx: &mut Context<NodePage>| {
+        p.open_zoom(page_id, false, window, cx);
+        p.restore_view_state(state, window, cx);
+    };
+    let first = ListOffset { item_ix: 200 + super::HEAD, offset_in_item: px(210.) };
+    let second = ListOffset { offset_in_item: px(680.), ..first };
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit { sel: 1..4, reversed: true, ..Edit::new(Target::Note(note), 1) }), cx);
+        p.list.scroll_to(first);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            assert!(!p.row_on_screen(note));
+            assert!(p.list.bounds_for_item(first.item_ix).unwrap().size.height > px(1080.));
+            history.push(PageRoute::Node(page_id), capture(p, cx));
+            p.open_zoom(other, true, window, cx);
+            history.push(PageRoute::Node(other), capture(p, cx));
+            p.open_zoom(page_id, true, window, cx);
+            p.list.scroll_to(second);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            let other_entry = history.go_back(PageRoute::Node(page_id), capture(p, cx)).unwrap();
+            let entry = history.go_back(other_entry.route, other_entry.view_state).unwrap();
+            restore(p, &entry.view_state, window, cx);
+        })
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let edit = p.edit.as_ref().unwrap();
+        assert_eq!((edit.target, edit.sel.clone(), edit.reversed), (Target::Note(note), 1..4, true));
+        assert_eq!(p.list.logical_scroll_top(), first);
+        assert!(p.row_on_screen(reader));
+        assert!(!p.row_on_screen(note));
+    });
+    page.update(cx, |p, cx| {
+        p.list.scroll_by(px(36.));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.list.logical_scroll_top()), ListOffset { offset_in_item: px(246.), ..first });
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(note).note.clone()), "axe");
+    assert!(page.read_with(cx, |p, _| p.row_on_screen(note)));
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            let other_entry = history.go_forward(PageRoute::Node(page_id), capture(p, cx)).unwrap();
+            let entry = history.go_forward(other_entry.route, other_entry.view_state).unwrap();
+            restore(p, &entry.view_state, window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.list.logical_scroll_top()), second);
+    // On this visit the default caret is at the far end of the tall reading row.
+    cx.simulate_keystrokes("z");
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let edit = p.edit.as_ref().unwrap();
+        assert_eq!(edit.target, Target::Text(reader));
+        let layout = edit.layout.as_ref().unwrap();
+        let caret_y = layout.position_for_index(edit.caret()).unwrap().y;
+        let view = p.list.viewport_bounds();
+        assert!(caret_y >= view.top() && caret_y + layout.line_height() <= view.bottom() + px(1.));
+    });
+}
+
+#[gpui::test]
+fn navigation_restores_near_a_removed_or_collapsed_anchor(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let child = h.session.update(cx, |s, cx| {
+        let id = s.ws.tree.create_at(h.a, 0, "deep row");
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    let state = h.page.update(cx, |p, cx| {
+        let ix = p.list_item(child).unwrap();
+        p.list.scroll_to(gpui::ListOffset { item_ix: ix, offset_in_item: gpui::px(8.) });
+        p.set_edit_only(Some(Edit::new(Target::Text(child), 4)), cx);
+        p.capture_view_state(cx)
+    });
+    for deleted in [false, true] {
+        h.session.update(cx, |s, cx| {
+            if deleted {
+                s.ws.tree.delete(h.a);
+            } else {
+                s.ws.tree.set_collapsed(h.a, true);
+            }
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.refresh_reset(cx);
+                    p.restore_view_state(&state, window, cx);
+                    let next = if deleted { h.b } else { h.a };
+                    assert_eq!(
+                        p.list.logical_scroll_top(),
+                        gpui::ListOffset { item_ix: p.list_item(next).unwrap(), offset_in_item: gpui::px(0.) }
+                    );
+                    if deleted {
+                        assert!(p.edit.is_none());
+                    }
+                })
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn navigation_keyboard_zoom_out_reveals_an_offscreen_occurrence_inside_a_mirror(cx: &mut TestAppContext) {
+    use gpui::{px, ListOffset};
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (mirror, real) = session.update(cx, |s, _| {
+        let source = s.ws.tree.create_at(ROOT, 0, "Original");
+        let ids: Vec<_> = (0..250).map(|_| s.ws.tree.create_at(source, usize::MAX, "Child")).collect();
+        (s.ws.tree.create_mirror(source, ROOT, 1).unwrap(), ids[20])
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, mirror, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    let occurrence = page.read_with(cx, |p, _| p.rows[20].id);
+    assert_ne!(occurrence, real);
+    let reading = ListOffset { item_ix: 200 + super::HEAD, offset_in_item: px(3.) };
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(occurrence), 2)), cx);
+        p.list.scroll_to(reading);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let visit = page.read_with(cx, |p, cx| p.capture_view_state(cx));
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.zoom_in(window, cx);
+            assert_eq!(p.zoom, occurrence);
+            p.open_zoom(mirror, false, window, cx);
+            p.restore_view_state(&visit, window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.list.logical_scroll_top()), reading);
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.zoom_in(window, cx);
+            p.zoom_out(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.zoom, mirror);
+        assert!(p.row_on_screen(occurrence));
+        let bounds = p.list.bounds_for_item(p.list_item(occurrence).unwrap()).unwrap();
+        assert!((bounds.top() - p.list.viewport_bounds().top()).abs() < px(1.));
+    });
+}
+
+#[gpui::test]
+fn navigation_restart_restores_header_and_first_row(cx: &mut TestAppContext) {
+    use super::navigation::PageScroll;
+    use gpui::{px, ListOffset};
+
+    let h = Harness::new(cx);
+    for top in [ListOffset { item_ix: 0, offset_in_item: px(14.) }, ListOffset { item_ix: super::HEAD, offset_in_item: px(0.) }] {
+        let encoded = h.page.update(cx, |p, _| {
+            p.list.scroll_to(top);
+            p.remember_scroll();
+            p.page_scrolls[&h.zoomed].encode(h.zoomed)
+        });
+        let scrolls = PageScroll::decode(&encoded).into_iter().collect();
+        let page = cx.new(|cx| NodePage::new(h.session.clone(), h.page.read(cx).config.clone(), h.zoomed, scrolls, cx));
+        assert_eq!(page.read_with(cx, |p, _| p.list.logical_scroll_top()), top);
+    }
 }

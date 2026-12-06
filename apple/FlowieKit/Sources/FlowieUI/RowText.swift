@@ -111,13 +111,20 @@ final class Thumbnails {
         }
         waiting[key] = [done]
         DispatchQueue.global(qos: .userInitiated).async {
-            let image = UIImage(contentsOfFile: path)?.preparingThumbnail(of: pixels)
+            let loaded: UIImage?
+            if let raster = UIImage(contentsOfFile: path) {
+                loaded = raster.preparingThumbnail(of: pixels) ?? raster
+            } else if path.lowercased().hasSuffix(".svg") {
+                loaded = SVGRenderer.render(atPath: path, targetSize: size, scale: scale)
+            } else {
+                loaded = nil
+            }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     let shared = Thumbnails.shared
-                    if let image { shared.cache.setObject(image, forKey: key as NSString) }
+                    if let loaded { shared.cache.setObject(loaded, forKey: key as NSString) }
                     let callbacks = shared.waiting.removeValue(forKey: key) ?? []
-                    for callback in callbacks { callback(image) }
+                    for callback in callbacks { callback(loaded) }
                 }
             }
         }
@@ -170,8 +177,19 @@ final class ImageViewer: UIViewController, UIScrollViewDelegate {
         ])
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         let path = path
+        let isSVG = path.lowercased().hasSuffix(".svg")
+        if isSVG {
+            view.backgroundColor = UIColor(red: 0.96, green: 0.95, blue: 0.93, alpha: 1)
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let image = UIImage(contentsOfFile: path)?.preparingForDisplay()
+            let image: UIImage?
+            if let raster = UIImage(contentsOfFile: path) {
+                image = raster.preparingForDisplay() ?? raster
+            } else if isSVG {
+                image = SVGRenderer.render(atPath: path, targetSize: CGSize(width: 1200, height: 1200), scale: 2)
+            } else {
+                image = nil
+            }
             DispatchQueue.main.async { [weak self] in self?.imageView.image = image }
         }
     }

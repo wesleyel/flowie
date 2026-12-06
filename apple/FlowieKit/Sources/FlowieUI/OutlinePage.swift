@@ -286,6 +286,8 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     private var iCloudWatch: AnyCancellable?
     private var readingWatch: AnyCancellable?
     private var hintWatch: AnyCancellable?
+    private var selectionWatch: AnyCancellable?
+    private var imagePickerCoordinator: ImagePickerCoordinator?
     /// "Deleted · Undo", after a bullet is deleted.
     private let undoToast = UndoToast()
     /// Keeps the toast above the docked keyboard (and its bar).
@@ -435,6 +437,28 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         page.onChange = { [weak self] change in self?.pageChanged(change) }
         page.finishEditor = { [weak self] in self?.finishEditor() }
         page.onCapture = { [weak self] in self?.takeCapture() }
+        page.onPickImage = { [weak self] in
+            guard let self else { return }
+            self.presentImagePicker(at: self.editingRow)
+        }
+        selectionWatch = Publishers.CombineLatest(page.$isSelecting, page.$selectedIDs)
+            .dropFirst()
+            .sink { [weak self] isSelecting, _ in
+                DispatchQueue.main.async {
+                    guard let self, self.isViewLoaded, self.dataSource != nil else { return }
+                    if isSelecting {
+                        self.view.endEditing(true)
+                    }
+                    var snapshot = self.dataSource.snapshot()
+                    let all = snapshot.itemIdentifiers
+                    if !all.isEmpty {
+                        snapshot.reconfigureItems(all)
+                        self.placing = true
+                        self.dataSource.apply(snapshot, animatingDifferences: false)
+                        self.placing = false
+                    }
+                }
+            }
         read()
         applySnapshot(reconfigure: [], animated: false)
     }
@@ -790,9 +814,11 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         if textView.delegate == nil {
             textView.delegate = self
             textView.pageUndo = pageUndo
-            // Reading mode: the row's text never takes the caret, whatever asks (a tap, VoiceOver,
-            // the hardware keyboard, an edit's focus).
-            textView.isReadOnly = { [weak self] in self?.page.isReadOnly ?? false }
+            // Reading mode or selection mode: the row's text never takes the caret.
+            textView.isReadOnly = { [weak self] in
+                guard let self else { return false }
+                return page.isReadOnly || page.isSelecting
+            }
             if traitCollection.userInterfaceIdiom == .pad {
                 // iPad: the commands sit in the shortcuts bar, above the docked keyboard and at
                 // the bottom with a hardware keyboard. An accessory view would be pinned to the
@@ -822,6 +848,14 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             guard let self, let id = cell?.textView.rowID, let row = rowsByID[id] else { return }
             zoom(into: row)
         }
+        cell.slot.onSelectTap = { [weak self, weak cell] in
+            guard let self, let id = cell?.textView.rowID else { return }
+            page.toggleSelection(id)
+        }
+        cell.onSelectRow = { [weak self, weak cell] in
+            guard let self, let id = cell?.textView.rowID else { return }
+            page.toggleSelection(id)
+        }
         cell.slot.onToggleTodo = { [weak self, weak cell] in
             guard let self, let id = cell?.textView.rowID, let row = rowsByID[id] else { return }
             page.toggle(row, allowInReadingMode: true)
@@ -845,8 +879,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             guard let self, let id = cell?.textView.rowID else { return }
             openInNewWindow(id)
         }
-        cell.configure(row: row, metrics: metrics, strong: strong[row.id] ?? 0, iCloud: iCloud)
-        cell.setMarked(row.id == highlight)
+        let isRowSelected = page.isSelecting && page.selectedIDs.contains(row.id)
+        cell.configure(row: row, metrics: metrics, strong: strong[row.id] ?? 0, iCloud: iCloud, selecting: page.isSelecting, selected: isRowSelected)
+        cell.setMarked(row.id == highlight, selected: isRowSelected)
     }
 
     // MARK: Guide lines
@@ -902,6 +937,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     /// A tap on a row's rendered text: on a link, a tag or a date it does what the desktop does;
     /// elsewhere the row is edited, the caret where the finger was (not in reading mode).
     private func tapped(_ tap: RowCell.TextTap, in id: String) {
+        if page.isSelecting {
+            page.toggleSelection(id)
+            return
+        }
         switch tap {
         case .caret(let offset):
             guard !page.isReadOnly else { return }
@@ -974,8 +1013,14 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         present(ImageViewer(path: path), animated: true)
     }
 
+    public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: false)
+        guard page.isSelecting, indexPath.item < order.count else { return }
+        page.toggleSelection(order[indexPath.item])
+    }
+
     @objc private func tappedBelowRows() {
-        guard !page.isReadOnly else { return }
+        guard !page.isReadOnly, !page.isSelecting else { return }
         // A new row at the end of the page; an empty last row takes the caret instead.
         if let last = order.last, let row = rowsByID[last], row.depth == 0, row.text.isEmpty {
             place(Focus(id: last, start: 0, end: 0))
@@ -1131,15 +1176,35 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             })
         }
         if !readOnly {
+            if !page.isSelecting {
+                items.insert(UIAction(title: NSLocalizedString("Select", comment: "Menu item: enter multi-select mode with this bullet"), image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
+                    self?.view.endEditing(true)
+                    self?.page.enterSelection(with: row.id)
+                }, at: 0)
+            }
+            let insertAt = page.isSelecting ? 1 : 2
             items.insert(UIAction(title: NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
                 self?.page.duplicate(row)
-            }, at: 1)
+            }, at: insertAt)
             items.insert(UIAction(title: NSLocalizedString("Mirror To…", comment: "Menu item: create a live mirror in another page"), image: UIImage(systemName: "square.on.square")) { [weak self] _ in
                 self?.presentMirrorTo(row)
-            }, at: 2)
+            }, at: insertAt + 1)
             items.insert(UIAction(title: NSLocalizedString("Move To…", comment: "Menu item"), image: UIImage(systemName: "arrow.turn.down.right")) { [weak self] _ in
                 self?.presentMoveTo(row)
-            }, at: 3)
+            }, at: insertAt + 2)
+            let imageSubmenu = UIMenu(
+                title: NSLocalizedString("Insert Image…", comment: "Menu item: insert an image at this bullet"),
+                image: UIImage(systemName: "photo.badge.plus"),
+                children: [
+                    UIAction(title: NSLocalizedString("Photo Library", comment: "Insert image from Photos"), image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in
+                        self?.presentPhotoLibraryPicker(at: row)
+                    },
+                    UIAction(title: NSLocalizedString("Choose Image File…", comment: "Insert image or SVG from Files"), image: UIImage(systemName: "folder")) { [weak self] _ in
+                        self?.presentImageDocumentPicker(at: row)
+                    },
+                ]
+            )
+            items.insert(imageSubmenu, at: insertAt + 3)
             let isTpl = store.isTemplate(row.id)
             items.append(UIAction(
                 title: isTpl
@@ -1230,9 +1295,13 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             action(NSLocalizedString("Zoom In", comment: "Opens a bullet as the page, for VoiceOver"), "arrow.up.left.and.arrow.down.right") { $0.zoom(into: $1) },
         ]
         if !readOnly {
+            if !page.isSelecting {
+                actions.append(action(NSLocalizedString("Select", comment: "Menu item: enter multi-select mode with this bullet"), "checkmark.circle") { $0.page.enterSelection(with: $1.id) })
+            }
             actions.append(action(NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), "plus.square.on.square") { $0.page.duplicate($1) })
             actions.append(action(NSLocalizedString("Mirror To…", comment: "Menu item: create a live mirror in another page"), "square.on.square") { $0.presentMirrorTo($1) })
             actions.append(action(NSLocalizedString("Move To…", comment: "Menu item"), "arrow.turn.down.right") { $0.presentMoveTo($1) })
+            actions.append(action(NSLocalizedString("Insert Image…", comment: "Menu item: insert an image at this bullet"), "photo.badge.plus") { $0.presentImagePicker(at: $1) })
         }
         actions += [
             action(starred ? NSLocalizedString("Unstar", comment: "Menu item") : NSLocalizedString("Star", comment: "Menu item"), starred ? "star.slash" : "star") { _, row in
@@ -1347,8 +1416,37 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
     }
 
-    /// Present image picker at `row` (wired in Stage C1 image insertion).
-    public func presentImagePicker(at row: RowView?) {}
+    /// Present image source chooser (`PHPickerViewController` + `UIDocumentPickerViewController` for `[.image, .svg]`).
+    public func presentImagePicker(at row: RowView?) {
+        guard !page.isReadOnly else { return }
+        view.endEditing(true)
+        let sourceCell = row.flatMap { cell(for: $0.id) }
+        let coordinator = ImagePickerCoordinator(page: page, targetRow: row) { [weak self] in
+            self?.imagePickerCoordinator = nil
+        }
+        imagePickerCoordinator = coordinator
+        coordinator.presentActionSheet(from: self, sourceView: sourceCell)
+    }
+
+    func presentPhotoLibraryPicker(at row: RowView?) {
+        guard !page.isReadOnly else { return }
+        view.endEditing(true)
+        let coordinator = ImagePickerCoordinator(page: page, targetRow: row) { [weak self] in
+            self?.imagePickerCoordinator = nil
+        }
+        imagePickerCoordinator = coordinator
+        coordinator.presentPhotoPicker(from: self)
+    }
+
+    func presentImageDocumentPicker(at row: RowView?) {
+        guard !page.isReadOnly else { return }
+        view.endEditing(true)
+        let coordinator = ImagePickerCoordinator(page: page, targetRow: row) { [weak self] in
+            self?.imagePickerCoordinator = nil
+        }
+        imagePickerCoordinator = coordinator
+        coordinator.presentDocumentPicker(from: self)
+    }
 
     func moveTo() {
         if let row = editingRow { presentMoveTo(row) }
@@ -2205,6 +2303,9 @@ final class RowCell: UICollectionViewCell {
     var onNoteTap: (() -> Void)?
     /// A tap on the picture, with its file.
     var onImageTap: ((String) -> Void)?
+    /// Toggles selection when `page.isSelecting` is active.
+    var onSelectRow: (() -> Void)?
+    private var isSelectingRow = false
     /// For VoiceOver: the row's level, children, folding and completion, and its actions.
     var accessibilityStatus: (() -> String?)? {
         didSet { textView.accessibilityStatus = accessibilityStatus }
@@ -2316,10 +2417,16 @@ final class RowCell: UICollectionViewCell {
         }
     }
 
-    /// Point the row out as the one that opened the page beside.
-    func setMarked(_ marked: Bool) {
+    /// Point the row out as the one that opened the page beside, or highlight multi-selection.
+    func setMarked(_ marked: Bool, selected: Bool = false) {
         marker.isHidden = !marked
-        contentView.backgroundColor = marked ? FlowieTheme.accentSoft : .clear
+        if selected {
+            contentView.backgroundColor = FlowieTheme.accentSoft.withAlphaComponent(0.65)
+        } else if marked {
+            contentView.backgroundColor = FlowieTheme.accentSoft
+        } else {
+            contentView.backgroundColor = .clear
+        }
     }
 
     @available(*, unavailable)
@@ -2334,8 +2441,9 @@ final class RowCell: UICollectionViewCell {
         }
     }
 
-    func configure(row: RowView, metrics: RowMetrics, strong: Int, iCloud: Bool) {
+    func configure(row: RowView, metrics: RowMetrics, strong: Int, iCloud: Bool, selecting: Bool = false, selected: Bool = false) {
         self.iCloud = iCloud
+        self.isSelectingRow = selecting
         let rowChanged = textView.rowID != row.id
         textView.rowID = row.id
         self.row = row
@@ -2398,7 +2506,9 @@ final class RowCell: UICollectionViewCell {
             number: deep ? String(depth + 1) : nil,
             completed: row.completed,
             isMirror: row.isMirror,
-            foldable: row.hasChildren
+            foldable: row.hasChildren,
+            selecting: selecting,
+            selected: selected
         )
         setNeedsLayout()
     }
@@ -2514,10 +2624,18 @@ final class RowCell: UICollectionViewCell {
     }
 
     @objc private func tappedNote() {
+        if isSelectingRow {
+            onSelectRow?()
+            return
+        }
         onNoteTap?()
     }
 
     @objc private func tappedPicture() {
+        if isSelectingRow {
+            onSelectRow?()
+            return
+        }
         if let picturePath { onImageTap?(picturePath) }
     }
 
@@ -2660,6 +2778,8 @@ final class RowCell: UICollectionViewCell {
 /// row with children; holding it opens the row's menu.
 final class SlotView: UIView, UIPointerInteractionDelegate {
     var onTap: (() -> Void)?
+    /// Tapping while in multi-select mode toggles row selection.
+    var onSelectTap: (() -> Void)?
     /// Tapping a `todo` checkbox toggles completion even in Reading Mode.
     var onToggleTodo: (() -> Void)?
     /// ⌘-clicking or ⌥-tapping the bullet opens the row in a new window (iPad).
@@ -2679,6 +2799,8 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
     private var number: String?
     private var completed = false
     private var isMirror = false
+    private var selecting = false
+    private var selected = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2709,8 +2831,8 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         fatalError("not from a storyboard")
     }
 
-    func update(guides: [CGFloat], strong: Int, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, kind: String = "bullet", ordinal: Int? = nil, ring: Bool, number: String?, completed: Bool, isMirror: Bool, foldable: Bool) {
-        doubleTap.isEnabled = foldable
+    func update(guides: [CGFloat], strong: Int, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, kind: String = "bullet", ordinal: Int? = nil, ring: Bool, number: String?, completed: Bool, isMirror: Bool, foldable: Bool, selecting: Bool = false, selected: Bool = false) {
+        doubleTap.isEnabled = foldable && !selecting
         self.guides = guides
         self.strong = strong
         self.bulletX = bulletX
@@ -2722,7 +2844,13 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         self.number = number
         self.completed = completed
         self.isMirror = isMirror
-        if kind == "todo" {
+        self.selecting = selecting
+        self.selected = selected
+        if selecting {
+            accessibilityLabel = selected
+                ? NSLocalizedString("Selected", comment: "VoiceOver multi-select status")
+                : NSLocalizedString("Not Selected", comment: "VoiceOver multi-select status")
+        } else if kind == "todo" {
             accessibilityLabel = completed
                 ? NSLocalizedString("Mark Not Completed", comment: "VoiceOver action: mark a completed bullet as not completed")
                 : NSLocalizedString("Complete", comment: "Keyboard bar button")
@@ -2755,7 +2883,9 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
     }
 
     @objc private func tapped() {
-        if PageActivity.opensWindows, !tap.modifierFlags.isDisjoint(with: [.command, .alternate]), let onOpenWindow {
+        if selecting {
+            onSelectTap?()
+        } else if PageActivity.opensWindows, !tap.modifierFlags.isDisjoint(with: [.command, .alternate]), let onOpenWindow {
             onOpenWindow()
         } else if kind == "todo", let onToggleTodo {
             onToggleTodo()
@@ -2794,6 +2924,33 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
             let guideColor = i < strong ? FlowieTheme.accent.withAlphaComponent(0.45) : FlowieTheme.guide
             guideColor.setFill()
             UIRectFill(CGRect(x: x - lineWidth / 2, y: 0, width: lineWidth, height: bounds.height))
+        }
+        if selecting {
+            let d = metrics.checkboxSize + 2
+            let circleRect = CGRect(x: bulletX - d / 2, y: bulletY - d / 2, width: d, height: d)
+            if selected {
+                let circle = UIBezierPath(ovalIn: circleRect)
+                FlowieTheme.accent.setFill()
+                circle.fill()
+                let scale = d / 18
+                let check = UIBezierPath()
+                check.move(to: CGPoint(x: bulletX - 4.0 * scale, y: bulletY + 0.2 * scale))
+                check.addLine(to: CGPoint(x: bulletX - 1.1 * scale, y: bulletY + 3.2 * scale))
+                check.addLine(to: CGPoint(x: bulletX + 4.2 * scale, y: bulletY - 2.8 * scale))
+                check.lineWidth = max(1.6, 1.8 * scale)
+                check.lineCapStyle = .round
+                check.lineJoinStyle = .round
+                UIColor.white.setStroke()
+                check.stroke()
+            } else {
+                let strokeWidth: CGFloat = 1.5
+                let inset = strokeWidth / 2
+                let ringPath = UIBezierPath(ovalIn: circleRect.insetBy(dx: inset, dy: inset))
+                ringPath.lineWidth = strokeWidth
+                FlowieTheme.muted.setStroke()
+                ringPath.stroke()
+            }
+            return
         }
         if kind == "todo" {
             let box = metrics.checkboxSize

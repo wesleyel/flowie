@@ -25,6 +25,7 @@ Homebrew cask follows the newest version, including candidates.
 - **iOS calendar picker and warm paper palette**: jump to any journal date from a Monday-first month calendar showing rings for existing journal pages and dots for dated bullets, paired with warm-paper light and deep-ink dark palette tokens across the outline.
 - **iOS block types, bullet duplication, and text colors**: format bullets as headings, interactive to-dos, numbered items, quotes, code cards, or paragraphs, duplicate subtrees, insert soft line breaks, and apply inline math or semantic text colors.
 - **iOS inline slash commands, link and tag completion, and mirrors**: type `/` (or `、`), `[[`, `#`, or `@` while editing to insert block commands, templates, page links, tags, or mentions from a floating completion bar, and create live mirrors of any bullet.
+- **iOS image insertion, SVG rendering, and multi-select actions**: attach photos and files with inline thumbnails and vector SVG rendering, and select multiple bullets to complete, indent, outdent, move, duplicate, or delete in a single undo step.
 
 ### Changed
 

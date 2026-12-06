@@ -247,6 +247,9 @@ public final class OutlineStore: ObservableObject {
         guard on != readingMode else { return }
         if on {
             finishEditing()
+            for page in pages.allObjects where page.isSelecting {
+                page.exitSelection()
+            }
         }
         readingMode = on
         Self.defaults.set(on, forKey: Self.readingModeKey)
@@ -501,6 +504,9 @@ public final class PageModel: ObservableObject {
     public var focus: Focus?
     /// Whether a row of the page is being typed in.
     @Published public private(set) var isEditing = false
+    /// Multi-select mode and the currently selected row IDs.
+    @Published public var isSelecting = false
+    @Published public var selectedIDs: Set<String> = []
     /// A row to scroll to and point out once shown (a search result); the page view clears it.
     public var reveal: String?
     /// Told right away, before the edit that changed the rows returns, so a page view can move
@@ -510,6 +516,8 @@ public final class PageModel: ObservableObject {
     var finishEditor: (() -> Void)?
     /// Set by the page view: a capture was asked for (`OutlineStore.captureToday`).
     var onCapture: (() -> Void)?
+    /// Set by the page view: present the image picker for the current row or page.
+    public var onPickImage: (() -> Void)?
     /// Reading mode (`OutlineStore.readingMode`): the page's edits do nothing, except folding.
     public var isReadOnly: Bool { store.readingMode }
     /// Whether the page is on screen. Pages off screen don't read changes as they happen: they
@@ -576,6 +584,13 @@ public final class PageModel: ObservableObject {
         if !hasDeepLevels, foldState == .expandAll {
             foldState = .two
         }
+        if !selectedIDs.isEmpty {
+            let valid = Set(rows.map(\.id))
+            let pruned = selectedIDs.intersection(valid)
+            if pruned != selectedIDs {
+                selectedIDs = pruned
+            }
+        }
         readInfo()
     }
 
@@ -619,7 +634,7 @@ public final class PageModel: ObservableObject {
     /// Show what an edit changed: the page read again when rows came, went or moved, otherwise
     /// just the rows that changed. The caret moves when the edit says where.
     private func apply(_ outcome: EditOutcome) {
-        if let focus = outcome.focus {
+        if let focus = outcome.focus, !isSelecting {
             self.focus = Focus(focus)
         }
         if outcome.structureChanged {
@@ -860,6 +875,150 @@ public final class PageModel: ObservableObject {
     /// Move a bullet and what is under it to the Trash.
     public func delete(_ row: RowView) {
         edit { try store.outline.delete(id: row.id) }
+    }
+
+    /// Insert one or more image files at `row` (replacing `row` when empty, or right after `row`),
+    /// or at the end of the page when `row` is `nil`.
+    public func insertImages(paths: [String], at row: RowView?) {
+        guard !paths.isEmpty else { return }
+        if case .day(let date) = kind, dayID == nil {
+            edit {
+                var outcome = try store.outline.openDay(date: date)
+                let firstID = outcome.focus?.id
+                let imgOutcome = try store.outline.insertImages(paths: paths, at: firstID, page: dayID)
+                outcome.changedIds += imgOutcome.changedIds
+                outcome.structureChanged = true
+                outcome.focus = imgOutcome.focus
+                return outcome
+            }
+            return
+        }
+        edit {
+            try store.outline.insertImages(paths: paths, at: row?.id, page: root)
+        }
+    }
+
+    // MARK: Multi-select & Batch Operations
+
+    public func enterSelection(with id: String? = nil) {
+        guard !isReadOnly else { return }
+        store.finishEditing()
+        isSelecting = true
+        if let id, rows.contains(where: { $0.id == id }) {
+            selectedIDs = [id]
+        } else {
+            selectedIDs = []
+        }
+    }
+
+    public func exitSelection() {
+        guard isSelecting || !selectedIDs.isEmpty else { return }
+        isSelecting = false
+        selectedIDs = []
+    }
+
+    public func toggleSelection(_ id: String) {
+        guard isSelecting else { return }
+        if selectedIDs.contains(id) {
+            selectedIDs.remove(id)
+        } else {
+            selectedIDs.insert(id)
+        }
+    }
+
+    public func selectAll() {
+        guard isSelecting else { return }
+        selectedIDs = Set(rows.map(\.id))
+    }
+
+    private var selectedBlockRoots: [String] {
+        guard !selectedIDs.isEmpty else { return [] }
+        let raw = Array(selectedIDs)
+        return (try? store.outline.blockRoots(ids: raw, root: root)) ?? raw
+    }
+
+    public func completeSelected() {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit { try store.outline.setCompletedMany(ids: roots, completed: nil) }
+    }
+
+    public func indentSelected() {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit { try store.outline.indentMany(ids: roots, root: root) }
+    }
+
+    public func outdentSelected() {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit { try store.outline.outdentMany(ids: roots, root: root) }
+    }
+
+    public func moveUpSelected() {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit { try store.outline.moveUpMany(ids: roots, root: root) }
+    }
+
+    public func moveDownSelected() {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit { try store.outline.moveDownMany(ids: roots, root: root) }
+    }
+
+    public func moveSelected(to parent: String?) {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit { try store.outline.moveManyTo(ids: roots, parent: parent) }
+        exitSelection()
+    }
+
+    public func mirrorSelected(to parent: String?) {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit { try store.outline.mirrorTo(ids: roots, parent: parent) }
+        exitSelection()
+    }
+
+    public func setKindSelected(_ kind: String) {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit {
+            var outcome = try store.outline.setKindMany(ids: roots, kind: kind)
+            outcome.structureChanged = true
+            return outcome
+        }
+    }
+
+    public func setColorSelected(_ color: UInt8?) {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit { try store.outline.setColorMany(ids: roots, color: color) }
+    }
+
+    public func duplicateSelected() {
+        guard !isReadOnly else { return }
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        do {
+            var batch = try store.outline.duplicateMany(ids: roots)
+            batch.outcome.focus = nil
+            store.problem = nil
+            apply(batch.outcome)
+            store.edited(batch.outcome, from: self, writes: true)
+            selectedIDs = Set(batch.ids)
+        } catch {
+            store.problem = String(describing: error)
+            reload()
+        }
+    }
+
+    public func deleteSelected() {
+        let roots = selectedBlockRoots
+        guard !roots.isEmpty else { return }
+        edit { try store.outline.deleteMany(ids: roots) }
+        exitSelection()
     }
 
     /// Undo the last step; the caret goes back where it was, when that is known.

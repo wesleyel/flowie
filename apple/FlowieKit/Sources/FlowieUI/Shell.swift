@@ -996,6 +996,8 @@ struct PageScreen: View {
     @StateObject private var page: PageModel
     @StateObject private var customizingToolbar = Local(false)
     @StateObject private var choosingDate = Local(false)
+    @StateObject private var batchMoving = Local(false)
+    @StateObject private var batchMirroring = Local(false)
     @ObservedObject var nav: Navigation
     @Environment(\.horizontalSizeClass) private var sizeClass
     let slot: PaneSlot
@@ -1102,10 +1104,12 @@ struct PageScreen: View {
             // its list scrolls under the tab bar.
             .ignoresSafeArea(.keyboard)
             .ignoresSafeArea(.container, edges: .bottom)
-            .navigationTitle(title)
-            .modifier(Subtitle(text: (sizeClass == .compact && !top) ? nil : subtitle))
-            .navigationBarTitleDisplayMode(top ? .large : .inline)
-            .modifier(Breadcrumbs(info: (sizeClass == .compact && !top) ? nil : page.root.flatMap { page.kind == .bullet($0) ? page.info : nil }, store: store) { target, reveal in
+            .navigationTitle(page.isSelecting
+                ? String.localizedStringWithFormat(NSLocalizedString("%lld Selected", comment: "Navigation title during multi-select mode"), page.selectedIDs.count)
+                : title)
+            .modifier(Subtitle(text: page.isSelecting || (sizeClass == .compact && !top) ? nil : subtitle))
+            .navigationBarTitleDisplayMode(top && !page.isSelecting ? .large : .inline)
+            .modifier(Breadcrumbs(info: page.isSelecting || (sizeClass == .compact && !top) ? nil : page.root.flatMap { page.kind == .bullet($0) ? page.info : nil }, store: store) { target, reveal in
                 replaceWith(target, reveal: reveal)
             })
             .onAppear {
@@ -1113,52 +1117,99 @@ struct PageScreen: View {
                     nav.clearReveal(entry.id, in: slot.key)
                 }
             }
-            // While typing, the keyboard bar takes the bottom: with a hardware keyboard it
-            // would sit on the tab bar.
-            .toolbar(page.isEditing ? .hidden : .automatic, for: .tabBar)
+            // While typing or multi-selecting, hide the tab bar so bottom action controls sit cleanly.
+            .toolbar((page.isEditing || page.isSelecting) ? .hidden : .automatic, for: .tabBar)
+            .navigationBarBackButtonHidden(page.isSelecting)
             .toolbar {
-                if case .day(let day) = page.kind {
-                    ToolbarItemGroup(placement: .topBarLeading) {
-                        Button(NSLocalizedString("Previous Day", comment: "Journal toolbar button"), systemImage: "calendar.day.timeline.left") {
-                            nav.replace(at: slot.position, with: .day(LaunchMemory.day(day, offset: -1)), in: slot.key)
-                        }
-                        Button(NSLocalizedString("Next Day", comment: "Journal toolbar button"), systemImage: "calendar.day.timeline.right") {
-                            nav.replace(at: slot.position, with: .day(LaunchMemory.day(day, offset: 1)), in: slot.key)
-                        }
-                        if top {
-                            Button(NSLocalizedString("Choose Date…", comment: "Journal toolbar button to open calendar"), systemImage: "calendar") {
-                                choosingDate.value = true
+                if page.isSelecting {
+                    ToolbarItem(placement: .topBarLeading) {
+                        let allSelected = !page.rows.isEmpty && page.selectedIDs.count == page.rows.count
+                        Button(allSelected
+                            ? NSLocalizedString("Deselect All", comment: "Multi-select toolbar button")
+                            : NSLocalizedString("Select All", comment: "Multi-select toolbar button")
+                        ) {
+                            if allSelected {
+                                page.selectedIDs = []
+                            } else {
+                                page.selectAll()
                             }
                         }
                     }
-                }
-                if sizeClass == .compact && !top {
-                    ToolbarItem(placement: .principal) {
-                        InlineTitlePrincipal(
-                            title: title,
-                            subtitle: subtitle,
-                            info: page.root.flatMap { page.kind == .bullet($0) ? page.info : nil },
-                            store: store
-                        ) { target, reveal in
-                            replaceWith(target, reveal: reveal)
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(NSLocalizedString("Done", comment: "Exits multi-select mode")) {
+                            page.exitSelection()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                } else {
+                    if case .day(let day) = page.kind {
+                        ToolbarItemGroup(placement: .topBarLeading) {
+                            Button(NSLocalizedString("Previous Day", comment: "Journal toolbar button"), systemImage: "calendar.day.timeline.left") {
+                                nav.replace(at: slot.position, with: .day(LaunchMemory.day(day, offset: -1)), in: slot.key)
+                            }
+                            Button(NSLocalizedString("Next Day", comment: "Journal toolbar button"), systemImage: "calendar.day.timeline.right") {
+                                nav.replace(at: slot.position, with: .day(LaunchMemory.day(day, offset: 1)), in: slot.key)
+                            }
+                            if top {
+                                Button(NSLocalizedString("Choose Date…", comment: "Journal toolbar button to open calendar"), systemImage: "calendar") {
+                                    choosingDate.value = true
+                                }
+                            }
+                        }
+                    }
+                    if sizeClass == .compact && !top {
+                        ToolbarItem(placement: .principal) {
+                            InlineTitlePrincipal(
+                                title: title,
+                                subtitle: subtitle,
+                                info: page.root.flatMap { page.kind == .bullet($0) ? page.info : nil },
+                                store: store
+                            ) { target, reveal in
+                                replaceWith(target, reveal: reveal)
+                            }
+                        }
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        ForEach(shown, id: \.self) { action in
+                            toolbarActionView(for: action)
+                        }
+                        PageMenu(
+                            store: store,
+                            page: page,
+                            nav: nav,
+                            shownInToolbar: Set(shown),
+                            onUpLevel: upLevel,
+                            onChooseDate: { choosingDate.value = true },
+                            onCustomizeToolbar: { customizingToolbar.value = true },
+                            onSettings: top && page.kind == .home ? slot.onSettings : nil
+                        ) { day in
+                            nav.replace(at: slot.position, with: .day(day), in: slot.key)
                         }
                     }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    ForEach(shown, id: \.self) { action in
-                        toolbarActionView(for: action)
-                    }
-                    PageMenu(
-                        store: store,
+            }
+            .safeAreaInset(edge: .bottom) {
+                if page.isSelecting {
+                    SelectionActionBar(
                         page: page,
-                        nav: nav,
-                        shownInToolbar: Set(shown),
-                        onUpLevel: upLevel,
-                        onChooseDate: { choosingDate.value = true },
-                        onCustomizeToolbar: { customizingToolbar.value = true },
-                        onSettings: top && page.kind == .home ? slot.onSettings : nil
-                    ) { day in
-                        nav.replace(at: slot.position, with: .day(day), in: slot.key)
+                        onMoveTo: { batchMoving.value = true },
+                        onMirrorTo: { batchMirroring.value = true }
+                    )
+                }
+            }
+            .sheet(isPresented: $batchMoving.value) {
+                BulletPickerSheet(store: store, mode: .moveTo(excluding: Array(page.selectedIDs))) { target in
+                    batchMoving.value = false
+                    if let target {
+                        page.moveSelected(to: target.id)
+                    }
+                }
+            }
+            .sheet(isPresented: $batchMirroring.value) {
+                BulletPickerSheet(store: store, mode: .mirrorTo) { target in
+                    batchMirroring.value = false
+                    if let target {
+                        page.mirrorSelected(to: target.id)
                     }
                 }
             }
@@ -1482,6 +1533,16 @@ struct PageMenu: View {
                 }
             }
             Button(NSLocalizedString("Choose Date…", comment: "Menu item to open the calendar date picker"), systemImage: "calendar", action: onChooseDate)
+            if !store.readingMode {
+                if !page.rows.isEmpty {
+                    Button(NSLocalizedString("Select Bullets", comment: "Page menu item: enter multi-select mode"), systemImage: "checkmark.circle") {
+                        page.enterSelection()
+                    }
+                }
+                Button(NSLocalizedString("Insert Image…", comment: "Page menu item: insert an image on this page"), systemImage: "photo.badge.plus") {
+                    page.onPickImage?()
+                }
+            }
             if page.canFold {
                 Menu(NSLocalizedString("Folding", comment: "Submenu in the page … menu for folding levels"), systemImage: "list.bullet.indent") {
                     ForEach(FoldLevel.available(deep: page.hasDeepLevels), id: \.self) { level in
@@ -1515,6 +1576,113 @@ struct PageMenu: View {
         } label: {
             Label(NSLocalizedString("More", comment: "The page menu's button"), systemImage: "ellipsis")
         }
+    }
+}
+
+/// Floating bottom pill bar for multi-select batch operations.
+private struct SelectionActionBar: View {
+    @ObservedObject var page: PageModel
+    let onMoveTo: () -> Void
+    let onMirrorTo: () -> Void
+
+    var body: some View {
+        let empty = page.selectedIDs.isEmpty
+        HStack(spacing: 4) {
+            actionButton(NSLocalizedString("Complete", comment: "Batch action"), "checkmark.circle", disabled: empty) {
+                page.completeSelected()
+            }
+            actionButton(NSLocalizedString("Outdent", comment: "Batch action"), "decrease.indent", disabled: empty) {
+                page.outdentSelected()
+            }
+            actionButton(NSLocalizedString("Indent", comment: "Batch action"), "increase.indent", disabled: empty) {
+                page.indentSelected()
+            }
+            actionButton(NSLocalizedString("Move To…", comment: "Batch action"), "arrow.turn.down.right", disabled: empty, action: onMoveTo)
+
+            Menu {
+                Button(NSLocalizedString("Move Up", comment: "Batch action"), systemImage: "arrow.up") {
+                    page.moveUpSelected()
+                }
+                Button(NSLocalizedString("Move Down", comment: "Batch action"), systemImage: "arrow.down") {
+                    page.moveDownSelected()
+                }
+                Button(NSLocalizedString("Duplicate", comment: "Batch action"), systemImage: "plus.square.on.square") {
+                    page.duplicateSelected()
+                }
+                Button(NSLocalizedString("Mirror To…", comment: "Batch action"), systemImage: "square.on.square", action: onMirrorTo)
+                Menu(NSLocalizedString("Block Type", comment: "Batch submenu for block kinds"), systemImage: "square.grid.2x2") {
+                    ForEach(BlockKindOption.allCases, id: \.self) { opt in
+                        Button(opt.title, systemImage: opt.symbol) {
+                            page.setKindSelected(opt.rawValue)
+                        }
+                    }
+                }
+                Menu(NSLocalizedString("Text Color", comment: "Batch submenu for semantic text colors"), systemImage: "paintpalette") {
+                    ForEach(Array(TextColorOption.allCases.enumerated()), id: \.offset) { _, opt in
+                        Button {
+                            page.setColorSelected(opt.colorIndex)
+                        } label: {
+                            if let swatch = opt.swatchImage {
+                                Label {
+                                    Text(opt.title)
+                                } icon: {
+                                    Image(uiImage: swatch)
+                                }
+                            } else {
+                                Label(opt.title, systemImage: "circle.slash")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(empty ? Color(uiColor: FlowieTheme.faint) : Color(uiColor: FlowieTheme.text))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(empty)
+            .accessibilityLabel(NSLocalizedString("More Actions", comment: "Batch actions overflow menu"))
+
+            Button(role: .destructive) {
+                page.deleteSelected()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(empty ? Color(uiColor: FlowieTheme.faint) : Color(uiColor: FlowieTheme.danger))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(empty)
+            .accessibilityLabel(NSLocalizedString("Delete", comment: "Batch delete action"))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .frame(maxWidth: 420)
+        .background(
+            Capsule()
+                .fill(Color(uiColor: FlowieTheme.surface))
+                .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1)
+        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    private func actionButton(_ label: String, _ symbol: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(disabled ? Color(uiColor: FlowieTheme.faint) : Color(uiColor: FlowieTheme.text))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityLabel(label)
     }
 }
 

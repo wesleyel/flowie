@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Fixed
 
 - **Desktop windows**: a window closed while maximized reopens maximized, with its title-bar controls available.
+- **Quick jump**: arrow keys stop at the ends of the results and keep the selected entry visible, including after resizing the window.
 
 ## [1.1.8] - 2026-12-04
 

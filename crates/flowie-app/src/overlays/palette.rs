@@ -42,6 +42,8 @@ pub enum PaletteEvent {
     Closed,
 }
 
+const ROW_HEIGHT: f32 = 32.;
+
 pub struct PaletteModal {
     session: Entity<DocumentSession>,
     pub mode: PaletteMode,
@@ -118,6 +120,10 @@ impl PaletteModal {
             TextFieldEvent::Blurred => {}
         });
 
+        let bounds_sub = cx.observe_window_bounds(window, |this, _, cx| {
+            this.scroll.scroll_to_item(this.selected);
+            cx.notify();
+        });
         query_field.update(cx, |f, cx| f.focus(window, cx));
 
         let mut modal = Self {
@@ -128,7 +134,7 @@ impl PaletteModal {
             entries: Vec::new(),
             scroll: ScrollHandle::new(),
             focus,
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub, bounds_sub],
         };
         modal.refresh(cx);
         modal
@@ -150,9 +156,9 @@ impl PaletteModal {
     }
 
     pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = self.entries.len() as isize;
-        if n > 0 {
-            self.selected = ((self.selected as isize + delta).rem_euclid(n)) as usize;
+        if !self.entries.is_empty() {
+            let last = self.entries.len() - 1;
+            self.selected = self.selected.saturating_add_signed(delta).min(last);
             self.scroll.scroll_to_item(self.selected);
         }
         cx.notify();
@@ -160,12 +166,7 @@ impl PaletteModal {
 
     pub fn page_selection(&mut self, dir: isize, cx: &mut Context<Self>) {
         const PAGE: isize = 8;
-        if !self.entries.is_empty() {
-            let max = self.entries.len() as isize - 1;
-            self.selected = (self.selected as isize + dir * PAGE).clamp(0, max) as usize;
-            self.scroll.scroll_to_item(self.selected);
-        }
-        cx.notify();
+        self.move_selection(dir * PAGE, cx);
     }
 
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -328,8 +329,11 @@ impl PaletteModal {
 }
 
 impl Render for PaletteModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let viewport = window.viewport_size();
+        let top = (viewport.height * 0.12).min(px(90.));
+        let max_height = (viewport.height - top - px(8.)).clamp(px(0.), px(470.));
         let title = match self.mode {
             PaletteMode::Jump => t!("palette.title.jump"),
             PaletteMode::MoveTo(_) => t!("palette.title.move"),
@@ -343,7 +347,7 @@ impl Render for PaletteModal {
             let on = i == selected;
             let icon = if e.icon == "star" && !on { theme.colors.star } else { icon_color(theme, on) };
             ListRow::new(("palette", i), on)
-                .h(px(32.))
+                .h(px(ROW_HEIGHT))
                 .child(IconSlot::new(e.icon).size(MD).color(icon))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(e.label.clone()))
                 .child(
@@ -367,9 +371,10 @@ impl Render for PaletteModal {
             .on_left_mouse_down(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Closed)))
             .child(
                 Sheet::new("palette-card")
-                    .mt(px(90.))
+                    .mt(top)
                     .w(px(580.))
-                    .max_h(px(470.))
+                    .max_w(gpui::relative(0.95))
+                    .max_h(max_height)
                     .v_flex()
                     .p(px(6.))
                     .child(Overline::new(title).px_3().pt_1())
@@ -379,9 +384,10 @@ impl Render for PaletteModal {
                         ScrollArea::new(
                             "palette-bar",
                             &self.scroll,
-                            div().id("palette-list").size_full().overflow_y_scroll().track_scroll(&self.scroll).children(rows),
+                            div().id("palette-list").absolute().inset_0().overflow_y_scroll().track_scroll(&self.scroll).children(rows),
                         )
-                        .flex_1()
+                        // Short lists fit their rows. Longer lists shrink to the space below the query field.
+                        .h(px(ROW_HEIGHT * self.entries.len() as f32))
                         .min_h_0(),
                     ),
             )
@@ -409,50 +415,64 @@ mod tests {
         (modal, vcx)
     }
 
-    #[gpui::test]
-    fn palette_arrow_keys_clamp_at_edges(cx: &mut TestAppContext) {
-        let (modal, cx) = open_palette_with_starred(25, cx);
-        let len = modal.read_with(cx, |m, _| m.entries.len());
-        assert_eq!(len, 26);
-
-        // At top (index 0): pressing up should stay at 0 rather than wrapping into the bottom void.
-        cx.simulate_keystrokes("up");
-        cx.run_until_parked();
-        let sel_after_up = modal.read_with(cx, |m, _| m.selected);
-        assert_eq!(sel_after_up, 0, "BUG confirmed: pressing Up at index 0 wrapped to index {sel_after_up}");
-
-        // Move to the bottommost entry, then press down again.
-        modal.update(cx, |m, cx| {
-            m.selected = len - 1;
-            cx.notify();
+    fn assert_selection_visible(modal: &Entity<PaletteModal>, cx: &gpui::VisualTestContext, expected: usize) {
+        modal.read_with(cx, |m, _| {
+            assert_eq!(m.selected, expected);
+            let view = m.scroll.bounds();
+            let row = m.scroll.bounds_for_item(expected).expect("selected row laid out");
+            let offset = m.scroll.offset().y;
+            assert!(
+                row.top() + offset >= view.top() && row.bottom() + offset <= view.bottom(),
+                "row {expected}: {row:?}, viewport {view:?}, offset {offset:?}"
+            );
         });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down");
-        cx.run_until_parked();
-        let sel_after_down = modal.read_with(cx, |m, _| m.selected);
-        assert_eq!(sel_after_down, len - 1, "BUG confirmed: pressing Down at last index {} wrapped to index {sel_after_down}", len - 1);
     }
 
     #[gpui::test]
-    fn palette_overflow_list_is_scrollable_within_sheet_max_height(cx: &mut TestAppContext) {
+    fn palette_arrow_keys_clamp_at_edges(cx: &mut TestAppContext) {
         let (modal, cx) = open_palette_with_starred(25, cx);
-
-        // Navigate down to the last row.
-        for _ in 0..25 {
-            cx.simulate_keystrokes("down");
+        for (key, expected) in [("up", 0), ("pagedown", 8), ("pagedown", 16), ("pagedown", 24), ("down", 25), ("down", 25), ("pageup", 17)]
+        {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_selection_visible(&modal, cx, expected);
         }
-        cx.run_until_parked();
+    }
 
-        let (bounds, max_off, offset, selected, item_bounds) = modal.read_with(cx, |m, _| {
-            (m.scroll.bounds(), m.scroll.max_offset(), m.scroll.offset(), m.selected, m.scroll.bounds_for_item(m.selected))
+    #[gpui::test]
+    fn palette_overflow_list_fits_small_window_and_scrolls_to_selection(cx: &mut TestAppContext) {
+        let (modal, cx) = open_palette_with_starred(25, cx);
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 8);
+        let window_size = size(px(400.), px(320.));
+        cx.simulate_resize(window_size);
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 8);
+        modal.read_with(cx, |m, _| {
+            let bounds = m.scroll.bounds();
+            assert!(bounds.top() > px(0.) && bounds.bottom() <= window_size.height);
+            assert!(bounds.left() >= px(0.) && bounds.right() <= window_size.width);
+            assert!(m.scroll.max_offset().y > px(0.));
         });
-        assert!(
-            bounds.size.height <= px(470.) && max_off.y > px(0.),
-            "BUG confirmed: palette-list bounds grew to {:?} (exceeding Sheet max_h 470px) with max_offset={:?}, offset={:?}, selected={selected}, item_bounds={:?}",
-            bounds.size,
-            max_off,
-            offset,
-            item_bounds
-        );
+        for i in 9..=25 {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            assert_selection_visible(&modal, cx, i);
+        }
+        for expected in [17, 9, 1, 0] {
+            cx.simulate_keystrokes("pageup");
+            cx.run_until_parked();
+            assert_selection_visible(&modal, cx, expected);
+        }
+    }
+
+    #[gpui::test]
+    fn short_palette_fits_its_rows(cx: &mut TestAppContext) {
+        let (modal, cx) = open_palette_with_starred(1, cx);
+        modal.read_with(cx, |m, _| {
+            assert_eq!(m.scroll.bounds().size.height, px(2. * ROW_HEIGHT));
+            assert_eq!(m.scroll.max_offset().y, px(0.));
+        });
     }
 }

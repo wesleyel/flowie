@@ -892,42 +892,37 @@ impl Tree {
         }
         let full = self.needs_reindex(before.as_ref(), &node);
         self.stamp(before.as_ref(), &mut node);
-        if full {
-            self.sync_index(before.as_ref(), Some(&node));
-            let id = node.id;
-            self.journal_put(before.as_ref(), &node);
-            self.dirty.insert(id);
-            self.nodes.insert(id, node);
-            self.reindex();
-            self.revision += 1;
-            return;
-        }
-        if let Some(b) = &before {
-            let parent = self.view_parent(b);
-            if let Some(list) = self.index.children.get_mut(&parent) {
-                list.retain(|c| *c != node.id);
-            }
-        }
-        self.insert_sorted(&node);
-        self.index.children.entry(node.id).or_default();
+        let id = node.id;
+        let old_parent = before.as_ref().map(|b| self.view_parent(b));
+        let parent = self.view_parent(&node);
+        let reordered = before.as_ref().is_none_or(|b| b.parent != node.parent || b.rank != node.rank);
+        let visibility_changed = before.as_ref().is_none_or(|b| b.deleted_at != node.deleted_at);
         self.sync_index(before.as_ref(), Some(&node));
-        // Where the view shows it, before and after (the same override applies to both: a
-        // change that could settle a cycle differently took the reindex above).
-        let (id, new, parent) = (node.id, before.is_none(), self.view_parent(&node));
-        let old_parent = before.as_ref().map(|b| self.view_parent(b)).filter(|p| *p != parent);
         self.journal_put(before.as_ref(), &node);
         self.dirty.insert(id);
-        self.nodes.insert(id, node);
-        self.relist(parent);
-        if let Some(p) = old_parent {
-            self.relist(p);
-        }
-        if new {
-            // It may adopt records that were waiting for it.
-            self.relist(id);
-        }
-        self.update_reach(id, new);
         self.revision += 1;
+        if !full && reordered {
+            if let Some(list) = old_parent.and_then(|p| self.index.children.get_mut(&p)) {
+                list.retain(|c| *c != id);
+            }
+            self.insert_sorted(&node);
+            self.index.children.entry(id).or_default();
+        }
+        self.nodes.insert(id, node);
+        if full {
+            self.reindex();
+        } else if reordered || visibility_changed {
+            // Text and fold edits leave sibling order and reachability intact. Relisting a
+            // wide parent per changed child made bulk folding quadratic in its child count.
+            self.relist(parent);
+            if let Some(p) = old_parent.filter(|p| *p != parent) {
+                self.relist(p);
+            }
+            if old_parent.is_none() {
+                self.relist(id); // A new record may adopt children waiting for it.
+            }
+            self.update_reach(id, old_parent.is_none());
+        }
     }
 
     /// Whether changing a record from `before` to `after` can touch what is settled across
@@ -975,10 +970,7 @@ impl Tree {
         let parent = self.view_parent(node);
         let nodes = &self.nodes;
         let list = self.index.children.entry(parent).or_default();
-        let pos = list
-            .iter()
-            .position(|c| nodes.get(c).is_none_or(|n| (n.rank.as_str(), *c) > (node.rank.as_str(), node.id)))
-            .unwrap_or(list.len());
+        let pos = list.partition_point(|c| (nodes[c].rank.as_str(), *c) < (node.rank.as_str(), node.id));
         list.insert(pos, node.id);
     }
 
@@ -1131,7 +1123,11 @@ impl Tree {
             inverse.push(Change { id, edit: undo });
         }
         if !inverse.is_empty() {
-            self.reindex();
+            // Content and fold patches leave children and reachability unchanged. Reverse
+            // links, mirrors and stars have already been refreshed above.
+            if inverse.iter().any(|c| matches!(c.field(), None | Some(Field::Position | Field::Deleted))) {
+                self.reindex();
+            }
             self.revision += 1;
         }
         inverse

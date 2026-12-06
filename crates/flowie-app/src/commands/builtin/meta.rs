@@ -116,6 +116,7 @@ pub static SLASH: &[SlashCmd] = &[
     SlashCmd { id: "purple", aliases: "color", icon: "circle", target: || color_target("purple") },
     SlashCmd { id: "gray", aliases: "color grey", icon: "circle", target: || color_target("gray") },
     SlashCmd { id: "today", aliases: "date now", icon: "calendar-days", target: || BindingTarget::simple("nav.today") },
+    SlashCmd { id: "query", aliases: "search filter embed dynamic", icon: "search", target: || wrap_target("{{query ", "}}") },
     SlashCmd { id: "complete", aliases: "done check finish", icon: "check", target: || BindingTarget::simple("outline.complete") },
     SlashCmd { id: "note", aliases: "comment description", icon: "sticky-note", target: || BindingTarget::simple("edit.note") },
     SlashCmd { id: "link", aliases: "internal reference", icon: "link", target: || BindingTarget::simple("format.link") },

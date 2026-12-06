@@ -167,6 +167,7 @@ impl NodePage {
             }
         };
         let off = offset.min(len);
+        let prev = self.edit.as_ref().map(|e| e.target);
         let edit = match self.edit.take() {
             Some(mut prev) if prev.target == target => {
                 prev.sel = off..off;
@@ -178,6 +179,10 @@ impl NodePage {
         };
         self.edit = Some(edit);
         self.reveal_input_caret = true;
+        if prev != Some(target) {
+            self.invalidate_query_row_if_needed(prev, cx);
+            self.invalidate_query_row_if_needed(Some(target), cx);
+        }
         self.session.update(cx, |s, _| s.set_editing_node(id));
         if reveal {
             if let Some(id) = id {

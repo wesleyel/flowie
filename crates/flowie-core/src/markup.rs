@@ -610,6 +610,25 @@ fn find_link(s: &str) -> Option<(usize, usize)> {
     Some((close, url_end))
 }
 
+/// If `text` (trimmed) is an inline embedded query `{{query ...}}`, return the inner query
+/// expression (trimmed). Matching on `query` is ASCII case-insensitive.
+pub fn parse_inline_query(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    let inner = trimmed.strip_prefix("{{")?.strip_suffix("}}")?;
+    if inner.contains("{{") || inner.contains("}}") {
+        return None;
+    }
+    let prefix = inner.get(..5)?;
+    if !prefix.eq_ignore_ascii_case("query") {
+        return None;
+    }
+    let rest = &inner[5..];
+    if rest.is_empty() {
+        return Some("");
+    }
+    rest.chars().next()?.is_whitespace().then(|| rest.trim())
+}
+
 /// Text with markers removed, e.g. for window titles and breadcrumbs.
 pub fn plain_text(s: &str) -> String {
     plain_text_cow(s).into_owned()
@@ -695,4 +714,22 @@ pub fn rewrite_links(s: &str, mut f: impl FnMut(&str) -> LinkEdit) -> String {
     }
     out.push_str(&s[copied..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_inline_query_extracts_trimmed_expr_and_rejects_non_queries() {
+        assert_eq!(parse_inline_query("{{query is:todo is:open}}"), Some("is:todo is:open"));
+        assert_eq!(parse_inline_query("  {{QUERY   #work -done }}  "), Some("#work -done"));
+        assert_eq!(parse_inline_query("{{query}}"), Some(""));
+        assert_eq!(parse_inline_query("{{query   }}"), Some(""));
+        assert_eq!(parse_inline_query("{{queryfoo}}"), None);
+        assert_eq!(parse_inline_query("prefix {{query #work}}"), None);
+        assert_eq!(parse_inline_query("{{query #a}} {{query #b}}"), None);
+        assert_eq!(parse_inline_query("{{date}}"), None);
+        assert_eq!(parse_inline_query("plain text"), None);
+    }
 }

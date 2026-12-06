@@ -7,6 +7,15 @@ use crate::ui::anim::{self, Channel};
 
 use super::{BlockSel, Edit, NodePage, Target};
 
+fn is_inline_query_node(tree: &flowie_core::Tree, id: NodeId) -> bool {
+    let Some(node) = tree.get(id) else { return false };
+    if node.kind == BlockKind::Code {
+        return false;
+    }
+    let src = tree.node(tree.source(id));
+    markup::parse_inline_query(&src.text).is_some()
+}
+
 impl NodePage {
     pub fn show_levels(&mut self, levels: usize, cx: &mut Context<Self>) {
         let before = self.caret();
@@ -59,7 +68,8 @@ impl NodePage {
         let changed: Vec<NodeId> = self.session.update(cx, |s, _| {
             let mut changed = Vec::new();
             for id in ids {
-                if id != zoom && s.ws.tree.has_children(s.ws.tree.source(id)) && s.ws.tree.node(id).collapsed != collapsed {
+                let foldable = s.ws.tree.has_children(s.ws.tree.source(id)) || is_inline_query_node(&s.ws.tree, id);
+                if id != zoom && foldable && s.ws.tree.node(id).collapsed != collapsed {
                     s.ws.tree.set_collapsed(id, collapsed);
                     changed.push(id);
                 }
@@ -95,7 +105,8 @@ impl NodePage {
         let before = self.caret();
         let editing = self.editing_node();
         let toggled = self.session.update(cx, |s, _| {
-            if !s.ws.tree.has_children(s.ws.tree.source(id)) {
+            let foldable = s.ws.tree.has_children(s.ws.tree.source(id)) || is_inline_query_node(&s.ws.tree, id);
+            if !foldable {
                 return None;
             }
             let collapsed = !s.ws.tree.node(id).collapsed;

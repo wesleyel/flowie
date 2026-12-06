@@ -1,19 +1,31 @@
 //! Outline row rendering: bullets, checkboxes, numbers, fold chevrons, and ghost rows.
 
-use flowie_core::{markup, BlockKind, NodeId, SearchRole, ROOT};
+use flowie_core::{markup, search::OutlineCursor, BlockKind, NodeId, SearchRole, ROOT};
 use gpui::{
     div, prelude::*, px, radians, svg, AnyElement, App, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Render,
     SharedString, Transformation, Window,
 };
 
 use crate::components::Checkbox;
-use crate::pages::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, INDENT, PAD_X};
+use crate::i18n::t;
+use crate::pages::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, PageEvent, INDENT, PAD_X};
 use crate::ui::anim::{ease_in_out, ease_out, Channel};
+use crate::ui::icons::{icon, SM};
 use crate::ui::theme::{ActiveTheme, Theme};
 
 use super::popover::PopoverKind;
 use super::structure::DragNode;
 use super::{BlockSel, NodePage, Target, HEAD};
+
+pub(super) const INLINE_QUERY_LIMIT: usize = 20;
+pub(super) const QUERY_RESULT_ROW_H: f32 = 26.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct InlineQueryMetrics {
+    pub expanded: bool,
+    pub result_count: usize,
+    pub has_more: bool,
+}
 
 struct DragPreview {
     label: SharedString,
@@ -37,6 +49,297 @@ impl Render for DragPreview {
 }
 
 impl NodePage {
+    pub(super) fn eval_inline_query(&self, id: NodeId, expr: &str, cx: &App) -> (Vec<NodeId>, bool) {
+        let trimmed = expr.trim();
+        if trimmed.is_empty() {
+            return (Vec::new(), false);
+        }
+        let query = self.parse_query(trimmed, cx);
+        if query.is_empty() {
+            return (Vec::new(), false);
+        }
+        let s = self.session.read(cx);
+        let tree = &s.ws.tree;
+        let self_src = tree.source(id);
+        let now = flowie_core::tree::now_millis();
+        let mut cursor = OutlineCursor::below(ROOT);
+        let mut scratch = flowie_core::search::SearchScratch::default();
+        let mut matches = Vec::new();
+        let mut has_more = false;
+        while let Some((nid, _)) = cursor.next(tree) {
+            let node = tree.node(nid);
+            if nid == id || nid == self_src {
+                cursor.skip_children();
+                continue;
+            }
+            if node.mirror != ROOT {
+                cursor.skip_children();
+                continue;
+            }
+            if node.kind != BlockKind::Code && markup::parse_inline_query(&node.text).is_some() {
+                continue;
+            }
+            if query.matches_with(node, now, &mut scratch) {
+                if matches.len() == INLINE_QUERY_LIMIT {
+                    has_more = true;
+                    break;
+                }
+                matches.push(nid);
+            }
+        }
+        (matches, has_more)
+    }
+
+    pub(super) fn inline_query_metrics(&self, id: NodeId, cx: &App) -> Option<InlineQueryMetrics> {
+        let (collapsed, expr) = {
+            let s = self.session.read(cx);
+            let node = s.ws.tree.get(id)?;
+            if node.kind == BlockKind::Code {
+                return None;
+            }
+            let src = s.ws.tree.node(s.ws.tree.source(id));
+            if !src.text.contains("{{") {
+                return None;
+            }
+            let expr = markup::parse_inline_query(&src.text)?;
+            (node.collapsed, expr.to_string())
+        };
+        let editing_text = self.edit.as_ref().is_some_and(|e| e.target == Target::Text(id));
+        if editing_text || collapsed || expr.is_empty() {
+            return Some(InlineQueryMetrics { expanded: false, result_count: 0, has_more: false });
+        }
+        let (matches, has_more) = self.eval_inline_query(id, &expr, cx);
+        Some(InlineQueryMetrics { expanded: true, result_count: matches.len(), has_more })
+    }
+
+    pub(super) fn inline_query_extra_height(m: InlineQueryMetrics) -> f32 {
+        if !m.expanded {
+            return 0.0;
+        }
+        if m.result_count == 0 {
+            return 26.0;
+        }
+        4.0 + m.result_count as f32 * QUERY_RESULT_ROW_H + if m.has_more { 24.0 } else { 0.0 }
+    }
+
+    pub(super) fn locate_query_match(&mut self, hit_id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let (exists, has_kids, parent) = {
+            let s = self.session.read(cx);
+            let src = s.ws.tree.source(hit_id);
+            (s.ws.tree.contains(hit_id), s.ws.tree.has_children(src), s.ws.tree.parent(hit_id))
+        };
+        if !exists {
+            return;
+        }
+        if has_kids || parent == ROOT {
+            self.zoom_to(hit_id, window, cx);
+        } else {
+            cx.emit(PageEvent::FocusRestoreAndOpen { parent, focus_node: hit_id });
+        }
+    }
+
+    fn render_inline_query_chip(
+        &self,
+        id: NodeId,
+        expr: &str,
+        raw_len: usize,
+        count_label: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let label = if expr.is_empty() {
+            div().text_size(px(theme.content.note.size)).text_color(theme.colors.muted).child(t!("outline.query_empty"))
+        } else {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(theme.content.note.size))
+                .text_color(theme.colors.text)
+                .child(expr.to_string())
+        };
+        div()
+            .id(("inline-query-chip", id.as_usize()))
+            .flex()
+            .items_center()
+            .max_w_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .max_w_full()
+                    .px_2()
+                    .py(px(1.))
+                    .rounded_md()
+                    .bg(theme.colors.input_bg)
+                    .border_1()
+                    .border_color(theme.colors.divider)
+                    .cursor_text()
+                    .child(icon("search", SM, theme.colors.muted))
+                    .child(label)
+                    .children(count_label.map(|count| {
+                        div().flex_none().text_size(theme.font_size.xs).text_color(theme.colors.muted).child(format!("· {count}"))
+                    })),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if ev.modifiers.shift {
+                        this.shift_click(id, cx);
+                        return;
+                    }
+                    this.begin_edit(Target::Text(id), raw_len, false, cx);
+                    window.focus(&this.focus, cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn render_inline_query_results(
+        &self,
+        id: NodeId,
+        expr: &str,
+        matches: Vec<NodeId>,
+        has_more: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let rows: Vec<AnyElement> = if matches.is_empty() {
+            vec![div()
+                .py(px(2.))
+                .text_size(theme.font_size.xs)
+                .line_height(px(18.))
+                .text_color(theme.colors.muted)
+                .child(t!("outline.query_no_matches"))
+                .into_any_element()]
+        } else {
+            let items: Vec<(NodeId, BlockKind, bool, String, String)> = {
+                let s = self.session.read(cx);
+                let tree = &s.ws.tree;
+                matches
+                    .into_iter()
+                    .map(|hit_id| {
+                        let node = tree.node(hit_id);
+                        let src = tree.node(tree.source(hit_id));
+                        let snippet = s.node_label(hit_id);
+                        let parent = tree.parent(hit_id);
+                        let crumb = s.crumb_label(parent);
+                        (hit_id, node.kind, src.completed, snippet, crumb)
+                    })
+                    .collect()
+            };
+            items
+                .into_iter()
+                .map(|(hit_id, hit_kind, hit_done, snippet, crumb)| {
+                    let marker = if hit_kind == BlockKind::Todo {
+                        div()
+                            .id(("query-hit-cb", id.as_usize() ^ hit_id.as_usize()))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(Checkbox::new(hit_done))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_checkbox(hit_id, cx);
+                            }))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_none()
+                            .w(px(14.))
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(5.)).rounded_full().bg(if hit_done { theme.colors.faint } else { theme.colors.muted }))
+                            .into_any_element()
+                    };
+                    div()
+                        .id(("query-hit", id.as_usize() ^ hit_id.as_usize()))
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py(px(2.))
+                        .px(px(4.))
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.colors.hover))
+                        .child(marker)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(theme.content.note.size))
+                                .line_height(px(20.))
+                                .text_color(if hit_done { theme.colors.muted } else { theme.colors.text })
+                                .child(snippet),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(140.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(theme.font_size.xs)
+                                .line_height(px(20.))
+                                .text_color(theme.colors.muted)
+                                .child(crumb),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.locate_query_match(hit_id, window, cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect()
+        };
+
+        let more_btn = has_more.then(|| {
+            let expr_owned = expr.to_string();
+            div()
+                .id(("query-more", id.as_usize()))
+                .py(px(2.))
+                .px(px(4.))
+                .rounded_sm()
+                .cursor_pointer()
+                .text_size(theme.font_size.xs)
+                .line_height(px(20.))
+                .text_color(theme.colors.link)
+                .hover(|s| s.bg(theme.colors.hover))
+                .child(t!("outline.query_show_all"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.search_for(&expr_owned, window, cx);
+                }))
+        });
+
+        div()
+            .mt_1()
+            .pl_2()
+            .border_l_1()
+            .border_color(theme.colors.guide)
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(rows)
+            .children(more_btn)
+            .into_any_element()
+    }
+
     fn render_marker(&mut self, id: NodeId, role: SearchRole, line_h: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let searching = !self.query.is_empty();
@@ -179,13 +482,15 @@ impl NodePage {
         }
         let d = self.display[ix];
         let id = d.row.id;
-        let Some((src_id, kind, collapsed, has_kids, completed, has_note, text_len)) = ({
+        let Some((src_id, kind, collapsed, has_kids, completed, has_note, text_len, inline_query)) = ({
             let s = self.session.read(cx);
             s.ws.tree.get(id).map(|node| {
                 let src_id = s.ws.tree.source(id);
                 let has_kids = s.ws.tree.has_children(src_id);
                 let src = s.ws.tree.node(src_id);
-                (src_id, node.kind, node.collapsed, has_kids, src.completed, !src.note.is_empty(), src.text.len())
+                let inline_query =
+                    (node.kind != BlockKind::Code).then(|| markup::parse_inline_query(&src.text).map(str::to_string)).flatten();
+                (src_id, node.kind, node.collapsed, has_kids, src.completed, !src.note.is_empty(), src.text.len(), inline_query)
             })
         }) else {
             return self.render_ghost(ix, cx);
@@ -193,9 +498,10 @@ impl NodePage {
 
         let theme = cx.theme();
         let depth = d.row.depth as f32;
+        let editing_text = self.edit.as_ref().is_some_and(|e| e.target == Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
         let selected = self.is_block_selected(id);
-        let editing_row = self.edit.as_ref().is_some_and(|e| matches!(e.target, Target::Text(n) | Target::Note(n) if n == id));
+        let editing_row = editing_text || editing_note;
         let spacing = self.config.read(cx).config().line_spacing;
         let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
         let bottom_pad = 3.0 + spacing.extra_row_pad();
@@ -219,7 +525,21 @@ impl NodePage {
         let left = PAD_X + depth * INDENT;
         let searching = !self.query.is_empty();
         let is_expanded_in_search = searching && (self.search_expanded.contains(&id) || self.search_expanded.contains(&src_id));
-        let text_el = self.render_row_text(id, d.row.role, window, cx);
+        let foldable = has_kids || inline_query.is_some();
+        let (text_el, query_results_el) = if let (Some(expr), false) = (inline_query.as_deref(), editing_text) {
+            if !collapsed && !expr.is_empty() {
+                let (matches, has_more) = self.eval_inline_query(id, expr, cx);
+                let count = if has_more { format!("{INLINE_QUERY_LIMIT}+") } else { matches.len().to_string() };
+                let chip = self.render_inline_query_chip(id, expr, text_len, Some(count), cx);
+                let results = self.render_inline_query_results(id, expr, matches, has_more, cx);
+                (chip, Some(results))
+            } else {
+                let chip = self.render_inline_query_chip(id, expr, text_len, None, cx);
+                (chip, None)
+            }
+        } else {
+            (self.render_row_text(id, d.row.role, window, cx), None)
+        };
         let note_el = (has_note || editing_note).then(|| self.render_text(id, true, window, cx));
         let marker = self.render_marker(id, d.row.role, line_h, cx);
         let template_badge = self.render_template_badge(id, cx);
@@ -252,7 +572,7 @@ impl NodePage {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .when(!searching, |d| d.opacity(0.).when(has_kids, |d| d.group_hover("row", |s| s.opacity(1.))))
+            .when(!searching, |d| d.opacity(0.).when(foldable, |d| d.group_hover("row", |s| s.opacity(1.))))
             .when(searching && !has_kids, |d| d.opacity(0.))
             .child(if searching {
                 svg()
@@ -289,7 +609,8 @@ impl NodePage {
             .when(kind == BlockKind::Code, |d| d.bg(theme.colors.code_bg).rounded_md().px_2().py(px(4.)))
             .children(picture)
             .child(div().flex().items_start().child(div().flex_1().min_w_0().child(text_el)).children(template_badge).children(references))
-            .children(note_el.map(|n| div().text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)));
+            .children(note_el.map(|n| div().text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)))
+            .children(query_results_el);
 
         let row = div()
             .id(("row", id.as_usize()))

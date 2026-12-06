@@ -369,13 +369,33 @@ impl NodePage {
 
     pub fn set_edit_only(&mut self, edit: Option<Edit>, cx: &mut App) {
         let edit = if self.reading_mode { None } else { edit };
+        let prev = self.edit.as_ref().map(|e| e.target);
+        let next = edit.as_ref().map(|e| e.target);
         let node = edit.as_ref().map(|e| e.target.node());
         self.reveal_input_caret = false;
         self.edit = edit;
         if self.edit.is_some() {
             self.block = None;
         }
+        if prev != next {
+            self.invalidate_query_row_if_needed(prev, cx);
+            self.invalidate_query_row_if_needed(next, cx);
+        }
         self.session.update(cx, |s, _| s.set_editing_node(node));
+    }
+
+    pub(super) fn invalidate_query_row_if_needed(&mut self, target: Option<Target>, cx: &App) {
+        let Some(Target::Text(id)) = target else { return };
+        let src = {
+            let s = self.session.read(cx);
+            let Some(n) = s.ws.tree.get(id) else { return };
+            let src = s.ws.tree.source(id);
+            (n.kind != flowie_core::BlockKind::Code && flowie_core::markup::parse_inline_query(&s.ws.tree.node(src).text).is_some())
+                .then_some(src)
+        };
+        if let Some(src) = src {
+            self.heights.invalidate_row(src);
+        }
     }
 
     pub fn set_block_only(&mut self, block: Option<BlockSel>, cx: &mut App) {

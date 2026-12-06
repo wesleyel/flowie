@@ -112,6 +112,7 @@
       - [ ] While searching, press {{key:next-match}} / {{key:prev-match}} for the next / previous match, or click a result's chevron to peek at its children inline
       - Search filters: "exact phrase", -exclude, #tag, @person, is:todo, is:open, is:done, is:heading, has:note, changed:7d, date:today, before:2026-12-01, after:today
       - [ ] Save a search from its header; saved searches show up in {{key:jump}}
+      - Type /query inside a bullet to embed live search results right where you need them
     - ## Journal and calendar {{collapsed}}
       - [ ] Press {{key:today}} for today's journal page
       - [ ] Press {{key:calendar}} for the calendar: click a day for its journal page, {{mod:alt}}-click for bullets dated that day

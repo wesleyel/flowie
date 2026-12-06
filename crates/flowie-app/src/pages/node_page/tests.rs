@@ -2109,3 +2109,160 @@ fn slash_menu_lists_and_ranks_templates_and_inserts_in_single_undo_step(cx: &mut
         assert_eq!(s.ws.tree.node(inline_target).text, "Hello Sig");
     });
 }
+
+#[gpui::test]
+fn inline_query_excludes_self_descendants_other_queries_and_caps_at_20(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (q1, desc_todo, q2, code_q, todos) = session.update(cx, |s, cx| {
+        let q1 = s.ws.tree.create_at(ROOT, 0, "{{query is:todo is:open}}");
+        s.ws.tree.set_kind(q1, BlockKind::Todo);
+        let desc_todo = s.ws.tree.create_at(q1, 0, "Nested todo inside query");
+        s.ws.tree.set_kind(desc_todo, BlockKind::Todo);
+        let q2 = s.ws.tree.create_at(ROOT, 1, "{{query is:todo is:open}}");
+        s.ws.tree.set_kind(q2, BlockKind::Todo);
+        let code_q = s.ws.tree.create_at(ROOT, 2, "{{query is:todo is:open}}");
+        s.ws.tree.set_kind(code_q, BlockKind::Code);
+        let folder = s.ws.tree.create_at(ROOT, 3, "Tasks");
+        let mut todos = Vec::new();
+        for i in 0..22 {
+            let t = s.ws.tree.create_at(folder, i, &format!("Task {i}"));
+            s.ws.tree.set_kind(t, BlockKind::Todo);
+            todos.push(t);
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (q1, desc_todo, q2, code_q, todos)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+
+    page.read_with(cx, |p, cx| {
+        let (matches, has_more) = p.eval_inline_query(q1, "is:todo is:open", cx);
+        assert_eq!(matches.len(), super::rows::INLINE_QUERY_LIMIT);
+        assert!(has_more);
+        assert!(!matches.contains(&q1));
+        assert!(!matches.contains(&desc_todo));
+        assert!(!matches.contains(&q2));
+        assert_eq!(matches, todos[..20]);
+        assert!(p.inline_query_metrics(code_q, cx).is_none(), "code blocks must not evaluate as inline queries");
+    });
+}
+
+#[gpui::test]
+fn inline_query_height_cache_invalidates_on_distant_edits_and_fold_and_slash_wraps(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+    use gpui::{px, size};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (dashboard, q_node, other, t1, t2, t3) = session.update(cx, |s, cx| {
+        let dashboard = s.ws.tree.create_at(ROOT, 0, "Dashboard");
+        let q_node = s.ws.tree.create_at(dashboard, 0, "{{query is:todo is:open}}");
+        let other = s.ws.tree.create_at(ROOT, 1, "Backlog");
+        let t1 = s.ws.tree.create_at(other, 0, "Ship feature");
+        let t2 = s.ws.tree.create_at(other, 1, "Write docs");
+        let t3 = s.ws.tree.create_at(other, 2, "Review PR");
+        for t in [t1, t2, t3] {
+            s.ws.tree.set_kind(t, BlockKind::Todo);
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (dashboard, q_node, other, t1, t2, t3)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, dashboard, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let (key_3, height_3) = page.read_with(cx, |p, cx| {
+        let ix = p.list_item(q_node).unwrap();
+        let (k, _) = p.row_key(q_node, 0, cx).unwrap();
+        let (_, h) = p.heights.item_span(ix).unwrap();
+        (k, h)
+    });
+    assert!(height_3 > 80.0, "expanded query with 3 results should be taller than a single line, got {height_3}");
+
+    // Checking off a distant todo invalidates row_key and shrinks HeightMap.
+    page.update(cx, |p, cx| p.toggle_checkbox(t1, cx));
+    cx.run_until_parked();
+    let (key_2, height_2) = page.read_with(cx, |p, cx| {
+        let ix = p.list_item(q_node).unwrap();
+        let (k, _) = p.row_key(q_node, 0, cx).unwrap();
+        let (_, h) = p.heights.item_span(ix).unwrap();
+        (k, h)
+    });
+    assert_ne!(key_3, key_2, "row_key must invalidate when a distant matching todo is completed");
+    assert!(height_2 < height_3 - 10.0, "height must shrink when result count drops ({height_3} -> {height_2})");
+
+    // Adding a new distant open todo grows HeightMap again.
+    session.update(cx, |s, cx| {
+        let t4 = s.ws.tree.create_at(other, 3, "Extra task");
+        s.ws.tree.set_kind(t4, BlockKind::Todo);
+        let t5 = s.ws.tree.create_at(other, 4, "Another task");
+        s.ws.tree.set_kind(t5, BlockKind::Todo);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    let height_4 = page.read_with(cx, |p, _| p.heights.item_span(p.list_item(q_node).unwrap()).unwrap().1);
+    assert!(height_4 > height_3 + 10.0, "height must grow when new distant matching todos are added ({height_3} -> {height_4})");
+
+    // Collapsing the query bullet works even without tree children and shrinks HeightMap.
+    page.update(cx, |p, cx| p.toggle_fold(q_node, cx));
+    cx.run_until_parked();
+    assert!(session.read_with(cx, |s, _| s.ws.tree.node(q_node).collapsed));
+    let height_collapsed = page.read_with(cx, |p, _| p.heights.item_span(p.list_item(q_node).unwrap()).unwrap().1);
+    assert!(height_collapsed < height_2 - 20.0, "collapsed query should shrink to chip height ({height_collapsed} vs {height_2})");
+
+    // Verify /query slash command inserts `{{query }}` with caret between delimiters.
+    let blank = session.update(cx, |s, cx| {
+        let b = s.ws.tree.create_at(dashboard, 1, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        b
+    });
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(blank), 0)), cx);
+        p.replace_edit_text(0..0, "/", false, cx);
+        p.replace_edit_text(1..1, "query", false, cx);
+    });
+    page.update_in(cx, |p, window, cx| assert!(p.inline_confirm(Some(0), window, cx)));
+    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(blank).text, "{{query }}"));
+    assert_eq!(page.read_with(cx, |p, _| p.caret()), Some(flowie_core::Caret { node: blank, offset: "{{query ".len() }));
+
+    let _ = (t2, t3);
+}
+
+#[gpui::test]
+fn inline_query_locate_match_navigates_or_restores_focus_in_parent(cx: &mut TestAppContext) {
+    use crate::pages::{PageEvent, PageRoute};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (top, leaf, with_kids) = session.update(cx, |s, cx| {
+        let top = s.ws.tree.create_at(ROOT, 0, "Top");
+        let leaf = s.ws.tree.create_at(top, 0, "Leaf item");
+        let with_kids = s.ws.tree.create_at(top, 1, "Branch");
+        s.ws.tree.create_at(with_kids, 0, "Child");
+        s.commit_structure(None, None, None, false, false, cx);
+        (top, leaf, with_kids)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    let events: Rc<RefCell<Vec<PageEvent>>> = Rc::new(RefCell::new(Vec::new()));
+    let events_sub = events.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&page, move |_, ev: &PageEvent, _| {
+            events_sub.borrow_mut().push(ev.clone());
+        })
+    });
+    let window = cx.add_window(|_, _| Root);
+
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.locate_query_match(top, window, cx))).unwrap();
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.locate_query_match(with_kids, window, cx))).unwrap();
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.locate_query_match(leaf, window, cx))).unwrap();
+    cx.run_until_parked();
+
+    let evs = events.borrow();
+    assert!(matches!(evs[0], PageEvent::Navigate(PageRoute::Node(id)) if id == top));
+    assert!(matches!(evs[1], PageEvent::Navigate(PageRoute::Node(id)) if id == with_kids));
+    assert!(matches!(evs[2], PageEvent::FocusRestoreAndOpen { parent, focus_node } if parent == top && focus_node == leaf));
+}

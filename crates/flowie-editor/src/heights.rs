@@ -249,6 +249,7 @@ pub struct RowKey {
     kind: BlockKind,
     pub depth: u16,
     column: u32,
+    extra: u64,
 }
 
 impl RowKey {
@@ -257,7 +258,19 @@ impl RowKey {
         text.hash(&mut h);
         note.hash(&mut h);
         image.hash(&mut h);
-        Self { content: h.finish(), image_box: image_box.map(|(w, h)| (w.to_bits(), h.to_bits())), kind, depth, column: column.to_bits() }
+        Self {
+            content: h.finish(),
+            image_box: image_box.map(|(w, h)| (w.to_bits(), h.to_bits())),
+            kind,
+            depth,
+            column: column.to_bits(),
+            extra: 0,
+        }
+    }
+
+    pub fn with_extra(mut self, extra: u64) -> Self {
+        self.extra = extra;
+        self
     }
 }
 
@@ -346,6 +359,7 @@ mod tests {
         assert_ne!(base, RowKey::new("iiii", "aaaa", "", None, BlockKind::Code, 0, 600.));
         assert_ne!(base, RowKey::new("iiii", "aaaa", "", None, BlockKind::Bullet, 1, 600.));
         assert_ne!(base, RowKey::new("iiii", "aaaa", "", None, BlockKind::Bullet, 0, 640.));
+        assert_ne!(base, base.with_extra(42));
     }
 
     #[test]

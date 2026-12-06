@@ -357,12 +357,29 @@ impl NodePage {
         rows.iter().map(move |d| {
             if d.leaving {
                 0.
-            } else if let Some(cached) = has_cached.then(|| self.heights.cached_height(d.row.id, d.row.depth)).flatten() {
-                f64::from(cached)
-            } else if fast_per_row {
-                self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, &theme, cx)
             } else {
-                fallback
+                let check_query = fast_per_row || (has_cached && self.heights.rows.contains_key(&d.row.id));
+                let maybe_query = check_query && {
+                    let s = self.session.read(cx);
+                    s.ws.tree
+                        .get(d.row.id)
+                        .is_some_and(|n| n.kind != BlockKind::Code && s.ws.tree.node(s.ws.tree.source(d.row.id)).text.contains("{{"))
+                };
+                if maybe_query {
+                    if let Some((key, _)) = self.row_key(d.row.id, d.row.depth, cx) {
+                        if let Some(cached) = self.heights.rows.get(&d.row.id).filter(|c| c.key == key) {
+                            return cached.measured.unwrap_or(cached.predicted);
+                        }
+                    }
+                    return self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, &theme, cx);
+                }
+                if let Some(cached) = has_cached.then(|| self.heights.cached_height(d.row.id, d.row.depth)).flatten() {
+                    f64::from(cached)
+                } else if fast_per_row {
+                    self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, &theme, cx)
+                } else {
+                    fallback
+                }
             }
         })
     }
@@ -399,6 +416,9 @@ impl NodePage {
         }
         if !src.note.is_empty() {
             h += fast_line_count(&src.note, width, theme.content.note.size, false) as f32 * note_line_h;
+        }
+        if let Some(m) = self.inline_query_metrics(id, cx) {
+            h += Self::inline_query_extra_height(m);
         }
         f64::from(h)
     }
@@ -692,13 +712,30 @@ impl NodePage {
     /// place so unrelated rows and the scroll position are untouched.
     fn refresh_dirty_rows(&mut self, spacing: LineSpacing, window: &Window, cx: &App) {
         let sources = std::mem::take(&mut self.heights.dirty_sources);
-        let tree = &self.session.read(cx).ws.tree;
         let mut hits = Vec::new();
-        for &src in &sources {
-            hits.extend(self.display_index(src));
-            hits.extend(tree.mirrors_of(src).into_iter().filter_map(|id| self.display_index(id)));
+        {
+            let tree = &self.session.read(cx).ws.tree;
+            for &src in &sources {
+                hits.extend(self.display_index(src));
+                hits.extend(tree.mirrors_of(src).into_iter().filter_map(|id| self.display_index(id)));
+            }
+            hits.extend(
+                self.virtual_rows.iter().filter(|&&id| sources.contains(&tree.source(id))).filter_map(|&id| self.display_index(id)),
+            );
+            for (ix, d) in self.display.iter().enumerate() {
+                if !d.leaving
+                    && tree.get(d.row.id).is_some_and(|n| {
+                        n.kind != BlockKind::Code
+                            && tree.node(tree.source(d.row.id)).text.contains("{{")
+                            && markup::parse_inline_query(&tree.node(tree.source(d.row.id)).text).is_some()
+                    })
+                {
+                    hits.push(ix);
+                }
+            }
         }
-        hits.extend(self.virtual_rows.iter().filter(|&&id| sources.contains(&tree.source(id))).filter_map(|&id| self.display_index(id)));
+        hits.sort_unstable();
+        hits.dedup();
         for ix in hits {
             let h = self.row_height(ix, spacing, window, cx);
             self.heights.map.borrow_mut().set(ix + HEAD, h);
@@ -739,17 +776,26 @@ impl NodePage {
         }
     }
 
-    fn row_key(&self, id: NodeId, depth: u16, cx: &App) -> Option<(RowKey, Option<(f32, f32)>)> {
-        let s = self.session.read(cx);
-        let tree = &s.ws.tree;
-        let node = tree.get(id)?;
-        let src = tree.node(tree.source(id));
-        let image_box = if node.kind == BlockKind::Image && !src.image.is_empty() {
-            self.row_image(id, cx).map(|(_, info)| crate::image::image_box(info))
-        } else {
-            None
+    pub(super) fn row_key(&self, id: NodeId, depth: u16, cx: &App) -> Option<(RowKey, Option<(f32, f32)>)> {
+        let (mut key, image_box) = {
+            let s = self.session.read(cx);
+            let tree = &s.ws.tree;
+            let node = tree.get(id)?;
+            let src = tree.node(tree.source(id));
+            let image_box = if node.kind == BlockKind::Image && !src.image.is_empty() {
+                self.row_image(id, cx).map(|(_, info)| crate::image::image_box(info))
+            } else {
+                None
+            };
+            let key = RowKey::new(&src.text, &src.note, &src.image, image_box, node.kind, depth, self.heights.column);
+            (key, image_box)
         };
-        let key = RowKey::new(&src.text, &src.note, &src.image, image_box, node.kind, depth, self.heights.column);
+        if let Some(m) = self.inline_query_metrics(id, cx) {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (1u8, m.expanded, m.result_count, m.has_more).hash(&mut h);
+            key = key.with_extra(h.finish());
+        }
         Some((key, image_box))
     }
 
@@ -807,6 +853,9 @@ impl NodePage {
                 theme.fonts.content,
                 window,
             );
+        }
+        if let Some(m) = self.inline_query_metrics(id, cx) {
+            h += Self::inline_query_extra_height(m);
         }
         f64::from(h)
     }

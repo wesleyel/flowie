@@ -112,6 +112,7 @@
       - [ ] 搜索时按 {{key:next-match}} / {{key:prev-match}} 跳到下一个 / 上一个结果，也可以点击结果左侧的箭头原地展开查看子项
       - 搜索条件："精确短语"、-排除、#标签、@人名、is:todo、is:open、is:done、is:heading、has:note、changed:7d、date:today、before:2026-12-01、after:today
       - [ ] 在搜索栏顶部保存搜索，保存的搜索会出现在 {{key:jump}} 里
+      - 在条目内输入 /query，即可原地嵌入实时更新的搜索结果
     - ## 日记与日历 {{collapsed}}
       - [ ] 按 {{key:today}} 打开今天的日记页
       - [ ] 按 {{key:calendar}} 打开日历：点击某天打开那天的日记，{{mod:alt}}-点击查看带那天日期的条目

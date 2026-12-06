@@ -272,9 +272,15 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     /// For each row, how many of its guide lines (from the left) belong to the edited row's
     /// ancestors, drawn stronger.
     private var strong: [String: Int] = [:]
+    /// Per-row bitmask of guide slot indices belonging to `page.activeBranchID` (drawn in solid `FlowieTheme.accent`).
+    private var activeBranchMasks: [String: UInt32] = [:]
     /// While a snapshot is applied or the caret placed, rows leaving the screen keep the caret.
     private var placing = false
     private lazy var bar = KeyboardBar(controller: self)
+    private lazy var commandGrid = CommandGridView(controller: self)
+    private var isCommandGridOpen = false
+    private var keyboardCovered: CGFloat = 0
+    private var activeBranchWatch: AnyCancellable?
     /// The undo manager the rows' text views and the system (⌘Z, shake, three-finger swipe,
     /// the shortcuts bar) use: it undoes the outline's steps, not the text view's own.
     private lazy var pageUndo = PageUndoManager(page: page)
@@ -420,6 +426,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
         headerView.onBeginEditingTitle = { [weak self] in
             self?.onFocus()
+            self?.page.setHeaderEditing(true)
+        }
+        headerView.onEndEditingTitle = { [weak self] in
+            self?.page.setHeaderEditing(false)
         }
         collectionView.addSubview(headerView)
 
@@ -482,10 +492,13 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 guard let self else { return }
                 self.updateHint()
                 self.refreshPageHeader()
-                // The Aa menus go (nothing can be typed in anyway).
+                // The command grid / format controls disable when nothing can be typed in.
                 self.bar.setFormatHidden(on)
-                self.formatItems.forEach { $0.isHidden = on }
+                self.commandGrid.refreshFromController()
             }
+        }
+        activeBranchWatch = page.$activeBranchID.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshGuides() }
         }
         densityWatch = page.store.$compactDensity.removeDuplicates().dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.remeasure() }
@@ -620,8 +633,8 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     private static let topChromeInset: CGFloat = FloatingTopBar.contentClearance
     /// Clearance at the bottom of the collection view so the last bullet scrolls above `BottomNavigationPill`.
     private static let restingBottomInset: CGFloat = 96
-    /// Room below the last row, to tap for a new one and allow centering edited bottom rows.
-    private static let roomBelow: CGFloat = 160
+    /// Room below the last row, to tap for a new one and allow centering edited bottom rows above the keyboard.
+    private static let roomBelow: CGFloat = 240
 
     /// Where the rows end, in the content (the room below them follows).
     private var rowsBottom: CGFloat {
@@ -640,25 +653,34 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     @objc private func keyboardMoved(_ note: Notification) {
         guard let window = view.window else { return }
         var covered: CGFloat = 0
+        var totalCoveredInView: CGFloat = 0
         if note.name != UIResponder.keyboardWillHideNotification,
            let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
            !end.isEmpty {
             let space = window.windowScene?.screen.coordinateSpace ?? window.coordinateSpace
             let keyboard = window.convert(end, from: space)
             let bounds = window.bounds
-            let docked = keyboard.maxY >= bounds.maxY - 1 && keyboard.minX <= bounds.minX + 1 && keyboard.maxX >= bounds.maxX - 1
+            let docked = keyboard.maxY >= bounds.maxY - 2 && keyboard.width >= bounds.width - 4
             if docked {
                 let inView = view.convert(keyboard, from: window)
-                covered = max(0, view.bounds.maxY - inView.minY)
+                totalCoveredInView = max(0, view.bounds.maxY - inView.minY)
                 // The safe area at the bottom (home indicator) is under the keyboard too.
-                covered = max(0, covered - view.safeAreaInsets.bottom)
+                covered = max(0, totalCoveredInView - view.safeAreaInsets.bottom)
             }
         }
+        if totalCoveredInView >= 10 {
+            bar.setSoftwareKeyboardDocked(totalCoveredInView >= 140)
+        }
+        keyboardCovered = covered
         let bottomInset = covered > 0 ? covered : Self.restingBottomInset
         collectionView.contentInset.bottom = bottomInset
         collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
         toastBottom.constant = covered > 0 ? (-12 - covered) : -(Self.restingBottomInset + 8)
         completionBottom.constant = -8 - covered
+
+        if covered > 0, !collectionView.isTracking, let id = editingID, let index = indexByID[id] {
+            scrollRowToEditingCenter(at: IndexPath(item: index, section: 0), animated: false)
+        }
     }
 
     public override func viewWillLayoutSubviews() {
@@ -830,17 +852,14 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         return collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? RowCell
     }
 
-    /// Put the caret where an edit said, scrolling its row into view: not at all when it is in
-    /// view already, as little as needed when it is near (a new row under the keyboard),
-    /// centered when it was far off screen. Never in reading mode.
+    /// Put the caret where an edit said, scrolling its row near the vertical center of the
+    /// visible area above the keyboard. Never in reading mode.
     private func place(_ focus: Focus) {
         guard !page.isReadOnly, let index = indexByID[focus.id] else { return }
         let path = IndexPath(item: index, section: 0)
         placing = true
         defer { placing = false }
         collectionView.layoutIfNeeded()
-        // A row near the screen (one Return made under the keyboard) comes up just enough; a
-        // text view off screen wouldn't take the caret.
         if let frame = collectionView.layoutAttributesForItem(at: path)?.frame {
             let visible = visibleRect
             if frame.intersects(visible.insetBy(dx: 0, dy: -visible.height)) {
@@ -862,7 +881,34 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         let length = (textView.text as NSString).length
         let start = min(focus.start, length)
         textView.selectedRange = NSRange(location: start, length: min(max(0, focus.end - focus.start), length - start))
-        scrollToShow(collectionView.convert(target.bounds, from: target))
+        scrollRowToEditingCenter(at: path, animated: false)
+    }
+
+    /// Scroll `path` near the vertical center of `visibleRect` when editing, never pushing
+    /// the top of a tall row above `visibleRect.minY`.
+    private func scrollRowToEditingCenter(at path: IndexPath, animated: Bool = false) {
+        collectionView.layoutIfNeeded()
+        guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
+        let inset = collectionView.adjustedContentInset
+        let visible = collectionView.bounds.inset(by: inset)
+        guard visible.height > 32 else { return }
+
+        let targetDy: CGFloat
+        if frame.height + 16 >= visible.height {
+            targetDy = (frame.minY - 8) - visible.minY
+        } else {
+            targetDy = frame.midY - visible.midY
+        }
+        guard abs(targetDy) > 1 else { return }
+        let lowest = -inset.top
+        let contentHeight = max(collectionView.contentSize.height, collectionView.collectionViewLayout.collectionViewContentSize.height)
+        let highest = max(lowest, contentHeight + inset.bottom - collectionView.bounds.height)
+        let y = min(max(collectionView.contentOffset.y + targetDy, lowest), highest)
+        guard abs(y - collectionView.contentOffset.y) > 0.5 else { return }
+        let wasPlacing = placing
+        placing = true
+        collectionView.setContentOffset(CGPoint(x: collectionView.contentOffset.x, y: y), animated: animated)
+        placing = wasPlacing
     }
 
     /// The part of the content not under the bars or the keyboard.
@@ -899,15 +945,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 guard let self else { return false }
                 return page.isReadOnly || page.isSelecting
             }
-            if traitCollection.userInterfaceIdiom == .pad {
-                // iPad: the commands sit in the shortcuts bar, above the docked keyboard and at
-                // the bottom with a hardware keyboard. An accessory view would be pinned to the
-                // screen's bottom under the floating keyboard; there the menus and key commands
-                // have them.
-                addShortcuts(to: textView.inputAssistantItem)
-            } else {
-                textView.inputAccessoryView = bar
-            }
+            textView.inputAssistantItem.leadingBarButtonGroups = []
+            textView.inputAssistantItem.trailingBarButtonGroups = []
+            textView.inputAccessoryView = bar
+            bar.setFormatHidden(page.isReadOnly)
             textView.onFormat = { [weak self] format in self?.format(format) }
             textView.onBackspaceAtStart = { [weak self, weak textView] in
                 guard let self, let id = textView?.rowID, let row = rowsByID[id] else { return }
@@ -960,23 +1001,45 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             openInNewWindow(id)
         }
         let isRowSelected = page.isSelecting && page.selectedIDs.contains(row.id)
-        cell.configure(row: row, metrics: metrics, strong: strong[row.id] ?? 0, iCloud: iCloud, selecting: page.isSelecting, selected: isRowSelected)
+        cell.configure(
+            row: row,
+            metrics: metrics,
+            strong: strong[row.id] ?? 0,
+            activeBranchMask: activeBranchMasks[row.id] ?? 0,
+            iCloud: iCloud,
+            selecting: page.isSelecting,
+            selected: isRowSelected
+        )
         cell.setMarked(row.id == highlight, selected: isRowSelected)
     }
 
     // MARK: Guide lines
 
-    /// Which guide lines are drawn stronger: those of the edited row's ancestors, through each
-    /// ancestor's rows below it.
+    /// Compute both edited-ancestor guide counts (`strong`) and the active-branch guide mask (`activeBranchMasks`).
     private func computeStrongGuides() {
         strong = [:]
+        activeBranchMasks = [:]
+
+        if let branchID = page.activeBranchID,
+           let branchIdx = indexByID[branchID],
+           let branchRow = rowsByID[branchID] {
+            let level = Int(branchRow.depth)
+            if level >= 0 && level < 31 {
+                let bit: UInt32 = 1 << UInt32(level)
+                var j = branchIdx + 1
+                while j < order.count, Int(rowsByID[order[j]]!.depth) > level {
+                    activeBranchMasks[order[j], default: 0] |= bit
+                    j += 1
+                }
+            }
+        }
+
         guard let id = editingID, let index = indexByID[id], let row = rowsByID[id], row.depth > 0 else { return }
         var level = Int(row.depth) - 1
         var i = index - 1
         while i >= 0 && level >= 0 {
             let depth = Int(rowsByID[order[i]]!.depth)
             if depth == level {
-                // order[i] is the ancestor at `level`: its rows below show `level + 1` strong lines.
                 var j = i + 1
                 while j < order.count, Int(rowsByID[order[j]]!.depth) > level {
                     if strong[order[j]] == nil {
@@ -994,7 +1057,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         computeStrongGuides()
         for case let cell as RowCell in collectionView.visibleCells {
             if let id = cell.textView.rowID {
-                cell.slot.setStrong(strong[id] ?? 0)
+                cell.slot.setGuidesHighlight(strong: strong[id] ?? 0, activeBranchMask: activeBranchMasks[id] ?? 0)
             }
         }
     }
@@ -1059,13 +1122,18 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     /// composed is kept, and so is an open note; the keyboard goes.
     private func finishEditor() {
         hideInlineCompletion()
+        closeCommandGrid(reload: false)
         headerView.commitTitleIfEditing()
+        page.setHeaderEditing(false)
         noteSheet?.saveDraft()
         guard let editingID else { return }
-        if let editor = cell(for: editingID)?.textView, editor.isFirstResponder, let row = row(of: editor) {
-            editor.unmarkText()
-            page.setText(row, editor.text ?? "")
-            editor.resignFirstResponder()
+        if let editor = cell(for: editingID)?.textView {
+            editor.inputView = nil
+            if editor.isFirstResponder, let row = row(of: editor) {
+                editor.unmarkText()
+                page.setText(row, editor.text ?? "")
+                editor.resignFirstResponder()
+            }
         }
         self.editingID = nil
         page.editing(nil)
@@ -1292,21 +1360,53 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         let store = page.store
         let starred = store.bullet(row.id)?.starred ?? false
         let readOnly = page.isReadOnly
-        var items: [UIMenuElement] = [
-            UIAction(
+        var items: [UIMenuElement] = []
+
+        if !readOnly {
+            let quickBar = UIMenu(
+                options: .displayInline,
+                preferredElementSize: .small,
+                children: [
+                    UIAction(
+                        title: row.completed
+                            ? NSLocalizedString("Mark Not Completed", comment: "VoiceOver action: mark a completed bullet as not completed")
+                            : NSLocalizedString("Complete", comment: "Keyboard bar button"),
+                        image: UIImage(systemName: row.completed ? "circle" : "checkmark.circle")
+                    ) { [weak self] _ in self?.page.toggle(row) },
+                    UIAction(title: NSLocalizedString("Indent", comment: "Keyboard bar button"), image: UIImage(systemName: "increase.indent")) { [weak self] _ in
+                        self?.page.indent(row)
+                    },
+                    UIAction(title: NSLocalizedString("Outdent", comment: "Keyboard bar button"), image: UIImage(systemName: "decrease.indent")) { [weak self] _ in
+                        self?.page.outdent(row)
+                    },
+                    UIAction(
+                        title: starred ? NSLocalizedString("Unstar", comment: "Menu item") : NSLocalizedString("Star", comment: "Menu item"),
+                        image: UIImage(systemName: starred ? "star.slash" : "star")
+                    ) { _ in store.setStarred(row.id, !starred) },
+                    UIAction(title: NSLocalizedString("Copy Link", comment: "Menu item"), image: UIImage(systemName: "link")) { _ in
+                        if let link = store.link(row.id) { UIPasteboard.general.string = link }
+                    },
+                ]
+            )
+            items.append(quickBar)
+        } else {
+            items.append(UIAction(
                 title: starred ? NSLocalizedString("Unstar", comment: "Menu item") : NSLocalizedString("Star", comment: "Menu item"),
                 image: UIImage(systemName: starred ? "star.slash" : "star")
-            ) { _ in store.setStarred(row.id, !starred) },
+            ) { _ in store.setStarred(row.id, !starred) })
+            items.append(UIAction(title: NSLocalizedString("Copy Link", comment: "Menu item"), image: UIImage(systemName: "link")) { _ in
+                if let link = store.link(row.id) { UIPasteboard.general.string = link }
+            })
+        }
+
+        items.append(contentsOf: [
             UIAction(title: NSLocalizedString("Note", comment: "Menu item and title of the sheet with a bullet's note"), image: UIImage(systemName: "note.text")) { [weak self] _ in
                 self?.presentNote(row)
-            },
-            UIAction(title: NSLocalizedString("Copy Link", comment: "Menu item"), image: UIImage(systemName: "link")) { _ in
-                if let link = store.link(row.id) { UIPasteboard.general.string = link }
             },
             UIAction(title: NSLocalizedString("Zoom In", comment: "Opens a bullet as the page, for VoiceOver"), image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")) { [weak self] _ in
                 self?.zoom(into: row)
             },
-        ]
+        ])
         if PageActivity.opensWindows {
             items.append(UIAction(title: NSLocalizedString("Open in New Window", comment: "Menu item: open a bullet's page in a window of its own (iPad)"), image: UIImage(systemName: "macwindow.badge.plus")) { [weak self] _ in
                 self?.openInNewWindow(row.id)
@@ -1774,9 +1874,114 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         guard let index = command.propertyList as? Int, TextFormat.allCases.indices.contains(index) else { return }
         format(TextFormat.allCases[index])
     }
-    func undo() { pageUndo.undo() }
-    func redo() { pageUndo.redo() }
-    @objc func dismissKeyboard() { view.endEditing(true) }
+    func undo() {
+        pageUndo.undo()
+        commandGrid.refreshFromController()
+    }
+    func redo() {
+        pageUndo.redo()
+        commandGrid.refreshFromController()
+    }
+    @objc func dismissKeyboard() {
+        finishEditor()
+        view.endEditing(true)
+    }
+
+    func toggleCommandGrid() {
+        guard !page.isReadOnly, let id = editingID, let editor = cell(for: id)?.textView, editor.isFirstResponder else { return }
+        isCommandGridOpen.toggle()
+        if isCommandGridOpen {
+            hideInlineCompletion()
+            commandGrid.resetToMainGrid()
+            commandGrid.refreshFromController()
+            editor.inputView = commandGrid
+        } else {
+            editor.inputView = nil
+        }
+        bar.setCommandGridActive(isCommandGridOpen)
+        editor.reloadInputViews()
+    }
+
+    func closeCommandGrid(reload: Bool = true) {
+        guard isCommandGridOpen else { return }
+        isCommandGridOpen = false
+        bar.setCommandGridActive(false)
+        if let id = editingID, let editor = cell(for: id)?.textView {
+            editor.inputView = nil
+            if reload && editor.isFirstResponder {
+                editor.reloadInputViews()
+            }
+        }
+    }
+
+    func insertLinkTrigger() {
+        closeCommandGrid()
+        insertTrigger("[[")
+    }
+
+    func insertTagTrigger() {
+        closeCommandGrid()
+        insertTrigger("#")
+    }
+
+    func insertMentionTrigger() {
+        closeCommandGrid()
+        insertTrigger("@")
+    }
+
+    func insertTodayDate() {
+        closeCommandGrid()
+        insertTrigger("\(LaunchMemory.today) ")
+    }
+
+    func editEditedNote() {
+        if let row = editingRow {
+            presentNote(row)
+        }
+    }
+
+    func pickImageForEdited() {
+        presentImagePicker(at: editingRow)
+    }
+
+    func toggleStarEdited() {
+        guard let row = editingRow else { return }
+        let current = page.store.bullet(row.id)?.starred ?? false
+        page.store.setStarred(row.id, !current)
+        page.recordActiveBranch(for: row.id)
+    }
+
+    func cycleEditedHeading() {
+        guard !page.isReadOnly, let row = editingRow, row.kind != "image" else { return }
+        let next: String
+        switch row.kind {
+        case "h1": next = "h2"
+        case "h2": next = "h3"
+        case "h3": next = "bullet"
+        default: next = "h1"
+        }
+        page.setKind(row, next)
+    }
+
+    func editingRowState() -> (kind: String, isStarred: Bool, activeColor: UInt8?, isCompleted: Bool, readOnly: Bool) {
+        let row = editingRow
+        let activeColor: UInt8?
+        if let id = editingID, let editor = cell(for: id)?.textView, editor.isFirstResponder {
+            activeColor = TextColorOption.activeColor(in: editor.text ?? "", range: editor.selectedRange)
+        } else if let row {
+            activeColor = activeTextColor(text: row.text, start: 0, end: UInt32(row.text.utf16.count))
+        } else {
+            activeColor = nil
+        }
+        let starred = row.flatMap { page.store.bullet($0.id)?.starred } ?? false
+        return (
+            kind: row?.kind ?? "bullet",
+            isStarred: starred,
+            activeColor: activeColor,
+            isCompleted: row?.completed ?? false,
+            readOnly: page.isReadOnly
+        )
+    }
 
     public override var undoManager: UndoManager? { pageUndo }
 
@@ -1855,45 +2060,6 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     public override var keyCommands: [UIKeyCommand]? {
         let activeCompletion = (!completionView.isHidden && editingID != nil) ? completionKeyCommands : []
         return activeCompletion + (editingID == nil ? super.keyCommands ?? [] : rowKeyCommands) + pageKeyCommands
-    }
-
-    /// The shortcuts bars' Aa buttons, hidden in reading mode.
-    private var formatItems: [UIBarButtonItem] = []
-
-    /// iPad: the keyboard bar's commands in the shortcuts bar, after the system's own items.
-    /// When the bar is narrow, each group folds into one button with a menu.
-    private func addShortcuts(to item: UITextInputAssistantItem) {
-        func button(_ symbol: String, _ title: String, _ action: Selector) -> UIBarButtonItem {
-            let button = UIBarButtonItem(image: UIImage(systemName: symbol), style: .plain, target: self, action: action)
-            button.title = title
-            button.accessibilityLabel = title
-            return button
-        }
-        func group(_ symbol: String, _ items: [UIBarButtonItem]) -> UIBarButtonItemGroup {
-            let menu = UIMenu(children: items.map { item in
-                UIAction(title: item.title ?? "", image: item.image) { [weak self] _ in
-                    if let action = item.action { self?.perform(action) }
-                }
-            })
-            return UIBarButtonItemGroup(barButtonItems: items, representativeItem: UIBarButtonItem(image: UIImage(systemName: symbol), menu: menu))
-        }
-        let levels = group("increase.indent", [
-            button("decrease.indent", NSLocalizedString("Outdent", comment: "Keyboard bar button"), #selector(outdent)),
-            button("increase.indent", NSLocalizedString("Indent", comment: "Keyboard bar button"), #selector(indent)),
-        ])
-        let rows = group("ellipsis.circle", [
-            button("arrow.up", NSLocalizedString("Move Up", comment: "Keyboard bar button"), #selector(moveUp)),
-            button("arrow.down", NSLocalizedString("Move Down", comment: "Keyboard bar button"), #selector(moveDown)),
-            button("checkmark.circle", NSLocalizedString("Complete", comment: "Keyboard bar button"), #selector(complete)),
-            button("arrow.turn.down.right", NSLocalizedString("Move To…", comment: "Keyboard bar button"), #selector(moveToFromKeyboard)),
-        ])
-        // Aa: the format menu, hidden in reading mode.
-        let aa = UIBarButtonItem(title: nil, image: UIImage(systemName: "textformat"), primaryAction: nil, menu: formatMenu)
-        aa.accessibilityLabel = NSLocalizedString("Format", comment: "Keyboard bar button: the menu of bold, italic, …")
-        aa.isHidden = page.isReadOnly
-        formatItems.append(aa)
-        item.leadingBarButtonGroups += [levels, UIBarButtonItemGroup(barButtonItems: [aa], representativeItem: nil)]
-        item.trailingBarButtonGroups = [rows]
     }
 
     // MARK: Scrolling
@@ -2218,10 +2384,19 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     public func textViewDidBeginEditing(_ textView: UITextView) {
         guard let row = row(of: textView) else { return }
+        if isCommandGridOpen {
+            textView.inputView = commandGrid
+            commandGrid.refreshFromController()
+        } else {
+            textView.inputView = nil
+        }
         editingID = row.id
         page.editing(row)
         refreshGuides()
         onFocus()
+        if keyboardCovered > 0, let index = indexByID[row.id] {
+            scrollRowToEditingCenter(at: IndexPath(item: index, section: 0), animated: false)
+        }
         // The row stops being one element while edited: VoiceOver goes to its text.
         if UIAccessibility.isVoiceOverRunning {
             UIAccessibility.post(notification: .layoutChanged, argument: textView)
@@ -2230,6 +2405,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     public func textViewDidEndEditing(_ textView: UITextView) {
         hideInlineCompletion()
+        textView.inputView = nil
         // The row shows its markup rendered again.
         if let cell = sequence(first: textView as UIView, next: { $0.superview }).first(where: { $0 is RowCell }) as? RowCell {
             cell.showRendered()
@@ -2239,6 +2415,8 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         // When the caret moved to another row, that row has begun editing by now.
         DispatchQueue.main.async { [weak self] in
             guard let self, editingID == id else { return }
+            isCommandGridOpen = false
+            bar.setCommandGridActive(false)
             if !keep, memory.focus != nil {
                 memory.focus = nil
                 remember(memory)
@@ -2581,7 +2759,7 @@ final class RowCell: UICollectionViewCell {
         }
     }
 
-    func configure(row: RowView, metrics: RowMetrics, strong: Int, iCloud: Bool, selecting: Bool = false, selected: Bool = false) {
+    func configure(row: RowView, metrics: RowMetrics, strong: Int, activeBranchMask: UInt32 = 0, iCloud: Bool, selecting: Bool = false, selected: Bool = false) {
         self.iCloud = iCloud
         self.isSelectingRow = selecting
         let rowChanged = textView.rowID != row.id
@@ -2637,6 +2815,7 @@ final class RowCell: UICollectionViewCell {
         slot.update(
             guides: (0..<metrics.shown(depth)).map { metrics.bulletX($0) },
             strong: strong,
+            activeBranchMask: activeBranchMask,
             bulletX: metrics.bulletX(depth),
             bulletY: topPad + firstLineOffset + metrics.lineHeight(for: row.kind) / 2,
             metrics: metrics,
@@ -2943,6 +3122,7 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
     private let doubleTap = UITapGestureRecognizer()
     private var guides: [CGFloat] = []
     private var strong = 0
+    private var activeBranchMask: UInt32 = 0
     private var bulletX: CGFloat = 0
     private var bulletY: CGFloat = 0
     private var metrics: RowMetrics?
@@ -2984,10 +3164,11 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         fatalError("not from a storyboard")
     }
 
-    func update(guides: [CGFloat], strong: Int, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, kind: String = "bullet", ordinal: Int? = nil, ring: Bool, number: String?, completed: Bool, isMirror: Bool, foldable: Bool, selecting: Bool = false, selected: Bool = false) {
+    func update(guides: [CGFloat], strong: Int, activeBranchMask: UInt32 = 0, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, kind: String = "bullet", ordinal: Int? = nil, ring: Bool, number: String?, completed: Bool, isMirror: Bool, foldable: Bool, selecting: Bool = false, selected: Bool = false) {
         doubleTap.isEnabled = foldable && !selecting
         self.guides = guides
         self.strong = strong
+        self.activeBranchMask = activeBranchMask
         self.bulletX = bulletX
         self.bulletY = bulletY
         self.metrics = metrics
@@ -3013,9 +3194,10 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         setNeedsDisplay()
     }
 
-    func setStrong(_ strong: Int) {
-        if strong != self.strong {
+    func setGuidesHighlight(strong: Int, activeBranchMask: UInt32) {
+        if strong != self.strong || activeBranchMask != self.activeBranchMask {
             self.strong = strong
+            self.activeBranchMask = activeBranchMask
             setNeedsDisplay()
         }
     }
@@ -3074,7 +3256,15 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         guard let metrics else { return }
         let lineWidth: CGFloat = 1.0
         for (i, x) in guides.enumerated() where abs(x - bulletX) > 0.5 {
-            let guideColor = i < strong ? FlowieTheme.accent.withAlphaComponent(0.45) : FlowieTheme.guide
+            let isActiveBranch = i < 31 && (activeBranchMask & (1 << UInt32(i))) != 0
+            let guideColor: UIColor
+            if isActiveBranch {
+                guideColor = FlowieTheme.accent
+            } else if i < strong {
+                guideColor = FlowieTheme.accent.withAlphaComponent(0.45)
+            } else {
+                guideColor = FlowieTheme.guide
+            }
             guideColor.setFill()
             UIRectFill(CGRect(x: x - lineWidth / 2, y: 0, width: lineWidth, height: bounds.height))
         }
@@ -3305,113 +3495,6 @@ final class BulletTextView: UITextView {
     }
 }
 
-/// The bar above the keyboard, one for all rows: 44pt high, 44pt cells: outdent, indent,
-/// move up, move down, complete, Aa (the format menu), undo (hold: redo), and dismiss the keyboard
-/// at the right. Aa took Move To…'s cell: eight cells fit the narrowest iPhone, and Move To… is in
-/// the bullet's menu and on ⇧⌘M. With a hardware keyboard the bar alone sits at the bottom of the
-/// screen: it grows by the safe area there, its buttons above the Home indicator.
-final class KeyboardBar: UIInputView {
-    private weak var controller: OutlinePageController?
-    private var aa: UIButton?
-
-    init(controller: OutlinePageController) {
-        self.controller = controller
-        super.init(frame: CGRect(x: 0, y: 0, width: 390, height: 44), inputViewStyle: .keyboard)
-        // A flexible height: the keyboard sizes the bar by its intrinsic size, not its frame.
-        autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        allowsSelfSizing = true
-        let items: [(String, String, Selector)] = [
-            ("decrease.indent", NSLocalizedString("Outdent", comment: "Keyboard bar button"), #selector(outdent)),
-            ("increase.indent", NSLocalizedString("Indent", comment: "Keyboard bar button"), #selector(indent)),
-            ("arrow.up", NSLocalizedString("Move Up", comment: "Keyboard bar button"), #selector(moveUp)),
-            ("arrow.down", NSLocalizedString("Move Down", comment: "Keyboard bar button"), #selector(moveDown)),
-            ("checkmark.circle", NSLocalizedString("Complete", comment: "Keyboard bar button"), #selector(complete)),
-            ("textformat", NSLocalizedString("Format", comment: "Keyboard bar button: the menu of bold, italic, …"), #selector(format)),
-            ("arrow.uturn.backward", NSLocalizedString("Undo", comment: "Keyboard bar button; hold to redo"), #selector(undo)),
-        ]
-        var x: CGFloat = 4
-        for (symbol, label, action) in items {
-            let button = makeButton(symbol, label, action)
-            button.frame = CGRect(x: x, y: 0, width: 44, height: 44)
-            addSubview(button)
-            x += 44
-            if action == #selector(format) {
-                // A menu, opened by the tap.
-                button.removeTarget(self, action: action, for: .touchUpInside)
-                button.menu = controller.formatMenu
-                button.showsMenuAsPrimaryAction = true
-                button.isHidden = controller.page.isReadOnly
-                aa = button
-            }
-            if action == #selector(undo) {
-                button.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(heldUndo)))
-                button.accessibilityHint = NSLocalizedString("Hold to redo", comment: "VoiceOver hint of the Undo button")
-            }
-        }
-        let dismiss = makeButton("keyboard.chevron.compact.down", NSLocalizedString("Hide Keyboard", comment: "Keyboard bar button"), #selector(dismissKeyboard))
-        dismiss.frame = CGRect(x: bounds.width - 48, y: 0, width: 44, height: 44)
-        dismiss.autoresizingMask = .flexibleLeftMargin
-        addSubview(dismiss)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("not from a storyboard")
-    }
-
-    override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: 44 + bottomPad)
-    }
-
-    /// Room below the buttons: the bottom safe area when the bar sits at the bottom of the
-    /// screen (a hardware keyboard), none above an on-screen keyboard.
-    private var bottomPad: CGFloat = 0 {
-        didSet {
-            if bottomPad != oldValue {
-                invalidateIntrinsicContentSize()
-            }
-        }
-    }
-
-    override func safeAreaInsetsDidChange() {
-        super.safeAreaInsetsDidChange()
-        bottomPad = safeAreaInsets.bottom
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        bottomPad = safeAreaInsets.bottom
-    }
-
-    private func makeButton(_ symbol: String, _ label: String, _ action: Selector) -> UIButton {
-        let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17)), for: .normal)
-        button.tintColor = .label
-        button.accessibilityLabel = label
-        button.addTarget(self, action: action, for: .touchUpInside)
-        return button
-    }
-
-    @objc private func outdent() { controller?.outdent() }
-    @objc private func indent() { controller?.indent() }
-    @objc private func moveUp() { controller?.moveUp() }
-    @objc private func moveDown() { controller?.moveDown() }
-    @objc private func complete() { controller?.complete() }
-    @objc private func format() {}
-
-    func setFormatHidden(_ hidden: Bool) {
-        aa?.isHidden = hidden
-    }
-    @objc private func undo() { controller?.undo() }
-    @objc private func dismissKeyboard() { controller?.dismissKeyboard() }
-
-    @objc private func heldUndo(_ recognizer: UILongPressGestureRecognizer) {
-        if recognizer.state == .began {
-            controller?.redo()
-        }
-    }
-}
-
 /// Undo for the rows' text views and the system's undo gestures: steps are the outline's
 /// (`PageModel.undo`, coalesced in Rust: typing in a bullet is one step), so the text view's
 /// own undo stack is never used. What UIKit registers here stays unused (one group at most).
@@ -3460,6 +3543,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
     var onTapNote: (() -> Void)?
     var onHeightChange: (() -> Void)?
     var onBeginEditingTitle: (() -> Void)?
+    var onEndEditingTitle: (() -> Void)?
     var horizontalInset: CGFloat = 0
 
     private let journalTitleLabel = UILabel()
@@ -3732,6 +3816,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
     func textViewDidEndEditing(_ textView: UITextView) {
         rawBulletTitle = textView.text ?? ""
         onCommitTitle?(rawBulletTitle)
+        onEndEditingTitle?()
         applyRenderedBulletTitle(traits: traitCollection)
         setNeedsLayout()
         onHeightChange?()

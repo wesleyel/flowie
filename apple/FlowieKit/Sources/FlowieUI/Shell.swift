@@ -161,8 +161,9 @@ public final class Navigation: ObservableObject {
         pageModelsRevision += 1
     }
 
-    func unregisterPageModel(for entryID: UUID) {
-        if pageModels.removeValue(forKey: entryID) != nil {
+    func unregisterPageModel(_ model: PageModel, for entryID: UUID) {
+        if pageModels[entryID] === model {
+            pageModels.removeValue(forKey: entryID)
             pageModelsRevision += 1
         }
     }
@@ -1224,7 +1225,7 @@ struct PageScreen: View {
             }
         }
         .onDisappear {
-            nav.unregisterPageModel(for: entry.id)
+            nav.unregisterPageModel(page, for: entry.id)
         }
         .sheet(isPresented: $showingPageMenu.value) {
             PageMenuSheet(

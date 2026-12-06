@@ -49,6 +49,8 @@ public final class OutlineStore: ObservableObject {
     @Published public private(set) var showsHomeHint: Bool
     /// Goes up with every change, so lists (stars, search results, Recently Deleted) read again.
     @Published public private(set) var revision = 0
+    /// Whether any mounted `PageModel` is actively editing a bullet or page title.
+    @Published public private(set) var isAnyPageEditing = false
     /// The pages alive now (weakly held).
     private let pages = NSHashTable<PageModel>.weakObjects()
     /// The last capture asked for (quick action, Control Center, Action Button): today's
@@ -155,6 +157,14 @@ public final class OutlineStore: ObservableObject {
             page.finishEditor?()
         }
         try? outline.setEditing(id: nil)
+        refreshAnyPageEditing()
+    }
+
+    func refreshAnyPageEditing() {
+        let any = pages.allObjects.contains { $0.isEditing }
+        if isAnyPageEditing != any {
+            isAnyPageEditing = any
+        }
     }
 
     /// Save everything so far (before the app may be ended, and after a write without the UI).
@@ -690,8 +700,12 @@ public final class PageModel: ObservableObject {
     /// Where the caret goes next, after a key moved it to another row: the page view takes it
     /// and clears it. Not published: the key's edit already updates the rows.
     public var focus: Focus?
-    /// Whether a row of the page is being typed in.
+    /// Whether a row of the page (or its header title) is being typed in.
     @Published public private(set) var isEditing = false
+    /// Last structurally edited or acted-on branch parent ID on this page, whose guide line renders in `FlowieTheme.accent`.
+    @Published public private(set) var activeBranchID: String?
+    private var editingRowID: String?
+    private var headerEditing = false
     /// Multi-select mode and the currently selected row IDs.
     @Published public var isSelecting = false
     @Published public var selectedIDs: Set<String> = []
@@ -784,6 +798,9 @@ public final class PageModel: ObservableObject {
             if pruned != selectedIDs {
                 selectedIDs = pruned
             }
+        }
+        if let activeBranchID, !rows.contains(where: { $0.id == activeBranchID }) {
+            self.activeBranchID = nil
         }
         readInfo()
     }
@@ -968,6 +985,7 @@ public final class PageModel: ObservableObject {
 
     public func toggle(_ row: RowView, allowInReadingMode: Bool = false) {
         edit(writes: !allowInReadingMode) { try store.outline.setCompleted(id: row.id, completed: !row.completed) }
+        recordActiveBranch(for: row.id)
     }
 
     /// Change a row's block kind, toggling back to `"bullet"` when re-selecting the same non-bullet kind.
@@ -982,6 +1000,7 @@ public final class PageModel: ObservableObject {
             }
             return outcome
         }
+        recordActiveBranch(for: row.id)
     }
 
     /// Set or toggle a row's full-row text color (`nil` clears custom color).
@@ -989,11 +1008,13 @@ public final class PageModel: ObservableObject {
         let current = activeTextColor(text: row.text, start: 0, end: UInt32(row.text.utf16.count))
         let target: UInt8? = (color != nil && current == color) ? nil : color
         edit { try store.outline.setColorMany(ids: [row.id], color: target) }
+        recordActiveBranch(for: row.id)
     }
 
     /// Duplicate a bullet (and its subtree) directly below itself.
     public func duplicate(_ row: RowView) {
         edit { try store.outline.duplicate(id: row.id) }
+        recordActiveBranch(for: focus?.id ?? row.id)
     }
 
     /// Fold a bullet with children, or unfold it (one undo step). The fold button goes neutral.
@@ -1002,6 +1023,9 @@ public final class PageModel: ObservableObject {
         foldState = nil
         foldDepth = nil
         edit(writes: false) { try store.outline.setCollapsed(id: row.id, collapsed: !row.collapsed) }
+        if rows.contains(where: { $0.id == row.id }) {
+            activeBranchID = row.id
+        }
     }
 
     /// The state the fold button shows: the last one it (or a ⌃-number key) folded the page to
@@ -1081,6 +1105,7 @@ public final class PageModel: ObservableObject {
     /// below, and the caret goes there (`focus`). One undo step.
     public func enter(_ row: RowView, from start: Int, to end: Int) {
         edit { try store.outline.enter(id: row.id, start: UInt32(max(0, start)), end: UInt32(max(start, end)), root: root) }
+        recordActiveBranch(for: focus?.id ?? row.id)
     }
 
     /// Backspace with the caret at the start of a bullet's text, as on the desktop: it joins the
@@ -1088,26 +1113,34 @@ public final class PageModel: ObservableObject {
     /// undo step; nothing happens on the first bullet.
     public func backspaceAtStart(_ row: RowView) {
         edit { try store.outline.backspaceAtStart(id: row.id, root: root) }
+        if let focusID = focus?.id {
+            recordActiveBranch(for: focusID)
+        }
     }
 
     /// Make a bullet the last child of the one above it.
     public func indent(_ row: RowView) {
         edit { try store.outline.indent(id: row.id) }
+        recordActiveBranch(for: row.id)
     }
 
     /// Move a bullet out to follow its parent, staying on the page.
     public func outdent(_ row: RowView) {
+        let previousParent = parentRowID(of: row.id)
         edit { try store.outline.outdent(id: row.id, root: root) }
+        recordActiveBranch(for: row.id, fallbackBranchID: previousParent)
     }
 
     /// Move a bullet above the one before it, as the desktop's Move Up, staying on the page.
     public func moveUp(_ row: RowView) {
         edit { try store.outline.moveUp(id: row.id, root: root) }
+        recordActiveBranch(for: row.id)
     }
 
     /// Move a bullet below the one after it, as the desktop's Move Down.
     public func moveDown(_ row: RowView) {
         edit { try store.outline.moveDown(id: row.id, root: root) }
+        recordActiveBranch(for: row.id)
     }
 
     /// Move a bullet, with what is under it, to the end of `parent` (nil: Home), as the
@@ -1176,6 +1209,7 @@ public final class PageModel: ObservableObject {
     /// undo step.
     public func drop(_ id: String, at place: DropPlace) {
         edit { try store.outline.dropBullet(id: id, place: place) }
+        recordActiveBranch(for: id, fallbackBranchID: place.parent)
     }
 
     /// Add `texts` (dropped from another app) as new bullets at `place`, one per text, in
@@ -1354,14 +1388,58 @@ public final class PageModel: ObservableObject {
         edit { store.outline.redo() }
     }
 
+    private func parentRowID(of rowID: String) -> String? {
+        guard let idx = rows.firstIndex(where: { $0.id == rowID }), rows[idx].depth > 0 else { return nil }
+        let targetDepth = rows[idx].depth - 1
+        var i = idx - 1
+        while i >= 0 {
+            if rows[i].depth == targetDepth {
+                return rows[i].id
+            }
+            i -= 1
+        }
+        return nil
+    }
+
+    /// Track the last structurally edited or acted-on branch parent on this page so its vertical
+    /// guide line renders with `FlowieTheme.accent`.
+    public func recordActiveBranch(for rowID: String, fallbackBranchID: String? = nil) {
+        guard let idx = rows.firstIndex(where: { $0.id == rowID }) else { return }
+        let row = rows[idx]
+        if let parentID = parentRowID(of: rowID) {
+            if activeBranchID != parentID { activeBranchID = parentID }
+        } else if row.hasChildren {
+            if activeBranchID != row.id { activeBranchID = row.id }
+        } else if let fallbackBranchID, rows.contains(where: { $0.id == fallbackBranchID && $0.hasChildren }) {
+            if activeBranchID != fallbackBranchID { activeBranchID = fallbackBranchID }
+        }
+    }
+
+    public func setHeaderEditing(_ active: Bool) {
+        guard headerEditing != active else { return }
+        headerEditing = active
+        let next = (editingRowID != nil) || headerEditing
+        if isEditing != next {
+            isEditing = next
+        }
+        store.refreshAnyPageEditing()
+    }
+
     /// The bullet being typed in (nil: none): what another device changes in it waits until
     /// editing ends, so the text under the caret never changes.
     public func editing(_ row: RowView?) {
+        editingRowID = row?.id
         try? store.outline.setEditing(id: row?.id)
-        if isEditing != (row != nil) {
-            isEditing = row != nil
+        let next = (editingRowID != nil) || headerEditing
+        if isEditing != next {
+            isEditing = next
         }
-        if row == nil { reload() }
+        store.refreshAnyPageEditing()
+        if let row {
+            recordActiveBranch(for: row.id)
+        } else {
+            reload()
+        }
     }
 }
 

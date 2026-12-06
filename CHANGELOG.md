@@ -39,6 +39,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Backlink and leaf-link navigation**: clicking a backlink's text or an internal link to a nested leaf bullet opens its parent page and highlights the bullet in context instead of zooming into an empty page, while clicking a backlink's bullet dot still zooms in.
 - **Grouped backlinks**: groups backlinks by their parent path and shows a compact single-line snippet centered around the link, hiding notes unless the link itself is in the note.
 - **iOS floating navigation shell, quick capture card, and jump palette**: replaces the bottom tab bar with a constant-position floating top bar, a thumb-reachable three-icon bottom pill (**Today**, **Up**, **Jump**) plus a dedicated **+** capture button that records to Today without leaving your current page, and a bottom-input command & jump sheet.
+- **iOS editing bar and command grid**: fades out side navigation and bottom floating bars while typing, centers the active bullet above the keyboard, and replaces horizontal toolbar scrolling with a fixed seven-key accessory pill and a `4×3` command and format grid.
 
 ### Fixed
 

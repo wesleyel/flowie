@@ -110,14 +110,21 @@ struct FloatingTopBar: View {
             } else {
                 HStack(spacing: 8) {
                     leftCluster(history: history, canGoBack: canGoBack, canGoForward: canGoForward)
+                        .opacity(page.isEditing ? 0 : 1)
+                        .allowsHitTesting(!page.isEditing)
+                        .accessibilityHidden(page.isEditing)
 
                     Spacer(minLength: 4)
 
                     titleCapsule
+                        .scaleEffect(page.isEditing ? 0.88 : 1.0)
 
                     Spacer(minLength: 4)
 
                     rightCluster
+                        .opacity(page.isEditing ? 0 : 1)
+                        .allowsHitTesting(!page.isEditing)
+                        .accessibilityHidden(page.isEditing)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 6)
@@ -454,16 +461,22 @@ struct BottomNavigationPill: View {
     }
 
     var body: some View {
-        if let selectingPage = focusedPage {
-            ObservedBottomPill(
-                store: store,
-                nav: nav,
-                page: selectingPage,
-                defaultContent: { defaultPillRow },
-                selectionContent: { selectionPill(page: selectingPage) }
-            )
-        } else {
-            defaultPillRow
+        let globalEditing = store.isAnyPageEditing
+        Group {
+            if let selectingPage = focusedPage {
+                ObservedBottomPill(
+                    store: store,
+                    nav: nav,
+                    page: selectingPage,
+                    defaultContent: { defaultPillRow },
+                    selectionContent: { selectionPill(page: selectingPage) }
+                )
+            } else {
+                defaultPillRow
+                    .opacity(globalEditing ? 0 : 1)
+                    .allowsHitTesting(!globalEditing)
+                    .accessibilityHidden(globalEditing)
+            }
         }
     }
 
@@ -701,10 +714,14 @@ private struct ObservedBottomPill<DefaultContent: View, SelectionContent: View>:
     @ViewBuilder let selectionContent: () -> SelectionContent
 
     var body: some View {
+        let yields = page.isEditing || store.isAnyPageEditing
         if page.isSelecting {
             selectionContent()
         } else {
             defaultContent()
+                .opacity(yields ? 0 : 1)
+                .allowsHitTesting(!yields)
+                .accessibilityHidden(yields)
         }
     }
 }

@@ -9,10 +9,34 @@
 //!
 //! Every request carries `Authorization: Bearer <device token>`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::engine::{Backend, ChangeBatch, SaveResult};
 use crate::wire::{Envelope, ModifyRequest, ModifyResponse};
+
+#[cfg(target_vendor = "apple")]
+#[path = "tls_apple.rs"]
+mod tls;
+#[cfg(target_os = "windows")]
+#[path = "tls_windows.rs"]
+mod tls;
+#[cfg(all(not(target_vendor = "apple"), not(target_os = "windows"), not(target_family = "wasm")))]
+#[path = "tls_rustls.rs"]
+mod tls;
+#[cfg(target_family = "wasm")]
+#[path = "tls_wasm.rs"]
+mod tls;
+
+/// `ureq::AgentBuilder::tls_connector` requires `T: Sized`, so bridge the `Arc<dyn TlsConnector>`
+/// returned by the platform `tls` module.
+struct SharedTls(Arc<dyn ureq::TlsConnector>);
+
+impl ureq::TlsConnector for SharedTls {
+    fn connect(&self, dns_name: &str, io: Box<dyn ureq::ReadWrite>) -> Result<Box<dyn ureq::ReadWrite>, ureq::Error> {
+        self.0.connect(dns_name, io)
+    }
+}
 
 /// One outline (zone) on a self-hosted server.
 pub struct HttpBackend {
@@ -28,7 +52,11 @@ impl HttpBackend {
     /// `base` is the server's URL (`https://sync.example.com`), `zone` the outline's name on
     /// it, `token` this device's token.
     pub fn new(base: &str, zone: &str, token: &str) -> Self {
-        let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(90)).build();
+        let agent = ureq::AgentBuilder::new()
+            .tls_connector(Arc::new(SharedTls(tls::connector())))
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(90))
+            .build();
         HttpBackend {
             base: base.trim_end_matches('/').to_string(),
             zone: zone.to_string(),
@@ -116,5 +144,81 @@ impl Backend for HttpBackend {
             request = request.query("since", cursor);
         }
         request.call().map_err(describe)?.into_json().map_err(|e| format!("the server's answer didn't parse: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn tls_connector_constructs_and_rejects_non_tls_peer() {
+        let connector = tls::connector();
+
+        // A peer that immediately sends plain HTTP instead of a TLS ServerHello must fail
+        // cleanly without panicking — for both a hostname and a bracketed IPv6 literal.
+        for host in ["localhost", "[::1]"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                if let Ok((mut peer, _)) = listener.accept() {
+                    let mut buf = [0u8; 256];
+                    let _ = peer.read(&mut buf);
+                    let _ = peer.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+                }
+            });
+
+            let stream = TcpStream::connect(addr).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+
+            assert!(connector.connect(host, Box::new(stream)).is_err(), "expected TLS handshake failure for {host}");
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn http_backend_handles_plain_http_and_tls_handshake_errors() {
+        // Plain HTTP round-trip succeeds with the custom TLS connector installed.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = r#"{"records":[],"cursor":"42","more":false}"#;
+        let server = thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = peer.read(&mut req);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            peer.write_all(response.as_bytes()).unwrap();
+        });
+
+        let mut backend = HttpBackend::new(&format!("http://{addr}"), "outline", "tok");
+        let batch = backend.changes(None, 10).unwrap();
+        assert_eq!(batch.cursor, "42");
+        assert!(batch.records.is_empty());
+        assert!(!batch.more);
+        server.join().unwrap();
+
+        // HTTPS against a non-TLS listener reports a transport error cleanly without panicking.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            if let Ok((mut peer, _)) = listener.accept() {
+                let mut req = [0u8; 256];
+                let _ = peer.read(&mut req);
+                let _ = peer.write_all(b"not-tls-at-all\r\n");
+            }
+        });
+
+        let mut tls_backend = HttpBackend::new(&format!("https://{addr}"), "outline", "tok");
+        let err = tls_backend.changes(None, 10).unwrap_err();
+        assert!(err.starts_with("couldn't reach the server:"), "unexpected error: {err}");
+        server.join().unwrap();
     }
 }

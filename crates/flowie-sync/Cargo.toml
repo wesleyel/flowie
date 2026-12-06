@@ -13,12 +13,31 @@ flowie-core = { path = "../flowie-core", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The desktop's HTTP driver for the self-hosted backend (blocking, no async runtime).
-# The platform's trusted certificates, so a server behind a private CA works once the
-# system trusts it.
-ureq = { version = "2", features = ["json", "native-certs"], optional = true }
+# TLS uses the platform's own stack (Security.framework on Apple, Schannel on Windows,
+# rustls with native OS roots on Linux) so private CAs trusted by the OS work without
+# bundling Mozilla's webpki-roots.
+ureq = { version = "2", default-features = false, features = ["json", "gzip"], optional = true }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+security-framework = { version = "2", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+schannel = { version = "0.1", optional = true }
+
+[target.'cfg(all(not(target_vendor = "apple"), not(target_os = "windows"), not(target_family = "wasm")))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-native-certs = { version = "0.7", optional = true }
+rustls-pki-types = { version = "1", optional = true }
 
 [features]
-http = ["dep:ureq"]
+http = [
+    "dep:ureq",
+    "dep:security-framework",
+    "dep:schannel",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+    "dep:rustls-pki-types",
+]
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

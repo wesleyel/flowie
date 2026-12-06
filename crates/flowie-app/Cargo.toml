@@ -91,5 +91,9 @@ winresource = "0.1"
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 
+[[bench]]
+name = "super_outline"
+harness = false
+
 [lints]
 workspace = true

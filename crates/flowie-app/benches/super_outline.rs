@@ -13,6 +13,9 @@
 //! FLOWIE_BENCH_ARTICLES=19000 cargo bench -p flowie-app --bench super_outline
 //! ```
 
+#[path = "wikipedia/fixture.rs"]
+mod fixture;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -143,7 +146,34 @@ impl Report {
     }
 }
 
+fn test_session(ws: Workspace) -> (TestAppContext, Entity<DocumentSession>) {
+    let text_system = gpui_platform::current_platform(false).text_system();
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    (cx, session)
+}
+
+fn open_outline(cx: &mut TestAppContext, session: &Entity<DocumentSession>) -> (gpui::WindowHandle<NodePage>, Entity<NodePage>) {
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let window = cx.update(|cx| {
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(1280.), px(800.))))),
+                ..Default::default()
+            },
+            |_, cx| cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx)),
+        )
+        .unwrap()
+    });
+    let page = cx.update(|cx| window.entity(cx).unwrap());
+    (window, page)
+}
+
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("wikipedia")) {
+        fixture::run().expect("Wikipedia corpus benchmark");
+        return;
+    }
     let default_articles = if cfg!(debug_assertions) { 500 } else { 19_000 };
     let articles: usize = std::env::var("FLOWIE_BENCH_ARTICLES").ok().and_then(|s| s.parse().ok()).unwrap_or(default_articles);
     assert!(articles > 0, "FLOWIE_BENCH_ARTICLES must be positive");
@@ -171,30 +201,9 @@ fn main() {
     let (ws, _) = r.step("Workspace::open (load from SQLite)", || Workspace::open(&db_path, ImageDir::beside(&db_path), |_| {}).unwrap());
     r.note("loaded node count", ws.tree.len().to_string());
 
-    let text_system = gpui_platform::current_platform(false).text_system();
-    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
-    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
-    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-
-    let mut page_entity: Option<Entity<NodePage>> = None;
-    let window_handle = r.step("NodePage::new (flatten + list reset)", || {
-        cx.update(|cx| {
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(1280.), px(800.))))),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    let page = cx.new(|cx| NodePage::new(session.clone(), config.clone(), ROOT, Default::default(), cx));
-                    page_entity = Some(page.clone());
-                    page
-                },
-            )
-            .unwrap()
-        })
-    });
+    let (mut cx, session) = test_session(ws);
+    let (window_handle, page) = r.step("NodePage::new (flatten + list reset)", || open_outline(&mut cx, &session));
     let window: gpui::AnyWindowHandle = window_handle.into();
-    let page = page_entity.unwrap();
     let draw_frame = |cx: &mut TestAppContext| {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {

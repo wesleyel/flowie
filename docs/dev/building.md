@@ -58,6 +58,25 @@ scripts/build-web.sh              # builds web/pkg, then the static site in web/
 
 Serve `web/dist` from any HTTPS host (or `localhost`), or with `flowie-server serve --web web/dist`. `cd web && npm run dev` serves the sources and proxies `/v1/` to a local `flowie-server`.
 
+## Repeated Wikipedia outline benchmark
+
+On a desktop with Python 3 and [hyperfine](https://github.com/sharkdp/hyperfine) installed, pass two local UTF-8 Markdown files, Chinese first. The original files are linked in [Discussion #34](https://github.com/wesleyel/flowie/discussions/34).
+
+```bash
+python3 scripts/bench-wikipedia.py '/path/to/维基语料.md' '/path/to/英文维基语料.md'
+```
+
+For a reproducible public corpus, the optional fetcher reads complete articles from the pinned November 2023 [Wikimedia dataset](https://huggingface.co/datasets/wikimedia/wikipedia). It writes one outline per language with a Wikipedia root, one child per article and one bullet per nonempty source line, plus the source article URLs. The default is at least 100 MiB per language. Article and row counts vary with the text.
+
+```bash
+uv run --isolated --no-project --with 'duckdb>=1.4,<2' python scripts/fetch-wikipedia-bench.py
+python3 scripts/bench-wikipedia.py target/bench-data/public-wiki/wiki-zh.md target/bench-data/public-wiki/wiki-en.md
+```
+
+The runner builds the release benchmark and parses each document into a private SQLite fixture once. Each timed process loads that fixture into memory, draws the outline in a 1280 × 800 GPUI test window, collapses all levels and expands them again. It verifies the visible row counts after both commands. Each language gets two warmups and 20 measured runs by default (`--warmup`, `--runs`). The operating system's file cache stays warm. Edits are in memory, so the timings cover local layout and command processing without database writes or native compositor latency.
+
+Each run creates a directory under `target/bench-data/results/`. `inputs.json` records the file sizes, SHA-256 hashes, node counts and revision. `wall-clock.json` contains hyperfine's full-process samples. `zh-phases.json` and `en-phases.json` contain the measured samples for opening through first draw and each fold command through its first draw, in milliseconds. The runner prints the median and nearest-rank P95 for each phase.
+
 ## Local checks
 
 Dev builds don't embed the git commit (About shows `dev`), so committing never recompiles `flowie-app`; `--release` builds, or `FLOWIE_EMBED_GIT=1`, embed the short hash. Dev builds keep only line tables for debuginfo; set `CARGO_PROFILE_DEV_DEBUG=true` to step through code in lldb.

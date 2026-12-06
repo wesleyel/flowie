@@ -214,17 +214,48 @@ impl NodePage {
                     .child(t!("outline.link_count", count = ids.len()))
                     .into_any_element()];
                 for src in ids {
-                    let (text, note) = self.session.read(cx).plain_text_and_note(src);
-                    let path = self.render_path(src, 392., false, window, cx);
+                    let (text, note, is_mirror, completed, folded_kids) = {
+                        let s = self.session.read(cx);
+                        let (text, note) = s.plain_text_and_note(src);
+                        let node = s.ws.tree.node(src);
+                        let source_id = s.ws.tree.source(src);
+                        let source_node = s.ws.tree.node(source_id);
+                        let folded_kids = node.collapsed && s.ws.tree.has_children(source_id);
+                        (text, note, node.mirror != ROOT, source_node.completed, folded_kids)
+                    };
+                    let path = self.render_path(src, 368., false, window, cx);
+                    let dot = div()
+                        .id(("popover-ref-dot", src.as_usize()))
+                        .flex_none()
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(crate::pages::bullet_dot(theme, folded_kids, is_mirror, completed))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.zoom_to(src, window, cx);
+                        }));
                     out.push(
                         HoverRow::new(("popover-ref", src.as_usize()))
                             .py_2()
                             .px_2()
-                            .child(text)
-                            .when(!note.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(note)))
-                            .child(path)
+                            .child(
+                                div().flex().items_start().gap_2().w_full().child(dot).child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(text)
+                                        .when(!note.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(note)))
+                                        .child(path),
+                                ),
+                            )
                             .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(src, window, cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.locate_node(src, window, cx)))
                             .into_any_element(),
                     );
                 }
@@ -288,7 +319,7 @@ impl NodePage {
                 }
                 vec![row
                     .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(id, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_internal_link(id, window, cx)))
                     .into_any_element()]
             }
         };

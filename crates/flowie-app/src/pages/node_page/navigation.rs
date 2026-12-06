@@ -184,6 +184,15 @@ impl WheelScroll {
     }
 }
 
+/// Whether clicking an internal link `[label](flowie:id)` should zoom into `id`
+/// rather than locating `id` inside its parent page.
+pub(crate) fn should_zoom_internal_link(tree: &flowie_core::Tree, id: NodeId) -> bool {
+    if id == ROOT || !tree.contains(id) {
+        return true;
+    }
+    tree.has_children(tree.source(id)) || tree.parent(id) == ROOT
+}
+
 impl NodePage {
     pub fn zoom_to(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let id = {
@@ -202,6 +211,116 @@ impl NodePage {
             }
         } else {
             self.open_zoom(id, true, window, cx);
+        }
+    }
+
+    pub fn flash_nodes(&mut self, ids: impl IntoIterator<Item = NodeId>, cx: &mut Context<Self>) {
+        let mut any = false;
+        for id in ids {
+            if self.session.read(cx).ws.tree.contains(id) {
+                self.anims.start(id, anim::Channel::Flash, anim::FLASH);
+                any = true;
+            }
+        }
+        if any {
+            cx.notify();
+        }
+    }
+
+    /// Expand collapsed ancestors strictly between `parent` and `focus_node` so `focus_node`
+    /// is visible when zoomed to `parent`. Does not add an undo step.
+    pub(super) fn expand_ancestors_between(&mut self, parent: NodeId, focus_node: NodeId, cx: &mut Context<Self>) -> bool {
+        self.session.update(cx, |s, _| {
+            if !s.ws.tree.contains(focus_node) {
+                return false;
+            }
+            let mut expanded = false;
+            let mut cur = s.ws.tree.parent(focus_node);
+            while cur != ROOT && cur != parent && s.ws.tree.contains(cur) {
+                if s.ws.tree.node(cur).collapsed {
+                    s.ws.tree.set_collapsed(cur, false);
+                    expanded = true;
+                }
+                cur = s.ws.tree.parent(cur);
+            }
+            if expanded {
+                s.ws.tree.take_journal();
+                s.ws.persist();
+            }
+            expanded
+        })
+    }
+
+    /// Open `parent` (if needed), expand any collapsed ancestors down to `focus_node`,
+    /// position `focus_node` comfortably in the viewport, focus it, and flash it.
+    pub fn open_and_locate(&mut self, parent: NodeId, focus_node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover.close();
+        self.wheel.stop();
+        let expanded = self.expand_ancestors_between(parent, focus_node, cx);
+        let already_on_page = self.zoom == parent && self.prepared_zoom.is_none();
+        if !already_on_page {
+            self.open_zoom(parent, false, window, cx);
+        } else if expanded {
+            self.refresh(false, cx);
+        }
+        if !self.query.is_empty() && self.list_item(focus_node).is_none() {
+            self.set_query(String::new(), cx);
+        }
+        let contains = self.session.read(cx).ws.tree.contains(focus_node);
+        if contains {
+            let len = {
+                let s = self.session.read(cx);
+                s.ws.tree.node(s.ws.tree.source(focus_node)).text.len()
+            };
+            self.begin_edit(Target::Text(focus_node), len, false, cx);
+            window.focus(&self.focus, cx);
+            self.child_placement = Some(ChildPlacement {
+                child: focus_node,
+                screen_y: None,
+                start: self.list.logical_scroll_top(),
+                has_saved_scroll: already_on_page,
+            });
+            self.flash_nodes([focus_node], cx);
+        } else {
+            self.set_edit_only(None, cx);
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Locate `id` inside its parent page (`tree.parent(id)`), revealing and pulsing it.
+    pub fn locate_node(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.popover.close();
+        let parent = {
+            let s = self.session.read(cx);
+            s.ws.tree.contains(id).then(|| s.ws.tree.parent(id))
+        };
+        let Some(parent) = parent else {
+            cx.emit(PageEvent::Toast(t!("toast.bullet_deleted").to_string()));
+            cx.notify();
+            return;
+        };
+        if self.zoom == parent || self.ephemeral {
+            self.open_and_locate(parent, id, window, cx);
+        } else {
+            cx.emit(PageEvent::FocusRestoreAndOpen { parent, focus_node: id });
+        }
+    }
+
+    /// Open an internal `[label](flowie:id)` link: zoom when `id` has children or lives on
+    /// Home (`parent == ROOT`); otherwise locate `id` inside its parent page.
+    pub fn open_internal_link(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let decision = {
+            let s = self.session.read(cx);
+            s.ws.tree.contains(id).then(|| should_zoom_internal_link(&s.ws.tree, id))
+        };
+        match decision {
+            None => {
+                cx.emit(PageEvent::Toast(t!("toast.bullet_deleted").to_string()));
+                cx.notify();
+            }
+            Some(true) => self.zoom_to(id, window, cx),
+            Some(false) => self.locate_node(id, window, cx),
         }
     }
 

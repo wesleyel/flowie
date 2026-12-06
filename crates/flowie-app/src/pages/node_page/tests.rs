@@ -1547,3 +1547,92 @@ fn segmented_multiline_and_display_math_vertical_navigation_and_heights(cx: &mut
     let back_on_line1 = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
     assert!(back_on_line1 <= 24, "expected caret back on line 1, got {back_on_line1}");
 }
+
+#[gpui::test]
+fn internal_link_zooms_parents_and_top_level_but_locates_nested_leaves(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::pages::{PageEvent, PageRoute};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (top_leaf, folder, nested_parent, nested_leaf) = session.update(cx, |s, cx| {
+        let top_leaf = s.ws.tree.create_at(ROOT, 0, "Top level leaf");
+        let folder = s.ws.tree.create_at(ROOT, 1, "Folder");
+        let nested_parent = s.ws.tree.create_at(folder, 0, "Nested parent");
+        let _grandchild = s.ws.tree.create_at(nested_parent, 0, "Grandchild");
+        let nested_leaf = s.ws.tree.create_at(folder, 1, "Nested leaf");
+        s.commit_structure(None, None, None, false, false, cx);
+        (top_leaf, folder, nested_parent, nested_leaf)
+    });
+
+    session.read_with(cx, |s, _| {
+        assert!(super::navigation::should_zoom_internal_link(&s.ws.tree, top_leaf));
+        assert!(super::navigation::should_zoom_internal_link(&s.ws.tree, nested_parent));
+        assert!(!super::navigation::should_zoom_internal_link(&s.ws.tree, nested_leaf));
+    });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, top_leaf, Default::default(), cx));
+    let events: Rc<RefCell<Vec<PageEvent>>> = Rc::new(RefCell::new(Vec::new()));
+    let events_sink = events.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&page, move |_, ev: &PageEvent, _| {
+            events_sink.borrow_mut().push(ev.clone());
+        })
+    });
+    let window = cx.add_window(|_, _| Root);
+    cx.run_until_parked();
+
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.open_internal_link(nested_parent, window, cx);
+                p.open_internal_link(nested_leaf, window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let evs = events.borrow();
+    assert!(matches!(evs.first(), Some(PageEvent::Navigate(PageRoute::Node(id))) if *id == nested_parent));
+    assert!(matches!(
+        evs.get(1),
+        Some(PageEvent::FocusRestoreAndOpen { parent, focus_node }) if *parent == folder && *focus_node == nested_leaf
+    ));
+}
+
+#[gpui::test]
+fn open_and_locate_expands_collapsed_ancestors_and_flashes_target(cx: &mut TestAppContext) {
+    use crate::ui::anim::Channel;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (other, folder, mid, leaf) = session.update(cx, |s, cx| {
+        let other = s.ws.tree.create_at(ROOT, 0, "Other page");
+        let folder = s.ws.tree.create_at(ROOT, 1, "Folder");
+        let mid = s.ws.tree.create_at(folder, 0, "Collapsed middle");
+        let leaf = s.ws.tree.create_at(mid, 0, "Target leaf");
+        s.ws.tree.set_collapsed(mid, true);
+        s.commit_structure(None, None, None, false, false, cx);
+        (other, folder, mid, leaf)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, other, Default::default(), cx));
+    let window = cx.add_window(|_, _| Root);
+    cx.run_until_parked();
+
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| p.open_and_locate(folder, leaf, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.zoom, folder);
+        assert!(!session.read(cx).ws.tree.node(mid).collapsed, "collapsed ancestor must be expanded");
+        assert!(p.display_index(leaf).is_some(), "located leaf must be visible in display rows");
+        assert_eq!(p.editing_node(), Some(leaf));
+        assert!(p.anims.t(leaf, Channel::Flash).is_some(), "located leaf must pulse with Channel::Flash");
+    });
+}

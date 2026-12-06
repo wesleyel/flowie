@@ -10,7 +10,6 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, TextRun, UTF16Selection, Window,
 };
 
-use crate::i18n::t;
 use crate::pages::{note_metrics, row_metrics_with, PageEvent};
 use crate::platform;
 use crate::text::editor::{caret_index_for_position, paint_selection, EditLayout, PilledText};
@@ -356,12 +355,7 @@ impl NodePage {
                 return;
             }
             Some(Click::Node(n)) => {
-                if self.session.read(cx).ws.tree.contains(n) {
-                    self.zoom_to(n, window, cx);
-                } else {
-                    cx.emit(PageEvent::Toast(t!("toast.bullet_deleted").to_string()));
-                    cx.notify();
-                }
+                self.open_internal_link(n, window, cx);
                 return;
             }
             Some(Click::Date(date)) => {

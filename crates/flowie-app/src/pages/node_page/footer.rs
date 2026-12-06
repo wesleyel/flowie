@@ -69,13 +69,30 @@ impl NodePage {
                     .into_any_element(),
             );
             for id in ids {
-                let (label, note, target) = {
+                let (label, note, is_mirror, completed, folded_kids) = {
                     let s = self.session.read(cx);
                     let (label, note) = s.plain_text_and_note(id);
-                    let target = if mirror { s.ws.tree.parent(id) } else { id };
-                    (label, note, target)
+                    let node = s.ws.tree.node(id);
+                    let src_id = s.ws.tree.source(id);
+                    let src = s.ws.tree.node(src_id);
+                    let folded_kids = node.collapsed && s.ws.tree.has_children(src_id);
+                    (label, note, mirror || node.mirror != ROOT, src.completed, folded_kids)
                 };
                 let path = self.render_path(id, path_w, true, window, cx);
+                let dot = div()
+                    .id(("backlink-dot", id.as_usize()))
+                    .flex_none()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(crate::pages::bullet_dot(theme, folded_kids, is_mirror, completed))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.zoom_to(id, window, cx);
+                    }));
                 section.push(
                     div()
                         .id(("backlink", id.as_usize()))
@@ -84,23 +101,24 @@ impl NodePage {
                         .gap_2()
                         .py_2()
                         .w_full()
-                        .cursor_pointer()
                         .text_size(px(13.))
                         .line_height(px(20.))
-                        .hover(|s| s.text_color(theme.colors.link))
-                        .child(crate::ui::icons::slot(if mirror { "copy" } else { "link" }, crate::ui::icons::SM, theme.colors.faint))
+                        .child(dot)
                         .child(
                             div()
+                                .id(("backlink-text", id.as_usize()))
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme.colors.link))
                                 .child(label)
                                 .when(!note.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(note)))
-                                .child(div().text_color(theme.colors.muted).child(path)),
+                                .child(div().text_color(theme.colors.muted).child(path))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, window, cx| this.locate_node(id, window, cx))),
                         )
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(target, window, cx)))
                         .into_any_element(),
                 );
             }

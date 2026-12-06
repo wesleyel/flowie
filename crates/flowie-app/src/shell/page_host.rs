@@ -337,15 +337,7 @@ impl PageHost {
 
     fn apply_focus_node(&mut self, parent: NodeId, focus_node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.node_page.update(cx, |np, cx| {
-            np.open_zoom(parent, false, window, cx);
-            np.reveal(focus_node);
-            np.set_edit_only(None, cx);
-            if np.session.read(cx).ws.tree.contains(focus_node) {
-                let len = np.session.read(cx).ws.tree.node(focus_node).text.len();
-                np.start_edit(crate::pages::node_page::Target::Text(focus_node), len, window, cx);
-            } else {
-                window.focus(&np.focus, cx);
-            }
+            np.open_and_locate(parent, focus_node, window, cx);
         });
     }
 

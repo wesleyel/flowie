@@ -12,6 +12,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [1.1.9] - 2026-12-06
 
+Special thanks to [@zxhd863943427](https://github.com/zxhd863943427) for the detailed feedback, reproducible test corpora, and patient testing in [Discussion #34](https://github.com/wesleyel/flowie/discussions/34) that helped track down these edge cases and large-outline bottlenecks.
+
 ### Changed
 
 - **Pasting code**: pasting a multiline snippet into a code bullet keeps it in that bullet, including indentation and blank lines. One undo restores the previous text.

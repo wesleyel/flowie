@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.1.9] - 2026-12-06
+
 ### 变更
 
 - **粘贴代码**：向代码条目粘贴多行纯文本时，缩进和空行保留在同一条目内，一次撤销即可还原。
@@ -404,7 +406,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.8...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.9...HEAD
+[1.1.9]: https://github.com/wesleyel/flowie/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/wesleyel/flowie/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/wesleyel/flowie/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/wesleyel/flowie/compare/v1.1.5...v1.1.6

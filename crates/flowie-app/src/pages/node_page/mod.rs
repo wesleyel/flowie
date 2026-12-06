@@ -87,6 +87,8 @@ pub struct NodePage {
     restored_top: Option<gpui::ListOffset>,
     pub query: String,
     pub search_field: Entity<TextField>,
+    search_task: Option<gpui::Task<()>>,
+    submit_search_when_ready: bool,
     pub search_open: bool,
     pub search_tween: Option<(Tween, f32)>,
     pub rows: Vec<Row>,
@@ -149,13 +151,7 @@ impl NodePage {
             TextFieldEvent::Changed(next) => {
                 this.set_query(next.clone(), cx);
             }
-            TextFieldEvent::Submitted(_) => {
-                if let Some(first) = this.rows.first().map(|r| r.id) {
-                    let len = this.session.read(cx).ws.tree.node(first).text.len();
-                    this.begin_edit(Target::Text(first), len, true, cx);
-                    cx.notify();
-                }
-            }
+            TextFieldEvent::Submitted(_) => this.submit_search(cx),
             TextFieldEvent::Escape => {
                 this.set_query(String::new(), cx);
                 cx.emit(PageEvent::StateInvalidated);
@@ -226,6 +222,8 @@ impl NodePage {
             restored_top: None,
             query: String::new(),
             search_field,
+            search_task: None,
+            submit_search_when_ready: false,
             search_open: false,
             search_tween: None,
             rows: Vec::new(),

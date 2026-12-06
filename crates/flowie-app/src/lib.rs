@@ -14,6 +14,7 @@ mod i18n_check;
 mod layering;
 pub mod overlays;
 pub mod pages;
+mod search_work;
 pub mod share;
 pub mod shell;
 #[cfg(test)]

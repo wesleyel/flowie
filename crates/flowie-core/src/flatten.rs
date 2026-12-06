@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::search::Query;
-use crate::tree::{NodeId, Tree};
+use crate::search::{OutlineCursor, Query};
+use crate::tree::{now_millis, virtual_id, NodeId, Tree, ROOT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -33,26 +33,19 @@ pub fn flatten_mapped(tree: &Tree, root: NodeId, opts: &ViewOptions) -> (Vec<Row
     let mut map = Vec::new();
     match &opts.query {
         Some(q) if !q.is_empty() => {
-            let keep = search_keep_set(tree, root, q, opts.hide_completed);
-            walk(tree, root, 0, &mut rows, &mut map, &|id| keep.contains(&id), true);
+            let mut scan = FilterRows::new(tree, root, q.clone(), opts.hide_completed);
+            scan.advance(tree, usize::MAX);
+            return scan.finish();
         }
         _ => {
             let hide = opts.hide_completed;
-            walk(tree, root, 0, &mut rows, &mut map, &|id| !(hide && tree.node(tree.source(id)).completed), false);
+            walk(tree, root, 0, &mut rows, &mut map, &|id| !(hide && tree.node(tree.source(id)).completed));
         }
     }
     (rows, map)
 }
 
-fn walk(
-    tree: &Tree,
-    parent: NodeId,
-    depth: u16,
-    rows: &mut Vec<Row>,
-    map: &mut Vec<(NodeId, NodeId)>,
-    keep: &dyn Fn(NodeId) -> bool,
-    ignore_collapse: bool,
-) {
+fn walk(tree: &Tree, parent: NodeId, depth: u16, rows: &mut Vec<Row>, map: &mut Vec<(NodeId, NodeId)>, keep: &dyn Fn(NodeId) -> bool) {
     // Explicit stack to stay safe on very deep outlines.
     // (row id, real node, depth, inside a mirror, mirror sources on the path)
     let top_virtual = parent.is_virtual() || tree.node(parent).mirror != crate::tree::ROOT;
@@ -71,11 +64,7 @@ fn walk(
             map.push((key, real));
         }
         let node = tree.node(real);
-        // In search mode, don't expand mirrors (their content is found at the source).
-        if ignore_collapse && node.mirror != crate::tree::ROOT {
-            continue;
-        }
-        if node.collapsed && !ignore_collapse {
+        if node.collapsed {
             continue;
         }
         let src = tree.source(real);
@@ -96,22 +85,66 @@ fn walk(
     }
 }
 
-/// Matching nodes plus all their ancestors up to `root`.
-fn search_keep_set(tree: &Tree, root: NodeId, q: &Query, hide_completed: bool) -> HashSet<NodeId> {
-    let mut keep = HashSet::new();
-    for id in tree.descendants(root) {
-        let node = tree.node(id);
-        if hide_completed && node.completed {
-            continue;
-        }
-        if q.matches(node) {
-            let mut cur = id;
-            while cur != root && keep.insert(cur) {
-                cur = tree.parent(cur);
-            }
+/// A search view in outline order. Each match flushes only the part of its branch that
+/// hasn't already been emitted. Thus even a broad query visits each node and emits each row
+/// once, without building a set of IDs or re-walking the outline to recover their order.
+pub struct FilterRows {
+    cursor: OutlineCursor,
+    virtual_root: Option<NodeId>,
+    query: Query,
+    hide_completed: bool,
+    now: i64,
+    path: Vec<(Row, NodeId)>,
+    emitted: usize,
+    rows: Vec<Row>,
+    virtuals: Vec<(NodeId, NodeId)>,
+}
+
+impl FilterRows {
+    pub fn new(tree: &Tree, root: NodeId, query: Query, hide_completed: bool) -> Self {
+        Self {
+            cursor: OutlineCursor::below(tree.source(root)),
+            virtual_root: (root.is_virtual() || tree.node(root).mirror != ROOT).then_some(root),
+            query,
+            hide_completed,
+            now: now_millis(),
+            path: Vec::new(),
+            emitted: 0,
+            rows: Vec::new(),
+            virtuals: Vec::new(),
         }
     }
-    keep
+
+    /// Process up to `budget` nodes. Returns true when complete. Between calls the caller
+    /// must invalidate the scan if the tree changes.
+    pub fn advance(&mut self, tree: &Tree, budget: usize) -> bool {
+        for _ in 0..budget {
+            let Some((id, depth)) = self.cursor.next(tree) else { return true };
+            let node = tree.node(id);
+            // Search ignores collapse. Mirror contents appear at their source.
+            if node.mirror != ROOT {
+                self.cursor.skip_children();
+            }
+            self.path.truncate(depth);
+            self.emitted = self.emitted.min(depth);
+            let key = self.virtual_root.map_or(id, |root| virtual_id(self.path.last().map_or(root, |(r, _)| r.id), id));
+            self.path.push((Row { id: key, depth: depth.min(u16::MAX as usize) as u16 }, id));
+            if (!self.hide_completed || !node.completed) && self.query.matches_at(node, self.now) {
+                for &(row, real) in &self.path[self.emitted..] {
+                    self.rows.push(row);
+                    if row.id != real {
+                        self.virtuals.push((row.id, real));
+                    }
+                }
+                self.emitted = self.path.len();
+            }
+        }
+        false
+    }
+
+    pub fn finish(self) -> (Vec<Row>, Vec<(NodeId, NodeId)>) {
+        (self.rows, self.virtuals)
+    }
 }
 
 /// A row in the displayed list: present rows plus rows animating out.
@@ -147,4 +180,37 @@ pub fn merge_leaving(old: &[Row], new: &[Row]) -> Vec<DisplayRow> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_batches_keep_only_matched_branches_in_order() {
+        let mut tree = Tree::new();
+        let parent = tree.create_at(ROOT, 0, "folder");
+        tree.set_collapsed(parent, true);
+        tree.set_completed(parent, true);
+        let a = tree.create_at(parent, 0, "hit a");
+        tree.create_at(parent, 1, "other");
+        let branch = tree.create_at(parent, 2, "another folder");
+        let b = tree.create_at(branch, 0, "hit b");
+        let c = tree.create_at(ROOT, 1, "hit c");
+        let hidden = tree.create_at(ROOT, 2, "hit done");
+        tree.set_completed(hidden, true);
+        let mirror = tree.create_mirror(parent, ROOT, 3).unwrap();
+        let query = Query::parse("hit");
+        let mut scan = FilterRows::new(&tree, ROOT, query.clone(), true);
+        while !scan.advance(&tree, 1) {}
+        let (rows, map) = scan.finish();
+        assert!(map.is_empty());
+        assert_eq!(rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(parent, 0), (a, 1), (branch, 1), (b, 2), (c, 0)]);
+        let mut scan = FilterRows::new(&tree, mirror, query, true);
+        while !scan.advance(&tree, 2) {}
+        let (rows, map) = scan.finish();
+        tree.add_virtuals(map);
+        assert!(rows.iter().all(|r| r.id.is_virtual()));
+        assert_eq!(rows.iter().map(|r| (tree.resolve(r.id), r.depth)).collect::<Vec<_>>(), [(a, 0), (branch, 0), (b, 1)]);
+    }
 }

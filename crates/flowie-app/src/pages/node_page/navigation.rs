@@ -8,6 +8,7 @@ use crate::components::IconButton;
 use crate::i18n::t;
 use crate::pages::PageEvent;
 use crate::platform::Instant;
+use crate::search_work;
 use crate::ui::anim::{self, Tween};
 use crate::ui::theme::ActiveTheme;
 
@@ -429,9 +430,53 @@ impl NodePage {
                 f.set_text(q, false, cx);
             }
         });
-        self.refresh_reset(cx);
-        self.restore_scroll();
+        self.submit_search_when_ready = false;
+        self.filter_rows(cx);
         cx.notify();
+    }
+
+    fn filter_rows(&mut self, cx: &mut Context<Self>) {
+        self.search_task = None;
+        let opts = self.view_options(cx);
+        let tree = &self.session.read(cx).ws.tree;
+        if let Some(query) = opts.query.filter(|_| tree.len() >= search_work::LARGE_OUTLINE && tree.contains(self.zoom)) {
+            let revision = tree.revision();
+            let highlights = query.highlight_terms();
+            let mut scan = Some(flowie_core::flatten::FilterRows::new(tree, self.zoom, query, opts.hide_completed));
+            self.search_task = Some(search_work::schedule(cx, move |this, cx| {
+                let tree = &this.session.read(cx).ws.tree;
+                if tree.revision() != revision {
+                    this.filter_rows(cx);
+                    return true;
+                }
+                if !search_work::run_slice(|n| scan.as_mut().unwrap().advance(tree, n)) {
+                    return false;
+                }
+                let (rows, virtuals) = scan.take().unwrap().finish();
+                this.session.update(cx, |s, _| s.ws.tree.add_virtuals(virtuals));
+                this.highlight_terms = highlights.clone();
+                this.apply_rows(rows, false, true, cx);
+                this.search_task = None;
+                if std::mem::take(&mut this.submit_search_when_ready) {
+                    this.submit_search(cx);
+                }
+                cx.notify();
+                true
+            }));
+        } else {
+            self.refresh_reset(cx);
+            self.restore_scroll();
+        }
+    }
+
+    pub(super) fn submit_search(&mut self, cx: &mut Context<Self>) {
+        if self.search_task.is_some() {
+            self.submit_search_when_ready = true;
+        } else if let Some(first) = self.rows.first().map(|r| r.id) {
+            let len = self.session.read(cx).ws.tree.node(first).text.len();
+            self.begin_edit(Target::Text(first), len, true, cx);
+            cx.notify();
+        }
     }
 
     pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -464,6 +509,10 @@ impl NodePage {
         let q = self.parse_query(&self.query, cx);
         if q.is_empty() {
             return;
+        }
+        // A deliberate Next/Previous must use the current results even when it races typing.
+        if self.search_task.is_some() {
+            self.refresh_reset(cx);
         }
         let hits: Vec<NodeId> = {
             let s = self.session.read(cx);

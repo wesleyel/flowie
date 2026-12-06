@@ -1,12 +1,14 @@
 //! Standalone modal palette for quick jump, move-to, mirror-to, link-to, and import destination.
 
+use crate::search_work;
 use flowie_core::{markup, NodeId, ROOT};
+use flowie_doc::find::QuickFind;
 use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
 use crate::components::list::{detail_color, icon_color};
 use crate::components::{IconSlot, ListRow, Overline, Scrim, ScrollArea, Sheet, TextField, TextFieldEvent};
 use crate::i18n::t;
-use crate::services::session::DocumentSession;
+use crate::services::session::{DocumentSession, SessionEvent};
 use crate::ui::icons::MD;
 use crate::ui::styled::StyledExt;
 use crate::ui::theme::ActiveTheme;
@@ -51,6 +53,8 @@ pub struct PaletteModal {
     pub selected: usize,
     pub entries: Vec<PaletteEntry>,
     pub scroll: ScrollHandle,
+    search_task: Option<gpui::Task<()>>,
+    confirm_when_ready: bool,
     focus: FocusHandle,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -75,7 +79,7 @@ fn path_label(session: &DocumentSession, id: NodeId) -> String {
 impl PaletteModal {
     pub fn new(mode: PaletteMode, session: Entity<DocumentSession>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let entity = cx.entity();
+        let entity = cx.weak_entity();
         let query_field = cx.new(|cx| {
             let entity_for_key = entity.clone();
             TextField::new(cx).with_placeholder(t!("palette.placeholder")).with_embedded(true).on_key_intercept(move |ev, _window, cx| {
@@ -83,19 +87,19 @@ impl PaletteModal {
                 if !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
                     match ks.key.as_str() {
                         "up" => {
-                            entity_for_key.update(cx, |this, cx| this.move_selection(-1, cx));
+                            let _ = entity_for_key.update(cx, |this, cx| this.move_selection(-1, cx));
                             return true;
                         }
                         "down" => {
-                            entity_for_key.update(cx, |this, cx| this.move_selection(1, cx));
+                            let _ = entity_for_key.update(cx, |this, cx| this.move_selection(1, cx));
                             return true;
                         }
                         "pageup" => {
-                            entity_for_key.update(cx, |this, cx| this.page_selection(-1, cx));
+                            let _ = entity_for_key.update(cx, |this, cx| this.page_selection(-1, cx));
                             return true;
                         }
                         "pagedown" => {
-                            entity_for_key.update(cx, |this, cx| this.page_selection(1, cx));
+                            let _ = entity_for_key.update(cx, |this, cx| this.page_selection(1, cx));
                             return true;
                         }
                         _ => {}
@@ -120,6 +124,13 @@ impl PaletteModal {
             TextFieldEvent::Blurred => {}
         });
 
+        // A replacement workspace can start at the same revision as the discarded tree.
+        let reset_sub = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| {
+            if matches!(event, SessionEvent::WorkspaceReset) {
+                this.search_task = None;
+                cx.emit(PaletteEvent::Closed);
+            }
+        });
         let bounds_sub = cx.observe_window_bounds(window, |this, _, cx| {
             this.scroll.scroll_to_item(this.selected);
             cx.notify();
@@ -133,8 +144,10 @@ impl PaletteModal {
             selected: 0,
             entries: Vec::new(),
             scroll: ScrollHandle::new(),
+            search_task: None,
+            confirm_when_ready: false,
             focus,
-            _subscriptions: vec![sub, bounds_sub],
+            _subscriptions: vec![sub, reset_sub, bounds_sub],
         };
         modal.refresh(cx);
         modal
@@ -156,7 +169,9 @@ impl PaletteModal {
     }
 
     pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if !self.entries.is_empty() {
+        if self.search_task.is_some() {
+            self.selected = self.selected.saturating_add_signed(delta);
+        } else if !self.entries.is_empty() {
             let last = self.entries.len() - 1;
             self.selected = self.selected.saturating_add_signed(delta).min(last);
             self.scroll.scroll_to_item(self.selected);
@@ -170,6 +185,10 @@ impl PaletteModal {
     }
 
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        if self.search_task.is_some() {
+            self.confirm_when_ready = true;
+            return;
+        }
         let Some(entry) = self.entries.get(self.selected).cloned() else {
             cx.emit(PaletteEvent::Closed);
             return;
@@ -177,13 +196,11 @@ impl PaletteModal {
         cx.emit(PaletteEvent::Selected { mode: self.mode.clone(), choice: entry.choice });
     }
 
-    fn new_page_entry(&self, q: &str, session: &DocumentSession) -> Option<PaletteEntry> {
+    fn new_page_entry(&self, q: &str, exists: bool) -> Option<PaletteEntry> {
         let name = q.trim();
         if name.is_empty() {
             return None;
         }
-        let lower = name.to_lowercase();
-        let exists = session.ws.tree.nodes().any(|n| n.mirror == ROOT && markup::plain_text(&n.text).trim().to_lowercase() == lower);
         (!exists).then(|| PaletteEntry {
             label: t!("palette.new_page", name = name),
             detail: t!("palette.on_home").into(),
@@ -192,8 +209,56 @@ impl PaletteModal {
         })
     }
 
-    pub fn refresh(&mut self, cx: &App) {
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.search_task = None;
+        self.confirm_when_ready = false;
         let q = self.query(cx);
+        let tree = &self.session.read(cx).ws.tree;
+        let exclude: &[NodeId] = match &self.mode {
+            PaletteMode::MoveTo(ids) | PaletteMode::MirrorTo(ids) => ids,
+            _ if q.trim().is_empty() => {
+                self.build_entries(&q, tree.starred().collect(), false, cx);
+                return;
+            }
+            _ => &[],
+        };
+        let check_label = !matches!(self.mode, PaletteMode::Mirror { .. } | PaletteMode::ImportTo);
+        let mut scan = QuickFind::new(tree, &q, 40, exclude, check_label);
+        if tree.len() < search_work::LARGE_OUTLINE {
+            scan.advance(tree, usize::MAX);
+            let (hits, exists) = scan.finish();
+            self.build_entries(&q, hits, exists, cx);
+            return;
+        }
+        self.entries.clear();
+        let revision = tree.revision();
+        let mut pending = Some(scan);
+        self.search_task = Some(search_work::schedule(cx, move |this, cx| {
+            let tree = &this.session.read(cx).ws.tree;
+            if tree.revision() != revision {
+                let confirm = this.confirm_when_ready;
+                this.refresh(cx);
+                if confirm {
+                    this.confirm(cx);
+                }
+                return true;
+            }
+            let scan = pending.as_mut().unwrap();
+            if !search_work::run_slice(|n| scan.advance(tree, n)) {
+                return false;
+            }
+            let (hits, exists) = pending.take().unwrap().finish();
+            this.search_task = None;
+            this.build_entries(&q, hits, exists, cx);
+            if std::mem::take(&mut this.confirm_when_ready) {
+                this.confirm(cx);
+            }
+            cx.notify();
+            true
+        }));
+    }
+
+    fn build_entries(&mut self, q: &str, hits: Vec<NodeId>, label_exists: bool, cx: &App) {
         let session = self.session.read(cx);
         let mut entries = Vec::new();
         match &self.mode {
@@ -205,7 +270,7 @@ impl PaletteModal {
                         icon: "house",
                         choice: PaletteChoice::Node(ROOT),
                     });
-                    for id in session.ws.tree.starred() {
+                    for id in hits {
                         entries.push(PaletteEntry {
                             label: session.node_label(id),
                             detail: path_label(session, id),
@@ -222,7 +287,8 @@ impl PaletteModal {
                         });
                     }
                 } else {
-                    for s in session.saved_searches.iter().filter(|s| s.to_lowercase().contains(&q.to_lowercase())) {
+                    let lower = q.to_lowercase();
+                    for s in session.saved_searches.iter().filter(|s| s.to_lowercase().contains(&lower)) {
                         entries.push(PaletteEntry {
                             label: s.clone(),
                             detail: t!("palette.saved_search").into(),
@@ -230,7 +296,7 @@ impl PaletteModal {
                             choice: PaletteChoice::Search(s.clone()),
                         });
                     }
-                    for id in flowie_doc::find::quick_find(&session.ws.tree, &q, 40, &[]) {
+                    for id in hits {
                         entries.push(PaletteEntry {
                             label: session.node_label(id),
                             detail: path_label(session, id),
@@ -245,10 +311,10 @@ impl PaletteModal {
                         icon: "search",
                         choice: PaletteChoice::Search(query),
                     });
-                    entries.extend(self.new_page_entry(&q, session));
+                    entries.extend(self.new_page_entry(q, label_exists));
                 }
             }
-            PaletteMode::MoveTo(ids) | PaletteMode::MirrorTo(ids) => {
+            PaletteMode::MoveTo(_) | PaletteMode::MirrorTo(_) => {
                 if q.trim().is_empty() {
                     entries.push(PaletteEntry {
                         label: t!("common.home").into(),
@@ -257,7 +323,7 @@ impl PaletteModal {
                         choice: PaletteChoice::Node(ROOT),
                     });
                 }
-                for id in flowie_doc::find::quick_find(&session.ws.tree, &q, 40, ids) {
+                for id in hits {
                     entries.push(PaletteEntry {
                         label: session.node_label(id),
                         detail: path_label(session, id),
@@ -265,15 +331,10 @@ impl PaletteModal {
                         choice: PaletteChoice::Node(id),
                     });
                 }
-                entries.extend(self.new_page_entry(&q, session));
+                entries.extend(self.new_page_entry(q, label_exists));
             }
             PaletteMode::LinkTo { node, .. } => {
-                let ids = if q.trim().is_empty() {
-                    session.ws.tree.starred().collect()
-                } else {
-                    flowie_doc::find::quick_find(&session.ws.tree, &q, 40, &[])
-                };
-                for id in ids.into_iter().filter(|id| id != node) {
+                for id in hits.into_iter().filter(|id| id != node) {
                     entries.push(PaletteEntry {
                         label: session.node_label(id),
                         detail: path_label(session, id),
@@ -281,15 +342,10 @@ impl PaletteModal {
                         choice: PaletteChoice::Node(id),
                     });
                 }
-                entries.extend(self.new_page_entry(&q, session));
+                entries.extend(self.new_page_entry(q, label_exists));
             }
             PaletteMode::Mirror { after } => {
-                let ids = if q.trim().is_empty() {
-                    session.ws.tree.starred().collect()
-                } else {
-                    flowie_doc::find::quick_find(&session.ws.tree, &q, 40, &[])
-                };
-                for id in ids.into_iter().filter(|id| id != after) {
+                for id in hits.into_iter().filter(|id| id != after) {
                     entries.push(PaletteEntry {
                         label: session.node_label(id),
                         detail: path_label(session, id),
@@ -307,12 +363,7 @@ impl PaletteModal {
                         choice: PaletteChoice::Node(ROOT),
                     });
                 }
-                let ids = if q.trim().is_empty() {
-                    session.ws.tree.starred().collect()
-                } else {
-                    flowie_doc::find::quick_find(&session.ws.tree, &q, 40, &[])
-                };
-                for id in ids {
+                for id in hits {
                     entries.push(PaletteEntry {
                         label: session.node_label(id),
                         detail: path_label(session, id),
@@ -465,6 +516,40 @@ mod tests {
             cx.run_until_parked();
             assert_selection_visible(&modal, cx, expected);
         }
+    }
+
+    #[gpui::test]
+    fn palette_search_confirms_latest_committed_ime_text(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+        let mut tree = crate::search_work::large_test_tree();
+        tree.set_text(NodeId(3), "**另外**");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let (modal, cx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session, window, cx));
+        let field = modal.read_with(cx, |m, _| m.query_field.clone());
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, event: &PaletteEvent, _| observed.borrow_mut().push(event.clone())));
+        modal.update(cx, |m, cx| {
+            m.set_query("item".into(), cx);
+            m.confirm(cx);
+        });
+        cx.update(|window, cx| field.update(cx, |f, cx| f.replace_and_mark_text_in_range(Some(0..4), "另外", None, window, cx)));
+        assert!(modal.read_with(cx, |m, _| m.confirm_when_ready), "composing should not submit a new query");
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "另外", window, cx);
+                f.unmark_text(window, cx);
+            })
+        });
+        // Committing the same marked text once supersedes the old query and submission.
+        modal.update(cx, |m, cx| {
+            assert!(m.search_task.is_some());
+            assert!(!m.confirm_when_ready);
+            m.confirm(cx);
+        });
+        cx.run_until_parked();
+        assert!(matches!(events.borrow().as_slice(), [PaletteEvent::Selected { choice: PaletteChoice::Node(NodeId(3)), .. }]));
+        modal.read_with(cx, |m, _| assert!(!m.entries.iter().any(|e| matches!(e.choice, PaletteChoice::NewPage(_)))));
     }
 
     #[gpui::test]

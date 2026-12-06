@@ -75,6 +75,29 @@ impl Harness {
     }
 }
 
+#[gpui::test]
+fn search_latest_input_and_submit_share_the_same_results(cx: &mut TestAppContext) {
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(crate::search_work::large_test_tree()), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    page.update(cx, |p, cx| {
+        p.set_query("item 1".into(), cx);
+        p.submit_search(cx);
+        p.set_query("item 4096".into(), cx);
+        assert!(p.search_task.is_some());
+        assert!(!p.submit_search_when_ready);
+        p.submit_search(cx);
+    });
+    // A mutation between dispatch and completion invalidates even a partially scanned subtree.
+    session.update(cx, |s, _| s.ws.tree.set_text(NodeId(10), "item 4096 updated"));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [NodeId(10), NodeId(4096)]);
+        assert_eq!(p.editing_node(), Some(NodeId(10)));
+        assert!(p.search_task.is_none());
+    });
+}
+
 /// The 1.1.5 crash: undo the step that created the page you are zoomed into and editing in.
 #[gpui::test]
 fn undoing_the_zoomed_page_returns_home_without_crashing(cx: &mut TestAppContext) {

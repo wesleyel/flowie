@@ -287,7 +287,9 @@ impl TextField {
         let clean = raw_new.replace(['\n', '\r'], " ");
         let next = format!("{}{}{}", &self.text[..start], clean, &self.text[end..]);
         let caret = start + clean.len();
-        let changed = next != self.text;
+        // Some IMEs commit the exact text from their last composition update. Composition
+        // updates are silent so that commit must still publish the field value.
+        let changed = next != self.text || self.marked.is_some();
         self.text = next;
         self.sel = caret..caret;
         self.reversed = false;
@@ -625,8 +627,11 @@ impl EntityInputHandler for TextField {
         self.marked.as_ref().map(|m| self.range_to_utf16(m))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.marked = None;
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.take().is_some() {
+            self.fire_change(window, cx);
+            cx.notify();
+        }
     }
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -770,6 +775,9 @@ impl Render for TextField {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::handle_dispatch))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.marked.is_some() {
+                    return;
+                }
                 if let Some(cb) = &this.on_key {
                     if cb(ev, window, cx) {
                         cx.stop_propagation();

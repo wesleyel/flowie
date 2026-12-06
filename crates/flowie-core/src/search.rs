@@ -6,7 +6,12 @@
 //! dates written in bullets: `date:2026-11`, `date:today`, `before:2026-12-01`,
 //! `after:today`.
 
+use std::cell::OnceCell;
+
 use crate::tree::{BlockKind, Node};
+
+mod cursor;
+pub use cursor::OutlineCursor;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Term {
@@ -149,14 +154,19 @@ impl Query {
         if self.terms.is_empty() {
             return true;
         }
-        let text = fold(&node.text);
-        let note = if node.note.is_empty() { String::new() } else { fold(&node.note) };
-        let now = crate::tree::now_millis();
-        let dates = || crate::markup::dates(&node.text);
+        self.matches_at(node, crate::tree::now_millis())
+    }
+
+    /// Evaluate a whole scan against one instant, including when it spans several frames.
+    pub fn matches_at(&self, node: &Node, now: i64) -> bool {
+        let (text, note, dates) = (OnceCell::new(), OnceCell::new(), OnceCell::new());
+        let text = || text.get_or_init(|| fold(&node.text));
+        let note = || note.get_or_init(|| fold(&node.note));
+        let dates = || dates.get_or_init(|| crate::markup::dates(&node.text));
         self.terms.iter().all(|(neg, term)| {
             let hit = match term {
-                Term::Text(s) => text.contains(s.as_str()) || note.contains(s.as_str()),
-                Term::Tag(tag) => has_tag(&text, tag) || has_tag(&note, tag),
+                Term::Text(s) => text().contains(s.as_str()) || note().contains(s.as_str()),
+                Term::Tag(tag) => has_tag(text(), tag) || has_tag(note(), tag),
                 Term::Done(d) => node.completed == *d,
                 Term::Kinds(k) => k.contains(&node.kind),
                 Term::HasNote => !node.note.trim().is_empty(),

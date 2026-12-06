@@ -38,6 +38,7 @@ impl NodePage {
     }
 
     fn refresh_with(&mut self, animate: bool, mut reset_list: bool, cx: &mut App) {
+        self.search_task = None;
         let zoom_missing = {
             let s = self.session.read(cx);
             self.zoom != ROOT && !s.ws.tree.contains(self.zoom)

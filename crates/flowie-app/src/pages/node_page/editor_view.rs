@@ -39,7 +39,10 @@ impl NodePage {
     pub fn render_node_text(&mut self, id: NodeId, target: Target, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let note = matches!(target, Target::Note(_));
-        let spacing = self.config.read(cx).config().line_spacing;
+        let (spacing, math_align) = {
+            let cfg = self.config.read(cx).config();
+            (cfg.line_spacing, cfg.math_align)
+        };
         let (revision, kind, raw, completed) = {
             let s = self.session.read(cx);
             let kind = s.ws.tree.node(id).kind;
@@ -243,7 +246,12 @@ impl NodePage {
                     };
                     let el = math(source, display).font_size(px(mfs)).color(color).with_layout(laid);
                     if display {
-                        children.push(div().w_full().flex().justify_center().py_1().child(el).into_any_element());
+                        let row = div().w_full().flex().py_1().child(el);
+                        let row = match math_align {
+                            crate::config::MathAlign::Center => row.justify_center(),
+                            crate::config::MathAlign::Left => row.justify_start(),
+                        };
+                        children.push(row.into_any_element());
                     } else {
                         children.push(div().pb(pad).px(px(1.)).child(el).into_any_element());
                     }

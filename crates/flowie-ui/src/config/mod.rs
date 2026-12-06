@@ -217,6 +217,32 @@ impl LineSpacing {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MathAlign {
+    #[default]
+    Center,
+    Left,
+}
+
+impl MathAlign {
+    pub const ALL: [MathAlign; 2] = [MathAlign::Center, MathAlign::Left];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            MathAlign::Center => "center",
+            MathAlign::Left => "left",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MathAlign::Center => t!("settings.editor.math_align.center"),
+            MathAlign::Left => t!("settings.editor.math_align.left"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CloseAction {
     #[default]
@@ -344,6 +370,8 @@ pub struct AppConfig {
     pub agent_image_folder: Option<AgentFolder>,
     pub content_width: ContentWidth,
     pub line_spacing: LineSpacing,
+    #[serde(default)]
+    pub math_align: MathAlign,
     pub language: String,
     pub smooth_scroll: bool,
     pub seen_version: Option<String>,
@@ -370,6 +398,7 @@ impl Default for AppConfig {
             agent_image_folder: None,
             content_width: ContentWidth::default(),
             line_spacing: LineSpacing::default(),
+            math_align: MathAlign::default(),
             language: String::new(),
             smooth_scroll: true,
             seen_version: None,
@@ -632,7 +661,10 @@ impl ConfigStore {
         let language = prev.language != self.config.language;
         let bindings = prev.bindings != self.config.bindings || language;
         // Fonts change row heights, so they relayout the outline too.
-        let layout = prev.content_width != self.config.content_width || prev.line_spacing != self.config.line_spacing || fonts;
+        let layout = prev.content_width != self.config.content_width
+            || prev.line_spacing != self.config.line_spacing
+            || prev.math_align != self.config.math_align
+            || fonts;
         let sync = prev.sync != self.config.sync;
         let agent = prev.agent != self.config.agent || prev.agent_follow_edits != self.config.agent_follow_edits;
         if language {
@@ -723,8 +755,41 @@ mod tests {
         assert_eq!(cfg.paragraph_enter, ParagraphEnter::Newline);
         assert_eq!(cfg.content_width, ContentWidth::Medium);
         assert_eq!(cfg.line_spacing, LineSpacing::Normal);
+        assert_eq!(cfg.math_align, MathAlign::Center);
+        for (raw, expected) in [("\"center\"", MathAlign::Center), ("\"left\"", MathAlign::Left)] {
+            let parsed: MathAlign = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
         assert_eq!(LineSpacing::Normal.line_h(), BASE_LINE_H);
         assert!(LineSpacing::Wide.line_h() > LineSpacing::Normal.line_h());
         assert!(LineSpacing::Relaxed.line_h() > LineSpacing::Wide.line_h());
+    }
+
+    #[gpui::test]
+    fn math_align_update_emits_layout_diff(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let store = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen_sub = seen.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&store, move |_, ev: &ConfigEvent, _| {
+                seen_sub.borrow_mut().push(ev.clone());
+            })
+        });
+        store.update(cx, |s, cx| s.update_mut(cx, |c| c.math_align = MathAlign::Left));
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            vec![ConfigEvent::Changed {
+                theme: false,
+                language: false,
+                bindings: false,
+                layout: true,
+                sync: false,
+                agent: false,
+                persist: true,
+            }]
+        );
     }
 }

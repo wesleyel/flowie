@@ -203,6 +203,12 @@
         "normal": "Normal",
         "wide": "Wide",
         "relaxed": "Relaxed"
+      },
+      "math_align": {
+        "label": "Display math alignment",
+        "hint": "Horizontal alignment of standalone $$…$$ equations.",
+        "center": "Center",
+        "left": "Left"
       }
     },
     "general": {

@@ -4,7 +4,7 @@ use gpui::{prelude::*, AnyElement, Context, SharedString};
 
 use crate::commands::keymap;
 use crate::components::{Choice, Segment, Segmented, SettingRow, SettingsGroup};
-use crate::config::{ContentWidth, LineSpacing, ParagraphEnter};
+use crate::config::{ContentWidth, LineSpacing, MathAlign, ParagraphEnter};
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 
@@ -57,6 +57,17 @@ impl SettingsPage {
             ))
         }));
 
+        let math_align = cfg.math_align;
+        let math_aligns = Segmented::new().children(MathAlign::ALL.into_iter().map(|a| {
+            Segment::new(SharedString::from(format!("math-align-{}", a.id())), a == math_align).label(a.label()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.config.update(cx, |store, cx| {
+                        store.update_mut(cx, |c| c.math_align = a);
+                    });
+                },
+            ))
+        }));
+
         let group = SettingsGroup::new()
             .child(SettingRow::new(t!("settings.editor.paragraph_enter.label")).description(desc).control(paragraph))
             .child(
@@ -68,6 +79,11 @@ impl SettingsPage {
                 SettingRow::new(t!("settings.editor.line_spacing.label"))
                     .description(t!("settings.editor.line_spacing.hint"))
                     .control(spacings),
+            )
+            .child(
+                SettingRow::new(t!("settings.editor.math_align.label"))
+                    .description(t!("settings.editor.math_align.hint"))
+                    .control(math_aligns),
             );
         self.tab_body("editor", cx, [group.into_any_element()])
     }

@@ -170,6 +170,12 @@
         "normal": "正常",
         "wide": "较宽",
         "relaxed": "宽松"
+      },
+      "math_align": {
+        "label": "独立公式对齐",
+        "hint": "独立 $$…$$ 公式的水平对齐方式。",
+        "center": "居中",
+        "left": "左对齐"
       }
     },
     "general": {

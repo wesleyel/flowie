@@ -14,6 +14,12 @@ use crate::ui::theme::ThemeOptions;
 
 /// Base line height for normal outline rows (reused by `LineSpacing`).
 pub const BASE_LINE_H: f32 = 24.0;
+/// Default outline sidebar width in logical pixels (at 1.0 UI scale).
+pub const DEFAULT_SIDEBAR_WIDTH: u16 = 240;
+/// Minimum outline sidebar width in logical pixels (at 1.0 UI scale).
+pub const MIN_SIDEBAR_WIDTH: f32 = 180.0;
+/// Maximum outline sidebar width in logical pixels (at 1.0 UI scale).
+pub const MAX_SIDEBAR_WIDTH: f32 = 380.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -372,6 +378,11 @@ pub struct AppConfig {
     pub line_spacing: LineSpacing,
     #[serde(default)]
     pub math_align: MathAlign,
+    #[serde(default)]
+    pub sidebar_open: bool,
+    /// Outline sidebar width in unscaled pixels (`0` = [`DEFAULT_SIDEBAR_WIDTH`]).
+    #[serde(default)]
+    pub sidebar_width: u16,
     pub language: String,
     pub smooth_scroll: bool,
     pub seen_version: Option<String>,
@@ -401,6 +412,8 @@ impl Default for AppConfig {
             content_width: ContentWidth::default(),
             line_spacing: LineSpacing::default(),
             math_align: MathAlign::default(),
+            sidebar_open: false,
+            sidebar_width: 0,
             language: String::new(),
             smooth_scroll: true,
             seen_version: None,
@@ -561,6 +574,23 @@ impl AppConfig {
             name.to_string()
         }
     }
+
+    /// Configured sidebar width clamped to `[180*k, 380*k]` and `<= 40%` of `window_width`.
+    pub fn effective_sidebar_width(&self, ui_scale: f32, window_width: f32) -> f32 {
+        let base = if self.sidebar_width == 0 { DEFAULT_SIDEBAR_WIDTH as f32 } else { self.sidebar_width as f32 };
+        clamp_sidebar_width(base * ui_scale, ui_scale, window_width)
+    }
+}
+
+/// Clamp a scaled sidebar pixel width to `[180*k, 380*k]` and `<= 40%` of `window_width`.
+pub fn clamp_sidebar_width(scaled_px: f32, ui_scale: f32, window_width: f32) -> f32 {
+    let k = ui_scale.max(0.5);
+    let clamped = scaled_px.clamp(MIN_SIDEBAR_WIDTH * k, MAX_SIDEBAR_WIDTH * k);
+    if window_width > 0.0 {
+        clamped.min((window_width * 0.4).floor())
+    } else {
+        clamped
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -615,6 +645,16 @@ impl ConfigStore {
         next
     }
 
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) -> bool {
+        let next = !self.config.sidebar_open;
+        self.update(cx, |c| c.sidebar_open = next);
+        next
+    }
+
+    pub fn set_sidebar_width(&mut self, width: u16, cx: &mut Context<Self>) {
+        self.update(cx, |c| c.sidebar_width = width);
+    }
+
     pub fn ensure_author(&mut self, cx: &mut Context<Self>) {
         let changed = match Author::parse_id(&self.config.author.id) {
             Some(id) if id == self.config.author.id => false,
@@ -663,11 +703,13 @@ impl ConfigStore {
             || fonts;
         let language = prev.language != self.config.language;
         let bindings = prev.bindings != self.config.bindings || language;
-        // Fonts, math alignment, and typewriter mode change row/footer heights, so they relayout the outline too.
+        // Fonts, math alignment, typewriter mode, and sidebar width change row/footer heights, so they relayout the outline too.
         let layout = prev.content_width != self.config.content_width
             || prev.line_spacing != self.config.line_spacing
             || prev.math_align != self.config.math_align
             || prev.typewriter_mode != self.config.typewriter_mode
+            || prev.sidebar_open != self.config.sidebar_open
+            || prev.sidebar_width != self.config.sidebar_width
             || fonts;
         let sync = prev.sync != self.config.sync;
         let agent = prev.agent != self.config.agent || prev.agent_follow_edits != self.config.agent_follow_edits;
@@ -795,5 +837,22 @@ mod tests {
                 persist: true,
             }]
         );
+    }
+
+    #[test]
+    fn sidebar_settings_default_round_trip_and_clamp() {
+        let cfg = AppConfig::from_json_str("{}").unwrap();
+        assert!(!cfg.sidebar_open);
+        assert_eq!(cfg.sidebar_width, 0);
+        assert_eq!(cfg.effective_sidebar_width(1.0, 1200.0), 240.0);
+        assert_eq!(cfg.effective_sidebar_width(1.0, 500.0), 200.0);
+
+        let custom = AppConfig { sidebar_open: true, sidebar_width: 500, ..AppConfig::default() };
+        let reloaded = AppConfig::from_json_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert!(reloaded.sidebar_open);
+        assert_eq!(reloaded.sidebar_width, 500);
+        assert_eq!(reloaded.effective_sidebar_width(1.0, 1200.0), 380.0);
+        assert_eq!(reloaded.effective_sidebar_width(1.5, 2000.0), 570.0);
+        assert_eq!(clamp_sidebar_width(100.0, 1.0, 1200.0), 180.0);
     }
 }

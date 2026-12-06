@@ -575,7 +575,7 @@ impl NodePage {
             if w > 0. {
                 w
             } else {
-                f32::from(window.viewport_size().width)
+                self.pane_width(window, cx)
             }
         });
         let max_width = self.config.read(cx).config().content_width.max_px();

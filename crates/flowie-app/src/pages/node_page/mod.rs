@@ -174,6 +174,8 @@ pub struct NodePage {
     pub reading_mode: bool,
     pub ephemeral: bool,
     pub root_title: Option<gpui::SharedString>,
+    /// Live sidebar width override during drag resize (in scaled pixels).
+    pub sidebar_inset_override: Option<f32>,
     /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
     history_seen: u64,
     /// Bumped whenever `rows` is rebuilt (`refresh`), for caches derived from it.
@@ -325,6 +327,7 @@ impl NodePage {
             reading_mode: false,
             ephemeral: false,
             root_title: None,
+            sidebar_inset_override: None,
             history_seen: 0,
             rows_gen: 0,
             targets_cache: Default::default(),

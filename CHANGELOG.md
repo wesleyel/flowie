@@ -20,6 +20,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Expand search results inline**: search hits and context ancestors with children show a disclosure chevron so you can inspect sub-bullets in place without changing your saved fold state.
 - **Templates in `/` menu**: mark any bullet or subtree as a template from its context menu or the Outline menu, then insert a fresh copy via `/` with automatic `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, and `{{weekday}}` expansion.
 - **Embedded queries with `{{query …}}`**: write a bullet whose text is `{{query …}}` (or insert via `/query`) to render live search results inline with direct to-do checkboxes and one-click navigation.
+- **Outline sidebar with ⌘\\** (Ctrl+\\ on Windows and Linux): toggles a resizable tree sidebar ordered from Home showing starred pages and parent bullets for spatial navigation without changing outline fold state.
 
 ### Changed
 

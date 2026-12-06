@@ -546,6 +546,7 @@
       "content_width": "Switch Content Width",
       "typewriter_mode": "Typewriter Mode",
       "reading_mode": "Reading Mode",
+      "sidebar": "Show Sidebar",
       "scroll_top": "Scroll to Top",
       "scroll_bottom": "Scroll to Bottom"
     }
@@ -642,6 +643,7 @@
     "star": "Star page",
     "today": "Today's journal",
     "calendar": "Calendar",
+    "sidebar": "Toggle sidebar",
     "find": "Search",
     "next-match": "Next match",
     "prev-match": "Previous match",
@@ -828,5 +830,9 @@
   },
   "command": {
     "script_disabled": "Scripting is disabled in this version"
+  },
+  "sidebar": {
+    "starred": "Starred",
+    "outline": "Outline"
   }
 }

@@ -943,8 +943,26 @@ impl NodePage {
         (ix..self.display.len()).find(|&i| !self.display[i].leaving).map(|i| self.display[i].row.id)
     }
 
-    pub(super) fn content_width(&self, window: &Window, cx: &App) -> f32 {
+    pub(super) fn pane_width(&self, window: &Window, cx: &App) -> f32 {
         let win = f32::from(window.viewport_size().width);
-        self.config.read(cx).config().content_width.max_px().map_or(win, |max| win.min(max))
+        if self.ephemeral {
+            return win;
+        }
+        let sidebar = if let Some(w) = self.sidebar_inset_override {
+            w
+        } else {
+            let cfg = self.config.read(cx).config();
+            if cfg.sidebar_open {
+                cfg.effective_sidebar_width(cx.theme().ui_scale, win)
+            } else {
+                0.0
+            }
+        };
+        (win - sidebar).max(160.)
+    }
+
+    pub(super) fn content_width(&self, window: &Window, cx: &App) -> f32 {
+        let pane = self.pane_width(window, cx);
+        self.config.read(cx).config().content_width.max_px().map_or(pane, |max| pane.min(max))
     }
 }

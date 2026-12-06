@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use flowie_core::{NodeId, Tree, ROOT};
-use gpui::{div, prelude::*, App, Context, Entity, EventEmitter, Render, Subscription, Window};
+use gpui::{div, prelude::*, App, Context, Entity, EventEmitter, MouseButton, MouseMoveEvent, MouseUpEvent, Render, Subscription, Window};
 
 use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
-use crate::config::ConfigStore;
+use crate::config::{ConfigEvent, ConfigStore};
 use crate::pages::node_page::navigation::PageScroll;
 use crate::pages::node_page::NodePage;
 use crate::pages::settings::SettingsPage;
@@ -15,8 +15,9 @@ use crate::pages::trash::TrashPage;
 use crate::pages::whats_new::WhatsNewPage;
 use crate::pages::{Page, PageEvent, PageKeyContext, PageRoute, PageSlot, PageViewState};
 use crate::services::file_service::FileService;
-use crate::services::session::DocumentSession;
-use crate::ui::theme::{set_active_theme, Theme, ThemeRegistry};
+use crate::services::session::{DocumentSession, SessionEvent};
+use crate::shell::outline_sidebar::OutlineSidebar;
+use crate::ui::theme::{set_active_theme, ActiveTheme, Theme, ThemeRegistry};
 
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
@@ -95,12 +96,15 @@ pub struct PageHost {
     config: Entity<ConfigStore>,
     file_service: Entity<FileService>,
     pub node_page: Entity<NodePage>,
+    pub(crate) sidebar: OutlineSidebar,
     active: Box<dyn PageSlot>,
     history: PageHistory,
     tray_available: bool,
     new_after_version: Option<String>,
     pending_restore: Option<PendingRestore>,
     _node_sub: Subscription,
+    _config_sub: Subscription,
+    _session_sub: Subscription,
     aux_sub: Option<Subscription>,
 }
 
@@ -123,18 +127,42 @@ impl PageHost {
             let _ = host_weak;
             this.handle_page_event(ev, cx);
         });
+        let config_sub = cx.subscribe(&config, |this, _, ev: &ConfigEvent, cx| {
+            if matches!(ev, ConfigEvent::Changed { .. } | ConfigEvent::ReloadedFromDisk) {
+                if !this.config.read(cx).config().sidebar_open {
+                    this.sidebar.cancel_resize();
+                    this.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+                }
+                cx.notify();
+            }
+        });
+        let session_sub = cx.subscribe(&session, |this, _, ev: &SessionEvent, cx| match ev {
+            SessionEvent::WorkspaceReset => {
+                this.sidebar.clear_expanded();
+                cx.notify();
+            }
+            SessionEvent::TreeChanged { .. } | SessionEvent::HistoryApplied { .. } | SessionEvent::DisplayPrefChanged => {
+                cx.notify();
+            }
+            _ => {}
+        });
+        let mut sidebar = OutlineSidebar::new();
+        sidebar.reveal_ancestors(&session.read(cx).ws.tree, initial_zoom);
         let active: Box<dyn PageSlot> = Box::new(node_page.clone());
         Self {
             session,
             config,
             file_service,
             node_page,
+            sidebar,
             active,
             history: PageHistory::default(),
             tray_available,
             new_after_version,
             pending_restore: None,
             _node_sub: node_sub,
+            _config_sub: config_sub,
+            _session_sub: session_sub,
             aux_sub: None,
         }
     }
@@ -169,6 +197,31 @@ impl PageHost {
 
     pub fn is_node_active(&self, cx: &App) -> bool {
         matches!(self.active.route(cx), PageRoute::Node(_))
+    }
+
+    pub(crate) fn toggle_sidebar_node(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        self.sidebar.toggle_expanded(id);
+        cx.notify();
+    }
+
+    pub(crate) fn start_sidebar_resize(&mut self, start_x: f32, start_width_px: f32, cx: &mut Context<Self>) {
+        self.sidebar.begin_resize(start_x, start_width_px);
+        self.node_page.update(cx, |np, _| np.sidebar_inset_override = Some(start_width_px));
+        cx.notify();
+    }
+
+    pub(crate) fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.cancel_resize();
+        self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+        self.config.update(cx, |store, cx| store.set_sidebar_width(0, cx));
+        cx.notify();
+    }
+
+    fn finish_sidebar_resize(&mut self, ui_scale: f32, cx: &mut Context<Self>) {
+        let Some(unscaled) = self.sidebar.finish_resize(ui_scale) else { return };
+        self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+        self.config.update(cx, |store, cx| store.set_sidebar_width(unscaled, cx));
+        cx.notify();
     }
 
     pub fn can_back(&self) -> bool {
@@ -362,6 +415,7 @@ impl PageHost {
 
         match route {
             PageRoute::Node(id) => {
+                self.sidebar.reveal_ancestors(&self.session.read(cx).ws.tree, id);
                 self.active = Box::new(self.node_page.clone());
                 if let Some(w) = window {
                     if let Some(st) = restore_state {
@@ -383,12 +437,16 @@ impl PageHost {
                 }
             }
             PageRoute::Trash => {
+                self.sidebar.cancel_resize();
+                self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
                 let trash = cx.new(|cx| TrashPage::new(self.session.clone(), self.config.clone(), cx));
                 self.aux_sub = Some(cx.subscribe(&trash, |this, _, ev: &PageEvent, cx| this.handle_page_event(ev, cx)));
                 self.active = Box::new(trash);
                 self.finish_activation(restore_state, window, cx);
             }
             PageRoute::WhatsNew => {
+                self.sidebar.cancel_resize();
+                self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
                 let after = self.new_after_version.clone();
                 let wn = cx.new(|cx| WhatsNewPage::new(self.config.clone(), after, cx));
                 self.aux_sub = Some(cx.subscribe(&wn, |this, _, ev: &PageEvent, cx| this.handle_page_event(ev, cx)));
@@ -396,6 +454,8 @@ impl PageHost {
                 self.finish_activation(restore_state, window, cx);
             }
             PageRoute::Settings(tab) => {
+                self.sidebar.cancel_resize();
+                self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
                 let effective_tab = restore_state.as_ref().and_then(|s| s.settings_tab).unwrap_or(tab);
                 let settings = cx.new(|cx| {
                     SettingsPage::new(
@@ -484,17 +544,57 @@ impl Render for PageHost {
         let scoped = self.resolve_theme(base, cx);
         set_active_theme(scoped, cx);
 
+        let show_sidebar = self.is_node_active(cx) && self.config.read(cx).config().sidebar_open;
+        let zoom = self.current_zoom(cx);
+        let sidebar = show_sidebar.then(|| self.sidebar.render(&self.session, &self.config, zoom, window, cx));
         let header = self.active.render_header(self.can_back(), self.can_forward(), window, cx);
         let body = self.active.render_body();
+        let main_pane = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body));
+
         div()
             .flex_1()
             .min_h_0()
             .flex()
-            .flex_col()
+            .flex_row()
             .bg(scoped.colors.bg)
             .text_color(scoped.colors.text)
-            .child(header)
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if !this.sidebar.is_resizing() {
+                    return;
+                }
+                let k = cx.theme().ui_scale;
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    let win_w = f32::from(window.viewport_size().width);
+                    if let Some(w) = this.sidebar.update_resize(f32::from(ev.position.x), k, win_w) {
+                        this.node_page.update(cx, |np, cx| {
+                            np.sidebar_inset_override = Some(w);
+                            np.heights.invalidate();
+                            cx.notify();
+                        });
+                        cx.notify();
+                    }
+                } else {
+                    this.finish_sidebar_resize(k, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.sidebar.is_resizing() {
+                        let k = cx.theme().ui_scale;
+                        this.finish_sidebar_resize(k, cx);
+                    }
+                }),
+            )
+            .children(sidebar)
+            .child(main_pane)
     }
 }
 
@@ -562,5 +662,69 @@ mod tests {
         assert_eq!(resolve_node_target(&tree, child), parent);
         tree.trash(parent);
         assert_eq!(resolve_node_target(&tree, child), ROOT);
+    }
+
+    #[gpui::test]
+    fn outline_sidebar_scopes_to_node_route_and_preserves_local_expansion(cx: &mut gpui::TestAppContext) {
+        use crate::config::AppConfig;
+        use crate::platform;
+        use flowie_doc::Workspace;
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+
+        let mut tree = Tree::new();
+        let proj = tree.create_at(ROOT, 0, "Project");
+        let sub = tree.create_at(proj, 0, "Sub");
+        let deep = tree.create_at(sub, 0, "Deep");
+        let _leaf = tree.create_at(deep, 0, "Leaf");
+        tree.set_collapsed(proj, true);
+
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = true;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let file_service = cx.new(|cx| FileService::new(std::path::PathBuf::from("/tmp/settings.json"), None, config.clone(), rx, cx));
+
+        let (host, vcx) =
+            cx.add_window_view(|_, cx| PageHost::new(session.clone(), config.clone(), file_service, ROOT, HashMap::new(), false, None, cx));
+        vcx.run_until_parked();
+
+        // Starts on Home with default 1-level expansion (`proj` visible, not expanded yet).
+        host.read_with(vcx, |h, cx| {
+            assert!(h.is_node_active(cx));
+            assert!(!h.sidebar.is_expanded(proj));
+        });
+
+        // Navigating to a deep page auto-expands ancestors locally without touching `node.collapsed`.
+        host.update(vcx, |h, cx| h.navigate(PageRoute::Node(deep), None, cx));
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert!(h.sidebar.is_expanded(proj));
+            assert!(h.sidebar.is_expanded(sub));
+            assert!(h.session.read(cx).ws.tree.node(proj).collapsed);
+        });
+
+        // Navigating to auxiliary pages leaves node route (no double sidebar) and keeps expansion intact.
+        for aux in [PageRoute::Settings(crate::commands::SettingsTabId::General), PageRoute::Trash, PageRoute::WhatsNew] {
+            host.update(vcx, |h, cx| h.navigate(aux, None, cx));
+            vcx.run_until_parked();
+            host.read_with(vcx, |h, cx| {
+                assert!(!h.is_node_active(cx));
+                assert!(h.sidebar.is_expanded(proj));
+            });
+        }
+
+        // Returning to Node restores sidebar with expansion state intact.
+        host.update(vcx, |h, cx| h.navigate(PageRoute::Node(ROOT), None, cx));
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert!(h.is_node_active(cx));
+            assert!(h.sidebar.is_expanded(proj));
+            assert!(h.sidebar.is_expanded(sub));
+        });
     }
 }

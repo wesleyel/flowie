@@ -178,6 +178,25 @@ pub(super) fn register(reg: &mut CommandRegistry) {
     });
 
     reg.register(CommandSpec {
+        id: CommandId::new("nav.toggle_sidebar"),
+        category: CommandCategory::Navigation,
+        capability: ui_cap,
+        undo: CommandUndoPolicy::None,
+        title_key: "menu.outline.sidebar",
+        default_when: Some("Outline"),
+        icon: Some("panel-left"),
+        evaluate: |host, _, cx| CommandState {
+            enabled: host.route_kind() == ActiveRouteKind::Node,
+            checked: host.config().read(cx).config().sidebar_open,
+            label_override: None,
+        },
+        run: |host, _, _, cx| {
+            let open = host.config().update(cx, |store, cx| store.toggle_sidebar(cx));
+            Ok(CommandOutput::Bool(open))
+        },
+    });
+
+    reg.register(CommandSpec {
         id: CommandId::new("nav.trash"),
         category: CommandCategory::Navigation,
         capability: nav_cap,

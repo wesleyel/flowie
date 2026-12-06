@@ -104,10 +104,11 @@ impl NodePage {
                 cx,
             ));
         }
-        let cfg = self.config.read(cx).config();
-        let max_width = cfg.content_width.max_px();
-        let typewriter = cfg.typewriter_mode;
-        let side_pad = crate::pages::header_side_pad(max_width, window);
+        let (max_width, typewriter) = {
+            let cfg = self.config.read(cx).config();
+            (cfg.content_width.max_px(), cfg.typewriter_mode)
+        };
+        let side_pad = crate::pages::header_side_pad_for(max_width, self.pane_width(window, cx));
         let min_h = footer_min_height(f32::from(window.viewport_size().height), self.display.is_empty(), typewriter);
         div()
             .id("footer")

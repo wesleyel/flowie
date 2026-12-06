@@ -278,8 +278,11 @@ pub fn in_content_column(max_width_px: Option<f32>, item: AnyElement) -> AnyElem
 }
 
 pub fn header_side_pad(max_width: Option<f32>, window: &Window) -> f32 {
-    let viewport_w = f32::from(window.viewport_size().width);
-    let outer_gap = max_width.map_or(0., |max| ((viewport_w - max) * 0.5).max(0.));
+    header_side_pad_for(max_width, f32::from(window.viewport_size().width))
+}
+
+pub fn header_side_pad_for(max_width: Option<f32>, available_w: f32) -> f32 {
+    let outer_gap = max_width.map_or(0., |max| ((available_w - max) * 0.5).max(0.));
     (16.0 - outer_gap).max(0.)
 }
 

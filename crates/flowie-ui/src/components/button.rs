@@ -186,6 +186,7 @@ pub struct IconButton {
     icon: &'static str,
     size: ControlSize,
     color: Option<Hsla>,
+    active: bool,
     disabled: bool,
     style: StyleRefinement,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
@@ -200,6 +201,7 @@ impl IconButton {
             icon,
             size: ControlSize::Medium,
             color: None,
+            active: false,
             disabled: false,
             style: StyleRefinement::default(),
             on_click: None,
@@ -219,6 +221,11 @@ impl IconButton {
 
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
         self
     }
 
@@ -247,17 +254,37 @@ impl Styled for IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let color = if self.disabled { theme.colors.faint } else { self.color.unwrap_or(theme.colors.muted) };
+        let color = if self.disabled {
+            theme.colors.faint
+        } else if let Some(c) = self.color {
+            c
+        } else if self.active {
+            theme.colors.accent
+        } else {
+            theme.colors.muted
+        };
 
-        let mut base = h_flex()
-            .id(self.id)
-            .flex_none()
-            .size(theme.control.height(self.size))
-            .justify_center()
-            .rounded(theme.radius.md)
-            .when(!self.disabled, |d| d.cursor_pointer().hover(|s| s.bg(theme.colors.hover)).active(|s| s.bg(theme.colors.pressed)))
-            .when(self.disabled, |d| d.cursor_default())
-            .child(icon(self.icon, f32::from(theme.control.icon(self.size)), color));
+        let mut base =
+            h_flex()
+                .id(self.id)
+                .flex_none()
+                .size(theme.control.height(self.size))
+                .justify_center()
+                .rounded(theme.radius.md)
+                .when(self.active && !self.disabled, |d| d.bg(theme.colors.row_selected))
+                .when(!self.disabled, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| {
+                            if self.active {
+                                s.bg(theme.colors.row_selected.blend(theme.colors.hover))
+                            } else {
+                                s.bg(theme.colors.hover)
+                            }
+                        })
+                        .active(|s| s.bg(theme.colors.pressed))
+                })
+                .when(self.disabled, |d| d.cursor_default())
+                .child(icon(self.icon, f32::from(theme.control.icon(self.size)), color));
 
         base.style().refine(&self.style);
 

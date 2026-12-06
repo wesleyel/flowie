@@ -60,6 +60,7 @@
       - [ ] 按 {{key:redo}} 重做被撤销的操作
     - ## 页面与缩放 {{#zoom}} {{collapsed}}
       - [ ] 按 {{key:zoom-in}} 进入光标所在的条目，{{key:home-page}} 回到主页
+      - [ ] 按 {{key:sidebar}}（或点击左上角侧栏按钮）打开大纲侧栏浏览页面
       - [ ] 用鼠标的后退 / 前进键或 {{key:page-back}} / {{key:page-forward}} 在访问过的页面间切换
       - [ ] 按 {{key:level-1}} – {{key:level-4}} 只显示 1–4 层，{{key:expand-all}} 全部展开
       - 向下滚动时，页面标题会收进顶栏，路径显示你正在看的位置

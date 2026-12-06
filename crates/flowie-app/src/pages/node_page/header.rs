@@ -281,8 +281,18 @@ impl NodePage {
             .when(search_open > 0., |d| d.child(div().w(px(6. * search_open))))
             .child(self.render_search(search_open, window, cx));
 
+        let sidebar_open = !ephemeral && self.config.read(cx).config().sidebar_open;
+        let sidebar_toggle = (!ephemeral).then(|| {
+            IconButton::tool("sidebar-toggle", "panel-left").active(sidebar_open).on_click(cx.listener(|this, _, _, cx| {
+                this.config.update(cx, |store, cx| {
+                    store.toggle_sidebar(cx);
+                });
+            }))
+        });
+
         let max_width = self.config.read(cx).config().content_width.max_px();
-        let side_pad = crate::pages::header_side_pad(max_width, window);
+        let pane_w = self.pane_width(window, cx);
+        let side_pad = crate::pages::header_side_pad_for(max_width, pane_w);
         let left_pad = if self.root_title.is_none() { PAD_X } else { side_pad };
         let path_width = {
             const TOOL: f32 = 28.;
@@ -311,7 +321,8 @@ impl NodePage {
             }
             widths.push(SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * search_open);
             let tools_w: f32 = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
-            self.content_width(window, cx) - left_pad - side_pad - 12. - tools_w
+            let left_tool_w = if !ephemeral { TOOL + GAP } else { 0. };
+            self.content_width(window, cx) - left_pad - side_pad - 12. - tools_w - left_tool_w
         };
 
         let bar = div()
@@ -323,7 +334,16 @@ impl NodePage {
             .pt(px(10.))
             .pb(px(6.))
             .gap_3()
-            .child(div().flex_1().min_w_0().child(self.render_header_path(collapse, path_width, window, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children(sidebar_toggle)
+                    .child(div().flex_1().min_w_0().child(self.render_header_path(collapse, path_width, window, cx))),
+            )
             .child(tools.flex_none())
             .into_any_element();
         in_content_column(max_width, bar)
@@ -332,7 +352,7 @@ impl NodePage {
     pub(super) fn render_page_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let max_width = self.config.read(cx).config().content_width.max_px();
-        let side_pad = crate::pages::header_side_pad(max_width, window);
+        let side_pad = crate::pages::header_side_pad_for(max_width, self.pane_width(window, cx));
         let title = self.render_title(window, cx).or_else(|| {
             self.root_title
                 .as_ref()
@@ -480,7 +500,7 @@ impl NodePage {
         let references = self.render_reference_count(id, cx);
         let note = has_note.then(|| self.render_text(id, true, window, cx));
         let max_width = self.config.read(cx).config().content_width.max_px();
-        let side_pad = crate::pages::header_side_pad(max_width, window);
+        let side_pad = crate::pages::header_side_pad_for(max_width, self.pane_width(window, cx));
         Some(
             div()
                 .px(px(side_pad))

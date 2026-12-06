@@ -173,6 +173,7 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     b!("star", "navigation", primary "shift-s", O, || BindingTarget::simple("nav.star")),
     b!("today", "navigation", primary "shift-d", O, || BindingTarget::simple("nav.today")),
     b!("calendar", "navigation", primary "shift-c", O, || BindingTarget::simple("nav.calendar")),
+    b!("sidebar", "navigation", primary "\\", O, || BindingTarget::simple("nav.toggle_sidebar")),
     // Search
     b!("find", "search", primary "f", O, || BindingTarget::simple("search.find")),
     b!("next-match", "search", primary "g", O, || BindingTarget::simple("search.next_match")),
@@ -688,6 +689,7 @@ fn app_menus_for(os: Os) -> Vec<AppMenu> {
                 menu_item(t!("menu.outline.content_width"), Some("content-width"), || BindingTarget::simple("outline.content_width")),
                 menu_item(t!("menu.outline.typewriter_mode"), Some("typewriter-mode"), || BindingTarget::simple("outline.typewriter_mode")),
                 menu_item(t!("menu.outline.reading_mode"), Some("reading-mode"), || BindingTarget::simple("outline.reading_mode")),
+                menu_item(t!("menu.outline.sidebar"), Some("sidebar"), || BindingTarget::simple("nav.toggle_sidebar")),
             ],
         },
         AppMenu { name: t!("menu.help.title"), items: help_items },

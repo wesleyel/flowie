@@ -60,6 +60,7 @@
       - [ ] Press {{key:redo}} to redo what you undid
     - ## Pages and zooming {{#zoom}} {{collapsed}}
       - [ ] Press {{key:zoom-in}} to zoom into the bullet with the caret, {{key:home-page}} to go Home
+      - [ ] Press {{key:sidebar}} (or click the sidebar button at the top left) to browse pages in the outline sidebar
       - [ ] Use the mouse back / forward buttons or {{key:page-back}} / {{key:page-forward}} to step through pages you visited
       - [ ] Press {{key:level-1}} – {{key:level-4}} to show 1–4 levels, {{key:expand-all}} to expand everything
       - As you scroll down, the page title tucks into the top bar and the path shows where you are

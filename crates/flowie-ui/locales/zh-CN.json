@@ -513,6 +513,7 @@
       "content_width": "切换内容宽度",
       "typewriter_mode": "打字机模式",
       "reading_mode": "阅读模式",
+      "sidebar": "显示侧栏",
       "scroll_top": "滚动到顶部",
       "scroll_bottom": "滚动到底部"
     }
@@ -609,6 +610,7 @@
     "star": "收藏页面",
     "today": "今日日记",
     "calendar": "日历",
+    "sidebar": "显示 / 隐藏侧栏",
     "find": "搜索",
     "next-match": "下一个匹配",
     "prev-match": "上一个匹配",
@@ -768,5 +770,9 @@
   },
   "command": {
     "script_disabled": "此版本尚未启用脚本扩展"
+  },
+  "sidebar": {
+    "starred": "收藏",
+    "outline": "大纲"
   }
 }

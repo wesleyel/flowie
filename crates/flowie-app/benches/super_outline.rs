@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flowie_app::config::{AppConfig, ConfigStore};
+use flowie_app::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
 use flowie_app::pages::node_page::{NodePage, Target};
 use flowie_app::services::session::DocumentSession;
 use flowie_core::{images::ImageDir, store, BlockKind, Item, NodeId, Tree, ROOT};
@@ -145,6 +146,7 @@ impl Report {
 fn main() {
     let default_articles = if cfg!(debug_assertions) { 500 } else { 19_000 };
     let articles: usize = std::env::var("FLOWIE_BENCH_ARTICLES").ok().and_then(|s| s.parse().ok()).unwrap_or(default_articles);
+    assert!(articles > 0, "FLOWIE_BENCH_ARTICLES must be positive");
     let mut r = Report(Vec::new());
     r.note("articles / expected nodes", format!("{articles} / {}", 1 + articles * 13));
 
@@ -299,6 +301,26 @@ fn main() {
     });
     r.step("expand Wikipedia: render (sync_heights + List)", || draw_frame(&mut cx));
 
+    // The page-wide commands change the saved fold state of every branch, including hidden ones.
+    for (name, levels) in [("collapse all", 1), ("expand all", usize::MAX)] {
+        let first_draw = r.step(&format!("{name}: show_levels + render"), || {
+            let start = Instant::now();
+            let first_draw = cx
+                .update_window(window, |_, window, cx| {
+                    page.update(cx, |p, cx| p.show_levels(levels, cx));
+                    window.refresh();
+                    let _ = window.draw(cx);
+                    start.elapsed()
+                })
+                .unwrap();
+            draw_frame(&mut cx);
+            first_draw
+        });
+        r.note(&format!("  {name}: through first draw"), format!("{:.1} ms", first_draw.as_secs_f64() * 1e3));
+        let expected = if levels == 1 { 1 } else { 1 + articles * 13 };
+        assert_eq!(page.read_with(&cx, |p, _| p.rows.len()), expected);
+    }
+
     // 4. Search (Problem 2): Ctrl+F incremental typing + Ctrl+P quick_find.
     for q in ["l", "li", "另外", "w", "wh", "whale"] {
         r.step(&format!("Ctrl+F set_query(\"{q}\") only"), || {
@@ -309,9 +331,23 @@ fn main() {
     let matched_hits = page.read_with(&cx, |p, _| p.rows.len());
     r.note("  Ctrl+F hits for \"whale\"", matched_hits.to_string());
 
+    let (modal, vcx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session.clone(), window, cx));
     for q in ["另", "另外", "wh", "whale"] {
-        r.step(&format!("Ctrl+P quick_find(\"{q}\", limit=40)"), || {
-            session.read_with(&cx, |s, _| find::quick_find(&s.ws.tree, q, 40, &[]));
+        let expected = r.step(&format!("Ctrl+P quick_find(\"{q}\", limit=40)"), || {
+            session.read_with(vcx, |s, _| find::quick_find(&s.ws.tree, q, 40, &[]))
+        });
+        r.step(&format!("Ctrl+P input(\"{q}\")"), || modal.update(vcx, |m, cx| m.set_query(q.to_owned(), cx)));
+        r.step(&format!("Ctrl+P results(\"{q}\")"), || vcx.run_until_parked());
+        modal.read_with(vcx, |m, _| {
+            let nodes: Vec<_> = m
+                .entries
+                .iter()
+                .filter_map(|e| match e.choice {
+                    PaletteChoice::Node(id) => Some(id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(nodes, expected);
         });
     }
 
@@ -366,7 +402,10 @@ fn main() {
     });
     r.step("delete node: render (sync_heights + List)", || draw_frame(&mut cx));
 
-    let targets: Vec<NodeId> = session.read_with(&cx, |s, _| s.ws.tree.children(wiki_id)[100..105].to_vec());
+    let targets = session.read_with(&cx, |s, _| {
+        let children = s.ws.tree.children(wiki_id);
+        children.iter().skip(100.min(children.len().saturating_sub(5))).take(5).copied().collect::<Vec<_>>()
+    });
     r.step("5 consecutive deletes + renders", || {
         for id in targets {
             page.update(&mut cx, |p, cx| {

@@ -40,12 +40,12 @@ impl NodePage {
         let theme = cx.theme();
         let note = matches!(target, Target::Note(_));
         let spacing = self.config.read(cx).config().line_spacing;
-        let (kind, raw, completed) = {
+        let (revision, kind, raw, completed) = {
             let s = self.session.read(cx);
             let kind = s.ws.tree.node(id).kind;
             let node = s.ws.tree.node(s.ws.tree.source(id));
             let raw = if note { node.note.clone() } else { node.text.clone() };
-            (kind, raw, node.completed)
+            (s.ws.tree.revision(), kind, raw, node.completed)
         };
         let (mut font, mut color) = self.base_style(window, completed, cx);
         let heading = !note && matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
@@ -68,6 +68,9 @@ impl NodePage {
 
         if let Some(sel) = editing_sel {
             let rich::EditView { text, runs, map, formulas } = rich::build_edit(&raw, &sel, &style);
+            if let Some(e) = self.edit.as_mut() {
+                e.cached_map = Some((revision, sel, code, map.clone()));
+            }
             let editor = self.editor_element(text, runs, map, theme.colors.caret, theme.colors.selection, cx);
             let preview = (!formulas.is_empty()).then(|| {
                 div()
@@ -88,12 +91,11 @@ impl NodePage {
             return self.editor_mouse(cx).child(editor).children(preview).into_any_element();
         }
 
-        let pieces = rich::build(&raw, false, &style);
-        let has_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
-        let raw_len = raw.len();
         // Clicks map through the same folded view the editor opens with, so a
         // point lands where it would on an already-edited row.
-        let folded = std::rc::Rc::new(EditMap::folded(&raw, code));
+        let (pieces, folded) = rich::build_display(&raw, &style);
+        let has_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
+        let raw_len = raw.len();
 
         if !has_math {
             let Some(Piece::Text { text, runs, clicks, .. }) = pieces.into_iter().next() else {
@@ -147,6 +149,8 @@ impl NodePage {
                 .child(styled)
                 .into_any_element();
         }
+
+        let folded = std::rc::Rc::new(folded);
 
         let fs = px(font_size);
         let line_h_px = px(line_h);
@@ -580,17 +584,23 @@ impl EntityInputHandler for NodePage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        self.edit.as_ref()?.layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16, cx);
-        let map = self.edit_map(cx);
+        let (start_disp, end_disp) = {
+            let map = self.ensure_edit_map(cx);
+            (map.to_display(range.start), map.to_display(range.end))
+        };
         let layout = self.edit.as_ref()?.layout.as_ref()?;
         let lh = layout.line_height();
-        let start = layout.position_for_index(map.to_display(range.start)).unwrap_or(element_bounds.origin);
-        let end = layout.position_for_index(map.to_display(range.end)).unwrap_or(start);
+        let start = layout.position_for_index(start_disp).unwrap_or(element_bounds.origin);
+        let end = layout.position_for_index(end_disp).unwrap_or(start);
         let right = if (end.y - start.y).abs() < px(1.) { end.x } else { start.x + px(1.) };
         Some(Bounds::from_corners(start, point(right.max(start.x + px(1.)), start.y + lh)))
     }
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        self.edit.as_ref()?.layout.as_ref()?;
+        let _ = self.ensure_edit_map(cx);
         let ix = self.char_index_for_point(p, cx)?;
         Some(to_utf16(&self.edit_text(cx), ix))
     }

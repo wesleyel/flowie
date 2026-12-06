@@ -31,18 +31,49 @@ impl NodePage {
         self.session.read(cx).ws.tree.get(id).map(|node| node.kind)
     }
 
-    pub fn edit_map(&self, cx: &App) -> EditMap {
-        let Some(e) = self.edit.as_ref() else {
-            return EditMap::folded("", true);
+    fn edit_state<'a>(&self, s: &'a crate::services::session::DocumentSession, target: Target) -> (u64, bool, &'a str) {
+        let code = match target {
+            Target::Text(id) => s.ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Code),
+            Target::Note(_) => false,
         };
-        let code = {
+        let raw = match target {
+            Target::Text(id) => s.ws.tree.get(s.ws.tree.source(id)).map_or("", |n| n.text.as_str()),
+            Target::Note(id) => s.ws.tree.get(s.ws.tree.source(id)).map_or("", |n| n.note.as_str()),
+        };
+        (s.ws.tree.revision(), code, raw)
+    }
+
+    pub fn edit_map(&self, cx: &App) -> std::borrow::Cow<'_, EditMap> {
+        let Some(e) = self.edit.as_ref() else {
+            return std::borrow::Cow::Owned(EditMap::folded("", true));
+        };
+        let s = self.session.read(cx);
+        let (rev, code, raw) = self.edit_state(s, e.target);
+        if let Some((cached_rev, cached_sel, cached_code, map)) = &e.cached_map {
+            if *cached_rev == rev && *cached_sel == e.sel && *cached_code == code {
+                return std::borrow::Cow::Borrowed(map);
+            }
+        }
+        std::borrow::Cow::Owned(EditMap::for_selection(raw, code, &e.sel))
+    }
+
+    pub(super) fn ensure_edit_map(&mut self, cx: &App) -> &EditMap {
+        let target = self.edit.as_ref().expect("ensure_edit_map requires active edit").target;
+        let (rev, code, built) = {
             let s = self.session.read(cx);
-            match e.target {
-                Target::Text(id) => s.ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Code),
-                Target::Note(_) => false,
+            let (rev, code, raw) = self.edit_state(s, target);
+            let e = self.edit.as_ref().expect("checked above");
+            if e.cached_map.as_ref().is_some_and(|(r, sel, c, _)| *r == rev && *sel == e.sel && *c == code) {
+                (rev, code, None)
+            } else {
+                (rev, code, Some(EditMap::for_selection(raw, code, &e.sel)))
             }
         };
-        EditMap::for_selection(&self.edit_text(cx), code, &e.sel)
+        let e = self.edit.as_mut().expect("checked above");
+        if let Some(map) = built {
+            e.cached_map = Some((rev, e.sel.clone(), code, map));
+        }
+        &e.cached_map.as_ref().expect("filled above").3
     }
 
     /// Shift-Enter: a line break inside the bullet's text or its note. The page title stays
@@ -157,10 +188,12 @@ impl NodePage {
     }
 
     pub(super) fn move_caret(&mut self, offset: usize, select: bool, cx: &mut Context<Self>) {
+        if self.edit.is_none() {
+            return;
+        }
         let len = self.edit_text(cx).len();
-        let map = self.edit_map(cx);
-        let Some(e) = self.edit.as_ref() else { return };
-        let offset = map.snap(offset.min(len), offset >= e.caret());
+        let caret = self.edit.as_ref().expect("checked above").caret();
+        let offset = self.ensure_edit_map(cx).snap(offset.min(len), offset >= caret);
         let Some(e) = self.edit.as_mut() else { return };
         if select {
             let anchor = if e.reversed { e.sel.end } else { e.sel.start };
@@ -266,6 +299,7 @@ impl NodePage {
         }
         let caret = e.caret();
         if caret > 0 {
+            let _ = self.ensure_edit_map(cx);
             let start = self.prev_boundary(caret, cx);
             self.replace_edit_text(start..caret, "", false, cx);
             return;
@@ -309,6 +343,7 @@ impl NodePage {
         let caret = e.caret();
         let len = self.edit_text(cx).len();
         if caret < len {
+            let _ = self.ensure_edit_map(cx);
             let end = self.next_boundary(caret, cx);
             self.replace_edit_text(caret..end, "", false, cx);
             return;
@@ -330,10 +365,14 @@ impl NodePage {
     }
 
     pub fn delete_word_left(&mut self, cx: &mut Context<Self>) {
-        let Some(e) = self.edit.as_ref() else { return };
-        let caret = e.caret();
-        let start = if e.sel.is_empty() { self.prev_word(caret, cx) } else { e.sel.start };
-        let end = if e.sel.is_empty() { caret } else { e.sel.end };
+        let Some((caret, sel)) = self.edit.as_ref().map(|e| (e.caret(), e.sel.clone())) else { return };
+        let start = if sel.is_empty() {
+            let _ = self.ensure_edit_map(cx);
+            self.prev_word(caret, cx)
+        } else {
+            sel.start
+        };
+        let end = if sel.is_empty() { caret } else { sel.end };
         self.replace_edit_text(start..end, "", false, cx);
     }
 
@@ -376,6 +415,7 @@ impl NodePage {
             }
             return;
         }
+        let _ = self.ensure_edit_map(cx);
         let to = self.prev_boundary(caret, cx);
         self.move_caret(to, false, cx);
     }
@@ -396,48 +436,55 @@ impl NodePage {
             }
             return;
         }
+        let _ = self.ensure_edit_map(cx);
         let to = self.next_boundary(caret, cx);
         self.move_caret(to, false, cx);
     }
 
     pub fn word_left(&mut self, cx: &mut Context<Self>) {
-        if let Some(e) = &self.edit {
-            let to = self.prev_word(e.caret(), cx);
+        if let Some(caret) = self.edit.as_ref().map(Edit::caret) {
+            let _ = self.ensure_edit_map(cx);
+            let to = self.prev_word(caret, cx);
             self.move_caret(to, false, cx);
         }
     }
 
     pub fn word_right(&mut self, cx: &mut Context<Self>) {
-        if let Some(e) = &self.edit {
-            let to = self.next_word(e.caret(), cx);
+        if let Some(caret) = self.edit.as_ref().map(Edit::caret) {
+            let _ = self.ensure_edit_map(cx);
+            let to = self.next_word(caret, cx);
             self.move_caret(to, false, cx);
         }
     }
 
     pub fn select_left(&mut self, cx: &mut Context<Self>) {
-        if let Some(e) = &self.edit {
-            let to = self.prev_boundary(e.caret(), cx);
+        if let Some(caret) = self.edit.as_ref().map(Edit::caret) {
+            let _ = self.ensure_edit_map(cx);
+            let to = self.prev_boundary(caret, cx);
             self.move_caret(to, true, cx);
         }
     }
 
     pub fn select_right(&mut self, cx: &mut Context<Self>) {
-        if let Some(e) = &self.edit {
-            let to = self.next_boundary(e.caret(), cx);
+        if let Some(caret) = self.edit.as_ref().map(Edit::caret) {
+            let _ = self.ensure_edit_map(cx);
+            let to = self.next_boundary(caret, cx);
             self.move_caret(to, true, cx);
         }
     }
 
     pub fn select_word_left(&mut self, cx: &mut Context<Self>) {
-        if let Some(e) = &self.edit {
-            let to = self.prev_word(e.caret(), cx);
+        if let Some(caret) = self.edit.as_ref().map(Edit::caret) {
+            let _ = self.ensure_edit_map(cx);
+            let to = self.prev_word(caret, cx);
             self.move_caret(to, true, cx);
         }
     }
 
     pub fn select_word_right(&mut self, cx: &mut Context<Self>) {
-        if let Some(e) = &self.edit {
-            let to = self.next_word(e.caret(), cx);
+        if let Some(caret) = self.edit.as_ref().map(Edit::caret) {
+            let _ = self.ensure_edit_map(cx);
+            let to = self.next_word(caret, cx);
             self.move_caret(to, true, cx);
         }
     }
@@ -447,9 +494,9 @@ impl NodePage {
             let caret = e.caret();
             let layout = e.layout.clone();
             let bounds = e.bounds;
-            let map = self.edit_map(cx);
             let text = self.edit_text(cx);
-            let to = crate::text::editor::visual_line_edge(&text, caret, &map, layout.as_ref(), bounds, forward);
+            let map = self.ensure_edit_map(cx);
+            let to = crate::text::editor::visual_line_edge(&text, caret, map, layout.as_ref(), bounds, forward);
             self.move_caret(to, select, cx);
             return;
         }
@@ -493,10 +540,10 @@ impl NodePage {
         bounds: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(e) = self.edit.as_ref() else { return false };
-        let map = self.edit_map(cx);
+        let Some(caret) = self.edit.as_ref().map(Edit::caret) else { return false };
         let text = self.edit_text(cx);
-        let Some(to) = crate::text::editor::layout_move_y(&text, e.caret(), offset_y, &map, layout, bounds) else {
+        let map = self.ensure_edit_map(cx);
+        let Some(to) = crate::text::editor::layout_move_y(&text, caret, offset_y, map, layout, bounds) else {
             return false;
         };
         self.move_caret(to, select, cx);

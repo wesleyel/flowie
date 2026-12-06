@@ -1253,3 +1253,48 @@ fn inline_completion_caches_entries_across_render_move_and_confirm(cx: &mut Test
         assert!(entries.iter().any(|e| matches!(&e.exec, super::inline::InlineExec::LinkNewPage(name) if name == "firstnew")));
     });
 }
+
+#[gpui::test]
+fn edit_map_cache_seeds_on_render_and_invalidates_on_edit_or_kind_change(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let raw = "see **bold** and [docs](https://example.com) end";
+    let (zoomed, row) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
+        let row = s.ws.tree.create_at(zoomed, 0, raw);
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, row)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    page.update(cx, |p, cx| p.begin_edit(Target::Text(row), 0, false, cx));
+    cx.run_until_parked();
+
+    // Render seeded cached_map; edit_map borrows it directly without reparsing.
+    page.read_with(cx, |p, cx| {
+        assert!(p.edit.as_ref().and_then(|e| e.cached_map.as_ref()).is_some());
+        assert!(matches!(p.edit_map(cx), std::borrow::Cow::Borrowed(_)));
+    });
+
+    // Moving into **bold** changes sel and refreshes cached_map on the next render.
+    let bold_in = raw.find("bold").unwrap() + 1;
+    page.update(cx, |p, cx| p.move_caret(bold_in, false, cx));
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let map = p.edit_map(cx);
+        assert!(matches!(map, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(map.to_display(raw.len()), "see **bold** and docs end".len());
+    });
+
+    // Switching the row to Code invalidates the cached non-code map immediately, even before render.
+    session.update(cx, |s, cx| {
+        s.ws.tree.set_kind(row, flowie_core::BlockKind::Code);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    page.read_with(cx, |p, cx| {
+        let map = p.edit_map(cx);
+        assert_eq!(map.to_display(raw.len()), raw.len());
+    });
+}

@@ -372,7 +372,22 @@ impl EditMap {
 /// Build the pieces for `raw`. In `edit` mode the result is a single text
 /// piece covering every byte of `raw` except hidden syntax of internal links.
 pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
-    build_with(raw, edit, FoldMode::ExpandAll, style)
+    if !edit {
+        return build_display(raw, style).0;
+    }
+    build_with(raw, true, FoldMode::ExpandAll, style)
+}
+
+/// Build the display-mode pieces and folded `EditMap` for `raw` from one parse.
+pub fn build_display(raw: &str, style: &Style) -> (Vec<Piece>, EditMap) {
+    if style.code {
+        return (build_runs(raw, false, Vec::new(), &[], style), EditMap::new(raw, true));
+    }
+    let parsed = markup::parse_markup(raw);
+    let folding = Folding::new(&parsed.spans, FoldMode::FoldAll);
+    let pieces = build_runs(raw, false, parsed.runs, &folding.hidden, style);
+    let map = EditMap::from_folding(raw, folding);
+    (pieces, map)
 }
 
 /// The editor's view of a bullet being edited, built from one parse.
@@ -772,16 +787,23 @@ mod tests {
             code: false,
         };
         for raw in &raws {
-            let shown: String = build(raw, false, &style)
+            let (pieces, folded) = build_display(raw, &style);
+            let shown: String = pieces
                 .into_iter()
                 .map(|p| match p {
                     Piece::Text { text, .. } => text,
                     Piece::Math { .. } => panic!("no math here"),
                 })
                 .collect();
-            assert_eq!(EditMap::folded(raw, false).display_len(), shown.len(), "{raw:?}");
+            assert_eq!(folded.display_len(), shown.len(), "{raw:?}");
+            assert_eq!(EditMap::folded(raw, false).display_len(), folded.display_len(), "{raw:?}");
         }
         assert_eq!(markup::plain_text(&raws[0]).len(), EditMap::folded(&raws[0], false).display_len());
+
+        let code_style = Style { code: true, ..style };
+        let (code_pieces, code_map) = build_display("**raw** $x$", &code_style);
+        assert_eq!(code_pieces.len(), 1);
+        assert_eq!(code_map.display_len(), "**raw** $x$".len());
     }
 
     #[test]

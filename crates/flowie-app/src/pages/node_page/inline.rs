@@ -371,10 +371,11 @@ impl NodePage {
 
     pub fn render_inline(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let i = self.inline.clone()?;
-        let e = self.edit.as_ref()?;
-        let layout = e.layout.as_ref()?;
-        let text = self.edit_text(cx);
-        let pos = layout.position_for_index(self.edit_map(cx).to_display(i.start.min(text.len())))?;
+        self.edit.as_ref()?.layout.as_ref()?;
+        let text_len = self.edit_text(cx).len();
+        let disp = self.ensure_edit_map(cx).to_display(i.start.min(text_len));
+        let layout = self.edit.as_ref()?.layout.as_ref()?;
+        let pos = layout.position_for_index(disp)?;
         let lh = layout.line_height();
         let entries = self.cached_inline_entries(cx);
         if entries.is_empty() {

@@ -57,12 +57,22 @@ pub struct Edit {
     pub marked: Option<Range<usize>>,
     pub layout: Option<TextLayout>,
     pub bounds: Option<Bounds<Pixels>>,
+    pub cached_map: Option<(u64, Range<usize>, bool, crate::text::rich::EditMap)>,
     pub selecting_with_mouse: bool,
 }
 
 impl Edit {
     pub fn new(target: Target, offset: usize) -> Edit {
-        Edit { target, sel: offset..offset, reversed: false, marked: None, layout: None, bounds: None, selecting_with_mouse: false }
+        Edit {
+            target,
+            sel: offset..offset,
+            reversed: false,
+            marked: None,
+            layout: None,
+            bounds: None,
+            cached_map: None,
+            selecting_with_mouse: false,
+        }
     }
 
     pub fn caret(&self) -> usize {

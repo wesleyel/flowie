@@ -1,0 +1,184 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use gpui::{point, px, App, Bounds, FontStyle, FontWeight, GlyphId, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, Window};
+
+use crate::{
+    font_bytes, insert_bounded, katex_glyph_outline, katex_has_m_glyph, lock_unpoisoned, Color, DisplayItem, GlyphKey, GlyphLookup,
+    MathLayout, PathCommand, FONT_FILES,
+};
+
+/// Register the embedded KaTeX fonts with GPUI. Call once at startup.
+pub fn load_fonts(cx: &App) {
+    let fonts = FONT_FILES.iter().filter_map(|name| font_bytes(name)).collect::<Vec<_>>();
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        eprintln!("flowie-math: failed to load KaTeX fonts: {err}");
+    }
+}
+
+fn font_for(name: &str) -> gpui::Font {
+    let (family, style) = name.split_once('-').unwrap_or((name, "Regular"));
+    let mut font = match family {
+        // Delegate to GPUI's default system UI font so platform glyph fallback handles CJK/emoji on macOS, Windows, and Linux.
+        "CJK" | "Emoji" => gpui::Font::default(),
+        _ => gpui::font(SharedString::from(format!("KaTeX_{family}"))),
+    };
+    if style.contains("Bold") {
+        font.weight = FontWeight::BOLD;
+    }
+    if style.contains("Italic") {
+        font.style = FontStyle::Italic;
+    }
+    font
+}
+
+#[derive(Clone)]
+enum GlyphSource {
+    /// Rasterized by the platform text system through GPUI's glyph atlas (crisp, hinted).
+    Atlas(gpui::FontId, GlyphId),
+    /// Vector outline in em units (y down, origin on the baseline). Used for KaTeX faces
+    /// GPUI refuses to load (it skips fonts without an `m` glyph: AMS, Size1–4, …).
+    Outline(Arc<Vec<PathCommand>>),
+}
+
+type GlyphCache = Mutex<HashMap<GlyphKey, Option<GlyphSource>>>;
+
+fn glyph_cache() -> &'static GlyphCache {
+    static CACHE: OnceLock<GlyphCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn resolve_glyph(font: &str, char_code: u32, window: &Window) -> Option<GlyphSource> {
+    let lookup = (font, char_code);
+    if let Some(hit) = lock_unpoisoned(glyph_cache()).get(&lookup as &dyn GlyphLookup) {
+        return hit.clone();
+    }
+    let ch = char::from_u32(char_code);
+    let resolved = ch.and_then(|ch| {
+        if font_bytes(&format!("KaTeX_{font}.ttf")).is_some() && !katex_has_m_glyph(font) {
+            return katex_glyph_outline(font, char_code).map(GlyphSource::Outline);
+        }
+        let text: SharedString = ch.to_string().into();
+        let run = TextRun {
+            len: text.len(),
+            font: font_for(font),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window.text_system().shape_line(text, px(16.), &[run], None);
+        let run = line.runs.first()?;
+        let glyph = run.glyphs.first()?;
+        Some(GlyphSource::Atlas(run.font_id, glyph.id))
+    });
+    let mut cache = lock_unpoisoned(glyph_cache());
+    if let Some(hit) = cache.get(&lookup as &dyn GlyphLookup) {
+        return hit.clone();
+    }
+    insert_bounded(&mut cache, GlyphKey { font: font.into(), char_code }, resolved.clone());
+    resolved
+}
+
+fn paint_commands(commands: &[PathCommand], fill: bool, map: impl Fn(f64, f64) -> Point<Pixels>, color: Hsla, window: &mut Window) {
+    let mut builder = if fill { PathBuilder::fill() } else { PathBuilder::stroke(px(1.)) };
+    for cmd in commands {
+        match *cmd {
+            PathCommand::MoveTo { x, y } => builder.move_to(map(x, y)),
+            PathCommand::LineTo { x, y } => builder.line_to(map(x, y)),
+            PathCommand::QuadTo { x1, y1, x, y } => builder.curve_to(map(x, y), map(x1, y1)),
+            PathCommand::CubicTo { x1, y1, x2, y2, x, y } => builder.cubic_bezier_to(map(x, y), map(x1, y1), map(x2, y2)),
+            PathCommand::Close => builder.close(),
+        }
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn tint(c: &Color, fallback: Hsla) -> Hsla {
+    if c.r == 0.0 && c.g == 0.0 && c.b == 0.0 {
+        Hsla { a: fallback.a * c.a, ..fallback }
+    } else {
+        gpui::Rgba { r: c.r, g: c.g, b: c.b, a: c.a }.into()
+    }
+}
+
+/// Paint `layout` with its top-left at `origin`, at `font_size` px per em.
+/// Must be called during an element's paint phase.
+pub fn paint(layout: &MathLayout, origin: Point<Pixels>, font_size: Pixels, color: Hsla, window: &mut Window) {
+    let fs = f32::from(font_size);
+    let at = |x: f64, y: f64| point(origin.x + px(x as f32 * fs), origin.y + px(y as f32 * fs));
+    for item in layout.items() {
+        match item {
+            DisplayItem::GlyphPath { x, y, scale, font, char_code, color: c } => match resolve_glyph(font, *char_code, window) {
+                Some(GlyphSource::Atlas(font_id, glyph_id)) => {
+                    let _ = window.paint_glyph(at(*x, *y), font_id, glyph_id, px(fs * *scale as f32), tint(c, color));
+                }
+                Some(GlyphSource::Outline(cmds)) => {
+                    let (gx, gy, k) = (*x, *y, *scale);
+                    paint_commands(&cmds, true, |px_, py_| at(gx + px_ * k, gy + py_ * k), tint(c, color), window);
+                }
+                None => {}
+            },
+            DisplayItem::Line { x, y, width, thickness, color: c, .. } => {
+                // Keep rules at least one device pixel thick so fraction bars never vanish.
+                let min = 1.0 / window.scale_factor();
+                let h = (*thickness as f32 * fs).max(min);
+                let top = at(*x, *y) - point(px(0.), px(h / 2.));
+                window.paint_quad(gpui::fill(Bounds::new(top, gpui::size(px(*width as f32 * fs), px(h))), tint(c, color)));
+            }
+            DisplayItem::Rect { x, y, width, height, color: c } => {
+                window.paint_quad(gpui::fill(
+                    Bounds::new(at(*x, *y), gpui::size(px(*width as f32 * fs), px(*height as f32 * fs))),
+                    tint(c, color),
+                ));
+            }
+            DisplayItem::Path { x, y, commands, fill, color: c } => {
+                paint_commands(commands, *fill, |px_, py_| at(x + px_, y + py_), tint(c, color), window);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_for_katex_and_fallback_families() {
+        let regular = font_for("Main-Regular");
+        assert_eq!(regular.family.as_ref(), "KaTeX_Main");
+        assert_eq!(regular.weight, FontWeight::NORMAL);
+        assert_eq!(regular.style, FontStyle::Normal);
+
+        let bold = font_for("Main-Bold");
+        assert_eq!(bold.family.as_ref(), "KaTeX_Main");
+        assert_eq!(bold.weight, FontWeight::BOLD);
+        assert_eq!(bold.style, FontStyle::Normal);
+
+        let italic = font_for("Math-Italic");
+        assert_eq!(italic.family.as_ref(), "KaTeX_Math");
+        assert_eq!(italic.weight, FontWeight::NORMAL);
+        assert_eq!(italic.style, FontStyle::Italic);
+
+        let bold_italic = font_for("Main-BoldItalic");
+        assert_eq!(bold_italic.family.as_ref(), "KaTeX_Main");
+        assert_eq!(bold_italic.weight, FontWeight::BOLD);
+        assert_eq!(bold_italic.style, FontStyle::Italic);
+
+        let no_style = font_for("Main");
+        assert_eq!(no_style.family.as_ref(), "KaTeX_Main");
+        assert_eq!(no_style.weight, FontWeight::NORMAL);
+        assert_eq!(no_style.style, FontStyle::Normal);
+
+        let default_font = gpui::Font::default();
+        assert_eq!(font_for("CJK"), default_font);
+        assert_eq!(font_for("Emoji"), default_font);
+
+        let cjk_bold = font_for("CJK-Bold");
+        assert_eq!(cjk_bold.family, default_font.family);
+        assert_eq!(cjk_bold.weight, FontWeight::BOLD);
+        assert_eq!(cjk_bold.style, FontStyle::Normal);
+    }
+}

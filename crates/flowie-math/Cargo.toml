@@ -6,13 +6,21 @@ repository.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["gpui"]
+gpui = ["dep:gpui"]
+
 [dependencies]
-gpui.workspace = true
+gpui = { workspace = true, optional = true }
 ratex-parser.workspace = true
 ratex-layout.workspace = true
 ratex-types.workspace = true
 ratex-katex-fonts.workspace = true
 ttf-parser = "0.25"
+
+[[example]]
+name = "math_demo"
+required-features = ["gpui"]
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }

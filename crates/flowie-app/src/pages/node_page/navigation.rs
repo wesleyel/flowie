@@ -69,6 +69,13 @@ impl WheelScroll {
         let now = Instant::now();
         let dt = self.last_frame.map_or(1. / 60., |t| now.duration_since(t).as_secs_f32()).min(0.05);
         self.last_frame = Some(now);
+        self.step_dt(list, dt);
+    }
+
+    pub(super) fn step_dt(&mut self, list: &ListState, dt: f32) {
+        if !self.running() {
+            return;
+        }
         let mut step = self.pending * (1. - (-dt / Self::TAU).exp());
         if (self.pending - step).abs() < px(0.5) {
             step = self.pending;

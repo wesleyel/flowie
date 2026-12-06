@@ -387,3 +387,72 @@ impl Render for PaletteModal {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use flowie_core::{Tree, ROOT};
+    use flowie_doc::Workspace;
+    use gpui::{px, size, TestAppContext};
+
+    use super::*;
+
+    fn open_palette_with_starred(count: usize, cx: &mut TestAppContext) -> (Entity<PaletteModal>, &mut gpui::VisualTestContext) {
+        let mut tree = Tree::new();
+        for i in 0..count {
+            let n = tree.create_at(ROOT, i, &format!("item {i}"));
+            tree.set_star(n, format!("item {i}"));
+        }
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let (modal, vcx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session, window, cx));
+        vcx.simulate_resize(size(px(900.), px(800.)));
+        vcx.run_until_parked();
+        (modal, vcx)
+    }
+
+    #[gpui::test]
+    fn palette_arrow_keys_clamp_at_edges(cx: &mut TestAppContext) {
+        let (modal, cx) = open_palette_with_starred(25, cx);
+        let len = modal.read_with(cx, |m, _| m.entries.len());
+        assert_eq!(len, 26);
+
+        // At top (index 0): pressing up should stay at 0 rather than wrapping into the bottom void.
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        let sel_after_up = modal.read_with(cx, |m, _| m.selected);
+        assert_eq!(sel_after_up, 0, "BUG confirmed: pressing Up at index 0 wrapped to index {sel_after_up}");
+
+        // Move to the bottommost entry, then press down again.
+        modal.update(cx, |m, cx| {
+            m.selected = len - 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        let sel_after_down = modal.read_with(cx, |m, _| m.selected);
+        assert_eq!(sel_after_down, len - 1, "BUG confirmed: pressing Down at last index {} wrapped to index {sel_after_down}", len - 1);
+    }
+
+    #[gpui::test]
+    fn palette_overflow_list_is_scrollable_within_sheet_max_height(cx: &mut TestAppContext) {
+        let (modal, cx) = open_palette_with_starred(25, cx);
+
+        // Navigate down to the last row.
+        for _ in 0..25 {
+            cx.simulate_keystrokes("down");
+        }
+        cx.run_until_parked();
+
+        let (bounds, max_off, offset, selected, item_bounds) = modal.read_with(cx, |m, _| {
+            (m.scroll.bounds(), m.scroll.max_offset(), m.scroll.offset(), m.selected, m.scroll.bounds_for_item(m.selected))
+        });
+        assert!(
+            bounds.size.height <= px(470.) && max_off.y > px(0.),
+            "BUG confirmed: palette-list bounds grew to {:?} (exceeding Sheet max_h 470px) with max_offset={:?}, offset={:?}, selected={selected}, item_bounds={:?}",
+            bounds.size,
+            max_off,
+            offset,
+            item_bounds
+        );
+    }
+}

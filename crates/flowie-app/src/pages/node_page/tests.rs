@@ -367,3 +367,137 @@ fn double_click_beside_markup_selects_the_wrapped_word() {
     assert_eq!(word_range("{red}co{/}", 0), 5..7);
     assert_eq!(word_range("a +++ b", 3), 2..3);
 }
+
+#[gpui::test]
+fn pasting_multiline_code_into_code_block_stays_in_one_node(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_kind(h.a, flowie_core::BlockKind::Code);
+        s.ws.tree.set_text(h.a, "");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.edit(cx, Target::Text(h.a), 0..0);
+
+    let code = "fn main() {\n    println!(\"hello\");\n}\n";
+    let item = gpui::ClipboardItem::new_string(code.to_string());
+    h.page.update(cx, |p, cx| p.paste_clipboard_item(&item, cx));
+
+    h.session.read_with(cx, |s, _| {
+        assert_eq!(
+            s.ws.tree.children(h.zoomed),
+            &[h.a, h.b],
+            "BUG confirmed: pasting multiline code into a code block split it into {} nodes instead of keeping 1 code block node",
+            s.ws.tree.children(h.zoomed).len().saturating_sub(1)
+        );
+        assert_eq!(s.ws.tree.node(h.a).text, code.trim_end_matches('\n'));
+    });
+}
+
+#[gpui::test]
+fn wheel_scroll_near_bottom_of_large_outline_moves_same_distance_as_top(cx: &mut TestAppContext) {
+    use gpui::{div, list, prelude::*, px, size, ListAlignment, ListOffset, ListState};
+
+    struct ListView(ListState);
+    impl Render for ListView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(list(self.0.clone(), |_, _, _| div().h(px(60.)).into_any_element()).size_full())
+        }
+    }
+
+    let list_state = ListState::new(0, ListAlignment::Top, px(200.));
+    let (view, cx) = cx.add_window_view(|_, _| ListView(list_state.clone()));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+    // Simulate zoom-in/zoom-out after initial layout so uniform height hints stay intact.
+    list_state.reset_with_uniform_height(300_000, px(60.));
+
+    let mut run_wheel = |start_ix: usize, distance: f32, dt: f32| -> f32 {
+        view.update(cx, |v, cx| {
+            v.0.scroll_to(ListOffset { item_ix: start_ix, offset_in_item: px(0.) });
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let before = f32::from(-list_state.scroll_px_offset_for_scrollbar().y);
+        let mut wheel = super::navigation::WheelScroll::default();
+        wheel.push(px(distance));
+        for _ in 0..60 {
+            if !wheel.running() {
+                break;
+            }
+            wheel.step_dt(&list_state, dt);
+        }
+        let after = f32::from(-list_state.scroll_px_offset_for_scrollbar().y);
+        after - before
+    };
+
+    let moved_top = run_wheel(10, 60., 1. / 60.);
+    let moved_bottom = run_wheel(280_000, 60., 1. / 60.);
+    assert!(
+        (moved_bottom - moved_top).abs() < 2.0,
+        "BUG confirmed: 60px wheel scroll moved {moved_top}px near top (row 10) but only {moved_bottom}px near bottom (row 280000)"
+    );
+}
+
+#[gpui::test]
+fn zoom_out_after_zoom_in_keeps_target_node_in_viewport(cx: &mut TestAppContext) {
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (wiki, kids) = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Wikipedia");
+        let mut kids = Vec::with_capacity(500);
+        for i in 0..500 {
+            let text = if i < 5 { format!("paragraph {i} {}", "word ".repeat(55)) } else { format!("short {i}") };
+            kids.push(s.ws.tree.create_at(wiki, i, &text));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (wiki, kids)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    cx.run_until_parked();
+
+    // Scroll right past the Wikipedia header so item 1 (row 0) is at the top of the viewport,
+    // and pick the last visible child near the bottom of the viewport.
+    page.update(cx, |p, cx| {
+        p.list.scroll_to(gpui::ListOffset { item_ix: super::HEAD, offset_in_item: gpui::px(0.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let target =
+        page.read_with(cx, |p, _| kids.iter().copied().rev().find(|&id| p.row_on_screen(id)).expect("some child visible on screen"));
+    assert!(page.read_with(cx, |p, _| p.row_on_screen(target)));
+
+    // Zoom into target, then zoom back out to Wikipedia.
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.prepare_zoom(target, cx);
+            p.open_zoom(target, true, window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.prepare_zoom(wiki, cx);
+            p.open_zoom(wiki, true, window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let on_screen = page.read_with(cx, |p, _| p.row_on_screen(target));
+    let below = page.read_with(cx, |p, _| {
+        let ix = p.list_item(target).unwrap();
+        let b = p.list.bounds_for_item(ix);
+        let view = p.list.viewport_bounds();
+        (p.list.logical_scroll_top(), ix, b, view)
+    });
+    assert!(
+        on_screen,
+        "BUG confirmed: after zooming out to Wikipedia, target node dropped out of viewport (scroll_top={:?}, target_ix={}, item_bounds={:?}, viewport={:?})",
+        below.0, below.1, below.2, below.3
+    );
+}

@@ -1753,3 +1753,116 @@ fn typewriter_mode_centers_active_line_and_allows_free_wheel_scroll(cx: &mut Tes
     cx.run_until_parked();
     page.read_with(cx, |p, _| assert!(p.heights.edges.1.is_none_or(|h| (h - 500.).abs() > 1.)));
 }
+
+#[gpui::test]
+fn reading_mode_locks_edits_while_keeping_folding_todos_links_and_search_working(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let child_of_a = h.session.update(cx, |s, cx| {
+        let c = s.ws.tree.create_at(h.a, 0, "Nested child");
+        s.ws.tree.set_kind(h.b, BlockKind::Todo);
+        s.commit_structure(None, None, None, false, false, cx);
+        c
+    });
+    cx.run_until_parked();
+
+    // Start editing h.a, then toggle Reading Mode on via command.
+    h.edit(cx, Target::Text(h.a), 0..2);
+    assert!(h.page.read_with(cx, |p, _| p.edit.is_some()));
+
+    h.command(cx, "outline.reading_mode");
+    cx.run_until_parked();
+
+    h.page.read_with(cx, |p, cx| {
+        assert!(p.reading_mode);
+        assert!(p.edit.is_none(), "reading mode must clear active edit");
+        assert!(p.block.is_none(), "reading mode must clear block selection");
+        assert!(p.inline.is_none(), "reading mode must clear inline popup");
+
+        let rm_state = p.command_state(&CommandId::new("outline.reading_mode"), &json!({}), cx);
+        assert!(rm_state.enabled && rm_state.checked);
+
+        // Mutating commands must be disabled.
+        for cmd in [
+            "edit.newline",
+            "edit.indent",
+            "edit.outdent",
+            "edit.backspace",
+            "edit.delete",
+            "edit.undo",
+            "edit.redo",
+            "format.wrap",
+            "format.color",
+            "format.block_kind",
+            "outline.complete",
+            "outline.move_up",
+            "outline.delete",
+            "outline.duplicate",
+            "outline.move_to",
+            "outline.mirror",
+        ] {
+            let st = p.command_state(&CommandId::new(cmd), &json!({}), cx);
+            assert!(!st.enabled, "{cmd} must be disabled in reading mode");
+        }
+
+        // Folding commands stay enabled.
+        for cmd in ["outline.collapse", "outline.expand", "outline.expand_all", "outline.expand_level"] {
+            let st = p.command_state(&CommandId::new(cmd), &json!({}), cx);
+            assert!(st.enabled, "{cmd} must stay enabled in reading mode");
+        }
+    });
+
+    // Attempting to edit, append, replace text via EntityInputHandler, or run mutating commands must not change the tree.
+    let rev_before = h.session.read_with(cx, |s, _| s.ws.tree.revision());
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.begin_edit(Target::Text(h.a), 0, true, cx);
+                p.append_child_and_edit(window, cx);
+                p.replace_text_in_range(None, "blocked", window, cx);
+                p.perform_drop(h.b, cx);
+            });
+        })
+        .unwrap();
+    h.command(cx, "edit.newline");
+    h.command(cx, "outline.delete");
+    cx.run_until_parked();
+
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.revision()), rev_before, "tree must remain unchanged");
+    assert!(h.page.read_with(cx, |p, _| p.edit.is_none()));
+
+    // Kept-enabled actions still work: folding chevron, todo checkbox completion, search, and locating.
+    h.page.update(cx, |p, cx| {
+        p.toggle_fold(h.a, cx);
+        p.toggle_checkbox(h.b, cx);
+    });
+    cx.run_until_parked();
+    h.session.read_with(cx, |s, _| {
+        assert!(s.ws.tree.node(h.a).collapsed, "folding chevron must work in reading mode");
+        assert!(s.ws.tree.node(h.b).completed, "todo checkbox must still toggle in reading mode");
+    });
+
+    // Locating a nested node expands collapsed ancestor and pulses without entering edit mode.
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| p.open_and_locate(h.zoomed, child_of_a, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, cx| {
+        assert!(!h.session.read(cx).ws.tree.node(h.a).collapsed);
+        assert!(p.edit.is_none(), "locating in reading mode must not start editing");
+        assert!(p.anims.t(child_of_a, crate::ui::anim::Channel::Flash).is_some());
+    });
+
+    // Exiting reading mode restores editing.
+    h.command(cx, "outline.reading_mode");
+    cx.run_until_parked();
+    h.page.update(cx, |p, cx| {
+        assert!(!p.reading_mode);
+        p.begin_edit(Target::Text(h.a), 0, false, cx);
+        assert_eq!(p.editing_node(), Some(h.a));
+    });
+}

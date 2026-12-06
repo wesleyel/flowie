@@ -212,6 +212,30 @@ impl NodePage {
             (refs, starred, saved, sync_enabled, sync_status)
         };
         let references = (collapse > 0.).then(|| self.render_reference_count(self.zoom, cx)).flatten();
+        let reading_pill = self.reading_mode.then(|| {
+            div()
+                .id("reading-mode-pill")
+                .flex_none()
+                .h(px(22.))
+                .px_2()
+                .rounded_full()
+                .bg(theme.colors.hover)
+                .border_1()
+                .border_color(theme.colors.border)
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(theme.font_size.caption)
+                .text_color(theme.colors.muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.colors.text).bg(theme.colors.row_selected))
+                .child(crate::ui::icons::icon("book-open", crate::ui::icons::SM, theme.colors.muted))
+                .child(t!("outline.reading_mode_badge"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_reading_mode(false, cx);
+                }))
+        });
         let search_open = self.search_openness(window, cx);
         let tool = |id: &'static str, icon: &'static str, color: gpui::Hsla| IconButton::tool(id, icon).color(color);
 
@@ -219,6 +243,7 @@ impl NodePage {
             .flex()
             .items_center()
             .gap_1()
+            .children(reading_pill)
             .children(references.map(|r| div().opacity(collapse).child(r)))
             .when(!ephemeral && self.zoom != ROOT, |d| {
                 d.child(tool("star", "star", if starred { theme.colors.star } else { theme.colors.muted }).on_click(cx.listener(
@@ -274,6 +299,9 @@ impl NodePage {
             }
             if !ephemeral && !self.query.trim().is_empty() {
                 widths.push(TOOL);
+            }
+            if self.reading_mode {
+                widths.push(108.);
             }
             if let Some(count) = has_references {
                 widths.push(8. + 8. + crate::ui::icons::SM + 4. + 8. * count.to_string().len() as f32);

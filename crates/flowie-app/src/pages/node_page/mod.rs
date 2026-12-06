@@ -50,6 +50,42 @@ use structure::DropTarget;
 
 pub const HEAD: usize = 1;
 
+/// Commands that mutate outline content or structure and are locked during Reading Mode.
+/// Folding (`outline.collapse`/`expand`/`expand_all`/`expand_level`), display toggles,
+/// navigation, and search remain enabled.
+pub(crate) fn is_mutating_outline_command(id: &str) -> bool {
+    matches!(
+        id,
+        "edit.newline"
+            | "edit.line_break"
+            | "edit.note"
+            | "edit.indent"
+            | "edit.outdent"
+            | "edit.backspace"
+            | "edit.delete"
+            | "edit.delete_word"
+            | "edit.kill_line"
+            | "edit.yank"
+            | "edit.cut"
+            | "edit.paste"
+            | "edit.undo"
+            | "edit.redo"
+            | "format.wrap"
+            | "format.color_cycle"
+            | "format.color"
+            | "format.block_kind"
+            | "format.link"
+            | "format.link_to_bullet"
+            | "outline.complete"
+            | "outline.move_up"
+            | "outline.move_down"
+            | "outline.delete"
+            | "outline.duplicate"
+            | "outline.move_to"
+            | "outline.mirror"
+    )
+}
+
 pub struct Edit {
     pub target: Target,
     pub sel: Range<usize>,
@@ -133,6 +169,7 @@ pub struct NodePage {
     pub follow_edit: u8,
     /// Request the edited line once it has been laid out after text input.
     reveal_input_caret: bool,
+    pub reading_mode: bool,
     pub ephemeral: bool,
     pub root_title: Option<gpui::SharedString>,
     /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
@@ -278,6 +315,7 @@ impl NodePage {
             heights: Heights::default(),
             follow_edit: 0,
             reveal_input_caret: false,
+            reading_mode: false,
             ephemeral: false,
             root_title: None,
             history_seen: 0,
@@ -307,7 +345,23 @@ impl NodePage {
         }
     }
 
+    pub fn set_reading_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.reading_mode == enabled {
+            return;
+        }
+        self.reading_mode = enabled;
+        if enabled {
+            self.set_edit_only(None, cx);
+            self.block = None;
+            self.inline = None;
+            self.drop = None;
+        }
+        cx.emit(PageEvent::StateInvalidated);
+        cx.notify();
+    }
+
     pub fn set_edit_only(&mut self, edit: Option<Edit>, cx: &mut App) {
+        let edit = if self.reading_mode { None } else { edit };
         let node = edit.as_ref().map(|e| e.target.node());
         self.reveal_input_caret = false;
         self.edit = edit;
@@ -318,6 +372,7 @@ impl NodePage {
     }
 
     pub fn set_block_only(&mut self, block: Option<BlockSel>, cx: &mut App) {
+        let block = if self.reading_mode { None } else { block };
         self.block = block;
         if self.block.is_some() {
             self.edit = None;
@@ -527,6 +582,9 @@ impl NodePage {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            return;
+        }
         if self.edit.is_some() {
             if let Some(ch) = ev.keystroke.key_char.as_deref() {
                 if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt && ch == " " {
@@ -632,6 +690,12 @@ impl Page for NodePage {
     }
 
     fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {
+        if id.as_str() == "outline.reading_mode" {
+            return CommandState { enabled: true, checked: self.reading_mode, label_override: None };
+        }
+        if self.reading_mode && is_mutating_outline_command(id.as_str()) {
+            return CommandState { enabled: false, checked: false, label_override: None };
+        }
         let s = self.session.read(cx);
         match id.as_str() {
             "format.color" => {
@@ -675,6 +739,14 @@ impl Page for NodePage {
         // (a key in the same frame, the next step of a macro).
         if self.reconcile_with_tree(cx) {
             self.refresh_reset(cx);
+        }
+        if id.as_str() == "outline.reading_mode" {
+            let next = !self.reading_mode;
+            self.set_reading_mode(next, cx);
+            return Ok(true);
+        }
+        if self.reading_mode && is_mutating_outline_command(id.as_str()) {
+            return Ok(true);
         }
         match id.as_str() {
             "edit.newline" => self.newline(window, cx),
@@ -893,12 +965,21 @@ impl Render for NodePage {
             )
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                if this.reading_mode {
+                    return;
+                }
                 let images: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| crate::image::is_image_path(p)).cloned().collect();
                 if !images.is_empty() {
                     this.insert_image_files(&images, None, cx);
                 }
             }))
             .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<structure::DragNode>, _, cx| {
+                if this.reading_mode {
+                    if this.drop.take().is_some() {
+                        cx.notify();
+                    }
+                    return;
+                }
                 if !this.rows.iter().any(|r| {
                     this.list_item(r.id).and_then(|ix| this.list.bounds_for_item(ix)).is_some_and(|b| b.contains(&ev.event.position))
                 }) && this.drop.take().is_some()
@@ -907,6 +988,10 @@ impl Render for NodePage {
                 }
             }))
             .on_drop(cx.listener(|this, dragged: &structure::DragNode, _, cx| {
+                if this.reading_mode {
+                    this.drop = None;
+                    return;
+                }
                 this.perform_drop(dragged.id, cx);
             }))
             .child(placement)

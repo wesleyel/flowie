@@ -99,7 +99,9 @@ impl NodePage {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.append_child_and_edit(window, cx);
+                    if !this.reading_mode {
+                        this.append_child_and_edit(window, cx);
+                    }
                 }),
             )
             .into_any_element()

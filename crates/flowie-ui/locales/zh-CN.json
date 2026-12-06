@@ -13,6 +13,7 @@
   "outline": {
     "linked_from": "引用来源",
     "mirrored_in": "镜像位置",
+    "reading_mode_badge": "阅读模式",
     "no_match": "没有匹配“{query}”的条目",
     "link_count": "引用来源 · {count}",
     "save_error": "无法保存修改，正在自动重试（{error}）",
@@ -505,6 +506,7 @@
       "toggle_completed": "显示 / 隐藏已完成",
       "content_width": "切换内容宽度",
       "typewriter_mode": "打字机模式",
+      "reading_mode": "阅读模式",
       "scroll_top": "滚动到顶部",
       "scroll_bottom": "滚动到底部"
     }
@@ -587,6 +589,7 @@
     "toggle-completed": "显示 / 隐藏已完成",
     "content-width": "切换内容宽度",
     "typewriter-mode": "打字机模式",
+    "reading-mode": "阅读模式",
     "scroll-top": "滚动到顶部",
     "scroll-bottom": "滚动到底部",
     "page-up": "向上翻页",

@@ -110,8 +110,15 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         title_key: "menu.outline.move_to",
         default_when: Some("Outline"),
         icon: Some("corner-down-right"),
-        evaluate: eval_node_only,
-        run: |host, _, window, cx| {
+        evaluate: |host, args, cx| {
+            let base = eval_node_only(host, args, cx);
+            let page = host.page_command_state(&CommandId::new("outline.move_to"), args, cx);
+            CommandState { enabled: base.enabled && page.enabled, ..CommandState::default() }
+        },
+        run: |host, args, window, cx| {
+            if !host.page_command_state(&CommandId::new("outline.move_to"), args, cx).enabled {
+                return Ok(CommandOutput::Bool(false));
+            }
             host.open_palette(PaletteRequest::Move, window, cx);
             Ok(CommandOutput::Void)
         },
@@ -125,8 +132,15 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         title_key: "menu.outline.mirror",
         default_when: Some("Outline"),
         icon: Some("copy"),
-        evaluate: eval_node_only,
-        run: |host, _, window, cx| {
+        evaluate: |host, args, cx| {
+            let base = eval_node_only(host, args, cx);
+            let page = host.page_command_state(&CommandId::new("outline.mirror"), args, cx);
+            CommandState { enabled: base.enabled && page.enabled, ..CommandState::default() }
+        },
+        run: |host, args, window, cx| {
+            if !host.page_command_state(&CommandId::new("outline.mirror"), args, cx).enabled {
+                return Ok(CommandOutput::Bool(false));
+            }
             host.open_palette(PaletteRequest::Mirror, window, cx);
             Ok(CommandOutput::Void)
         },
@@ -184,4 +198,15 @@ pub(super) fn register(reg: &mut CommandRegistry) {
             Ok(CommandOutput::Void)
         },
     });
+
+    page_cmd!(
+        reg,
+        "outline.reading_mode",
+        CommandCategory::Outline,
+        ui_cap,
+        CommandUndoPolicy::None,
+        "menu.outline.reading_mode",
+        Some("Outline"),
+        Some("book-open")
+    );
 }

@@ -154,6 +154,7 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     b!("toggle-completed", "outline", primary "o", O, || BindingTarget::simple("outline.toggle_completed")),
     b!("content-width", "outline", mac "cmd-ctrl-w", other "alt-w", O, || BindingTarget::simple("outline.content_width")),
     b!("typewriter-mode", "outline", mac "cmd-alt-t", other "alt-shift-t", O, || BindingTarget::simple("outline.typewriter_mode")),
+    b!("reading-mode", "outline", primary "shift-r", O, || BindingTarget::simple("outline.reading_mode")),
     // Navigation
     b!("page-back", "navigation", "mouse-back", None, || BindingTarget::simple("nav.page_back")),
     b!("page-back", "navigation", mac "cmd-alt-left", other "alt-left", O, || BindingTarget::simple("nav.page_back")),
@@ -686,6 +687,7 @@ fn app_menus_for(os: Os) -> Vec<AppMenu> {
                 }),
                 menu_item(t!("menu.outline.content_width"), Some("content-width"), || BindingTarget::simple("outline.content_width")),
                 menu_item(t!("menu.outline.typewriter_mode"), Some("typewriter-mode"), || BindingTarget::simple("outline.typewriter_mode")),
+                menu_item(t!("menu.outline.reading_mode"), Some("reading-mode"), || BindingTarget::simple("outline.reading_mode")),
             ],
         },
         AppMenu { name: t!("menu.help.title"), items: help_items },

@@ -66,11 +66,16 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         title_key: "menu.edit.undo",
         default_when: Some("Outline"),
         icon: Some("undo-2"),
-        evaluate: |host, _, cx| CommandState {
-            enabled: host.route_kind().is_outline() && host.active_session(cx).read(cx).ws.history.can_undo(),
+        evaluate: |host, args, cx| CommandState {
+            enabled: host.route_kind().is_outline()
+                && host.page_command_state(&CommandId::new("edit.undo"), args, cx).enabled
+                && host.active_session(cx).read(cx).ws.history.can_undo(),
             ..CommandState::default()
         },
         run: |host, args, window, cx| {
+            if !host.page_command_state(&CommandId::new("edit.undo"), args, cx).enabled {
+                return Ok(CommandOutput::Bool(false));
+            }
             let handled = host.run_page_command(&CommandId::new("edit.undo"), args, window, cx)?;
             if !handled {
                 let changed = host.active_session(cx).update(cx, |s, cx| s.undo(cx)).is_some();
@@ -88,11 +93,16 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         title_key: "menu.edit.redo",
         default_when: Some("Outline"),
         icon: Some("redo-2"),
-        evaluate: |host, _, cx| CommandState {
-            enabled: host.route_kind().is_outline() && host.active_session(cx).read(cx).ws.history.can_redo(),
+        evaluate: |host, args, cx| CommandState {
+            enabled: host.route_kind().is_outline()
+                && host.page_command_state(&CommandId::new("edit.redo"), args, cx).enabled
+                && host.active_session(cx).read(cx).ws.history.can_redo(),
             ..CommandState::default()
         },
         run: |host, args, window, cx| {
+            if !host.page_command_state(&CommandId::new("edit.redo"), args, cx).enabled {
+                return Ok(CommandOutput::Bool(false));
+            }
             let handled = host.run_page_command(&CommandId::new("edit.redo"), args, window, cx)?;
             if !handled {
                 let changed = host.active_session(cx).update(cx, |s, cx| s.redo(cx)).is_some();

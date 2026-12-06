@@ -13,6 +13,7 @@
   "outline": {
     "linked_from": "Linked from",
     "mirrored_in": "Mirrored in",
+    "reading_mode_badge": "Reading mode",
     "no_match": "No bullets match “{query}”",
     "link_count": "Linked from · {count}",
     "save_error": "Could not save changes — retrying automatically ({error})",
@@ -538,6 +539,7 @@
       "toggle_completed": "Show/Hide Completed",
       "content_width": "Switch Content Width",
       "typewriter_mode": "Typewriter Mode",
+      "reading_mode": "Reading Mode",
       "scroll_top": "Scroll to Top",
       "scroll_bottom": "Scroll to Bottom"
     }
@@ -620,6 +622,7 @@
     "toggle-completed": "Show / hide completed",
     "content-width": "Switch content width",
     "typewriter-mode": "Typewriter mode",
+    "reading-mode": "Reading mode",
     "scroll-top": "Scroll to top",
     "scroll-bottom": "Scroll to bottom",
     "page-up": "Page up",

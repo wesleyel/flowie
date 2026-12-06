@@ -94,6 +94,9 @@ impl NodePage {
     /// [`Self::replace_edit_text`]; `line_break` keeps newlines in a bullet's text, where pasted
     /// newlines otherwise become spaces.
     fn replace_edit_text_with(&mut self, range: Range<usize>, new: &str, mark: bool, line_break: bool, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            return;
+        }
         let Some(target) = self.edit.as_ref().map(|e| e.target) else { return };
         let before = self.caret();
         let old = self.edit_text(cx);
@@ -142,6 +145,9 @@ impl NodePage {
     }
 
     pub fn begin_edit(&mut self, target: Target, offset: usize, reveal: bool, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            return;
+        }
         if self.edit.as_ref().is_some_and(|e| e.target != target) {
             self.session.update(cx, |s, _| s.ws.history.seal());
         }

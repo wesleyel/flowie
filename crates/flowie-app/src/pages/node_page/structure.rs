@@ -78,6 +78,9 @@ impl NodePage {
     }
 
     pub fn enter_from_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            return;
+        }
         if let Some(b) = self.block {
             let len = self.session.read(cx).ws.tree.node(b.head).text.len();
             self.start_edit(Target::Text(b.head), len, window, cx);
@@ -89,6 +92,9 @@ impl NodePage {
     }
 
     pub fn append_child_and_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            return;
+        }
         let reuse = {
             let s = self.session.read(cx);
             s.ws.tree
@@ -322,6 +328,12 @@ impl NodePage {
     }
 
     pub fn update_drop(&mut self, over: NodeId, bounds: Bounds<Pixels>, pos: gpui::Point<Pixels>, dragged: NodeId, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            if self.drop.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         let Some(ix) = self.row_index(over) else { return };
         let below_half = pos.y > bounds.center().y;
         let gap = if below_half { ix + 1 } else { ix };
@@ -346,6 +358,10 @@ impl NodePage {
     }
 
     pub fn perform_drop(&mut self, dragged: NodeId, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            self.drop = None;
+            return;
+        }
         let Some(t) = self.drop.take() else { return };
         let before = self.caret();
         let moved = self.session.update(cx, |s, _| {

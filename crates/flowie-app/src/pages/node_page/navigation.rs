@@ -285,11 +285,15 @@ impl NodePage {
         }
         let contains = self.session.read(cx).ws.tree.contains(focus_node);
         if contains {
-            let len = {
-                let s = self.session.read(cx);
-                s.ws.tree.node(s.ws.tree.source(focus_node)).text.len()
-            };
-            self.begin_edit(Target::Text(focus_node), len, false, cx);
+            if !self.reading_mode {
+                let len = {
+                    let s = self.session.read(cx);
+                    s.ws.tree.node(s.ws.tree.source(focus_node)).text.len()
+                };
+                self.begin_edit(Target::Text(focus_node), len, false, cx);
+            } else {
+                self.set_edit_only(None, cx);
+            }
             window.focus(&self.focus, cx);
             self.child_placement = Some(ChildPlacement {
                 child: focus_node,
@@ -721,8 +725,13 @@ impl NodePage {
         if self.search_task.is_some() {
             self.submit_search_when_ready = true;
         } else if let Some(first) = self.rows.first().map(|r| r.id) {
-            let len = self.session.read(cx).ws.tree.node(first).text.len();
-            self.begin_edit(Target::Text(first), len, true, cx);
+            if self.reading_mode {
+                self.reveal(first);
+                self.flash_nodes([first], cx);
+            } else {
+                let len = self.session.read(cx).ws.tree.node(first).text.len();
+                self.begin_edit(Target::Text(first), len, true, cx);
+            }
             cx.notify();
         }
     }
@@ -776,11 +785,17 @@ impl NodePage {
             None => hits.len() - 1,
         };
         let id = hits[next];
-        let len = {
-            let s = self.session.read(cx);
-            s.ws.tree.node(s.ws.tree.source(id)).text.len()
-        };
-        self.start_edit(Target::Text(id), len, window, cx);
+        if self.reading_mode {
+            self.reveal(id);
+            self.flash_nodes([id], cx);
+            window.focus(&self.focus, cx);
+        } else {
+            let len = {
+                let s = self.session.read(cx);
+                s.ws.tree.node(s.ws.tree.source(id)).text.len()
+            };
+            self.start_edit(Target::Text(id), len, window, cx);
+        }
         cx.emit(PageEvent::Toast(t!("toast.match", index = next + 1, total = hits.len())));
     }
 

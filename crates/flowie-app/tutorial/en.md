@@ -124,6 +124,7 @@
       - [ ] Press {{key:settings}} for Settings: theme, accent color, fonts and text size, content width, language
       - [ ] In a wide window, press {{key:content-width}} to switch the text column between narrow, medium and full width
       - [ ] Press {{key:typewriter-mode}} to keep the line you're editing centered on screen while writing
+      - [ ] Press {{key:reading-mode}} for reading mode, locking edits while keeping links, folding and to-do checkboxes active
       - [ ] Click any shortcut in Settings to change it; + adds another key or a mouse side button, and the search box finds one by name or key
       - AI assistants can read your outline — and edit it if you allow it — through Flowie's MCP server: Settings → Agent
         For Claude Code, run this in a terminal:

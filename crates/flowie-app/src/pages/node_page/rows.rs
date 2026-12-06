@@ -81,7 +81,7 @@ impl NodePage {
             .justify_center()
             .cursor_pointer();
         if kind == BlockKind::Todo {
-            return base
+            let todo = base
                 .child(Checkbox::new(completed))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_checkbox(id, cx)))
                 .on_mouse_down(
@@ -90,9 +90,15 @@ impl NodePage {
                         cx.stop_propagation();
                         this.open_bullet_menu(id, ev.position, cx);
                     }),
-                )
-                .on_drag(DragNode { id, label }, move |drag, _, _, cx| cx.new(|_| DragPreview { label: drag.label.clone().into(), theme }))
-                .into_any_element();
+                );
+            return if self.reading_mode {
+                todo.into_any_element()
+            } else {
+                todo.on_drag(DragNode { id, label }, move |drag, _, _, cx| {
+                    cx.new(|_| DragPreview { label: drag.label.clone().into(), theme })
+                })
+                .into_any_element()
+            };
         }
         let inner = if let Some(n) = number {
             div().text_size(px(13.)).text_color(theme.colors.muted).child(format!("{n}.")).into_any_element()
@@ -112,17 +118,19 @@ impl NodePage {
         } else {
             base
         };
-        base.child(inner)
-            .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(id, window, cx)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.open_bullet_menu(id, ev.position, cx);
-                }),
-            )
-            .on_drag(DragNode { id, label }, move |drag, _, _, cx| cx.new(|_| DragPreview { label: drag.label.clone().into(), theme }))
-            .into_any_element()
+        let dot = base.child(inner).on_click(cx.listener(move |this, _, window, cx| this.zoom_to(id, window, cx))).on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_bullet_menu(id, ev.position, cx);
+            }),
+        );
+        if self.reading_mode {
+            dot.into_any_element()
+        } else {
+            dot.on_drag(DragNode { id, label }, move |drag, _, _, cx| cx.new(|_| DragPreview { label: drag.label.clone().into(), theme }))
+                .into_any_element()
+        }
     }
 
     fn render_ghost(&self, ix: usize, cx: &App) -> AnyElement {
@@ -290,6 +298,9 @@ impl NodePage {
             )
             .children(drop_line)
             .on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
+                if this.reading_mode {
+                    return;
+                }
                 let images: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| crate::image::is_image_path(p)).cloned().collect();
                 let (parent, index) = {
                     let s = this.session.read(cx);
@@ -298,7 +309,7 @@ impl NodePage {
                 this.insert_image_files(&images, Some((parent, index)), cx);
             }))
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if ev.pressed_button != Some(MouseButton::Left) {
+                if this.reading_mode || ev.pressed_button != Some(MouseButton::Left) {
                     return;
                 }
                 if let Some(e) = this.edit.as_ref() {
@@ -321,6 +332,9 @@ impl NodePage {
                 }
             }))
             .on_drag_move(cx.listener(move |this, ev: &gpui::DragMoveEvent<DragNode>, _, cx| {
+                if this.reading_mode {
+                    return;
+                }
                 if ev.bounds.contains(&ev.event.position) {
                     let dragged = ev.drag(cx).id;
                     this.update_drop(id, ev.bounds, ev.event.position, dragged, cx);

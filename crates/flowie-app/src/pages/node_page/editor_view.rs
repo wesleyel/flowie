@@ -115,12 +115,14 @@ impl NodePage {
         let has_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
         let raw_len = raw.len();
 
+        let reading_mode = self.reading_mode;
         if !has_math {
             let Some(Piece::Text { text, runs, clicks, pills, .. }) = pieces.into_iter().next() else {
                 return div()
                     .w_full()
                     .h(px(if note { 0. } else { line_h }))
-                    .cursor_text()
+                    .when(!reading_mode, |d| d.cursor_text())
+                    .when(reading_mode, |d| d.cursor_default())
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -136,7 +138,8 @@ impl NodePage {
             return div()
                 .id((if note { "note-text" } else { "row-text" }, id.as_usize()))
                 .w_full()
-                .cursor_text()
+                .when(!reading_mode, |d| d.cursor_text())
+                .when(reading_mode, |d| d.cursor_default())
                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                     let link = match hover.0.index_for_position(ev.position) {
                         Ok(d) => link_target(&hover.1, d),
@@ -319,7 +322,8 @@ impl NodePage {
             .flex()
             .flex_wrap()
             .items_end()
-            .cursor_text()
+            .when(!reading_mode, |d| d.cursor_text())
+            .when(reading_mode, |d| d.cursor_default())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -341,7 +345,7 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
-        if ev.modifiers.shift {
+        if !self.reading_mode && ev.modifiers.shift {
             self.shift_click(id, cx);
             return;
         }
@@ -363,6 +367,10 @@ impl NodePage {
                 return;
             }
             None => {}
+        }
+        if self.reading_mode {
+            window.focus(&self.focus, cx);
+            return;
         }
         self.begin_edit(target, raw_ix, false, cx);
         window.focus(&self.focus, cx);
@@ -656,10 +664,16 @@ impl EntityInputHandler for NodePage {
     }
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            return;
+        }
         self.paste_clipboard_item(&item, cx);
     }
 
     fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            return;
+        }
         let Some(e) = self.edit.as_ref() else { return };
         let range =
             range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());
@@ -674,6 +688,9 @@ impl EntityInputHandler for NodePage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.reading_mode {
+            return;
+        }
         let Some(e) = self.edit.as_ref() else { return };
         let range =
             range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());

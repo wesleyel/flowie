@@ -25,6 +25,7 @@ pub enum ContextMenuEvent {
     MarkSeen(Vec<NodeId>),
     SetKind { ids: Vec<NodeId>, kind: BlockKind },
     Copy(Vec<NodeId>),
+    CopyPlain(Vec<NodeId>),
     CopyLink(Vec<NodeId>),
     Duplicate(Vec<NodeId>),
     MoveTo(Vec<NodeId>),
@@ -175,6 +176,14 @@ impl Render for BulletContextMenu {
 
         c = c
             .child(mk_row(5, "copy", t!("bullet_menu.copy").into(), chip("copy"), false, ContextMenuEvent::Copy(ids.clone())))
+            .child(mk_row(
+                14,
+                "pilcrow",
+                t!("shortcut.copy-plain").into(),
+                chip("copy-plain"),
+                false,
+                ContextMenuEvent::CopyPlain(ids.clone()),
+            ))
             .child(mk_row(6, "link", t!("bullet_menu.copy_link").into(), None, false, ContextMenuEvent::CopyLink(ids.clone())))
             .child(mk_row(7, "plus", t!("bullet_menu.duplicate").into(), None, false, ContextMenuEvent::Duplicate(ids.clone())))
             .child(MenuSeparator::new());

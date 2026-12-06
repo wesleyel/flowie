@@ -54,6 +54,7 @@ pub(super) fn register(reg: &mut CommandRegistry) {
             "edit.select_end",
             "edit.select_all",
             "edit.copy",
+            "edit.copy_plain",
         ]
     );
 

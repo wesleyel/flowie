@@ -20,6 +20,7 @@ pub enum FormatMenuEvent {
 const CLIPBOARD: &[(&str, &str, &str, &str)] = &[
     ("shortcut.cut", "scissors", "cut", "edit.cut"),
     ("shortcut.copy", "copy", "copy", "edit.copy"),
+    ("shortcut.copy-plain", "pilcrow", "copy-plain", "edit.copy_plain"),
     ("shortcut.paste", "corner-down-left", "paste", "edit.paste"),
 ];
 

@@ -167,6 +167,11 @@ impl AppShell {
                     np.update(cx, |np, cx| np.copy_items(&ids, cx));
                 }
             }
+            ContextMenuEvent::CopyPlain(ids) => {
+                if let Some(np) = active_np {
+                    np.update(cx, |np, cx| np.copy_items_plain(&ids, cx));
+                }
+            }
             ContextMenuEvent::CopyLink(ids) => {
                 if let Some(id) = ids.first().copied() {
                     let s = sess.read(cx);

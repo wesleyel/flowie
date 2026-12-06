@@ -83,6 +83,7 @@
       - Colors: {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
       - [ ] Select some text and right-click it for a style menu
       - [ ] Click **a styled word** or right beside it: markup characters and link addresses appear only where the cursor is
+      - [ ] Press {{key:copy-plain}} to copy selected text or bullets as plain text, without markup or list prefixes
       - Links: [label](https://en.wikipedia.org/wiki/Outliner) with {{key:link}}, or paste a bare URL like https://example.com
       - Dates like {{today}} are clickable: they find every bullet with that date
     - ## Math {{collapsed}}

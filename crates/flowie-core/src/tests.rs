@@ -1285,3 +1285,26 @@ fn format_commands_wrap_unwrap_and_insert_links() {
     let link = markup::insert_link("x", 1..1);
     assert_eq!(link.apply("x"), "x[link](https://)");
 }
+
+#[test]
+fn plain_text_range_strips_enclosing_markers_even_on_partial_selections() {
+    let id = NodeId::random();
+    let full = format!("a **bold** {{red}}colored{{/}} [docs](https://example.com) [page](flowie:{id}) \\* `code` end");
+    assert_eq!(markup::plain_text_range(&full, 0..full.len(), false), "a bold colored docs page * code end");
+    // Partial selection inside `**bold**` overlapping one star:
+    let b = full.find("**bold**").unwrap();
+    assert_eq!(markup::plain_text_range(&full, b + 1..b + 6, false), "bold");
+    assert_eq!(markup::plain_text_range(&full, b + 3..b + 5, false), "ol");
+    // Partial selection inside `{red}colored{/}` overlapping both braces:
+    let c = full.find("{red}").unwrap();
+    assert_eq!(markup::plain_text_range(&full, c + 2..c + 10, false), "color");
+    // Partial selection inside `[docs](https://example.com)` overlapping URL:
+    let l = full.find("[docs]").unwrap();
+    assert_eq!(markup::plain_text_range(&full, l + 2..l + 18, false), "ocs");
+    // Partial selection inside internal link `[page](flowie:ID)`:
+    let p = full.find("[page]").unwrap();
+    assert_eq!(markup::plain_text_range(&full, p..p + 20, false), "page");
+    // Code mode preserves everything verbatim:
+    assert_eq!(markup::plain_text_range(&full, b..b + 8, true), "**bold**");
+    assert_eq!(markup::plain_text_range(&full, 5..5, false), "");
+}

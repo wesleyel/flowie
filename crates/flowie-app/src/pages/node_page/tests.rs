@@ -1298,3 +1298,40 @@ fn edit_map_cache_seeds_on_render_and_invalidates_on_edit_or_kind_change(cx: &mu
         assert_eq!(map.to_display(raw.len()), raw.len());
     });
 }
+
+#[gpui::test]
+fn copy_plain_strips_markup_for_selections_whole_bullet_and_blocks(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    let raw = "see **bold** and {red}[docs](https://example.com){/} end";
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_kind(h.a, flowie_core::BlockKind::Todo);
+        s.ws.tree.set_text(h.a, raw);
+        s.ws.tree.set_note(h.a, "note *detail*");
+        s.ws.tree.create_at(h.a, 0, "hidden child");
+        s.ws.tree.create_at(h.a, 1, "shown **child**");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+
+    // Empty selection while editing copies the whole stripped bullet text, and command_state is enabled.
+    h.edit(cx, Target::Text(h.a), 0..0);
+    assert!(h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("edit.copy_plain"), &json!({}), cx).enabled));
+    h.command(cx, "edit.copy_plain");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("see bold and docs end".to_string()));
+
+    // Partial selection inside `**bold**` strips enclosing markers cleanly.
+    let b = raw.find("**bold**").unwrap();
+    h.edit(cx, Target::Text(h.a), b + 1..b + 6);
+    h.command(cx, "edit.copy_plain");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("bold".to_string()));
+
+    // Block selection respects search filter (`filter_shown`) and includes stripped notes.
+    h.page.update(cx, |p, cx| {
+        p.set_query("shown".into(), cx);
+    });
+    cx.run_until_parked();
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.a, head: h.a }), cx));
+    h.command(cx, "edit.copy_plain");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("see bold and docs end\nnote detail\n\tshown child\n".to_string()));
+}

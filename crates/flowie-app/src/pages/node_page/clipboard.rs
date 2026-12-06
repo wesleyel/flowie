@@ -17,26 +17,63 @@ fn items_to_clipboard(items: Vec<Item>, host: &dyn platform::PlatformHost) -> Cl
     ClipboardItem::new_string_with_json_metadata(text, items)
 }
 
+pub(crate) fn items_to_plain_text(items: &[Item]) -> String {
+    fn strip_item(it: &Item) -> Item {
+        let mut text = if it.kind == BlockKind::Code { it.text.clone() } else { flowie_core::markup::plain_text(&it.text) };
+        if !it.note.is_empty() {
+            text.push('\n');
+            text.push_str(&flowie_core::markup::plain_text(&it.note));
+        }
+        Item { text, kind: BlockKind::Code, children: it.children.iter().map(strip_item).collect(), ..Default::default() }
+    }
+    fn has_notes(items: &[Item]) -> bool {
+        items.iter().any(|it| !it.note.is_empty() || has_notes(&it.children))
+    }
+    let mut out = if has_notes(items) {
+        let stripped: Vec<Item> = items.iter().map(strip_item).collect();
+        io::to_plain_text(&stripped)
+    } else {
+        io::to_plain_text(items)
+    };
+    if items.len() == 1 && items[0].note.is_empty() && items[0].children.is_empty() && !items[0].text.contains('\n') && out.ends_with('\n')
+    {
+        out.pop();
+    }
+    out
+}
+
 impl NodePage {
     pub fn filter_shown(&self, cx: &App) -> Option<HashSet<NodeId>> {
         let s = self.session.read(cx);
         self.view_options(cx).query.is_some().then(|| self.rows.iter().map(|r| s.ws.tree.resolve(r.id)).collect())
     }
 
+    fn selected_items(&self, ids: &[NodeId], cx: &App) -> Vec<Item> {
+        let s = self.session.read(cx);
+        match self.filter_shown(cx) {
+            Some(shown) => s.ws.tree.to_items_where(ids, &|id| shown.contains(&id)),
+            None => s.ws.tree.to_items(ids),
+        }
+    }
+
     pub fn copy_items(&self, ids: &[NodeId], cx: &mut Context<Self>) {
         let host = platform::host(cx);
-        let items = {
-            let s = self.session.read(cx);
-            match self.filter_shown(cx) {
-                Some(shown) => s.ws.tree.to_items_where(ids, &|id| shown.contains(&id)),
-                None => s.ws.tree.to_items(ids),
-            }
-        };
+        let items = self.selected_items(ids, cx);
         let clip = items_to_clipboard(items, host.as_ref());
         host.write_clipboard(clip, cx);
         if !ids.is_empty() {
             cx.emit(PageEvent::Toast(t!("toast.copied", count = ids.len())));
         }
+    }
+
+    pub fn copy_items_plain(&self, ids: &[NodeId], cx: &mut Context<Self>) {
+        let items = self.selected_items(ids, cx);
+        if items.is_empty() {
+            return;
+        }
+        let text = items_to_plain_text(&items);
+        platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
+        cx.emit(PageEvent::Toast(t!("toast.copied", count = items.len())));
     }
 
     pub fn copy(&mut self, cx: &mut Context<Self>) {
@@ -48,6 +85,23 @@ impl NodePage {
         } else if let Some(e) = &self.edit {
             if !e.sel.is_empty() {
                 let text = self.edit_text(cx)[e.sel.clone()].to_string();
+                platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
+            }
+        }
+    }
+
+    pub fn copy_plain(&mut self, cx: &mut Context<Self>) {
+        if let Some(roots) = self.block_roots(cx) {
+            self.copy_items_plain(&roots, cx);
+        } else if let Some(e) = &self.edit {
+            let full = self.edit_text(cx);
+            let code = match e.target {
+                Target::Text(id) => self.session.read(cx).ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Code),
+                Target::Note(_) => false,
+            };
+            let range = if e.sel.is_empty() { 0..full.len() } else { e.sel.clone() };
+            if !range.is_empty() {
+                let text = flowie_core::markup::plain_text_range(&full, range, code);
                 platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
             }
         }
@@ -185,5 +239,28 @@ mod tests {
         assert!(!tree.contains(image));
         assert!(!tree.contains(child));
         assert!(tree.trashed().contains(&image));
+    }
+
+    #[test]
+    fn items_to_plain_text_strips_prefixes_and_markup_and_includes_notes() {
+        use super::items_to_plain_text;
+        use flowie_core::Item;
+
+        // Single leaf line with no note or children trims trailing newline.
+        let single = Item { text: "**Buy** [milk](https://x.y)".into(), kind: BlockKind::Todo, ..Default::default() };
+        assert_eq!(items_to_plain_text(&[single]), "Buy milk");
+
+        // Multi-line leaf or note/children keeps indentation and newlines.
+        let tree = Item {
+            text: "**Heading**".into(),
+            note: "Note with {red}color{/}".into(),
+            kind: BlockKind::H1,
+            children: vec![
+                Item { text: "child `one`".into(), kind: BlockKind::Numbered, ..Default::default() },
+                Item { text: "let x = *y*;".into(), note: "**why**".into(), kind: BlockKind::Code, ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(items_to_plain_text(&[tree]), "Heading\nNote with color\n\tchild one\n\tlet x = *y*;\n\twhy\n");
     }
 }

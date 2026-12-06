@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Copy as plain text with ⌘⌥C** (Alt+Shift+C on Windows and Linux): copies the selected text or bullets without Markdown formatting, bullet prefixes, or notes, while keeping nested indentation.
+
 ### Changed
 
 - **Browser app**: loads web fonts as cached static assets instead of embedding them in the WebAssembly binary and optimizes the compiled module size for faster initial downloads while keeping full offline PWA support.

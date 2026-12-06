@@ -635,6 +635,10 @@ impl Page for NodePage {
                 enabled: self.block.is_some() || self.edit.as_ref().is_some_and(|e| !e.sel.is_empty()),
                 ..CommandState::default()
             },
+            "edit.copy_plain" => CommandState {
+                enabled: self.block.is_some() || (self.edit.is_some() && !self.edit_text(cx).is_empty()),
+                ..CommandState::default()
+            },
             "search.save" => CommandState {
                 enabled: !self.ephemeral && !self.query.trim().is_empty(),
                 checked: !self.ephemeral && !self.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.query.trim()),
@@ -681,6 +685,7 @@ impl Page for NodePage {
             "edit.select_end" => self.move_to_line_edge(true, true, cx),
             "edit.select_all" => self.select_all(cx),
             "edit.copy" => self.copy(cx),
+            "edit.copy_plain" => self.copy_plain(cx),
             "edit.cut" => self.cut(cx),
             "edit.paste" => self.paste(cx),
             "edit.undo" => {

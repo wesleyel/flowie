@@ -609,6 +609,32 @@ pub fn plain_text_cow(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Marker-free plain text for `range` inside `full`, parsing `full` once so even partial
+/// selections inside `**bold**`, `{red}text{/}` or `[label](url)` strip enclosing markers.
+/// Leaves `code` blocks verbatim.
+pub fn plain_text_range(full: &str, range: Range<usize>, code: bool) -> String {
+    let start = full.floor_char_boundary(range.start.min(full.len()));
+    let end = full.floor_char_boundary(range.end.min(full.len())).max(start);
+    if start >= end {
+        return String::new();
+    }
+    if code || !full.bytes().any(|b| matches!(b, b'\\' | b'`' | b'[' | b'*' | b'_' | b'~' | b'=' | b'{')) {
+        return full[start..end].to_string();
+    }
+    let mut out = String::with_capacity(end - start);
+    for run in parse(full) {
+        if run.kind == Kind::Marker {
+            continue;
+        }
+        let s = run.range.start.max(start);
+        let e = run.range.end.min(end);
+        if s < e {
+            out.push_str(&full[s..e]);
+        }
+    }
+    out
+}
+
 /// What `rewrite_links` does with one `[label](url)` link.
 pub enum LinkEdit {
     Keep,

@@ -57,7 +57,55 @@ impl MathLayout {
 
 const MAX_CACHE_ENTRIES: usize = 4096;
 
-type LayoutCache = Mutex<HashMap<(String, bool), Result<Arc<MathLayout>, String>>>;
+#[derive(PartialEq, Eq)]
+struct LayoutKey {
+    source: Box<str>,
+    display: bool,
+}
+
+trait LayoutLookup {
+    fn as_key(&self) -> (&str, bool);
+}
+
+impl LayoutLookup for LayoutKey {
+    fn as_key(&self) -> (&str, bool) {
+        (&self.source, self.display)
+    }
+}
+
+impl LayoutLookup for (&str, bool) {
+    fn as_key(&self) -> (&str, bool) {
+        *self
+    }
+}
+
+impl std::hash::Hash for LayoutKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_key().hash(state);
+    }
+}
+
+impl std::hash::Hash for dyn LayoutLookup + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_key().hash(state);
+    }
+}
+
+impl PartialEq for dyn LayoutLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_key() == other.as_key()
+    }
+}
+
+impl Eq for dyn LayoutLookup + '_ {}
+
+impl<'a> std::borrow::Borrow<dyn LayoutLookup + 'a> for LayoutKey {
+    fn borrow(&self) -> &(dyn LayoutLookup + 'a) {
+        self
+    }
+}
+
+type LayoutCache = Mutex<HashMap<LayoutKey, Result<Arc<MathLayout>, String>>>;
 
 fn layout_cache() -> &'static LayoutCache {
     static CACHE: OnceLock<LayoutCache> = OnceLock::new();
@@ -75,19 +123,20 @@ fn insert_bounded<K: Eq + std::hash::Hash, V>(cache: &mut HashMap<K, V>, key: K,
     cache.insert(key, value);
 }
 
-/// Parse and lay out `source` (without `$` delimiters). Cached; cheap to call per frame.
+/// Parse and lay out `source` (without `$` delimiters). Cached; zero-allocation on cache hit.
 pub fn layout(source: &str, display: bool) -> Result<Arc<MathLayout>, String> {
-    let key = (source.to_string(), display);
-    if let Some(hit) = lock_unpoisoned(layout_cache()).get(&key) {
+    let lookup = (source, display);
+    if let Some(hit) = lock_unpoisoned(layout_cache()).get(&lookup as &dyn LayoutLookup) {
         return hit.clone();
     }
     // Laid out without the lock held; another thread may have cached it meanwhile, and
     // the first copy stays the one everybody gets.
     let result = layout_uncached(source, display);
     let mut cache = lock_unpoisoned(layout_cache());
-    if let Some(hit) = cache.get(&key) {
+    if let Some(hit) = cache.get(&lookup as &dyn LayoutLookup) {
         return hit.clone();
     }
+    let key = LayoutKey { source: source.into(), display };
     insert_bounded(&mut cache, key, result.clone());
     result
 }
@@ -126,7 +175,55 @@ enum GlyphSource {
     Outline(Arc<Vec<PathCommand>>),
 }
 
-type GlyphCache = Mutex<HashMap<(String, u32), Option<GlyphSource>>>;
+#[derive(PartialEq, Eq)]
+struct GlyphKey {
+    font: Box<str>,
+    char_code: u32,
+}
+
+trait GlyphLookup {
+    fn as_key(&self) -> (&str, u32);
+}
+
+impl GlyphLookup for GlyphKey {
+    fn as_key(&self) -> (&str, u32) {
+        (&self.font, self.char_code)
+    }
+}
+
+impl GlyphLookup for (&str, u32) {
+    fn as_key(&self) -> (&str, u32) {
+        *self
+    }
+}
+
+impl std::hash::Hash for GlyphKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_key().hash(state);
+    }
+}
+
+impl std::hash::Hash for dyn GlyphLookup + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_key().hash(state);
+    }
+}
+
+impl PartialEq for dyn GlyphLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_key() == other.as_key()
+    }
+}
+
+impl Eq for dyn GlyphLookup + '_ {}
+
+impl<'a> std::borrow::Borrow<dyn GlyphLookup + 'a> for GlyphKey {
+    fn borrow(&self) -> &(dyn GlyphLookup + 'a) {
+        self
+    }
+}
+
+type GlyphCache = Mutex<HashMap<GlyphKey, Option<GlyphSource>>>;
 
 fn glyph_cache() -> &'static GlyphCache {
     static CACHE: OnceLock<GlyphCache> = OnceLock::new();
@@ -173,8 +270,8 @@ impl ttf_parser::OutlineBuilder for OutlineSink {
 }
 
 fn resolve_glyph(font: &str, char_code: u32, window: &Window) -> Option<GlyphSource> {
-    let key = (font.to_string(), char_code);
-    if let Some(hit) = lock_unpoisoned(glyph_cache()).get(&key) {
+    let lookup = (font, char_code);
+    if let Some(hit) = lock_unpoisoned(glyph_cache()).get(&lookup as &dyn GlyphLookup) {
         return hit.clone();
     }
     let ch = char::from_u32(char_code);
@@ -201,7 +298,11 @@ fn resolve_glyph(font: &str, char_code: u32, window: &Window) -> Option<GlyphSou
         let glyph = run.glyphs.first()?;
         Some(GlyphSource::Atlas(run.font_id, glyph.id))
     });
-    insert_bounded(&mut lock_unpoisoned(glyph_cache()), key, resolved.clone());
+    let mut cache = lock_unpoisoned(glyph_cache());
+    if let Some(hit) = cache.get(&lookup as &dyn GlyphLookup) {
+        return hit.clone();
+    }
+    insert_bounded(&mut cache, GlyphKey { font: font.into(), char_code }, resolved.clone());
     resolved
 }
 

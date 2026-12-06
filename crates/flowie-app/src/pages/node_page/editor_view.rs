@@ -154,20 +154,32 @@ impl NodePage {
         let ref_line = window.text_system().layout_line(" ", fs, &[ref_run], None);
         let base_from_bottom = (line_h_px - ref_line.ascent - ref_line.descent) / 2. + ref_line.descent;
         let mfs = font_size * MATH_SCALE;
-        let extra_depth = pieces
+        enum ResolvedPiece {
+            Text { text: String, runs: Vec<TextRun>, map: Vec<(usize, usize, usize)>, clicks: Vec<(Range<usize>, Click)> },
+            Math { source: gpui::SharedString, display: bool, laid: Result<std::sync::Arc<flowie_math::MathLayout>, String> },
+        }
+        let resolved: Vec<ResolvedPiece> = pieces
+            .into_iter()
+            .map(|p| match p {
+                Piece::Text { text, runs, map, clicks } => ResolvedPiece::Text { text, runs, map, clicks },
+                Piece::Math { source, display } => {
+                    let laid = flowie_math::layout(&source, display);
+                    ResolvedPiece::Math { source, display, laid }
+                }
+            })
+            .collect();
+        let extra_depth = resolved
             .iter()
             .filter_map(|p| match p {
-                Piece::Math { source, display: false } => {
-                    flowie_math::layout(source, false).ok().map(|l| (px(l.depth * mfs) - base_from_bottom).max(px(0.)))
-                }
+                ResolvedPiece::Math { display: false, laid: Ok(l), .. } => Some((px(l.depth * mfs) - base_from_bottom).max(px(0.))),
                 _ => None,
             })
             .fold(px(0.), Pixels::max);
 
         let mut children: Vec<AnyElement> = Vec::new();
-        for piece in pieces {
+        for piece in resolved {
             match piece {
-                Piece::Text { text, runs, map, clicks } => {
+                ResolvedPiece::Text { text, runs, map, clicks } => {
                     let map = std::rc::Rc::new(map);
                     let clicks = std::rc::Rc::new(clicks);
                     for tok in rich::tokens(&text) {
@@ -216,15 +228,19 @@ impl NodePage {
                         );
                     }
                 }
-                Piece::Math { source, display } => {
-                    let el = math(source.clone(), display).font_size(px(mfs)).color(color);
+                ResolvedPiece::Math { source, display, laid } => {
+                    let pad = if display {
+                        px(0.)
+                    } else {
+                        match &laid {
+                            Ok(layout) => (base_from_bottom + extra_depth - px(layout.depth * mfs)).max(px(0.)),
+                            Err(_) => extra_depth,
+                        }
+                    };
+                    let el = math(source, display).font_size(px(mfs)).color(color).with_layout(laid);
                     if display {
                         children.push(div().w_full().flex().justify_center().py_1().child(el).into_any_element());
                     } else {
-                        let pad = match flowie_math::layout(&source, false) {
-                            Ok(layout) => (base_from_bottom + extra_depth - px(layout.depth * mfs)).max(px(0.)),
-                            Err(_) => extra_depth,
-                        };
                         children.push(div().pb(pad).px(px(1.)).child(el).into_any_element());
                     }
                 }

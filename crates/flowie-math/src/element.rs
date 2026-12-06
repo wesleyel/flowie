@@ -14,10 +14,11 @@ pub struct MathElement {
     display: bool,
     font_size: Option<Pixels>,
     color: Option<Hsla>,
+    layout: Option<Result<Arc<MathLayout>, String>>,
 }
 
 pub fn math(source: impl Into<SharedString>, display: bool) -> MathElement {
-    MathElement { source: source.into(), display, font_size: None, color: None }
+    MathElement { source: source.into(), display, font_size: None, color: None, layout: None }
 }
 
 impl MathElement {
@@ -27,6 +28,11 @@ impl MathElement {
     }
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
+        self
+    }
+    /// Reuse a pre-queried layout result so the element does not lock the cache again.
+    pub fn with_layout(mut self, layout: Result<Arc<MathLayout>, String>) -> Self {
+        self.layout = Some(layout);
         self
     }
 }
@@ -58,7 +64,8 @@ impl Element for MathElement {
         let text_style = window.text_style();
         let fs = self.font_size.unwrap_or_else(|| text_style.font_size.to_pixels(window.rem_size()));
         let mut style = Style::default();
-        let state = match crate::layout(&self.source, self.display) {
+        let laid = self.layout.take().unwrap_or_else(|| crate::layout(&self.source, self.display));
+        let state = match laid {
             Ok(layout) => {
                 style.size = size(px(layout.width * f32::from(fs)), px(layout.total_height() * f32::from(fs))).map(Into::into);
                 MathState::Ok(layout, fs)

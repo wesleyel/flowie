@@ -1815,6 +1815,20 @@ fn typewriter_mode_centers_active_line_and_allows_free_wheel_scroll(cx: &mut Tes
         "free wheel scroll should move away from centered position ({centered_top} -> {after_wheel})"
     );
 
+    // Smooth scroll + typewriter mode (including segmented math bullets) must schedule wheel motion via notify without panicking outside paint.
+    config.update(cx, |store, cx| store.update(cx, |c| c.smooth_scroll = true));
+    let math_row = session.update(cx, |s, cx| {
+        let id = s.ws.tree.create_at(wiki, 0, "Formula $x^2$ row");
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    page.update(cx, |p, cx| {
+        p.begin_edit(Target::Text(math_row), 0, true, cx);
+        p.replace_edit_text(0..0, "Y", false, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.wheel.running(), "smooth_scroll typewriter should arm wheel animation cleanly"));
+
     // Toggling typewriter_mode invalidates the cached footer height.
     page.update(cx, |p, _| p.heights.edges.1 = Some(500.));
     config.update(cx, |store, cx| store.update(cx, |c| c.typewriter_mode = false));

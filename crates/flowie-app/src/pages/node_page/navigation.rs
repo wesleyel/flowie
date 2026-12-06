@@ -422,7 +422,7 @@ impl NodePage {
         }
         if self.config.read(cx).config().smooth_scroll {
             self.wheel.set(delta);
-            window.request_animation_frame();
+            cx.notify();
         } else {
             let before = self.list.logical_scroll_top();
             self.scroll_by_pixels(delta, window, cx);

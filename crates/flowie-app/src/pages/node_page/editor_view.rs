@@ -586,9 +586,11 @@ impl NodePage {
         let marked_raw = edit.marked.clone();
         let caret_raw = edit.caret();
         let entity = cx.entity();
-        let autoscroll = self.reveal_input_caret;
+        let typewriter = self.config.read(cx).config().typewriter_mode;
+        let autoscroll = self.reveal_input_caret && !typewriter;
         let radius = cx.theme().radius.sm;
         let show_caret = sel_raw.is_empty() && focused;
+        let map_for_paint = map.clone();
         SegmentedText::new(
             pieces,
             map,
@@ -606,14 +608,26 @@ impl NodePage {
             sel_color,
             show_caret,
             autoscroll,
-            move |seg, bounds, _window, cx| {
-                entity.update(cx, |this, _| {
-                    this.reveal_input_caret = false;
+            move |seg, bounds, window, cx| {
+                let caret_center_y = seg.position_for_raw(caret_raw, &map_for_paint).map(|(pt, lh)| pt.y + lh * 0.5);
+                let reveal = entity.update(cx, |this, _| {
+                    let reveal = std::mem::take(&mut this.reveal_input_caret);
                     if let Some(e) = this.edit.as_mut() {
                         e.layout = Some(EditLayout::Segmented(seg));
                         e.bounds = Some(bounds);
                     }
+                    reveal
                 });
+                if reveal && typewriter {
+                    if let Some(cy) = caret_center_y {
+                        let target = entity.clone();
+                        window.defer(cx, move |window, cx| {
+                            target.update(cx, |this, cx| {
+                                this.align_caret_typewriter(cy, window, cx);
+                            });
+                        });
+                    }
+                }
             },
         )
         .into_any_element()

@@ -1638,6 +1638,74 @@ fn open_and_locate_expands_collapsed_ancestors_and_flashes_target(cx: &mut TestA
 }
 
 #[gpui::test]
+fn search_inline_expansion_does_not_mutate_collapsed_and_clears_on_query_clear_or_zoom(cx: &mut TestAppContext) {
+    use flowie_core::SearchRole;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (proj, hit, child_a, child_b) = session.update(cx, |s, cx| {
+        let proj = s.ws.tree.create_at(ROOT, 0, "Project");
+        let hit = s.ws.tree.create_at(proj, 0, "target item");
+        let child_a = s.ws.tree.create_at(hit, 0, "sub detail a");
+        let child_b = s.ws.tree.create_at(hit, 1, "sub detail b");
+        s.ws.tree.set_collapsed(hit, true);
+        s.commit_structure(None, None, None, false, false, cx);
+        (proj, hit, child_a, child_b)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    let window = cx.add_window(|_, _| Root);
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| p.set_query("target".into(), cx));
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.rows.iter().map(|r| (r.id, r.role)).collect::<Vec<_>>(), vec![(proj, SearchRole::Ancestor), (hit, SearchRole::Match)]);
+    });
+
+    // Expanding in search reveals children inline without touching persistent collapsed state.
+    page.update(cx, |p, cx| p.toggle_fold(hit, cx));
+    assert!(session.read_with(cx, |s, _| s.ws.tree.node(hit).collapsed));
+    page.read_with(cx, |p, _| {
+        assert_eq!(
+            p.rows.iter().map(|r| (r.id, r.role)).collect::<Vec<_>>(),
+            vec![
+                (proj, SearchRole::Ancestor),
+                (hit, SearchRole::Match),
+                (child_a, SearchRole::ExpandedDescendant),
+                (child_b, SearchRole::ExpandedDescendant),
+            ]
+        );
+    });
+
+    // Collapsing in search hides them again without touching collapsed state.
+    page.update(cx, |p, cx| p.toggle_fold(hit, cx));
+    assert!(session.read_with(cx, |s, _| s.ws.tree.node(hit).collapsed));
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![proj, hit]);
+    });
+
+    // Clearing query clears search_expanded and restores normal outline collapsed view.
+    page.update(cx, |p, cx| p.toggle_fold(hit, cx));
+    assert!(!page.read_with(cx, |p, _| p.search_expanded.is_empty()));
+    page.update(cx, |p, cx| p.set_query(String::new(), cx));
+    page.read_with(cx, |p, _| {
+        assert!(p.search_expanded.is_empty());
+        assert_eq!(p.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![proj, hit]);
+    });
+
+    // Changing zoom clears search_expanded.
+    page.update(cx, |p, cx| {
+        p.set_query("target".into(), cx);
+        p.toggle_fold(hit, cx);
+    });
+    assert!(!page.read_with(cx, |p, _| p.search_expanded.is_empty()));
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.open_zoom(proj, false, window, cx))).unwrap();
+    page.read_with(cx, |p, _| {
+        assert!(p.search_expanded.is_empty());
+        assert_eq!(p.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![hit]);
+    });
+}
+
+#[gpui::test]
 fn backlink_inline_expansion_is_local_clears_on_zoom_and_invalidates_footer(cx: &mut TestAppContext) {
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (target, linker, child, other) = session.update(cx, |s, cx| {
@@ -1864,5 +1932,63 @@ fn reading_mode_locks_edits_while_keeping_folding_todos_links_and_search_working
         assert!(!p.reading_mode);
         p.begin_edit(Target::Text(h.a), 0, false, cx);
         assert_eq!(p.editing_node(), Some(h.a));
+    });
+}
+
+#[gpui::test]
+fn search_keeps_edited_row_visible_and_expands_parent_on_newline_and_indent(cx: &mut TestAppContext) {
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (proj, hit, sib) = session.update(cx, |s, cx| {
+        let proj = s.ws.tree.create_at(ROOT, 0, "Project");
+        let hit = s.ws.tree.create_at(proj, 0, "target alpha");
+        let sib = s.ws.tree.create_at(proj, 1, "target beta");
+        s.commit_structure(None, None, None, false, false, cx);
+        (proj, hit, sib)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    let window = cx.add_window(|_, _| Root);
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        p.set_query("target".into(), cx);
+        p.set_edit_only(Some(Edit::new(Target::Text(hit), 12)), cx);
+    });
+    // Editing text so it no longer matches keeps it visible while actively edited.
+    session.update(cx, |s, _| s.ws.tree.set_text(hit, "renamed item"));
+    page.update(cx, |p, cx| p.refresh(false, cx));
+    page.read_with(cx, |p, _| {
+        assert!(p.rows.iter().any(|r| r.id == hit), "active edited row must stay visible during search");
+        assert!(p.rows.iter().any(|r| r.id == proj), "ancestor of active edited row must stay visible");
+    });
+
+    // Indenting `sib` under `hit` while searching adds `hit` to search_expanded so `sib` stays visible.
+    session.update(cx, |s, _| s.ws.tree.set_text(hit, "target alpha"));
+    page.update(cx, |p, cx| {
+        p.refresh(false, cx);
+        p.set_edit_only(Some(Edit::new(Target::Text(sib), 0)), cx);
+    });
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.indent(window, cx))).unwrap();
+    page.read_with(cx, |p, _| {
+        assert!(p.search_expanded.contains(&hit));
+        assert!(p.rows.iter().any(|r| r.id == sib));
+    });
+
+    // Newline at the end of `sib` creates a new sibling under `hit`; `hit` is expanded and the new child stays visible.
+    page.update(cx, |p, cx| {
+        p.search_expanded.clear();
+        p.refresh(false, cx);
+        p.set_edit_only(Some(Edit::new(Target::Text(sib), "target beta".len())), cx);
+    });
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.newline(window, cx))).unwrap();
+    let created = page.read_with(cx, |p, _| p.editing_node().unwrap());
+    assert_ne!(created, sib);
+    page.update(cx, |p, cx| {
+        p.set_edit_only(None, cx);
+        p.refresh(false, cx);
+    });
+    page.read_with(cx, |p, _| {
+        assert!(p.search_expanded.contains(&hit));
+        assert!(p.rows.iter().any(|r| r.id == created), "newly added child should remain visible via search_expanded");
     });
 }

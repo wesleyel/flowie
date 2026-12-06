@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use flowie_core::{markup, BlockKind, NodeId};
+use flowie_core::{markup, BlockKind, NodeId, SearchRole};
 use flowie_doc::utf16::{from_utf16, to_utf16};
 use flowie_math::math;
 use gpui::{
@@ -31,10 +31,25 @@ impl NodePage {
 
     pub fn render_text(&mut self, id: NodeId, note: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let target = if note { Target::Note(id) } else { Target::Text(id) };
-        self.render_node_text(id, target, window, cx)
+        self.render_node_text_with_role(id, target, SearchRole::None, window, cx)
+    }
+
+    pub fn render_row_text(&mut self, id: NodeId, role: SearchRole, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_node_text_with_role(id, Target::Text(id), role, window, cx)
     }
 
     pub fn render_node_text(&mut self, id: NodeId, target: Target, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_node_text_with_role(id, target, SearchRole::None, window, cx)
+    }
+
+    fn render_node_text_with_role(
+        &mut self,
+        id: NodeId,
+        target: Target,
+        role: SearchRole,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let note = matches!(target, Target::Note(_));
         let (spacing, math_align) = {
@@ -53,7 +68,8 @@ impl NodePage {
         if heading {
             font.weight = FontWeight::BOLD;
         }
-        if note || (kind == BlockKind::Quote && !completed) {
+        let ancestor = !note && id != self.zoom && role == SearchRole::Ancestor;
+        if note || ancestor || (kind == BlockKind::Quote && !completed) {
             color = theme.colors.muted;
         }
         let (font_size, line_h) = if note {

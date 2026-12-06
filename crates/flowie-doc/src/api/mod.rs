@@ -80,7 +80,7 @@ impl Outline {
     }
 
     fn view(&self, query: Option<Query>) -> ViewOptions {
-        ViewOptions { hide_completed: self.hide_completed, query }
+        ViewOptions { hide_completed: self.hide_completed, query, ..Default::default() }
     }
 
     fn page_rows(&mut self, root: NodeId, query: Option<Query>) -> Vec<Row> {

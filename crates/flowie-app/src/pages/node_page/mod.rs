@@ -133,6 +133,7 @@ pub struct NodePage {
     restored_top: Option<gpui::ListOffset>,
     title_settle_suppressed: std::rc::Rc<std::cell::Cell<bool>>,
     pub query: String,
+    pub search_expanded: HashSet<NodeId>,
     pub search_field: Entity<TextField>,
     search_task: Option<gpui::Task<()>>,
     submit_search_when_ready: bool,
@@ -250,6 +251,7 @@ impl NodePage {
                 this.set_edit_only(None, cx);
                 this.inline_cache.borrow_mut().clear();
                 this.query.clear();
+                this.search_expanded.clear();
                 this.search_field.update(cx, |f, cx| f.set_text("", false, cx));
                 this.refresh_reset(cx);
                 cx.notify();
@@ -282,6 +284,7 @@ impl NodePage {
             restored_top: None,
             title_settle_suppressed: std::rc::Rc::new(std::cell::Cell::new(false)),
             query: String::new(),
+            search_expanded: HashSet::new(),
             search_field,
             search_task: None,
             submit_search_when_ready: false,
@@ -478,7 +481,10 @@ impl NodePage {
                     }
                 };
                 if let Some(z) = target_zoom {
-                    self.zoom = z;
+                    if z != self.zoom {
+                        self.zoom = z;
+                        self.search_expanded.clear();
+                    }
                 }
                 let off = {
                     let s = self.session.read(cx);
@@ -490,6 +496,7 @@ impl NodePage {
             }
         }
         if zoom_gone {
+            self.search_expanded.clear();
             self.refresh_reset(cx);
         } else {
             self.refresh(animate, cx);
@@ -532,6 +539,7 @@ impl NodePage {
         self.block = None;
         self.inline = None;
         if self.zoom != old_zoom {
+            self.search_expanded.clear();
             self.refresh_reset(cx);
         } else {
             self.refresh(true, cx);

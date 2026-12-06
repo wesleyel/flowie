@@ -332,7 +332,7 @@ impl DocumentSession {
 
     pub fn view_options(&self, query_text: &str) -> ViewOptions {
         let q = self.parse_query(query_text);
-        ViewOptions { hide_completed: self.hide_completed, query: (!q.is_empty()).then_some(q) }
+        ViewOptions { hide_completed: self.hide_completed, query: (!q.is_empty()).then_some(q), ..Default::default() }
     }
 
     // ------------------------------------------------------------------ unread imports

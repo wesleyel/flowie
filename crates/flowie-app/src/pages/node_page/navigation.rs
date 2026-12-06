@@ -526,6 +526,7 @@ impl NodePage {
         self.zoom = id;
         if id != from {
             self.expanded_backlinks.clear();
+            self.search_expanded.clear();
         }
         self.set_edit_only(None, cx);
         self.block = None;
@@ -658,7 +659,17 @@ impl NodePage {
     pub fn view_options(&self, cx: &App) -> ViewOptions {
         let q = self.parse_query(&self.query, cx);
         let hide_completed = self.session.read(cx).hide_completed;
-        ViewOptions { hide_completed, query: (!q.is_empty()).then_some(q) }
+        let has_query = !q.is_empty();
+        ViewOptions {
+            hide_completed,
+            query: has_query.then_some(q),
+            search_expanded: if has_query && !self.search_expanded.is_empty() {
+                std::sync::Arc::new(self.search_expanded.clone())
+            } else {
+                std::sync::Arc::default()
+            },
+            keep_visible: if has_query { self.editing_node() } else { None },
+        }
     }
 
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -677,6 +688,9 @@ impl NodePage {
             self.remember_scroll();
         }
         self.query = q.clone();
+        if self.query.is_empty() {
+            self.search_expanded.clear();
+        }
         self.search_field.update(cx, |f, cx| {
             if f.text() != q {
                 f.set_text(q, false, cx);
@@ -694,7 +708,10 @@ impl NodePage {
         if let Some(query) = opts.query.filter(|_| tree.len() >= search_work::LARGE_OUTLINE && tree.contains(self.zoom)) {
             let revision = tree.revision();
             let highlights = query.highlight_terms();
-            let mut scan = Some(flowie_core::flatten::FilterRows::new(tree, self.zoom, query, opts.hide_completed));
+            let mut scan = Some(
+                flowie_core::flatten::FilterRows::new(tree, self.zoom, query, opts.hide_completed)
+                    .with_expansion(opts.search_expanded.clone(), opts.keep_visible),
+            );
             self.search_task = Some(search_work::schedule(cx, move |this, cx| {
                 let tree = &this.session.read(cx).ws.tree;
                 if tree.revision() != revision {

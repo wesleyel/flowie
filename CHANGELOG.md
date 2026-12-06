@@ -17,6 +17,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Expand backlink children inline**: backlinks with children show a disclosure chevron so you can inspect nested sub-bullets directly inside the backlinks section or reference popover without leaving the page.
 - **Typewriter mode with ⌘⌥T** (Alt+Shift+T on Windows and Linux): keeps the line you are typing near the vertical center of the window while still letting you scroll freely with the trackpad or mouse wheel.
 - **Reading mode with ⌘⇧R** (Ctrl+Shift+R on Windows and Linux): locks text editing, drag reordering, and structural shortcuts so you can read, fold, check off to-dos, follow links, and search without accidental changes.
+- **Expand search results inline**: search hits and context ancestors with children show a disclosure chevron so you can inspect sub-bullets in place without changing your saved fold state.
 
 ### Changed
 

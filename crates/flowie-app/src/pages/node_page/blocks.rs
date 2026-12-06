@@ -33,8 +33,29 @@ impl NodePage {
 
     pub fn set_fold(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         let ids = self.block_roots(cx).or_else(|| self.editing_node().map(|id| vec![id])).unwrap_or_default();
-        let before = self.caret();
         let zoom = self.zoom;
+        if !self.query.is_empty() {
+            let mut changed = false;
+            {
+                let s = self.session.read(cx);
+                for id in ids {
+                    let src = s.ws.tree.source(id);
+                    if id != zoom && s.ws.tree.has_children(src) {
+                        if collapsed {
+                            changed |= self.search_expanded.remove(&id) | self.search_expanded.remove(&src);
+                        } else {
+                            changed |= self.search_expanded.insert(id);
+                        }
+                    }
+                }
+            }
+            if changed {
+                self.refresh(true, cx);
+                cx.notify();
+            }
+            return;
+        }
+        let before = self.caret();
         let changed: Vec<NodeId> = self.session.update(cx, |s, _| {
             let mut changed = Vec::new();
             for id in ids {
@@ -54,6 +75,23 @@ impl NodePage {
     }
 
     pub fn toggle_fold(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if !self.query.is_empty() {
+            let (has_kids, src) = {
+                let s = self.session.read(cx);
+                let src = s.ws.tree.source(id);
+                (s.ws.tree.has_children(src), src)
+            };
+            if !has_kids {
+                return;
+            }
+            let was_expanded = self.search_expanded.remove(&id) | self.search_expanded.remove(&src);
+            if !was_expanded {
+                self.search_expanded.insert(id);
+            }
+            self.refresh(true, cx);
+            cx.notify();
+            return;
+        }
         let before = self.caret();
         let editing = self.editing_node();
         let toggled = self.session.update(cx, |s, _| {

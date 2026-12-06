@@ -1,6 +1,6 @@
 //! Outline row rendering: bullets, checkboxes, numbers, fold chevrons, and ghost rows.
 
-use flowie_core::{markup, BlockKind, NodeId, ROOT};
+use flowie_core::{markup, BlockKind, NodeId, SearchRole, ROOT};
 use gpui::{
     div, prelude::*, px, radians, svg, AnyElement, App, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Render,
     SharedString, Transformation, Window,
@@ -37,8 +37,10 @@ impl Render for DragPreview {
 }
 
 impl NodePage {
-    fn render_marker(&mut self, id: NodeId, line_h: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_marker(&mut self, id: NodeId, role: SearchRole, line_h: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let searching = !self.query.is_empty();
+        let ancestor = role == SearchRole::Ancestor;
         let (kind, is_mirror, completed, has_kids, collapsed, label, number, unread) = {
             let s = self.session.read(cx);
             let node = s.ws.tree.node(id);
@@ -105,7 +107,7 @@ impl NodePage {
         } else if kind == BlockKind::Paragraph {
             div().size(px(5.)).rounded_full().bg(theme.colors.faint).opacity(0.).group_hover("row", |s| s.opacity(1.)).into_any_element()
         } else {
-            bullet_dot(theme, collapsed && has_kids, is_mirror, completed).into_any_element()
+            bullet_dot(theme, !searching && collapsed && has_kids, is_mirror, completed || ancestor).into_any_element()
         };
         let base = if unread {
             self.popover_anchor(
@@ -177,13 +179,13 @@ impl NodePage {
         }
         let d = self.display[ix];
         let id = d.row.id;
-        let Some((kind, collapsed, has_kids, completed, has_note, text_len)) = ({
+        let Some((src_id, kind, collapsed, has_kids, completed, has_note, text_len)) = ({
             let s = self.session.read(cx);
             s.ws.tree.get(id).map(|node| {
                 let src_id = s.ws.tree.source(id);
                 let has_kids = s.ws.tree.has_children(src_id);
                 let src = s.ws.tree.node(src_id);
-                (node.kind, node.collapsed, has_kids, src.completed, !src.note.is_empty(), src.text.len())
+                (src_id, node.kind, node.collapsed, has_kids, src.completed, !src.note.is_empty(), src.text.len())
             })
         }) else {
             return self.render_ghost(ix, cx);
@@ -215,9 +217,11 @@ impl NodePage {
         let angle = if collapsed { 90.0 * (1.0 - fold_p) } else { 90.0 * fold_p };
 
         let left = PAD_X + depth * INDENT;
-        let text_el = self.render_text(id, false, window, cx);
+        let searching = !self.query.is_empty();
+        let is_expanded_in_search = searching && (self.search_expanded.contains(&id) || self.search_expanded.contains(&src_id));
+        let text_el = self.render_row_text(id, d.row.role, window, cx);
         let note_el = (has_note || editing_note).then(|| self.render_text(id, true, window, cx));
-        let marker = self.render_marker(id, line_h, cx);
+        let marker = self.render_marker(id, d.row.role, line_h, cx);
         let references = self.render_reference_count(id, cx);
         let picture = self.render_row_image(id, cx);
 
@@ -247,15 +251,20 @@ impl NodePage {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .opacity(0.)
-            .when(has_kids, |d| d.group_hover("row", |s| s.opacity(1.)))
-            .child(
+            .when(!searching, |d| d.opacity(0.).when(has_kids, |d| d.group_hover("row", |s| s.opacity(1.))))
+            .when(searching && !has_kids, |d| d.opacity(0.))
+            .child(if searching {
+                svg()
+                    .path(crate::ui::icons::path(if is_expanded_in_search { "chevron-down" } else { "chevron-right" }))
+                    .size(px(10.))
+                    .text_color(theme.colors.muted)
+            } else {
                 svg()
                     .path(crate::ui::icons::path("chevron-right"))
                     .size(px(10.))
                     .text_color(theme.colors.muted)
-                    .with_transformation(Transformation::rotate(radians(angle.to_radians()))),
-            )
+                    .with_transformation(Transformation::rotate(radians(angle.to_radians())))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {

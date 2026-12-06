@@ -1,9 +1,19 @@
 //! Turns the tree into the flat list of rows the UI shows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::search::{OutlineCursor, Query, SearchScratch};
 use crate::tree::{now_millis, virtual_id, NodeId, NodeIdSet, Tree, ROOT};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchRole {
+    #[default]
+    None,
+    Match,
+    Ancestor,
+    ExpandedDescendant,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -11,12 +21,18 @@ pub struct Row {
     pub id: NodeId,
     /// 0 = direct child of the zoom root.
     pub depth: u16,
+    /// Role of this row in a filtered search view (`SearchRole::None` outside search).
+    pub role: SearchRole,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ViewOptions {
     pub hide_completed: bool,
     pub query: Option<Query>,
+    /// Nodes whose children are temporarily expanded inline during search.
+    pub search_expanded: Arc<HashSet<NodeId>>,
+    /// A row currently being edited so it (and its ancestors) never vanish mid-typing during search.
+    pub keep_visible: Option<NodeId>,
 }
 
 /// Visible rows under `root`. Collapsed nodes hide their children. With a
@@ -33,7 +49,8 @@ pub fn flatten_mapped(tree: &Tree, root: NodeId, opts: &ViewOptions) -> (Vec<Row
     let mut map = Vec::new();
     match &opts.query {
         Some(q) if !q.is_empty() => {
-            let mut scan = FilterRows::new(tree, root, q.clone(), opts.hide_completed);
+            let mut scan =
+                FilterRows::new(tree, root, q.clone(), opts.hide_completed).with_expansion(opts.search_expanded.clone(), opts.keep_visible);
             scan.advance(tree, usize::MAX);
             return scan.finish();
         }
@@ -84,7 +101,7 @@ fn walk(tree: &Tree, parent: NodeId, hide_completed: bool, rows: &mut Vec<Row>, 
         if hide_completed && completed {
             continue;
         }
-        rows.push(Row { id: key, depth: d });
+        rows.push(Row { id: key, depth: d, role: SearchRole::None });
         if key != real {
             map.push((key, real));
         }
@@ -112,6 +129,17 @@ fn walk(tree: &Tree, parent: NodeId, hide_completed: bool, rows: &mut Vec<Row>, 
     }
 }
 
+struct PathFrame {
+    row: Row,
+    real: NodeId,
+    /// Whether this node is in `search_expanded`.
+    expanded: bool,
+    /// Eligible to be shown as `ExpandedDescendant` if its parent is emitted.
+    via_expand: bool,
+    /// Completed subtrees of earlier children reached via `expanded` before this frame was emitted.
+    pending: Vec<(Row, NodeId)>,
+}
+
 /// A search view in outline order. Each match flushes only the part of its branch that
 /// hasn't already been emitted. Thus even a broad query visits each node and emits each row
 /// once, without building a set of IDs or re-walking the outline to recover their order.
@@ -120,9 +148,11 @@ pub struct FilterRows {
     virtual_root: Option<NodeId>,
     query: Query,
     hide_completed: bool,
+    search_expanded: Arc<HashSet<NodeId>>,
+    keep_visible: Option<NodeId>,
     now: i64,
     scratch: SearchScratch,
-    path: Vec<(Row, NodeId)>,
+    path: Vec<PathFrame>,
     emitted: usize,
     rows: Vec<Row>,
     virtuals: Vec<(NodeId, NodeId)>,
@@ -135,6 +165,8 @@ impl FilterRows {
             virtual_root: (root.is_virtual() || tree.node(root).mirror != ROOT).then_some(root),
             query,
             hide_completed,
+            search_expanded: Arc::default(),
+            keep_visible: None,
             now: now_millis(),
             scratch: SearchScratch::default(),
             path: Vec::new(),
@@ -144,28 +176,95 @@ impl FilterRows {
         }
     }
 
+    pub fn with_expansion(mut self, search_expanded: Arc<HashSet<NodeId>>, keep_visible: Option<NodeId>) -> Self {
+        self.search_expanded = search_expanded;
+        self.keep_visible = keep_visible;
+        self
+    }
+
+    fn emit_row(&mut self, row: Row, real: NodeId) {
+        self.rows.push(row);
+        if row.id != real {
+            self.virtuals.push((row.id, real));
+        }
+    }
+
+    fn pop_to(&mut self, depth: usize) {
+        while self.path.len() > depth {
+            let idx = self.path.len() - 1;
+            let frame = self.path.pop().unwrap();
+            if idx >= self.emitted && frame.via_expand {
+                if let Some(parent) = self.path.last_mut() {
+                    let mut row = frame.row;
+                    row.role = SearchRole::ExpandedDescendant;
+                    parent.pending.push((row, frame.real));
+                    parent.pending.extend(frame.pending);
+                }
+            }
+        }
+        self.emitted = self.emitted.min(depth);
+    }
+
+    fn flush_path(&mut self, leaf_role: SearchRole) {
+        let len = self.path.len();
+        for idx in self.emitted..len {
+            let role = if idx + 1 == len { leaf_role } else { SearchRole::Ancestor };
+            let mut row = self.path[idx].row;
+            row.role = role;
+            let real = self.path[idx].real;
+            self.emit_row(row, real);
+            if idx + 1 < len && !self.path[idx].pending.is_empty() {
+                let pending = std::mem::take(&mut self.path[idx].pending);
+                for (prow, preal) in pending {
+                    self.emit_row(prow, preal);
+                }
+            }
+        }
+        self.emitted = len;
+    }
+
     /// Process up to `budget` nodes. Returns true when complete. Between calls the caller
     /// must invalidate the scan if the tree changes.
     pub fn advance(&mut self, tree: &Tree, budget: usize) -> bool {
         for _ in 0..budget {
-            let Some((id, depth)) = self.cursor.next(tree) else { return true };
+            let Some((id, depth)) = self.cursor.next(tree) else {
+                self.pop_to(0);
+                return true;
+            };
             let node = tree.node(id);
             // Search ignores collapse. Mirror contents appear at their source.
             if node.mirror != ROOT {
                 self.cursor.skip_children();
             }
-            self.path.truncate(depth);
-            self.emitted = self.emitted.min(depth);
-            let key = self.virtual_root.map_or(id, |root| virtual_id(self.path.last().map_or(root, |(r, _)| r.id), id));
-            self.path.push((Row { id: key, depth: depth.min(u16::MAX as usize) as u16 }, id));
-            if (!self.hide_completed || !node.completed) && self.query.matches_with(node, self.now, &mut self.scratch) {
-                for &(row, real) in &self.path[self.emitted..] {
-                    self.rows.push(row);
-                    if row.id != real {
-                        self.virtuals.push((row.id, real));
-                    }
-                }
-                self.emitted = self.path.len();
+            self.pop_to(depth);
+            let key = self.virtual_root.map_or(id, |root| virtual_id(self.path.last().map_or(root, |f| f.row.id), id));
+            let visible_by_completed = !self.hide_completed || !node.completed;
+            let parent_expanded = self.path.last().is_some_and(|f| f.expanded);
+            let via_expand = parent_expanded && visible_by_completed;
+            let is_expanded = !self.search_expanded.is_empty()
+                && (self.search_expanded.contains(&key)
+                    || self.search_expanded.contains(&id)
+                    || self.search_expanded.contains(&tree.source(id)));
+
+            let is_match = visible_by_completed && self.query.matches_with(node, self.now, &mut self.scratch);
+            let is_kept = self.keep_visible.is_some_and(|kv| kv == key || kv == id);
+
+            self.path.push(PathFrame {
+                row: Row { id: key, depth: depth.min(u16::MAX as usize) as u16, role: SearchRole::Ancestor },
+                real: id,
+                expanded: is_expanded,
+                via_expand,
+                pending: Vec::new(),
+            });
+
+            if is_match {
+                self.flush_path(SearchRole::Match);
+            } else if via_expand && self.emitted == depth {
+                // Immediate parent is already emitted and expanded: emit this child inline.
+                self.flush_path(SearchRole::ExpandedDescendant);
+            } else if is_kept {
+                let role = if via_expand { SearchRole::ExpandedDescendant } else { SearchRole::None };
+                self.flush_path(role);
             }
         }
         false
@@ -241,5 +340,68 @@ mod tests {
         tree.add_virtuals(map);
         assert!(rows.iter().all(|r| r.id.is_virtual()));
         assert_eq!(rows.iter().map(|r| (tree.resolve(r.id), r.depth)).collect::<Vec<_>>(), [(a, 0), (branch, 0), (b, 1)]);
+        assert_eq!(rows.iter().map(|r| r.role).collect::<Vec<_>>(), [SearchRole::Match, SearchRole::Ancestor, SearchRole::Match]);
+    }
+
+    #[test]
+    fn search_expansion_emits_children_nested_ancestors_and_respects_completed() {
+        let mut tree = Tree::new();
+        // Ancestor with siblings before and after a matching child
+        let anc = tree.create_at(ROOT, 0, "project");
+        let sib_before = tree.create_at(anc, 0, "before");
+        let hit = tree.create_at(anc, 1, "target item");
+        let child_plain = tree.create_at(hit, 0, "sub note");
+        let grand_plain = tree.create_at(child_plain, 0, "deep note");
+        let child_hit = tree.create_at(hit, 1, "target sub");
+        let child_done = tree.create_at(hit, 2, "done sub");
+        tree.set_completed(child_done, true);
+        let sib_after = tree.create_at(anc, 2, "after");
+
+        // Unrelated branch whose id happens to be in search_expanded must NOT leak
+        let unrelated = tree.create_at(ROOT, 1, "other");
+        let _unrelated_child = tree.create_at(unrelated, 0, "secret");
+
+        let query = Query::parse("target");
+        let expanded: Arc<HashSet<NodeId>> = Arc::new([anc, hit, child_plain, unrelated].into_iter().collect());
+        let opts = ViewOptions { hide_completed: true, query: Some(query.clone()), search_expanded: expanded.clone(), keep_visible: None };
+        let rows = flatten(&tree, ROOT, &opts);
+
+        let expected = vec![
+            (anc, 0, SearchRole::Ancestor),
+            (sib_before, 1, SearchRole::ExpandedDescendant),
+            (hit, 1, SearchRole::Match),
+            (child_plain, 2, SearchRole::ExpandedDescendant),
+            (grand_plain, 3, SearchRole::ExpandedDescendant),
+            (child_hit, 2, SearchRole::Match),
+            (sib_after, 1, SearchRole::ExpandedDescendant),
+        ];
+        assert_eq!(rows.iter().map(|r| (r.id, r.depth, r.role)).collect::<Vec<_>>(), expected);
+
+        // Step-by-step batched scan yields the exact same output.
+        let mut scan = FilterRows::new(&tree, ROOT, query, true).with_expansion(expanded, None);
+        while !scan.advance(&tree, 1) {}
+        let (batched, _) = scan.finish();
+        assert_eq!(batched, rows);
+    }
+
+    #[test]
+    fn search_keep_visible_preserves_edited_row_and_ancestors() {
+        let mut tree = Tree::new();
+        let parent = tree.create_at(ROOT, 0, "folder");
+        let edited = tree.create_at(parent, 0, "no longer matching");
+        let _other = tree.create_at(parent, 1, "unrelated");
+        let match_row = tree.create_at(ROOT, 1, "needle");
+
+        let opts = ViewOptions {
+            hide_completed: false,
+            query: Some(Query::parse("needle")),
+            search_expanded: Arc::default(),
+            keep_visible: Some(edited),
+        };
+        let rows = flatten(&tree, ROOT, &opts);
+        assert_eq!(
+            rows.iter().map(|r| (r.id, r.depth, r.role)).collect::<Vec<_>>(),
+            vec![(parent, 0, SearchRole::Ancestor), (edited, 1, SearchRole::None), (match_row, 0, SearchRole::Match),]
+        );
     }
 }

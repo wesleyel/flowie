@@ -323,7 +323,7 @@ fn hide_completed() {
 
 #[test]
 fn merge_leaving_keeps_position() {
-    let r = |n| Row { id: NodeId(n), depth: 0 };
+    let r = |n| Row { id: NodeId(n), depth: 0, role: SearchRole::None };
     let old = [r(1), r(2), r(3), r(4)];
     let new = [r(1), r(4), r(5)];
     let merged: Vec<(u128, bool)> = merge_leaving(&old, &new).iter().map(|d| (d.row.id.0, d.leaving)).collect();

@@ -56,6 +56,12 @@ impl NodePage {
                 let zoom = self.zoom;
                 let para_enter = self.config.read(cx).config().paragraph_enter;
                 let caret = self.session.update(cx, |s, _| flowie_doc::keys::enter_with(&mut s.ws.tree, id, sel, zoom, para_enter));
+                if !self.query.is_empty() {
+                    let parent = self.session.read(cx).ws.tree.parent(caret.node);
+                    if parent != ROOT && parent != zoom {
+                        self.search_expanded.insert(parent);
+                    }
+                }
                 self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
                 self.commit_structure(before, false, cx);
             }
@@ -67,6 +73,12 @@ impl NodePage {
                     .then(|| self.session.update(cx, |s, _| flowie_doc::keys::note_enter(&mut s.ws.tree, id, sel.start, zoom)));
                 match left.flatten() {
                     Some(caret) => {
+                        if !self.query.is_empty() {
+                            let parent = self.session.read(cx).ws.tree.parent(caret.node);
+                            if parent != ROOT && parent != zoom {
+                                self.search_expanded.insert(parent);
+                            }
+                        }
                         self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
                         self.commit_structure(before, false, cx);
                     }
@@ -124,20 +136,36 @@ impl NodePage {
         }
         let before = self.caret();
         if let Some(ids) = self.block_roots(cx) {
-            let ok = self.session.update(cx, |s, _| {
-                let mut ok = false;
+            let zoom = self.zoom;
+            let parents: Vec<NodeId> = self.session.update(cx, |s, _| {
+                let mut parents = Vec::new();
                 for id in ids {
-                    ok |= s.ws.tree.indent(id);
+                    if s.ws.tree.indent(id) {
+                        parents.push(s.ws.tree.parent(id));
+                    }
                 }
-                ok
+                parents
             });
-            if ok {
+            if !parents.is_empty() {
+                if !self.query.is_empty() {
+                    for parent in parents {
+                        if parent != ROOT && parent != zoom {
+                            self.search_expanded.insert(parent);
+                        }
+                    }
+                }
                 self.commit_structure(before, false, cx);
             }
             return;
         }
         if let Some(Target::Text(id) | Target::Note(id)) = self.edit_target() {
             if id != self.zoom && self.session.update(cx, |s, _| s.ws.tree.indent(id)) {
+                if !self.query.is_empty() {
+                    let parent = self.session.read(cx).ws.tree.parent(id);
+                    if parent != ROOT && parent != self.zoom {
+                        self.search_expanded.insert(parent);
+                    }
+                }
                 self.commit_structure(before, false, cx);
             }
         }

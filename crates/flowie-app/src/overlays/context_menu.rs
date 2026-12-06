@@ -22,6 +22,7 @@ pub enum ContextMenuEvent {
     ExpandSubtree { ids: Vec<NodeId>, level: usize },
     ToggleComplete(Vec<NodeId>),
     ToggleStar(NodeId),
+    ToggleTemplate(NodeId),
     MarkSeen(Vec<NodeId>),
     SetKind { ids: Vec<NodeId>, kind: BlockKind },
     Copy(Vec<NodeId>),
@@ -87,6 +88,7 @@ impl Render for BulletContextMenu {
         let has_kids = ids.iter().any(|id| s.ws.tree.has_children(s.ws.tree.source(*id)));
         let all_done = ids.iter().all(|id| s.ws.tree.node(s.ws.tree.source(*id)).completed);
         let starred = s.ws.tree.is_starred(first);
+        let is_template = s.is_template(first);
         let kind = s.ws.tree.node(first).kind;
         let same_kind = ids.iter().all(|id| s.ws.tree.node(*id).kind == kind);
         let has_unread = single && s.unread(first).is_some();
@@ -149,6 +151,8 @@ impl Render for BulletContextMenu {
         if single {
             let star_label = if starred { t!("bullet_menu.unstar") } else { t!("bullet_menu.star") };
             c = c.child(mk_row(4, "star", star_label.into(), chip("star"), false, ContextMenuEvent::ToggleStar(first)));
+            let tpl_label = if is_template { t!("bullet_menu.remove_template") } else { t!("bullet_menu.save_template") };
+            c = c.child(mk_row(14, "notebook-pen", tpl_label.into(), None, false, ContextMenuEvent::ToggleTemplate(first)));
             if has_unread {
                 c = c.child(mk_row(13, "check", t!("bullet_menu.mark_seen").into(), None, false, ContextMenuEvent::MarkSeen(ids.clone())));
             }

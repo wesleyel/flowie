@@ -144,6 +144,11 @@ impl AppShell {
                 let shortcut = keymap::hint("jump", self.config.read(cx).config());
                 sess.update(cx, |s, cx| s.set_starred(id, starred, &shortcut, cx));
             }
+            ContextMenuEvent::ToggleTemplate(id) => {
+                sess.update(cx, |s, cx| {
+                    s.toggle_template(id, cx);
+                });
+            }
             ContextMenuEvent::MarkSeen(ids) => {
                 sess.update(cx, |s, cx| {
                     for id in ids {

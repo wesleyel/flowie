@@ -1992,3 +1992,120 @@ fn search_keeps_edited_row_visible_and_expands_parent_on_newline_and_indent(cx: 
         assert!(p.rows.iter().any(|r| r.id == created), "newly added child should remain visible via search_expanded");
     });
 }
+
+#[gpui::test]
+fn templates_toggle_command_persists_in_prefs_and_filters_deleted(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.edit(cx, Target::Text(h.a), 0..0);
+
+    // Initially not a template.
+    let st0 = h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("outline.toggle_template"), &json!({}), cx));
+    assert!(st0.enabled && !st0.checked);
+
+    // Toggle on via command.
+    h.command(cx, "outline.toggle_template");
+    cx.run_until_parked();
+    h.session.read_with(cx, |s, _| {
+        assert!(s.is_template(h.a));
+        assert_eq!(s.active_templates(), vec![h.a]);
+        assert_eq!(s.ws.pref("templates"), Some(h.a.to_string().as_str()));
+    });
+    let st1 = h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("outline.toggle_template"), &json!({}), cx));
+    assert!(st1.enabled && st1.checked);
+
+    // Trashing the node dynamically hides it from active_templates without crashing.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.trash(h.a);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.session.read_with(cx, |s, _| {
+        assert!(s.active_templates().is_empty());
+        assert!(!s.is_template(h.a));
+    });
+
+    // Restoring brings it back; toggling off removes it from PREFS["templates"].
+    h.session.update(cx, |s, cx| {
+        s.restore_trash(h.a, cx);
+    });
+    h.edit(cx, Target::Text(h.a), 0..0);
+    h.command(cx, "outline.toggle_template");
+    h.session.read_with(cx, |s, _| {
+        assert!(!s.is_template(h.a));
+        assert!(s.active_templates().is_empty());
+        assert_eq!(s.ws.pref("templates"), Some(""));
+    });
+}
+
+#[gpui::test]
+fn slash_menu_lists_and_ranks_templates_and_inserts_in_single_undo_step(cx: &mut TestAppContext) {
+    use super::inline::InlineExec;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (daily, sig, empty_target, inline_target) = session.update(cx, |s, cx| {
+        let daily = s.ws.tree.create_at(ROOT, 0, "Daily Note");
+        let h = s.ws.tree.create_at(daily, 0, "Log {{date}}");
+        s.ws.tree.create_at(h, 0, "");
+        let sig = s.ws.tree.create_at(ROOT, 1, "Sig");
+        s.ws.tree.set_note(sig, "note {{today}}");
+        let empty_target = s.ws.tree.create_at(ROOT, 2, "");
+        let inline_target = s.ws.tree.create_at(ROOT, 3, "Hello ");
+        s.commit_structure(None, None, None, false, false, cx);
+        s.toggle_template(daily, cx);
+        s.toggle_template(sig, cx);
+        (daily, sig, empty_target, inline_target)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    let window = cx.add_window(|_, _| Root);
+    cx.run_until_parked();
+
+    // Typing `/` shows built-ins followed by templates as a trailing section.
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(empty_target), 0)), cx);
+        p.replace_edit_text(0..0, "/", false, cx);
+    });
+    let all_entries = page.read_with(cx, |p, cx| p.inline_entries(cx));
+    assert!(matches!(all_entries.last().map(|e| &e.exec), Some(InlineExec::InsertTemplate(id)) if *id == sig));
+    assert!(matches!(all_entries[all_entries.len() - 2].exec, InlineExec::InsertTemplate(id) if id == daily));
+
+    // Filtering `/daily` ranks "Daily Note" first.
+    page.update(cx, |p, cx| {
+        p.replace_edit_text(1..1, "daily", false, cx);
+    });
+    let filtered = page.read_with(cx, |p, cx| p.inline_entries(cx));
+    assert!(!filtered.is_empty());
+    assert!(matches!(filtered[0].exec, InlineExec::InsertTemplate(id) if id == daily));
+
+    // Confirming inserts the cloned children, expands {{date}}, places caret on the empty child, and is 1 undo step.
+    session.update(cx, |s, _| s.ws.history.seal());
+    let today = flowie_core::search::today();
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| assert!(p.inline_confirm(Some(0), window, cx)))).unwrap();
+    let expected_heading = format!("Log {today}");
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(empty_target).text, expected_heading);
+        assert_eq!(s.ws.tree.children(empty_target).len(), 1);
+    });
+    let empty_child = session.read_with(cx, |s, _| s.ws.tree.children(empty_target)[0]);
+    assert_eq!(page.read_with(cx, |p, _| p.editing_node()), Some(empty_child));
+
+    // One undo reverts the entire template insertion cleanly.
+    window
+        .update(cx, |_, window, cx| page.update(cx, |p, cx| p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx)))
+        .unwrap()
+        .unwrap();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(empty_target).text, "/daily");
+        assert!(s.ws.tree.children(empty_target).is_empty());
+    });
+
+    // Leaf snippet on non-empty bullet inserts inline at caret.
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(inline_target), 6)), cx);
+        p.replace_edit_text(6..6, "/", false, cx);
+        p.replace_edit_text(7..7, "sig", false, cx);
+    });
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| assert!(p.inline_confirm(Some(0), window, cx)))).unwrap();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(inline_target).text, "Hello Sig");
+    });
+}

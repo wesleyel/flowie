@@ -105,6 +105,7 @@
         - {{mirror mirror}}
       - [ ] Press {{key:move-to}} to move bullets to another page, or to a new page on Home
       - [ ] Press {{key:duplicate}} to duplicate a bullet, with everything under it, right below itself
+      - Right-click any bullet and choose Save as Template, then type / to insert it anywhere (supports `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, `{{weekday}}`)
       - [ ] Press {{key:star}} to star a page; this tutorial is starred
     - ## Finding things {{collapsed}}
       - [ ] In {{key:jump}}, type a name that doesn't exist yet to create a new page on Home

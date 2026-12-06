@@ -101,6 +101,16 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         Some("Outline"),
         Some("plus")
     );
+    page_cmd!(
+        reg,
+        "outline.toggle_template",
+        CommandCategory::Outline,
+        edit_cap,
+        CommandUndoPolicy::None,
+        "bullet_menu.save_template",
+        Some("Outline"),
+        Some("notebook-pen")
+    );
 
     reg.register(CommandSpec {
         id: CommandId::new("outline.move_to"),

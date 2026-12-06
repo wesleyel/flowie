@@ -476,6 +476,7 @@ impl NodePage {
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
         let text = self.render_text(id, false, window, cx);
+        let template_badge = self.render_template_badge(id, cx);
         let references = self.render_reference_count(id, cx);
         let note = has_note.then(|| self.render_text(id, true, window, cx));
         let max_width = self.config.read(cx).config().content_width.max_px();
@@ -497,6 +498,7 @@ impl NodePage {
                         .flex()
                         .items_start()
                         .child(div().flex_1().min_w_0().child(text))
+                        .children(template_badge)
                         .children(references),
                 )
                 .children(note.map(|n| div().pt_1().text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)))

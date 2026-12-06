@@ -25,6 +25,7 @@ pub mod search;
 pub mod short_id;
 #[cfg(feature = "store")]
 pub mod store;
+pub mod template;
 pub mod tree;
 
 pub use flatten::{flatten, flatten_mapped, merge_leaving, DisplayRow, Row, SearchRole, ViewOptions};

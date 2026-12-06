@@ -83,6 +83,7 @@ pub(crate) fn is_mutating_outline_command(id: &str) -> bool {
             | "outline.duplicate"
             | "outline.move_to"
             | "outline.mirror"
+            | "outline.toggle_template"
     )
 }
 
@@ -254,6 +255,9 @@ impl NodePage {
                 this.search_expanded.clear();
                 this.search_field.update(cx, |f, cx| f.set_text("", false, cx));
                 this.refresh_reset(cx);
+                cx.notify();
+            }
+            SessionEvent::TemplatesChanged => {
                 cx.notify();
             }
             _ => {}
@@ -548,6 +552,23 @@ impl NodePage {
         cx.notify();
     }
 
+    pub fn template_target(&self) -> Option<NodeId> {
+        self.block
+            .map(|b| b.head)
+            .or_else(|| self.editing_node())
+            .or_else(|| (self.zoom != ROOT).then_some(self.zoom))
+            .filter(|&id| id != ROOT)
+    }
+
+    pub fn toggle_template_target(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.template_target() {
+            self.session.update(cx, |s, cx| {
+                s.toggle_template(id, cx);
+            });
+            cx.notify();
+        }
+    }
+
     pub fn open_bullet_menu(&mut self, id: NodeId, anchor: Point<Pixels>, cx: &mut Context<Self>) {
         self.popover.close();
         let selected = self.block_ids();
@@ -738,6 +759,11 @@ impl Page for NodePage {
                 checked: !self.ephemeral && !self.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.query.trim()),
                 label_override: None,
             },
+            "outline.toggle_template" => {
+                let target = self.template_target();
+                let checked = target.is_some_and(|id| s.is_template(id));
+                CommandState { enabled: !self.ephemeral && target.is_some(), checked, label_override: None }
+            }
             _ => CommandState::default(),
         }
     }
@@ -834,6 +860,7 @@ impl Page for NodePage {
             "outline.move_down" => self.move_down(cx),
             "outline.delete" => self.delete_node(cx),
             "outline.duplicate" => self.duplicate_nodes(cx),
+            "outline.toggle_template" => self.toggle_template_target(cx),
             "nav.zoom_in" => self.zoom_in(window, cx),
             "nav.zoom_out" => self.zoom_out(window, cx),
             "nav.scroll_top" => self.scroll_to_top(cx),

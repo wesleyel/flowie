@@ -3,7 +3,8 @@
 
 use std::rc::Rc;
 
-use flowie_core::{search::today, Caret, NodeId, ROOT};
+use chrono::Datelike as _;
+use flowie_core::{search::today, template::TemplateVars, Caret, NodeId, ROOT};
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
 use crate::command_schema::BindingTarget;
@@ -27,6 +28,7 @@ pub enum InlineExec {
     Dispatch(BindingTarget),
     ColorTyping(&'static str),
     InsertText(String),
+    InsertTemplate(NodeId),
     LinkNode(NodeId),
     LinkNewPage(String),
 }
@@ -43,6 +45,7 @@ pub struct InlineEntry {
 struct InlineKey {
     tree_id: u64,
     content_rev: u64,
+    templates: Vec<NodeId>,
     kind: InlineKind,
     node: NodeId,
     start: usize,
@@ -77,6 +80,34 @@ fn trigger_len(kind: InlineKind) -> usize {
     }
 }
 
+fn slash_match_rank(label_lower: &str, id: &str, aliases: &str, q: &str) -> Option<u8> {
+    if label_lower == q || (!id.is_empty() && id == q) {
+        Some(0)
+    } else if label_lower.starts_with(q) || (!id.is_empty() && id.starts_with(q)) {
+        Some(1)
+    } else if label_lower.contains(q) || (!id.is_empty() && id.contains(q)) {
+        Some(2)
+    } else if aliases.contains(q) {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+fn local_template_vars() -> TemplateVars {
+    let now = chrono::Local::now();
+    let weekday = match now.weekday() {
+        chrono::Weekday::Mon => t!("template.weekday.mon"),
+        chrono::Weekday::Tue => t!("template.weekday.tue"),
+        chrono::Weekday::Wed => t!("template.weekday.wed"),
+        chrono::Weekday::Thu => t!("template.weekday.thu"),
+        chrono::Weekday::Fri => t!("template.weekday.fri"),
+        chrono::Weekday::Sat => t!("template.weekday.sat"),
+        chrono::Weekday::Sun => t!("template.weekday.sun"),
+    };
+    TemplateVars::from_local(now, Some(weekday.to_string()))
+}
+
 impl NodePage {
     fn inline_query(&self, cx: &App) -> Option<String> {
         let i = self.inline.as_ref()?;
@@ -91,13 +122,15 @@ impl NodePage {
     fn cached_inline_entries(&self, cx: &App) -> Rc<[InlineEntry]> {
         let Some(i) = self.inline.as_ref() else { return Rc::from([]) };
         let q_raw = self.inline_query(cx).unwrap_or_default();
-        let (tree_id, content_rev) = {
-            let tree = &self.session.read(cx).ws.tree;
-            (tree.instance_id(), tree.content_rev())
+        let (tree_id, content_rev, templates) = {
+            let s = self.session.read(cx);
+            let tpl = if matches!(i.kind, InlineKind::Slash(_)) { s.active_templates() } else { Vec::new() };
+            (s.ws.tree.instance_id(), s.ws.tree.content_rev(), tpl)
         };
         if let Some((key, entries)) = &self.inline_cache.borrow().memo {
             if key.tree_id == tree_id
                 && key.content_rev == content_rev
+                && key.templates == templates
                 && key.kind == i.kind
                 && key.node == i.node
                 && key.start == i.start
@@ -107,33 +140,69 @@ impl NodePage {
             }
         }
 
+        let q = q_raw.to_lowercase();
         let computed: Vec<InlineEntry> = match i.kind {
             InlineKind::Slash(_) => {
-                let q = q_raw.to_lowercase();
-                SLASH
-                    .iter()
-                    .filter(|c| q.is_empty() || c.label().to_lowercase().contains(&q) || c.id.contains(&q) || c.aliases.contains(&q))
-                    .map(|c| {
-                        let bt = (c.target)();
-                        let exec = match &bt {
-                            BindingTarget::Command { id, args } if id.as_str() == "format.color" => {
-                                let color_name = match args.get("color").and_then(|v| v.as_str()) {
-                                    Some("red") => "red",
-                                    Some("orange") => "orange",
-                                    Some("yellow") => "yellow",
-                                    Some("green") => "green",
-                                    Some("blue") => "blue",
-                                    Some("purple") => "purple",
-                                    Some("gray") => "gray",
-                                    _ => "none",
-                                };
-                                InlineExec::ColorTyping(color_name)
-                            }
-                            _ => InlineExec::Dispatch(bt),
-                        };
-                        InlineEntry { label: c.label().into(), detail: String::new(), icon: c.icon, exec }
-                    })
-                    .collect()
+                let tpl_badge = t!("outline.template_badge");
+                let tpl_aliases = format!("template {}", tpl_badge.to_lowercase());
+                let make_slash = |c: &crate::commands::builtin::SlashCmd| {
+                    let bt = (c.target)();
+                    let exec = match &bt {
+                        BindingTarget::Command { id, args } if id.as_str() == "format.color" => {
+                            let color_name = match args.get("color").and_then(|v| v.as_str()) {
+                                Some("red") => "red",
+                                Some("orange") => "orange",
+                                Some("yellow") => "yellow",
+                                Some("green") => "green",
+                                Some("blue") => "blue",
+                                Some("purple") => "purple",
+                                Some("gray") => "gray",
+                                _ => "none",
+                            };
+                            InlineExec::ColorTyping(color_name)
+                        }
+                        _ => InlineExec::Dispatch(bt),
+                    };
+                    InlineEntry { label: c.label().into(), detail: String::new(), icon: c.icon, exec }
+                };
+                let s = self.session.read(cx);
+                if q.is_empty() {
+                    let mut entries: Vec<InlineEntry> = SLASH.iter().map(make_slash).collect();
+                    for &tid in &templates {
+                        entries.push(InlineEntry {
+                            label: s.node_label(tid),
+                            detail: tpl_badge.into(),
+                            icon: "notebook-pen",
+                            exec: InlineExec::InsertTemplate(tid),
+                        });
+                    }
+                    entries
+                } else {
+                    let mut ranked: Vec<(u8, InlineEntry)> = Vec::new();
+                    for c in SLASH {
+                        let label_lower = c.label().to_lowercase();
+                        if let Some(rank) = slash_match_rank(&label_lower, c.id, c.aliases, &q) {
+                            ranked.push((rank, make_slash(c)));
+                        }
+                    }
+                    for &tid in &templates {
+                        let label = s.node_label(tid);
+                        let label_lower = label.to_lowercase();
+                        if let Some(rank) = slash_match_rank(&label_lower, "", &tpl_aliases, &q) {
+                            ranked.push((
+                                rank,
+                                InlineEntry {
+                                    label,
+                                    detail: tpl_badge.into(),
+                                    icon: "notebook-pen",
+                                    exec: InlineExec::InsertTemplate(tid),
+                                },
+                            ));
+                        }
+                    }
+                    ranked.sort_by_key(|(rank, _)| *rank);
+                    ranked.into_iter().map(|(_, entry)| entry).collect()
+                }
             }
             InlineKind::Tag(sigil) => {
                 let s = self.session.read(cx);
@@ -169,7 +238,7 @@ impl NodePage {
         };
 
         let entries: Rc<[InlineEntry]> = computed.into();
-        let key = InlineKey { tree_id, content_rev, kind: i.kind, node: i.node, start: i.start, query: q_raw };
+        let key = InlineKey { tree_id, content_rev, templates, kind: i.kind, node: i.node, start: i.start, query: q_raw };
         let mut cache = self.inline_cache.borrow_mut();
         cache.computes += 1;
         cache.memo = Some((key, Rc::clone(&entries)));
@@ -274,9 +343,42 @@ impl NodePage {
         };
         let caret = self.edit.as_ref().map(|e| e.caret()).unwrap_or(i.start);
         self.inline = None;
+
+        if let InlineExec::InsertTemplate(template_id) = entry.exec {
+            let before = self.caret();
+            let zoom = self.zoom;
+            let vars = local_template_vars();
+            let new_caret = self.session.update(cx, |s, _| {
+                let src = s.ws.tree.source(i.node);
+                let old = s.ws.tree.node(src).text.clone();
+                let start = i.start.min(old.len());
+                let end = caret.min(old.len()).max(start);
+                let stripped = format!("{}{}", &old[..start], &old[end..]);
+                s.ws.tree.set_text(src, &stripped);
+                flowie_core::template::insert_template(&mut s.ws.tree, template_id, i.node, start, zoom, &vars)
+            });
+            if let Some(c) = new_caret {
+                if !self.query.is_empty() {
+                    let parent = self.session.read(cx).ws.tree.parent(c.node);
+                    if parent != ROOT && parent != zoom {
+                        self.search_expanded.insert(parent);
+                    }
+                }
+                self.set_edit_only(Some(super::Edit::new(Target::Text(c.node), c.offset)), cx);
+            } else if let Some(e) = self.edit.as_mut() {
+                e.sel = i.start..i.start;
+                e.reversed = false;
+                e.marked = None;
+            }
+            self.commit_structure(before, false, cx);
+            cx.notify();
+            return true;
+        }
+
         self.replace_edit_text(i.start..caret, "", false, cx);
 
         match entry.exec {
+            InlineExec::InsertTemplate(_) => unreachable!(),
             InlineExec::LinkNode(target) => self.insert_link_to(i.node, i.start, target, window, cx),
             InlineExec::LinkNewPage(name) => self.link_to_new_page(i.node, i.start, &name, window, cx),
             InlineExec::InsertText(t_str) => {

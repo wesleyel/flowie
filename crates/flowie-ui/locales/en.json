@@ -16,6 +16,7 @@
     "reading_mode_badge": "Reading mode",
     "no_match": "No bullets match “{query}”",
     "link_count": "Linked from · {count}",
+    "template_badge": "Template",
     "save_error": "Could not save changes — retrying automatically ({error})",
     "save_retry": "Retry",
     "db_too_new": "Your outline was saved by a newer version of Flowie. Update Flowie to open it. This window is empty, and nothing in it is saved.",
@@ -56,6 +57,8 @@
     },
     "starred": "Starred “{name}” — {shortcut} to jump to it",
     "unstarred": "Unstarred “{name}”",
+    "template_saved": "Saved “{name}” as a template — type / to insert it",
+    "template_removed": "Removed template “{name}”",
     "imported": {
       "one": "Imported {count} bullet",
       "other": "Imported {count} bullets"
@@ -703,6 +706,8 @@
     "uncomplete": "Mark as not done",
     "star": "Star",
     "unstar": "Unstar",
+    "save_template": "Save as Template",
+    "remove_template": "Remove Template",
     "kind": "Type",
     "kind_current": "Type · {kind}",
     "copy": "Copy bullet",
@@ -805,6 +810,17 @@
   },
   "sync": {
     "snapshot_failed": "Sync didn’t start: couldn’t back up the outline first ({error})"
+  },
+  "template": {
+    "weekday": {
+      "mon": "Monday",
+      "tue": "Tuesday",
+      "wed": "Wednesday",
+      "thu": "Thursday",
+      "fri": "Friday",
+      "sat": "Saturday",
+      "sun": "Sunday"
+    }
   },
   "command": {
     "script_disabled": "Scripting is disabled in this version"

@@ -18,6 +18,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Typewriter mode with ⌘⌥T** (Alt+Shift+T on Windows and Linux): keeps the line you are typing near the vertical center of the window while still letting you scroll freely with the trackpad or mouse wheel.
 - **Reading mode with ⌘⇧R** (Ctrl+Shift+R on Windows and Linux): locks text editing, drag reordering, and structural shortcuts so you can read, fold, check off to-dos, follow links, and search without accidental changes.
 - **Expand search results inline**: search hits and context ancestors with children show a disclosure chevron so you can inspect sub-bullets in place without changing your saved fold state.
+- **Templates in `/` menu**: mark any bullet or subtree as a template from its context menu or the Outline menu, then insert a fresh copy via `/` with automatic `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, and `{{weekday}}` expansion.
 
 ### Changed
 

@@ -222,6 +222,7 @@ impl NodePage {
         let text_el = self.render_row_text(id, d.row.role, window, cx);
         let note_el = (has_note || editing_note).then(|| self.render_text(id, true, window, cx));
         let marker = self.render_marker(id, d.row.role, line_h, cx);
+        let template_badge = self.render_template_badge(id, cx);
         let references = self.render_reference_count(id, cx);
         let picture = self.render_row_image(id, cx);
 
@@ -287,7 +288,7 @@ impl NodePage {
             .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.colors.quote_bar).pl(px(10.)))
             .when(kind == BlockKind::Code, |d| d.bg(theme.colors.code_bg).rounded_md().px_2().py(px(4.)))
             .children(picture)
-            .child(div().flex().items_start().child(div().flex_1().min_w_0().child(text_el)).children(references))
+            .child(div().flex().items_start().child(div().flex_1().min_w_0().child(text_el)).children(template_badge).children(references))
             .children(note_el.map(|n| div().text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)));
 
         let row = div()

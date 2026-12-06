@@ -44,6 +44,7 @@ pub enum SessionEvent {
     },
     DisplayPrefChanged,
     SavedSearchesChanged,
+    TemplatesChanged,
     SyncStatusChanged,
     WorkspaceReset,
     Toast(String),
@@ -54,6 +55,7 @@ pub struct DocumentSession {
     pub db_path: Option<PathBuf>,
     pub device_id: String,
     pub saved_searches: Vec<String>,
+    pub templates: Vec<NodeId>,
     pub hide_completed: bool,
     pub short_ids: RefCell<ShortIds>,
     pub sync: SyncRuntime,
@@ -87,11 +89,13 @@ impl DocumentSession {
             ws.set_meta("device", &device_id);
         }
         let saved_searches = Self::saved_searches_in(&ws);
+        let templates = Self::templates_in(&ws);
         Self {
             ws,
             db_path,
             device_id,
             saved_searches,
+            templates,
             hide_completed,
             short_ids: RefCell::new(ShortIds::default()),
             sync: SyncRuntime::new(tutorial, save_status),
@@ -113,6 +117,54 @@ impl DocumentSession {
     pub fn save_searches(&mut self, cx: &mut Context<Self>) {
         self.save_searches_raw();
         cx.emit(SessionEvent::SavedSearchesChanged);
+    }
+
+    pub fn templates_in(ws: &Workspace) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for line in ws.pref("templates").unwrap_or_default().split('\n') {
+            if let Ok(id) = line.trim().parse::<NodeId>() {
+                if id != ROOT && !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn save_templates_raw(&mut self) {
+        let value = self.templates.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        self.ws.set_pref("templates", &value);
+    }
+
+    pub fn active_templates(&self) -> Vec<NodeId> {
+        self.templates.iter().copied().filter(|&id| id != ROOT && self.ws.tree.contains(id)).collect()
+    }
+
+    pub fn is_template(&self, id: NodeId) -> bool {
+        let src = self.ws.tree.source(id);
+        src != ROOT && self.ws.tree.contains(src) && self.templates.contains(&src)
+    }
+
+    pub fn toggle_template(&mut self, id: NodeId, cx: &mut Context<Self>) -> bool {
+        let src = self.ws.tree.source(id);
+        if src == ROOT || !self.ws.tree.contains(src) {
+            return false;
+        }
+        let name = self.node_label(src);
+        let added = if let Some(pos) = self.templates.iter().position(|&t| t == src) {
+            self.templates.remove(pos);
+            cx.emit(SessionEvent::Toast(t!("toast.template_removed", name = name)));
+            false
+        } else {
+            self.templates.push(src);
+            cx.emit(SessionEvent::Toast(t!("toast.template_saved", name = name)));
+            true
+        };
+        self.save_templates_raw();
+        cx.emit(SessionEvent::TemplatesChanged);
+        self.pump_sync(cx);
+        cx.notify();
+        added
     }
 
     pub fn compare_package(&self, package: &flowie_core::package::Package) -> Result<flowie_core::package::ImportComparison, String> {
@@ -535,7 +587,9 @@ impl DocumentSession {
         }
         if self.ws.sync.prefs_revision() != prefs {
             self.saved_searches = Self::saved_searches_in(&self.ws);
+            self.templates = Self::templates_in(&self.ws);
             cx.emit(SessionEvent::SavedSearchesChanged);
+            cx.emit(SessionEvent::TemplatesChanged);
             changed = true;
         }
         let Some(session) = self.sync.session.as_mut() else { return };
@@ -604,10 +658,12 @@ impl DocumentSession {
         self.ws = new_ws;
         self.set_meta("device", &self.device_id);
         self.saved_searches = Self::saved_searches_in(&self.ws);
+        self.templates = Self::templates_in(&self.ws);
         self.hide_completed = false;
         self.editing_node = None;
         cx.emit(SessionEvent::WorkspaceReset);
         cx.emit(SessionEvent::SavedSearchesChanged);
+        cx.emit(SessionEvent::TemplatesChanged);
         cx.emit(SessionEvent::SyncStatusChanged);
         cx.notify();
     }

@@ -16,6 +16,7 @@
     "reading_mode_badge": "阅读模式",
     "no_match": "没有匹配“{query}”的条目",
     "link_count": "引用来源 · {count}",
+    "template_badge": "模板",
     "save_error": "无法保存修改，正在自动重试（{error}）",
     "save_retry": "重试",
     "db_too_new": "你的大纲由更新版本的 Flowie 保存，请更新 Flowie 后再打开。当前窗口是空的，其中的内容不会保存。",
@@ -50,6 +51,8 @@
     "moved": "已将 {count} 个条目移动到“{target}”",
     "starred": "已收藏“{name}”，按 {shortcut} 跳转",
     "unstarred": "已取消收藏“{name}”",
+    "template_saved": "已将“{name}”保存为模板，输入 / 即可插入",
+    "template_removed": "已取消模板“{name}”",
     "imported": "已导入 {count} 个条目",
     "exported": "已导出到 {path}",
     "export_failed": "导出失败：{error}",
@@ -667,6 +670,8 @@
     "uncomplete": "标记为未完成",
     "star": "收藏",
     "unstar": "取消收藏",
+    "save_template": "保存为模板",
+    "remove_template": "取消模板",
     "kind": "类型",
     "kind_current": "类型 · {kind}",
     "copy": "拷贝条目",
@@ -745,6 +750,17 @@
   },
   "sync": {
     "snapshot_failed": "同步没有开始：无法先备份大纲（{error}）"
+  },
+  "template": {
+    "weekday": {
+      "mon": "星期一",
+      "tue": "星期二",
+      "wed": "星期三",
+      "thu": "星期四",
+      "fri": "星期五",
+      "sat": "星期六",
+      "sun": "星期日"
+    }
   },
   "command": {
     "script_disabled": "此版本尚未启用脚本扩展"

@@ -94,7 +94,7 @@ pub const LOCAL_META: &[&str] = &[
 
 /// Keys of the `prefs` table: preferences that sync. Sync sends the whole table
 /// as one `Prefs` record, last writer wins.
-pub const PREFS: &[&str] = &["saved_searches"];
+pub const PREFS: &[&str] = &["saved_searches", "templates"];
 
 /// The 1.0 format, the oldest one Flowie upgrades: an older database is moved
 /// aside, not converted. See the module docs.

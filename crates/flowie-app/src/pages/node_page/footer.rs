@@ -11,6 +11,27 @@ use super::popover::PopoverKind;
 use super::NodePage;
 
 impl NodePage {
+    pub(super) fn render_template_badge(&self, id: NodeId, cx: &gpui::App) -> Option<AnyElement> {
+        if !self.session.read(cx).is_template(id) {
+            return None;
+        }
+        let theme = cx.theme();
+        Some(
+            div()
+                .flex_none()
+                .ml_2()
+                .px(px(6.))
+                .py(px(1.))
+                .rounded_sm()
+                .bg(theme.colors.code_bg)
+                .text_color(theme.colors.muted)
+                .text_size(theme.font_size.xs)
+                .line_height(px(16.))
+                .child(t!("outline.template_badge"))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_reference_count(&self, id: NodeId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (src_id, count) = {
             let s = self.session.read(cx);

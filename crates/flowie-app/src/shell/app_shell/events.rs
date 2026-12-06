@@ -140,7 +140,8 @@ impl AppShell {
             SessionEvent::TreeChanged { .. }
             | SessionEvent::HistoryApplied { .. }
             | SessionEvent::DisplayPrefChanged
-            | SessionEvent::SavedSearchesChanged => {
+            | SessionEvent::SavedSearchesChanged
+            | SessionEvent::TemplatesChanged => {
                 self.sync_cached_page_state(cx);
                 cx.notify();
             }

@@ -30,7 +30,7 @@ final class RowPreviewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = FlowieTheme.bg
         let stack = UIStackView()
         stack.axis = .vertical
         stack.alignment = .fill
@@ -83,7 +83,7 @@ final class RowPreviewController: UIViewController {
     }
 
     private func text(_ row: RowView, font: UIFont) -> NSAttributedString {
-        let color: UIColor = row.completed ? .secondaryLabel : .label
+        let color: UIColor = row.completed ? FlowieTheme.faint : FlowieTheme.text
         let code = row.kind == "code"
         return RenderedText(row.text, code: code).attributed(base: [.font: font, .foregroundColor: color], font: font, completed: row.completed)
     }

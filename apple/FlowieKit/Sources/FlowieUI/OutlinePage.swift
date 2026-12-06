@@ -81,6 +81,7 @@ struct RowMetrics: Equatable {
     var trailing: CGFloat = 16
     var slot: CGFloat
     var bullet: CGFloat
+    var completedRing: CGFloat
     var ring: CGFloat
     var indent: CGFloat
     /// Rows deeper than this stop moving right, so the text keeps at least 55% of the width.
@@ -95,7 +96,8 @@ struct RowMetrics: Equatable {
         noteFont = footnote.scaledFont(for: .systemFont(ofSize: 13), compatibleWith: traits)
         noteLineHeight = ceil(footnote.scaledValue(for: 18, compatibleWith: traits))
         slot = body.scaledValue(for: 20, compatibleWith: traits)
-        bullet = body.scaledValue(for: 6, compatibleWith: traits)
+        bullet = body.scaledValue(for: 7, compatibleWith: traits)
+        completedRing = body.scaledValue(for: 8, compatibleWith: traits)
         ring = body.scaledValue(for: 16, compatibleWith: traits)
         pad = regular ? 2 : 3
         indent = regular ? min(body.scaledValue(for: 14, compatibleWith: traits), 20) : min(body.scaledValue(for: 16, compatibleWith: traits), 22)
@@ -108,7 +110,8 @@ struct RowMetrics: Equatable {
         font == other.font && lineHeight == other.lineHeight &&
         noteFont == other.noteFont && noteLineHeight == other.noteLineHeight &&
         pad == other.pad && leading == other.leading && trailing == other.trailing &&
-        slot == other.slot && bullet == other.bullet && ring == other.ring && indent == other.indent
+        slot == other.slot && bullet == other.bullet && completedRing == other.completedRing &&
+        ring == other.ring && indent == other.indent
     }
 
     /// How far right a row at `depth` sits, in levels.
@@ -132,7 +135,7 @@ struct RowMetrics: Equatable {
         var attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .paragraphStyle: paragraph,
-            .foregroundColor: UIColor.label,
+            .foregroundColor: completed ? FlowieTheme.faint : FlowieTheme.text,
             .baselineOffset: (lineHeight - font.lineHeight) / 4,
         ]
         if completed {
@@ -245,7 +248,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         super.viewDidLoad()
         var config = UICollectionLayoutListConfiguration(appearance: .plain)
         config.showsSeparators = false
-        config.backgroundColor = .systemBackground
+        config.backgroundColor = FlowieTheme.bg
         // Room below the last row to tap for a new one: part of the content, not an inset, so
         // UIKit's own scrolling to the caret doesn't count it as covered.
         // The backlinks sit in that room's top, above the part that is tapped.
@@ -255,7 +258,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             return section
         }
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
-        collectionView.backgroundColor = .systemBackground
+        collectionView.backgroundColor = FlowieTheme.bg
         collectionView.keyboardDismissMode = .interactive
         // A row that gains or loses a line while typed in asks to be measured again.
         collectionView.selfSizingInvalidation = .enabled
@@ -266,7 +269,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         collectionView.dragDelegate = self
         collectionView.dropDelegate = self
         collectionView.dragInteractionEnabled = true
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = FlowieTheme.bg
         view.addSubview(collectionView)
         NSLayoutConstraint.activate([
             collectionView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -303,7 +306,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
         hint.font = .preferredFont(forTextStyle: .subheadline)
         hint.adjustsFontForContentSizeCategory = true
-        hint.textColor = .tertiaryLabel
+        hint.textColor = FlowieTheme.faint
         hint.numberOfLines = 0
         collectionView.addSubview(hint)
 
@@ -966,7 +969,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)
         collectionView.layoutIfNeeded()
         guard let cell = collectionView.cellForItem(at: path) else { return }
-        cell.contentView.backgroundColor = UIColor.tintColor.withAlphaComponent(0.18)
+        cell.contentView.backgroundColor = FlowieTheme.highlight
         UIView.animate(withDuration: 1.2, delay: 0.6, options: [.allowUserInteraction]) {
             cell.contentView.backgroundColor = .clear
         }
@@ -1005,7 +1008,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     public func collectionView(_ collectionView: UICollectionView, contextMenuConfiguration configuration: UIContextMenuConfiguration, highlightPreviewForItemAt indexPath: IndexPath) -> UITargetedPreview? {
         guard let cell = collectionView.cellForItem(at: indexPath) as? RowCell else { return nil }
         let parameters = UIPreviewParameters()
-        parameters.backgroundColor = .systemBackground
+        parameters.backgroundColor = FlowieTheme.bg
         return UITargetedPreview(view: cell.contentView, parameters: parameters)
     }
 
@@ -1509,7 +1512,7 @@ extension OutlinePageController: UICollectionViewDragDelegate, UICollectionViewD
     /// The lifted row, on the page's background.
     public func collectionView(_ collectionView: UICollectionView, dragPreviewParametersForItemAt indexPath: IndexPath) -> UIDragPreviewParameters? {
         let parameters = UIDragPreviewParameters()
-        parameters.backgroundColor = .systemBackground
+        parameters.backgroundColor = FlowieTheme.bg
         return parameters
     }
 
@@ -1619,7 +1622,7 @@ final class DropIndicator: UIView {
     }
 
     override func draw(_ rect: CGRect) {
-        UIColor.tintColor.setStroke()
+        FlowieTheme.accent.setStroke()
         let ring = UIBezierPath(ovalIn: CGRect(x: 1, y: 1, width: bounds.height - 2, height: bounds.height - 2))
         ring.lineWidth = 2
         ring.stroke()
@@ -1710,7 +1713,7 @@ final class RowCell: UICollectionViewCell {
         }
         note.numberOfLines = 1
         note.lineBreakMode = .byTruncatingTail
-        note.textColor = .secondaryLabel
+        note.textColor = FlowieTheme.muted
         note.isUserInteractionEnabled = true
         note.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tappedNote)))
         note.accessibilityTraits = .button
@@ -1741,7 +1744,7 @@ final class RowCell: UICollectionViewCell {
         contentView.addSubview(picture)
         contentView.addSubview(textView)
         contentView.addSubview(note)
-        marker.backgroundColor = .tintColor
+        marker.backgroundColor = FlowieTheme.accent
         marker.layer.cornerRadius = 1.5
         marker.isHidden = true
         contentView.addSubview(marker)
@@ -1750,7 +1753,7 @@ final class RowCell: UICollectionViewCell {
     /// Point the row out as the one that opened the page beside.
     func setMarked(_ marked: Bool) {
         marker.isHidden = !marked
-        contentView.backgroundColor = marked ? UIColor.tintColor.withAlphaComponent(0.08) : .clear
+        contentView.backgroundColor = marked ? FlowieTheme.accentSoft : .clear
     }
 
     @available(*, unavailable)
@@ -1794,16 +1797,21 @@ final class RowCell: UICollectionViewCell {
             showRendered(resize: false)
         }
         textView.typingAttributes = attributes
-        textView.alpha = row.completed ? 0.45 : 1
+        textView.alpha = 1
 
         let preview = row.note.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? ""
         hasNote = !preview.isEmpty
         note.attributedText = hasNote
-            ? RenderedText(preview).attributed(base: [.font: metrics.noteFont, .foregroundColor: UIColor.secondaryLabel], font: metrics.noteFont, completed: false)
+            ? RenderedText(preview).attributed(
+                base: [.font: metrics.noteFont, .foregroundColor: row.completed ? FlowieTheme.faint : FlowieTheme.muted],
+                font: metrics.noteFont,
+                completed: row.completed
+            )
             : nil
-        note.alpha = row.completed ? 0.45 : 1
+        note.alpha = 1
         note.isHidden = !hasNote
 
+        picture.alpha = row.completed ? 0.55 : 1
         configurePicture(row.image)
 
         let deep = depth > metrics.maxIndent
@@ -1816,6 +1824,7 @@ final class RowCell: UICollectionViewCell {
             ring: row.collapsed && row.hasChildren,
             number: deep ? String(depth + 1) : nil,
             completed: row.completed,
+            isMirror: row.isMirror,
             foldable: row.hasChildren
         )
         setNeedsLayout()
@@ -2063,6 +2072,7 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
     private var ring = false
     private var number: String?
     private var completed = false
+    private var isMirror = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2093,7 +2103,7 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         fatalError("not from a storyboard")
     }
 
-    func update(guides: [CGFloat], strong: Int, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, ring: Bool, number: String?, completed: Bool, foldable: Bool) {
+    func update(guides: [CGFloat], strong: Int, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, ring: Bool, number: String?, completed: Bool, isMirror: Bool, foldable: Bool) {
         doubleTap.isEnabled = foldable
         self.guides = guides
         self.strong = strong
@@ -2103,6 +2113,7 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         self.ring = ring
         self.number = number
         self.completed = completed
+        self.isMirror = isMirror
         setNeedsDisplay()
     }
 
@@ -2161,32 +2172,59 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
 
     override func draw(_ rect: CGRect) {
         guard let metrics else { return }
-        let hairline: CGFloat = 0.33
+        let lineWidth: CGFloat = 1.0
         for (i, x) in guides.enumerated() where abs(x - bulletX) > 0.5 {
-            UIColor.label.withAlphaComponent(i < strong ? 0.3 : 0.1).setFill()
-            UIRectFill(CGRect(x: x - hairline / 2, y: 0, width: hairline, height: bounds.height))
+            let guideColor = i < strong ? FlowieTheme.accent.withAlphaComponent(0.45) : FlowieTheme.guide
+            guideColor.setFill()
+            UIRectFill(CGRect(x: x - lineWidth / 2, y: 0, width: lineWidth, height: bounds.height))
         }
-        let alpha: CGFloat = completed ? 0.45 : 1
         if let number {
             let font = UIFont.monospacedDigitSystemFont(ofSize: metrics.noteFont.pointSize - 2, weight: .medium)
-            let text = NSAttributedString(string: number, attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel.withAlphaComponent(alpha)])
+            let fg = completed ? FlowieTheme.faint : FlowieTheme.muted
+            let text = NSAttributedString(string: number, attributes: [.font: font, .foregroundColor: fg])
             let size = text.size()
             if ring {
-                UIColor.label.withAlphaComponent(0.12 * alpha).setFill()
                 let d = max(metrics.ring, size.width + 6)
-                UIBezierPath(ovalIn: CGRect(x: bulletX - d / 2, y: bulletY - metrics.ring / 2, width: d, height: metrics.ring)).fill()
+                let halo = UIBezierPath(ovalIn: CGRect(x: bulletX - d / 2, y: bulletY - metrics.ring / 2, width: d, height: metrics.ring))
+                FlowieTheme.accentSoft.setFill()
+                halo.fill()
+                FlowieTheme.accent.withAlphaComponent(0.22).setStroke()
+                halo.lineWidth = 1
+                halo.stroke()
             }
             text.draw(at: CGPoint(x: bulletX - size.width / 2, y: bulletY - size.height / 2))
             return
         }
         if ring {
-            UIColor.label.withAlphaComponent(0.12 * alpha).setFill()
             let r = metrics.ring / 2
+            let halo = UIBezierPath(ovalIn: CGRect(x: bulletX - r, y: bulletY - r, width: 2 * r, height: 2 * r))
+            FlowieTheme.accentSoft.setFill()
+            halo.fill()
+            FlowieTheme.accent.withAlphaComponent(0.22).setStroke()
+            halo.lineWidth = 1
+            halo.stroke()
+        }
+        if completed {
+            let strokeWidth: CGFloat = 1.5
+            let d = max(2, metrics.completedRing - strokeWidth)
+            let hollow = UIBezierPath(ovalIn: CGRect(x: bulletX - d / 2, y: bulletY - d / 2, width: d, height: d))
+            hollow.lineWidth = strokeWidth
+            FlowieTheme.faint.setStroke()
+            hollow.stroke()
+        } else if isMirror {
+            let strokeWidth: CGFloat = 1.5
+            let d = max(2, metrics.completedRing - strokeWidth)
+            let mirrorRing = UIBezierPath(ovalIn: CGRect(x: bulletX - d / 2, y: bulletY - d / 2, width: d, height: d))
+            FlowieTheme.accentSoft.setFill()
+            mirrorRing.fill()
+            mirrorRing.lineWidth = strokeWidth
+            FlowieTheme.accent.setStroke()
+            mirrorRing.stroke()
+        } else {
+            FlowieTheme.text.setFill()
+            let r = metrics.bullet / 2
             UIBezierPath(ovalIn: CGRect(x: bulletX - r, y: bulletY - r, width: 2 * r, height: 2 * r)).fill()
         }
-        UIColor.label.withAlphaComponent(0.6 * alpha).setFill()
-        let r = metrics.bullet / 2
-        UIBezierPath(ovalIn: CGRect(x: bulletX - r, y: bulletY - r, width: 2 * r, height: 2 * r)).fill()
     }
 }
 

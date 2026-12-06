@@ -1,49 +1,29 @@
 #if canImport(UIKit)
+import CoreText
 import UIKit
 import FlowieFFI
 
 // Rendering rows that aren't being edited: markup as attributed
 // text, image thumbnails, and the sheets a row opens (its note, its picture).
 
-/// The colors markup shows in, as the desktop's theme has them (`flowie-ui/src/ui/theme.rs`),
-/// light and dark.
+/// The colors markup shows in, built on `FlowieTheme` and desktop semantic text colors.
 enum MarkupColors {
-    static func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> UIColor {
-        UIColor(
-            red: CGFloat((hex >> 16) & 0xff) / 255,
-            green: CGFloat((hex >> 8) & 0xff) / 255,
-            blue: CGFloat(hex & 0xff) / 255,
-            alpha: alpha
-        )
-    }
-
-    static func dynamic(_ light: UIColor, _ dark: UIColor) -> UIColor {
-        UIColor { $0.userInterfaceStyle == .dark ? dark : light }
-    }
-
-    static func dynamic(_ light: UInt32, _ dark: UInt32) -> UIColor {
-        dynamic(rgb(light), rgb(dark))
-    }
-
     /// `{red}…{/}` and the others, in `markup`'s order.
     static let text: [UIColor] = [
-        dynamic(0xff3b30, 0xff453a),
-        dynamic(0xdc6f00, 0xff9f0a),
-        dynamic(0xc28f00, 0xffd60a),
-        dynamic(0x248a3d, 0x30d158),
-        dynamic(0x007aff, 0x0a84ff),
-        dynamic(0xaf52de, 0xbf5af2),
-        dynamic(0x8e8e93, 0x98989d),
+        FlowieTheme.dynamic(0xff3b30, 0xff453a),
+        FlowieTheme.dynamic(0xdc6f00, 0xff9f0a),
+        FlowieTheme.dynamic(0xc28f00, 0xffd60a),
+        FlowieTheme.dynamic(0x248a3d, 0x30d158),
+        FlowieTheme.dynamic(0x007aff, 0x0a84ff),
+        FlowieTheme.dynamic(0xaf52de, 0xbf5af2),
+        FlowieTheme.dynamic(0x8e8e93, 0x98989d),
     ]
     /// `==highlight==`.
-    static let mark = dynamic(rgb(0xffdd33, 0.45), rgb(0xf2cc0d, 0.35))
-    static let codeBackground = dynamic(0xf2f2f2, 0x2a2a2a)
-    static let tag = UIColor.secondaryLabel
-    static let tagBackground = dynamic(UIColor(white: 0, alpha: 0.06), UIColor(white: 1, alpha: 0.08))
-    static let date = dynamic(0x0f766e, 0x5eead4)
-    static let dateBackground = dynamic(0xe6f4f1, 0x16302d)
-    static let link = UIColor.link
-    static let internalLinkBackground = UIColor.link.withAlphaComponent(0.08)
+    static let mark = FlowieTheme.highlight
+    static let codeBackground = FlowieTheme.codeInlineFill
+    static let tag = FlowieTheme.muted
+    static let date = FlowieTheme.date
+    static let link = FlowieTheme.accent
 }
 
 extension RenderedText {
@@ -54,11 +34,13 @@ extension RenderedText {
         for piece in pieces {
             var attributes = base
             let run = piece.run
+            var currentFont = (attributes[.font] as? UIFont) ?? font
             var traits: UIFontDescriptor.SymbolicTraits = []
             if run.bold { traits.insert(.traitBold) }
             if run.italic { traits.insert(.traitItalic) }
-            if !traits.isEmpty, let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
-                attributes[.font] = UIFont(descriptor: descriptor, size: 0)
+            if !traits.isEmpty, let descriptor = currentFont.fontDescriptor.withSymbolicTraits(traits) {
+                currentFont = UIFont(descriptor: descriptor, size: 0)
+                attributes[.font] = currentFont
             }
             if let color = run.color, !completed {
                 attributes[.foregroundColor] = MarkupColors.text[Int(color) % MarkupColors.text.count]
@@ -77,24 +59,31 @@ extension RenderedText {
                 attributes[.font] = mono
                 attributes[.backgroundColor] = MarkupColors.codeBackground
             case .math:
-                // Not rendered on iOS: the source, tinted, in monospace.
+                // Fallback source styling when math isn't rendered as an attachment.
                 attributes[.font] = mono
-                attributes[.foregroundColor] = UIColor.tintColor
+                attributes[.foregroundColor] = completed ? FlowieTheme.faint : FlowieTheme.accent
                 attributes[.backgroundColor] = MarkupColors.codeBackground
             case .link(let url, let bullet):
-                attributes[.foregroundColor] = MarkupColors.link
-                if bullet != nil {
-                    attributes[.backgroundColor] = MarkupColors.internalLinkBackground
-                } else if Self.webURL(url) != nil {
+                let linkColor = completed ? FlowieTheme.faint : MarkupColors.link
+                attributes[.foregroundColor] = linkColor
+                if bullet == nil, Self.webURL(url) != nil {
                     attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    attributes[.underlineColor] = MarkupColors.link.withAlphaComponent(0.4)
+                    attributes[.underlineColor] = linkColor.withAlphaComponent(0.4)
                 }
             case .tag, .mention:
-                attributes[.foregroundColor] = MarkupColors.tag
-                attributes[.backgroundColor] = MarkupColors.tagBackground
+                let tagColor = completed ? FlowieTheme.faint : MarkupColors.tag
+                attributes[.foregroundColor] = tagColor
+                attributes[.underlineStyle] = NSUnderlineStyle([.single, .patternDot]).rawValue
+                attributes[.underlineColor] = tagColor.withAlphaComponent(0.6)
             case .date:
-                attributes[.foregroundColor] = MarkupColors.date
-                attributes[.backgroundColor] = MarkupColors.dateBackground
+                attributes[.foregroundColor] = completed ? FlowieTheme.faint : MarkupColors.date
+                let tabular = currentFont.fontDescriptor.addingAttributes([
+                    .featureSettings: [[
+                        UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                        UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
+                    ]]
+                ])
+                attributes[.font] = UIFont(descriptor: tabular, size: 0)
             }
             out.append(NSAttributedString(string: piece.text, attributes: attributes))
         }
@@ -221,9 +210,10 @@ final class NoteSheet: UIViewController, UIAdaptivePresentationControllerDelegat
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = FlowieTheme.bg
         textView.text = original
         textView.font = .preferredFont(forTextStyle: .body)
+        textView.textColor = FlowieTheme.text
         textView.adjustsFontForContentSizeCategory = true
         textView.backgroundColor = .clear
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)

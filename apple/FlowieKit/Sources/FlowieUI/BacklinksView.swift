@@ -47,7 +47,7 @@ final class BacklinksView: UIView {
             let header = UILabel()
             header.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13, weight: .semibold))
             header.adjustsFontForContentSizeCategory = true
-            header.textColor = .secondaryLabel
+            header.textColor = FlowieTheme.muted
             header.accessibilityTraits = .header
             header.text = mirror
                 ? String.localizedStringWithFormat(NSLocalizedString("Mirrored in %lld", comment: "Heading under a page's rows over the mirrors of the page (N places)"), group.count)
@@ -83,7 +83,7 @@ private final class BacklinkEntry: UIControl {
         super.init(frame: .zero)
         let icon = UIImageView(image: UIImage(systemName: entry.mirror ? "square.on.square" : "link",
                                               withConfiguration: UIImage.SymbolConfiguration(font: metrics.noteFont)))
-        icon.tintColor = .tertiaryLabel
+        icon.tintColor = FlowieTheme.faint
         icon.contentMode = .center
         let text = UILabel()
         text.numberOfLines = 3
@@ -92,14 +92,14 @@ private final class BacklinkEntry: UIControl {
         if untitled {
             text.text = NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
             text.font = metrics.font
-            text.textColor = .tertiaryLabel
+            text.textColor = FlowieTheme.faint
         } else {
             text.attributedText = RenderedText(entry.text).attributed(base: metrics.textAttributes(completed: entry.completed), font: metrics.font, completed: entry.completed)
         }
-        text.alpha = entry.completed ? 0.45 : 1
+        text.alpha = 1
         let path = UILabel()
         path.font = metrics.noteFont
-        path.textColor = .secondaryLabel
+        path.textColor = FlowieTheme.muted
         path.numberOfLines = 1
         path.lineBreakMode = .byTruncatingMiddle
         path.text = BulletView.line(entry.path.map { $0.text.isEmpty ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text") : $0.text }, limit: 60)

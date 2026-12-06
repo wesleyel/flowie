@@ -345,6 +345,20 @@ public final class OutlineStore: ObservableObject {
         outline.trashed()
     }
 
+    public func calendarMarks() -> CalendarMarks {
+        outline.calendarMarks()
+    }
+
+    /// Ensure the journal page for `date` (`YYYY-MM-DD`) exists when editable and return its page ref.
+    @discardableResult
+    public func openJournalDay(_ date: String) -> PageRef {
+        if !readingMode, let outcome = try? outline.openDay(date: date),
+           outcome.structureChanged || !outcome.changedIds.isEmpty {
+            edited(EditOutcome(changedIds: outcome.changedIds, structureChanged: outcome.structureChanged, focus: nil), from: nil)
+        }
+        return .day(date)
+    }
+
     /// Bring back a deleted bullet where it was (an undo step). Returns it, with the path to
     /// it, to go to. Nothing in reading mode.
     @discardableResult

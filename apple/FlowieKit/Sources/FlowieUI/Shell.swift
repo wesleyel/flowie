@@ -444,6 +444,7 @@ public struct FlowieShell: View {
             SettingsView(store: store, showsSelfHosted: showsSelfHosted) { settings.value = false }
                 .preferredColorScheme(scheme)
         }
+        .tint(Color(uiColor: FlowieTheme.accent))
         .preferredColorScheme(scheme)
         // Back, Forward, Zoom Out, the panes and the sidebar in the menu bar and with their
         // keys (FlowieCommands).
@@ -660,10 +661,10 @@ struct PagesView: View {
                                     focused: shown && nav.focusedPosition(key) == position,
                                     onSettings: onSettings), entry: entry)
                                 .frame(width: layout.place(position, at: history.index).width, height: size.height)
-                                .background(Color(uiColor: .systemBackground))
+                                .background(Color(uiColor: FlowieTheme.bg))
                                 .overlay(alignment: .leading) {
                                     if layout.twoUp && position > 0 {
-                                        Rectangle().fill(Color(uiColor: .separator)).frame(width: 1 / displayScale)
+                                        Rectangle().fill(Color(uiColor: FlowieTheme.guide)).frame(width: 1 / displayScale)
                                     }
                                 }
                                 .transition(.identity)
@@ -994,6 +995,7 @@ struct PageScreen: View {
     @ObservedObject var store: OutlineStore
     @StateObject private var page: PageModel
     @StateObject private var customizingToolbar = Local(false)
+    @StateObject private var choosingDate = Local(false)
     @ObservedObject var nav: Navigation
     @Environment(\.horizontalSizeClass) private var sizeClass
     let slot: PaneSlot
@@ -1123,6 +1125,11 @@ struct PageScreen: View {
                         Button(NSLocalizedString("Next Day", comment: "Journal toolbar button"), systemImage: "calendar.day.timeline.right") {
                             nav.replace(at: slot.position, with: .day(LaunchMemory.day(day, offset: 1)), in: slot.key)
                         }
+                        if top {
+                            Button(NSLocalizedString("Choose Date…", comment: "Journal toolbar button to open calendar"), systemImage: "calendar") {
+                                choosingDate.value = true
+                            }
+                        }
                     }
                 }
                 if sizeClass == .compact && !top {
@@ -1147,12 +1154,36 @@ struct PageScreen: View {
                         nav: nav,
                         shownInToolbar: Set(shown),
                         onUpLevel: upLevel,
+                        onChooseDate: { choosingDate.value = true },
                         onCustomizeToolbar: { customizingToolbar.value = true },
                         onSettings: top && page.kind == .home ? slot.onSettings : nil
                     ) { day in
                         nav.replace(at: slot.position, with: .day(day), in: slot.key)
                     }
                 }
+            }
+            .sheet(isPresented: $choosingDate.value) {
+                let currentDay: String? = if case .day(let day) = page.kind { day } else { nil }
+                CalendarPickerSheet(
+                    store: store,
+                    selectedDay: currentDay,
+                    onSelectDay: { date in
+                        let target = store.openJournalDay(date)
+                        choosingDate.value = false
+                        if case .day = page.kind {
+                            nav.replace(at: slot.position, with: target, in: slot.key)
+                        } else {
+                            nav.showDay(date)
+                        }
+                    },
+                    onSearchMentions: { date in
+                        choosingDate.value = false
+                        nav.showSearch("date:\(date)", from: slot.position)
+                    },
+                    onClose: {
+                        choosingDate.value = false
+                    }
+                )
             }
             .sheet(isPresented: $customizingToolbar.value) {
                 ToolbarSettingsView(store: store, showsTwoPanes: UIDevice.current.userInterfaceIdiom == .pad) {
@@ -1422,6 +1453,7 @@ struct PageMenu: View {
     @ObservedObject var nav: Navigation
     let shownInToolbar: Set<ToolbarAction>
     let onUpLevel: () -> Void
+    let onChooseDate: () -> Void
     let onCustomizeToolbar: () -> Void
     let onSettings: (() -> Void)?
     let showDay: (String) -> Void
@@ -1449,6 +1481,7 @@ struct PageMenu: View {
                     showDay(LaunchMemory.today)
                 }
             }
+            Button(NSLocalizedString("Choose Date…", comment: "Menu item to open the calendar date picker"), systemImage: "calendar", action: onChooseDate)
             if page.canFold {
                 Menu(NSLocalizedString("Folding", comment: "Submenu in the page … menu for folding levels"), systemImage: "list.bullet.indent") {
                     ForEach(FoldLevel.available(deep: page.hasDeepLevels), id: \.self) { level in

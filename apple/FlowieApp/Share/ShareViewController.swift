@@ -23,11 +23,11 @@ private enum FlowieTheme {
         UIColor { $0.userInterfaceStyle == .dark ? rgb(dark) : rgb(light) }
     }
 
-    static let bg = dynamic(0xF7F5F0, 0x15151A)
-    static let surface = dynamic(0xFFFFFF, 0x22222A)
-    static let text = dynamic(0x1C1B22, 0xECEBF2)
-    static let muted = dynamic(0x6E6B78, 0x9A98A6)
-    static let accent = dynamic(0x5B5FEF, 0x8B8EFF)
+    static let bg = dynamic(0xF8F6F1, 0x181A1F)
+    static let surface = dynamic(0xFFFFFF, 0x21242B)
+    static let text = dynamic(0x1F2328, 0xE6E4DF)
+    static let muted = dynamic(0x5C626B, 0x9AA0AA)
+    static let accent = dynamic(0x1E6B8C, 0x4DB0C6)
 }
 
 /// The extension's principal class (`NSExtensionPrincipalClass`), hosting the SwiftUI sheet.

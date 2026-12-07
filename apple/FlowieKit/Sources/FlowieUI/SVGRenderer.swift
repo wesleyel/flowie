@@ -13,6 +13,63 @@ enum SVGRenderer {
         return render(data: data, targetSize: targetSize, scale: scale)
     }
 
+    /// Returns `true` when an `.svg` file has a transparent background (no full-bleed opaque dark
+    /// backdrop), so dark mode should place it on a soft adaptive surface card to keep dark ink legible.
+    static func needsAdaptiveSurface(atPath path: String) -> Bool {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              !data.isEmpty,
+              let doc = SVGDocumentParser.parse(data: data) else {
+            return true
+        }
+        return !hasOpaqueDarkBackdrop(doc)
+    }
+
+    /// Renders an `.svg` for full-screen viewing, framing transparent dark-ink diagrams on a soft
+    /// adaptive card in dark mode so strokes and `<tspan>` labels never vanish against dark backgrounds.
+    static func renderViewerImage(atPath path: String, targetSize: CGSize, scale: CGFloat) -> UIImage? {
+        guard let rawImage = render(atPath: path, targetSize: targetSize, scale: scale) else {
+            return nil
+        }
+        guard needsAdaptiveSurface(atPath: path) else {
+            return rawImage
+        }
+        let lightCard = frameOnCard(
+            image: rawImage,
+            fill: UIColor(red: 0.985, green: 0.98, blue: 0.968, alpha: 1),
+            stroke: UIColor(white: 0, alpha: 0.08),
+            scale: scale
+        )
+        let darkCard = frameOnCard(
+            image: rawImage,
+            fill: UIColor(red: 0.91, green: 0.895, blue: 0.87, alpha: 1),
+            stroke: UIColor(white: 1, alpha: 0.14),
+            scale: scale
+        )
+        let asset = UIImageAsset()
+        asset.register(lightCard, with: UITraitCollection(userInterfaceStyle: .light))
+        asset.register(darkCard, with: UITraitCollection(userInterfaceStyle: .dark))
+        return asset.image(with: UITraitCollection.current)
+    }
+
+    private static func frameOnCard(image: UIImage, fill: UIColor, stroke: UIColor, scale: CGFloat) -> UIImage {
+        let pad: CGFloat = 28
+        let cardSize = CGSize(width: image.size.width + pad * 2, height: image.size.height + pad * 2)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1, scale)
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: cardSize, format: format).image { _ in
+            let rect = CGRect(origin: .zero, size: cardSize)
+            let radius = min(24, min(cardSize.width, cardSize.height) * 0.08)
+            let path = UIBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: radius)
+            fill.setFill()
+            path.fill()
+            stroke.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+            image.draw(in: CGRect(x: pad, y: pad, width: image.size.width, height: image.size.height))
+        }
+    }
+
     static func render(data: Data, targetSize: CGSize, scale: CGFloat, currentColor: UIColor = UIColor(red: 28 / 255, green: 27 / 255, blue: 34 / 255, alpha: 1)) -> UIImage? {
         let doc = SVGDocumentParser.parse(data: data)
         let logicalWidth = max(1, targetSize.width)
@@ -28,15 +85,19 @@ enum SVGRenderer {
             return fallbackBadge(size: outSize, scale: scale)
         }
 
+        let hasBackdrop = hasOpaqueCanvasBackdrop(root, currentColor: currentColor)
         var drawnShapes = 0
         let image = renderer.image { ctx in
             let cg = ctx.cgContext
             let vb = root.viewBox
-            let sx = outSize.width / vb.width
-            let sy = outSize.height / vb.height
+            let inset: CGFloat = hasBackdrop ? 0 : min(outSize.width, outSize.height) * 0.04
+            let fitW = max(1, outSize.width - inset * 2)
+            let fitH = max(1, outSize.height - inset * 2)
+            let sx = fitW / vb.width
+            let sy = fitH / vb.height
             let s = min(sx, sy)
-            let dx = (outSize.width - vb.width * s) / 2 - vb.minX * s
-            let dy = (outSize.height - vb.height * s) / 2 - vb.minY * s
+            let dx = inset + (fitW - vb.width * s) / 2 - vb.minX * s
+            let dy = inset + (fitH - vb.height * s) / 2 - vb.minY * s
             cg.translateBy(x: dx, y: dy)
             cg.scaleBy(x: s, y: s)
 
@@ -58,6 +119,83 @@ enum SVGRenderer {
         return image
     }
 
+    private static func hasOpaqueCanvasBackdrop(_ doc: ParsedSVG, currentColor: UIColor) -> Bool {
+        if let bgColor = rootBackgroundColor(doc.attributes, currentColor: currentColor), colorAlpha(bgColor) >= 0.85 {
+            return true
+        }
+        if let rectColor = leadingFullRectFill(in: doc.rootNode, viewBox: doc.viewBox, currentColor: currentColor),
+           colorAlpha(rectColor) >= 0.85 {
+            return true
+        }
+        return false
+    }
+
+    private static func hasOpaqueDarkBackdrop(_ doc: ParsedSVG) -> Bool {
+        let probeCurrent = UIColor.black
+        if let bgColor = rootBackgroundColor(doc.attributes, currentColor: probeCurrent),
+           colorAlpha(bgColor) >= 0.85,
+           relativeLuminance(bgColor) < 0.35 {
+            return true
+        }
+        if let rectColor = leadingFullRectFill(in: doc.rootNode, viewBox: doc.viewBox, currentColor: probeCurrent),
+           colorAlpha(rectColor) >= 0.85,
+           relativeLuminance(rectColor) < 0.35 {
+            return true
+        }
+        return false
+    }
+
+    private static func rootBackgroundColor(_ attributes: [String: String], currentColor: UIColor) -> UIColor? {
+        let merged = mergedAttributes(attributes)
+        for key in ["background-color", "background"] {
+            if let raw = merged[key], let paint = SVGColorParser.parse(raw, currentColor: currentColor, alphaMultiplier: 1),
+               case .solid(let color) = paint {
+                return color
+            }
+        }
+        return nil
+    }
+
+    private static func leadingFullRectFill(in node: SVGNode, viewBox: CGRect, currentColor: UIColor) -> UIColor? {
+        let skipped: Set<String> = ["#text", "defs", "style", "metadata", "title", "desc", "clippath", "mask"]
+        guard let first = node.children.first(where: { !skipped.contains($0.name.lowercased()) }) else {
+            return nil
+        }
+        let tag = first.name.lowercased()
+        if tag == "g", first.attributes["transform"] == nil {
+            return leadingFullRectFill(in: first, viewBox: viewBox, currentColor: currentColor)
+        }
+        guard tag == "rect" else { return nil }
+        let merged = mergedAttributes(first.attributes)
+        let wRaw = merged["width"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hRaw = merged["height"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let coversW = wRaw == "100%" || (num(wRaw) ?? 0) >= viewBox.width * 0.85
+        let coversH = hRaw == "100%" || (num(hRaw) ?? 0) >= viewBox.height * 0.85
+        guard coversW && coversH else { return nil }
+        let style = SVGStyle(
+            fill: .solid(.black),
+            stroke: .none,
+            strokeWidth: 1,
+            lineCap: .butt,
+            lineJoin: .miter,
+            opacity: 1
+        ).merging(attributes: first.attributes, currentColor: currentColor)
+        guard !style.displayNone, style.opacity >= 0.85, case .solid(let fill) = style.fill else { return nil }
+        return fill
+    }
+
+    private static func colorAlpha(_ color: UIColor) -> CGFloat {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return a
+    }
+
+    private static func relativeLuminance(_ color: UIColor) -> CGFloat {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
     private static func fallbackBadge(size: CGSize, scale: CGFloat) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(1, scale)
@@ -76,7 +214,7 @@ enum SVGRenderer {
     }
 
     private static func draw(node: SVGNode, style parentStyle: SVGStyle, currentColor: UIColor, in cg: CGContext, count: inout Int) {
-        let skippedTags: Set<String> = ["defs", "style", "clippath", "mask", "lineargradient", "radialgradient", "symbol", "metadata", "title", "desc", "script", "filter", "marker"]
+        let skippedTags: Set<String> = ["#text", "defs", "style", "clippath", "mask", "lineargradient", "radialgradient", "symbol", "metadata", "title", "desc", "script", "filter", "marker"]
         let tag = node.name.lowercased()
         if skippedTags.contains(tag) { return }
 
@@ -163,25 +301,7 @@ enum SVGRenderer {
                 }
             }
         case "text":
-            let content = node.textContent.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !content.isEmpty, case .solid(let fillColor) = style.fill {
-                let x = num(node.attributes["x"]) ?? 0
-                let y = num(node.attributes["y"]) ?? 0
-                let fontSize = max(4, num(node.attributes["font-size"]) ?? 12)
-                let font = UIFont.systemFont(ofSize: fontSize)
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fillColor]
-                let ns = content as NSString
-                let sz = ns.size(withAttributes: attrs)
-                var drawX = x
-                if let anchor = node.attributes["text-anchor"] {
-                    if anchor == "middle" { drawX -= sz.width / 2 }
-                    else if anchor == "end" { drawX -= sz.width }
-                }
-                UIGraphicsPushContext(cg)
-                ns.draw(at: CGPoint(x: drawX, y: y - font.ascender), withAttributes: attrs)
-                UIGraphicsPopContext()
-                count += 1
-            }
+            drawTextElement(node: node, style: style, currentColor: currentColor, in: cg, count: &count)
         default:
             for child in node.children {
                 draw(node: child, style: style, currentColor: currentColor, in: cg, count: &count)
@@ -213,6 +333,344 @@ enum SVGRenderer {
         }
     }
 
+    fileprivate static func mergedAttributes(_ attributes: [String: String]) -> [String: String] {
+        var merged: [String: String] = [:]
+        for (k, v) in attributes {
+            merged[k.lowercased()] = v
+        }
+        if let inline = attributes["style"] ?? attributes["STYLE"] {
+            for pair in inline.split(separator: ";") {
+                let kv = pair.split(separator: ":", maxSplits: 1)
+                if kv.count == 2 {
+                    let k = kv[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let v = kv[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                    merged[k] = v
+                }
+            }
+        }
+        return merged
+    }
+
+    private struct SVGTextState {
+        var fontSize: CGFloat = 12
+        var weight: UIFont.Weight = .regular
+        var italic = false
+        var monospace = false
+        var serif = false
+        var textAnchor = "start"
+
+        func merging(attributes: [String: String]) -> SVGTextState {
+            var next = self
+            let merged = SVGRenderer.mergedAttributes(attributes)
+            if let fsRaw = merged["font-size"], let parsed = SVGRenderer.length(fsRaw, fontSize: next.fontSize) {
+                next.fontSize = max(4, parsed)
+            }
+            if let fw = merged["font-weight"]?.lowercased() {
+                if fw.contains("bold") || fw == "700" || fw == "800" || fw == "900" {
+                    next.weight = .bold
+                } else if fw == "600" || fw == "500" || fw.contains("medium") || fw.contains("semibold") {
+                    next.weight = .semibold
+                } else if fw == "normal" || fw == "400" || fw == "300" {
+                    next.weight = .regular
+                }
+            }
+            if let fs = merged["font-style"]?.lowercased() {
+                if fs.contains("italic") || fs.contains("oblique") {
+                    next.italic = true
+                } else if fs == "normal" {
+                    next.italic = false
+                }
+            }
+            if let family = merged["font-family"]?.lowercased() {
+                if family.contains("mono") || family.contains("courier") || family.contains("menlo") || family.contains("consolas") || family.contains("fira code") {
+                    next.monospace = true
+                    next.serif = false
+                } else if family.contains("sans") || family.contains("system") || family.contains("inter") || family.contains("helvetica") || family.contains("arial") {
+                    next.monospace = false
+                    next.serif = false
+                } else if family.contains("serif") || family.contains("times") || family.contains("georgia") || family.contains("libertinus") || family.contains("cmr") {
+                    next.serif = true
+                    next.monospace = false
+                }
+            }
+            if let anchor = merged["text-anchor"]?.lowercased(), !anchor.isEmpty {
+                next.textAnchor = anchor
+            }
+            return next
+        }
+
+        func makeFont() -> UIFont {
+            var font: UIFont
+            if monospace {
+                font = .monospacedSystemFont(ofSize: fontSize, weight: weight)
+            } else {
+                font = .systemFont(ofSize: fontSize, weight: weight)
+                if serif, let serifDesc = font.fontDescriptor.withDesign(.serif) {
+                    font = UIFont(descriptor: serifDesc, size: fontSize)
+                }
+            }
+            if italic {
+                var traits = font.fontDescriptor.symbolicTraits
+                traits.insert(.traitItalic)
+                if weight == .bold || weight == .semibold {
+                    traits.insert(.traitBold)
+                }
+                if let desc = font.fontDescriptor.withSymbolicTraits(traits) {
+                    font = UIFont(descriptor: desc, size: fontSize)
+                }
+            }
+            return font
+        }
+    }
+
+    private struct SVGTextRun {
+        let text: String
+        let explicitX: CGFloat?
+        let explicitY: CGFloat?
+        let dx: CGFloat
+        let dy: CGFloat
+        let style: SVGStyle
+        let textState: SVGTextState
+        let font: UIFont
+        let size: CGSize
+        let transform: CGAffineTransform
+    }
+
+    private static func drawTextElement(node: SVGNode, style: SVGStyle, currentColor: UIColor, in cg: CGContext, count: inout Int) {
+        let rootTextState = SVGTextState().merging(attributes: node.attributes)
+        let rootMerged = mergedAttributes(node.attributes)
+        var pendingX: CGFloat? = firstLength(rootMerged["x"], fontSize: rootTextState.fontSize) ?? 0
+        var pendingY: CGFloat? = firstLength(rootMerged["y"], fontSize: rootTextState.fontSize) ?? 0
+        var pendingDX: CGFloat = firstLength(rootMerged["dx"], fontSize: rootTextState.fontSize) ?? 0
+        var pendingDY: CGFloat = firstLength(rootMerged["dy"], fontSize: rootTextState.fontSize) ?? 0
+
+        var runs: [SVGTextRun] = []
+        let hasElementChildren = node.children.contains { $0.name != "#text" }
+
+        func collect(from current: SVGNode, curStyle: SVGStyle, curText: SVGTextState, inheritedTransform: CGAffineTransform, parentHasElements: Bool) {
+            if current.children.isEmpty, !current.textContent.isEmpty {
+                let normalized = collapseSVGWhitespace(current.textContent, trimFormattingNewlines: false)
+                guard !normalized.isEmpty else { return }
+                let font = curText.makeFont()
+                let measured = (normalized as NSString).size(withAttributes: [.font: font])
+                runs.append(SVGTextRun(
+                    text: normalized,
+                    explicitX: pendingX,
+                    explicitY: pendingY,
+                    dx: pendingDX,
+                    dy: pendingDY,
+                    style: curStyle,
+                    textState: curText,
+                    font: font,
+                    size: measured,
+                    transform: inheritedTransform
+                ))
+                pendingX = nil
+                pendingY = nil
+                pendingDX = 0
+                pendingDY = 0
+                return
+            }
+
+            for child in current.children {
+                if child.name == "#text" {
+                    let normalized = collapseSVGWhitespace(child.textContent, trimFormattingNewlines: parentHasElements)
+                    guard !normalized.isEmpty else { continue }
+                    let font = curText.makeFont()
+                    let measured = (normalized as NSString).size(withAttributes: [.font: font])
+                    runs.append(SVGTextRun(
+                        text: normalized,
+                        explicitX: pendingX,
+                        explicitY: pendingY,
+                        dx: pendingDX,
+                        dy: pendingDY,
+                        style: curStyle,
+                        textState: curText,
+                        font: font,
+                        size: measured,
+                        transform: inheritedTransform
+                    ))
+                    pendingX = nil
+                    pendingY = nil
+                    pendingDX = 0
+                    pendingDY = 0
+                } else {
+                    let childTag = child.name.lowercased()
+                    guard childTag == "tspan" || childTag == "a" else { continue }
+                    let childStyle = curStyle.merging(attributes: child.attributes, currentColor: currentColor)
+                    if childStyle.displayNone || childStyle.opacity <= 0 { continue }
+                    let childTextState = curText.merging(attributes: child.attributes)
+                    let childMerged = mergedAttributes(child.attributes)
+                    if let cx = firstLength(childMerged["x"], fontSize: childTextState.fontSize) {
+                        pendingX = cx
+                    }
+                    if let cy = firstLength(childMerged["y"], fontSize: childTextState.fontSize) {
+                        pendingY = cy
+                    }
+                    if let cdx = firstLength(childMerged["dx"], fontSize: childTextState.fontSize) {
+                        pendingDX += cdx
+                    }
+                    if let cdy = firstLength(childMerged["dy"], fontSize: childTextState.fontSize) {
+                        pendingDY += cdy
+                    }
+                    var childTransform = inheritedTransform
+                    if let tStr = child.attributes["transform"] {
+                        childTransform = SVGTransformParser.parse(tStr).concatenating(childTransform)
+                    }
+                    let nestedHasElements = child.children.contains { $0.name != "#text" }
+                    collect(
+                        from: child,
+                        curStyle: childStyle,
+                        curText: childTextState,
+                        inheritedTransform: childTransform,
+                        parentHasElements: nestedHasElements
+                    )
+                }
+            }
+        }
+
+        collect(from: node, curStyle: style, curText: rootTextState, inheritedTransform: .identity, parentHasElements: hasElementChildren)
+        guard !runs.isEmpty else { return }
+
+        // Group runs into horizontal chunks split whenever a `<tspan>` sets an explicit `x` or `y`
+        // so `text-anchor="middle"` and `"end"` align the full inline `<tspan>` sequence cleanly.
+        var chunks: [[SVGTextRun]] = []
+        for run in runs {
+            if chunks.isEmpty || run.explicitX != nil || run.explicitY != nil {
+                chunks.append([run])
+            } else {
+                chunks[chunks.count - 1].append(run)
+            }
+        }
+
+        var curX: CGFloat = 0
+        var curY: CGFloat = 0
+        UIGraphicsPushContext(cg)
+        defer { UIGraphicsPopContext() }
+
+        for chunk in chunks where !chunk.isEmpty {
+            let first = chunk[0]
+            if let ex = first.explicitX { curX = ex }
+            if let ey = first.explicitY { curY = ey }
+            curX += first.dx
+
+            let chunkWidth = chunk.enumerated().reduce(CGFloat(0)) { acc, pair in
+                acc + (pair.offset == 0 ? 0 : pair.element.dx) + pair.element.size.width
+            }
+            var drawX = curX
+            switch first.textState.textAnchor {
+            case "middle":
+                drawX -= chunkWidth / 2
+            case "end":
+                drawX -= chunkWidth
+            default:
+                break
+            }
+
+            for (idx, run) in chunk.enumerated() {
+                if idx > 0 {
+                    drawX += run.dx
+                }
+                curY += run.dy
+
+                let colorOpt: UIColor?
+                if case .solid(let fill) = run.style.fill {
+                    colorOpt = fill
+                } else if case .solid(let stroke) = run.style.stroke {
+                    colorOpt = stroke
+                } else {
+                    colorOpt = nil
+                }
+
+                if let fg = colorOpt {
+                    cg.saveGState()
+                    if run.style.opacity < style.opacity {
+                        cg.setAlpha(run.style.opacity)
+                    }
+                    if !run.transform.isIdentity {
+                        cg.concatenate(run.transform)
+                    }
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: run.font,
+                        .foregroundColor: fg,
+                    ]
+                    (run.text as NSString).draw(
+                        at: CGPoint(x: drawX, y: curY - run.font.ascender),
+                        withAttributes: attrs
+                    )
+                    cg.restoreGState()
+                    count += 1
+                }
+                drawX += run.size.width
+            }
+            curX = drawX
+        }
+    }
+
+    private static func collapseSVGWhitespace(_ raw: String, trimFormattingNewlines: Bool) -> String {
+        if trimFormattingNewlines,
+           raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           (raw.contains("\n") || raw.contains("\r")) {
+            return ""
+        }
+        var out = ""
+        out.reserveCapacity(raw.count)
+        var lastWasSpace = false
+        for scalar in raw.unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                if !lastWasSpace {
+                    out.append(" ")
+                    lastWasSpace = true
+                }
+            } else {
+                out.unicodeScalars.append(scalar)
+                lastWasSpace = false
+            }
+        }
+        if trimFormattingNewlines {
+            if raw.first == "\n" || raw.first == "\r", out.hasPrefix(" ") {
+                out.removeFirst()
+            }
+            if raw.last == "\n" || raw.last == "\r", out.hasSuffix(" ") {
+                out.removeLast()
+            }
+        }
+        return out
+    }
+
+    fileprivate static func firstLength(_ raw: String?, fontSize: CGFloat) -> CGFloat? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let firstToken = trimmed.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" || $0 == "\n" }).first.map(String.init) ?? trimmed
+        return length(firstToken, fontSize: fontSize)
+    }
+
+    fileprivate static func length(_ raw: String?, fontSize: CGFloat) -> CGFloat? {
+        guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else { return nil }
+        if s.hasSuffix("rem") {
+            s.removeLast(3)
+            return Double(s).map { CGFloat($0) * 16 }
+        }
+        if s.hasSuffix("em") {
+            s.removeLast(2)
+            return Double(s).map { CGFloat($0) * fontSize }
+        }
+        if s.hasSuffix("ex") {
+            s.removeLast(2)
+            return Double(s).map { CGFloat($0) * fontSize * 0.5 }
+        }
+        if s.hasSuffix("%") {
+            s.removeLast()
+            return Double(s).map { CGFloat($0) * fontSize / 100 }
+        }
+        for suffix in ["px", "pt"] where s.hasSuffix(suffix) {
+            s.removeLast(suffix.count)
+            break
+        }
+        return Double(s).map { CGFloat($0) }
+    }
+
     fileprivate static func num(_ raw: String?) -> CGFloat? {
         guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
         for suffix in ["px", "pt", "em", "%"] where s.hasSuffix(suffix) {
@@ -229,11 +687,12 @@ private final class SVGNode {
     let name: String
     var attributes: [String: String]
     var children: [SVGNode] = []
-    var textContent = ""
+    var textContent: String
 
-    init(name: String, attributes: [String: String]) {
+    init(name: String, attributes: [String: String], textContent: String = "") {
         self.name = name
         self.attributes = attributes
+        self.textContent = textContent
     }
 }
 
@@ -284,7 +743,13 @@ private final class SVGDocumentParser: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        stack.last?.textContent += string
+        guard let current = stack.last else { return }
+        current.textContent += string
+        if let lastChild = current.children.last, lastChild.name == "#text" {
+            lastChild.textContent += string
+        } else {
+            current.children.append(SVGNode(name: "#text", attributes: [:], textContent: string))
+        }
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {

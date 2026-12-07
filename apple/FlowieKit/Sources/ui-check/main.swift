@@ -764,6 +764,68 @@ func checkShellRedesignAndTwoPaneRules() throws {
     print("Shell redesign & two-pane check: ok")
 }
 
+/// JSON-driven theme catalog & eye-care checks (`Themes/themes.json` -> `FlowieTheme`).
+func checkThemes() {
+    let originalDefaults = FlowieTheme.defaults
+    let suiteName = "flowie-theme-check-\(UUID().uuidString)"
+    let prefs = UserDefaults(suiteName: suiteName)!
+    FlowieTheme.defaults = prefs
+    defer {
+        FlowieTheme.defaults = originalDefaults
+        prefs.removePersistentDomain(forName: suiteName)
+    }
+
+    check(FlowieTheme.lightThemes.count == 6, "6 built-in light themes: \(FlowieTheme.lightThemes.map(\.id))")
+    check(FlowieTheme.darkThemes.count == 6, "6 built-in dark themes: \(FlowieTheme.darkThemes.map(\.id))")
+
+    let expectedLightIDs = [
+        "flowie-light",
+        "celadon-light",
+        "daylight",
+        "gruvbox-light",
+        "rose-pine-dawn",
+        "high-contrast-light",
+    ]
+    let expectedDarkIDs = [
+        "flowie-dark",
+        "amber-night",
+        "everforest-dark",
+        "catppuccin-mocha",
+        "tokyonight",
+        "high-contrast-dark",
+    ]
+    check(FlowieTheme.lightThemes.map(\.id) == expectedLightIDs, "light theme IDs match Desktop 1:1")
+    check(FlowieTheme.darkThemes.map(\.id) == expectedDarkIDs, "dark theme IDs match Desktop 1:1")
+
+    let lightEyeCare = FlowieTheme.lightThemes.filter(\.eyeCare).map(\.id)
+    let darkEyeCare = FlowieTheme.darkThemes.filter(\.eyeCare).map(\.id)
+    check(lightEyeCare == ["celadon-light"], "light eye-care theme is celadon-light: \(lightEyeCare)")
+    check(darkEyeCare == ["amber-night", "everforest-dark"], "dark eye-care themes are amber-night and everforest-dark: \(darkEyeCare)")
+
+    check(FlowieTheme.lightThemeID == "flowie-light" && FlowieTheme.darkThemeID == "flowie-dark", "defaults to flowie-light / flowie-dark")
+    for info in FlowieTheme.lightThemes + FlowieTheme.darkThemes {
+        check(!info.name.isEmpty && !info.zhName.isEmpty && !info.desktopDiff.isEmpty, "theme metadata populated for \(info.id)")
+        check(info.bgHex.hasPrefix("#") && info.surfaceHex.hasPrefix("#") && info.accentHex.hasPrefix("#"), "swatch hexes valid for \(info.id)")
+    }
+
+    var notifications = 0
+    let observer = NotificationCenter.default.addObserver(forName: FlowieTheme.didChangeNotification, object: nil, queue: nil) { _ in
+        notifications += 1
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+
+    FlowieTheme.lightThemeID = "celadon-light"
+    FlowieTheme.darkThemeID = "amber-night"
+    check(FlowieTheme.lightThemeID == "celadon-light" && prefs.string(forKey: "flowie.lightTheme") == "celadon-light", "persists lightThemeID")
+    check(FlowieTheme.darkThemeID == "amber-night" && prefs.string(forKey: "flowie.darkTheme") == "amber-night", "persists darkThemeID")
+    check(notifications == 2, "posts FlowieTheme.didChangeNotification on change")
+
+    // Unknown IDs are ignored safely.
+    FlowieTheme.lightThemeID = "non-existent"
+    check(FlowieTheme.lightThemeID == "celadon-light" && notifications == 2, "ignores unknown theme ID")
+    print("Theme catalog check: ok")
+}
+
 try MainActor.assumeIsolated {
     try run()
     try checkShares()
@@ -775,4 +837,5 @@ try MainActor.assumeIsolated {
     try checkExtendedBridge()
     try checkReadingMode()
     try checkShellRedesignAndTwoPaneRules()
+    checkThemes()
 }

@@ -9,8 +9,10 @@ struct FloatingGlass<S: InsettableShape>: ViewModifier {
     let shape: S
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
+    @State private var themeRevision = FlowieTheme.revision
 
     func body(content: Content) -> some View {
+        let _ = themeRevision
         content
             .background {
                 if reduceTransparency {
@@ -19,7 +21,11 @@ struct FloatingGlass<S: InsettableShape>: ViewModifier {
                     shape
                         .fill(.ultraThinMaterial)
                         .overlay {
-                            shape.fill(Color(uiColor: FlowieTheme.accent).opacity(colorScheme == .dark ? 0.06 : 0.035))
+                            if colorScheme == .dark {
+                                shape.fill(Color(uiColor: FlowieTheme.accent).opacity(0.06))
+                            } else {
+                                shape.fill(Color(uiColor: FlowieTheme.surface).opacity(0.68))
+                            }
                         }
                 }
             }
@@ -32,6 +38,18 @@ struct FloatingGlass<S: InsettableShape>: ViewModifier {
                 x: 0,
                 y: colorScheme == .dark ? 0 : 4
             )
+            .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+                themeRevision = FlowieTheme.revision
+            }
+    }
+}
+
+/// Subtle tactile press-scale feedback (`0.95`) for floating chrome controls.
+struct FloatingPressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -53,12 +71,17 @@ struct FloatingTopBar: View {
     let leadingPane: Bool
     let showsSidebarButton: Bool
     var isPaneFocused: Bool = true
+    var safeAreaTop: CGFloat = 0
+    var leadingSafeInset: CGFloat = 0
+    var trailingSafeInset: CGFloat = 0
     let onReplacePage: (PageRef, String?) -> Void
     let onChooseDate: () -> Void
     let onOpenPageMenu: () -> Void
 
     static let barHeight: CGFloat = 46
     static let contentClearance: CGFloat = 62
+
+    @State private var themeRevision = FlowieTheme.revision
 
     private var pageTitle: String {
         switch page.kind {
@@ -86,28 +109,19 @@ struct FloatingTopBar: View {
     }
 
     var body: some View {
+        let _ = themeRevision
         let history = nav.history(.window)
         let canGoBack = history.canGoBack
         let canGoForward = history.canGoForward
+        let leadingPad = max(16, leadingSafeInset + 16)
+        let trailingPad = max(16, trailingSafeInset + 16)
 
-        ZStack(alignment: .top) {
-            LinearGradient(
-                stops: [
-                    .init(color: Color(uiColor: FlowieTheme.bg), location: 0),
-                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0.88), location: 0.58),
-                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0), location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 112)
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
-
+        Group {
             if page.isSelecting {
                 selectionTopBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
+                    .padding(.leading, leadingPad)
+                    .padding(.trailing, trailingPad)
+                    .padding(.top, safeAreaTop + 6)
             } else {
                 HStack(spacing: 8) {
                     leftCluster(history: history, canGoBack: canGoBack, canGoForward: canGoForward)
@@ -128,9 +142,29 @@ struct FloatingTopBar: View {
                         .allowsHitTesting(!page.isEditing)
                         .accessibilityHidden(page.isEditing)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
+                .padding(.leading, leadingPad)
+                .padding(.trailing, trailingPad)
+                .padding(.top, safeAreaTop + 6)
             }
+        }
+        .frame(height: safeAreaTop + Self.barHeight + 6, alignment: .top)
+        .background(alignment: .top) {
+            LinearGradient(
+                stops: [
+                    .init(color: Color(uiColor: FlowieTheme.bg), location: 0),
+                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0.88), location: 0.58),
+                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: max(112, safeAreaTop + 64))
+            .allowsHitTesting(false)
+        }
+        .animation(.easeOut(duration: 0.18), value: page.isEditing)
+        .animation(.easeOut(duration: 0.18), value: page.isSelecting)
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
         }
     }
 
@@ -154,7 +188,7 @@ struct FloatingTopBar: View {
                 .frame(height: Self.barHeight)
                 .floatingGlass(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FloatingPressButtonStyle())
             .hoverEffect()
 
             Spacer(minLength: 4)
@@ -182,7 +216,7 @@ struct FloatingTopBar: View {
                     .frame(height: Self.barHeight)
                     .floatingGlass(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FloatingPressButtonStyle())
             .hoverEffect()
         }
     }
@@ -201,47 +235,65 @@ struct FloatingTopBar: View {
                             .frame(width: Self.barHeight, height: Self.barHeight)
                             .floatingGlass(Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FloatingPressButtonStyle())
                     .hoverEffect()
                     .accessibilityIdentifier("nav.sidebar")
                     .accessibilityLabel(NSLocalizedString("Show Sidebar", comment: "Opens the sidebar drawer"))
                 }
 
-                Menu {
-                    if !history.backList.isEmpty {
-                        Section(NSLocalizedString("Back", comment: "Back history menu section")) {
-                            ForEach(history.backList, id: \.entry.id) { item in
-                                Button(nav.title(item.entry.page), systemImage: HistorySymbols.symbol(item.entry.page)) {
-                                    nav.go(to: item.position)
+                if !canGoBack && !canGoForward {
+                    ZStack {
+                        Color.clear
+                            .frame(width: Self.barHeight, height: Self.barHeight)
+                            .floatingGlass(Circle())
+                        Button(action: {}) {
+                            Image(systemName: "chevron.backward")
+                                .font(.system(size: 17, weight: .semibold))
+                                .offset(x: -1)
+                                .foregroundStyle(Color(uiColor: FlowieTheme.text).opacity(0.35))
+                                .frame(width: Self.barHeight, height: Self.barHeight)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(true)
+                        .accessibilityIdentifier("nav.back")
+                        .accessibilityLabel(NSLocalizedString("Back", comment: "Goes back to the page before in the history"))
+                    }
+                } else {
+                    Menu {
+                        if !history.backList.isEmpty {
+                            Section(NSLocalizedString("Back", comment: "Back history menu section")) {
+                                ForEach(history.backList, id: \.entry.id) { item in
+                                    Button(nav.title(item.entry.page), systemImage: HistorySymbols.symbol(item.entry.page)) {
+                                        nav.go(to: item.position)
+                                    }
                                 }
                             }
                         }
-                    }
-                    if canGoForward {
-                        Section(NSLocalizedString("Forward", comment: "Forward history menu section")) {
-                            ForEach(history.forwardList, id: \.entry.id) { item in
-                                Button(nav.title(item.entry.page), systemImage: HistorySymbols.symbol(item.entry.page)) {
-                                    nav.go(to: item.position)
+                        if canGoForward {
+                            Section(NSLocalizedString("Forward", comment: "Forward history menu section")) {
+                                ForEach(history.forwardList, id: \.entry.id) { item in
+                                    Button(nav.title(item.entry.page), systemImage: HistorySymbols.symbol(item.entry.page)) {
+                                        nav.go(to: item.position)
+                                    }
                                 }
                             }
                         }
+                    } label: {
+                        Image(systemName: "chevron.backward")
+                            .font(.system(size: 17, weight: .semibold))
+                            .offset(x: -1)
+                            .foregroundStyle(Color(uiColor: FlowieTheme.text).opacity(canGoBack ? 1 : 0.35))
+                            .frame(width: Self.barHeight, height: Self.barHeight)
+                            .floatingGlass(Circle())
+                    } primaryAction: {
+                        if canGoBack {
+                            nav.back()
+                        }
                     }
-                } label: {
-                    Image(systemName: "chevron.backward")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Color(uiColor: FlowieTheme.text))
-                        .opacity(canGoBack ? 1 : 0.35)
-                        .frame(width: Self.barHeight, height: Self.barHeight)
-                        .floatingGlass(Circle())
-                } primaryAction: {
-                    if canGoBack {
-                        nav.back()
-                    }
+                    .hoverEffect()
+                    .accessibilityIdentifier("nav.back")
+                    .accessibilityLabel(NSLocalizedString("Back", comment: "Goes back to the page before in the history"))
                 }
-                .disabled(!canGoBack && !canGoForward)
-                .hoverEffect()
-                .accessibilityIdentifier("nav.back")
-                .accessibilityLabel(NSLocalizedString("Back", comment: "Goes back to the page before in the history"))
             }
         } else {
             Color.clear.frame(width: Self.barHeight, height: Self.barHeight)
@@ -299,7 +351,7 @@ struct FloatingTopBar: View {
         case .bullet:
             Circle()
                 .fill(Color(uiColor: FlowieTheme.accent))
-                .frame(width: 7, height: 7)
+                .frame(width: 9, height: 9)
         }
     }
 
@@ -316,7 +368,7 @@ struct FloatingTopBar: View {
                         ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
                         : crumb.text
                     let reveal = index + 1 < info.path.count ? info.path[index + 1].id : info.id
-                    Button(label, systemImage: "circle.fill") {
+                    Button(label, systemImage: "smallcircle.filled.circle") {
                         onReplacePage(store.pageRef(bullet: crumb.id), reveal)
                     }
                 }
@@ -336,7 +388,7 @@ struct FloatingTopBar: View {
                             ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
                             : crumb.text
                         let reveal = index + 1 < info.path.count ? info.path[index + 1].id : info.id
-                        Button(label, systemImage: "circle.fill") {
+                        Button(label, systemImage: "smallcircle.filled.circle") {
                             onReplacePage(store.pageRef(bullet: crumb.id), reveal)
                         }
                     }
@@ -386,7 +438,7 @@ struct FloatingTopBar: View {
                     .frame(width: Self.barHeight, height: Self.barHeight)
                     .floatingGlass(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FloatingPressButtonStyle())
             .hoverEffect()
             .accessibilityIdentifier("nav.more")
             .accessibilityLabel(NSLocalizedString("Page Menu", comment: "Opens the page options sheet"))
@@ -402,6 +454,7 @@ struct BottomNavigationPill: View {
     @ObservedObject var store: OutlineStore
     @ObservedObject var nav: Navigation
     let focusedPage: PageModel?
+    var safeAreaBottom: CGFloat = 0
     let onToday: () -> Void
     let onChooseDate: () -> Void
     let onUpLevel: () -> Void
@@ -417,6 +470,7 @@ struct BottomNavigationPill: View {
     @StateObject private var suppressedTodayTap = Local(false)
     @StateObject private var suppressedCaptureTap = Local(false)
     @Environment(\.colorScheme) private var colorScheme
+    @State private var themeRevision = FlowieTheme.revision
 
     private var activePageRef: PageRef {
         nav.focusedPageRef
@@ -446,7 +500,7 @@ struct BottomNavigationPill: View {
                     ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
                     : crumb.text
                 let reveal = index + 1 < info.path.count ? info.path[index + 1].id : info.id
-                items.append((name, "circle.fill", store.pageRef(bullet: crumb.id), reveal))
+                items.append((name, "smallcircle.filled.circle", store.pageRef(bullet: crumb.id), reveal))
             }
             items.append((NSLocalizedString("Home", comment: "Title of the outline's top page"), "house", .home, info.path.first?.id ?? info.id))
             return items
@@ -459,7 +513,7 @@ struct BottomNavigationPill: View {
                         ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
                         : crumb.text
                     let reveal = index + 1 < info.path.count ? info.path[index + 1].id : info.id
-                    items.append((name, "circle.fill", store.pageRef(bullet: crumb.id), reveal))
+                    items.append((name, "smallcircle.filled.circle", store.pageRef(bullet: crumb.id), reveal))
                 }
                 items.append((NSLocalizedString("Home", comment: "Title of the outline's top page"), "house", .home, info.path.first?.id ?? info.id))
                 return items
@@ -469,6 +523,7 @@ struct BottomNavigationPill: View {
     }
 
     var body: some View {
+        let _ = themeRevision
         let globalEditing = store.isAnyPageEditing
         Group {
             if let selectingPage = focusedPage {
@@ -484,25 +539,46 @@ struct BottomNavigationPill: View {
                     .opacity(globalEditing ? 0 : 1)
                     .allowsHitTesting(!globalEditing)
                     .accessibilityHidden(globalEditing)
+                    .animation(.easeOut(duration: 0.18), value: globalEditing)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
         }
     }
 
-    private var defaultPillRow: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 4) {
-                todayButton
-                upButton
-                jumpButton
-            }
-            .padding(6)
-            .frame(width: 248, height: Self.height)
-            .floatingGlass(Capsule())
-
-            captureButton
+    private var threeIconPill: some View {
+        HStack(spacing: 4) {
+            todayButton
+            upButton
+            jumpButton
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(6)
+        .frame(width: 248, height: Self.height)
+        .floatingGlass(Capsule())
+    }
+
+    @ViewBuilder
+    private var defaultPillRow: some View {
+        let bottomPad = max(8, safeAreaBottom + 4)
+        if nav.wide {
+            ZStack {
+                threeIconPill
+                HStack {
+                    Spacer(minLength: 0)
+                    captureButton
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, bottomPad)
+        } else {
+            HStack(spacing: 12) {
+                threeIconPill
+                captureButton
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, bottomPad)
+        }
     }
 
     private var todayButton: some View {
@@ -518,7 +594,7 @@ struct BottomNavigationPill: View {
                 active: isTodayActive
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FloatingPressButtonStyle())
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                 suppressedTodayTap.value = true
@@ -543,7 +619,7 @@ struct BottomNavigationPill: View {
             } label: {
                 pillSlot(symbol: isAtRoot ? "house.fill" : "arrow.up", active: isAtRoot)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FloatingPressButtonStyle())
             .hoverEffect()
             .accessibilityIdentifier("pill.up")
             .accessibilityLabel(NSLocalizedString("Up a Level", comment: "Bottom pill button: zoom out one level"))
@@ -570,7 +646,7 @@ struct BottomNavigationPill: View {
         Button(action: onJump) {
             pillSlot(symbol: "magnifyingglass", active: false)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FloatingPressButtonStyle())
         .hoverEffect()
         .accessibilityIdentifier("pill.jump")
         .accessibilityLabel(NSLocalizedString("Jump", comment: "Bottom pill button: opens Jump and Command Palette"))
@@ -603,6 +679,11 @@ struct BottomNavigationPill: View {
                 .foregroundStyle(Color.white)
                 .frame(width: Self.height, height: Self.height)
                 .background(Circle().fill(Color(uiColor: FlowieTheme.accent)))
+                .overlay {
+                    if colorScheme == .dark {
+                        Circle().strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1)
+                    }
+                }
                 .shadow(
                     color: colorScheme == .dark ? .clear : Color(uiColor: FlowieTheme.accent).opacity(0.35),
                     radius: colorScheme == .dark ? 0 : 12,
@@ -610,7 +691,7 @@ struct BottomNavigationPill: View {
                     y: colorScheme == .dark ? 0 : 6
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FloatingPressButtonStyle())
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                 suppressedCaptureTap.value = true
@@ -694,7 +775,7 @@ struct BottomNavigationPill: View {
                     .frame(height: 50)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FloatingPressButtonStyle())
             .disabled(empty)
             .hoverEffect()
             .accessibilityLabel(NSLocalizedString("Delete", comment: "Batch delete action"))
@@ -703,7 +784,7 @@ struct BottomNavigationPill: View {
         .frame(maxWidth: 380, minHeight: Self.height, maxHeight: Self.height)
         .floatingGlass(Capsule())
         .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(.bottom, max(8, safeAreaBottom + 4))
     }
 
     private func batchButton(_ label: String, _ symbol: String, disabled: Bool, action: @escaping () -> Void) -> some View {
@@ -715,7 +796,7 @@ struct BottomNavigationPill: View {
                 .frame(height: 50)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FloatingPressButtonStyle())
         .disabled(disabled)
         .hoverEffect()
         .accessibilityLabel(label)
@@ -731,14 +812,18 @@ private struct ObservedBottomPill<DefaultContent: View, SelectionContent: View>:
 
     var body: some View {
         let yields = page.isEditing || store.isAnyPageEditing
-        if page.isSelecting {
-            selectionContent()
-        } else {
-            defaultContent()
-                .opacity(yields ? 0 : 1)
-                .allowsHitTesting(!yields)
-                .accessibilityHidden(yields)
+        Group {
+            if page.isSelecting {
+                selectionContent()
+            } else {
+                defaultContent()
+                    .opacity(yields ? 0 : 1)
+                    .allowsHitTesting(!yields)
+                    .accessibilityHidden(yields)
+            }
         }
+        .animation(.easeOut(duration: 0.18), value: yields)
+        .animation(.easeOut(duration: 0.18), value: page.isSelecting)
     }
 }
 
@@ -748,7 +833,7 @@ enum HistorySymbols {
     static func symbol(_ page: PageRef) -> String {
         switch page {
         case .home: return "house"
-        case .bullet: return "circle.fill"
+        case .bullet: return "smallcircle.filled.circle"
         case .day: return "sun.max"
         case .stars: return "star"
         case .search: return "magnifyingglass"
@@ -771,6 +856,7 @@ struct PageMenuSheet: View {
     let onClose: () -> Void
 
     @AppStorage("compactDensity") private var compactDensity = false
+    @State private var themeRevision = FlowieTheme.revision
 
     private var foldBinding: Binding<PageFoldDepth> {
         Binding(
@@ -781,6 +867,7 @@ struct PageMenuSheet: View {
 
     var body: some View {
         let _ = store.revision
+        let _ = themeRevision
         NavigationStack {
             List {
                 Section(NSLocalizedString("Fold Level", comment: "Page menu section for fold depth")) {
@@ -950,6 +1037,9 @@ struct PageMenuSheet: View {
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
         .presentationBackground(Color(uiColor: FlowieTheme.bg))
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
+        }
     }
 }
 
@@ -969,6 +1059,7 @@ struct CaptureSheet: View {
     @StateObject private var destination = Local<Destination>(.today)
     @StateObject private var text = Local("")
     @FocusState private var fieldFocused: Bool
+    @State private var themeRevision = FlowieTheme.revision
 
     private var canTargetCurrentPage: Bool {
         guard let currentPage else { return false }
@@ -1013,6 +1104,7 @@ struct CaptureSheet: View {
     }
 
     var body: some View {
+        let _ = themeRevision
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
@@ -1050,7 +1142,8 @@ struct CaptureSheet: View {
                         text: $text.value,
                         axis: .vertical
                     )
-                    .lineLimit(2...6)
+                    .lineLimit(2...4)
+                    .scrollBounceBehavior(.basedOnSize)
                     .focused($fieldFocused)
                     .font(.body)
                     .foregroundStyle(Color(uiColor: FlowieTheme.text))
@@ -1075,7 +1168,7 @@ struct CaptureSheet: View {
                                 Circle().fill(canSave ? Color(uiColor: FlowieTheme.accent) : Color(uiColor: FlowieTheme.faint))
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FloatingPressButtonStyle())
                     .disabled(!canSave)
                     .accessibilityIdentifier("capture.save")
                     .accessibilityLabel(NSLocalizedString("Add", comment: "Quick capture submit button"))
@@ -1100,10 +1193,13 @@ struct CaptureSheet: View {
             }
         }
         .tint(Color(uiColor: FlowieTheme.accent))
-        .presentationDetents([.height(250), .medium])
+        .presentationDetents([.height(260), .medium, .large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
         .presentationBackground(Color(uiColor: FlowieTheme.bg))
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
+        }
     }
 
     private func destinationChip(showsChevron: Bool) -> some View {

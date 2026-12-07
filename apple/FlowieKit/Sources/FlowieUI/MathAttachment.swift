@@ -29,11 +29,20 @@ enum MathAttachment {
         math: RenderedText.MathItem,
         font: UIFont,
         foreground: UIColor,
-        scale: CGFloat
+        scale: CGFloat,
+        maxWidth: CGFloat? = nil
     ) -> NSTextAttachment {
-        let ptSize = math.display ? font.pointSize * 1.12 : font.pointSize
+        let rawPtSize = math.display ? font.pointSize * 1.12 : font.pointSize
         let renderScale = max(2, scale)
         let padX: CGFloat = 1
+        let naturalWidth = CGFloat(math.scene.width) * rawPtSize
+        let ptSize: CGFloat
+        if let maxWidth, maxWidth > padX * 2 + 8, naturalWidth + padX * 2 > maxWidth {
+            let fitFactor = max(0.35, (maxWidth - padX * 2) / max(1, naturalWidth))
+            ptSize = rawPtSize * fitFactor
+        } else {
+            ptSize = rawPtSize
+        }
         let width = max(2, ceil(CGFloat(math.scene.width) * ptSize) + padX * 2)
         let height = max(2, ceil(CGFloat(math.scene.height + math.scene.depth) * ptSize))
         let size = CGSize(width: width, height: height)
@@ -60,7 +69,7 @@ enum MathAttachment {
         attachment.image = dynamicImage
         attachment.bounds = CGRect(
             x: 0,
-            y: -CGFloat(math.scene.depth) * ptSize,
+            y: CGFloat(math.scene.height) * ptSize - height,
             width: width,
             height: height
         )

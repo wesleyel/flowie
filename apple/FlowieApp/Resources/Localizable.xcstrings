@@ -776,6 +776,57 @@
         }
       }
     },
+    "Candlelight Eye-Care" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Candlelight Eye-Care"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "烛光护眼"
+          }
+        }
+      }
+    },
+    "Catppuccin Mocha" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Catppuccin Mocha"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Catppuccin 摩卡"
+          }
+        }
+      }
+    },
+    "Celadon Eye-Care" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Celadon Eye-Care"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "青瓷护眼"
+          }
+        }
+      }
+    },
     "changed:7d: changed in the last 7 days" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1252,6 +1303,23 @@
         }
       }
     },
+    "Dark Theme" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dark Theme"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "深色主题"
+          }
+        }
+      }
+    },
     "Date" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1524,6 +1592,23 @@
         }
       }
     },
+    "Everforest Dark" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Everforest Dark"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Everforest 深色"
+          }
+        }
+      }
+    },
     "Expand" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1622,6 +1707,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "导出…"
+          }
+        }
+      }
+    },
+    "Eye-Care" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eye-Care"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "护眼"
           }
         }
       }
@@ -1729,6 +1831,23 @@
         }
       }
     },
+    "Flowie Dark" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Flowie Dark"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Flowie 深色"
+          }
+        }
+      }
+    },
     "Flowie hasn’t deleted, moved or replaced your outline." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1742,6 +1861,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Flowie 没有删除、移动或替换你的大纲。"
+          }
+        }
+      }
+    },
+    "Flowie Light" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Flowie Light"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Flowie 浅色"
           }
         }
       }
@@ -2018,6 +2154,23 @@
         }
       }
     },
+    "Gruvbox Light" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruvbox Light"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruvbox 浅色"
+          }
+        }
+      }
+    },
     "Has journal entry" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2167,6 +2320,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "隐藏侧栏"
+          }
+        }
+      }
+    },
+    "High Contrast Dark" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "High Contrast Dark"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高对比度深色"
+          }
+        }
+      }
+    },
+    "High Contrast Light" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "High Contrast Light"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高对比度浅色"
           }
         }
       }
@@ -2835,6 +3022,23 @@
         }
       }
     },
+    "Light Theme" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light Theme"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "浅色主题"
+          }
+        }
+      }
+    },
     "Link" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3205,6 +3409,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有星标"
+          }
+        }
+      }
+    },
+    "Nordic Daylight" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nordic Daylight"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "北欧日光"
           }
         }
       }
@@ -4056,6 +4277,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "受限制"
+          }
+        }
+      }
+    },
+    "Rosé Pine Dawn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rosé Pine Dawn"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rosé Pine 晨曦"
           }
         }
       }
@@ -4974,6 +5212,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "星标开关"
+          }
+        }
+      }
+    },
+    "Tokyo Night" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tokyo Night"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tokyo Night"
           }
         }
       }

@@ -6,31 +6,34 @@ import FlowieFFI
 // Rendering rows that aren't being edited: markup as attributed
 // text, image thumbnails, and the sheets a row opens (its note, its picture).
 
-/// The colors markup shows in, built on `FlowieTheme` and desktop semantic text colors.
+/// The colors markup shows in, resolved dynamically from `FlowieTheme`.
 enum MarkupColors {
     /// `{red}…{/}` and the others, in `markup`'s order.
-    static let text: [UIColor] = [
-        FlowieTheme.dynamic(0xff3b30, 0xff453a),
-        FlowieTheme.dynamic(0xdc6f00, 0xff9f0a),
-        FlowieTheme.dynamic(0xc28f00, 0xffd60a),
-        FlowieTheme.dynamic(0x248a3d, 0x30d158),
-        FlowieTheme.dynamic(0x007aff, 0x0a84ff),
-        FlowieTheme.dynamic(0xaf52de, 0xbf5af2),
-        FlowieTheme.dynamic(0x8e8e93, 0x98989d),
-    ]
+    static var text: [UIColor] {
+        [
+            FlowieTheme.red,
+            FlowieTheme.orange,
+            FlowieTheme.yellow,
+            FlowieTheme.green,
+            FlowieTheme.blue,
+            FlowieTheme.purple,
+            FlowieTheme.gray,
+        ]
+    }
     /// `==highlight==`.
-    static let mark = FlowieTheme.highlight
-    static let codeBackground = FlowieTheme.codeInlineFill
-    static let tag = FlowieTheme.muted
-    static let date = FlowieTheme.date
-    static let link = FlowieTheme.accent
+    static var mark: UIColor { FlowieTheme.highlight }
+    static var codeBackground: UIColor { FlowieTheme.codeInlineFill }
+    static var tag: UIColor { FlowieTheme.muted }
+    static var date: UIColor { FlowieTheme.date }
+    static var link: UIColor { FlowieTheme.accent }
 }
 
 extension RenderedText {
     /// The shown text with its markup's look, over `base` (the row's font, lines and color), as
     /// the desktop draws rows not being edited (`flowie-ui/src/text/rich.rs`).
-    func attributed(base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool, scale: CGFloat = 3) -> NSAttributedString {
+    func attributed(base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool, scale: CGFloat = 3, maxWidth: CGFloat? = nil) -> NSAttributedString {
         let out = NSMutableAttributedString()
+        let palette = MarkupColors.text
         for piece in pieces {
             var attributes = base
             let run = piece.run
@@ -43,7 +46,7 @@ extension RenderedText {
                 attributes[.font] = currentFont
             }
             if let color = run.color, !completed {
-                attributes[.foregroundColor] = MarkupColors.text[Int(color) % MarkupColors.text.count]
+                attributes[.foregroundColor] = palette[Int(color) % palette.count]
             }
             if run.highlight {
                 attributes[.backgroundColor] = MarkupColors.mark
@@ -53,11 +56,14 @@ extension RenderedText {
             }
             if let math = piece.math {
                 let fg = (attributes[.foregroundColor] as? UIColor) ?? (completed ? FlowieTheme.faint : FlowieTheme.text)
-                let attachment = MathAttachment.make(math: math, font: currentFont, foreground: fg, scale: scale)
+                let attachment = MathAttachment.make(math: math, font: currentFont, foreground: fg, scale: scale, maxWidth: maxWidth)
                 let attached = NSMutableAttributedString(attachment: attachment)
                 var attachmentAttrs: [NSAttributedString.Key: Any] = [:]
                 if let para = attributes[.paragraphStyle] {
                     attachmentAttrs[.paragraphStyle] = para
+                }
+                if let baseline = attributes[.baselineOffset] {
+                    attachmentAttrs[.baselineOffset] = baseline
                 }
                 if let bg = attributes[.backgroundColor] {
                     attachmentAttrs[.backgroundColor] = bg
@@ -93,8 +99,7 @@ extension RenderedText {
             case .tag, .mention:
                 let tagColor = completed ? FlowieTheme.faint : MarkupColors.tag
                 attributes[.foregroundColor] = tagColor
-                attributes[.underlineStyle] = NSUnderlineStyle([.single, .patternDot]).rawValue
-                attributes[.underlineColor] = tagColor.withAlphaComponent(0.6)
+                attributes[.backgroundColor] = FlowieTheme.codeInlineFill
             case .date:
                 attributes[.foregroundColor] = completed ? FlowieTheme.faint : MarkupColors.date
                 let tabular = currentFont.fontDescriptor.addingAttributes([
@@ -163,6 +168,7 @@ final class ImageViewer: UIViewController, UIScrollViewDelegate {
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
         modalTransitionStyle = .crossDissolve
+        overrideUserInterfaceStyle = FlowieTheme.preferredInterfaceStyle
     }
 
     @available(*, unavailable)
@@ -199,14 +205,15 @@ final class ImageViewer: UIViewController, UIScrollViewDelegate {
         let path = path
         let isSVG = path.lowercased().hasSuffix(".svg")
         if isSVG {
-            view.backgroundColor = UIColor(red: 0.96, green: 0.95, blue: 0.93, alpha: 1)
+            view.backgroundColor = FlowieTheme.bg
+            close.overrideUserInterfaceStyle = .unspecified
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let image: UIImage?
             if let raster = UIImage(contentsOfFile: path) {
                 image = raster.preparingForDisplay() ?? raster
             } else if isSVG {
-                image = SVGRenderer.render(atPath: path, targetSize: CGSize(width: 1200, height: 1200), scale: 2)
+                image = SVGRenderer.renderViewerImage(atPath: path, targetSize: CGSize(width: 1200, height: 1200), scale: 2)
             } else {
                 image = nil
             }
@@ -232,6 +239,8 @@ final class NoteSheet: UIViewController, UIAdaptivePresentationControllerDelegat
     private let readOnly: Bool
     let textView = UITextView()
 
+    private var themeObserver: NSObjectProtocol?
+
     init(note: String, title: String, readOnly: Bool = false, save: @escaping (String) -> Void) {
         original = note
         self.save = save
@@ -239,6 +248,12 @@ final class NoteSheet: UIViewController, UIAdaptivePresentationControllerDelegat
         super.init(nibName: nil, bundle: nil)
         navigationItem.title = NSLocalizedString("Note", comment: "Menu item and title of the sheet with a bullet's note")
         navigationItem.subtitle = title
+    }
+
+    deinit {
+        if let themeObserver {
+            NotificationCenter.default.removeObserver(themeObserver)
+        }
     }
 
     @available(*, unavailable)
@@ -269,6 +284,12 @@ final class NoteSheet: UIViewController, UIAdaptivePresentationControllerDelegat
             self?.saveDraft()
             self?.dismiss(animated: true)
         })
+        themeObserver = NotificationCenter.default.addObserver(forName: FlowieTheme.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.view.backgroundColor = FlowieTheme.bg
+            self.textView.textColor = FlowieTheme.text
+            self.navigationController?.navigationBar.tintColor = FlowieTheme.accent
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {

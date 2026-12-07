@@ -113,7 +113,7 @@ private final class BacklinkEntry: UIControl {
             icon.widthAnchor.constraint(equalToConstant: metrics.slot),
             icon.centerYAnchor.constraint(equalTo: topAnchor, constant: 6 + metrics.lineHeight / 2),
             text.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 4),
+            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 0),
             text.trailingAnchor.constraint(equalTo: trailingAnchor),
             path.topAnchor.constraint(equalTo: text.bottomAnchor, constant: 1),
             path.leadingAnchor.constraint(equalTo: text.leadingAnchor),

@@ -675,10 +675,19 @@ public struct FlowieShell: View {
     @SceneStorage("flowie.window") private var window = ""
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage("compactDensity") private var compactDensity = false
+    @State private var measuredSafeArea: EdgeInsets?
+    @State private var themeRevision = FlowieTheme.revision
 
     public init(store: OutlineStore, showsSelfHosted: Bool) {
         self.store = store
         self.showsSelfHosted = showsSelfHosted
+    }
+
+    private static func windowSafeArea() -> EdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        let uiInsets = (activeScene?.keyWindow ?? activeScene?.windows.first)?.safeAreaInsets ?? .zero
+        return EdgeInsets(top: uiInsets.top, leading: uiInsets.left, bottom: uiInsets.bottom, trailing: uiInsets.right)
     }
 
     private func scheduleModal(_ present: @escaping () -> Void) {
@@ -688,20 +697,34 @@ public struct FlowieShell: View {
     }
 
     public var body: some View {
-        GeometryReader { geometry in
-            #if DEBUG
-            let effectiveWidth = ScreenshotArguments.testWidthOverride.map { min($0, geometry.size.width) } ?? geometry.size.width
-            let size = CGSize(width: effectiveWidth, height: geometry.size.height)
-            #else
-            let size = geometry.size
-            #endif
-            ZStack {
-                Color(uiColor: FlowieTheme.bg).ignoresSafeArea()
+        let _ = themeRevision
+        ZStack {
+            Color(uiColor: FlowieTheme.bg).ignoresSafeArea()
+
+            GeometryReader { safeGeo in
+                Color.clear
+                    .onAppear { measuredSafeArea = safeGeo.safeAreaInsets }
+                    .onChange(of: safeGeo.safeAreaInsets) { _, next in measuredSafeArea = next }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+            GeometryReader { geometry in
+                let safeArea = measuredSafeArea ?? Self.windowSafeArea()
+                #if DEBUG
+                let effectiveWidth = ScreenshotArguments.testWidthOverride.map { min($0, geometry.size.width) } ?? geometry.size.width
+                let size = CGSize(width: effectiveWidth, height: geometry.size.height)
+                #else
+                let effectiveWidth = geometry.size.width
+                let size = geometry.size
+                #endif
+                let widthConstrained = effectiveWidth < geometry.size.width - 0.5
 
                 ZStack {
                     PagesView(
                         store: store,
                         nav: nav,
+                        safeArea: safeArea,
                         showsSidebarButton: size.width >= 680,
                         onOpenSettings: { scheduleModal { nav.settingsPresented = true } },
                         onOpenTrash: { scheduleModal { nav.trashPresented = true } },
@@ -715,6 +738,7 @@ public struct FlowieShell: View {
                             store: store,
                             nav: nav,
                             focusedPage: nav.focusedPageModel,
+                            safeAreaBottom: safeArea.bottom,
                             onToday: { nav.showToday() },
                             onChooseDate: { nav.calendarPresented = true },
                             onUpLevel: { nav.upLevel() },
@@ -735,19 +759,24 @@ public struct FlowieShell: View {
                     Sidebar(
                         store: store,
                         nav: nav,
+                        safeArea: safeArea,
                         onJump: { nav.presentJump() },
                         onRecentlyDeleted: { scheduleModal { nav.trashPresented = true } },
                         onSettings: { scheduleModal { nav.settingsPresented = true } }
                     )
                 }
                 .frame(width: size.width, height: size.height)
-                .clipped()
+                .modifier(OptionalWidthClipModifier(clipped: widthConstrained))
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .onAppear { nav.updateWindowSize(size) }
+                .onChange(of: size) { _, newSize in nav.updateWindowSize(newSize) }
             }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .onAppear { nav.updateWindowSize(size) }
-            .onChange(of: size) { _, newSize in nav.updateWindowSize(newSize) }
+            .ignoresSafeArea(.container)
         }
         .ignoresSafeArea(.keyboard)
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
+        }
         .sheet(isPresented: $nav.jumpPresented) {
             JumpSheet(
                 store: store,
@@ -1024,11 +1053,25 @@ enum PageActivity {
     }
 }
 
+private struct OptionalWidthClipModifier: ViewModifier {
+    let clipped: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if clipped {
+            content.clipped()
+        } else {
+            content
+        }
+    }
+}
+
 /// Horizontal page strip supporting single-pane and landscape two-pane layout, sideways swipe
 /// Back/Forward (`PageSwipe`), and two-finger pane pinch (`PagePinch`).
 struct PagesView: View {
     @ObservedObject var store: OutlineStore
     @ObservedObject var nav: Navigation
+    let safeArea: EdgeInsets
     let showsSidebarButton: Bool
     let onOpenSettings: () -> Void
     let onOpenTrash: () -> Void
@@ -1037,8 +1080,10 @@ struct PagesView: View {
 
     @StateObject private var drag = Local<CGFloat>(0)
     @Environment(\.displayScale) private var displayScale
+    @State private var themeRevision = FlowieTheme.revision
 
     var body: some View {
+        let _ = themeRevision
         GeometryReader { geometry in
             let size = geometry.size
             let history = nav.history(.window)
@@ -1064,6 +1109,8 @@ struct PagesView: View {
                                     slot: PaneSlot(
                                         position: position,
                                         leading: position == first,
+                                        trailing: position == history.index,
+                                        safeArea: safeArea,
                                         showsSidebarButton: showsSidebarButton,
                                         highlight: two && position == first ? history.current.opener : nil,
                                         focused: shown && nav.focusedPosition(.window) == position,
@@ -1136,7 +1183,11 @@ struct PagesView: View {
                 }
             }
         }
+        .ignoresSafeArea(.container)
         .ignoresSafeArea(.keyboard)
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
+        }
     }
 
     private func dragged(_ dx: CGFloat, width: CGFloat) {
@@ -1158,6 +1209,8 @@ struct PagesView: View {
 struct PaneSlot {
     let position: Int
     let leading: Bool
+    let trailing: Bool
+    let safeArea: EdgeInsets
     let showsSidebarButton: Bool
     let highlight: String?
     let focused: Bool
@@ -1197,6 +1250,7 @@ struct PageScreen: View {
     @ObservedObject var nav: Navigation
     let slot: PaneSlot
     let entry: PageEntry
+    @State private var themeRevision = FlowieTheme.revision
 
     init(store: OutlineStore, entry: PageEntry, nav: Navigation, slot: PaneSlot) {
         self.entry = entry
@@ -1224,6 +1278,7 @@ struct PageScreen: View {
     }
 
     var body: some View {
+        let _ = themeRevision
         ZStack(alignment: .top) {
             OutlinePage(
                 page: page,
@@ -1243,16 +1298,18 @@ struct PageScreen: View {
                 highlight: slot.highlight,
                 focused: slot.focused,
                 maxContentWidth: slot.maxContentWidth,
+                safeAreaTop: slot.safeArea.top,
+                safeAreaBottom: slot.safeArea.bottom,
                 onFocus: { [nav, entry] in
                     if nav.focused != entry.id { nav.focused = entry.id }
                 },
                 memory: nav.memory(of: entry),
                 remember: { [nav, entry] memory in nav.remember(entry.id, memory) }
             )
+            .ignoresSafeArea(.container)
             .ignoresSafeArea(.keyboard)
-            .ignoresSafeArea(.container, edges: .bottom)
 
-            VStack(spacing: 4) {
+            VStack(spacing: 6) {
                 FloatingTopBar(
                     store: store,
                     page: page,
@@ -1260,6 +1317,9 @@ struct PageScreen: View {
                     leadingPane: slot.leading,
                     showsSidebarButton: slot.showsSidebarButton,
                     isPaneFocused: !slot.twoPanes || slot.focused,
+                    safeAreaTop: slot.safeArea.top,
+                    leadingSafeInset: slot.leading ? slot.safeArea.leading : 0,
+                    trailingSafeInset: slot.trailing ? slot.safeArea.trailing : 0,
                     onReplacePage: { target, reveal in
                         if nav.focused != entry.id { nav.focused = entry.id }
                         replaceWith(target, reveal: reveal)
@@ -1281,10 +1341,12 @@ struct PageScreen: View {
             if slot.twoPanes && slot.focused {
                 Rectangle()
                     .fill(Color(uiColor: FlowieTheme.accent))
-                    .frame(height: 3)
-                    .ignoresSafeArea(edges: .top)
+                    .frame(height: 1.5)
                     .allowsHitTesting(false)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
         }
         .onAppear {
             nav.registerPageModel(page, for: entry.id)
@@ -1317,6 +1379,7 @@ struct PageScreen: View {
                 onSettings: slot.onOpenSettings,
                 onClose: { showingPageMenu.value = false }
             )
+            .preferredColorScheme(FlowieTheme.preferredColorScheme)
         }
         .sheet(isPresented: $movingPage.value) {
             if let rootID = page.root {
@@ -1327,6 +1390,7 @@ struct PageScreen: View {
                         page.readInfo()
                     }
                 }
+                .preferredColorScheme(FlowieTheme.preferredColorScheme)
             }
         }
     }
@@ -1367,30 +1431,41 @@ struct PageScreen: View {
 struct Sidebar: View {
     @ObservedObject var store: OutlineStore
     @ObservedObject var nav: Navigation
+    let safeArea: EdgeInsets
     let onJump: () -> Void
     let onRecentlyDeleted: () -> Void
     let onSettings: () -> Void
 
     static let width: CGFloat = 308
+    @State private var themeRevision = FlowieTheme.revision
 
     var body: some View {
+        let _ = themeRevision
         ZStack(alignment: .leading) {
             if nav.sidebar {
                 Color.black.opacity(0.22)
-                    .ignoresSafeArea()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onTapGesture { withAnimation(.snappy) { nav.sidebar = false } }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(NSLocalizedString("Hide Sidebar", comment: "Puts the sidebar drawer away"))
                     .transition(.opacity)
 
                 drawerContent
-                    .frame(width: Self.width)
-                    .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
+                    .padding(.top, safeArea.top)
+                    .padding(.leading, safeArea.leading)
+                    .padding(.bottom, max(0, safeArea.bottom))
+                    .frame(width: Self.width + safeArea.leading)
+                    .frame(maxHeight: .infinity)
+                    .background(Color(uiColor: FlowieTheme.bg))
                     .overlay(alignment: .trailing) {
                         Rectangle().fill(Color(uiColor: FlowieTheme.guide)).frame(width: 1)
                     }
                     .transition(.move(edge: .leading))
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
         }
     }
 
@@ -1456,7 +1531,7 @@ struct Sidebar: View {
                     sidebarRow(
                         title: NSLocalizedString("Today", comment: "Title of today's journal page"),
                         symbol: "sun.max",
-                        shortcut: "⌘T",
+                        shortcut: "⌘⇧T",
                         active: nav.focusedPageRef == .day(LaunchMemory.today)
                     ) {
                         nav.openFromSidebar(.day(LaunchMemory.today))
@@ -1767,6 +1842,7 @@ public struct BulletPickerSheet: View {
     let mode: Mode
     let done: (BulletPickTarget?) -> Void
     @StateObject private var query = Local("")
+    @State private var themeRevision = FlowieTheme.revision
 
     public init(store: OutlineStore, mode: Mode, done: @escaping (BulletPickTarget?) -> Void) {
         self.store = store
@@ -1782,6 +1858,7 @@ public struct BulletPickerSheet: View {
     }
 
     public var body: some View {
+        let _ = themeRevision
         let bullets = store.quickFind(query.value, excluding: mode.excludedIDs)
         return NavigationStack {
             List {
@@ -1826,6 +1903,9 @@ public struct BulletPickerSheet: View {
         .tint(Color(uiColor: FlowieTheme.accent))
         .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
         .presentationBackground(Color(uiColor: FlowieTheme.bg))
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
+        }
     }
 }
 
@@ -1834,8 +1914,10 @@ public struct BulletPickerSheet: View {
 struct RecentlyDeletedSheet: View {
     @ObservedObject var store: OutlineStore
     let close: () -> Void
+    @State private var themeRevision = FlowieTheme.revision
 
     var body: some View {
+        let _ = themeRevision
         NavigationStack {
             RecentlyDeletedView(store: store)
                 .navigationBarTitleDisplayMode(.inline)
@@ -1850,6 +1932,9 @@ struct RecentlyDeletedSheet: View {
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
         .presentationBackground(Color(uiColor: FlowieTheme.bg))
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            themeRevision = FlowieTheme.revision
+        }
     }
 }
 
@@ -1858,6 +1943,9 @@ struct SettingsView: View {
     let showsSelfHosted: Bool
     let close: () -> Void
     @AppStorage("appearance") private var appearance = "system"
+    @State private var lightThemeID = FlowieTheme.lightThemeID
+    @State private var darkThemeID = FlowieTheme.darkThemeID
+    @State private var themeRevision = FlowieTheme.revision
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -1915,6 +2003,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        let _ = themeRevision
         NavigationStack {
             Form {
                 Section {
@@ -1956,6 +2045,30 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .listRowBackground(Color(uiColor: FlowieTheme.surface))
+
+                    ThemePaletteStrip(
+                        title: NSLocalizedString("Light Theme", comment: "Settings row header for light theme picker"),
+                        themes: FlowieTheme.lightThemes,
+                        selectedID: lightThemeID,
+                        onSelect: { id in
+                            lightThemeID = id
+                            FlowieTheme.lightThemeID = id
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
+
+                    ThemePaletteStrip(
+                        title: NSLocalizedString("Dark Theme", comment: "Settings row header for dark theme picker"),
+                        themes: FlowieTheme.darkThemes,
+                        selectedID: darkThemeID,
+                        onSelect: { id in
+                            darkThemeID = id
+                            FlowieTheme.darkThemeID = id
+                        }
+                    )
+                    .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
                 Section(NSLocalizedString("About", comment: "Settings section")) {
                     LabeledContent(NSLocalizedString("Version", comment: "Settings row"), value: version)
@@ -1987,6 +2100,150 @@ struct SettingsView: View {
         .tint(Color(uiColor: FlowieTheme.accent))
         .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
         .presentationBackground(Color(uiColor: FlowieTheme.bg))
+        .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
+            lightThemeID = FlowieTheme.lightThemeID
+            darkThemeID = FlowieTheme.darkThemeID
+            themeRevision = FlowieTheme.revision
+        }
+    }
+}
+
+private struct ThemePaletteStrip: View {
+    let title: String
+    let themes: [FlowieThemeInfo]
+    let selectedID: String
+    let onSelect: (String) -> Void
+
+    private var activeThemeName: String? {
+        themes.first { $0.id == selectedID }?.localizedName
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                Spacer()
+                if let activeThemeName {
+                    Text(verbatim: activeThemeName)
+                        .font(.footnote)
+                        .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+                }
+            }
+            .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(themes) { theme in
+                        ThemeSwatchCard(
+                            theme: theme,
+                            isSelected: theme.id == selectedID,
+                            onTap: {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                onSelect(theme.id)
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 2)
+            }
+        }
+    }
+}
+
+private struct ThemeSwatchCard: View {
+    let theme: FlowieThemeInfo
+    let isSelected: Bool
+    let onTap: () -> Void
+
+    private var eyeCareLabel: String {
+        NSLocalizedString("Eye-Care", comment: "Badge shown on eye-care themes")
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(theme.bgColor)
+                        .frame(width: 124, height: 56)
+                        .overlay(alignment: .bottomLeading) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(theme.accentColor)
+                                        .frame(width: 6, height: 6)
+                                    Capsule()
+                                        .fill(theme.textColor.opacity(0.82))
+                                        .frame(width: 52, height: 4.5)
+                                }
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(theme.mutedColor.opacity(0.6))
+                                        .frame(width: 5, height: 5)
+                                        .padding(.leading, 8)
+                                    Capsule()
+                                        .fill(theme.mutedColor.opacity(0.75))
+                                        .frame(width: 40, height: 4)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(theme.surfaceColor)
+                            )
+                            .padding(6)
+                        }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? theme.accentColor : theme.textColor.opacity(0.14),
+                                    lineWidth: isSelected ? 2 : 1
+                                )
+                        )
+
+                    HStack(spacing: 4) {
+                        if theme.eyeCare {
+                            Text(eyeCareLabel)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(theme.accentColor)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule()
+                                        .fill(theme.surfaceColor.opacity(0.94))
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(theme.accentColor.opacity(0.35), lineWidth: 0.75)
+                                )
+                        }
+                        if isSelected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(Color.white, theme.accentColor)
+                        }
+                    }
+                    .padding(6)
+                }
+
+                Text(verbatim: theme.localizedName)
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color(uiColor: FlowieTheme.accent) : Color(uiColor: FlowieTheme.text))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    .frame(width: 124, alignment: .leading)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("theme.\(theme.id)")
+        .accessibilityLabel(theme.eyeCare ? "\(theme.localizedName), \(eyeCareLabel)" : theme.localizedName)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 

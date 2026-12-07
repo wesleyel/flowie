@@ -10,7 +10,7 @@ import FlowieFFI
 /// - When typing on a hardware keyboard without an on-screen keyboard: a slim 1-row pill
 ///   (`Complete | Outdent | Indent | ⊞ | Hide Keyboard`).
 final class KeyboardBar: UIInputView {
-    static let barHeight: CGFloat = 48
+    static let barHeight: CGFloat = 52
     private static let pillHeight: CGFloat = 44
     private static let slimPillHeight: CGFloat = 42
 
@@ -80,18 +80,16 @@ final class KeyboardBar: UIInputView {
             id: "kb.complete",
             action: #selector(completeTapped)
         )
-        configureTitleButton(
+        configureSymbolButton(
             linkButton,
-            title: "[[",
-            font: .monospacedSystemFont(ofSize: 15, weight: .semibold),
+            symbol: "link",
             label: NSLocalizedString("Insert Link", comment: "Keyboard bar button: insert [[ link trigger"),
             id: "kb.link",
             action: #selector(linkTapped)
         )
-        configureTitleButton(
+        configureSymbolButton(
             tagButton,
-            title: "#",
-            font: .systemFont(ofSize: 18, weight: .semibold),
+            symbol: "number",
             label: NSLocalizedString("Insert Tag", comment: "Keyboard bar button: insert # tag trigger"),
             id: "kb.tag",
             action: #selector(tagTapped)
@@ -133,10 +131,20 @@ final class KeyboardBar: UIInputView {
             name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(themeChanged),
+            name: FlowieTheme.didChangeNotification,
+            object: nil
+        )
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.applyTheme()
         }
         applyTheme()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     @available(*, unavailable)
@@ -164,7 +172,6 @@ final class KeyboardBar: UIInputView {
         guard commandGridActive != active else { return }
         commandGridActive = active
         applyGridHighlight()
-        setNeedsLayout()
     }
 
     func setFormatHidden(_ hidden: Bool) {
@@ -172,6 +179,8 @@ final class KeyboardBar: UIInputView {
         gridButton.isEnabled = !hidden
         linkButton.isEnabled = !hidden
         tagButton.isEnabled = !hidden
+        linkButton.tintColor = hidden ? FlowieTheme.faint : FlowieTheme.text
+        tagButton.tintColor = hidden ? FlowieTheme.faint : FlowieTheme.text
         applyGridHighlight()
     }
 
@@ -195,39 +204,33 @@ final class KeyboardBar: UIInputView {
         button.addTarget(self, action: action, for: .touchUpInside)
     }
 
-    private func configureTitleButton(_ button: UIButton, title: String, font: UIFont, label: String, id: String, action: Selector) {
-        button.setTitle(title, for: .normal)
-        button.titleLabel?.font = font
-        button.setTitleColor(FlowieTheme.text, for: .normal)
-        button.setTitleColor(FlowieTheme.faint, for: .disabled)
-        button.accessibilityLabel = label
-        button.accessibilityIdentifier = id
-        button.isPointerInteractionEnabled = true
-        button.addTarget(self, action: action, for: .touchUpInside)
+    @objc private func reduceTransparencyChanged() {
+        applyTheme()
     }
 
-    @objc private func reduceTransparencyChanged() {
+    @objc private func themeChanged() {
         applyTheme()
     }
 
     private func applyTheme() {
         let reduce = UIAccessibility.isReduceTransparencyEnabled
         let dark = traitCollection.userInterfaceStyle == .dark
-        let tintAlpha: CGFloat = dark ? 0.06 : 0.035
 
         for (surface, blur, tint) in [(pillSurface, pillBlur, pillTint), (hideSurface, hideBlur, hideTint)] {
             blur.isHidden = reduce
             tint.isHidden = reduce
             surface.backgroundColor = reduce ? FlowieTheme.surface : .clear
-            tint.backgroundColor = FlowieTheme.accent.withAlphaComponent(tintAlpha)
+            tint.backgroundColor = dark
+                ? FlowieTheme.accent.withAlphaComponent(0.06)
+                : FlowieTheme.surface.withAlphaComponent(0.68)
             surface.layer.borderColor = FlowieTheme.stroke.cgColor
         }
 
         for button in [outdentButton, indentButton, completeButton, undoButton, hideButton] {
             button.tintColor = FlowieTheme.text
         }
-        linkButton.setTitleColor(FlowieTheme.text, for: .normal)
-        tagButton.setTitleColor(FlowieTheme.text, for: .normal)
+        linkButton.tintColor = readOnly ? FlowieTheme.faint : FlowieTheme.text
+        tagButton.tintColor = readOnly ? FlowieTheme.faint : FlowieTheme.text
         applyGridHighlight()
     }
 
@@ -247,7 +250,8 @@ final class KeyboardBar: UIInputView {
         super.layoutSubviews()
         bottomPad = safeAreaInsets.bottom
 
-        let fullMode = softwareKeyboardDocked || commandGridActive
+        let scale = max(1, window?.screen.scale ?? traitCollection.displayScale)
+        let fullMode = softwareKeyboardDocked
         let horizontalMargin: CGFloat = max(12, safeAreaInsets.left + 12)
         let availableWidth = max(220, bounds.width - horizontalMargin * 2)
 
@@ -262,7 +266,8 @@ final class KeyboardBar: UIInputView {
             let maxClusterWidth = min(availableWidth, 468)
             let clusterX = floor((bounds.width - maxClusterWidth) / 2)
             let pillWidth = max(180, maxClusterWidth - hideSize - gap)
-            let y = floor((Self.barHeight - Self.pillHeight) / 2)
+            // Keep a crisp 4pt bottom gap above the docked software keyboard (`4 + 44 + 4 = 52`).
+            let y = Self.barHeight - Self.pillHeight - 4
 
             pillSurface.frame = CGRect(x: clusterX, y: y, width: pillWidth, height: Self.pillHeight)
             pillSurface.layer.cornerRadius = Self.pillHeight / 2
@@ -278,17 +283,20 @@ final class KeyboardBar: UIInputView {
 
             let innerPad: CGFloat = 4
             let keys: [UIButton] = [outdentButton, indentButton, completeButton, linkButton, tagButton, undoButton, gridButton]
-            let slotW = (pillWidth - innerPad * 2) / CGFloat(keys.count)
+            let startX = pillSurface.frame.minX + innerPad
+            let rawSlotW = (pillWidth - innerPad * 2) / CGFloat(keys.count)
             for (idx, key) in keys.enumerated() {
-                let kx = pillSurface.frame.minX + innerPad + CGFloat(idx) * slotW
-                let buttonFrame = CGRect(x: kx, y: y + 3, width: slotW, height: Self.pillHeight - 6)
+                let x0 = ((startX + CGFloat(idx) * rawSlotW) * scale).rounded() / scale
+                let x1 = ((startX + CGFloat(idx + 1) * rawSlotW) * scale).rounded() / scale
+                let slotW = x1 - x0
+                let buttonFrame = CGRect(x: x0, y: y + 3, width: slotW, height: Self.pillHeight - 6)
                 key.frame = buttonFrame
                 if key === gridButton {
                     key.layer.cornerRadius = (Self.pillHeight - 6) / 2
                 }
             }
         } else {
-            // Hardware keyboard slim mode: Complete, Outdent, Indent, ⊞, Hide Keyboard in one compact pill.
+            // Hardware keyboard slim mode: Complete, Outdent, Indent, ⊞, Hide Keyboard in one stable compact pill.
             linkButton.isHidden = true
             tagButton.isHidden = true
             undoButton.isHidden = true
@@ -297,7 +305,7 @@ final class KeyboardBar: UIInputView {
             let pillH = Self.slimPillHeight
             let pillW = min(availableWidth, 300)
             let pillX = floor((bounds.width - pillW) / 2)
-            let y = floor((Self.barHeight - pillH) / 2)
+            let y = Self.barHeight - pillH - 4
 
             pillSurface.frame = CGRect(x: pillX, y: y, width: pillW, height: pillH)
             pillSurface.layer.cornerRadius = pillH / 2
@@ -306,10 +314,13 @@ final class KeyboardBar: UIInputView {
 
             let innerPad: CGFloat = 6
             let keys: [UIButton] = [completeButton, outdentButton, indentButton, gridButton, hideButton]
-            let slotW = (pillW - innerPad * 2) / CGFloat(keys.count)
+            let startX = pillSurface.frame.minX + innerPad
+            let rawSlotW = (pillW - innerPad * 2) / CGFloat(keys.count)
             for (idx, key) in keys.enumerated() {
-                let kx = pillSurface.frame.minX + innerPad + CGFloat(idx) * slotW
-                key.frame = CGRect(x: kx, y: y + 3, width: slotW, height: pillH - 6)
+                let x0 = ((startX + CGFloat(idx) * rawSlotW) * scale).rounded() / scale
+                let x1 = ((startX + CGFloat(idx + 1) * rawSlotW) * scale).rounded() / scale
+                let slotW = x1 - x0
+                key.frame = CGRect(x: x0, y: y + 3, width: slotW, height: pillH - 6)
                 if key === gridButton {
                     key.layer.cornerRadius = (pillH - 6) / 2
                 }
@@ -340,7 +351,7 @@ final class KeyboardBar: UIInputView {
 /// Displays a fixed 4×3 grid of 12 outline commands, and flips in-place to a Format sub-panel
 /// (inline styles, block types, and 7 semantic text colors + `‹ Back`) when Tile 10 (`Format`) is tapped.
 final class CommandGridView: UIInputView {
-    private static let panelHeight: CGFloat = 276
+    private static let panelHeight: CGFloat = 280
 
     private weak var controller: OutlinePageController?
     private let topHairline = UIView()
@@ -384,9 +395,23 @@ final class CommandGridView: UIInputView {
         buildMainGrid()
         buildFormatPanel()
 
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(themeChanged),
+            name: FlowieTheme.didChangeNotification,
+            object: nil
+        )
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.applyTheme()
         }
+        applyTheme()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func themeChanged() {
         applyTheme()
     }
 
@@ -560,7 +585,7 @@ final class CommandGridView: UIInputView {
         let blocks: [(String, String, String)] = [
             ("todo", "checkmark.square", NSLocalizedString("To-do", comment: "Block type menu item")),
             ("quote", "text.quote", NSLocalizedString("Quote", comment: "Block type menu item")),
-            ("code", "curlybraces", NSLocalizedString("Code Block", comment: "Block type menu item")),
+            ("code", "curlybraces", NSLocalizedString("Code", comment: "Compact format sub-panel label for Code Block")),
             ("numbered", "list.number", NSLocalizedString("Numbered", comment: "Compact format sub-panel label for Numbered List")),
         ]
         for (kind, symbol, label) in blocks {
@@ -639,13 +664,13 @@ final class CommandGridView: UIInputView {
         super.layoutSubviews()
         bottomPad = safeAreaInsets.bottom
 
-        let scale = window?.screen.scale ?? 2
+        let scale = max(1, window?.screen.scale ?? traitCollection.displayScale)
         topHairline.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 1 / scale)
 
-        let sideMargin: CGFloat = max(12, safeAreaInsets.left + 12)
+        let sideMargin: CGFloat = max(10, safeAreaInsets.left + 10)
         let maxW = min(bounds.width - sideMargin * 2, 520)
         let contentX = floor((bounds.width - maxW) / 2)
-        let contentFrame = CGRect(x: contentX, y: 10, width: maxW, height: Self.panelHeight - 18)
+        let contentFrame = CGRect(x: contentX, y: 8, width: maxW, height: Self.panelHeight - 14)
 
         mainContainer.frame = contentFrame
         formatContainer.frame = contentFrame
@@ -669,27 +694,34 @@ final class CommandGridView: UIInputView {
         }
 
         // Format sub-panel layout: Header + 6 inline styles + 5 block types + 8 color dots
-        let headerH: CGFloat = 32
+        let headerH: CGFloat = 30
         backButton.sizeToFit()
         let backW = max(72, backButton.bounds.width)
         backButton.frame = CGRect(x: 0, y: 0, width: backW, height: headerH)
         formatHeaderLabel.frame = CGRect(x: backW, y: 0, width: max(0, contentFrame.width - backW * 2), height: headerH)
 
-        let sectionGap: CGFloat = 8
+        let sectionGap: CGFloat = 7
+        let swatchBandH: CGFloat = 38
         let row1Y = headerH + sectionGap
-        let rowH: CGFloat = floor((contentFrame.height - row1Y - sectionGap * 2 - 40) / 2)
+        let rowH: CGFloat = floor((contentFrame.height - row1Y - sectionGap * 2 - swatchBandH) / 2)
 
+        let compactGap: CGFloat = 5
         let inlineCount = inlineButtons.count
-        let inlineW = (contentFrame.width - colGap * CGFloat(inlineCount - 1)) / CGFloat(inlineCount)
+        let inlineW = (contentFrame.width - compactGap * CGFloat(inlineCount - 1)) / CGFloat(inlineCount)
         for (idx, (_, tile)) in inlineButtons.enumerated() {
-            tile.frame = CGRect(x: CGFloat(idx) * (inlineW + colGap), y: row1Y, width: inlineW, height: rowH)
+            let x = ((CGFloat(idx) * (inlineW + compactGap)) * scale).rounded() / scale
+            let w = (inlineW * scale).rounded() / scale
+            tile.frame = CGRect(x: x, y: row1Y, width: w, height: rowH)
         }
 
         let row2Y = row1Y + rowH + sectionGap
         let allBlockTiles = [headingButton!] + blockButtons.map(\.1)
-        let blockW = (contentFrame.width - colGap * CGFloat(allBlockTiles.count - 1)) / CGFloat(allBlockTiles.count)
+        let blockGap: CGFloat = 6
+        let blockW = (contentFrame.width - blockGap * CGFloat(allBlockTiles.count - 1)) / CGFloat(allBlockTiles.count)
         for (idx, tile) in allBlockTiles.enumerated() {
-            tile.frame = CGRect(x: CGFloat(idx) * (blockW + colGap), y: row2Y, width: blockW, height: rowH)
+            let x = ((CGFloat(idx) * (blockW + blockGap)) * scale).rounded() / scale
+            let w = (blockW * scale).rounded() / scale
+            tile.frame = CGRect(x: x, y: row2Y, width: w, height: rowH)
         }
 
         let row3Y = row2Y + rowH + sectionGap
@@ -702,7 +734,7 @@ final class CommandGridView: UIInputView {
         for (idx, (_, swatch)) in colorButtons.enumerated() {
             swatch.frame = CGRect(
                 x: startX + CGFloat(idx) * (swatchSize + swatchGap),
-                y: row3Y + floor((40 - swatchSize) / 2),
+                y: row3Y + floor((swatchBandH - swatchSize) / 2),
                 width: swatchSize,
                 height: swatchSize
             )
@@ -743,6 +775,8 @@ private final class CommandTileButton: UIControl {
         titleLabel.font = .systemFont(ofSize: compact ? 11 : 12, weight: .medium)
         titleLabel.textAlignment = .center
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.85
         titleLabel.isUserInteractionEnabled = false
         addSubview(titleLabel)
 
@@ -802,10 +836,11 @@ private final class CommandTileButton: UIControl {
         let iconH: CGFloat = compact ? 18 : 22
         let labelH: CGFloat = compact ? 14 : 16
         let gap: CGFloat = compact ? 3 : 5
+        let padX: CGFloat = compact ? 2 : 4
         let total = iconH + gap + labelH
         let topY = floor((bounds.height - total) / 2)
-        iconView.frame = CGRect(x: 4, y: topY, width: bounds.width - 8, height: iconH)
-        titleLabel.frame = CGRect(x: 4, y: topY + iconH + gap, width: bounds.width - 8, height: labelH)
+        iconView.frame = CGRect(x: padX, y: topY, width: max(0, bounds.width - padX * 2), height: iconH)
+        titleLabel.frame = CGRect(x: padX, y: topY + iconH + gap, width: max(0, bounds.width - padX * 2), height: labelH)
     }
 
     @objc private func tapped() {

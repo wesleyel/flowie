@@ -31,7 +31,12 @@ let package = Package(
         .target(name: "FlowieCloudKit", path: "Sources/FlowieCloudKit"),
         // The share extension's inbox: Foundation only, so the extension links no Rust.
         .target(name: "FlowieInbox", path: "Sources/FlowieInbox"),
-        .target(name: "FlowieUI", dependencies: ["FlowieFFI", "FlowieCloudKit", "FlowieInbox"], path: "Sources/FlowieUI"),
+        .target(
+            name: "FlowieUI",
+            dependencies: ["FlowieFFI", "FlowieCloudKit", "FlowieInbox"],
+            path: "Sources/FlowieUI",
+            resources: [.copy("Themes")]
+        ),
         // A window with FlowieUI on the Mac, for trying the views without an iOS build.
         .executableTarget(name: "FlowiePreview", dependencies: ["FlowieUI"], path: "Sources/FlowiePreview"),
         .executableTarget(name: "cloudkit-check", dependencies: ["FlowieCloudKit", "FlowieUI"], path: "Sources/cloudkit-check"),

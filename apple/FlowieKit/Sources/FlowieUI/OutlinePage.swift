@@ -27,6 +27,9 @@ public struct OutlinePage: UIViewControllerRepresentable {
     var focused = true
     /// Optional centered column width cap (e.g. `680pt` on regular portrait single-pane windows).
     var maxContentWidth: CGFloat?
+    /// Safe-area top/bottom clearance propagated from the full-bleed shell container.
+    var safeAreaTop: CGFloat = 0
+    var safeAreaBottom: CGFloat = 0
     /// Told when a row of the page starts being typed in: its pane takes the focus.
     var onFocus: () -> Void = {}
     /// How the page was left before (its history entry's), put back when it first shows.
@@ -39,6 +42,8 @@ public struct OutlinePage: UIViewControllerRepresentable {
                 search: @escaping (String) -> Void = { _ in },
                 openHome: @escaping () -> Void = {}, highlight: String? = nil, focused: Bool = true,
                 maxContentWidth: CGFloat? = nil,
+                safeAreaTop: CGFloat = 0,
+                safeAreaBottom: CGFloat = 0,
                 onFocus: @escaping () -> Void = {},
                 memory: PageMemory? = nil, remember: @escaping (PageMemory) -> Void = { _ in }) {
         self.page = page
@@ -49,6 +54,8 @@ public struct OutlinePage: UIViewControllerRepresentable {
         self.highlight = highlight
         self.focused = focused
         self.maxContentWidth = maxContentWidth
+        self.safeAreaTop = safeAreaTop
+        self.safeAreaBottom = safeAreaBottom
         self.onFocus = onFocus
         self.memory = memory
         self.remember = remember
@@ -61,6 +68,8 @@ public struct OutlinePage: UIViewControllerRepresentable {
         controller.highlight = highlight
         controller.focused = focused
         controller.maxContentWidth = maxContentWidth
+        controller.safeAreaTop = safeAreaTop
+        controller.safeAreaBottom = safeAreaBottom
         controller.memory = memory ?? PageMemory()
         controller.restore = memory
         return controller
@@ -76,6 +85,8 @@ public struct OutlinePage: UIViewControllerRepresentable {
         controller.highlight = highlight
         controller.focused = focused
         controller.maxContentWidth = maxContentWidth
+        controller.safeAreaTop = safeAreaTop
+        controller.safeAreaBottom = safeAreaBottom
     }
 }
 
@@ -102,17 +113,23 @@ struct RowMetrics: Equatable {
     var trailing: CGFloat = 16
     var slot: CGFloat
     var bullet: CGFloat
+    var h1Bullet: CGFloat
+    var h2Bullet: CGFloat
     var completedRing: CGFloat
     var checkboxSize: CGFloat
     var checkboxRadius: CGFloat
     var ring: CGFloat
     var indent: CGFloat
+    var displayScale: CGFloat
     var compact: Bool
+    var themeRevision: Int
     /// Rows deeper than this stop moving right, so the text keeps at least 55% of the width.
     var maxIndent: Int
 
     init(width: CGFloat, traits: UITraitCollection, compact: Bool = false) {
         self.compact = compact
+        self.displayScale = max(1, traits.displayScale)
+        self.themeRevision = FlowieTheme.revision
         let body = UIFontMetrics(forTextStyle: .body)
         let footnote = UIFontMetrics(forTextStyle: .footnote)
         let regular = traits.horizontalSizeClass == .regular
@@ -135,6 +152,8 @@ struct RowMetrics: Equatable {
         noteLineHeight = ceil(footnote.scaledValue(for: compact ? 17 : 19, compatibleWith: traits))
         slot = body.scaledValue(for: 22, compatibleWith: traits)
         bullet = body.scaledValue(for: 7, compatibleWith: traits)
+        h1Bullet = body.scaledValue(for: 9, compatibleWith: traits)
+        h2Bullet = body.scaledValue(for: 8, compatibleWith: traits)
         completedRing = body.scaledValue(for: 8, compatibleWith: traits)
         checkboxSize = body.scaledValue(for: compact ? 15 : 16, compatibleWith: traits)
         checkboxRadius = body.scaledValue(for: 4.5, compatibleWith: traits)
@@ -147,11 +166,14 @@ struct RowMetrics: Equatable {
 
     /// Whether everything except `maxIndent` (which depends on width) is the same.
     func sameStyle(as other: RowMetrics) -> Bool {
-        compact == other.compact && font == other.font && lineHeight == other.lineHeight &&
+        compact == other.compact && themeRevision == other.themeRevision &&
+        displayScale == other.displayScale &&
+        font == other.font && lineHeight == other.lineHeight &&
         h1Font == other.h1Font && h2Font == other.h2Font && h3Font == other.h3Font &&
         noteFont == other.noteFont && noteLineHeight == other.noteLineHeight &&
         pad == other.pad && leading == other.leading && trailing == other.trailing &&
-        slot == other.slot && bullet == other.bullet && completedRing == other.completedRing &&
+        slot == other.slot && bullet == other.bullet && h1Bullet == other.h1Bullet &&
+        h2Bullet == other.h2Bullet && completedRing == other.completedRing &&
         checkboxSize == other.checkboxSize && ring == other.ring && indent == other.indent
     }
 
@@ -160,9 +182,18 @@ struct RowMetrics: Equatable {
         min(depth, maxIndent)
     }
 
-    /// The x of the bullet of a row at `depth`.
+    /// The pixel-snapped x of the bullet center of a row at `depth`.
     func bulletX(_ depth: Int) -> CGFloat {
-        leading + CGFloat(shown(depth)) * indent + slot / 2
+        let x = leading + CGFloat(shown(depth)) * indent + slot / 2
+        return (x * displayScale).rounded() / displayScale
+    }
+
+    func bulletSize(for kind: String) -> CGFloat {
+        switch kind {
+        case "h1": return h1Bullet
+        case "h2": return h2Bullet
+        default: return bullet
+        }
     }
 
     func textX(_ depth: Int) -> CGFloat {
@@ -211,7 +242,7 @@ struct RowMetrics: Equatable {
             .font: rowFont,
             .paragraphStyle: paragraph,
             .foregroundColor: foreground,
-            .baselineOffset: allowsTallLines ? 0 : (rowLineHeight - rowFont.lineHeight) / 4,
+            .baselineOffset: allowsTallLines ? 0 : max(0, (rowLineHeight - rowFont.lineHeight) / 2),
         ]
         if completed {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
@@ -276,6 +307,20 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             layoutBacklinks()
         }
     }
+    var safeAreaTop: CGFloat = 0 {
+        didSet {
+            if abs(safeAreaTop - oldValue) > 0.5, isViewLoaded {
+                syncSafeAreaInsets()
+            }
+        }
+    }
+    var safeAreaBottom: CGFloat = 0 {
+        didSet {
+            if abs(safeAreaBottom - oldValue) > 0.5, isViewLoaded {
+                syncSafeAreaInsets()
+            }
+        }
+    }
     private var foldPinchTriggered = false
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
@@ -306,6 +351,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     private var headerRoom: CGFloat = 0
     private var headerWatch: AnyCancellable?
     private var densityWatch: AnyCancellable?
+    private var themeWatch: AnyCancellable?
     /// A grey line below the rows: how to open a bullet (new users, on Home), or how to start a
     /// day of the journal.
     private let hint = UILabel()
@@ -534,6 +580,11 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         densityWatch = page.store.$compactDensity.removeDuplicates().dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.remeasure() }
         }
+        themeWatch = NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.applyThemeChange()
+            }
         headerWatch = Publishers.CombineLatest4(
             page.$info,
             page.$rootRow,
@@ -575,8 +626,30 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 }
             }
         read()
+        syncSafeAreaInsets()
         refreshPageHeader()
         applySnapshot(reconfigure: [], animated: false)
+    }
+
+    private func syncSafeAreaInsets() {
+        guard isViewLoaded else { return }
+        let parentTop = view.safeAreaInsets.top - additionalSafeAreaInsets.top
+        let parentBottom = view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom
+        let neededTop = max(0, safeAreaTop - parentTop)
+        let neededBottom = max(0, safeAreaBottom - parentBottom)
+        if abs(additionalSafeAreaInsets.top - neededTop) > 0.5 || abs(additionalSafeAreaInsets.bottom - neededBottom) > 0.5 {
+            additionalSafeAreaInsets = UIEdgeInsets(top: neededTop, left: 0, bottom: neededBottom, right: 0)
+        }
+    }
+
+    private func applyThemeChange() {
+        guard isViewLoaded else { return }
+        view.backgroundColor = FlowieTheme.bg
+        collectionView.backgroundColor = FlowieTheme.bg
+        hint.textColor = FlowieTheme.faint
+        dropIndicator.setNeedsDisplay()
+        refreshPageHeader()
+        remeasure()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -699,18 +772,36 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 covered = max(0, totalCoveredInView - view.safeAreaInsets.bottom)
             }
         }
-        if totalCoveredInView >= 10 {
+        if totalCoveredInView >= 10, !isCommandGridOpen {
             bar.setSoftwareKeyboardDocked(totalCoveredInView >= 140)
         }
         keyboardCovered = covered
-        let bottomInset = covered > 0 ? covered : Self.restingBottomInset
-        collectionView.contentInset.bottom = bottomInset
-        collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        updateEditingBottomInsets()
         toastBottom.constant = covered > 0 ? (-12 - covered) : -(Self.restingBottomInset + 8)
         completionBottom.constant = -8 - covered
 
-        if covered > 0, !collectionView.isTracking, let id = editingID, let index = indexByID[id] {
+        if (covered > 0 || !completionView.isHidden), !collectionView.isTracking, let id = editingID, let index = indexByID[id] {
             scrollRowToEditingCenter(at: IndexPath(item: index, section: 0), animated: false)
+        }
+    }
+
+    private func updateEditingBottomInsets() {
+        guard collectionView != nil else { return }
+        let completionExtra: CGFloat = !completionView.isHidden ? (completionView.bounds.height + 12) : 0
+        let bottomInset: CGFloat
+        if keyboardCovered > 0 {
+            bottomInset = keyboardCovered + completionExtra
+        } else if completionExtra > 0 {
+            bottomInset = max(Self.restingBottomInset, completionExtra)
+        } else {
+            bottomInset = Self.restingBottomInset
+        }
+        if abs(collectionView.contentInset.bottom - bottomInset) > 0.5 {
+            collectionView.contentInset.bottom = bottomInset
+        }
+        let indicatorBottom = keyboardCovered > 0 ? keyboardCovered : Self.restingBottomInset
+        if abs(collectionView.verticalScrollIndicatorInsets.bottom - indicatorBottom) > 0.5 {
+            collectionView.verticalScrollIndicatorInsets.bottom = indicatorBottom
         }
     }
 
@@ -729,6 +820,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     public override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
+        syncSafeAreaInsets()
         let next = RowMetrics(width: effectiveColumnWidth, traits: traitCollection, compact: page.store.compactDensity)
         if metrics != next {
             remeasure(to: next)
@@ -929,7 +1021,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     }
 
     /// Scroll `path` near the vertical center of `visibleRect` when editing, never pushing
-    /// the top of a tall row above `visibleRect.minY`.
+    /// the active line under `FloatingTopBar` or `InlineCompletionView`.
     private func scrollRowToEditingCenter(at path: IndexPath, animated: Bool = false) {
         collectionView.layoutIfNeeded()
         guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
@@ -939,7 +1031,19 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
         let targetDy: CGFloat
         if frame.height + 16 >= visible.height {
-            targetDy = (frame.minY - 8) - visible.minY
+            if let cell = collectionView.cellForItem(at: path) as? RowCell,
+               cell.textView.isFirstResponder,
+               let selectedRange = cell.textView.selectedTextRange {
+                let caretInText = cell.textView.caretRect(for: selectedRange.end)
+                if !caretInText.isNull && !caretInText.isInfinite {
+                    let caretRect = collectionView.convert(caretInText, from: cell.textView)
+                    targetDy = caretRect.midY - visible.midY
+                } else {
+                    targetDy = (frame.minY - 8) - visible.minY
+                }
+            } else {
+                targetDy = (frame.minY - 8) - visible.minY
+            }
         } else {
             targetDy = frame.midY - visible.midY
         }
@@ -1045,16 +1149,31 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             openInNewWindow(id)
         }
         let isRowSelected = page.isSelecting && page.selectedIDs.contains(row.id)
+        let (hasLowerGuide, lowerGuideHighlighted) = lowerGuideState(for: row.id)
         cell.configure(
             row: row,
             metrics: metrics,
             strong: strong[row.id] ?? 0,
             activeBranchMask: activeBranchMasks[row.id] ?? 0,
+            hasLowerGuide: hasLowerGuide,
+            lowerGuideHighlighted: lowerGuideHighlighted,
             iCloud: iCloud,
             selecting: page.isSelecting,
             selected: isRowSelected
         )
         cell.setMarked(row.id == highlight, selected: isRowSelected)
+    }
+
+    private func lowerGuideState(for id: String) -> (hasLower: Bool, highlighted: Bool) {
+        guard let idx = indexByID[id], let row = rowsByID[id] else { return (false, false) }
+        let depth = Int(row.depth)
+        guard idx + 1 < order.count, depth < metrics.maxIndent else { return (false, false) }
+        let nextID = order[idx + 1]
+        guard Int(rowsByID[nextID]?.depth ?? 0) > depth else { return (false, false) }
+        let isBranchActive = page.activeBranchID == id
+            || (depth < 31 && ((activeBranchMasks[nextID] ?? 0) & (1 << UInt32(depth))) != 0)
+        let isEditedAncestor = (strong[nextID] ?? 0) > depth
+        return (true, isBranchActive || isEditedAncestor)
     }
 
     // MARK: Guide lines
@@ -1101,7 +1220,13 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         computeStrongGuides()
         for case let cell as RowCell in collectionView.visibleCells {
             if let id = cell.textView.rowID {
-                cell.slot.setGuidesHighlight(strong: strong[id] ?? 0, activeBranchMask: activeBranchMasks[id] ?? 0)
+                let (hasLower, lowerHighlighted) = lowerGuideState(for: id)
+                cell.slot.setGuidesHighlight(
+                    strong: strong[id] ?? 0,
+                    activeBranchMask: activeBranchMasks[id] ?? 0,
+                    hasLowerGuide: hasLower,
+                    lowerGuideHighlighted: lowerHighlighted
+                )
             }
         }
     }
@@ -1197,9 +1322,12 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
         noteSheet = sheet
         let controller = UINavigationController(rootViewController: sheet)
+        controller.overrideUserInterfaceStyle = FlowieTheme.preferredInterfaceStyle
+        controller.navigationBar.tintColor = FlowieTheme.accent
         if let presentation = controller.sheetPresentationController {
             presentation.detents = [.medium(), .large()]
             presentation.prefersGrabberVisible = true
+            presentation.preferredCornerRadius = FlowieTheme.sheetCornerRadius
         }
         controller.presentationController?.delegate = sheet
         present(controller, animated: true)
@@ -1222,9 +1350,12 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
         noteSheet = sheet
         let controller = UINavigationController(rootViewController: sheet)
+        controller.overrideUserInterfaceStyle = FlowieTheme.preferredInterfaceStyle
+        controller.navigationBar.tintColor = FlowieTheme.accent
         if let presentation = controller.sheetPresentationController {
             presentation.detents = [.medium(), .large()]
             presentation.prefersGrabberVisible = true
+            presentation.preferredCornerRadius = FlowieTheme.sheetCornerRadius
         }
         controller.presentationController?.delegate = sheet
         present(controller, animated: true)
@@ -1312,7 +1443,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     private func refreshPageHeader() {
         guard isViewLoaded else { return }
-        headerView.configure(page: page, traits: traitCollection)
+        headerView.configure(page: page, metrics: metrics, traits: traitCollection)
         layoutPageHeader()
     }
 
@@ -1320,7 +1451,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         guard collectionView != nil else { return }
         let width = max(0, collectionView.bounds.width)
         headerView.horizontalInset = horizontalColumnInset(for: width)
-        let h = headerView.height(for: width, traits: traitCollection)
+        let h = headerView.height(for: width, metrics: metrics, traits: traitCollection)
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: h)
         if abs(h - headerRoom) > 0.5 {
             headerRoom = h
@@ -1695,11 +1826,14 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             }
             host?.dismiss(animated: true)
         }
+        .preferredColorScheme(FlowieTheme.preferredColorScheme)
         let controller = UIHostingController(rootView: picker)
+        controller.overrideUserInterfaceStyle = FlowieTheme.preferredInterfaceStyle
         host = controller
         if let sheet = controller.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
+            sheet.preferredCornerRadius = FlowieTheme.sheetCornerRadius
         }
         present(controller, animated: true)
     }
@@ -2161,7 +2295,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
               let id = editingID, let index = indexByID[id],
               let frame = collectionView.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame
         else { return }
-        let visible = collectionView.bounds.inset(by: collectionView.adjustedContentInset)
+        let adjusted = collectionView.adjustedContentInset
+        let keyboardBottom = keyboardCovered > 0 ? (view.safeAreaInsets.bottom + keyboardCovered) : adjusted.bottom
+        let visible = collectionView.bounds.inset(by: UIEdgeInsets(top: adjusted.top, left: 0, bottom: keyboardBottom, right: 0))
         if !frame.intersects(visible) {
             view.endEditing(true)
         }
@@ -2282,7 +2418,11 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     }
 
     private func hideInlineCompletion() {
+        let wasVisible = !completionView.isHidden
         completionView.hide()
+        if wasVisible {
+            updateEditingBottomInsets()
+        }
     }
 
     private func updateInlineCompletion(for textView: UITextView, row: RowView) {
@@ -2326,7 +2466,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                     title: bullet.title,
                     subtitle: bullet.pathLine(),
                     badge: nil,
-                    image: UIImage(systemName: "circle.fill"),
+                    image: UIImage(systemName: "smallcircle.filled.circle"),
                     tintColor: FlowieTheme.accent,
                     action: .linkBullet(bullet)
                 )
@@ -2359,7 +2499,17 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 )
             }
         }
+        let wasHidden = completionView.isHidden
+        let previousHeight = completionView.bounds.height
         completionView.show(items: items, trigger: trigger)
+        if !completionView.isHidden {
+            view.layoutIfNeeded()
+            updateEditingBottomInsets()
+            if (wasHidden || abs(completionView.bounds.height - previousHeight) > 0.5),
+               let index = indexByID[row.id] {
+                scrollRowToEditingCenter(at: IndexPath(item: index, section: 0), animated: true)
+            }
+        }
     }
 
     private func replaceTrigger(_ trigger: InlineTrigger, with replacement: String, stripTrailingSpaceAtStart: Bool = false) -> (row: RowView, caret: Int)? {
@@ -2466,7 +2616,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 host?.dismiss(animated: true)
             }
         )
+        .preferredColorScheme(FlowieTheme.preferredColorScheme)
         let controller = UIHostingController(rootView: sheet)
+        controller.overrideUserInterfaceStyle = FlowieTheme.preferredInterfaceStyle
         host = controller
         present(controller, animated: true)
     }
@@ -2721,7 +2873,9 @@ final class RowCell: UICollectionViewCell {
         didSet { textView.accessibilityActions = accessibilityActions }
     }
     private let textTap = UITapGestureRecognizer()
-    /// An accent bar at the left of the row that opened the right pane.
+    /// Rounded highlight pill for the left-pane opener row or multi-selection.
+    private let highlightBg = UIView()
+    /// An accent bar inside the highlighted opener row.
     private let marker = UIView()
     /// Vertical bar along the left edge of `quote` rows.
     private let quoteBar = UIView()
@@ -2737,7 +2891,7 @@ final class RowCell: UICollectionViewCell {
     private var styled: (kind: String, completed: Bool, metrics: RowMetrics)?
     /// The text shown while the row isn't edited, and what it was made from.
     private var rendered: RenderedText?
-    private var renderedFor: (text: String, kind: String, completed: Bool, metrics: RowMetrics)?
+    private var renderedFor: (text: String, kind: String, completed: Bool, metrics: RowMetrics, mathWidth: Int)?
     /// Whether the text view holds the stored text (the row is or was just edited).
     private var showsStored = false
     /// The picture's file shown (or loading).
@@ -2798,6 +2952,11 @@ final class RowCell: UICollectionViewCell {
         notSynced.minimumScaleFactor = 0.7
         notSynced.isHidden = true
         picture.addSubview(notSynced)
+        highlightBg.layer.cornerRadius = 10
+        highlightBg.layer.cornerCurve = .continuous
+        highlightBg.isUserInteractionEnabled = false
+        highlightBg.isHidden = true
+        contentView.addSubview(highlightBg)
         contentView.addSubview(slot)
         contentView.addSubview(picture)
         quoteBar.backgroundColor = FlowieTheme.accent.withAlphaComponent(0.35)
@@ -2821,18 +2980,23 @@ final class RowCell: UICollectionViewCell {
         contentView.addSubview(marker)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.codeCard.layer.borderColor = FlowieTheme.stroke.cgColor
+            self.picture.layer.borderColor = FlowieTheme.stroke.cgColor
         }
     }
 
     /// Point the row out as the one that opened the page beside, or highlight multi-selection.
     func setMarked(_ marked: Bool, selected: Bool = false) {
-        marker.isHidden = !marked
+        marker.isHidden = !marked || selected
+        marker.backgroundColor = FlowieTheme.accent
+        contentView.backgroundColor = .clear
         if selected {
-            contentView.backgroundColor = FlowieTheme.accentSoft.withAlphaComponent(0.65)
+            highlightBg.isHidden = false
+            highlightBg.backgroundColor = FlowieTheme.accentSoft.withAlphaComponent(0.65)
         } else if marked {
-            contentView.backgroundColor = FlowieTheme.accentSoft
+            highlightBg.isHidden = false
+            highlightBg.backgroundColor = FlowieTheme.accentSoft
         } else {
-            contentView.backgroundColor = .clear
+            highlightBg.isHidden = true
         }
     }
 
@@ -2848,7 +3012,7 @@ final class RowCell: UICollectionViewCell {
         }
     }
 
-    func configure(row: RowView, metrics: RowMetrics, strong: Int, activeBranchMask: UInt32 = 0, iCloud: Bool, selecting: Bool = false, selected: Bool = false) {
+    func configure(row: RowView, metrics: RowMetrics, strong: Int, activeBranchMask: UInt32 = 0, hasLowerGuide: Bool = false, lowerGuideHighlighted: Bool = false, iCloud: Bool, selecting: Bool = false, selected: Bool = false) {
         self.iCloud = iCloud
         self.isSelectingRow = selecting
         let rowChanged = textView.rowID != row.id
@@ -2857,7 +3021,9 @@ final class RowCell: UICollectionViewCell {
         self.metrics = metrics
         depth = Int(row.depth)
         quoteBar.isHidden = row.kind != "quote"
+        quoteBar.backgroundColor = FlowieTheme.accent.withAlphaComponent(0.35)
         codeCard.isHidden = row.kind != "code"
+        codeCard.backgroundColor = FlowieTheme.surface
         codeCard.layer.borderColor = FlowieTheme.stroke.cgColor
         let attributes = metrics.textAttributes(kind: row.kind, completed: row.completed)
         if textView.isFirstResponder {
@@ -2905,6 +3071,8 @@ final class RowCell: UICollectionViewCell {
             guides: (0..<metrics.shown(depth)).map { metrics.bulletX($0) },
             strong: strong,
             activeBranchMask: activeBranchMask,
+            hasLowerGuide: hasLowerGuide,
+            lowerGuideHighlighted: lowerGuideHighlighted,
             bulletX: metrics.bulletX(depth),
             bulletY: topPad + firstLineOffset + metrics.lineHeight(for: row.kind) / 2,
             metrics: metrics,
@@ -2987,15 +3155,28 @@ final class RowCell: UICollectionViewCell {
         textView.isEditable = false
         textView.isSelectable = false
         textTap.isEnabled = true
-        let current = renderedFor.map { $0.kind == row.kind && $0.completed == row.completed && $0.metrics == metrics && $0.text.utf8.elementsEqual(row.text.utf8) }
+        let containerWidth = bounds.width > 0 ? bounds.width : (window?.bounds.width ?? 390)
+        let innerWidth = textLayoutWidth(totalWidth: containerWidth, kind: row.kind)
+        let currentMathW = (rendered?.hasMathAttachment == true) ? Int(innerWidth.rounded()) : 0
+        let current = renderedFor.map {
+            $0.kind == row.kind && $0.completed == row.completed && $0.metrics == metrics
+                && $0.mathWidth == currentMathW && $0.text.utf8.elementsEqual(row.text.utf8)
+        }
         if showsStored || current != true {
             showsStored = false
             let text = RenderedText(row.text, code: row.kind == "code")
             rendered = text
-            renderedFor = (row.text, row.kind, row.completed, metrics)
+            let trackedMathW = text.hasMathAttachment ? Int(innerWidth.rounded()) : 0
+            renderedFor = (row.text, row.kind, row.completed, metrics, trackedMathW)
             let attributes = metrics.textAttributes(kind: row.kind, completed: row.completed, allowsTallLines: text.hasMathAttachment)
             let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3
-            textView.attributedText = text.attributed(base: attributes, font: metrics.font(for: row.kind), completed: row.completed, scale: scale)
+            textView.attributedText = text.attributed(
+                base: attributes,
+                font: metrics.font(for: row.kind),
+                completed: row.completed,
+                scale: scale,
+                maxWidth: innerWidth
+            )
             if resize { resizeIfNeeded() }
         }
     }
@@ -3084,6 +3265,21 @@ final class RowCell: UICollectionViewCell {
             pictureMissing = false
         }
         picturePath = path
+        let isSVG = path.lowercased().hasSuffix(".svg")
+        if isSVG {
+            picture.contentMode = .scaleAspectFit
+            picture.layer.cornerRadius = 8
+            picture.layer.borderWidth = 1
+            picture.layer.borderColor = FlowieTheme.stroke.cgColor
+            picture.backgroundColor = SVGRenderer.needsAdaptiveSurface(atPath: path)
+                ? FlowieTheme.svgAdaptiveSurface
+                : FlowieTheme.surface
+        } else {
+            picture.contentMode = .scaleAspectFill
+            picture.layer.cornerRadius = 6
+            picture.layer.borderWidth = 0
+            picture.backgroundColor = .secondarySystemFill
+        }
         let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
         let ready = Thumbnails.shared.image(at: path, size: size, scale: scale) { [weak self] loaded in
             guard let self, picturePath == path else { return }
@@ -3137,8 +3333,9 @@ final class RowCell: UICollectionViewCell {
         let topPad = metrics.topPad(for: kind)
         let innerTextWidth = textLayoutWidth(totalWidth: width, kind: kind)
         let textH = textHeight(width: innerTextWidth)
-        let blockExtra: CGFloat = kind == "code" ? Self.codeCardPad * 2 + (hasNote ? 2 : 0) : 0
-        return topPad + pictureBlock(width: width) + textH + blockExtra + (hasNote ? metrics.noteLineHeight : 0) + metrics.pad
+        let blockExtra: CGFloat = kind == "code" ? Self.codeCardPad * 2 : 0
+        let noteExtra: CGFloat = hasNote ? (2 + metrics.noteLineHeight) : 0
+        return topPad + pictureBlock(width: width) + textH + blockExtra + noteExtra + metrics.pad
     }
 
     /// Whether the text no longer fits its height (typing wrapped a line or unwrapped one).
@@ -3149,6 +3346,9 @@ final class RowCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let metrics else { return }
+        if !textView.isFirstResponder, rendered?.hasMathAttachment == true, bounds.width > 0 {
+            showRendered(resize: false)
+        }
         let kind = row?.kind ?? "bullet"
         let x = metrics.textX(depth)
         let fullWidth = max(0, bounds.width - x - metrics.trailing)
@@ -3168,22 +3368,38 @@ final class RowCell: UICollectionViewCell {
         }
         let innerWidth = textLayoutWidth(totalWidth: bounds.width, kind: kind)
         let textH = textHeight(width: innerWidth)
-        marker.frame = CGRect(x: 2, y: 2, width: 3, height: bounds.height - 4)
+        highlightBg.frame = contentView.bounds.insetBy(dx: 6, dy: 1)
+        marker.frame = CGRect(x: 9, y: max(4, 5), width: 3, height: max(6, bounds.height - 10))
         slot.frame = CGRect(x: 0, y: 0, width: x, height: bounds.height)
+        let noteGap: CGFloat = hasNote ? 2 : 0
         if kind == "quote" {
             quoteBar.frame = CGRect(x: x, y: y + 2, width: 3, height: max(4, textH - 4))
             textView.frame = CGRect(x: x + Self.quoteTextIndent, y: y, width: innerWidth, height: textH)
-            note.frame = CGRect(x: x, y: y + textH, width: fullWidth, height: hasNote ? metrics.noteLineHeight : 0)
+            note.frame = CGRect(x: x + Self.quoteTextIndent, y: y + textH + noteGap, width: innerWidth, height: hasNote ? metrics.noteLineHeight : 0)
         } else if kind == "code" {
             let cardHeight = textH + Self.codeCardPad * 2
             codeCard.frame = CGRect(x: x, y: y, width: fullWidth, height: cardHeight)
             textView.frame = CGRect(x: x + Self.codeCardPad, y: y + Self.codeCardPad, width: innerWidth, height: textH)
-            let noteY = y + cardHeight + (hasNote ? 2 : 0)
+            let noteY = y + cardHeight + noteGap
             note.frame = CGRect(x: x, y: noteY, width: fullWidth, height: hasNote ? metrics.noteLineHeight : 0)
         } else {
             textView.frame = CGRect(x: x, y: y, width: innerWidth, height: textH)
-            note.frame = CGRect(x: x, y: y + textH, width: fullWidth, height: hasNote ? metrics.noteLineHeight : 0)
+            note.frame = CGRect(x: x, y: y + textH + noteGap, width: fullWidth, height: hasNote ? metrics.noteLineHeight : 0)
         }
+
+        let firstLineOffset: CGFloat = kind == "code" ? Self.codeCardPad : 0
+        var resolvedBulletY = metrics.topPad(for: kind) + firstLineOffset + metrics.lineHeight(for: kind) / 2
+        if !showsStored, rendered?.hasMathAttachment == true, textView.textStorage.length > 0 {
+            textView.layoutManager.ensureLayout(for: textView.textContainer)
+            var glyphRange = NSRange()
+            let firstLineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: &glyphRange)
+            if firstLineRect.height > 0 {
+                resolvedBulletY = textView.frame.minY + firstLineRect.midY
+            }
+        } else if row?.image != nil {
+            resolvedBulletY = y + firstLineOffset + metrics.lineHeight(for: kind) / 2
+        }
+        slot.setBulletY(resolvedBulletY)
     }
 
     override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
@@ -3212,6 +3428,8 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
     private var guides: [CGFloat] = []
     private var strong = 0
     private var activeBranchMask: UInt32 = 0
+    private var hasLowerGuide = false
+    private var lowerGuideHighlighted = false
     private var bulletX: CGFloat = 0
     private var bulletY: CGFloat = 0
     private var metrics: RowMetrics?
@@ -3253,11 +3471,13 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         fatalError("not from a storyboard")
     }
 
-    func update(guides: [CGFloat], strong: Int, activeBranchMask: UInt32 = 0, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, kind: String = "bullet", ordinal: Int? = nil, ring: Bool, number: String?, completed: Bool, isMirror: Bool, foldable: Bool, selecting: Bool = false, selected: Bool = false) {
+    func update(guides: [CGFloat], strong: Int, activeBranchMask: UInt32 = 0, hasLowerGuide: Bool = false, lowerGuideHighlighted: Bool = false, bulletX: CGFloat, bulletY: CGFloat, metrics: RowMetrics, kind: String = "bullet", ordinal: Int? = nil, ring: Bool, number: String?, completed: Bool, isMirror: Bool, foldable: Bool, selecting: Bool = false, selected: Bool = false) {
         doubleTap.isEnabled = foldable && !selecting
         self.guides = guides
         self.strong = strong
         self.activeBranchMask = activeBranchMask
+        self.hasLowerGuide = hasLowerGuide
+        self.lowerGuideHighlighted = lowerGuideHighlighted
         self.bulletX = bulletX
         self.bulletY = bulletY
         self.metrics = metrics
@@ -3283,10 +3503,20 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         setNeedsDisplay()
     }
 
-    func setGuidesHighlight(strong: Int, activeBranchMask: UInt32) {
-        if strong != self.strong || activeBranchMask != self.activeBranchMask {
+    func setBulletY(_ y: CGFloat) {
+        if abs(bulletY - y) > 0.25 {
+            bulletY = y
+            setNeedsDisplay()
+        }
+    }
+
+    func setGuidesHighlight(strong: Int, activeBranchMask: UInt32, hasLowerGuide: Bool, lowerGuideHighlighted: Bool) {
+        if strong != self.strong || activeBranchMask != self.activeBranchMask
+            || hasLowerGuide != self.hasLowerGuide || lowerGuideHighlighted != self.lowerGuideHighlighted {
             self.strong = strong
             self.activeBranchMask = activeBranchMask
+            self.hasLowerGuide = hasLowerGuide
+            self.lowerGuideHighlighted = lowerGuideHighlighted
             setNeedsDisplay()
         }
     }
@@ -3347,15 +3577,21 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         for (i, x) in guides.enumerated() where abs(x - bulletX) > 0.5 {
             let isActiveBranch = i < 31 && (activeBranchMask & (1 << UInt32(i))) != 0
             let guideColor: UIColor
-            if isActiveBranch {
-                guideColor = FlowieTheme.accent
-            } else if i < strong {
+            if isActiveBranch || i < strong {
                 guideColor = FlowieTheme.accent.withAlphaComponent(0.45)
             } else {
                 guideColor = FlowieTheme.guide
             }
             guideColor.setFill()
             UIRectFill(CGRect(x: x - lineWidth / 2, y: 0, width: lineWidth, height: bounds.height))
+        }
+        if hasLowerGuide, !selecting {
+            let lowerStart = bulletY + 10
+            if bounds.maxY > lowerStart {
+                let stemColor = lowerGuideHighlighted ? FlowieTheme.accent.withAlphaComponent(0.45) : FlowieTheme.guide
+                stemColor.setFill()
+                UIRectFill(CGRect(x: bulletX - lineWidth / 2, y: lowerStart, width: lineWidth, height: bounds.maxY - lowerStart))
+            }
         }
         if selecting {
             let d = metrics.checkboxSize + 2
@@ -3387,9 +3623,9 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
         if kind == "todo" {
             let box = metrics.checkboxSize
             if ring {
-                let haloSize = box + 6
+                let haloSize = box + 3.5
                 let haloRect = CGRect(x: bulletX - haloSize / 2, y: bulletY - haloSize / 2, width: haloSize, height: haloSize)
-                let halo = UIBezierPath(roundedRect: haloRect, cornerRadius: metrics.checkboxRadius + 2.5)
+                let halo = UIBezierPath(roundedRect: haloRect, cornerRadius: metrics.checkboxRadius + 1.5)
                 FlowieTheme.accentSoft.setFill()
                 halo.fill()
                 FlowieTheme.accent.withAlphaComponent(0.22).setStroke()
@@ -3429,16 +3665,24 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
             let label = "\(ordinal)."
             let text = NSAttributedString(string: label, attributes: [.font: font, .foregroundColor: fg])
             let size = text.size()
+            let textXEdge = bulletX + metrics.slot / 2
+            let maxX = textXEdge - 5
+            let drawX = max(2, maxX - size.width)
             if ring {
-                let d = max(metrics.ring, size.width + 6)
-                let halo = UIBezierPath(roundedRect: CGRect(x: bulletX - d / 2, y: bulletY - metrics.ring / 2, width: d, height: metrics.ring), cornerRadius: metrics.ring / 2)
+                let haloPad: CGFloat = 2.5
+                let haloX = max(1, drawX - haloPad)
+                let haloMaxX = min(textXEdge - 2, drawX + size.width + haloPad)
+                let halo = UIBezierPath(
+                    roundedRect: CGRect(x: haloX, y: bulletY - metrics.ring / 2, width: max(metrics.ring, haloMaxX - haloX), height: metrics.ring),
+                    cornerRadius: metrics.ring / 2
+                )
                 FlowieTheme.accentSoft.setFill()
                 halo.fill()
                 FlowieTheme.accent.withAlphaComponent(0.22).setStroke()
                 halo.lineWidth = 1
                 halo.stroke()
             }
-            text.draw(at: CGPoint(x: bulletX - size.width / 2, y: bulletY - size.height / 2))
+            text.draw(at: CGPoint(x: drawX, y: bulletY - size.height / 2))
             return
         }
         if let number {
@@ -3458,7 +3702,7 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
             text.draw(at: CGPoint(x: bulletX - size.width / 2, y: bulletY - size.height / 2))
             return
         }
-        if kind == "paragraph" {
+        if kind == "paragraph" || kind == "quote" {
             if ring {
                 let r = metrics.ring / 2
                 let halo = UIBezierPath(ovalIn: CGRect(x: bulletX - r, y: bulletY - r, width: 2 * r, height: 2 * r))
@@ -3467,14 +3711,27 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
                 FlowieTheme.accent.withAlphaComponent(0.22).setStroke()
                 halo.lineWidth = 1
                 halo.stroke()
-                FlowieTheme.muted.setFill()
-                let dotR = max(2, metrics.bullet * 0.35)
-                UIBezierPath(ovalIn: CGRect(x: bulletX - dotR, y: bulletY - dotR, width: 2 * dotR, height: 2 * dotR)).fill()
+                if !isMirror {
+                    FlowieTheme.muted.setFill()
+                    let dotR = max(2, metrics.bullet * 0.35)
+                    UIBezierPath(ovalIn: CGRect(x: bulletX - dotR, y: bulletY - dotR, width: 2 * dotR, height: 2 * dotR)).fill()
+                }
+            }
+            if isMirror {
+                let strokeWidth: CGFloat = 1.5
+                let d = max(2, metrics.completedRing - strokeWidth)
+                let mirrorRing = UIBezierPath(ovalIn: CGRect(x: bulletX - d / 2, y: bulletY - d / 2, width: d, height: d))
+                FlowieTheme.accentSoft.setFill()
+                mirrorRing.fill()
+                mirrorRing.lineWidth = strokeWidth
+                FlowieTheme.accent.setStroke()
+                mirrorRing.stroke()
             }
             return
         }
+        let bulletDiameter = metrics.bulletSize(for: kind)
         if ring {
-            let r = metrics.ring / 2
+            let r = max(metrics.ring / 2, bulletDiameter / 2 + 4)
             let halo = UIBezierPath(ovalIn: CGRect(x: bulletX - r, y: bulletY - r, width: 2 * r, height: 2 * r))
             FlowieTheme.accentSoft.setFill()
             halo.fill()
@@ -3499,8 +3756,8 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
             FlowieTheme.accent.setStroke()
             mirrorRing.stroke()
         } else {
-            FlowieTheme.text.setFill()
-            let r = metrics.bullet / 2
+            FlowieTheme.text.withAlphaComponent(0.76).setFill()
+            let r = bulletDiameter / 2
             UIBezierPath(ovalIn: CGRect(x: bulletX - r, y: bulletY - r, width: 2 * r, height: 2 * r)).fill()
         }
     }
@@ -3648,6 +3905,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
     private let stripScroll = UIScrollView()
 
     private var kind: PageKind = .home
+    private var headerMetrics: RowMetrics?
     private var rawBulletTitle = ""
     private var rawNote = ""
     private var readOnly = false
@@ -3714,7 +3972,16 @@ final class PageHeaderView: UIView, UITextViewDelegate {
     private func journalFonts(traits: UITraitCollection) -> (title: UIFont, subtitle: UIFont) {
         let largeMetrics = UIFontMetrics(forTextStyle: .largeTitle)
         let baseDesc = UIFont.systemFont(ofSize: 31, weight: .semibold).fontDescriptor
-        let serifDesc = baseDesc.withDesign(.serif) ?? baseDesc
+        let baseSerif = baseDesc.withDesign(.serif) ?? baseDesc
+        let cjkCascade: [UIFontDescriptor] = [
+            UIFontDescriptor(fontAttributes: [.name: "STSongti-SC-Bold"]),
+            UIFontDescriptor(fontAttributes: [
+                .family: "Songti SC",
+                .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold],
+            ]),
+            UIFontDescriptor(fontAttributes: [.name: "STSong"]),
+        ]
+        let serifDesc = baseSerif.addingAttributes([.cascadeList: cjkCascade])
         let titleFont = largeMetrics.scaledFont(for: UIFont(descriptor: serifDesc, size: 31), compatibleWith: traits)
         let subMetrics = UIFontMetrics(forTextStyle: .footnote)
         let subFont = subMetrics.scaledFont(for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular), compatibleWith: traits)
@@ -3738,13 +4005,21 @@ final class PageHeaderView: UIView, UITextViewDelegate {
             .font: font,
             .paragraphStyle: paragraph,
             .foregroundColor: FlowieTheme.text,
+            .baselineOffset: max(0, (lineHeight - font.lineHeight) / 2),
         ]
     }
 
-    func configure(page: PageModel, traits: UITraitCollection) {
+    func configure(page: PageModel, metrics: RowMetrics, traits: UITraitCollection) {
         self.kind = page.kind
+        self.headerMetrics = metrics
         self.readOnly = page.isReadOnly
         let store = page.store
+
+        journalTitleLabel.textColor = FlowieTheme.text
+        journalSubtitleLabel.textColor = FlowieTheme.muted
+        bulletDot.backgroundColor = FlowieTheme.accent
+        noteLabel.textColor = FlowieTheme.muted
+        stripHeaderLabel.textColor = FlowieTheme.muted
 
         journalTitleLabel.isHidden = true
         journalSubtitleLabel.isHidden = true
@@ -3979,8 +4254,8 @@ final class PageHeaderView: UIView, UITextViewDelegate {
         stripScroll.contentSize = CGSize(width: max(0, x - gap), height: cardHeight + 4)
     }
 
-    func height(for totalWidth: CGFloat, traits: UITraitCollection) -> CGFloat {
-        let contentWidth = max(1, totalWidth - horizontalInset * 2 - 36)
+    func height(for totalWidth: CGFloat, metrics: RowMetrics, traits: UITraitCollection) -> CGFloat {
+        let contentWidth = max(1, totalWidth - horizontalInset * 2 - metrics.leading - metrics.trailing)
         switch kind {
         case .home:
             guard !stripItems.isEmpty else { return 8 }
@@ -3998,8 +4273,8 @@ final class PageHeaderView: UIView, UITextViewDelegate {
             return total
 
         case .bullet:
-            let (_, lineHeight, dotSize, _) = bulletFonts(traits: traits)
-            let textWidth = max(1, contentWidth - dotSize - 12)
+            let (_, lineHeight, _, _) = bulletFonts(traits: traits)
+            let textWidth = max(1, totalWidth - horizontalInset * 2 - metrics.textX(0) - metrics.trailing)
             let fitted = bulletTitleView.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
             let titleH = max(lineHeight, ceil(fitted))
             var total = 8 + titleH + 12
@@ -4013,8 +4288,9 @@ final class PageHeaderView: UIView, UITextViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let left = horizontalInset + 18
-        let contentWidth = max(1, bounds.width - horizontalInset * 2 - 36)
+        let activeMetrics = headerMetrics ?? RowMetrics(width: bounds.width, traits: traitCollection)
+        let left = horizontalInset + activeMetrics.leading
+        let contentWidth = max(1, bounds.width - horizontalInset * 2 - activeMetrics.leading - activeMetrics.trailing)
 
         switch kind {
         case .home:
@@ -4040,10 +4316,11 @@ final class PageHeaderView: UIView, UITextViewDelegate {
 
         case .bullet:
             let (_, lineHeight, dotSize, _) = bulletFonts(traits: traitCollection)
+            let dotCenterX = horizontalInset + activeMetrics.bulletX(0)
             let dotY = 8 + (lineHeight - dotSize) / 2
-            bulletDot.frame = CGRect(x: left, y: dotY, width: dotSize, height: dotSize)
-            let textX = left + dotSize + 12
-            let textWidth = max(1, contentWidth - dotSize - 12)
+            bulletDot.frame = CGRect(x: dotCenterX - dotSize / 2, y: dotY, width: dotSize, height: dotSize)
+            let textX = horizontalInset + activeMetrics.textX(0)
+            let textWidth = max(1, bounds.width - horizontalInset * 2 - activeMetrics.textX(0) - activeMetrics.trailing)
             let fitted = bulletTitleView.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
             let titleH = max(lineHeight, ceil(fitted))
             bulletTitleView.frame = CGRect(x: textX, y: 8, width: textWidth, height: titleH)

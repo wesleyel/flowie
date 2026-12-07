@@ -1,0 +1,202 @@
+name: Crates.io Release
+
+on:
+  push:
+    tags:
+      - 'midrank-v*'
+      - 'mathglyph-v*'
+      - 'scrollmap-v*'
+      - 'treeloom-v*'
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: 'Crate to verify (or publish)'
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - midrank
+          - mathglyph
+          - scrollmap
+          - treeloom
+      publish:
+        description: 'Publish selected crate to crates.io (single crate only)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  verify:
+    name: Verify standalone crates
+    runs-on: ubuntu-22.04
+    outputs:
+      crates: ${{ steps.resolve.outputs.crates }}
+      crate: ${{ steps.resolve.outputs.crate }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux build dependencies
+        run: bash scripts/release/linux-deps.sh
+      - run: rustup toolchain install
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Resolve target crate(s) and validate tag metadata
+        id: resolve
+        env:
+          INPUT_CRATE: ${{ inputs.crate }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            crate="${GITHUB_REF_NAME%%-v*}"
+            version="${GITHUB_REF_NAME#*-v}"
+            case "$crate" in
+              midrank|mathglyph|scrollmap|treeloom) ;;
+              *)
+                echo "Unexpected crate tag '$GITHUB_REF_NAME'" >&2
+                exit 1
+                ;;
+            esac
+            if [[ "${crate}-v${version}" != "$GITHUB_REF_NAME" ]]; then
+              echo "Malformed crate tag '$GITHUB_REF_NAME' (expected <crate>-v<version>)" >&2
+              exit 1
+            fi
+            manifest_version=$(python3 -c 'import sys, tomllib; print(tomllib.loads(open(sys.argv[1], encoding="utf-8").read())["package"]["version"])' "crates/$crate/Cargo.toml")
+            if [[ "$version" != "$manifest_version" ]]; then
+              echo "Tag '$GITHUB_REF_NAME' version ($version) does not match crates/$crate/Cargo.toml ($manifest_version)" >&2
+              exit 1
+            fi
+            bash scripts/release/crate-release.sh notes "$crate" "$version" > /dev/null
+            echo "crates=$crate" >> "$GITHUB_OUTPUT"
+            echo "crate=$crate" >> "$GITHUB_OUTPUT"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          elif [[ "$INPUT_CRATE" == all ]]; then
+            if [[ "$INPUT_PUBLISH" == true ]]; then
+              echo "Publishing via workflow_dispatch requires selecting a single crate, not 'all'" >&2
+              exit 1
+            fi
+            echo "crates=midrank mathglyph scrollmap treeloom" >> "$GITHUB_OUTPUT"
+            echo "crate=" >> "$GITHUB_OUTPUT"
+            echo "version=" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "$INPUT_PUBLISH" == true && "$GITHUB_REF" != "refs/heads/main" ]]; then
+              echo "Publishing via workflow_dispatch is restricted to refs/heads/main (got '$GITHUB_REF')" >&2
+              exit 1
+            fi
+            manifest_version=$(python3 -c 'import sys, tomllib; print(tomllib.loads(open(sys.argv[1], encoding="utf-8").read())["package"]["version"])' "crates/$INPUT_CRATE/Cargo.toml")
+            if [[ "$INPUT_PUBLISH" == true ]]; then
+              bash scripts/release/crate-release.sh notes "$INPUT_CRATE" "$manifest_version" > /dev/null
+            fi
+            echo "crates=$INPUT_CRATE" >> "$GITHUB_OUTPUT"
+            echo "crate=$INPUT_CRATE" >> "$GITHUB_OUTPUT"
+            echo "version=$manifest_version" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run full crate verification
+        env:
+          TARGET_CRATES: ${{ steps.resolve.outputs.crates }}
+        run: |
+          read -ra crates <<< "$TARGET_CRATES"
+          bash scripts/ci/check-crates.sh "${crates[@]}"
+
+  publish:
+    name: Publish ${{ needs.verify.outputs.crate }} to crates.io
+    needs: verify
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && inputs.crate != 'all')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      id-token: write
+    concurrency:
+      group: crates-publish-${{ needs.verify.outputs.crate }}
+      cancel-in-progress: false
+    env:
+      CRATE: ${{ needs.verify.outputs.crate }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux build dependencies
+        run: bash scripts/release/linux-deps.sh
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check crates.io token secret
+        id: token-check
+        env:
+          CRATES_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+          LEGACY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [[ -n "$CRATES_TOKEN" || -n "$LEGACY_TOKEN" ]]; then
+            echo "has_secret=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_secret=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Authenticate to crates.io via OIDC Trusted Publishing
+        id: crates-auth
+        if: steps.token-check.outputs.has_secret != 'true'
+        continue-on-error: true
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish crate to crates.io
+        env:
+          CRATES_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+          LEGACY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          OIDC_TOKEN: ${{ steps.crates-auth.outputs.token }}
+        run: |
+          if [[ -n "$CRATES_TOKEN" ]]; then
+            token="$CRATES_TOKEN"
+          elif [[ -n "$LEGACY_TOKEN" ]]; then
+            token="$LEGACY_TOKEN"
+          elif [[ -n "$OIDC_TOKEN" ]]; then
+            token="$OIDC_TOKEN"
+          else
+            echo "::error::Neither CRATES_IO_TOKEN / CARGO_REGISTRY_TOKEN secret nor crates.io OIDC Trusted Publishing is configured for $CRATE." >&2
+            exit 1
+          fi
+          CARGO_REGISTRY_TOKEN="$token" cargo publish --locked -p "$CRATE"
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            bash scripts/release/crate-release.sh notes "$CRATE" "$VERSION" > "$RUNNER_TEMP/notes.md"
+            flags=(
+              --verify-tag
+              --title "$CRATE $VERSION"
+              --notes-file "$RUNNER_TEMP/notes.md"
+              --latest=false
+            )
+            if [[ "$VERSION" == *-rc.* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$GITHUB_REF_NAME" "${flags[@]}"
+          fi
+          gh release view "$GITHUB_REF_NAME" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

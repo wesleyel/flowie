@@ -10,6 +10,8 @@ on:
       - 'crates/flowie-server/**'
       - 'crates/flowie-sync/**'
       - 'crates/flowie-core/**'
+      - 'crates/midrank/**'
+      - 'crates/treeloom/**'
       - '.github/workflows/docker.yml'
   push:
     branches: [main]
@@ -21,6 +23,8 @@ on:
       - 'crates/flowie-server/**'
       - 'crates/flowie-sync/**'
       - 'crates/flowie-core/**'
+      - 'crates/midrank/**'
+      - 'crates/treeloom/**'
       - '.github/workflows/docker.yml'
     tags:
       - 'v*'

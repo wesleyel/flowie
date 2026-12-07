@@ -59,7 +59,9 @@ jobs:
         run: bash scripts/release/release-notes.sh --check
       - name: Check database formats
         run: bash scripts/ci/check-formats.sh
-      - run: cargo check --locked -p flowie-core -p flowie-sync --no-default-features --target wasm32-unknown-unknown
+      - name: Check standalone crates
+        run: bash scripts/ci/check-crates.sh --quick
+      - run: cargo check --locked -p flowie-core -p flowie-sync -p midrank -p mathglyph -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
 
   web:
     name: Browser version
@@ -142,5 +144,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked
       - uses: taiki-e/install-action@nextest
-      # Test binaries run in parallel; the workspace has no runnable doctests to miss.
+      # Test binaries run in parallel; standalone crate doctests and no-default-features run right after.
       - run: cargo nextest run --workspace --locked
+      - run: cargo nextest run --locked -p midrank -p mathglyph -p scrollmap -p treeloom --no-default-features
+      - run: cargo nextest run --locked -p midrank -p mathglyph -p scrollmap -p treeloom --all-features
+      - run: cargo test --doc --locked -p midrank -p mathglyph -p scrollmap -p treeloom --all-features

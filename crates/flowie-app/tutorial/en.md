@@ -125,7 +125,7 @@
       - Open a `.flowie` file someone sent you to import it; new arrivals show a dot until you open them (search `is:new` to find them)
       - Deleted bullets ({{key:delete-bullet}}) stay in the Trash for 30 days: File → Trash
     - ## Make it yours, and AI {{collapsed}}
-      - [ ] Press {{key:settings}} for Settings: theme, accent color, fonts and text size, content width, language
+      - [ ] Press {{key:settings}} for Settings: light, dark, and eye-care themes, accent color, fonts and text size, content width, language
       - [ ] In a wide window, switch the text column between narrow, medium and full width in Settings → Editor (or {{key:command-palette}})
       - [ ] Press {{key:typewriter-mode}} to keep the line you're editing centered on screen while writing
       - [ ] Press {{key:reading-mode}} for reading mode, locking edits while keeping links, folding and to-do checkboxes active

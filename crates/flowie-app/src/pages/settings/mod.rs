@@ -17,8 +17,7 @@ use gpui::{
 };
 
 use crate::command_schema::{CommandArgs, CommandId};
-use crate::commands::keymap;
-use crate::commands::{CommandState, SettingsTabId};
+use crate::commands::{icons, keymap, CommandState, SettingsTabId};
 use crate::components::{Badge, Choice, NavItem, NavSection, ScrollArea, Select, TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::{self, t};
@@ -466,19 +465,20 @@ impl NavTab {
 
 /// The sidebar's categories, each with its tabs in order.
 fn nav_sections(caps: &platform::PlatformCapabilities) -> Vec<(&'static str, Vec<NavTab>)> {
+    let tab = |id: SettingsTabId, label: &'static str, prefix: &'static str| NavTab::new(id, icons::settings_tab_svg(id), label, prefix);
     let options = vec![
         // `SettingsTabId::FIRST` names this first entry.
-        NavTab::new(SettingsTabId::About, "info", t!("settings.tab.about"), "settings.about."),
-        NavTab::new(SettingsTabId::General, "user", t!("settings.tab.general"), "settings.general."),
-        NavTab::new(SettingsTabId::Appearance, "sun-moon", t!("settings.tab.appearance"), "settings.appearance."),
-        NavTab::new(SettingsTabId::Editor, "notebook-pen", t!("settings.tab.editor"), "settings.editor."),
-        NavTab::new(SettingsTabId::Shortcuts, "command", t!("settings.tab.shortcuts"), "settings.shortcuts."),
+        tab(SettingsTabId::About, t!("settings.tab.about"), "settings.about."),
+        tab(SettingsTabId::General, t!("settings.tab.general"), "settings.general."),
+        tab(SettingsTabId::Appearance, t!("settings.tab.appearance"), "settings.appearance."),
+        tab(SettingsTabId::Editor, t!("settings.tab.editor"), "settings.editor."),
+        tab(SettingsTabId::Shortcuts, t!("settings.tab.shortcuts"), "settings.shortcuts."),
     ];
     let mut integrations = Vec::new();
     if caps.supports_local_mcp {
-        integrations.push(NavTab::new(SettingsTabId::Agent, "bot", t!("settings.tab.agent"), "settings.agent."));
+        integrations.push(tab(SettingsTabId::Agent, t!("settings.tab.agent"), "settings.agent."));
     }
-    integrations.push(NavTab::new(SettingsTabId::Sync, "cloud", t!("settings.tab.sync"), "settings.sync."));
+    integrations.push(tab(SettingsTabId::Sync, t!("settings.tab.sync"), "settings.sync."));
     vec![(t!("settings.nav.options"), options), (t!("settings.nav.integrations"), integrations)]
 }
 

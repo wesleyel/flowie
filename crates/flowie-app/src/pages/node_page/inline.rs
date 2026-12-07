@@ -9,15 +9,13 @@ use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
 use crate::command_schema::BindingTarget;
 use crate::commands::builtin::{color_target, SLASH};
-use crate::commands::keymap;
-use crate::commands::{OverlayRequest, PaletteRequest};
-use crate::components::list::{detail_color, icon_color};
-use crate::components::menu::{dot, place};
-use crate::components::{IconSlot, ListRow, Popover, ScrollArea, ShortcutCaps};
+use crate::commands::{icons, keymap, OverlayRequest, PaletteRequest};
+use crate::components::list::detail_color;
+use crate::components::menu::place;
+use crate::components::{ListRow, Popover, ScrollArea, ShortcutCaps, VisualIcon, VisualIconSlot};
 use crate::i18n::t;
 use crate::pages::PageEvent;
 use crate::ui::icons::MD;
-use crate::ui::styled::h_flex;
 use crate::ui::theme::ActiveTheme;
 
 use super::{NodePage, Target};
@@ -38,7 +36,7 @@ pub enum InlineExec {
 pub struct InlineEntry {
     pub label: String,
     pub detail: String,
-    pub icon: &'static str,
+    pub icon: VisualIcon,
     pub exec: InlineExec,
 }
 
@@ -178,7 +176,7 @@ impl NodePage {
                         }
                         _ => InlineExec::Dispatch(bt),
                     };
-                    InlineEntry { label: c.label().into(), detail: String::new(), icon: c.icon, exec }
+                    InlineEntry { label: c.label().into(), detail: String::new(), icon: c.icon(), exec }
                 };
                 let s = self.session.read(cx);
                 if q.is_empty() {
@@ -187,7 +185,7 @@ impl NodePage {
                         entries.push(InlineEntry {
                             label: s.node_label(tid),
                             detail: tpl_badge.into(),
-                            icon: "notebook-pen",
+                            icon: icons::TEMPLATE,
                             exec: InlineExec::InsertTemplate(tid),
                         });
                     }
@@ -209,7 +207,7 @@ impl NodePage {
                                 InlineEntry {
                                     label,
                                     detail: tpl_badge.into(),
-                                    icon: "notebook-pen",
+                                    icon: icons::TEMPLATE,
                                     exec: InlineExec::InsertTemplate(tid),
                                 },
                             ));
@@ -226,7 +224,7 @@ impl NodePage {
                     .map(|(tag, n)| InlineEntry {
                         label: tag.clone(),
                         detail: format!("{n}"),
-                        icon: if sigil == '@' { "at-sign" } else { "hash" },
+                        icon: if sigil == '@' { icons::MENTION } else { icons::TAG },
                         exec: InlineExec::InsertText(format!("{tag} ")),
                     })
                     .collect()
@@ -237,14 +235,19 @@ impl NodePage {
                     .into_iter()
                     .filter(|id| *id != i.node)
                     .take(8)
-                    .map(|id| InlineEntry { label: s.node_label(id), detail: String::new(), icon: "link", exec: InlineExec::LinkNode(id) })
+                    .map(|id| InlineEntry {
+                        label: s.node_label(id),
+                        detail: String::new(),
+                        icon: icons::INTERNAL_LINK,
+                        exec: InlineExec::LinkNode(id),
+                    })
                     .collect();
                 let name = q_raw.trim();
                 if !name.is_empty() && !s.ws.has_page_label(name) {
                     entries.push(InlineEntry {
                         label: t!("palette.new_page", name = name),
                         detail: t!("palette.on_home").into(),
-                        icon: "plus",
+                        icon: icons::NEW_PAGE,
                         exec: InlineExec::LinkNewPage(name.to_string()),
                     });
                 }
@@ -504,25 +507,9 @@ impl NodePage {
         let items = entries.iter().enumerate().map(|(ix, en)| {
             let on = ix == i.selected;
             let shortcut = is_slash.then(|| slash_entry_shortcut(&en.exec, cfg)).flatten();
-            let icon_el = match &en.exec {
-                InlineExec::ColorTyping(name) => {
-                    let c = flowie_core::markup::COLORS
-                        .iter()
-                        .position(|c| c == name)
-                        .map(|idx| theme.colors.palette()[idx])
-                        .unwrap_or(theme.colors.muted);
-                    h_flex()
-                        .flex_none()
-                        .size(px(MD + 4.0))
-                        .justify_center()
-                        .child(dot(c).when(on, |d| d.border_1().border_color(theme.colors.on_accent)))
-                        .into_any_element()
-                }
-                _ => IconSlot::new(en.icon).size(MD).color(icon_color(theme, on)).into_any_element(),
-            };
             ListRow::new(("inline", ix), on)
                 .h(px(30.))
-                .child(icon_el)
+                .child(VisualIconSlot::new(en.icon).size(MD).selected(on))
                 .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(en.label.clone()))
                 .when(!en.detail.is_empty(), |d| {
                     d.child(div().flex_none().text_size(theme.font_size.xs).text_color(detail_color(theme, on)).child(en.detail.clone()))

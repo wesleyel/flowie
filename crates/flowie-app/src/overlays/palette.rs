@@ -7,8 +7,11 @@ use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle,
 
 use crate::command_schema::BindingTarget;
 use crate::commands::catalog::{filter_command_items, CommandPaletteItem};
+use crate::commands::icons;
 use crate::components::list::{detail_color, icon_color};
-use crate::components::{Icon, IconSlot, ListRow, Overline, Scrim, ScrollArea, Sheet, ShortcutCaps, TextField, TextFieldEvent};
+use crate::components::{
+    Icon, ListRow, Overline, Scrim, ScrollArea, Sheet, ShortcutCaps, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
+};
 use crate::i18n::t;
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::ui::icons::{MD, SM};
@@ -38,7 +41,7 @@ pub enum PaletteChoice {
 pub struct PaletteEntry {
     pub label: String,
     pub detail: String,
-    pub icon: &'static str,
+    pub icon: VisualIcon,
     pub choice: PaletteChoice,
     pub shortcut: Option<String>,
     pub checked: bool,
@@ -46,8 +49,8 @@ pub struct PaletteEntry {
 }
 
 impl PaletteEntry {
-    fn item(label: impl Into<String>, detail: impl Into<String>, icon: &'static str, choice: PaletteChoice) -> Self {
-        Self { label: label.into(), detail: detail.into(), icon, choice, shortcut: None, checked: false, disabled: false }
+    fn item(label: impl Into<String>, detail: impl Into<String>, icon: impl Into<VisualIcon>, choice: PaletteChoice) -> Self {
+        Self { label: label.into(), detail: detail.into(), icon: icon.into(), choice, shortcut: None, checked: false, disabled: false }
     }
 }
 
@@ -237,7 +240,12 @@ impl PaletteModal {
             return None;
         }
         (!exists).then(|| {
-            PaletteEntry::item(t!("palette.new_page", name = name), t!("palette.on_home"), "plus", PaletteChoice::NewPage(name.to_string()))
+            PaletteEntry::item(
+                t!("palette.new_page", name = name),
+                t!("palette.on_home"),
+                icons::NEW_PAGE,
+                PaletteChoice::NewPage(name.to_string()),
+            )
         })
     }
 
@@ -318,23 +326,38 @@ impl PaletteModal {
             PaletteMode::Commands => {}
             PaletteMode::Jump => {
                 if q.trim().is_empty() {
-                    entries.push(PaletteEntry::item(t!("common.home"), "", "house", PaletteChoice::Node(ROOT)));
+                    entries.push(PaletteEntry::item(t!("common.home"), "", icons::HOME, PaletteChoice::Node(ROOT)));
                     for id in hits {
-                        entries.push(PaletteEntry::item(session.node_label(id), path_label(session, id), "star", PaletteChoice::Node(id)));
+                        entries.push(PaletteEntry::item(
+                            session.node_label(id),
+                            path_label(session, id),
+                            icons::STAR,
+                            PaletteChoice::Node(id),
+                        ));
                     }
                     for s in &session.saved_searches {
-                        entries.push(PaletteEntry::item(s.clone(), t!("palette.saved_search"), "search", PaletteChoice::Search(s.clone())));
+                        entries.push(PaletteEntry::item(
+                            s.clone(),
+                            t!("palette.saved_search"),
+                            icons::SAVED_SEARCH,
+                            PaletteChoice::Search(s.clone()),
+                        ));
                     }
                 } else {
                     let lower = q.to_lowercase();
                     for s in session.saved_searches.iter().filter(|s| s.to_lowercase().contains(&lower)) {
-                        entries.push(PaletteEntry::item(s.clone(), t!("palette.saved_search"), "search", PaletteChoice::Search(s.clone())));
+                        entries.push(PaletteEntry::item(
+                            s.clone(),
+                            t!("palette.saved_search"),
+                            icons::SAVED_SEARCH,
+                            PaletteChoice::Search(s.clone()),
+                        ));
                     }
                     for id in hits {
                         entries.push(PaletteEntry::item(
                             session.node_label(id),
                             path_label(session, id),
-                            if session.ws.tree.is_starred(id) { "star" } else { "circle" },
+                            if session.ws.tree.is_starred(id) { icons::STAR } else { icons::BULLET_PAGE },
                             PaletteChoice::Node(id),
                         ));
                     }
@@ -342,21 +365,35 @@ impl PaletteModal {
                     entries.push(PaletteEntry::item(
                         t!("palette.search_for", query = query),
                         t!("palette.filter_outline"),
-                        "search",
+                        icons::SEARCH_FILTER,
                         PaletteChoice::Search(query),
                     ));
                     entries.extend(self.new_page_entry(q, label_exists));
                 }
             }
-            PaletteMode::MoveTo(_) | PaletteMode::MirrorTo(_) => {
+            PaletteMode::MoveTo(_) => {
                 if q.trim().is_empty() {
-                    entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), "house", PaletteChoice::Node(ROOT)));
+                    entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), icons::HOME, PaletteChoice::Node(ROOT)));
                 }
                 for id in hits {
                     entries.push(PaletteEntry::item(
                         session.node_label(id),
                         path_label(session, id),
-                        "corner-down-right",
+                        icons::MOVE_TO,
+                        PaletteChoice::Node(id),
+                    ));
+                }
+                entries.extend(self.new_page_entry(q, label_exists));
+            }
+            PaletteMode::MirrorTo(_) => {
+                if q.trim().is_empty() {
+                    entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), icons::HOME, PaletteChoice::Node(ROOT)));
+                }
+                for id in hits {
+                    entries.push(PaletteEntry::item(
+                        session.node_label(id),
+                        path_label(session, id),
+                        icons::MIRROR,
                         PaletteChoice::Node(id),
                     ));
                 }
@@ -364,21 +401,36 @@ impl PaletteModal {
             }
             PaletteMode::LinkTo { node, .. } => {
                 for id in hits.into_iter().filter(|id| id != node) {
-                    entries.push(PaletteEntry::item(session.node_label(id), path_label(session, id), "link", PaletteChoice::Node(id)));
+                    entries.push(PaletteEntry::item(
+                        session.node_label(id),
+                        path_label(session, id),
+                        icons::INTERNAL_LINK,
+                        PaletteChoice::Node(id),
+                    ));
                 }
                 entries.extend(self.new_page_entry(q, label_exists));
             }
             PaletteMode::Mirror { after } => {
                 for id in hits.into_iter().filter(|id| id != after) {
-                    entries.push(PaletteEntry::item(session.node_label(id), path_label(session, id), "link", PaletteChoice::Node(id)));
+                    entries.push(PaletteEntry::item(
+                        session.node_label(id),
+                        path_label(session, id),
+                        icons::MIRROR,
+                        PaletteChoice::Node(id),
+                    ));
                 }
             }
             PaletteMode::ImportTo => {
                 if q.trim().is_empty() {
-                    entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), "house", PaletteChoice::Node(ROOT)));
+                    entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), icons::HOME, PaletteChoice::Node(ROOT)));
                 }
                 for id in hits {
-                    entries.push(PaletteEntry::item(session.node_label(id), path_label(session, id), "link", PaletteChoice::Node(id)));
+                    entries.push(PaletteEntry::item(
+                        session.node_label(id),
+                        path_label(session, id),
+                        icons::IMPORT_TO,
+                        PaletteChoice::Node(id),
+                    ));
                 }
             }
         }
@@ -428,7 +480,7 @@ impl Render for PaletteModal {
                         .cursor_default()
                         .text_color(fg)
                         .when(on, |d| d.bg(theme.colors.hover))
-                        .child(IconSlot::new(e.icon).size(MD).color(fg))
+                        .child(VisualIconSlot::new(e.icon).size(MD).dimmed(true))
                         .child(
                             h_flex()
                                 .flex_1()
@@ -454,12 +506,12 @@ impl Render for PaletteModal {
                         .when_some(e.shortcut.clone(), |d, keys| d.child(ShortcutCaps::new(keys, false).dimmed(true)))
                         .into_any_element();
                 }
-                let icon = if e.icon == "star" && !on { theme.colors.star } else { icon_color(theme, on) };
+                let star_tint = (e.icon == icons::STAR && !on && !in_commands).then_some(theme.colors.star);
                 let detail_fg = detail_color(theme, on);
                 let group_fg = if on { theme.colors.on_accent.opacity(0.72) } else { theme.colors.faint };
                 ListRow::new(("palette", i), on)
                     .h(px(ROW_HEIGHT))
-                    .child(IconSlot::new(e.icon).size(MD).color(icon))
+                    .child(VisualIconSlot::new(e.icon).size(MD).selected(on).when_some(star_tint, |s, c| s.color(c)))
                     .child(
                         h_flex()
                             .flex_1()
@@ -662,7 +714,7 @@ mod tests {
                 group_label: "导航".into(),
                 english_group_label: "Navigation".into(),
                 aliases: String::new(),
-                icon: "panel-left",
+                icon: VisualIcon::Svg("panel-left"),
                 shortcut_keys: Some("cmd-\\".into()),
                 shortcut_text: "⌘\\".into(),
                 enabled: true,
@@ -675,7 +727,7 @@ mod tests {
                 group_label: "导航".into(),
                 english_group_label: "Navigation".into(),
                 aliases: String::new(),
-                icon: "star",
+                icon: VisualIcon::Svg("star"),
                 shortcut_keys: Some("cmd-shift-s".into()),
                 shortcut_text: "⌘⇧S".into(),
                 enabled: false,
@@ -727,7 +779,7 @@ mod tests {
             group_label: "Navigation".into(),
             english_group_label: "Navigation".into(),
             aliases: String::new(),
-            icon: "panel-left",
+            icon: VisualIcon::Svg("panel-left"),
             shortcut_keys: Some("cmd-\\".into()),
             shortcut_text: "⌘\\".into(),
             enabled: true,

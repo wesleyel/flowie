@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use crate::components::controls::Shortcut;
-use crate::ui::icons::icon;
+use crate::ui::icons::{VisualIcon, VisualIconSlot};
 use crate::ui::scrollbar::ScrollArea;
 use crate::ui::styled::{h_flex, v_flex, StyledExt, Surface};
 use crate::ui::theme::ActiveTheme;
@@ -109,7 +109,7 @@ impl RenderOnce for MenuCard {
 #[derive(IntoElement)]
 pub struct MenuItem {
     id: ElementId,
-    icon_name: &'static str,
+    icon: VisualIcon,
     label: SharedString,
     shortcut: Option<SharedString>,
     danger: bool,
@@ -117,8 +117,8 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
-    pub fn new(id: impl Into<ElementId>, icon_name: &'static str, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), icon_name, label: label.into(), shortcut: None, danger: false, on_click: None }
+    pub fn new(id: impl Into<ElementId>, icon: impl Into<VisualIcon>, label: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), icon: icon.into(), label: label.into(), shortcut: None, danger: false, on_click: None }
     }
 
     pub fn shortcut(mut self, shortcut: Option<impl Into<SharedString>>) -> Self {
@@ -158,13 +158,7 @@ impl RenderOnce for MenuItem {
             .cursor_pointer()
             .text_color(fg)
             .hover(move |s| s.bg(fill).text_color(on))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .size(px(ICON + 4.))
-                    .justify_center()
-                    .child(icon(self.icon_name, ICON, icon_fg).group_hover(ROW, move |s| s.text_color(on))),
-            )
+            .child(VisualIconSlot::new(self.icon).size(ICON).color(icon_fg).hover_in(ROW, on))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(self.label))
             .when_some(self.shortcut, |d, k| d.child(Shortcut::new(k, theme.colors.muted.opacity(0.72)).hover_in(ROW, on.opacity(0.85))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

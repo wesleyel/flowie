@@ -7,8 +7,9 @@ use gpui::{
 };
 
 use crate::commands::builtin::block_kinds;
-use crate::commands::keymap;
+use crate::commands::{icons, keymap};
 use crate::components::menu::{max_menu_height, place, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
+use crate::components::VisualIcon;
 use crate::config::ConfigStore;
 use crate::i18n::t;
 use crate::services::session::{ago, date_time, DocumentSession};
@@ -93,12 +94,13 @@ impl Render for BulletContextMenu {
         let same_kind = ids.iter().all(|id| s.ws.tree.node(*id).kind == kind);
         let has_unread = single && s.unread(first).is_some();
 
-        let mk_row = |ix: usize, icon_name: &'static str, label: String, shortcut: Option<String>, danger: bool, ev: ContextMenuEvent| {
-            MenuItem::new(("bullet-menu-item", ix), icon_name, label)
+        let mk_row = |ix: usize, icon_val: VisualIcon, label: String, shortcut: Option<String>, danger: bool, ev: ContextMenuEvent| {
+            MenuItem::new(("bullet-menu-item", ix), icon_val, label)
                 .shortcut(shortcut)
                 .danger(danger)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ev.clone())))
         };
+        let cmd_icon = |id: &str| icons::command_id(id).unwrap_or(VisualIcon::Svg("command"));
 
         let mut c = MenuCard::new("bullet-menu")
             .track_focus(&self.focus)
@@ -118,7 +120,7 @@ impl Render for BulletContextMenu {
         if single {
             c = c.child(mk_row(
                 0,
-                "corner-down-right",
+                cmd_icon("nav.zoom_in"),
                 t!("shortcut.zoom-in").into(),
                 chip("zoom-in"),
                 false,
@@ -129,7 +131,7 @@ impl Render for BulletContextMenu {
             c = c
                 .child(mk_row(
                     1,
-                    "chevron-down",
+                    icons::SUBTREE_EXPAND,
                     t!("bullet_menu.expand_all").into(),
                     None,
                     false,
@@ -137,7 +139,7 @@ impl Render for BulletContextMenu {
                 ))
                 .child(mk_row(
                     2,
-                    "chevron-right",
+                    icons::SUBTREE_COLLAPSE,
                     t!("bullet_menu.collapse_all").into(),
                     None,
                     false,
@@ -147,14 +149,28 @@ impl Render for BulletContextMenu {
         c = c.child(MenuSeparator::new());
 
         let done_label = if all_done { t!("bullet_menu.uncomplete") } else { t!("shortcut.complete") };
-        c = c.child(mk_row(3, "check", done_label.into(), chip("complete"), false, ContextMenuEvent::ToggleComplete(ids.clone())));
+        c = c.child(mk_row(
+            3,
+            cmd_icon("outline.complete"),
+            done_label.into(),
+            chip("complete"),
+            false,
+            ContextMenuEvent::ToggleComplete(ids.clone()),
+        ));
         if single {
             let star_label = if starred { t!("bullet_menu.unstar") } else { t!("bullet_menu.star") };
-            c = c.child(mk_row(4, "star", star_label.into(), chip("star"), false, ContextMenuEvent::ToggleStar(first)));
+            c = c.child(mk_row(4, icons::STAR, star_label.into(), chip("star"), false, ContextMenuEvent::ToggleStar(first)));
             let tpl_label = if is_template { t!("bullet_menu.remove_template") } else { t!("bullet_menu.save_template") };
-            c = c.child(mk_row(14, "notebook-pen", tpl_label.into(), None, false, ContextMenuEvent::ToggleTemplate(first)));
+            c = c.child(mk_row(14, icons::TEMPLATE, tpl_label.into(), None, false, ContextMenuEvent::ToggleTemplate(first)));
             if has_unread {
-                c = c.child(mk_row(13, "check", t!("bullet_menu.mark_seen").into(), None, false, ContextMenuEvent::MarkSeen(ids.clone())));
+                c = c.child(mk_row(
+                    13,
+                    icons::MARK_SEEN,
+                    t!("bullet_menu.mark_seen").into(),
+                    None,
+                    false,
+                    ContextMenuEvent::MarkSeen(ids.clone()),
+                ));
             }
         }
 
@@ -179,25 +195,53 @@ impl Render for BulletContextMenu {
             .child(MenuSeparator::new());
 
         c = c
-            .child(mk_row(5, "copy", t!("bullet_menu.copy").into(), chip("copy"), false, ContextMenuEvent::Copy(ids.clone())))
             .child(mk_row(
-                14,
-                "pilcrow",
+                5,
+                cmd_icon("edit.copy"),
+                t!("bullet_menu.copy").into(),
+                chip("copy"),
+                false,
+                ContextMenuEvent::Copy(ids.clone()),
+            ))
+            .child(mk_row(
+                15,
+                cmd_icon("edit.copy_plain"),
                 t!("shortcut.copy-plain").into(),
                 chip("copy-plain"),
                 false,
                 ContextMenuEvent::CopyPlain(ids.clone()),
             ))
-            .child(mk_row(6, "link", t!("bullet_menu.copy_link").into(), None, false, ContextMenuEvent::CopyLink(ids.clone())))
-            .child(mk_row(7, "plus", t!("bullet_menu.duplicate").into(), None, false, ContextMenuEvent::Duplicate(ids.clone())))
+            .child(mk_row(
+                6,
+                icons::EXTERNAL_LINK,
+                t!("bullet_menu.copy_link").into(),
+                None,
+                false,
+                ContextMenuEvent::CopyLink(ids.clone()),
+            ))
+            .child(mk_row(
+                7,
+                cmd_icon("outline.duplicate"),
+                t!("bullet_menu.duplicate").into(),
+                chip("duplicate"),
+                false,
+                ContextMenuEvent::Duplicate(ids.clone()),
+            ))
             .child(MenuSeparator::new());
 
         c = c
-            .child(mk_row(8, "arrow-right", t!("shortcut.move-to").into(), chip("move-to"), false, ContextMenuEvent::MoveTo(ids.clone())))
-            .child(mk_row(9, "circle", t!("bullet_menu.mirror_to").into(), None, false, ContextMenuEvent::MirrorTo(ids.clone())))
+            .child(mk_row(8, icons::MOVE_TO, t!("shortcut.move-to").into(), chip("move-to"), false, ContextMenuEvent::MoveTo(ids.clone())))
+            .child(mk_row(
+                9,
+                icons::MIRROR,
+                t!("bullet_menu.mirror_to").into(),
+                chip("mirror"),
+                false,
+                ContextMenuEvent::MirrorTo(ids.clone()),
+            ))
             .child(mk_row(
                 10,
-                "arrow-down",
+                cmd_icon("file.export_markdown"),
                 t!("shortcut.export-md").into(),
                 chip("export-md"),
                 false,
@@ -205,7 +249,7 @@ impl Render for BulletContextMenu {
             ))
             .child(mk_row(
                 12,
-                "package",
+                cmd_icon("file.export_package"),
                 t!("shortcut.export-package").into(),
                 chip("export-package"),
                 false,
@@ -219,7 +263,14 @@ impl Render for BulletContextMenu {
             (true, n) => t!("bullet_menu.delete_with_children", count = n),
             (false, _) => t!("bullet_menu.delete_count", count = ids.len()),
         };
-        c = c.child(mk_row(11, "trash-2", delete_label, chip("delete-bullet"), true, ContextMenuEvent::Delete(ids.clone())));
+        c = c.child(mk_row(
+            11,
+            cmd_icon("outline.delete"),
+            delete_label,
+            chip("delete-bullet"),
+            true,
+            ContextMenuEvent::Delete(ids.clone()),
+        ));
 
         if single {
             let src = s.ws.tree.source(first);

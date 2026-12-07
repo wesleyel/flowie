@@ -4,7 +4,9 @@ use flowie_core::BlockKind;
 use serde_json::json;
 
 use crate::command_schema::BindingTarget;
+use crate::commands::icons;
 use crate::i18n;
+use crate::ui::icons::VisualIcon;
 
 pub const COLORS: &[(&str, &str)] = &[
     ("red", "menu.format.color_red"),
@@ -51,13 +53,16 @@ pub struct SlashCmd {
     /// Label key: `slash.<id>` in locale files.
     pub id: &'static str,
     pub aliases: &'static str,
-    pub icon: &'static str,
     pub target: fn() -> BindingTarget,
 }
 
 impl SlashCmd {
     pub fn label(&self) -> &'static str {
         i18n::text(&format!("slash.{}", self.id))
+    }
+
+    pub fn icon(&self) -> VisualIcon {
+        icons::target(&(self.target)(), None)
     }
 
     pub fn block_kind(&self) -> Option<BlockKind> {
@@ -88,46 +93,44 @@ pub fn expand_level_target(level: usize) -> BindingTarget {
 
 /// Block types in `/` and bullet-menu order.
 pub fn block_kinds() -> impl Iterator<Item = (BlockKind, &'static str, &'static str)> {
-    SLASH.iter().filter_map(|c| Some((c.block_kind()?, c.icon, c.label())))
+    SLASH.iter().filter_map(|c| {
+        let k = c.block_kind()?;
+        Some((k, icons::block_kind_svg(k), c.label()))
+    })
 }
 
 pub static SLASH: &[SlashCmd] = &[
-    SlashCmd { id: "bullet", aliases: "list item normal", icon: "list", target: || kind_target(BlockKind::Bullet) },
-    SlashCmd { id: "text", aliases: "paragraph plain", icon: "pilcrow", target: || kind_target(BlockKind::Paragraph) },
-    SlashCmd { id: "h1", aliases: "h1 title", icon: "heading-1", target: || kind_target(BlockKind::H1) },
-    SlashCmd { id: "h2", aliases: "h2", icon: "heading-2", target: || kind_target(BlockKind::H2) },
-    SlashCmd { id: "h3", aliases: "h3", icon: "heading-3", target: || kind_target(BlockKind::H3) },
-    SlashCmd { id: "todo", aliases: "todo checkbox task", icon: "square-check", target: || kind_target(BlockKind::Todo) },
-    SlashCmd { id: "numbered", aliases: "ordered list number", icon: "list-ordered", target: || kind_target(BlockKind::Numbered) },
-    SlashCmd { id: "quote", aliases: "blockquote", icon: "quote", target: || kind_target(BlockKind::Quote) },
-    SlashCmd { id: "code_block", aliases: "pre monospace", icon: "square-code", target: || kind_target(BlockKind::Code) },
-    SlashCmd { id: "highlight", aliases: "mark", icon: "highlighter", target: || wrap_target("==", "==") },
-    SlashCmd { id: "bold", aliases: "strong", icon: "bold", target: || wrap_target("**", "**") },
-    SlashCmd { id: "italic", aliases: "emphasis", icon: "italic", target: || wrap_target("*", "*") },
-    SlashCmd { id: "strikethrough", aliases: "strike", icon: "strikethrough", target: || wrap_target("~~", "~~") },
-    SlashCmd { id: "inline_code", aliases: "code", icon: "code", target: || wrap_target("`", "`") },
-    SlashCmd { id: "math", aliases: "latex formula equation katex", icon: "sigma", target: || wrap_target("$", "$") },
-    SlashCmd { id: "display_math", aliases: "latex block equation", icon: "square-sigma", target: || wrap_target("$$", "$$") },
-    SlashCmd { id: "red", aliases: "color", icon: "circle", target: || color_target("red") },
-    SlashCmd { id: "orange", aliases: "color", icon: "circle", target: || color_target("orange") },
-    SlashCmd { id: "yellow", aliases: "color", icon: "circle", target: || color_target("yellow") },
-    SlashCmd { id: "green", aliases: "color", icon: "circle", target: || color_target("green") },
-    SlashCmd { id: "blue", aliases: "color", icon: "circle", target: || color_target("blue") },
-    SlashCmd { id: "purple", aliases: "color", icon: "circle", target: || color_target("purple") },
-    SlashCmd { id: "gray", aliases: "color grey", icon: "circle", target: || color_target("gray") },
-    SlashCmd { id: "today", aliases: "date now", icon: "calendar-days", target: || BindingTarget::simple("nav.today") },
-    SlashCmd { id: "query", aliases: "search filter embed dynamic", icon: "search", target: || wrap_target("{{query ", "}}") },
-    SlashCmd { id: "complete", aliases: "done check finish", icon: "check", target: || BindingTarget::simple("outline.complete") },
-    SlashCmd { id: "note", aliases: "comment description", icon: "sticky-note", target: || BindingTarget::simple("edit.note") },
-    SlashCmd { id: "link", aliases: "internal reference", icon: "link", target: || BindingTarget::simple("format.link") },
-    SlashCmd { id: "mirror", aliases: "clone live copy", icon: "copy", target: || BindingTarget::simple("outline.mirror") },
-    SlashCmd { id: "move", aliases: "relocate", icon: "corner-down-right", target: || BindingTarget::simple("outline.move_to") },
-    SlashCmd {
-        id: "whats_new",
-        aliases: "changelog release notes update version",
-        icon: "info",
-        target: || BindingTarget::simple("nav.whats_new"),
-    },
-    SlashCmd { id: "image", aliases: "picture photo insert", icon: "image", target: || BindingTarget::simple("file.insert_image") },
-    SlashCmd { id: "export_package", aliases: "share send file", icon: "package", target: || BindingTarget::simple("file.export_package") },
+    SlashCmd { id: "bullet", aliases: "list item normal", target: || kind_target(BlockKind::Bullet) },
+    SlashCmd { id: "text", aliases: "paragraph plain", target: || kind_target(BlockKind::Paragraph) },
+    SlashCmd { id: "h1", aliases: "h1 title", target: || kind_target(BlockKind::H1) },
+    SlashCmd { id: "h2", aliases: "h2", target: || kind_target(BlockKind::H2) },
+    SlashCmd { id: "h3", aliases: "h3", target: || kind_target(BlockKind::H3) },
+    SlashCmd { id: "todo", aliases: "todo checkbox task", target: || kind_target(BlockKind::Todo) },
+    SlashCmd { id: "numbered", aliases: "ordered list number", target: || kind_target(BlockKind::Numbered) },
+    SlashCmd { id: "quote", aliases: "blockquote", target: || kind_target(BlockKind::Quote) },
+    SlashCmd { id: "code_block", aliases: "pre monospace", target: || kind_target(BlockKind::Code) },
+    SlashCmd { id: "highlight", aliases: "mark", target: || wrap_target("==", "==") },
+    SlashCmd { id: "bold", aliases: "strong", target: || wrap_target("**", "**") },
+    SlashCmd { id: "italic", aliases: "emphasis", target: || wrap_target("*", "*") },
+    SlashCmd { id: "strikethrough", aliases: "strike", target: || wrap_target("~~", "~~") },
+    SlashCmd { id: "inline_code", aliases: "code", target: || wrap_target("`", "`") },
+    SlashCmd { id: "math", aliases: "latex formula equation katex", target: || wrap_target("$", "$") },
+    SlashCmd { id: "display_math", aliases: "latex block equation", target: || wrap_target("$$", "$$") },
+    SlashCmd { id: "red", aliases: "color", target: || color_target("red") },
+    SlashCmd { id: "orange", aliases: "color", target: || color_target("orange") },
+    SlashCmd { id: "yellow", aliases: "color", target: || color_target("yellow") },
+    SlashCmd { id: "green", aliases: "color", target: || color_target("green") },
+    SlashCmd { id: "blue", aliases: "color", target: || color_target("blue") },
+    SlashCmd { id: "purple", aliases: "color", target: || color_target("purple") },
+    SlashCmd { id: "gray", aliases: "color grey", target: || color_target("gray") },
+    SlashCmd { id: "today", aliases: "date now", target: || BindingTarget::simple("nav.today") },
+    SlashCmd { id: "query", aliases: "search filter embed dynamic", target: || wrap_target("{{query ", "}}") },
+    SlashCmd { id: "complete", aliases: "done check finish", target: || BindingTarget::simple("outline.complete") },
+    SlashCmd { id: "note", aliases: "comment description", target: || BindingTarget::simple("edit.note") },
+    SlashCmd { id: "link", aliases: "internal reference", target: || BindingTarget::simple("format.link") },
+    SlashCmd { id: "mirror", aliases: "clone live copy", target: || BindingTarget::simple("outline.mirror") },
+    SlashCmd { id: "move", aliases: "relocate", target: || BindingTarget::simple("outline.move_to") },
+    SlashCmd { id: "whats_new", aliases: "changelog release notes update version", target: || BindingTarget::simple("nav.whats_new") },
+    SlashCmd { id: "image", aliases: "picture photo insert", target: || BindingTarget::simple("file.insert_image") },
+    SlashCmd { id: "export_package", aliases: "share send file", target: || BindingTarget::simple("file.export_package") },
 ];

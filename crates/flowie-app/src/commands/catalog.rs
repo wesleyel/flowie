@@ -10,11 +10,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::command_schema::{BindingTarget, CommandCategory};
 use crate::commands::builtin::{SlashCmd, SLASH};
+use crate::commands::icons;
 use crate::commands::keymap::{self, AppMenuItem};
 use crate::commands::{CommandRegistry, CommandState};
 use crate::config::AppConfig;
 use crate::i18n::{self, t};
 use crate::platform::{self, Os};
+use crate::ui::icons::VisualIcon;
 
 /// Raw typing / caret-motion shortcuts omitted from the command palette to keep it focused on actions.
 const EXCLUDED_SHORTCUTS: &[&str] = &[
@@ -56,8 +58,8 @@ pub struct CommandPaletteItem {
     pub group_label: String,
     pub english_group_label: String,
     pub aliases: String,
-    pub icon: &'static str,
-    /// Primary shortcut stroke for [`crate::components::Shortcut`] keycaps (e.g. `"cmd-shift-p"`).
+    pub icon: VisualIcon,
+    /// Primary shortcut stroke for [`crate::components::Shortcut`] keycaps (e.g. `"cmd-shift-k"`).
     pub shortcut_keys: Option<String>,
     /// All active key bindings formatted for text search (e.g. `"⇧⌘P"` / `"Ctrl+Shift+P"`).
     pub shortcut_text: String,
@@ -69,23 +71,6 @@ fn target_dedup_key(target: &BindingTarget) -> String {
     serde_json::to_string(target).unwrap_or_default()
 }
 
-fn valid_icon(name: &'static str) -> Option<&'static str> {
-    let target = format!("icons/{name}.svg");
-    crate::ui::icons::ICONS.iter().any(|(path, _)| *path == target).then_some(name)
-}
-
-fn group_default_icon(group: &str) -> &'static str {
-    match group {
-        "editing" => "notebook-pen",
-        "formatting" => "highlighter",
-        "outline" => "list",
-        "navigation" => "chevron-right",
-        "search" => "search",
-        "file" => "package",
-        _ => "command",
-    }
-}
-
 fn category_group_id(cat: CommandCategory) -> &'static str {
     match cat {
         CommandCategory::Editing => "editing",
@@ -95,23 +80,6 @@ fn category_group_id(cat: CommandCategory) -> &'static str {
         CommandCategory::Search => "search",
         CommandCategory::File | CommandCategory::App => "app",
     }
-}
-
-fn resolve_icon(
-    target: &BindingTarget,
-    registry: &CommandRegistry,
-    slash_meta: Option<&'static SlashCmd>,
-    fallback_group: &str,
-) -> &'static str {
-    if let BindingTarget::Command { id, .. } = target {
-        if let Some(name) = registry.get(id).and_then(|s| s.icon).and_then(valid_icon) {
-            return name;
-        }
-    }
-    if let Some(name) = slash_meta.and_then(|s| valid_icon(s.icon)) {
-        return name;
-    }
-    group_default_icon(fallback_group)
 }
 
 fn format_shortcut_pair(os: Os, keys: &[String]) -> (Option<String>, String) {
@@ -150,7 +118,7 @@ pub fn build_command_catalog(
         let slash_meta = slash_by_key.get(&key).copied();
         let keys = keymap::keys_on(os, row.shortcut_id, config);
         let (shortcut_keys, shortcut_text) = format_shortcut_pair(os, &keys);
-        let icon = resolve_icon(&target, registry, slash_meta, row.group);
+        let icon = icons::target(&target, Some(registry));
         let label = state.label_override.unwrap_or_else(|| row.label().to_string());
         items.push(CommandPaletteItem {
             target,
@@ -186,11 +154,7 @@ pub fn build_command_catalog(
             let slash_meta = slash_by_key.get(&key).copied();
             let keys = shortcut_id.map(|sid| keymap::keys_on(os, sid, config)).unwrap_or_default();
             let (shortcut_keys, shortcut_text) = format_shortcut_pair(os, &keys);
-            let fallback_group = match &target {
-                BindingTarget::Command { id, .. } => registry.get(id).map(|s| category_group_id(s.category)).unwrap_or("app"),
-                _ => "app",
-            };
-            let icon = resolve_icon(&target, registry, slash_meta, fallback_group);
+            let icon = icons::target(&target, Some(registry));
             items.push(CommandPaletteItem {
                 target,
                 label: state.label_override.unwrap_or_else(|| label.to_string()),
@@ -219,7 +183,7 @@ pub fn build_command_catalog(
             BindingTarget::Command { id, .. } => registry.get(id).map(|s| category_group_id(s.category)).unwrap_or("formatting"),
             _ => "formatting",
         };
-        let icon = resolve_icon(&target, registry, Some(cmd), group_id);
+        let icon = icons::target(&target, Some(registry));
         items.push(CommandPaletteItem {
             target,
             label: state.label_override.unwrap_or_else(|| cmd.label().to_string()),
@@ -265,6 +229,7 @@ pub fn build_command_catalog(
         let raw_chord = rule.chord.as_str();
         let (shortcut_keys, shortcut_text) =
             if raw_chord.is_empty() { (None, String::new()) } else { (Some(raw_chord.to_string()), platform::key_text_on(os, raw_chord)) };
+        let icon = icons::target(&target, Some(registry));
         items.push(CommandPaletteItem {
             target,
             label,
@@ -272,7 +237,7 @@ pub fn build_command_catalog(
             group_label: t!("palette.group.custom").to_string(),
             english_group_label: i18n::english_text("palette.group.custom").to_string(),
             aliases: String::new(),
-            icon: "command",
+            icon,
             shortcut_keys,
             shortcut_text,
             enabled: state.enabled,
@@ -389,10 +354,14 @@ mod tests {
         // Custom user macro present.
         assert!(items.iter().any(|it| it.label == "Daily Setup"));
 
-        // Every resolved icon exists in embedded assets.
+        // Every resolved SVG icon exists in embedded assets, and color commands use ColorDot.
         for it in &items {
-            assert!(valid_icon(it.icon).is_some(), "missing embedded icon {:?} for {:?}", it.icon, it.label);
+            if let VisualIcon::Svg(name) = it.icon {
+                assert!(crate::ui::icons::has_icon(name), "missing embedded icon {:?} for {:?}", name, it.label);
+            }
         }
+        let red = items.iter().find(|it| it.target == crate::commands::builtin::color_target("red")).unwrap();
+        assert_eq!(red.icon, VisualIcon::ColorDot(0));
     }
 
     #[test]
@@ -443,7 +412,7 @@ mod tests {
             group_label: "文件".into(),
             english_group_label: "File".into(),
             aliases: String::new(),
-            icon: "package",
+            icon: VisualIcon::Svg("package"),
             shortcut_keys: None,
             shortcut_text: String::new(),
             enabled: true,

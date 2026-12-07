@@ -2,12 +2,14 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
 
+use crate::commands::icons;
 use crate::commands::keymap::{self, DefaultBinding};
-use crate::components::{Button, HoverRow, IconButton, Keycap, ScrollArea, SettingsGroup};
+use crate::components::{Button, HoverRow, IconButton, Keycap, ScrollArea, SettingsGroup, VisualIconSlot};
 use crate::config::AppConfig;
 use crate::i18n::t;
 use crate::pages::settings::SettingsPage;
 use crate::platform;
+use crate::ui::icons::MD;
 use crate::ui::styled::{h_flex, v_flex, StyledExt};
 use crate::ui::theme::ActiveTheme;
 
@@ -123,6 +125,7 @@ impl SettingsPage {
                     .into_any_element(),
                 );
 
+                let row_icon = icons::target(&(row.target)(), None);
                 items.push(
                     HoverRow::new(SharedString::from(format!("key-{id}")))
                         .h_flex()
@@ -134,6 +137,7 @@ impl SettingsPage {
                         .min_h(px(30. * k))
                         .py_1()
                         .when(is_rec, |d| d.bg(theme.colors.row_selected))
+                        .child(VisualIconSlot::new(row_icon).size(MD))
                         .child(div().flex_1().min_w_0().child(row.label()))
                         .when(conflict && !is_rec, |d| {
                             d.child(

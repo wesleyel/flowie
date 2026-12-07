@@ -4,6 +4,7 @@
 pub mod builtin;
 pub mod catalog;
 pub mod dispatcher;
+pub mod icons;
 pub mod keymap;
 pub mod macro_runner;
 pub mod script_seam;

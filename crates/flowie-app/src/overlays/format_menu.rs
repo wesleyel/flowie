@@ -5,7 +5,7 @@ use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDow
 
 use crate::command_schema::BindingTarget;
 use crate::commands::builtin::wrap_target;
-use crate::commands::keymap;
+use crate::commands::{icons, keymap};
 use crate::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuHeading, MenuItem, MenuSeparator};
 use crate::config::ConfigStore;
 use crate::i18n::{t, text};
@@ -17,21 +17,21 @@ pub enum FormatMenuEvent {
     Close,
 }
 
-const CLIPBOARD: &[(&str, &str, &str, &str)] = &[
-    ("shortcut.cut", "scissors", "cut", "edit.cut"),
-    ("shortcut.copy", "copy", "copy", "edit.copy"),
-    ("shortcut.copy-plain", "pilcrow", "copy-plain", "edit.copy_plain"),
-    ("shortcut.paste", "corner-down-left", "paste", "edit.paste"),
+const CLIPBOARD: &[(&str, &str, &str)] = &[
+    ("shortcut.cut", "cut", "edit.cut"),
+    ("shortcut.copy", "copy", "edit.copy"),
+    ("shortcut.copy-plain", "copy-plain", "edit.copy_plain"),
+    ("shortcut.paste", "paste", "edit.paste"),
 ];
 
-const STYLES: &[(&str, &str, Option<&str>, fn() -> BindingTarget)] = &[
-    ("slash.bold", "bold", Some("bold"), || wrap_target("**", "**")),
-    ("slash.italic", "italic", Some("italic"), || wrap_target("*", "*")),
-    ("slash.strikethrough", "strikethrough", None, || wrap_target("~~", "~~")),
-    ("slash.highlight", "highlighter", Some("highlight"), || wrap_target("==", "==")),
-    ("slash.inline_code", "code", Some("code"), || wrap_target("`", "`")),
-    ("slash.math", "sigma", Some("math"), || wrap_target("$", "$")),
-    ("shortcut.link", "link", Some("link"), || BindingTarget::simple("format.link")),
+const STYLES: &[(&str, Option<&str>, fn() -> BindingTarget)] = &[
+    ("slash.bold", Some("bold"), || wrap_target("**", "**")),
+    ("slash.italic", Some("italic"), || wrap_target("*", "*")),
+    ("slash.strikethrough", None, || wrap_target("~~", "~~")),
+    ("slash.highlight", Some("highlight"), || wrap_target("==", "==")),
+    ("slash.inline_code", Some("code"), || wrap_target("`", "`")),
+    ("slash.math", Some("math"), || wrap_target("$", "$")),
+    ("shortcut.link", Some("link"), || BindingTarget::simple("format.link")),
 ];
 
 pub struct FormatMenu {
@@ -66,13 +66,13 @@ impl Render for FormatMenu {
         let cfg = self.config.read(cx).config();
         let chip = |id: &str| keymap::keys_for(id, cfg).into_iter().next();
 
-        let clipboard = CLIPBOARD.iter().enumerate().filter(|(_, c)| self.has_selection || c.3 == "edit.paste").map(
-            |(i, &(label, icon, key_id, cmd_id))| {
-                MenuItem::new(("format-clip", i), icon, text(label))
+        let clipboard =
+            CLIPBOARD.iter().enumerate().filter(|(_, c)| self.has_selection || c.2 == "edit.paste").map(|(i, &(label, key_id, cmd_id))| {
+                let bt = BindingTarget::simple(cmd_id);
+                MenuItem::new(("format-clip", i), icons::target(&bt, None), text(label))
                     .shortcut(chip(key_id))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(BindingTarget::simple(cmd_id)))))
-            },
-        );
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(bt.clone()))))
+            });
 
         let mut c = MenuCard::new("format-menu")
             .track_focus(&self.focus)
@@ -87,10 +87,11 @@ impl Render for FormatMenu {
             .children(clipboard);
 
         if self.has_selection {
-            let styles = STYLES.iter().enumerate().map(|(i, &(label, icon, key_id, make_target))| {
-                MenuItem::new(("format-item", i), icon, text(label))
+            let styles = STYLES.iter().enumerate().map(|(i, &(label, key_id, make_target))| {
+                let bt = make_target();
+                MenuItem::new(("format-item", i), icons::target(&bt, None), text(label))
                     .shortcut(key_id.and_then(chip))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(make_target()))))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(bt.clone()))))
             });
             let swatches = COLORS.iter().enumerate().map(|(i, &name)| {
                 let open = format!("{{{name}}}");

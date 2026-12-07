@@ -35,5 +35,5 @@ pub use text::{CodeBlock, Overline, PageTitle};
 pub use text_field::{TextField, TextFieldEvent};
 pub use toast::Toast;
 
-pub use crate::ui::icons::{Icon, IconSlot};
+pub use crate::ui::icons::{Icon, IconSlot, VisualIcon, VisualIconSlot};
 pub use crate::ui::scrollbar::ScrollArea;

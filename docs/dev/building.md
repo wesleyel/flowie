@@ -90,13 +90,16 @@ cargo fmt --all -- --check
 RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --locked
 RUSTFLAGS="-D warnings" cargo test --workspace --locked
 scripts/ci/check-formats.sh
+scripts/ci/check-crates.sh
 scripts/release/release-notes.sh --check
-cargo check --locked -p flowie-core -p flowie-sync --no-default-features --target wasm32-unknown-unknown
+cargo check --locked -p flowie-core -p flowie-sync -p midrank -p mathglyph -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
 scripts/ci/wasm-check.sh
 scripts/release/build-web.sh
 (cd web && npx playwright install chromium && npm run e2e)
 ```
 
+`scripts/ci/check-crates.sh` validates the 4 standalone crates (`midrank`, `mathglyph`, `scrollmap`, `treeloom`): manifests, required files, package contents, clippy/tests/doctests for `--no-default-features` and `--all-features`, `wasm32-unknown-unknown`, docs.rs `cargo doc`, and `cargo package`. Pass `--quick` for manifest and package-list checks only (as in CI's `lint` job).
+
 After a gpui-kit bump, `scripts/ci/check-gpui-patches.sh --check` diffs `third_party/gpui-pre-*` against upstream (see `FLOWIE-PATCH.md`).
 
-Also useful: `cargo run -p flowie-math --example math_demo` (math playground) and `cargo test -p flowie-ui -p flowie-app i18n -- --nocapture` (translation coverage).
+Also useful: `cargo run -p mathglyph --features gpui --example math_demo` (math playground) and `cargo test -p flowie-ui -p flowie-app i18n -- --nocapture` (translation coverage).

@@ -18,6 +18,20 @@
 
 `.github/workflows/pages.yml` builds `website/` and `web/` on pull requests and deploys them from `main` to <https://wesleyel.github.io/flowie/> and <https://wesleyel.github.io/flowie/app/>.
 
+## Crates.io libraries
+
+Four workspace crates (`midrank`, `mathglyph`, `scrollmap`, `treeloom`) are dual-licensed (`MIT OR Apache-2.0`) and released independently to crates.io on their own SemVer cadence:
+
+- **Maintainer CLI** (`scripts/release/crate-release.sh`):
+  - `status`: show each crate's current version, latest `<crate>-v*` tag, and changed files since that tag.
+  - `check [<crate>...]`: run full verification (`scripts/ci/check-crates.sh`).
+  - `bump <crate> <version>`: update `crates/<crate>/Cargo.toml`, the single-line inline dependency in root `Cargo.toml`, `crates/<crate>/CHANGELOG.md`, and `Cargo.lock`.
+  - `notes <crate> [<version>]`: extract release notes from `crates/<crate>/CHANGELOG.md`.
+  - `tag <crate>`: verify a clean working tree and passing checks, create an annotated `<crate>-v<version>` tag, and print the `git push` command (never pushes automatically).
+  - `publish <crate> [--dry-run]`: run `cargo publish --locked -p <crate> [--dry-run]` locally.
+- **Tags**: standalone crate releases always use `<crate>-vX.Y.Z` (or `<crate>-vX.Y.Z-rc.N`) — never `v*`, which is reserved for Flowie desktop and Docker releases.
+- **Workflow** (`.github/workflows/crates.yml`): triggers on `<crate>-v*` tag pushes or manually via `workflow_dispatch` (select a crate or `all`, optionally enabling `publish` for a single crate on `main`). It verifies the target crate(s) with `scripts/ci/check-crates.sh`, publishes to crates.io using `CRATES_IO_TOKEN` (or `CARGO_REGISTRY_TOKEN`) when set or GitHub OIDC Trusted Publishing (`rust-lang/crates-io-auth-action@v1`) otherwise, and creates a non-latest GitHub Release on tag pushes. Locally, `crate-release.sh publish` also picks up `CRATES_IO_TOKEN` from `.env` when `CARGO_REGISTRY_TOKEN` is unset.
+
 ## Mac App Store build (coming soon)
 
 Built and uploaded by the maintainer with fastlane; see [`appstore/README.md`](../../appstore/README.md). `scripts/release/package-appstore.sh --local` makes an ad-hoc signed sandboxed build for local testing.

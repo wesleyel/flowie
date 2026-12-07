@@ -6,15 +6,18 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 
 | Crate | Role |
 |---|---|
-| `flowie-core` | Model and persistence, no UI: tree and edit ops, SQLite store (`store/`, `formats/v*.sql`), undo, search, journal, import/export, `.flowie` packages, images. Builds for wasm without its default features. |
+| `flowie-core` | Model and persistence, no UI: tree and edit ops (using `midrank` for sibling ordering), SQLite store (`store/`, `formats/v*.sql`), undo, search, journal, import/export, `.flowie` packages, images. Builds for wasm without its default features. |
 | `flowie-doc` | Document layer, no GPUI: `Workspace` (the open outline and its commit/undo path) and `api`, the facade shared by desktop, browser and iOS. |
-| `flowie-sync` | Sync engine, no IO: wire format, field-by-field merge, `Engine`, HTTP backend. |
-| `flowie-editor` | Editing logic with no GPUI, builds for wasm: page state that names bullets, reconciling it after undo, sync or agent edits, and the row height map. Depends on `flowie-core` only. |
+| `flowie-sync` | Sync engine, no IO: built on `treeloom` for HLC, movable-tree CRDT topology, and field-by-field merge; adds the Flowie wire format, `Engine`, and HTTP backend. |
+| `flowie-editor` | Editing logic with no GPUI, builds for wasm: page state that names bullets, reconciling it after undo, sync or agent edits, and the row height map (backed by `scrollmap`). |
 | `flowie-server` | Self-hosted sync server (axum + SQLite); can also serve `web/dist`. |
 | `flowie-ffi` | UniFFI bindings for the Apple apps. |
 | `flowie-cloudkit` | iCloud sync on macOS (Swift built by `build.rs`); see [iCloud Sync Internals](icloud.md). |
 | `flowie-wasm` | The first browser client's core; the app no longer uses it, but CI still runs its tests (`scripts/ci/wasm-check.sh`). |
-| `flowie-math` | KaTeX-compatible math layout (RaTeX) and its GPUI element. |
+| `midrank` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): concurrent-safe base-62 fractional indexing keys with ASCII byte-order sorting. |
+| `mathglyph` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): vector KaTeX math layout (RaTeX) and optional native GPUI element (`gpui` feature). |
+| `scrollmap` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): Fenwick variable-height virtual list map and optional GPUI overlay scrollbar (`gpui` feature). |
+| `treeloom` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): IO-free hybrid logical clocks, movable-tree CRDT topology, and field-level LWW sync engine. |
 | `flowie-ui` | The app's bottom layers (GPUI): `i18n` (`t!`, `locales/`), `platform`, `command_schema`, `image`, `ui`, `text`, `components`, `config`. A crate of its own so editing the layers above doesn't recompile it, and so it can't import them. |
 | `flowie-services` | The app's service layer (GPUI): `DocumentSession`, `FileService` and the sync runtime. Builds on `flowie-ui` and knows nothing of commands, pages or the shell. |
 | `flowie-app` | The GPUI app for desktop and browser (binary `flowie`, also `flowie mcp`), on top of `flowie-ui` and `flowie-services`. |

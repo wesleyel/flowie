@@ -1,18 +1,21 @@
-//! A model of per-node state sync, to check the merge and view rules before they go into
-//! `Tree` and `flowie-sync`.
+//! A model of per-node state sync, to check `treeloom`'s HLC, LWW merge, and
+//! topology settlement rules.
 //!
-//! It is separate from `Tree` on purpose: ids and ranks are integers, and a record has only the
-//! fields the rules care about. Each replica holds records whose fields are last-writer-wins
-//! registers stamped with a hybrid logical clock, plus a grow-only set of purged ids. Replicas
-//! edit locally and swap random subsets of their records in random order, duplicates included;
-//! at the end they sync fully. Then every replica must hold the same records and derive the
-//! same outline, with no cycles, nothing left waiting for a parent, no record lost, and nothing
-//! hidden that was created after the last deletion on its path.
+//! Each replica holds records whose fields are last-writer-wins registers stamped with
+//! `treeloom::hlc::Hlc`, plus a grow-only set of purged ids. Replicas edit locally and swap
+//! random subsets of their records in random order, duplicates included; at the end they sync
+//! fully. Then every replica must hold the same records and derive the same outline via
+//! `treeloom::topology`, with no cycles, nothing left waiting for a parent, no record lost,
+//! and nothing hidden that was created after the last deletion on its path.
 
+use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::collection::vec;
 use proptest::prelude::*;
+use treeloom::hlc::{Hlc, HlcClock};
+use treeloom::merge::{merge_reg, Position, Reg};
+use treeloom::topology::{view_parent, TopologyIndex, TopologyNode};
 
 type Id = u32;
 const ROOT: Id = 0;
@@ -21,57 +24,46 @@ const SYNCING: Id = u32::MAX;
 /// How long (in model time) a deleted subtree stays before a replica may purge it.
 const RETENTION: u64 = 60;
 
-/// Hybrid logical clock, totally ordered by (wall, counter, actor).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Hlc {
-    wall: u64,
-    counter: u32,
-    actor: u8,
-}
-
-/// A last-writer-wins register.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Reg<T> {
-    val: T,
-    at: Hlc,
-}
-
-impl<T: Clone> Reg<T> {
-    fn new(val: T, at: Hlc) -> Self {
-        Reg { val, at }
-    }
-
-    fn merge(&mut self, other: &Self) {
-        if other.at > self.at {
-            *self = other.clone();
-        }
-    }
-}
-
-/// The position is one register, so a move is atomic. `from` is the parent the node was moved
-/// away from: a register keeps only its latest value, so the view needs `from` to undo a move
-/// that closes a cycle.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Pos {
-    parent: Id,
-    rank: u32,
-    from: Id,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Rec {
     /// Written once, by the replica that creates the node.
     created: Hlc,
-    pos: Reg<Pos>,
+    pos: Reg<Position<Id>>,
     text: Reg<u32>,
     deleted: Reg<bool>,
 }
 
+impl TopologyNode<Id> for Rec {
+    fn parent(&self) -> Id {
+        self.pos.v.parent
+    }
+
+    fn moved_from(&self) -> Id {
+        self.pos.v.from
+    }
+
+    fn rank(&self) -> &str {
+        &self.pos.v.rank
+    }
+
+    fn pos_at(&self) -> Hlc {
+        self.pos.at
+    }
+
+    fn created_at(&self) -> Hlc {
+        self.created
+    }
+
+    fn deleted_at(&self) -> Option<Hlc> {
+        self.deleted.v.then_some(self.deleted.at)
+    }
+}
+
 impl Rec {
     fn merge(&mut self, other: &Rec) {
-        self.pos.merge(&other.pos);
-        self.text.merge(&other.text);
-        self.deleted.merge(&other.deleted);
+        self.pos = merge_reg(&self.pos, &other.pos);
+        self.text = merge_reg(&self.text, &other.text);
+        self.deleted = merge_reg(&self.deleted, &other.deleted);
     }
 
     fn clocks(&self) -> [Hlc; 3] {
@@ -80,17 +72,16 @@ impl Rec {
 }
 
 struct Replica {
-    actor: u8,
     /// How far this replica's wall clock is off.
     skew: i64,
-    clock: Hlc,
+    clock: HlcClock,
     records: BTreeMap<Id, Rec>,
     purged: BTreeSet<Id>,
 }
 
 impl Replica {
     fn new(actor: u8, skew: i64) -> Self {
-        Replica { actor, skew, clock: Hlc { actor, ..Hlc::default() }, records: BTreeMap::new(), purged: BTreeSet::new() }
+        Replica { skew, clock: HlcClock::new(u64::from(actor)), records: BTreeMap::new(), purged: BTreeSet::new() }
     }
 
     fn wall(&self, t: u64) -> u64 {
@@ -98,26 +89,12 @@ impl Replica {
     }
 
     fn tick(&mut self, t: u64) -> Hlc {
-        let wall = self.wall(t);
-        self.clock = if wall > self.clock.wall {
-            Hlc { wall, counter: 0, actor: self.actor }
-        } else {
-            Hlc { counter: self.clock.counter + 1, ..self.clock }
-        };
-        self.clock
-    }
-
-    /// Every clock seen moves ours forward, so a later local write sorts after it.
-    fn observe(&mut self, at: Hlc) {
-        if (at.wall, at.counter) > (self.clock.wall, self.clock.counter) {
-            self.clock.wall = at.wall;
-            self.clock.counter = at.counter;
-        }
+        self.clock.tick(self.wall(t) as i64)
     }
 
     fn receive(&mut self, id: Id, rec: &Rec) {
         for at in rec.clocks() {
-            self.observe(at);
+            self.clock.observe(at);
         }
         if self.purged.contains(&id) {
             return;
@@ -140,8 +117,7 @@ impl Replica {
     }
 }
 
-/// The outline derived from the records. Never written back, so every replica holding the
-/// same records derives the same view.
+/// The outline derived from the records via `treeloom::topology`.
 #[derive(Debug, PartialEq, Eq)]
 struct View {
     parent: BTreeMap<Id, Id>,
@@ -150,137 +126,39 @@ struct View {
     deleted: BTreeSet<Id>,
     reachable: BTreeSet<Id>,
     /// Nodes whose latest move the view undid to break a cycle.
-    undone: BTreeMap<Id, u32>,
+    undone: BTreeSet<Id>,
 }
 
 impl View {
     fn derive(records: &BTreeMap<Id, Rec>, purged: &BTreeSet<Id>) -> View {
-        // Parents. A missing parent is still on its way, unless it was purged: then the record
-        // shows at the top level rather than disappear with it.
-        let mut parent: BTreeMap<Id, Id> = records
-            .iter()
-            .map(|(&id, r)| {
-                let p = r.pos.val.parent;
-                let p = if p == ROOT || records.contains_key(&p) {
-                    p
-                } else if purged.contains(&p) {
-                    ROOT
-                } else {
-                    SYNCING
-                };
-                (id, p)
-            })
-            .collect();
+        let mut topo = TopologyIndex::<Id, RandomState>::default();
+        topo.rebuild(ROOT, records, purged);
 
-        // Cycles. Concurrent moves can put A under B and B under A. The latest move in the
-        // cycle is undone in the view: that node goes back where it was moved from, or to the
-        // root when that parent is gone or it closes a cycle again.
-        let mut undone: BTreeMap<Id, u32> = BTreeMap::new();
-        while let Some(cycle) = find_cycle(&parent) {
-            let n = *cycle.iter().max_by_key(|&&n| (records[&n].pos.at, n)).unwrap();
-            let times = undone.entry(n).or_insert(0);
-            *times += 1;
-            let from = records[&n].pos.val.from;
-            let back = *times == 1 && from != n && (from == ROOT || records.contains_key(&from));
-            parent.insert(n, if back { from } else { ROOT });
-        }
+        let parent: BTreeMap<Id, Id> =
+            records.keys().map(|&id| (id, view_parent(records, purged, &topo.moved, ROOT, id).unwrap_or(SYNCING))).collect();
 
-        let mut children: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
-        for (&id, &p) in &parent {
-            children.entry(p).or_default().push(id);
-        }
-        for list in children.values_mut() {
-            list.sort_by_key(|id| (records[id].pos.val.rank, *id));
-        }
+        let children: BTreeMap<Id, Vec<Id>> = topo.children.into_iter().filter(|(_, kids)| !kids.is_empty()).collect();
 
-        // Deletion. A deleted subtree stays deleted unless something not itself deleted was
-        // created under it after the deletion, by a device that hadn't seen it yet: then the
-        // subtree comes back rather than hide the new content. What a deletion that stands
-        // inside it hides doesn't count: nothing new would show.
-        let mut deleted = BTreeSet::new();
-        for top in [ROOT, SYNCING] {
-            newest_below(records, &children, top, &mut deleted);
-        }
+        let deleted: BTreeSet<Id> = records.iter().filter(|(id, r)| r.deleted.v && !topo.revived.contains(id)).map(|(&id, _)| id).collect();
 
-        // Reachable: the path to the root passes no standing deletion and nothing waiting.
-        let mut reachable = BTreeSet::new();
-        for &id in records.keys() {
-            let mut n = id;
-            let mut steps = 0;
-            let shown = loop {
-                if n == ROOT {
-                    break true;
-                }
-                if n == SYNCING || deleted.contains(&n) {
-                    break false;
-                }
-                n = parent[&n];
-                steps += 1;
-                assert!(steps <= records.len(), "the view has a cycle through {id}");
-            };
-            if shown {
-                reachable.insert(id);
-            }
-        }
+        let reachable: BTreeSet<Id> = records.keys().copied().filter(|id| !topo.hidden.contains(id)).collect();
+
+        let undone: BTreeSet<Id> = topo.moved.keys().copied().collect();
+
         View { parent, children, deleted, reachable, undone }
     }
 
     fn subtree(&self, id: Id) -> Vec<Id> {
-        subtree(&self.children, id)
-    }
-}
-
-/// `id` and everything below it in `children`.
-fn subtree(children: &BTreeMap<Id, Vec<Id>>, id: Id) -> Vec<Id> {
-    let mut out = vec![id];
-    let mut i = 0;
-    while i < out.len() {
-        if let Some(list) = children.get(&out[i]) {
-            out.extend(list);
-        }
-        i += 1;
-    }
-    out
-}
-
-/// The latest creation below `id` that no standing deletion hides, adding the deletions below
-/// `id` that stand to `deleted`. Bottom-up: a deleted node passes on what is below it if that
-/// revives it (its own creation doesn't count), and nothing otherwise.
-fn newest_below(records: &BTreeMap<Id, Rec>, children: &BTreeMap<Id, Vec<Id>>, id: Id, deleted: &mut BTreeSet<Id>) -> Option<Hlc> {
-    let mut newest = None;
-    for &c in children.get(&id).into_iter().flatten() {
-        let below = newest_below(records, children, c, deleted);
-        let r = &records[&c];
-        let up = if !r.deleted.val {
-            below.max(Some(r.created))
-        } else if below.is_some_and(|b| b > r.deleted.at) {
-            below
-        } else {
-            deleted.insert(c);
-            None
-        };
-        newest = newest.max(up);
-    }
-    newest
-}
-
-fn find_cycle(parent: &BTreeMap<Id, Id>) -> Option<Vec<Id>> {
-    let mut done = BTreeSet::new();
-    for &start in parent.keys() {
-        let mut path = Vec::new();
-        let mut on_path = BTreeMap::new();
-        let mut n = start;
-        while n != ROOT && n != SYNCING && !done.contains(&n) {
-            if let Some(&i) = on_path.get(&n) {
-                return Some(path[i..].to_vec());
+        let mut out = vec![id];
+        let mut i = 0;
+        while i < out.len() {
+            if let Some(list) = self.children.get(&out[i]) {
+                out.extend(list);
             }
-            on_path.insert(n, path.len());
-            path.push(n);
-            n = parent[&n];
+            i += 1;
         }
-        done.extend(path);
+        out
     }
-    None
 }
 
 /// splitmix64, seeded per step so a history replays exactly.
@@ -349,20 +227,20 @@ impl Sim {
         let id = self.next_id;
         self.next_id += 1;
         self.created.insert(id);
-        let rank = self.rng.below(1000) as u32;
+        let rank = format!("{:04}", self.rng.below(1000));
         let rep = &mut self.replicas[r];
         let at = rep.tick(self.t);
-        let pos = Reg::new(Pos { parent, rank, from: parent }, at);
+        let pos = Reg::new(Position { parent, rank, from: parent }, at);
         rep.records.insert(id, Rec { created: at, pos, text: Reg::new(0, at), deleted: Reg::new(false, at) });
         id
     }
 
     fn move_to(&mut self, r: usize, node: Id, parent: Id) {
         let from = self.replicas[r].view().parent[&node];
-        let rank = self.rng.below(1000) as u32;
+        let rank = format!("{:04}", self.rng.below(1000));
         let rep = &mut self.replicas[r];
         let at = rep.tick(self.t);
-        rep.records.get_mut(&node).unwrap().pos = Reg::new(Pos { parent, rank, from }, at);
+        rep.records.get_mut(&node).unwrap().pos = Reg::new(Position { parent, rank, from }, at);
     }
 
     fn edit(&mut self, r: usize, node: Id) {
@@ -471,19 +349,17 @@ impl Sim {
                 }
             }
         }
-        // Whatever arrives, a replica's own view stays a tree (`View::derive` asserts it).
         self.observe(r);
     }
 
-    /// Derives replica `r`'s view (which asserts it is a tree) and counts the rules it used.
     fn observe(&mut self, r: usize) {
         let rep = &self.replicas[r];
         let view = rep.view();
         let s = &mut self.stats;
         s.cycles += view.undone.len();
         s.waiting += view.parent.values().filter(|&&p| p == SYNCING).count();
-        s.revived += rep.records.iter().filter(|(id, r)| r.deleted.val && !view.deleted.contains(id)).count();
-        s.purged_parents += rep.records.values().filter(|r| rep.purged.contains(&r.pos.val.parent)).count();
+        s.revived += rep.records.iter().filter(|(id, r)| r.deleted.v && !view.deleted.contains(id)).count();
+        s.purged_parents += rep.records.values().filter(|r| rep.purged.contains(&r.pos.v.parent)).count();
     }
 
     fn check_converged(&self) {
@@ -501,7 +377,6 @@ impl Sim {
         for id in &self.created {
             assert!(first.records.contains_key(id) || first.purged.contains(id), "{id} was lost");
         }
-        // A hidden record is explained by a deletion that stands on its path and came after it.
         for (&id, rec) in &first.records {
             if view.reachable.contains(&id) {
                 continue;
@@ -519,24 +394,20 @@ impl Sim {
             };
             assert!(explained, "{id} is hidden though nothing above it was deleted after it was created");
         }
-        // A revived deletion is explained by something below it, not deleted itself, created after
-        // it, with no deletion that stands in between: what would show if it stayed deleted.
-        for (&id, rec) in first.records.iter().filter(|(id, r)| r.deleted.val && !view.deleted.contains(id)) {
+        for (&id, rec) in first.records.iter().filter(|(id, r)| r.deleted.v && !view.deleted.contains(id)) {
             let explained = view.subtree(id).into_iter().skip(1).any(|d| {
                 let dr = &first.records[&d];
                 let mut n = view.parent[&d];
                 while n != id && !view.deleted.contains(&n) {
                     n = view.parent[&n];
                 }
-                !dr.deleted.val && dr.created > rec.deleted.at && n == id
+                !dr.deleted.v && dr.created > rec.deleted.at && n == id
             });
             assert!(explained, "{id} is revived though nothing new would show under it");
         }
     }
 }
 
-/// Plays a random history: each step's seed drives that step's choices, so proptest can shrink
-/// a failing history by dropping steps and simplifying seeds.
 fn run(skews: &[i64], steps: &[u64]) -> Stats {
     let mut sim = Sim::new(0, skews);
     for &seed in steps {
@@ -571,7 +442,6 @@ proptest! {
     }
 }
 
-/// Fixed histories that must reach every rule, so a weak generator can't pass quietly.
 #[test]
 fn random_histories_reach_every_rule() {
     let mut total = Stats::default();
@@ -653,7 +523,6 @@ fn a_child_added_under_a_purged_parent_shows_at_the_top() {
     sim.set_deleted(0, p, true);
     sim.advance(RETENTION + 1);
     sim.purge(0, p);
-    // The other device was away the whole time: it edits the purged node and adds under it.
     sim.edit(1, p);
     let c = sim.create(1, p);
     sim.sync_all();
@@ -681,8 +550,6 @@ fn a_record_waits_for_a_parent_that_hasnt_arrived() {
     assert!(view.reachable.contains(&c));
 }
 
-/// What a nested deletion hides doesn't bring back the deletion around it: nothing new would
-/// show.
 #[test]
 fn content_hidden_by_a_nested_deletion_does_not_bring_back_the_outer_one() {
     let mut sim = Sim::new(7, &[0, 0]);
@@ -691,7 +558,6 @@ fn content_hidden_by_a_nested_deletion_does_not_bring_back_the_outer_one() {
     sim.sync_all();
     sim.advance(1);
     sim.set_deleted(0, a, true);
-    // The other device, away, adds under `b` and then deletes `b`.
     sim.advance(1);
     let c = sim.create(1, b);
     sim.advance(1);
@@ -703,9 +569,6 @@ fn content_hidden_by_a_nested_deletion_does_not_bring_back_the_outer_one() {
     assert!([a, b, c].iter().all(|id| !view.reachable.contains(id)));
 }
 
-/// The limit of comparing clocks: a device whose clock runs slow can add under a parent that
-/// another device deleted, and its new child sorts before the deletion. It stays in the Trash
-/// with its parent instead of bringing it back. Nothing is lost; restoring the parent shows it.
 #[test]
 fn a_slow_clock_can_leave_a_concurrent_child_in_the_trash() {
     let mut sim = Sim::new(6, &[0, -30]);

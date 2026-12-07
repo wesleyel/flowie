@@ -1,0 +1,27 @@
+[package]
+name = "treeloom"
+version = "0.1.0"
+authors = ["Wesley Yang"]
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish = true
+description = "IO-free HLC, movable-tree CRDT topology, and field-level LWW sync engine (extracted from https://github.com/wesleyel/flowie)"
+readme = "README.md"
+homepage = "https://flowie.org"
+repository = "https://github.com/wesleyel/flowie"
+keywords = ["crdt", "sync", "hlc", "local-first", "tree"]
+categories = ["algorithms", "concurrency", "data-structures"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

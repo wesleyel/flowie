@@ -163,6 +163,38 @@ struct Index {
     stars: BTreeSet<(String, NodeId)>,
 }
 
+impl treeloom::topology::TopologyNode<NodeId> for Node {
+    #[inline]
+    fn parent(&self) -> NodeId {
+        self.parent
+    }
+
+    #[inline]
+    fn moved_from(&self) -> NodeId {
+        self.sync.moved_from
+    }
+
+    #[inline]
+    fn rank(&self) -> &str {
+        &self.rank
+    }
+
+    #[inline]
+    fn pos_at(&self) -> Hlc {
+        self.sync.clocks.get(Reg::Position)
+    }
+
+    #[inline]
+    fn created_at(&self) -> Hlc {
+        self.sync.clocks.created
+    }
+
+    #[inline]
+    fn deleted_at(&self) -> Option<Hlc> {
+        self.deleted_at.map(|_| self.sync.clocks.get(Reg::Deleted))
+    }
+}
+
 /// Internal link targets (`flowie:ID`) in a node's text and note.
 fn link_targets(node: &Node) -> NodeIdSet {
     let mut out = NodeIdSet::default();
@@ -259,17 +291,10 @@ impl Tree {
         }
     }
 
-    /// Where the view shows `node`: under its parent, unless that closes a cycle.
+    /// Where the view shows `node`: under its parent, unless that closes a cycle or its
+    /// missing parent was purged.
     fn view_parent(&self, node: &Node) -> NodeId {
-        if let Some(&parent) = self.index.moved.get(&node.id) {
-            return parent;
-        }
-        if !self.nodes.contains_key(&node.parent) && self.purged.contains_key(&node.parent) {
-            // The parent was removed for good: rather than hide this record with it, show it
-            // at the top level.
-            return ROOT;
-        }
-        node.parent
+        treeloom::topology::settled_parent_raw(&self.nodes, &self.purged, &self.index.moved, ROOT, node.id, node.parent)
     }
 
     /// The records removed for good that this tree knows of (loaded from the database), with
@@ -472,110 +497,9 @@ impl Tree {
         repaired
     }
 
-    /// The cycles in the records' parents, each settled by undoing its latest move: that
-    /// node shows under the parent the move took it from (`NodeSync::moved_from`), or at the
-    /// top level when that parent is gone or the node closes a cycle there too. Settles one
-    /// cycle at a time, finding them in id order, so every device holding the same records
-    /// settles them the same way. Returns node -> where it shows instead.
-    fn undo_cycles(&self) -> NodeIdMap<NodeId> {
-        let mut moved: NodeIdMap<NodeId> = NodeIdMap::default();
-        let mut undone: NodeIdMap<u32> = NodeIdMap::default();
-        let mut ids: Vec<NodeId> = self.nodes.keys().copied().filter(|id| *id != ROOT).collect();
-        ids.sort();
-        while let Some(cycle) = self.find_cycle(&ids, &moved) {
-            let latest = cycle.into_iter().max_by_key(|c| Self::move_order(&self.nodes[c])).unwrap();
-            let times = undone.entry(latest).or_default();
-            *times += 1;
-            let from = self.nodes[&latest].sync.moved_from;
-            let back = *times == 1 && from != latest && (from == ROOT || self.nodes.contains_key(&from));
-            moved.insert(latest, if back { from } else { ROOT });
-        }
-        moved
-    }
-
-    /// The first parent cycle found walking up from `ids` in order, with `moved` overriding
-    /// records' parents. A missing parent ends a walk: that record waits for it.
-    fn find_cycle(&self, ids: &[NodeId], moved: &NodeIdMap<NodeId>) -> Option<Vec<NodeId>> {
-        let mut done: NodeIdSet = NodeIdSet::default();
-        for &start in ids {
-            let mut path = Vec::new();
-            let mut on_path: NodeIdMap<usize> = NodeIdMap::default();
-            let mut n = start;
-            while n != ROOT && !done.contains(&n) {
-                let Some(node) = self.nodes.get(&n) else { break };
-                if let Some(&i) = on_path.get(&n) {
-                    return Some(path.split_off(i));
-                }
-                on_path.insert(n, path.len());
-                path.push(n);
-                n = moved.get(&n).copied().unwrap_or(node.parent);
-            }
-            done.extend(path);
-        }
-        None
-    }
-
-    /// Orders moves to find the latest one in a cycle: by the clock of the position, then by
-    /// id, since positions derived from old data can share a clock.
-    fn move_order(node: &Node) -> (Hlc, NodeId) {
-        (node.sync.clocks.get(Reg::Position), node.id)
-    }
-
-    /// Deleted records to show anyway: something below them in `children`, not deleted itself
-    /// and not behind a deletion that stands, was created after they were deleted. A device
-    /// that hadn't seen the deletion added it, and hiding it would hide new content. Moves and
-    /// edits under a deleted record don't count: that content is in the Trash and comes back
-    /// with it. Nor does content a nested deletion keeps in the Trash: nothing new would show.
-    ///
-    /// Computed bottom-up, once per record: each subtree reports the latest creation in it that
-    /// no standing deletion hides. A deleted record passes on what is below it if that revives
-    /// it (its own creation doesn't count), and nothing otherwise.
-    fn revivals(&self, children: &NodeIdMap<Vec<NodeId>>) -> NodeIdSet {
-        let mut out = NodeIdSet::default();
-        // The latest creation each finished subtree reports, its root included.
-        let mut newest: NodeIdMap<Option<Hlc>> = NodeIdMap::default();
-        // Every record hangs below the root or below a record that is missing (the view has
-        // no cycles), so walking down from those reaches them all.
-        let tops = children.keys().copied().filter(|id| *id == ROOT || !self.nodes.contains_key(id));
-        let mut stack: Vec<(NodeId, bool)> = tops.map(|id| (id, false)).collect();
-        while let Some((id, done)) = stack.pop() {
-            let kids = children.get(&id).into_iter().flatten();
-            if !done {
-                stack.push((id, true));
-                stack.extend(kids.map(|&c| (c, false)));
-                continue;
-            }
-            let below = kids.filter_map(|c| newest.get(c).copied().flatten()).max();
-            let Some(node) = self.nodes.get(&id).filter(|_| id != ROOT) else { continue };
-            // Clocks, not wall times: a device whose clock was set back can't make a deletion
-            // look older than what it deleted.
-            let deleted = node.deleted_at.map(|_| node.sync.clocks.get(Reg::Deleted));
-            let up = match deleted {
-                Some(at) if below.is_some_and(|b| b > at) => {
-                    out.insert(id);
-                    below
-                }
-                Some(_) => None,
-                None => below.max(Some(node.sync.clocks.created)),
-            };
-            newest.insert(id, up);
-        }
-        out
-    }
-
     /// Whether giving `node` its parent would put it below itself.
     fn closes_cycle(&self, node: &Node) -> bool {
-        let mut n = node.parent;
-        for _ in 0..=self.nodes.len() {
-            if n == node.id {
-                return true;
-            }
-            match self.nodes.get(&n) {
-                Some(p) if n != ROOT => n = self.view_parent(p),
-                _ => return false,
-            }
-        }
-        true
+        treeloom::topology::closes_cycle(&self.nodes, &self.purged, &self.index.moved, ROOT, node.id, node.parent)
     }
 
     /// Whether the records put `id` out of the root's reach, given what is already derived
@@ -584,23 +508,6 @@ impl Tree {
         let Some(node) = self.nodes.get(&id) else { return true };
         let parent = self.view_parent(node);
         id != ROOT && (self.is_deleted(node) || !self.nodes.contains_key(&parent) || self.index.hidden.contains(&parent))
-    }
-
-    /// Rebuild the live children lists and reachability from scratch: walk down from the root.
-    fn derive_reach(&mut self) {
-        let parents: Vec<NodeId> = self.index.children.keys().copied().collect();
-        self.index.live.clear();
-        for parent in parents {
-            self.relist(parent);
-        }
-        let mut seen = NodeIdSet::with_capacity_and_hasher(self.nodes.len(), Default::default());
-        let mut stack = vec![ROOT];
-        while let Some(id) = stack.pop() {
-            if seen.insert(id) {
-                stack.extend(self.index.live.get(&id).into_iter().flatten().copied());
-            }
-        }
-        self.index.hidden = self.nodes.keys().copied().filter(|id| !seen.contains(id)).collect();
     }
 
     /// Re-derive `parent`'s live children from its records.
@@ -848,19 +755,22 @@ impl Tree {
     /// record it waits for, isn't listed: it is part of that entry, and becomes an entry of its
     /// own when the outer one is restored.
     pub fn trashed(&self) -> Vec<NodeId> {
-        let outermost = |n: &Node| {
-            let mut parent = self.view_parent(n);
-            while parent != ROOT && self.index.hidden.contains(&parent) {
-                let Some(p) = self.nodes.get(&parent) else { break };
-                if self.is_deleted(p) {
-                    return false;
-                }
-                parent = self.view_parent(p);
-            }
-            true
-        };
-        let mut roots: Vec<(i64, NodeId)> =
-            self.nodes.values().filter(|n| self.is_deleted(n) && outermost(n)).filter_map(|n| Some((n.deleted_at?, n.id))).collect();
+        let mut roots: Vec<(i64, NodeId)> = self
+            .nodes
+            .values()
+            .filter(|n| {
+                treeloom::topology::is_outermost_deletion(
+                    &self.nodes,
+                    &self.purged,
+                    &self.index.moved,
+                    &self.index.hidden,
+                    &self.index.revived,
+                    ROOT,
+                    n.id,
+                )
+            })
+            .filter_map(|n| Some((n.deleted_at?, n.id)))
+            .collect();
         roots.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         roots.into_iter().map(|(_, id)| id).collect()
     }
@@ -871,17 +781,7 @@ impl Tree {
     /// the Trash.
     pub fn trashed_subtree(&self, id: NodeId) -> Vec<NodeId> {
         let id = self.resolve(id);
-        if self.nodes.get(&id).is_none_or(|n| !self.is_deleted(n)) {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let mut stack = vec![id];
-        while let Some(n) = stack.pop() {
-            out.push(n);
-            let kids = self.index.children.get(&n).into_iter().flatten().rev();
-            stack.extend(kids.filter(|c| self.nodes.get(c).is_some_and(|c| !self.is_deleted(c))));
-        }
-        out
+        treeloom::topology::trashed_subtree(&self.nodes, &self.index.children, &self.index.revived, id)
     }
 
     /// Delete the subtree at `id` (which must be in the Trash) for good, with every record
@@ -1354,23 +1254,19 @@ impl Tree {
     /// revivals and reachability (on load, after bulk state changes, and on the rare edits
     /// `needs_reindex` sends here).
     fn reindex(&mut self) {
-        self.index.moved = self.undo_cycles();
-        let mut children: NodeIdMap<Vec<NodeId>> = NodeIdMap::with_capacity_and_hasher(self.nodes.len(), Default::default());
-        for id in self.nodes.keys() {
-            children.entry(*id).or_default();
-        }
-        for node in self.nodes.values() {
-            if node.id != ROOT {
-                children.entry(self.view_parent(node)).or_default().push(node.id);
-            }
-        }
-        let nodes = &self.nodes;
-        for list in children.values_mut() {
-            list.sort_by(|a, b| nodes[a].rank.cmp(&nodes[b].rank).then(a.cmp(b)));
-        }
-        self.index.revived = self.revivals(&children);
-        self.index.children = children;
-        self.derive_reach();
+        let mut topo = treeloom::topology::TopologyIndex::<NodeId, NodeIdBuildHasher> {
+            children: std::mem::take(&mut self.index.children),
+            live: std::mem::take(&mut self.index.live),
+            hidden: std::mem::take(&mut self.index.hidden),
+            moved: std::mem::take(&mut self.index.moved),
+            revived: std::mem::take(&mut self.index.revived),
+        };
+        topo.rebuild(ROOT, &self.nodes, &self.purged);
+        self.index.children = topo.children;
+        self.index.live = topo.live;
+        self.index.hidden = topo.hidden;
+        self.index.moved = topo.moved;
+        self.index.revived = topo.revived;
         self.structure_rev += 1;
         self.reset_recent_records();
     }

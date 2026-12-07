@@ -15,6 +15,7 @@ writer-thread = ["store"]
 
 [dependencies]
 midrank.workspace = true
+treeloom.workspace = true
 imagesize = { version = "0.14", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 roxmltree = "0.21"
 rusqlite = { version = "0.43", features = ["bundled"], optional = true }

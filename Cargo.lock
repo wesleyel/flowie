@@ -1865,6 +1865,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "treeloom",
  "uuid",
  "web-time",
 ]
@@ -1956,6 +1957,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "treeloom",
  "ureq",
 ]
 
@@ -6557,6 +6559,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "treeloom"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

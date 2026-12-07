@@ -10,6 +10,7 @@ publish.workspace = true
 # threads, so it builds for wasm too.
 [dependencies]
 flowie-core = { path = "../flowie-core", default-features = false }
+treeloom.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The desktop's HTTP driver for the self-hosted backend (blocking, no async runtime).

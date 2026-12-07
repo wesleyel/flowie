@@ -9,9 +9,8 @@ use flowie_core::hlc::Hlc;
 use flowie_core::tree::{BlockKind, Node, NodeId, NodeSync, ROOT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-
-/// The envelope format this build writes.
-pub const VERSION: u32 = 1;
+pub use treeloom::merge::Reg;
+pub use treeloom::wire::VERSION;
 
 /// What a record is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +44,35 @@ pub struct Envelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enc: Option<Value>,
     pub payload: Value,
+}
+
+impl From<treeloom::wire::Envelope<Kind>> for Envelope {
+    fn from(e: treeloom::wire::Envelope<Kind>) -> Self {
+        Self { v: e.v, kind: e.kind, id: e.id, etag: e.etag, enc: e.enc, payload: e.payload }
+    }
+}
+
+impl From<Envelope> for treeloom::wire::Envelope<Kind> {
+    fn from(e: Envelope) -> Self {
+        Self { v: e.v, kind: e.kind, id: e.id, etag: e.etag, enc: e.enc, payload: e.payload }
+    }
+}
+
+impl treeloom::wire::WireEnvelope for Envelope {
+    #[inline]
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    #[inline]
+    fn etag(&self) -> Option<&str> {
+        self.etag.as_deref()
+    }
+
+    #[inline]
+    fn set_etag(&mut self, etag: Option<String>) {
+        self.etag = etag;
+    }
 }
 
 impl Envelope {
@@ -103,27 +131,9 @@ pub struct PrefsRecord {
     pub values: std::collections::BTreeMap<String, Reg<String>>,
 }
 
-/// A synced register: a value and the clock of its last write.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Reg<T> {
-    pub v: T,
-    pub at: Hlc,
-}
-
-impl<T> Reg<T> {
-    pub fn new(v: T, at: Hlc) -> Self {
-        Reg { v, at }
-    }
-}
-
 /// Where a node is: its parent and rank, and the parent it was moved from. One register,
 /// so a move is atomic.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Position {
-    pub parent: NodeId,
-    pub rank: String,
-    pub from: NodeId,
-}
+pub type Position = treeloom::merge::Position<NodeId>;
 
 /// A node as it syncs: each synced field with its clock. A record
 /// removed for good carries `removed`; it may still carry fields, written before or after.
@@ -297,13 +307,7 @@ impl NodeRecord {
 }
 
 /// The body of a save request to the self-hosted backend (`POST .../modify`).
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ModifyRequest {
-    pub saves: Vec<Envelope>,
-}
+pub type ModifyRequest = treeloom::wire::ModifyRequest<Envelope>;
 
 /// Its answer: one result per save, in order.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ModifyResponse {
-    pub results: Vec<crate::engine::SaveResult>,
-}
+pub type ModifyResponse = treeloom::wire::ModifyResponse<Envelope>;

@@ -5,17 +5,12 @@
 //! tests. The engine asks the [`RecordStore`] for what to send, merges what comes back, and
 //! hands the store the merged records; the store saves them.
 //!
-//! Backends only store records, so a save replaces the backend's record whole. What the
-//! engine sends is therefore never just this device's version: it is that merged with the
-//! backend's version this device last saw (its *base*), which the conditional save checks
-//! is still current. Merging only ever adds, so a save never drops a write the backend had,
-//! even when this device has since removed the record and kept nothing but its tombstone.
-//!
 //! [`MemoryServer`]: crate::memory::MemoryServer
 
-use std::collections::HashMap;
-
 use flowie_core::tree::NodeId;
+pub use treeloom::engine::SyncReport;
+use treeloom::engine::{EnvelopeCodec, SyncRecord};
+use treeloom::merge::lost_reg;
 
 use crate::merge::{merge, merge_prefs};
 use crate::wire::{Envelope, Kind, NodeRecord, PrefsRecord, PREFS_ID};
@@ -61,50 +56,182 @@ pub trait RecordStore {
     fn set_prefs_base(&mut self, _etag: String, _record: PrefsRecord) {}
 }
 
-/// Text fields both sides changed since `base`, with the version that loses the merge.
-fn lost_text(base: &NodeRecord, local: &NodeRecord, remote: &NodeRecord) -> Vec<(&'static str, String)> {
-    let fields = [("text", &base.text, &local.text, &remote.text), ("note", &base.note, &local.note, &remote.note)];
-    fields
+impl SyncRecord for NodeRecord {
+    fn merge(&self, other: &Self) -> Self {
+        merge(self, other)
+    }
+
+    fn lost_values(&self, local: &Self, remote: &Self) -> Vec<(&'static str, String)> {
+        [
+            ("text", self.text.as_ref(), local.text.as_ref(), remote.text.as_ref()),
+            ("note", self.note.as_ref(), local.note.as_ref(), remote.note.as_ref()),
+        ]
         .into_iter()
-        .filter_map(|(name, base, local, remote)| {
-            let (local, remote) = (local.as_ref()?, remote.as_ref()?);
-            let since = base.as_ref().map(|b| b.at);
-            let both = since.is_none_or(|at| local.at > at && remote.at > at) && local.v != remote.v;
-            both.then(|| (name, if local.at < remote.at { local.v.clone() } else { remote.v.clone() }))
-        })
+        .filter_map(|(name, base, local, remote)| lost_reg(base, local, remote).map(|v| (name, v)))
         .collect()
+    }
+}
+
+impl SyncRecord for PrefsRecord {
+    fn merge(&self, other: &Self) -> Self {
+        merge_prefs(self, other)
+    }
+}
+
+struct FlowieCodec;
+
+impl EnvelopeCodec<NodeId, NodeRecord, PrefsRecord, Envelope> for FlowieCodec {
+    fn encode_record(&self, _id: &NodeId, record: &NodeRecord, etag: Option<String>) -> Envelope {
+        Envelope::node(record, etag)
+    }
+
+    fn decode_record(&self, env: &Envelope) -> Option<(NodeId, NodeRecord)> {
+        let rec = env.node_record()?;
+        Some((rec.id, rec))
+    }
+
+    fn parse_id(&self, raw: &str) -> Option<NodeId> {
+        raw.parse().ok()
+    }
+
+    fn is_aux_id(&self, raw: &str) -> bool {
+        raw == PREFS_ID
+    }
+
+    fn is_aux_envelope(&self, env: &Envelope) -> bool {
+        env.kind == Kind::Prefs
+    }
+
+    fn encode_aux(&self, aux: &PrefsRecord, etag: Option<String>) -> Option<Envelope> {
+        Some(Envelope::prefs(aux, etag))
+    }
+
+    fn decode_aux(&self, env: &Envelope) -> Option<PrefsRecord> {
+        env.prefs_record()
+    }
+}
+
+struct StoreRef<'a>(&'a dyn RecordStore);
+
+impl treeloom::engine::RecordStore<NodeId, NodeRecord, PrefsRecord> for StoreRef<'_> {
+    fn unsent(&self, limit: usize) -> Vec<NodeId> {
+        self.0.unsent(limit)
+    }
+
+    fn local(&self, id: &NodeId) -> Option<NodeRecord> {
+        self.0.local(*id)
+    }
+
+    fn apply(&mut self, _records: Vec<NodeRecord>) {
+        unreachable!("next_saves is read-only")
+    }
+
+    fn clear_unsent(&mut self, _id: &NodeId) {
+        unreachable!("next_saves is read-only")
+    }
+
+    fn base(&self, id: &NodeId) -> Option<(String, NodeRecord)> {
+        self.0.base(*id)
+    }
+
+    fn set_base(&mut self, _id: &NodeId, _etag: String, _record: NodeRecord) {
+        unreachable!("next_saves is read-only")
+    }
+
+    fn cursor(&self) -> Option<String> {
+        self.0.cursor()
+    }
+
+    fn set_cursor(&mut self, _cursor: String) {
+        unreachable!("next_saves is read-only")
+    }
+
+    fn aux_unsent(&self) -> bool {
+        self.0.prefs_unsent()
+    }
+
+    fn local_aux(&self) -> PrefsRecord {
+        self.0.local_prefs()
+    }
+
+    fn aux_base(&self) -> Option<(String, PrefsRecord)> {
+        self.0.prefs_base()
+    }
+}
+
+struct StoreMut<'a>(&'a mut dyn RecordStore);
+
+impl treeloom::engine::RecordStore<NodeId, NodeRecord, PrefsRecord> for StoreMut<'_> {
+    fn unsent(&self, limit: usize) -> Vec<NodeId> {
+        self.0.unsent(limit)
+    }
+
+    fn local(&self, id: &NodeId) -> Option<NodeRecord> {
+        self.0.local(*id)
+    }
+
+    fn apply(&mut self, records: Vec<NodeRecord>) {
+        self.0.apply(records);
+    }
+
+    fn clear_unsent(&mut self, id: &NodeId) {
+        self.0.clear_unsent(*id);
+    }
+
+    fn base(&self, id: &NodeId) -> Option<(String, NodeRecord)> {
+        self.0.base(*id)
+    }
+
+    fn set_base(&mut self, id: &NodeId, etag: String, record: NodeRecord) {
+        self.0.set_base(*id, etag, record);
+    }
+
+    fn cursor(&self) -> Option<String> {
+        self.0.cursor()
+    }
+
+    fn set_cursor(&mut self, cursor: String) {
+        self.0.set_cursor(cursor);
+    }
+
+    fn keep_lost(&mut self, id: &NodeId, field: &str, value: String) {
+        self.0.keep_lost(*id, field, value);
+    }
+
+    fn aux_unsent(&self) -> bool {
+        self.0.prefs_unsent()
+    }
+
+    fn local_aux(&self) -> PrefsRecord {
+        self.0.local_prefs()
+    }
+
+    fn apply_aux(&mut self, merged: PrefsRecord) {
+        self.0.apply_prefs(merged);
+    }
+
+    fn clear_aux_unsent(&mut self) {
+        self.0.clear_prefs_unsent();
+    }
+
+    fn aux_base(&self) -> Option<(String, PrefsRecord)> {
+        self.0.prefs_base()
+    }
+
+    fn set_aux_base(&mut self, etag: String, record: PrefsRecord) {
+        self.0.set_prefs_base(etag, record);
+    }
 }
 
 /// How the backend answered one save.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "result", rename_all = "lowercase")]
-pub enum SaveResult {
-    /// Saved; the record's new version.
-    Saved { id: String, etag: String },
-    /// The backend has a newer version than the one the save started from: here it is.
-    Conflict { server: Envelope },
-    /// Not saved, for another reason; it is tried again later.
-    Failed { id: String, error: String },
-}
+pub type SaveResult = treeloom::wire::SaveResult<Envelope>;
 
 /// Records fetched since a cursor.
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct ChangeBatch {
-    pub records: Vec<Envelope>,
-    /// Where to continue from.
-    pub cursor: String,
-    /// More records are waiting after this batch.
-    pub more: bool,
-}
+pub type ChangeBatch = treeloom::wire::ChangeBatch<Envelope>;
 
 /// The sync engine for one outline and one backend.
 #[derive(Debug, Default)]
-pub struct Engine {
-    /// Records sent and not answered yet, as they were sent.
-    in_flight: HashMap<NodeId, NodeRecord>,
-    /// The preferences, when sent and not answered yet.
-    prefs_in_flight: Option<PrefsRecord>,
-}
+pub struct Engine(treeloom::engine::Engine<NodeId, NodeRecord, PrefsRecord>);
 
 impl Engine {
     pub fn new() -> Self {
@@ -113,125 +240,22 @@ impl Engine {
 
     /// The next records to save, at most `limit`, each with the version it was last seen at.
     pub fn next_saves(&mut self, store: &dyn RecordStore, limit: usize) -> Vec<Envelope> {
-        let mut out = Vec::new();
-        if limit > 0 && store.prefs_unsent() && self.prefs_in_flight.is_none() {
-            let (etag, record) = match store.prefs_base() {
-                Some((etag, base)) => (Some(etag), merge_prefs(&store.local_prefs(), &base)),
-                None => (None, store.local_prefs()),
-            };
-            out.push(Envelope::prefs(&record, etag));
-            self.prefs_in_flight = Some(record);
-        }
-        for id in store.unsent(limit + self.in_flight.len()) {
-            if out.len() == limit {
-                break;
-            }
-            if self.in_flight.contains_key(&id) {
-                continue;
-            }
-            let local = store.local(id);
-            let (etag, record) = match (store.base(id), local) {
-                (Some((etag, base)), Some(local)) => (Some(etag), merge(&local, &base)),
-                (Some((etag, base)), None) => (Some(etag), base),
-                (None, Some(local)) => (None, local),
-                (None, None) => continue,
-            };
-            out.push(Envelope::node(&record, etag));
-            self.in_flight.insert(id, record);
-        }
-        out
+        let store_ref = StoreRef(store);
+        self.0.next_saves(&store_ref, &FlowieCodec, limit)
     }
 
     /// The backend answered saves.
     pub fn on_saved(&mut self, store: &mut dyn RecordStore, results: Vec<SaveResult>) {
-        for result in results {
-            match result {
-                SaveResult::Saved { id, etag } if id == PREFS_ID => {
-                    let Some(sent) = self.prefs_in_flight.take() else { continue };
-                    if merge_prefs(&store.local_prefs(), &sent) == sent {
-                        store.clear_prefs_unsent();
-                    }
-                    store.set_prefs_base(etag, sent);
-                }
-                SaveResult::Saved { id, etag } => {
-                    let Ok(id) = id.parse::<NodeId>() else { continue };
-                    let Some(sent) = self.in_flight.remove(&id) else { continue };
-                    // Done, unless something was written here since it was sent.
-                    let covered = store.local(id).is_none_or(|local| merge(&local, &sent) == sent);
-                    if covered {
-                        store.clear_unsent(id);
-                    }
-                    store.set_base(id, etag, sent);
-                }
-                SaveResult::Conflict { server } if server.kind == Kind::Prefs => {
-                    self.prefs_in_flight = None;
-                    self.take_prefs(store, &server);
-                }
-                SaveResult::Conflict { server } => {
-                    let Ok(id) = server.id.parse::<NodeId>() else { continue };
-                    self.in_flight.remove(&id);
-                    // Merge the newer version in; what is newer here stays unsent and goes
-                    // out again, this time from the backend's version.
-                    self.take(store, &server);
-                }
-                SaveResult::Failed { id, .. } if id == PREFS_ID => self.prefs_in_flight = None,
-                SaveResult::Failed { id, .. } => {
-                    if let Ok(id) = id.parse::<NodeId>() {
-                        self.in_flight.remove(&id);
-                    }
-                }
-            }
-        }
+        let mut store_mut = StoreMut(store);
+        self.0.on_saved(&mut store_mut, &FlowieCodec, results);
     }
 
     /// Records fetched from the backend: merge them in. Returns the ids that changed here: a
     /// version this device already has (its own save, coming back in the change feed) is
     /// skipped.
     pub fn on_fetched(&mut self, store: &mut dyn RecordStore, batch: ChangeBatch) -> Vec<NodeId> {
-        let ids = batch.records.iter().filter_map(|e| self.take(store, e)).collect();
-        store.set_cursor(batch.cursor);
-        ids
-    }
-
-    /// Merge the preferences from the backend into the store and note their version.
-    fn take_prefs(&mut self, store: &mut dyn RecordStore, envelope: &Envelope) {
-        let Some(remote) = envelope.prefs_record() else { return };
-        if envelope.etag.is_some() && store.prefs_base().is_some_and(|(etag, _)| envelope.etag.as_ref() == Some(&etag)) {
-            return;
-        }
-        store.apply_prefs(merge_prefs(&store.local_prefs(), &remote));
-        if let Some(etag) = envelope.etag.clone() {
-            store.set_prefs_base(etag, remote);
-        }
-    }
-
-    /// Merge one record from the backend into the store and note its version.
-    fn take(&mut self, store: &mut dyn RecordStore, envelope: &Envelope) -> Option<NodeId> {
-        if envelope.kind == Kind::Prefs {
-            self.take_prefs(store, envelope);
-            return None;
-        }
-        let remote = envelope.node_record()?;
-        let id = remote.id;
-        if envelope.etag.is_some() && store.base(id).is_some_and(|(etag, _)| envelope.etag.as_ref() == Some(&etag)) {
-            return None;
-        }
-        let merged = match store.local(id) {
-            Some(local) => {
-                if let Some((_, base)) = store.base(id) {
-                    for (field, value) in lost_text(&base, &local, &remote) {
-                        store.keep_lost(id, field, value);
-                    }
-                }
-                merge(&local, &remote)
-            }
-            None => remote.clone(),
-        };
-        store.apply(vec![merged]);
-        if let Some(etag) = envelope.etag.clone() {
-            store.set_base(id, etag, remote);
-        }
-        Some(id)
+        let mut store_mut = StoreMut(store);
+        self.0.on_fetched(&mut store_mut, &FlowieCodec, batch)
     }
 }
 
@@ -259,45 +283,40 @@ pub trait Backend {
     }
 }
 
-/// What one round of [`sync_once`] did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SyncReport {
-    pub sent: usize,
-    pub received: usize,
-    /// Every record is saved and nothing new is waiting on the backend.
-    pub settled: bool,
+struct BackendMut<'a>(&'a mut dyn Backend);
+
+impl treeloom::engine::Backend<Envelope> for BackendMut<'_> {
+    fn modify(&mut self, saves: Vec<Envelope>) -> Result<Vec<SaveResult>, String> {
+        self.0.modify(saves)
+    }
+
+    fn changes(&mut self, cursor: Option<&str>, limit: usize) -> Result<ChangeBatch, String> {
+        self.0.changes(cursor, limit)
+    }
+
+    fn set_wait(&mut self, wait: std::time::Duration) {
+        self.0.set_wait(wait);
+    }
+
+    fn has_blob(&mut self, name: &str) -> Result<bool, String> {
+        self.0.has_blob(name)
+    }
+
+    fn put_blob(&mut self, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        self.0.put_blob(name, bytes)
+    }
+
+    fn get_blob(&mut self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.0.get_blob(name)
+    }
 }
 
 /// One round with a pull-style backend: send everything waiting here, then fetch everything
 /// new. A transport error ends the round; what was in flight is sent again next time.
 pub fn sync_once(engine: &mut Engine, store: &mut dyn RecordStore, backend: &mut dyn Backend, batch: usize) -> Result<SyncReport, String> {
-    let mut report = SyncReport::default();
-    for _ in 0..1000 {
-        let saves = engine.next_saves(store, batch);
-        if saves.is_empty() {
-            break;
-        }
-        let ids: Vec<String> = saves.iter().map(|e| e.id.clone()).collect();
-        report.sent += saves.len();
-        match backend.modify(saves) {
-            Ok(results) => engine.on_saved(store, results),
-            Err(error) => {
-                let failed = ids.into_iter().map(|id| SaveResult::Failed { id, error: error.clone() }).collect();
-                engine.on_saved(store, failed);
-                return Err(error);
-            }
-        }
-    }
-    loop {
-        let changes = backend.changes(store.cursor().as_deref(), batch)?;
-        let more = changes.more;
-        report.received += engine.on_fetched(store, changes).len();
-        if !more {
-            break;
-        }
-    }
-    report.settled = store.unsent(1).is_empty() && !store.prefs_unsent();
-    Ok(report)
+    let mut store_mut = StoreMut(store);
+    let mut backend_mut = BackendMut(backend);
+    treeloom::engine::sync_once(&mut engine.0, &mut store_mut, &FlowieCodec, &mut backend_mut, batch)
 }
 
 impl Backend for crate::MemoryServer {

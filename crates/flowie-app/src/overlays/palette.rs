@@ -677,7 +677,7 @@ mod tests {
                 aliases: String::new(),
                 icon: "star",
                 shortcut_keys: Some("cmd-shift-s".into()),
-                shortcut_text: "⇧⌘S".into(),
+                shortcut_text: "⌘⇧S".into(),
                 enabled: false,
                 checked: false,
             },

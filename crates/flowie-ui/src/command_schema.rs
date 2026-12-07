@@ -276,6 +276,37 @@ impl From<NavigationDirection> for MouseNavButton {
     }
 }
 
+const CANONICAL_MODS: [&str; 5] = ["cmd", "ctrl", "alt", "shift", "fn"];
+
+fn canonicalize_stroke(stroke: &str) -> String {
+    let (mods, key) = match stroke.strip_suffix('-').filter(|m| m.is_empty() || m.ends_with('-')) {
+        Some(mods) => (mods, "-"),
+        None => stroke.rsplit_once('-').unwrap_or(("", stroke)),
+    };
+    if mods.is_empty() {
+        return key.to_string();
+    }
+    let mut mapped: Vec<&str> = Vec::new();
+    let mut extras: Vec<&str> = Vec::new();
+    for raw in mods.split('-').filter(|m| !m.is_empty()) {
+        let norm = match raw {
+            "super" | "win" | "platform" => "cmd",
+            m => m,
+        };
+        if CANONICAL_MODS.contains(&norm) {
+            if !mapped.contains(&norm) {
+                mapped.push(norm);
+            }
+        } else if !extras.contains(&norm) {
+            extras.push(norm);
+        }
+    }
+    let mut out: Vec<&str> = CANONICAL_MODS.into_iter().filter(|m| mapped.contains(m)).collect();
+    out.extend(extras);
+    out.push(key);
+    out.join("-")
+}
+
 impl TriggerChord {
     pub fn parse_str(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
@@ -285,7 +316,7 @@ impl TriggerChord {
         match trimmed {
             "mouse-back" => Some(Self::MouseNav(MouseNavButton::MouseBack)),
             "mouse-forward" => Some(Self::MouseNav(MouseNavButton::MouseForward)),
-            _ => Some(Self::Keys(trimmed.split_whitespace().collect::<Vec<_>>().join(" "))),
+            _ => Some(Self::Keys(trimmed.split_whitespace().map(canonicalize_stroke).collect::<Vec<_>>().join(" "))),
         }
     }
 

@@ -265,7 +265,7 @@ pub fn shell_quote(s: &str) -> String {
     }
 }
 
-const MODIFIERS: [&str; 5] = ["ctrl", "alt", "shift", "cmd", "fn"];
+const MODIFIERS: [&str; 5] = ["cmd", "ctrl", "alt", "shift", "fn"];
 
 /// A keystroke such as "cmd-shift-up" or "ctrl--" split into its modifiers
 /// (in display order, platform key as `cmd`) and its key.
@@ -355,20 +355,23 @@ mod tests {
 
     #[test]
     fn strokes_split_into_ordered_modifiers_and_key() {
-        assert_eq!(split_stroke("shift-cmd-up"), (vec!["shift", "cmd"], "up"));
+        assert_eq!(split_stroke("shift-cmd-up"), (vec!["cmd", "shift"], "up"));
+        assert_eq!(split_stroke("alt-cmd-shift-x"), (vec!["cmd", "alt", "shift"], "x"));
         assert_eq!(split_stroke("ctrl--"), (vec!["ctrl"], "-"));
         assert_eq!(split_stroke("-"), (vec![], "-"));
-        assert_eq!(split_stroke("win-alt-x"), (vec!["alt", "cmd"], "x"));
+        assert_eq!(split_stroke("win-alt-x"), (vec!["cmd", "alt"], "x"));
         assert_eq!(split_stroke("f3"), (vec![], "f3"));
     }
 
     #[test]
     fn keys_read_as_each_platform_writes_them() {
-        assert_eq!(key_text_on(Os::Mac, "cmd-shift-p"), "⇧⌘P");
+        assert_eq!(key_text_on(Os::Mac, "cmd-shift-p"), "⌘⇧P");
+        assert_eq!(key_text_on(Os::Mac, "shift-cmd-t"), "⌘⇧T");
+        assert_eq!(key_text_on(Os::Mac, "alt-cmd-up"), "⌘⌥↑");
         assert_eq!(key_text_on(Os::Windows, "ctrl-shift-p"), "Ctrl+Shift+P");
         assert_eq!(key_text_on(Os::Linux, "super-enter"), "Super+Enter");
         assert_eq!(key_text_on(Os::Windows, "alt-left"), "Alt+←");
-        assert_eq!(key_text_on(Os::Mac, "cmd-shift-delete"), "⇧⌘⌦");
+        assert_eq!(key_text_on(Os::Mac, "cmd-shift-delete"), "⌘⇧⌦");
         assert_eq!(key_text_on(Os::Windows, "ctrl-k ctrl-c"), "Ctrl+K Ctrl+C");
     }
 

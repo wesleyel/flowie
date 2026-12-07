@@ -296,6 +296,9 @@ impl SettingsPage {
         } else if !["shift", "control", "alt", "platform", "function", "fn"].contains(&ks.key.as_str()) {
             self.recording = None;
             let mut stroke = String::new();
+            if m.platform {
+                stroke.push_str("cmd-");
+            }
             if m.control {
                 stroke.push_str("ctrl-");
             }
@@ -304,9 +307,6 @@ impl SettingsPage {
             }
             if m.shift {
                 stroke.push_str("shift-");
-            }
-            if m.platform {
-                stroke.push_str("cmd-");
             }
             if m.function {
                 stroke.push_str("fn-");

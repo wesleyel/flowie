@@ -8,11 +8,12 @@ use flowie_core::{search::today, template::TemplateVars, Caret, NodeId, ROOT};
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
 use crate::command_schema::BindingTarget;
-use crate::commands::builtin::SLASH;
+use crate::commands::builtin::{color_target, SLASH};
+use crate::commands::keymap;
 use crate::commands::{OverlayRequest, PaletteRequest};
 use crate::components::list::{detail_color, icon_color};
 use crate::components::menu::{dot, place};
-use crate::components::{IconSlot, ListRow, Popover, ScrollArea};
+use crate::components::{IconSlot, ListRow, Popover, ScrollArea, ShortcutCaps};
 use crate::i18n::t;
 use crate::pages::PageEvent;
 use crate::ui::icons::MD;
@@ -91,6 +92,20 @@ fn slash_match_rank(label_lower: &str, id: &str, aliases: &str, q: &str) -> Opti
         Some(3)
     } else {
         None
+    }
+}
+
+fn slash_entry_shortcut(exec: &InlineExec, cfg: &crate::config::AppConfig) -> Option<String> {
+    match exec {
+        InlineExec::Dispatch(bt) => {
+            if bt.simple_command_id() == Some("nav.today") {
+                None
+            } else {
+                keymap::primary_key_for_target(bt, cfg)
+            }
+        }
+        InlineExec::ColorTyping(color_name) => keymap::primary_key_for_target(&color_target(color_name), cfg),
+        _ => None,
     }
 }
 
@@ -483,9 +498,12 @@ impl NodePage {
             return None;
         }
         let theme = cx.theme();
+        let is_slash = matches!(i.kind, InlineKind::Slash(_));
+        let cfg = self.config.read(cx).config();
         let at = point(pos.x - px(8.), pos.y + lh + px(2.));
         let items = entries.iter().enumerate().map(|(ix, en)| {
             let on = ix == i.selected;
+            let shortcut = is_slash.then(|| slash_entry_shortcut(&en.exec, cfg)).flatten();
             let icon_el = match &en.exec {
                 InlineExec::ColorTyping(name) => {
                     let c = flowie_core::markup::COLORS
@@ -503,9 +521,13 @@ impl NodePage {
                 _ => IconSlot::new(en.icon).size(MD).color(icon_color(theme, on)).into_any_element(),
             };
             ListRow::new(("inline", ix), on)
+                .h(px(30.))
                 .child(icon_el)
-                .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(en.label.clone()))
-                .child(div().text_size(theme.font_size.xs).text_color(detail_color(theme, on)).child(en.detail.clone()))
+                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(en.label.clone()))
+                .when(!en.detail.is_empty(), |d| {
+                    d.child(div().flex_none().text_size(theme.font_size.xs).text_color(detail_color(theme, on)).child(en.detail.clone()))
+                })
+                .when_some(shortcut, |d, keys| d.child(ShortcutCaps::new(keys, on)))
                 .on_left_mouse_down(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.inline_confirm(Some(ix), window, cx);
@@ -513,7 +535,7 @@ impl NodePage {
         });
         Some(place(
             at,
-            Popover::new("inline-popup").w(px(250.)).p(px(6.)).child(ScrollArea::new(
+            Popover::new("inline-popup").w(px(if is_slash { 276. } else { 250. })).p(px(6.)).child(ScrollArea::new(
                 "inline-bar",
                 &self.popup_scroll,
                 div().id("inline-list").max_h(px(300.)).overflow_y_scroll().track_scroll(&self.popup_scroll).children(items),
@@ -534,5 +556,22 @@ mod tests {
         assert_eq!(slash_trigger("苹果、", 9), None);
         assert_eq!(slash_trigger("a/", 2), None);
         assert_eq!(slash_trigger("x", 1), None);
+    }
+
+    #[test]
+    fn slash_menu_resolves_bound_and_user_overridden_shortcuts() {
+        use super::{slash_entry_shortcut, InlineExec};
+        use crate::commands::builtin::{kind_target, wrap_target};
+        use crate::config::AppConfig;
+        use flowie_core::BlockKind;
+
+        let mut cfg = AppConfig::default();
+        assert!(slash_entry_shortcut(&InlineExec::Dispatch(wrap_target("**", "**")), &cfg).is_some());
+        assert!(slash_entry_shortcut(&InlineExec::Dispatch(wrap_target("$", "$")), &cfg).is_some());
+        assert!(slash_entry_shortcut(&InlineExec::Dispatch(crate::command_schema::BindingTarget::simple("nav.today")), &cfg).is_none());
+        assert!(slash_entry_shortcut(&InlineExec::Dispatch(kind_target(BlockKind::H1)), &cfg).is_none());
+
+        cfg.set_shortcut_override("kind-h1", vec!["alt-1".into()]);
+        assert_eq!(slash_entry_shortcut(&InlineExec::Dispatch(kind_target(BlockKind::H1)), &cfg).as_deref(), Some("alt-1"));
     }
 }

@@ -269,6 +269,24 @@ pub fn keys_on(os: Os, shortcut_id: &str, config: &AppConfig) -> Vec<String> {
     out
 }
 
+/// Primary active keyboard stroke for `target` on the current platform (respecting user overrides), if any.
+pub fn primary_key_for_target(target: &BindingTarget, config: &AppConfig) -> Option<String> {
+    let os = platform::OS;
+    for b in DEFAULTS {
+        if &(b.target)() == target {
+            if let Some(first) = keys_on(os, b.shortcut_id, config).into_iter().find(|k| !k.starts_with("mouse-")) {
+                return Some(first);
+            }
+        }
+    }
+    for rule in &config.bindings {
+        if rule.shortcut_id.is_none() && rule.target.as_ref() == Some(target) && !rule.chord.is_mouse() && !rule.chord.as_str().is_empty() {
+            return Some(rule.chord.as_str().to_string());
+        }
+    }
+    None
+}
+
 /// A binding's first key as prose ("⌘P", "Ctrl+P") for hints/toasts, else its localized label.
 pub fn hint(shortcut_id: &str, config: &AppConfig) -> String {
     match keys_for(shortcut_id, config).first() {

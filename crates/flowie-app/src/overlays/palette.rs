@@ -8,7 +8,7 @@ use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle,
 use crate::command_schema::BindingTarget;
 use crate::commands::catalog::{filter_command_items, CommandPaletteItem};
 use crate::components::list::{detail_color, icon_color};
-use crate::components::{Icon, IconSlot, ListRow, Overline, Scrim, ScrollArea, Sheet, Shortcut, TextField, TextFieldEvent};
+use crate::components::{Icon, IconSlot, ListRow, Overline, Scrim, ScrollArea, Sheet, ShortcutCaps, TextField, TextFieldEvent};
 use crate::i18n::t;
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::ui::icons::{MD, SM};
@@ -57,7 +57,7 @@ pub enum PaletteEvent {
     Closed,
 }
 
-const ROW_HEIGHT: f32 = 32.;
+const ROW_HEIGHT: f32 = 34.;
 
 pub struct PaletteModal {
     session: Entity<DocumentSession>,
@@ -429,37 +429,60 @@ impl Render for PaletteModal {
                         .text_color(fg)
                         .when(on, |d| d.bg(theme.colors.hover))
                         .child(IconSlot::new(e.icon).size(MD).color(fg))
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
-                        .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(fg)))
                         .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
+                                .when(in_commands && !e.detail.is_empty(), |d| {
+                                    d.child(div().flex_none().text_size(theme.font_size.xs).text_color(fg).child(e.detail.clone()))
+                                })
+                                .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(fg))),
+                        )
+                        .when(!in_commands && !e.detail.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .max_w(px(220.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(theme.font_size.caption)
+                                    .text_color(fg)
+                                    .child(e.detail.clone()),
+                            )
+                        })
+                        .when_some(e.shortcut.clone(), |d, keys| d.child(ShortcutCaps::new(keys, false).dimmed(true)))
+                        .into_any_element();
+                }
+                let icon = if e.icon == "star" && !on { theme.colors.star } else { icon_color(theme, on) };
+                let detail_fg = detail_color(theme, on);
+                let group_fg = if on { theme.colors.on_accent.opacity(0.72) } else { theme.colors.faint };
+                ListRow::new(("palette", i), on)
+                    .h(px(ROW_HEIGHT))
+                    .child(IconSlot::new(e.icon).size(MD).color(icon))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
+                            .when(in_commands && !e.detail.is_empty(), |d| {
+                                d.child(div().flex_none().text_size(theme.font_size.xs).text_color(group_fg).child(e.detail.clone()))
+                            })
+                            .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(icon_color(theme, on)))),
+                    )
+                    .when(!in_commands && !e.detail.is_empty(), |d| {
+                        d.child(
                             div()
                                 .max_w(px(220.))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_size(theme.font_size.caption)
-                                .text_color(fg)
+                                .text_color(detail_fg)
                                 .child(e.detail.clone()),
                         )
-                        .when_some(e.shortcut.clone(), |d, keys| d.child(Shortcut::new(keys, fg)))
-                        .into_any_element();
-                }
-                let icon = if e.icon == "star" && !on { theme.colors.star } else { icon_color(theme, on) };
-                let detail_fg = detail_color(theme, on);
-                ListRow::new(("palette", i), on)
-                    .h(px(ROW_HEIGHT))
-                    .child(IconSlot::new(e.icon).size(MD).color(icon))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
-                    .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(icon_color(theme, on))))
-                    .child(
-                        div()
-                            .max_w(px(220.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(theme.font_size.caption)
-                            .text_color(detail_fg)
-                            .child(e.detail.clone()),
-                    )
-                    .when_some(e.shortcut.clone(), |d, keys| d.child(Shortcut::new(keys, detail_fg)))
+                    })
+                    .when_some(e.shortcut.clone(), |d, keys| d.child(ShortcutCaps::new(keys, on)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = i;
                         this.confirm(cx);
@@ -490,7 +513,7 @@ impl Render for PaletteModal {
             .child(
                 Sheet::new("palette-card")
                     .mt(top)
-                    .w(px(580.))
+                    .w(px(if in_commands { 430. } else { 540. }))
                     .max_w(gpui::relative(0.95))
                     .max_h(max_height)
                     .v_flex()

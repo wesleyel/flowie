@@ -252,6 +252,77 @@ impl RenderOnce for Shortcut {
     }
 }
 
+/// Per-token keycap pills (`RenderOnce`) for command palettes and `/` menus:
+/// every single-character key or modifier glyph renders in a uniform `20×20px` cap so
+/// vertical columns of keys (`⌘`, `⇧`, `⌥`, `B`, `I`, `E`, `↩`) align to the pixel.
+#[derive(IntoElement)]
+pub struct ShortcutCaps {
+    keys: SharedString,
+    selected: bool,
+    dimmed: bool,
+}
+
+impl ShortcutCaps {
+    pub fn new(keys: impl Into<SharedString>, selected: bool) -> Self {
+        Self { keys: keys.into(), selected, dimmed: false }
+    }
+
+    pub fn dimmed(mut self, dimmed: bool) -> Self {
+        self.dimmed = dimmed;
+        self
+    }
+}
+
+impl RenderOnce for ShortcutCaps {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (fg, bg, border) = if self.selected {
+            (theme.colors.on_accent, theme.colors.on_accent.opacity(0.18), theme.colors.on_accent.opacity(0.28))
+        } else if self.dimmed {
+            (theme.colors.faint, theme.colors.hover.opacity(0.6), theme.colors.border.opacity(0.6))
+        } else {
+            (theme.colors.muted, theme.colors.hover, theme.colors.border)
+        };
+        let strokes = self.keys.split_whitespace().map(|stroke| {
+            let caps = tokens(stroke).into_iter().map(|tok| match tok {
+                KeyToken::Icon(name, angle) => {
+                    let glyph = icon(name, KEY, fg).with_transformation(Transformation::rotate(radians(angle.to_radians())));
+                    h_flex()
+                        .flex_none()
+                        .size(px(20.))
+                        .justify_center()
+                        .rounded(px(4.))
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .child(glyph)
+                        .into_any_element()
+                }
+                KeyToken::Text(t) => {
+                    let single = t.chars().count() <= 1;
+                    h_flex()
+                        .flex_none()
+                        .h(px(20.))
+                        .when(single, |d| d.w(px(20.)))
+                        .when(!single, |d| d.min_w(px(20.)).px(px(5.)))
+                        .justify_center()
+                        .rounded(px(4.))
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .text_size(px(11.))
+                        .line_height(px(18.))
+                        .text_color(fg)
+                        .child(t)
+                        .into_any_element()
+                }
+            });
+            h_flex().flex_none().gap(px(3.)).children(caps)
+        });
+        h_flex().flex_none().gap(px(6.)).children(strokes)
+    }
+}
+
 /// A key cap (`RenderOnce`): the shortcut's glyphs on an inset cap.
 /// `border` marks a state (recording, conflict); `None` uses `theme.colors.border`.
 #[derive(IntoElement)]

@@ -23,7 +23,7 @@ pub mod toast;
 pub use banner::{Banner, BannerTone};
 pub use button::{Button, IconButton, Variant};
 pub use choice_list::{Choice, ChoiceList, Swatch};
-pub use controls::{Badge, Checkbox, CheckboxRow, Keycap, Shortcut, Toggle};
+pub use controls::{Badge, Checkbox, CheckboxRow, Keycap, Shortcut, ShortcutCaps, Toggle};
 pub use list::{HoverRow, ListRow};
 pub use menu::{ColorSwatch, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
 pub use segmented::{Segment, Segmented};

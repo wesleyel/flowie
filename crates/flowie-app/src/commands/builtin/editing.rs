@@ -1,14 +1,11 @@
 //! Editing commands: caret movement, typing edits, clipboard, undo and redo.
 
-use crate::command_schema::{CommandCapability, CommandCategory, CommandId, CommandUndoPolicy};
+use crate::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState};
 
 pub(super) fn register(reg: &mut CommandRegistry) {
     let edit_cap = CommandCapability::TREE_MUTATING | CommandCapability::SCRIPT_SAFE;
-    let _nav_cap = CommandCapability::NAVIGATION | CommandCapability::READ_ONLY | CommandCapability::SCRIPT_SAFE;
-    let _ui_cap = CommandCapability::UI_ONLY;
 
-    // ------------------------------------------------------------------ editing
     page_edit_cmds!(
         reg,
         edit_cap,
@@ -60,12 +57,8 @@ pub(super) fn register(reg: &mut CommandRegistry) {
 
     reg.register(CommandSpec {
         id: CommandId::new("edit.undo"),
-        category: CommandCategory::Editing,
         capability: CommandCapability::TREE_MUTATING,
         undo: CommandUndoPolicy::None,
-        title_key: "menu.edit.undo",
-        default_when: Some("Outline"),
-        icon: Some("undo-2"),
         evaluate: |host, args, cx| CommandState {
             enabled: host.route_kind().is_outline()
                 && host.page_command_state(&CommandId::new("edit.undo"), args, cx).enabled
@@ -87,12 +80,8 @@ pub(super) fn register(reg: &mut CommandRegistry) {
 
     reg.register(CommandSpec {
         id: CommandId::new("edit.redo"),
-        category: CommandCategory::Editing,
         capability: CommandCapability::TREE_MUTATING,
         undo: CommandUndoPolicy::None,
-        title_key: "menu.edit.redo",
-        default_when: Some("Outline"),
-        icon: Some("redo-2"),
         evaluate: |host, args, cx| CommandState {
             enabled: host.route_kind().is_outline()
                 && host.page_command_state(&CommandId::new("edit.redo"), args, cx).enabled

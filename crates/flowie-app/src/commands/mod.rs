@@ -17,9 +17,7 @@ use flowie_core::{Caret, NodeId};
 use gpui::{App, Entity, Global, Window};
 use serde::{Deserialize, Serialize};
 
-pub use crate::command_schema::{
-    BindingTarget, CommandArgs, CommandCapability, CommandCategory, CommandId, CommandUndoPolicy, ContextSnapshot,
-};
+pub use crate::command_schema::{BindingTarget, CommandArgs, CommandCapability, CommandId, CommandUndoPolicy, ContextSnapshot};
 pub use crate::commands::actions::{ActionGroup, ActionId, ActionSpec};
 pub use crate::commands::dispatcher::CommandDispatcher;
 use crate::config::ConfigStore;
@@ -216,16 +214,12 @@ pub trait CommandHost {
     fn file_service(&self) -> &Entity<FileService>;
 }
 
-/// Definition of a built-in executable command.
+/// Definition of a built-in executable command primitive (Layer 1).
 #[derive(Clone)]
 pub struct CommandSpec {
     pub id: CommandId,
-    pub category: CommandCategory,
     pub capability: CommandCapability,
     pub undo: CommandUndoPolicy,
-    pub title_key: &'static str,
-    pub default_when: Option<&'static str>,
-    pub icon: Option<&'static str>,
     pub evaluate: fn(&dyn CommandHost, &CommandArgs, &App) -> CommandState,
     pub run: fn(&mut dyn CommandHost, &CommandArgs, &mut Window, &mut App) -> Result<CommandOutput, String>,
 }

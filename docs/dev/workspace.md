@@ -27,7 +27,7 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 - `shell/`: app shell, desktop and web hosts, page navigation, overlays, menu bar.
 - `pages/`: the outline page (`node_page/`), Settings, Trash, What's New.
 - `services/` *(flowie-services)*: `DocumentSession` (transactions, undo), file IO, sync runtime.
-- `commands/`: command registry and keymap.
+- `commands/`: command execution primitives (`CommandRegistry`), static user action metadata (`ActionId` / `ACTIONS`), and keymap, menu, `/` slash, and palette projections.
 - `agent/`: the MCP server ([AI Assistants](../guide/mcp.md)); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
 - `overlays/`, `share/`: floating overlays and modals, `.flowie` import/export.
 - `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations. Themes, fonts and sizes are described in [UI Framework](ui-framework.md).

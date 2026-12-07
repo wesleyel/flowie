@@ -92,34 +92,6 @@ impl CommandUndoPolicy {
     pub const SingleAction: Self = Self::Transactional;
 }
 
-/// Logical grouping for settings and palette discovery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CommandCategory {
-    Editing,
-    Formatting,
-    Outline,
-    Navigation,
-    Search,
-    File,
-    App,
-}
-
-impl CommandCategory {
-    pub const ALL: [Self; 7] = [Self::Editing, Self::Formatting, Self::Outline, Self::Navigation, Self::Search, Self::File, Self::App];
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Editing => "editing",
-            Self::Formatting => "formatting",
-            Self::Outline => "outline",
-            Self::Navigation => "navigation",
-            Self::Search => "search",
-            Self::File => "file",
-            Self::App => "app",
-        }
-    }
-}
-
 /// What happens if a step inside a [`MacroSpec`] fails or its `when`/enabled predicate is false.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

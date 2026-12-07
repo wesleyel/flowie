@@ -12,7 +12,7 @@ section() {
   ' "$changelog" | sed -e '/./,$!d')
   if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
     echo "$changelog has no entry for $version" >&2
-    exit 1
+    return 1
   fi
   printf '%s\n' "$notes"
 }

@@ -12,42 +12,60 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Added
 
-- **Copy as plain text with ⌘⇧C** (Ctrl+Shift+C on Windows and Linux): copies the selected text or bullets without Markdown formatting, bullet prefixes, or notes, while keeping nested indentation.
-- **Display math alignment**: Settings → Editor lets you align `$$…$$` display formulas to the left or center.
-- **Expand backlink children inline**: backlinks with children show a disclosure chevron so you can inspect nested sub-bullets directly inside the backlinks section or reference popover without leaving the page.
+- **Command palette with ⌘⇧K** (Ctrl+Shift+K on Windows and Linux, or typing `>` in `⌘K` Go to):
+  - Searches and runs any built-in or custom command in a compact card with aligned keycap badges, inline group labels, and live toggle states.
+  - `/` slash commands also display their active keyboard shortcuts.
+- **Outline sidebar with ⌘\\** (Ctrl+\\ on Windows and Linux): toggles a resizable sidebar with a **Starred** section and an **Outline** tree ordered from Home (pages with children and starred pages), keeping its own local expand/collapse state without changing outline folding.
+- **Templates in `/` menu**: mark any bullet or subtree as a template from its context menu or the Outline menu, then insert a fresh copy via `/` with automatic `{{date}}` (or `{{today}}`), `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, and `{{weekday}}` expansion across bullets and notes.
+- **Embedded queries with `{{query …}}`**: write a bullet whose text is `{{query …}}` (or insert via `/query`) to render live search results inline with direct to-do checkboxes and one-click navigation.
 - **Typewriter mode with ⌘⌥T** (Alt+Shift+T on Windows and Linux): keeps the line you are typing near the vertical center of the window while still letting you scroll freely with the trackpad or mouse wheel.
 - **Reading mode with ⌘⌥R** (Alt+Shift+R on Windows and Linux): locks text editing, drag reordering, and structural shortcuts so you can read, fold, check off to-dos, follow links, and search without accidental changes.
-- **Expand search results inline**: search hits and context ancestors with children show a disclosure chevron so you can inspect sub-bullets in place without changing your saved fold state.
-- **Templates in `/` menu**: mark any bullet or subtree as a template from its context menu or the Outline menu, then insert a fresh copy via `/` with automatic `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, and `{{weekday}}` expansion.
-- **Embedded queries with `{{query …}}`**: write a bullet whose text is `{{query …}}` (or insert via `/query`) to render live search results inline with direct to-do checkboxes and one-click navigation.
-- **Outline sidebar with ⌘\\** (Ctrl+\\ on Windows and Linux): toggles a resizable tree sidebar ordered from Home showing starred pages and parent bullets for spatial navigation without changing outline fold state.
-- **Command palette with ⌘⇧K** (Ctrl+Shift+K on Windows and Linux, or typing `>` in `⌘K` Quick Jump): searches and runs any built-in or custom command in a compact card with aligned keycap badges, inline group labels, and live toggle states, while `/` slash commands also display their active shortcuts.
-- **iOS calendar picker and warm paper palette**: jump to any journal date from a Monday-first month calendar showing rings for existing journal pages and dots for dated bullets, paired with warm-paper light and deep-ink dark palette tokens across the outline.
-- **iOS block types, bullet duplication, and text colors**: format bullets as headings, interactive to-dos, numbered items, quotes, code cards, or paragraphs, duplicate subtrees, insert soft line breaks, and apply inline math or semantic text colors.
-- **iOS inline slash commands, link and tag completion, and mirrors**: type `/` (or `、`), `[[`, `#`, or `@` while editing to insert block commands, templates, page links, tags, or mentions from a floating completion bar, and create live mirrors of any bullet.
-- **iOS image insertion, SVG rendering, and multi-select actions**: attach photos and files with inline thumbnails and vector SVG rendering, and select multiple bullets to complete, indent, outdent, move, duplicate, or delete in a single undo step.
-- **iOS import/export, `.flowie` packages, and RaTeX math**: export and import Markdown, plain text, OPML, and `.flowie` packages with three-way conflict resolution, and render `$…$` and `$$…$$` formulas inline with RaTeX.
+- **Copy as plain text with ⌘⇧C** (Ctrl+Shift+C on Windows and Linux): copies the selected text, the bullet being edited, or selected subtrees without Markdown formatting or list prefixes, while keeping notes and nested indentation.
+- **Display math alignment**: Settings → Editor lets you align `$$…$$` display formulas to the center (default) or left.
+- **Inline child expansion in search and backlinks**: search hits, context ancestors, and backlinks with children show a disclosure chevron so you can inspect nested sub-bullets in place without leaving the page or changing saved fold states.
+- **iOS app**:
+  - **Calendar picker and warm paper palette**: Monday-first month calendar showing rings for journal pages and dots for dated bullets, paired with warm-paper light and deep-ink dark theme tokens.
+  - **Rich blocks, duplication, and text colors**: headings, interactive to-dos, numbered items, quotes, code cards, paragraphs, subtree duplication, soft line breaks, and seven semantic text colors.
+  - **Inline completions and mirrors**: type `/` (or `、`), `[[`, `#`, or `@` for block commands, templates, page links, tags, and mentions, and create live mirrors of any bullet.
+  - **Images, SVG, and multi-select**: attach photos and files with inline thumbnails and vector SVG rendering, and batch-complete, indent, outdent, move, duplicate, or delete selected bullets in one undo step.
+  - **Import/export, `.flowie` packages, and RaTeX math**: Markdown, plain text, OPML, `.flowie` packages with three-way conflict resolution, and inline `$…$` / `$$…$$` formula rendering.
 
 ### Changed
 
-- **Browser app**: loads web fonts as cached static assets instead of embedding them in the WebAssembly binary and optimizes the compiled module size for faster initial downloads while keeping full offline PWA support.
-- **Quick jump and search**: accelerates tree traversal and case-insensitive matching so finding pages and bullets across hundreds of thousands of items responds faster.
-- **Bulk fold and active search edits**: folds and unfolds hundreds of thousands of items without cloning node records and updates active search results incrementally when inserting, indenting, or deleting bullets.
-- **Inline completion**: caches tag, mention, and page-title completion indices incrementally so `#`, `@`, and `[[` menus open without rescanning large outlines on every keystroke.
-- **Tag and date pills**: `#tags`, `@mentions`, and ISO dates (`YYYY-MM-DD`) render with rounded pill backgrounds without shifting character widths when editing, and past dates on open to-dos highlight as overdue.
-- **Cursor-aware math folding**: formulas (`$…$` and `$$…$$`) stay typeset while editing the rest of a bullet and expand to raw LaTeX only when the cursor or selection touches them, replacing the separate preview bar below the bullet.
-- **Backlink and leaf-link navigation**: clicking a backlink's text or an internal link to a nested leaf bullet opens its parent page and highlights the bullet in context instead of zooming into an empty page, while clicking a backlink's bullet dot still zooms in.
-- **Grouped backlinks**: groups backlinks by their parent path and shows a compact single-line snippet centered around the link, hiding notes unless the link itself is in the note.
-- **iOS floating navigation shell, quick capture card, and jump palette**: replaces the bottom tab bar with a constant-position floating top bar, a thumb-reachable three-icon bottom pill (**Today**, **Up**, **Jump**) plus a dedicated **+** capture button that records to Today without leaving your current page, and a bottom-input command & jump sheet.
-- **iOS editing bar and command grid**: fades out side navigation and bottom floating bars while typing, centers the active bullet above the keyboard, and replaces horizontal toolbar scrolling with a fixed seven-key accessory pill and a `4×3` command and format grid.
-- **iOS and iPad width-driven layout, two-pane rules, shortcuts, and pinch-to-fold**: switches between compact single-pane, centered `680pt` portrait column, and landscape two-pane layouts purely by window width, keeps left-pane context steady when opening bullets or jumping into the right pane, aligns hardware shortcuts (`⌘K` / `⌘⇧K` / `⌘⇧T` / `⌘⇧H` / `⌘]` / `⌘[` / `⌘⌥←` / `⌘⌥→` / `⌘\`) with the desktop, and folds or unfolds a level on iPhone with a two-finger pinch.
-- **Keyboard shortcuts and Format menu**: streamlines default bindings into symmetric cross-platform pairs (`⌘K` / `⌘⇧K` jump and command palette, `⌘⌥R` / `⌘⌥T` reading and typewriter modes, `⌘⇧T` / `⌘⇧H` Today and Home, `⌘E` / `⌘⇧E` inline code and math, `⌘C` / `⌘⇧C` copy and plain-text copy, and `⌘⌥1–3` / `⌘⌥0` fold levels), orders shortcut badges with the primary modifier first (`⌘` / `Ctrl`), unbinds low-frequency actions by default while keeping them customizable in Settings → Shortcuts, and groups colors and block types into submenus under Format.
-- **Unified panel icons and color swatches**: shares one Lucide icon and semantic color-dot system across the `/` slash menu, bullet and text context menus, Settings, and Quick Jump / Command Palette so every command shows a distinct action icon and text color commands display their live palette dot.
+- **Keyboard shortcuts and Format menu**: streamlines default bindings into symmetric cross-platform pairs (`⌘` is `Ctrl` on Windows and Linux):
+  - **Jump & Commands**: **Go to…** moves from `⌘P` to `⌘K`, paired with `⌘⇧K` **Command Palette** (`[[` inserts bullet links inline).
+  - **Inline formatting**: **Inline Code** (`⌘E`) pairs with **Math** (`⌘⇧E`, formerly `⌃⌘M` / `Ctrl+M`), and **Link** moves from `⌘K` to `⌘⌥K` (`Alt+K` on Windows and Linux).
+  - **Navigation & focus**: **Today's Journal** moves from `⌘⇧D` to `⌘⇧T` alongside `⌘⇧H` **Go Home**; **Reading / Typewriter Mode** use `⌘⌥R` / `⌘⌥T` (`Alt+Shift+R` / `Alt+Shift+T` on Windows and Linux).
+  - **Folding & copying**: **Show 1–3 Levels / Expand All** moves from `⌃1–4` / `⌃0` to `⌘⌥1–3` / `⌘⌥0` (`Alt+1–3` / `Alt+0` on Windows and Linux), and **Copy** (`⌘C`) pairs with **Copy as Plain Text** (`⌘⇧C`).
+  - **Modifier order, defaults, and submenus**: shortcut badges always place `⌘` / `Ctrl` first (`⌘ ⌥ ⇧ ⌃`); low-frequency actions (colors, block types, highlight, mirror, link to bullet, show/hide completed, content width, star, calendar, import/export, insert image, Trash) stay unbound by default and remain customizable in **Settings → Shortcuts**; **Text Color** and **Block Type** move into submenus under **Format**.
+- **Unified panel icons, color swatches, and action registry**:
+  - Shares one Lucide action-icon set across `/`, bullet and text context menus, Settings, and Go to / Command Palette, with live theme palette dots for text color commands.
+  - Settings → Shortcuts search also matches command aliases, and custom `settings.json` bindings display consistent labels, icons, and keycaps everywhere.
+- **Inline pills and cursor-aware math folding**:
+  - `#tags`, `@mentions`, and ISO dates (`YYYY-MM-DD`) render as rounded pills without shifting character widths when editing, and past dates on open to-dos highlight as overdue.
+  - Formulas (`$…$` and `$$…$$`) stay typeset while editing the rest of a bullet and expand to raw LaTeX only when the cursor or selection touches them, replacing the separate preview bar below the bullet.
+- **Backlinks and leaf-link navigation**:
+  - Clicking a backlink's text or an internal link to a nested leaf bullet opens its parent page and highlights the bullet in context instead of zooming into an empty page (clicking a backlink's dot still zooms in).
+  - Backlinks group by parent path and show a single-line snippet centered around the link, hiding notes unless the link itself is in the note.
+- **Large-outline and browser performance**:
+  - **Quick jump and search**: faster tree traversal and case-insensitive matching across hundreds of thousands of items.
+  - **Bulk fold and search edits**: folds and unfolds without cloning node records, and updates active search results incrementally on insert, indent, or delete.
+  - **Inline completion**: incrementally caches `#`, `@`, and `[[` indices so menus open without rescanning large outlines on every keystroke.
+  - **Browser app**: loads web fonts as cached static assets instead of embedding them in the WebAssembly binary and optimizes module size while keeping full offline PWA support.
+- **iOS navigation, editing bar, and iPad layout**:
+  - **Floating shell and quick capture**: constant-position floating top bar, thumb-reachable bottom pill (**Today**, **Up**, **Jump**), a **+** capture button that records to Today without leaving your page, and a bottom-input jump & command sheet.
+  - **Editing bar and command grid**: hides floating navigation chrome while typing, centers the active bullet above the keyboard, and replaces scrolling toolbars with a fixed seven-key pill and a `4×3` command and format grid.
+  - **Width-driven layout and gestures**: switches between compact single-pane, centered `680pt` column, and landscape two-pane layouts by window width, keeps left-pane context steady when opening into the right pane, and folds or unfolds a level on iPhone with a two-finger pinch.
+  - **Hardware keyboard**: aligns shortcuts with the desktop (`⌘K` / `⌘⇧K` jump and commands, `⌘N` quick capture, `⌘⇧T` / `⌘⇧H` Today and Home, `⌘]` / `⌘[` zoom in and out, `⌘⌥←` / `⌘⌥→` back and forward, `⌘⌃←` / `⌘⌃→` pane focus, `⌘\` sidebar, `⌘⌥1–3` / `⌘⌥0` fold levels, `⌘↑` / `⌘↓` and `⌘⇧↑` / `⌘⇧↓` fold and move, and `⌘E` / `⌘⇧E` / `⌘⌥K` inline code, math, and link).
 
 ### Fixed
 
-- **Zooming out**: jumping back across multiple levels via breadcrumbs or through intermediate ancestors keeps earlier parent scroll positions intact; zooming out to an unvisited parent places the returned bullet (or its collapsed ancestor) near the upper third of the viewport without title-snap drift.
-- **Large outlines**: scrolling upward after zooming out or jumping into a long outline pre-measures nearby rows so crossing wrapped paragraphs never jumps, and background height refinement no longer wakes or shifts the scrollbar.
+- **Zooming out**:
+  - Jumping back across multiple levels via breadcrumbs or intermediate ancestors preserves earlier parent scroll positions.
+  - Zooming out to an unvisited parent places the returned bullet (or its collapsed ancestor) near the upper third of the viewport without title-snap drift.
+- **Large outlines**:
+  - Scrolling upward after zooming out or jumping into a long outline pre-measures nearby rows so crossing wrapped paragraphs never jumps.
+  - Background height refinement no longer wakes or shifts the scrollbar.
 
 ## [1.1.9] - 2026-12-06
 

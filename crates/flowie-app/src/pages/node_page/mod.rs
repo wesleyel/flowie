@@ -184,6 +184,8 @@ pub struct NodePage {
     targets_cache: std::cell::RefCell<Option<selection::TargetsMemo>>,
     /// Active inline completion popup entries keyed by `(tree_id, content_rev, kind, node, start, query)`.
     inline_cache: std::cell::RefCell<inline::InlineCache>,
+    /// Cached `{{query …}}` evaluations keyed by `(node_id, trimmed_expr)`.
+    inline_query_cache: std::cell::RefCell<rows::InlineQueryCache>,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -253,6 +255,7 @@ impl NodePage {
                 this.block = None;
                 this.set_edit_only(None, cx);
                 this.inline_cache.borrow_mut().clear();
+                this.inline_query_cache.borrow_mut().clear();
                 this.query.clear();
                 this.search_expanded.clear();
                 this.search_field.update(cx, |f, cx| f.set_text("", false, cx));
@@ -332,6 +335,7 @@ impl NodePage {
             rows_gen: 0,
             targets_cache: Default::default(),
             inline_cache: Default::default(),
+            inline_query_cache: Default::default(),
             _subscriptions: vec![sub_search, sub_session, sub_config],
         };
         page.refresh_reset(cx);

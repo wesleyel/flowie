@@ -1,6 +1,9 @@
 //! Outline row rendering: bullets, checkboxes, numbers, fold chevrons, and ghost rows.
 
-use flowie_core::{markup, search::OutlineCursor, BlockKind, NodeId, SearchRole, ROOT};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use flowie_core::{markup, search::OutlineCursor, BlockKind, NodeId, NodeIdSet, SearchRole, ROOT};
 use gpui::{
     div, prelude::*, px, radians, svg, AnyElement, App, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Render,
     SharedString, Transformation, Window,
@@ -18,6 +21,48 @@ use super::structure::DragNode;
 use super::{BlockSel, NodePage, Target, HEAD};
 
 pub(super) const INLINE_QUERY_LIMIT: usize = 20;
+const INLINE_QUERY_CACHE_CAP: usize = 64;
+
+#[derive(Default)]
+pub(super) struct InlineQueryCache {
+    entries: HashMap<(NodeId, String), InlineQueryMemo>,
+    pub(super) full_scans: u64,
+}
+
+impl InlineQueryCache {
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+struct InlineQueryMemo {
+    tree_id: u64,
+    structure_rev: u64,
+    content_rev: u64,
+    time_bucket: i64,
+    unread: Vec<NodeId>,
+    first_plus_one: Vec<NodeId>,
+    shown: Rc<[NodeId]>,
+    has_more: bool,
+}
+
+fn is_inline_query_candidate(tree: &flowie_core::Tree, query_row: NodeId, self_src: NodeId, nid: NodeId) -> bool {
+    if nid == ROOT || !tree.contains(nid) {
+        return false;
+    }
+    let node = tree.node(nid);
+    if node.kind != BlockKind::Code && markup::parse_inline_query(&node.text).is_some() {
+        return false;
+    }
+    let mut cur = nid;
+    while cur != ROOT {
+        if cur == query_row || cur == self_src || tree.node(cur).mirror != ROOT {
+            return false;
+        }
+        cur = tree.parent(cur);
+    }
+    true
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct InlineQueryMetrics {
@@ -48,23 +93,78 @@ impl Render for DragPreview {
 }
 
 impl NodePage {
-    pub(super) fn eval_inline_query(&self, id: NodeId, expr: &str, cx: &App) -> (Vec<NodeId>, bool) {
+    pub(super) fn eval_inline_query(&self, id: NodeId, expr: &str, cx: &App) -> (Rc<[NodeId]>, bool) {
         let trimmed = expr.trim();
         if trimmed.is_empty() {
-            return (Vec::new(), false);
+            return (Rc::from([]), false);
         }
         let query = self.parse_query(trimmed, cx);
         if query.is_empty() {
-            return (Vec::new(), false);
+            return (Rc::from([]), false);
         }
         let s = self.session.read(cx);
         let tree = &s.ws.tree;
+        let tree_id = tree.instance_id();
+        let structure_rev = tree.structure_rev();
+        let content_rev = tree.content_rev();
         let self_src = tree.source(id);
         let now = flowie_core::tree::now_millis();
+        let lower = trimmed.to_ascii_lowercase();
+        let uses_time = lower.contains("changed:") || lower.contains("today");
+        let time_bucket = if uses_time { now / 15_000 } else { 0 };
+        let unread = if lower.contains("is:new") {
+            let mut ids: Vec<NodeId> = s.unread_roots().into_iter().collect();
+            ids.sort_by_key(|n| n.0);
+            ids
+        } else {
+            Vec::new()
+        };
+
+        let key = (id, trimmed.to_string());
+        {
+            let mut cache = self.inline_query_cache.borrow_mut();
+            if let Some(memo) = cache.entries.get_mut(&key) {
+                if memo.tree_id == tree_id
+                    && memo.structure_rev == structure_rev
+                    && memo.content_rev == content_rev
+                    && memo.time_bucket == time_bucket
+                    && memo.unread == unread
+                {
+                    return (Rc::clone(&memo.shown), memo.has_more);
+                }
+                if memo.tree_id == tree_id
+                    && memo.structure_rev == structure_rev
+                    && memo.time_bucket == time_bucket
+                    && memo.unread == unread
+                {
+                    if let Some(changed_ids) = tree.recent_records_since(memo.content_rev) {
+                        let mut seen = NodeIdSet::with_capacity_and_hasher(changed_ids.len(), Default::default());
+                        let mut scratch = flowie_core::search::SearchScratch::default();
+                        let mut invariant = true;
+                        for nid in changed_ids {
+                            if !seen.insert(nid) {
+                                continue;
+                            }
+                            let was_in = memo.first_plus_one.contains(&nid);
+                            let matches_now =
+                                is_inline_query_candidate(tree, id, self_src, nid) && query.matches_with(tree.node(nid), now, &mut scratch);
+                            if was_in != matches_now {
+                                invariant = false;
+                                break;
+                            }
+                        }
+                        if invariant {
+                            memo.content_rev = content_rev;
+                            return (Rc::clone(&memo.shown), memo.has_more);
+                        }
+                    }
+                }
+            }
+        }
+
         let mut cursor = OutlineCursor::below(ROOT);
         let mut scratch = flowie_core::search::SearchScratch::default();
-        let mut matches = Vec::new();
-        let mut has_more = false;
+        let mut first_plus_one = Vec::new();
         while let Some((nid, _)) = cursor.next(tree) {
             let node = tree.node(nid);
             if nid == id || nid == self_src {
@@ -79,14 +179,34 @@ impl NodePage {
                 continue;
             }
             if query.matches_with(node, now, &mut scratch) {
-                if matches.len() == INLINE_QUERY_LIMIT {
-                    has_more = true;
+                first_plus_one.push(nid);
+                if first_plus_one.len() > INLINE_QUERY_LIMIT {
                     break;
                 }
-                matches.push(nid);
             }
         }
-        (matches, has_more)
+        let has_more = first_plus_one.len() > INLINE_QUERY_LIMIT;
+        let shown: Rc<[NodeId]> = Rc::from(&first_plus_one[..first_plus_one.len().min(INLINE_QUERY_LIMIT)]);
+
+        let mut cache = self.inline_query_cache.borrow_mut();
+        cache.full_scans += 1;
+        if cache.entries.len() >= INLINE_QUERY_CACHE_CAP && !cache.entries.contains_key(&key) {
+            cache.entries.clear();
+        }
+        cache.entries.insert(
+            key,
+            InlineQueryMemo {
+                tree_id,
+                structure_rev,
+                content_rev,
+                time_bucket,
+                unread,
+                first_plus_one,
+                shown: Rc::clone(&shown),
+                has_more,
+            },
+        );
+        (shown, has_more)
     }
 
     pub(super) fn inline_query_metrics(&self, id: NodeId, cx: &App) -> Option<InlineQueryMetrics> {
@@ -205,7 +325,7 @@ impl NodePage {
         &self,
         id: NodeId,
         expr: &str,
-        matches: Vec<NodeId>,
+        matches: &[NodeId],
         has_more: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -224,7 +344,8 @@ impl NodePage {
                 let s = self.session.read(cx);
                 let tree = &s.ws.tree;
                 matches
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .map(|hit_id| {
                         let node = tree.node(hit_id);
                         let src = tree.node(tree.source(hit_id));
@@ -556,7 +677,7 @@ impl NodePage {
                 let (matches, has_more) = self.eval_inline_query(id, expr, cx);
                 let count = if has_more { format!("{INLINE_QUERY_LIMIT}+") } else { matches.len().to_string() };
                 let chip = self.render_inline_query_chip(id, expr, text_len, line_h, Some(count), cx);
-                let results = self.render_inline_query_results(id, expr, matches, has_more, cx);
+                let results = self.render_inline_query_results(id, expr, &matches, has_more, cx);
                 (Some(chip), Some(results))
             } else {
                 let chip = self.render_inline_query_chip(id, expr, text_len, line_h, None, cx);

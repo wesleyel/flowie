@@ -2158,7 +2158,7 @@ fn inline_query_excludes_self_descendants_other_queries_and_caps_at_20(cx: &mut 
         assert!(!matches.contains(&q1));
         assert!(!matches.contains(&desc_todo));
         assert!(!matches.contains(&q2));
-        assert_eq!(matches, todos[..20]);
+        assert_eq!(matches.as_ref(), &todos[..20]);
         assert!(p.inline_query_metrics(code_q, cx).is_none(), "code blocks must not evaluate as inline queries");
     });
 }
@@ -2339,4 +2339,74 @@ fn journal_date_title_image_caption_heights_and_proportional_scaling(cx: &mut Te
     });
     assert!((edit_h - unedit_h - 20.).abs() < 0.5, "editing empty caption adds one note-sized line ({unedit_h} -> {edit_h})");
     assert!((captioned_h - edit_h).abs() < 0.5);
+}
+
+#[gpui::test]
+fn inline_query_caches_across_renders_folds_and_unrelated_typing(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+    use gpui::{px, size};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (dashboard, q_work, q_todos, branch, draft) = session.update(cx, |s, cx| {
+        let dashboard = s.ws.tree.create_at(ROOT, 0, "Dashboard");
+        let q_work = s.ws.tree.create_at(dashboard, 0, "{{query #work}}");
+        let q_todos = s.ws.tree.create_at(dashboard, 1, "{{query is:todo is:open}}");
+        let branch = s.ws.tree.create_at(dashboard, 2, "Collapsible branch");
+        s.ws.tree.create_at(branch, 0, "Hidden child");
+        let draft = s.ws.tree.create_at(dashboard, 3, "");
+
+        let backlog = s.ws.tree.create_at(ROOT, 1, "Backlog");
+        s.ws.tree.create_at(backlog, 0, "Quarterly plan #work");
+        s.ws.tree.create_at(backlog, 1, "Client follow-up #work");
+        for i in 0..22 {
+            let t = s.ws.tree.create_at(backlog, i + 2, &format!("Open task {i}"));
+            s.ws.tree.set_kind(t, BlockKind::Todo);
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (dashboard, q_work, q_todos, branch, draft)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, dashboard, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let (scans_initial, work_len, todos_len, todos_more) = page.read_with(cx, |p, cx| {
+        let scans = p.inline_query_cache.borrow().full_scans;
+        let (work_m, _) = p.eval_inline_query(q_work, "#work", cx);
+        let (todos_m, todos_more) = p.eval_inline_query(q_todos, "is:todo is:open", cx);
+        (scans, work_m.len(), todos_m.len(), todos_more)
+    });
+    assert_eq!(scans_initial, 2, "each visible query should scan once on initial render");
+    assert_eq!(work_len, 2);
+    assert_eq!(todos_len, super::rows::INLINE_QUERY_LIMIT);
+    assert!(todos_more);
+
+    // Folding/unfolding an unrelated branch and typing plain text must reuse cached query results.
+    page.update(cx, |p, cx| p.toggle_fold(branch, cx));
+    cx.run_until_parked();
+    page.update(cx, |p, cx| p.toggle_fold(branch, cx));
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(draft), 0, window, cx);
+        p.replace_edit_text(0..0, "hello world", false, cx);
+    });
+    cx.run_until_parked();
+    let scans_after_edit = page.read_with(cx, |p, _| p.inline_query_cache.borrow().full_scans);
+    assert_eq!(scans_after_edit, 2, "folding and unrelated typing must reuse cached queries");
+
+    // Appending `#work` matches `q_work` without invalidating `q_todos`.
+    page.update_in(cx, |p, _, cx| {
+        let caret = p.edit.as_ref().unwrap().caret();
+        p.replace_edit_text(caret..caret, " #work", false, cx);
+    });
+    cx.run_until_parked();
+    let (scans_after_tag, work_matches) = page.read_with(cx, |p, cx| {
+        let scans = p.inline_query_cache.borrow().full_scans;
+        let (work_m, _) = p.eval_inline_query(q_work, "#work", cx);
+        (scans, work_m)
+    });
+    assert_eq!(scans_after_tag, 3, "only the invalidated #work query should rescan");
+    assert_eq!(work_matches.len(), 3);
+    assert!(work_matches.contains(&draft));
 }

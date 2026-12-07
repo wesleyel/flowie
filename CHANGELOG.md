@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **Embedded `{{query …}}` performance**: caches live query results across redraws, folding, and unrelated typing so pages with embedded queries stay responsive in large outlines.
+
 ### Fixed
 
 - **Inline math and currency**: currency amounts like `$5` no longer swallow surrounding prose when followed by a `$…$` formula on the same line (including in unspaced Chinese text).

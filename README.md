@@ -37,7 +37,7 @@ Flowie brings nested outlining, bidirectional links, live LaTeX math, fast searc
 It requires no account, no hosted cloud, and no tracking — and when you want multi-device sync, you can self-host `flowie-server` with a single Docker container.
 
 <p align="center">
-  <img src="assets/demo.gif" width="860" alt="Flowie demo: indent, live inline math, notes, zoom into any bullet, slash commands, and bidirectional links">
+  <img src="assets/demo.gif" width="860" alt="Flowie showcase: infinite nested outline, live LaTeX math, SVG charts, bidirectional links with hover previews and backlinks, structured search, Quick Jump, and built-in light, eye-care, and dark themes">
 </p>
 
 ## Why Flowie
@@ -45,7 +45,7 @@ It requires no account, no hosted cloud, and no tracking — and when you want m
 | | What it means |
 |---|---|
 | **Local-first storage** | Outlines, images, and history live in a local SQLite database (or OPFS in the browser) with no account or tracking. |
-| **Native GPU speed** | Written in Rust on [GPUI](https://gpui.rs); only visible rows are drawn, keeping 10,000+ bullet outlines smooth. |
+| **Native GPU speed** | Written in Rust on [GPUI](https://gpui.rs); only visible rows are drawn while off-screen row heights are tracked incrementally, keeping 10,000–700,000+ bullet outlines responsive ([benchmarks](https://flowie.org/dev/performance/)). |
 | **Connected thinking** | Every bullet is a page; link with `[[` and backlinks, mirror bullets across locations, and keep daily journals. |
 | **Math and rich blocks** | Inline `$…$` and display `$$…$$` LaTeX rendered natively as you type, plus headings, to-dos, code blocks, and images. |
 | **Self-hosted sync** | Sync devices through your own `flowie-server` via [Docker (GHCR)](https://github.com/wesleyel/flowie/pkgs/container/flowie-server), with field-by-field offline merging. |
@@ -77,21 +77,6 @@ cargo run -p flowie-app
 
 > **App Store:** Flowie for iPhone and iPad, with iCloud sync, is [on the App Store](https://apps.apple.com/app/id6835913837). A signed Mac App Store edition is coming soon; until then, the desktop, browser and self-hosted Docker sync builds here are free and open source.
 
-## Fast with big outlines
-
-Measured on an Apple M4 with Bike's *Moby-Dick* outline imported five times, 13,505 bullets ([benchmark](crates/flowie-core/benches/large_outline.rs): `python3 scripts/bench/fetch.py moby-dick`, then `cargo bench -p flowie-core --bench large_outline`):
-
-| Benchmark | Result |
-|---|---:|
-| Import all 13,505 bullets | 42 ms |
-| Lay out the whole outline, everything expanded | 1.3 ms |
-| Save it to the database (in the background) | 99 ms |
-| The outline in memory | 9.6 MB |
-| Undo for the entire import | 0.4 MB |
-| Read a 6.4 MB Markdown file | 6 ms |
-
-Flowie draws only the rows on screen and computes every other row's height from its text, so the scrollbar is accurate before you scroll.
-
 ## What you can do
 
 - **Write and organize.** Zoom in and out of any bullet with smooth animations; indent, collapse, drag, and multi-select bullets; switch between headings, to-dos, numbered lists, quotes, code blocks, and plain text via shortcuts or `/`; write notes, add images with captions, and undo everything.
@@ -99,37 +84,8 @@ Flowie draws only the rows on screen and computes every other row's height from 
 - **Connect ideas.** Link to any bullet with `[[` (with hover previews and backlinks), mirror bullets live across branches, autocomplete `#tags` and `@mentions`, insert `/` templates, and navigate daily journal pages with a calendar.
 - **Find anything.** Press `⌘K` to jump to any bullet, starred page, or saved search — or press `⌘⇧K` for the Command Palette. Filter by phrases, tags, people, to-dos, headings, notes, dates, and `changed:Nd`, or embed live `{{query …}}` views.
 - **Keep and share your notes.** Import OPML, Markdown, and plain text (including Workflowy exports); export Markdown, OPML (preserving links and mirrors), or `.flowie` share packages with three-way merge; recover deleted items from the 30-day Trash.
-- **Work your way.** Rebind every shortcut (including mouse side buttons), switch light/dark themes and accent colors, switch between English and 简体中文, and follow the built-in tutorial.
+- **Work your way.** Rebind every shortcut (including mouse side buttons), switch light, dark, and eye-care themes and accent colors, switch between English and 简体中文, and follow the built-in tutorial.
 - **Collaborate with AI assistants.** Enable the built-in [MCP](https://modelcontextprotocol.io) server in **Settings → Agent** so assistants can read or make live, undoable edits to your outline.
-
-<details>
-  <summary><b>Feature walkthroughs</b> — writing, math &amp; SVG, links &amp; mirrors, journal &amp; search, share merge &amp; Trash, AI &amp; themes</summary>
-  <br>
-  <p align="center">
-    <b>Write &amp; reorganize</b> — cursor-aware folded markup, multiline code paste, and multi-bullet operations<br>
-    <img src="assets/showcase/01-writing.gif" width="820" alt="Writing and reorganizing bullets in Flowie">
-  </p>
-  <p align="center">
-    <b>Native math &amp; vector SVG</b> — live LaTeX equation rendering, captioned SVG charts, and lightbox preview<br>
-    <img src="assets/showcase/02-math-media.gif" width="820" alt="Live LaTeX math and crisp vector SVG charts in Flowie">
-  </p>
-  <p align="center">
-    <b>Connected thinking</b> — internal link hover previews, backlinks, and live synchronized mirrors<br>
-    <img src="assets/showcase/03-connected.gif" width="820" alt="Hover previews, backlinks, and live mirrors in Flowie">
-  </p>
-  <p align="center">
-    <b>Journal, search &amp; instant jump</b> — monthly calendar, structured filters, saved searches, and <code>⌘K</code><br>
-    <img src="assets/showcase/04-time-search.gif" width="820" alt="Journal calendar, structured search, and Quick Jump in Flowie">
-  </p>
-  <p align="center">
-    <b>Share merge &amp; 30-day Trash</b> — <code>.flowie</code> package three-way update merge and instant Trash recovery<br>
-    <img src="assets/showcase/05-share-safety.gif" width="820" alt="Share package three-way merge and Trash recovery in Flowie">
-  </p>
-  <p align="center">
-    <b>AI collaboration &amp; themes</b> — live MCP batch edits with one-step <code>⌘Z</code> undo, plus built-in dark themes<br>
-    <img src="assets/showcase/06-ai-themes.gif" width="820" alt="Live MCP batch edits, one-step undo, and dark themes in Flowie">
-  </p>
-</details>
 
 ## Credits and license
 

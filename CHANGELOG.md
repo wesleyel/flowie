@@ -59,7 +59,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Editing bar and command grid**: hides floating navigation chrome while typing, centers the active bullet above the keyboard, and replaces scrolling toolbars with a fixed seven-key pill and a `4×3` command and format grid.
   - **Width-driven layout and gestures**: switches between compact single-pane, centered `680pt` column, and landscape two-pane layouts by window width, keeps left-pane context steady when opening into the right pane, and folds or unfolds a level on iPhone with a two-finger pinch.
   - **Hardware keyboard**: aligns shortcuts with the desktop (`⌘K` / `⌘⇧K` jump and commands, `⌘N` quick capture, `⌘⇧T` / `⌘⇧H` Today and Home, `⌘]` / `⌘[` zoom in and out, `⌘⌥←` / `⌘⌥→` back and forward, `⌘⌃←` / `⌘⌃→` pane focus, `⌘\` sidebar, `⌘⌥1–3` / `⌘⌥0` fold levels, `⌘↑` / `⌘↓` and `⌘⇧↑` / `⌘⇧↓` fold and move, and `⌘E` / `⌘⇧E` / `⌘⌥K` inline code, math, and link).
-- **Official website and documentation at `flowie.org`**: moves the website, searchable English and Chinese user & build guides, statically indexed downloads, changelog timeline with RSS feeds, and the hosted browser preview (`/app/`) to <https://flowie.org>.
+- **Website, documentation, and blog at `flowie.org`**: brings English and Chinese user and build guides, engineering posts, downloads, the changelog with RSS, and the browser preview (`/app/`) together at <https://flowie.org>.
 
 ### Fixed
 

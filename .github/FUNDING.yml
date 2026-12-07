@@ -1,2 +1,3 @@
-# Buying Flowie on the Mac App Store supports its development.
-custom: ["https://apps.apple.com/app/id6835913837"]
+# Support Flowie's solo open-source development via the one-time Universal Purchase
+# on the App Store (unlocking Mac, iPhone, and iPad with private iCloud sync).
+custom: ["https://apps.apple.com/app/id6835913837", "https://flowie.org/download/"]

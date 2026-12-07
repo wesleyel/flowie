@@ -15,18 +15,15 @@
   <a href="https://github.com/wesleyel/flowie/actions/workflows/ci.yml"><img src="https://github.com/wesleyel/flowie/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/wesleyel/flowie/pkgs/container/flowie-server"><img src="https://img.shields.io/badge/ghcr.io-flowie--server-2496ED?logo=docker&logoColor=white" alt="GHCR Docker 镜像"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-GPL--3.0--or--later-blue" alt="许可证：GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Web-lightgrey" alt="macOS、Windows、Linux 与网页版">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%7C%20iOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Web-lightgrey" alt="macOS、iOS、Windows、Linux 与网页版">
 </p>
 
 <p align="center">
   <a href="README.md">English</a> ·
   <b>简体中文</b> ·
   <a href="https://flowie.org/zh-cn/">官网</a> ·
-  <a href="https://flowie.org/app/">网页预览版</a> ·
-  <a href="https://flowie.org/zh-cn/download/">下载</a> ·
   <a href="https://flowie.org/zh-cn/docs/">文档</a> ·
   <a href="https://flowie.org/zh-cn/changelog/">更新日志</a> ·
-  <a href="https://github.com/wesleyel/flowie/discussions">社区讨论</a> ·
   <a href="CONTRIBUTING.md">参与贡献</a>
 </p>
 
@@ -53,7 +50,8 @@ Flowie 把嵌套大纲、双向链接、实时 LaTeX 公式、条件搜索和 AI
 
 ## 快速安装与运行
 
-- **macOS（Homebrew）**：
+- **Mac、iPhone 与 iPad（[App Store](https://apps.apple.com/app/id6835913837)）**：一次买断（无订阅，三端通用），包含 iCloud 同步与自动更新。
+- **macOS（Homebrew 开源版）**：
 
 ```bash
 brew install --cask wesleyel/tap/flowie
@@ -74,8 +72,6 @@ git clone https://github.com/wesleyel/flowie.git
 cd flowie
 cargo run -p flowie-app
 ```
-
-> **App Store：** 支持 iCloud 同步的 iPhone 与 iPad 版已[上架 App Store](https://apps.apple.com/app/id6835913837)。经过签名的 Mac App Store 版待上线；在此之前，这里的桌面端、网页版与 Docker 自建同步版本均免费开源。
 
 ## 核心功能
 

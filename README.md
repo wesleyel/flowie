@@ -15,18 +15,15 @@
   <a href="https://github.com/wesleyel/flowie/actions/workflows/ci.yml"><img src="https://github.com/wesleyel/flowie/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/wesleyel/flowie/pkgs/container/flowie-server"><img src="https://img.shields.io/badge/ghcr.io-flowie--server-2496ED?logo=docker&logoColor=white" alt="Docker Image on GHCR"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Web-lightgrey" alt="macOS, Windows, Linux, and Web">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20iOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Web-lightgrey" alt="macOS, iOS, Windows, Linux, and Web">
 </p>
 
 <p align="center">
   <b>English</b> ·
   <a href="README.zh-CN.md">简体中文</a> ·
   <a href="https://flowie.org/">Website</a> ·
-  <a href="https://flowie.org/app/">Browser Preview</a> ·
-  <a href="https://flowie.org/download/">Downloads</a> ·
   <a href="https://flowie.org/docs/">Docs</a> ·
   <a href="https://flowie.org/changelog/">Changelog</a> ·
-  <a href="https://github.com/wesleyel/flowie/discussions">Discussions</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
@@ -53,7 +50,8 @@ It requires no account, no hosted cloud, and no tracking — and when you want m
 
 ## Quick install & run
 
-- **macOS (Homebrew)**:
+- **Mac, iPhone & iPad ([App Store](https://apps.apple.com/app/id6835913837))**: one-time Universal Purchase (no subscription) with iCloud sync and automatic updates.
+- **macOS (Homebrew, open source)**:
 
 ```bash
 brew install --cask wesleyel/tap/flowie
@@ -74,8 +72,6 @@ git clone https://github.com/wesleyel/flowie.git
 cd flowie
 cargo run -p flowie-app
 ```
-
-> **App Store:** Flowie for iPhone and iPad, with iCloud sync, is [on the App Store](https://apps.apple.com/app/id6835913837). A signed Mac App Store edition is coming soon; until then, the desktop, browser and self-hosted Docker sync builds here are free and open source.
 
 ## What you can do
 

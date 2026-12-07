@@ -1,6 +1,6 @@
 # Flowie Internal Maintainer Docs
 
-Bilingual user guides, keyboard & search cheat sheets, Docker sync instructions, MCP setup, and public source-build & contribution guides live on **<https://flowie.org/docs/>** (中文：**[flowie.org/zh-cn/docs/](https://flowie.org/zh-cn/docs/)**, maintained in the companion `flowie-site` repository).
+Bilingual user guides, keyboard & search cheat sheets, Docker sync instructions, MCP setup, performance benchmarks, and public source-build & contribution guides live on **<https://flowie.org/docs/>** (中文：**[flowie.org/zh-cn/docs/](https://flowie.org/zh-cn/docs/)**, maintained in the companion website repository configured via `FLOWIE_SITE_DIR`).
 
 The files in `docs/dev/` document internal architecture, storage invariants, and release runbooks for maintainers and coding agents:
 

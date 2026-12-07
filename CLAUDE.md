@@ -10,7 +10,8 @@ candidates use `X.Y.Z-rc.N` tags.
 See [docs/dev/workspace.md](docs/dev/workspace.md) for the crate breakdown (`crates/*`), desktop module
 layout (`crates/flowie-app/src/`), Apple (`apple/`) and browser (`web/`) layers, `third_party/`,
 and the edit/commit/render data flow. The public website and bilingual documentation (<https://flowie.org>)
-live in the companion `flowie-site` repository (`../flowie-site` when cloned locally).
+live in the companion website repository (`FLOWIE_SITE_DIR`), and App Store publishing assets live in
+the private release repository (`FLOWIE_PRIVATE_DIR`).
 
 ## Commands
 
@@ -27,8 +28,10 @@ scripts/setup-wiki.sh                           # bootstrap local wiki/ clone (t
 ```
 
 Debug env vars: `FLOWIE_DB`, `FLOWIE_THEME`, `FLOWIE_WINDOW_SIZE`, `FLOWIE_SHOT_*` (screenshots).
-See <https://flowie.org/dev/building/> for platform toolchains and [docs/dev/releases.md](docs/dev/releases.md)
-for packaging, Docker GHCR publishing, and release pipelines.
+External-repo env vars (never hardcode sibling paths): `FLOWIE_SITE_DIR`, `FLOWIE_PRIVATE_DIR`,
+`FLOWIE_TAP_REPO`, `FLOWIE_WIKI_URL`, `FLOWIE_TO_GIT_URL` (see `.env.example`).
+See <https://flowie.org/dev/building/> for platform toolchains, <https://flowie.org/dev/performance/> for
+benchmarks, and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publishing, and release pipelines.
 
 ## Rules
 
@@ -50,9 +53,11 @@ for packaging, Docker GHCR publishing, and release pipelines.
 - **UI text & tutorial**: route strings through `t!(…)` (`crates/flowie-ui/locales/{en,zh-CN}.json`; for iOS,
   `apple/FlowieApp/Resources/Localizable.xcstrings` formatted via `swift scripts/apple/format-xcstrings.swift`),
   validate with `cargo test -p flowie-ui -p flowie-app i18n`, and add new features to `crates/flowie-app/tutorial/<locale>.md`.
-- **Docs scope**: `README.md`, `README.zh-CN.md`, and App Store copy cover core features only (never add UX
+- **Docs scope**: `README.md` and `README.zh-CN.md` cover core features only (never add UX
   polish there). Internal architecture specs live in `docs/dev/`; public bilingual user and build guides live in
-  `flowie-site` (<https://flowie.org/docs/>). Fix wording that a change makes wrong.
+  the website repository (`FLOWIE_SITE_DIR`, <https://flowie.org/docs/>). All commands and docs referencing
+  external repositories must use environment variables (`FLOWIE_SITE_DIR`, `FLOWIE_PRIVATE_DIR`, `FLOWIE_REPO`,
+  `FLOWIE_TAP_REPO`, `FLOWIE_WIKI_URL`). Fix wording that a change makes wrong.
 - **Feature requests**: clarify the requirement and record it in `todo.txt` via `to`
   ([docs/dev/wiki.md](docs/dev/wiki.md)); do not implement it unless asked.
 - **Architecture**: keep a feature's state, actions, and rendering together, and avoid GPUI
@@ -71,9 +76,9 @@ messages.
 - [docs/dev/workspace.md](docs/dev/workspace.md) — workspace crates, desktop modules, Apple/web layers, data flow
 - [docs/dev/outline-navigation.md](docs/dev/outline-navigation.md) — navigation history, zoom-out positioning, off-screen caret
 - [docs/dev/ui-framework.md](docs/dev/ui-framework.md) — design tokens, themes, fonts, sizes
-- [docs/dev/releases.md](docs/dev/releases.md) — desktop releases, Docker GHCR image, crates.io libraries, `flowie.org` sync, App Store packaging
+- [docs/dev/releases.md](docs/dev/releases.md) — desktop releases, Docker GHCR image, crates.io libraries, `flowie.org` sync, external release repos
 - [docs/dev/icloud.md](docs/dev/icloud.md) — CloudKit schema, image `Blob` records, schema deployment
 - [docs/dev/versioning.md](docs/dev/versioning.md) — SemVer, SQLite migrations, package/wire/MCP compatibility
 - [docs/dev/wiki.md](docs/dev/wiki.md) — todo wiki setup (`scripts/setup-wiki.sh`), `to` workflow, conventions
 - [CONTRIBUTING.md](CONTRIBUTING.md) — contributor workflow and licensing
-- <https://flowie.org/docs/> (`../flowie-site`) — bilingual user guides, cheat sheets, Docker sync, MCP, and source build docs
+- <https://flowie.org/docs/> (`$FLOWIE_SITE_DIR`) — bilingual user guides, cheat sheets, Docker sync, MCP, benchmarks, and source build docs

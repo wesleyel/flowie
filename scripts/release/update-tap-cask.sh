@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# Write a new version and sha256 into a cask in wesleyel/homebrew-tap and push it.
-# usage: scripts/release/update-tap-cask.sh VERSION SHA256_FILE [CASK]
+# Write a new version and sha256 into a cask in $FLOWIE_TAP_REPO and push it.
+# usage: FLOWIE_TAP_REPO=owner/homebrew-tap scripts/release/update-tap-cask.sh VERSION SHA256_FILE [CASK]
 #   SHA256_FILE: the .sha256 next to the release zip
 #   CASK: defaults to flowie, which takes every release, release candidates included
-# Needs GH_TOKEN with contents:write on wesleyel/homebrew-tap (secret HOMEBREW_TAP_GITHUB_TOKEN).
+# Needs FLOWIE_TAP_REPO (e.g. owner/homebrew-tap) and GH_TOKEN with contents:write on that tap.
 set -euo pipefail
 
 version=$1
 cask=${3:-flowie}
+tap_repo="${FLOWIE_TAP_REPO:-}"
+[ -n "$tap_repo" ] || { echo "::error::FLOWIE_TAP_REPO is not set (expected owner/repo)"; exit 1; }
 sha=$(awk 'NR == 1 { print $1 }' "$2")
 [[ $sha =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no sha256 in $2"; exit 1; }
 [ -n "${GH_TOKEN:-}" ] || { echo "::error::HOMEBREW_TAP_GITHUB_TOKEN is not set"; exit 1; }
 
 dir=$(mktemp -d)
-git clone --quiet --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/wesleyel/homebrew-tap.git" "$dir"
+git clone --quiet --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${tap_repo}.git" "$dir"
 file="$dir/Casks/$cask.rb"
-[ -f "$file" ] || { echo "::error::wesleyel/homebrew-tap has no Casks/$cask.rb"; exit 1; }
+[ -f "$file" ] || { echo "::error::${tap_repo} has no Casks/$cask.rb"; exit 1; }
 sed -i.bak -E \
   -e "s/^  version \"[^\"]*\"/  version \"$version\"/" \
   -e "s/^  sha256 \"[0-9a-f]{64}\"/  sha256 \"$sha\"/" "$file"

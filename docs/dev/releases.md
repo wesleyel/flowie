@@ -1,14 +1,16 @@
 # Releases & Packaging
 
+All cross-repository commands are controlled via environment variables (`FLOWIE_SITE_DIR`, `FLOWIE_PRIVATE_DIR`, `FLOWIE_TAP_REPO`, `FLOWIE_REPO` — see `.env.example`).
+
 ## Desktop releases and Homebrew
 
 - **Test packages**: run **Desktop Packages** (`.github/workflows/release.yml`) manually on a branch or tag; it uploads workflow artifacts and publishes nothing.
-- **Releases**: push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag that matches `Cargo.toml` and both changelogs. The workflow builds and smoke-tests the macOS universal zip and the Windows and Linux preview packages, then publishes the GitHub release (RCs as prereleases). Homebrew (`wesleyel/tap/flowie`) follows the newest version, RCs included.
+- **Releases**: push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag that matches `Cargo.toml` and both changelogs. The workflow builds and smoke-tests the macOS universal zip and the Windows and Linux preview packages, then publishes the GitHub release (RCs as prereleases) and updates the Homebrew cask via `FLOWIE_TAP_REPO` (`scripts/release/update-tap-cask.sh`).
 - **macOS signing**: with the `APPLE_DEVELOPER_ID_*` and `APPLE_NOTARY_*` repository secrets set, the app is Developer ID signed and notarized; without them it is ad-hoc signed.
 
 ## Docker image (`flowie-server`)
 
-`.github/workflows/docker.yml` publishes `ghcr.io/wesleyel/flowie-server` for `linux/amd64` and `linux/arm64`:
+`.github/workflows/docker.yml` publishes `ghcr.io/<owner>/flowie-server` for `linux/amd64` and `linux/arm64`:
 
 - Pull requests: build and smoke-test only.
 - Pushes to `main` that touch the server or its crates: the `main` tag.
@@ -16,10 +18,14 @@
 
 ## Website and browser app (`flowie.org`)
 
-The public website and bilingual documentation live in `wesleyel/flowie-site` and deploy on Cloudflare Pages at <https://flowie.org/> (browser preview at <https://flowie.org/app/>).
+The public website and bilingual documentation live in the companion website repository (`$FLOWIE_SITE_DIR`) and deploy on Cloudflare Pages at <https://flowie.org/> (browser preview at <https://flowie.org/app/>).
 
-- `.github/workflows/pages.yml` builds `web/dist`, uploads `flowie-web-dist.tar.gz` to the rolling `web-preview` GitHub prerelease on `main`, deploys lightweight `wesleyel.github.io/flowie/*` → `https://flowie.org/*` redirects, and triggers `FLOWIE_SITE_DEPLOY_HOOK` (when configured) so Cloudflare Pages rebuilds `flowie.org`.
+- `.github/workflows/pages.yml` builds `web/dist` (`scripts/release/build-web.sh`), uploads `flowie-web-dist.tar.gz` to the rolling `web-preview` GitHub prerelease on `main`, deploys legacy GitHub Pages `301` redirects, and triggers `FLOWIE_SITE_DEPLOY_HOOK` (when configured) so Cloudflare Pages rebuilds `flowie.org`.
 - `.github/workflows/release.yml` also triggers `FLOWIE_SITE_DEPLOY_HOOK` after publishing a desktop release so `/download/` and `/changelog/` refresh automatically.
+- Local website build against this checkout:
+  ```bash
+  FLOWIE_REPO="$PWD" npm --prefix "$FLOWIE_SITE_DIR" run build
+  ```
 
 ## Crates.io libraries
 
@@ -35,16 +41,14 @@ Four workspace crates (`midrank`, `mathglyph`, `scrollmap`, `treeloom`) are dual
 - **Tags**: standalone crate releases always use `<crate>-vX.Y.Z` (or `<crate>-vX.Y.Z-rc.N`) — never `v*`, which is reserved for Flowie desktop and Docker releases.
 - **Workflow** (`.github/workflows/crates.yml`): triggers on `<crate>-v*` tag pushes or manually via `workflow_dispatch` (select a crate or `all`, optionally enabling `publish` for a single crate on `main`). It verifies the target crate(s) with `scripts/ci/check-crates.sh`, publishes to crates.io using `CRATES_IO_TOKEN` (or `CARGO_REGISTRY_TOKEN`) when set or GitHub OIDC Trusted Publishing (`rust-lang/crates-io-auth-action@v1`) otherwise, and creates a non-latest GitHub Release on tag pushes. Locally, `crate-release.sh publish` also picks up `CRATES_IO_TOKEN` from `.env` when `CARGO_REGISTRY_TOKEN` is unset.
 
-## Mac App Store build (coming soon)
+## App Store, screenshots & media (`$FLOWIE_PRIVATE_DIR`)
 
-Built and uploaded by the maintainer with fastlane; see [`appstore/README.md`](../../appstore/README.md). `scripts/release/package-appstore.sh --local` makes an ad-hoc signed sandboxed build for local testing.
-
-## iOS build & screenshots (coming soon)
+Mac and iOS App Store metadata, store screenshot capture & framing scripts, the headless-browser showcase GIF recorder (`demo_gif.py`, uploaded to Cloudflare R2), signed `.pkg` / `.ipa` packaging scripts, and `fastlane` lanes live in the private release repository (`$FLOWIE_PRIVATE_DIR`), referencing this checkout via `FLOWIE_REPO`:
 
 ```bash
-scripts/screenshots/ios.py         # App Store screenshots (iPhone and iPad, English and Chinese), framed
-scripts/release/package-ios.sh     # build/ios/appstore/Flowie-<version>-<build>.ipa
-scripts/release/package-ios.sh --upload    # the same, then upload to TestFlight (needs a clean tree)
+FLOWIE_REPO="$PWD" "$FLOWIE_PRIVATE_DIR/scripts/package-appstore.sh" --local
+FLOWIE_REPO="$PWD" "$FLOWIE_PRIVATE_DIR/scripts/package-ios.sh"
+FLOWIE_REPO="$PWD" FLOWIE_SITE_DIR="$FLOWIE_SITE_DIR" python3 "$FLOWIE_PRIVATE_DIR/scripts/macos.py"
+FLOWIE_REPO="$PWD" FLOWIE_SITE_DIR="$FLOWIE_SITE_DIR" uv run "$FLOWIE_PRIVATE_DIR/scripts/ios.py"
+FLOWIE_REPO="$PWD" FLOWIE_R2_BUCKET=flowie-media uv run "$FLOWIE_PRIVATE_DIR/scripts/demo_gif.py" --upload-r2
 ```
-
-The version comes from `Cargo.toml` and the build number from the git commit count (or `FLOWIE_BUILD`). Signing and the App Store Connect key are covered in [`appstore/README.md`](../../appstore/README.md#ios-submission-checklist).

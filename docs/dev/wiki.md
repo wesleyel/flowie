@@ -5,10 +5,10 @@ The maintainer's source task list lives in [todo.txt](../../todo.txt) at the rep
 ## Local setup
 
 ```bash
-scripts/setup-wiki.sh
+FLOWIE_WIKI_URL=<wiki-git-url> FLOWIE_TO_GIT_URL=<to-git-url> scripts/setup-wiki.sh
 ```
 
-It clones the wiki into `wiki/`, hides `wiki/` from this repository, and installs the [`to`](https://github.com/wesleyel/to) task CLI. Safe to re-run. Commit and push wiki changes inside `wiki/`.
+When `FLOWIE_WIKI_URL` is omitted, `scripts/setup-wiki.sh` derives `<origin>.wiki.git` from `git remote get-url origin`. It clones the wiki into `wiki/`, hides `wiki/` from this repository, and installs the `to` task CLI from `FLOWIE_TO_GIT_URL` when missing. Safe to re-run. Commit and push wiki changes inside `wiki/`.
 
 ## Layout
 

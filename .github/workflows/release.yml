@@ -306,5 +306,6 @@ jobs:
         if: steps.newest.outputs.checksum != ''
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          FLOWIE_TAP_REPO: ${{ vars.FLOWIE_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
           CHECKSUM: ${{ steps.newest.outputs.checksum }}
         run: scripts/release/update-tap-cask.sh "$VERSION" "$CHECKSUM"

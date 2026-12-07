@@ -61,9 +61,10 @@ Per-target code sits behind one `#[cfg]` at module level: the parent declares `#
 
 ## Other directories
 
-- `apple/`: `FlowieKit` (Swift package: CloudKit, iOS UI, share inbox) and `FlowieApp` (the iOS app, built with Tuist).
+- `apple/`: `FlowieKit` (Swift package: CloudKit, iOS UI, share inbox), `FlowieApp` (the iOS app, built with Tuist), and `PrivacyInfo.xcprivacy`.
 - `web/`: Vite shell that runs `flowie-app` on a `<canvas>` via `gpui_web`, with an OPFS storage worker, a PWA service worker and Playwright tests.
-- `scripts/`: build, packaging, benchmark, screenshot and check scripts (`ci/`, `release/`, `apple/`, `bench/`, `screenshots/`, `assets/`).
-- `appstore/`: App Store metadata and packaging config.
+- `scripts/`: build, packaging, benchmark, icon and check scripts (`ci/`, `release/`, `apple/`, `bench/`, `assets/`).
 - `wiki/`: local clone of the todo wiki, never committed ([Todo Wiki](wiki.md)).
-- `../flowie-site/` *(companion repo)*: the Astro + Starlight website and bilingual documentation at <https://flowie.org>.
+- External companion repositories (referenced via environment variables in `.env` — see `.env.example`):
+  - `$FLOWIE_SITE_DIR`: Astro + Starlight website and bilingual documentation at <https://flowie.org>.
+  - `$FLOWIE_PRIVATE_DIR`: private App Store metadata, store screenshot framing, and `fastlane` release tooling.

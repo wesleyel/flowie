@@ -7,8 +7,10 @@ use gpui::{
 
 use crate::MathLayout;
 
-/// A GPUI element that renders one formula. On parse errors it shows the
-/// source in red so the user can see what to fix.
+/// A GPUI element that renders one LaTeX formula.
+///
+/// On parse or layout errors, it renders the raw source string in red so the user can see what
+/// to fix. Requires the `gpui` feature.
 pub struct MathElement {
     source: SharedString,
     display: bool,
@@ -17,19 +19,27 @@ pub struct MathElement {
     layout: Option<Result<Arc<MathLayout>, String>>,
 }
 
+/// Create a [`MathElement`] for `source` (without `$` delimiters).
+///
+/// Pass `display = true` for display-style math (`$$...$$`) or `false` for inline math (`$...$`).
+/// Requires the `gpui` feature.
 pub fn math(source: impl Into<SharedString>, display: bool) -> MathElement {
     MathElement { source: source.into(), display, font_size: None, color: None, layout: None }
 }
 
 impl MathElement {
+    /// Override the font size used for layout and painting. Defaults to the current GPUI text style.
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.font_size = Some(size);
         self
     }
+
+    /// Override the foreground color. Defaults to the current GPUI text style color.
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
         self
     }
+
     /// Reuse a pre-queried layout result so the element does not lock the cache again.
     pub fn with_layout(mut self, layout: Result<Arc<MathLayout>, String>) -> Self {
         self.layout = Some(layout);

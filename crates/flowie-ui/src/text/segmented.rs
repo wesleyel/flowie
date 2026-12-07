@@ -6,11 +6,11 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flowie_math::MathLayout;
 use gpui::{
     fill, point, px, size, App, AvailableSpace, Bounds, Element, ElementId, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId,
     Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign, TextRun, Window,
 };
+use mathglyph::MathLayout;
 
 use crate::config::MathAlign;
 use crate::text::rich::{self, EditMap, Piece, PillSpan, MATH_SCALE};
@@ -167,7 +167,7 @@ fn build_pre_items(pieces: &[Piece], edit_map: &EditMap, font_size: Pixels, line
                 global_disp += text.len();
             }
             Piece::Math { source, display, raw_range, layout } => {
-                let laid = layout.clone().or_else(|| flowie_math::layout(source, *display).ok());
+                let laid = layout.clone().or_else(|| mathglyph::layout(source, *display).ok());
                 let Some(laid) = laid else { continue };
                 if *display {
                     let math_width = px(laid.width * mfs);
@@ -854,7 +854,7 @@ impl Element for SegmentedText {
                         let _ = shaped.paint(origin, lh, TextAlign::Left, None, window, cx);
                     }
                     LineSeg::Math { paint_offset, font_size, laid, .. } => {
-                        flowie_math::paint(laid, bounds.origin + *paint_offset, *font_size, self.text_color, window);
+                        mathglyph::paint(laid, bounds.origin + *paint_offset, *font_size, self.text_color, window);
                     }
                 }
             }

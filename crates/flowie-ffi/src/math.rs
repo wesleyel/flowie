@@ -2,7 +2,7 @@
 //! CoreGraphics. Coordinates are in `em` units (multiply by font size for points), with origin at
 //! top-left and baseline at `height`.
 
-use flowie_math::{Color, DisplayItem, PathCommand};
+use mathglyph::{Color, DisplayItem, PathCommand};
 
 /// A color on a math item. When `uses_foreground` is true (`r == 0 && g == 0 && b == 0`), the
 /// host renders with its current text color scaled by `a`; otherwise it uses `(r, g, b, a)`.
@@ -84,12 +84,12 @@ fn transform_cmds(commands: &[PathCommand], ox: f64, oy: f64, scale: f64) -> Vec
 /// Parse and lay out LaTeX `source` (without `$` delimiters), returning `None` on invalid LaTeX.
 #[uniffi::export]
 pub fn layout_math(source: String, display: bool) -> Option<MathScene> {
-    let laid = flowie_math::layout(&source, display).ok()?;
+    let laid = mathglyph::layout(&source, display).ok()?;
     let mut items = Vec::with_capacity(laid.items().len());
     for item in laid.items() {
         match item {
             DisplayItem::GlyphPath { x, y, scale, font, char_code, color } => {
-                if let Some(cmds) = flowie_math::katex_glyph_outline(font, *char_code) {
+                if let Some(cmds) = mathglyph::katex_glyph_outline(font, *char_code) {
                     items.push(MathDrawItem::Path {
                         commands: transform_cmds(&cmds, *x, *y, *scale),
                         fill: true,
@@ -139,5 +139,5 @@ pub fn layout_math(source: String, display: bool) -> Option<MathScene> {
 /// message when invalid.
 #[uniffi::export]
 pub fn validate_math(source: String, display: bool) -> Option<String> {
-    flowie_math::layout(&source, display).err()
+    mathglyph::layout(&source, display).err()
 }

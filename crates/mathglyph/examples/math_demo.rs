@@ -1,5 +1,5 @@
-use flowie_math::math;
 use gpui::{div, prelude::*, px, rgb, size, App, Bounds, Context, Window, WindowBounds, WindowOptions};
+use mathglyph::{load_fonts, math};
 
 struct Demo;
 
@@ -29,7 +29,7 @@ impl Render for Demo {
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
-        flowie_math::load_fonts(cx);
+        load_fonts(cx);
         let bounds = Bounds::centered(None, size(px(720.), px(620.)), cx);
         cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {
             cx.new(|_| Demo)

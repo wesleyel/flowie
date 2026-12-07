@@ -274,7 +274,7 @@ pub fn run_desktop() {
         let mut reg = CommandRegistry::new();
         register_builtins(&mut reg);
         install_commands(reg, cx);
-        flowie_math::load_fonts(cx);
+        mathglyph::load_fonts(cx);
         KeymapEngine::install(&config, host_platform.as_ref(), cx);
 
         let (tray_tx, mut tray_rx) = futures::channel::mpsc::unbounded::<TrayEvent>();

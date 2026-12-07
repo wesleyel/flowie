@@ -1,0 +1,88 @@
+# mathglyph
+
+Vector KaTeX-compatible LaTeX math layout and optional native GPUI rendering, built on [RaTeX](https://crates.io/crates/ratex-layout) and embedded KaTeX fonts.
+
+> **Note:** Extracted from [Flowie](https://github.com/wesleyel/flowie). `mathglyph` is an unofficial community crate, not affiliated with the KaTeX, RaTeX, or Zed / GPUI teams.
+
+## Highlights
+
+- **Pure vector & GPU glyph-atlas rendering** — zero intermediate raster bitmaps and no WebView. Standard KaTeX glyphs render through GPUI's native glyph atlas, rules draw as quads, and radicals/delimiters draw as vector paths.
+- **Headless by default (`default = []`)** — works on native, `wasm32-unknown-unknown`, and mobile FFI targets with zero GPU or windowing dependencies. Exposes cached `MathLayout` display lists, embedded KaTeX TTF bytes, and `ttf-parser` glyph outlines.
+- **Optional GPUI renderer (`features = ["gpui"]`)** — targets `gpui-pre = "0.3.14"` and provides `load_fonts`, `math(...)` (`MathElement`), and low-level `paint(...)`.
+- **Automatic outline fallback for `'m'`-less math fonts** — GPUI's text system skips fonts without an `'m'` glyph (such as `KaTeX_AMS` and `KaTeX_Size1`–`KaTeX_Size4`); `mathglyph` automatically extracts and caches their vector contours via `ttf-parser` so blackboard bold (`\mathbb{R}`), large operators, and stretchy delimiters render reliably.
+- **Bounded global caching** — formula layouts and extracted glyph outlines are cached behind bounded maps with zero-allocation hits.
+
+## Installation
+
+Headless layout and glyph-outline extraction only:
+
+```toml
+[dependencies]
+mathglyph = "0.1"
+```
+
+With native GPUI rendering (`gpui-pre = "0.3.14"`):
+
+```toml
+[dependencies]
+mathglyph = { version = "0.1", features = ["gpui"] }
+```
+
+## Usage
+
+### Headless layout & outlines
+
+```rust
+use mathglyph::{katex_glyph_outline, layout, DisplayItem};
+
+let laid = layout(r"\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}", true)?;
+println!("size = {}x{} em (baseline at {} em)", laid.width, laid.total_height(), laid.height);
+
+for item in laid.items() {
+    if let DisplayItem::GlyphPath { font, char_code, .. } = item {
+        let _outline = katex_glyph_outline(font, *char_code);
+    }
+}
+# Ok::<(), String>(())
+```
+
+### GPUI rendering (`features = ["gpui"]`)
+
+Call `mathglyph::load_fonts(cx)` once at startup, then mount formulas with `mathglyph::math` or draw pre-laid formulas with `mathglyph::paint`:
+
+```rust
+use gpui::{div, prelude::*, px, App, Context, Window};
+use mathglyph::{load_fonts, math};
+
+struct FormulaView;
+
+impl Render for FormulaView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(math(r"e^{i\pi} + 1 = 0", false).font_size(px(18.)))
+            .child(math(r"\sum_{n=1}^{\infty}\frac{1}{n^2} = \frac{\pi^2}{6}", true).font_size(px(22.)))
+    }
+}
+
+fn init(cx: &App) {
+    load_fonts(cx);
+}
+```
+
+Run the interactive example:
+
+```bash
+cargo run -p mathglyph --features gpui --example math_demo
+```
+
+## License
+
+Dual-licensed under either of:
+
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+at your option.

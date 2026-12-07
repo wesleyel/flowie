@@ -330,7 +330,7 @@ pub fn start_flowie(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Pr
         let mut reg = CommandRegistry::new();
         register_builtins(&mut reg);
         install_commands(reg, cx);
-        flowie_math::load_fonts(cx);
+        mathglyph::load_fonts(cx);
         KeymapEngine::install(&config, host_platform.as_ref(), cx);
 
         let shell =

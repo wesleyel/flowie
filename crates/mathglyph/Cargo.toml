@@ -1,0 +1,39 @@
+[package]
+name = "mathglyph"
+version = "0.1.0"
+authors = ["Wesley Yang"]
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish = true
+description = "Vector KaTeX math layout and native GPUI rendering built on RaTeX (extracted from https://github.com/wesleyel/flowie)"
+readme = "README.md"
+homepage = "https://flowie.org"
+repository = "https://github.com/wesleyel/flowie"
+keywords = ["gpui", "latex", "katex", "math", "ratex"]
+categories = ["gui", "rendering", "science"]
+
+[features]
+default = []
+gpui = ["dep:gpui"]
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, optional = true }
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-types = "0.1.16"
+ratex-katex-fonts = "0.1.16"
+ttf-parser = "0.25"
+
+[[example]]
+name = "math_demo"
+required-features = ["gpui"]
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

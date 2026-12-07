@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use flowie_core::markup::{self, Kind};
 use flowie_core::search::find_highlights;
-use flowie_math::MathLayout;
 use gpui::{Font, FontStyle, FontWeight, Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle};
+use mathglyph::MathLayout;
 
 use crate::ui::theme::Theme;
 
@@ -223,7 +223,7 @@ impl Folding {
                 if src.trim().is_empty() {
                     continue;
                 }
-                match (mode, flowie_math::layout(src, *display)) {
+                match (mode, mathglyph::layout(src, *display)) {
                     (_, Ok(laid)) => {
                         f.math_layouts.push((span.range.start, laid));
                         f.hidden.push(span.range.clone());

@@ -21,7 +21,7 @@ screenshots = []
 gpui.workspace = true
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 flowie-doc = { path = "../flowie-doc", default-features = false }
-flowie-math.workspace = true
+mathglyph = { workspace = true, features = ["gpui"] }
 flowie-sync.workspace = true
 unicode-segmentation = "1"
 serde = { version = "1", features = ["derive"] }

@@ -9,10 +9,12 @@ use crate::{
 };
 
 /// Register the embedded KaTeX fonts with GPUI. Call once at startup.
+///
+/// Requires the `gpui` feature.
 pub fn load_fonts(cx: &App) {
     let fonts = FONT_FILES.iter().filter_map(|name| font_bytes(name)).collect::<Vec<_>>();
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        eprintln!("flowie-math: failed to load KaTeX fonts: {err}");
+        eprintln!("mathglyph: failed to load KaTeX fonts: {err}");
     }
 }
 
@@ -104,8 +106,9 @@ fn tint(c: &Color, fallback: Hsla) -> Hsla {
     }
 }
 
-/// Paint `layout` with its top-left at `origin`, at `font_size` px per em.
-/// Must be called during an element's paint phase.
+/// Paint `layout` with its top-left at `origin`, at `font_size` px per `em`.
+///
+/// Must be called during an element's paint phase. Requires the `gpui` feature.
 pub fn paint(layout: &MathLayout, origin: Point<Pixels>, font_size: Pixels, color: Hsla, window: &mut Window) {
     let fs = f32::from(font_size);
     let at = |x: f64, y: f64| point(origin.x + px(x as f32 * fs), origin.y + px(y as f32 * fs));

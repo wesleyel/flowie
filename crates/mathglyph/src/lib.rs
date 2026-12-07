@@ -1,7 +1,31 @@
-//! KaTeX-compatible math for Flowie: RaTeX lays formulas out and extracts KaTeX
-//! glyph vector outlines; with the `gpui` feature enabled, GPUI paints them
-//! natively (KaTeX glyphs through the GPU glyph atlas, rules as quads, radicals
-//! and big delimiters as paths). Layouts and outlines are cached.
+//! Vector KaTeX-compatible math layout and optional native GPUI rendering built on
+//! [RaTeX](https://crates.io/crates/ratex-layout).
+//!
+//! By default (`default = []`), `mathglyph` builds in **headless mode** with no GPU or windowing
+//! dependencies (suitable for `wasm32-unknown-unknown`, iOS/Android FFI, servers, and custom
+//! renderers):
+//!
+//! - [`layout`] parses and lays out LaTeX formulas into cached [`MathLayout`] display lists in `em`
+//!   units.
+//! - [`FONT_FILES`] and [`font_bytes`] expose the embedded KaTeX TrueType fonts.
+//! - [`katex_glyph_outline`] extracts and caches vector glyph contours via `ttf-parser`.
+//! - [`katex_has_m_glyph`] checks whether an embedded KaTeX face contains an `'m'` glyph.
+//!
+//! Enabling the optional `gpui` feature adds native GPUI rendering without intermediate bitmaps or
+//! a WebView: standard KaTeX glyphs go through GPUI's GPU glyph atlas, rules draw as quads,
+//! radicals/delimiters draw as paths, and `'m'`-less math symbol fonts (`KaTeX_AMS`,
+//! `KaTeX_Size1`–`KaTeX_Size4`) automatically fall back to cached `ttf-parser` vector outlines.
+//!
+//! # Examples
+//!
+//! Lay out a formula in headless mode and inspect its metrics and display items:
+//!
+//! ```
+//! let laid = mathglyph::layout(r"\frac{a}{b} + \sqrt{x^2 + y^2}", false).unwrap();
+//! assert!(laid.width > 0.0);
+//! assert!(laid.total_height() > 0.0);
+//! assert!(!laid.items().is_empty());
+//! ```
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -10,6 +34,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use ratex_types::MathStyle;
 pub use ratex_types::{Color, DisplayItem, PathCommand};
 
+/// Embedded KaTeX TrueType font filenames bundled with this crate.
 pub const FONT_FILES: &[&str] = &[
     "KaTeX_AMS-Regular.ttf",
     "KaTeX_Caligraphic-Bold.ttf",
@@ -38,21 +63,27 @@ pub fn font_bytes(name: &str) -> Option<Cow<'static, [u8]>> {
     ratex_katex_fonts::ttf_bytes(name)
 }
 
-/// A laid-out formula in em units (multiply by font size for pixels).
-/// Origin is top-left; the baseline sits at `height`.
+/// A laid-out formula in `em` units (multiply by font size for pixels).
+///
+/// The coordinate origin is at the top-left corner and the baseline sits at `height`.
 #[derive(Debug)]
 pub struct MathLayout {
+    /// Total advance width of the formula in `em`.
     pub width: f32,
+    /// Ascent above the baseline in `em`.
     pub height: f32,
+    /// Descent below the baseline in `em`.
     pub depth: f32,
     items: Vec<DisplayItem>,
 }
 
 impl MathLayout {
+    /// Total vertical height (`height + depth`) in `em`.
     pub fn total_height(&self) -> f32 {
         self.height + self.depth
     }
 
+    /// Vector display items (glyphs, lines, rectangles, and paths) positioned in `em`.
     pub fn items(&self) -> &[DisplayItem] {
         &self.items
     }
@@ -126,7 +157,18 @@ pub(crate) fn insert_bounded<K: Eq + std::hash::Hash, V>(cache: &mut HashMap<K, 
     cache.insert(key, value);
 }
 
-/// Parse and lay out `source` (without `$` delimiters). Cached; zero-allocation on cache hit.
+/// Parse and lay out LaTeX `source` (without `$` delimiters).
+///
+/// Results are cached in a bounded global cache with zero-allocation lookups on cache hits.
+/// Pass `display = true` for display-style math (`$$...$$`) or `false` for inline math (`$...$`).
+///
+/// # Examples
+///
+/// ```
+/// let inline = mathglyph::layout(r"\sum_{i=1}^n i", false).unwrap();
+/// let display = mathglyph::layout(r"\sum_{i=1}^n i", true).unwrap();
+/// assert!(display.total_height() > inline.total_height());
+/// ```
 pub fn layout(source: &str, display: bool) -> Result<Arc<MathLayout>, String> {
     let lookup = (source, display);
     if let Some(hit) = lock_unpoisoned(layout_cache()).get(&lookup as &dyn LayoutLookup) {
@@ -247,14 +289,31 @@ impl ttf_parser::OutlineBuilder for OutlineSink {
     }
 }
 
-/// Whether `font` is an embedded KaTeX face containing an `'m'` glyph
-/// (GPUI's text system skips fonts that lack `'m'`).
+/// Whether `font` is an embedded KaTeX face containing an `'m'` glyph.
+///
+/// GPUI's text system skips fonts that lack an `'m'` glyph (such as `AMS-Regular` and
+/// `Size1-Regular` through `Size4-Regular`), so the GPUI renderer uses this check to fall back
+/// to [`katex_glyph_outline`].
+///
+/// # Examples
+///
+/// ```
+/// assert!(mathglyph::katex_has_m_glyph("Main-Regular"));
+/// assert!(!mathglyph::katex_has_m_glyph("AMS-Regular"));
+/// ```
 pub fn katex_has_m_glyph(font: &str) -> bool {
     katex_face(font).is_some_and(|face| face.glyph_index('m').is_some())
 }
 
 /// Extract and cache the vector outline for `char_code` in an embedded KaTeX font
-/// (in em units, y pointing down, origin on the baseline).
+/// (in `em` units, `y` pointing down, origin on the baseline).
+///
+/// # Examples
+///
+/// ```
+/// let outline = mathglyph::katex_glyph_outline("AMS-Regular", 'R' as u32).unwrap();
+/// assert!(!outline.is_empty());
+/// ```
 pub fn katex_glyph_outline(font: &str, char_code: u32) -> Option<Arc<Vec<PathCommand>>> {
     let lookup = (font, char_code);
     if let Some(hit) = lock_unpoisoned(outline_cache()).get(&lookup as &dyn GlyphLookup) {
@@ -283,7 +342,7 @@ mod element;
 #[cfg(feature = "gpui")]
 mod gpui_support;
 #[cfg(feature = "gpui")]
-pub use element::{math, MathElement};
+pub use element::{math, MathElement, MathState};
 #[cfg(feature = "gpui")]
 pub use gpui_support::{load_fonts, paint};
 

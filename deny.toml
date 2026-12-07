@@ -23,7 +23,7 @@ wildcards = "allow"
 # Crate boundaries: only the listed crates may depend
 # on these *directly*. A crate that reaches one through another workspace crate isn't caught here.
 deny = [
-    { crate = "gpui-pre", wrappers = ["flowie-app", "flowie-ui", "flowie-services", "flowie-math", "gpui-pre-platform", "gpui-pre-web", "gpui-pre-wgpu", "gpui-pre-macos", "gpui-pre-apple", "gpui-pre-windows", "gpui-pre-linux"], reason = "the UI stays out of the model crates" },
+    { crate = "gpui-pre", wrappers = ["flowie-app", "flowie-ui", "flowie-services", "mathglyph", "gpui-pre-platform", "gpui-pre-web", "gpui-pre-wgpu", "gpui-pre-macos", "gpui-pre-apple", "gpui-pre-windows", "gpui-pre-linux"], reason = "the UI stays out of the model crates" },
     { crate = "gpui-pre-web", wrappers = ["flowie-app", "gpui-pre-platform"], reason = "the UI stays out of the model crates" },
     # flowie-ffi: a dev-dependency only, to forge a too-new database in a test.
     { crate = "rusqlite", wrappers = ["flowie-core", "flowie-server", "flowie-ffi"], reason = "SQL lives in flowie-core's store and the sync server" },
@@ -39,7 +39,7 @@ unmaintained = "workspace"
 ignore = [
     # chrono: only Local::now() and date arithmetic; no maintained drop-in yet. Revisit with jiff.
     { id = "RUSTSEC-2026-0543", reason = "no maintained replacement yet; dates only, no parsing of untrusted input" },
-    # ttf-parser: flowie-math reads glyph metrics from the bundled math font only, and GPUI's
+    # ttf-parser: mathglyph reads glyph metrics from the bundled math font only, and GPUI's
     # usvg/fontdb use it too, so it goes when they move.
     { id = "RUSTSEC-2026-0192", reason = "parses only the bundled font; shared with GPUI's tree" },
 ]

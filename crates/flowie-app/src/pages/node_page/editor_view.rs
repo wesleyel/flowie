@@ -4,11 +4,11 @@ use std::ops::Range;
 
 use flowie_core::{markup, BlockKind, NodeId, SearchRole};
 use flowie_doc::utf16::{from_utf16, to_utf16};
-use flowie_math::math;
 use gpui::{
     canvas, div, fill, point, prelude::*, px, AnyElement, App, Bounds, ClipboardItem, Context, EntityInputHandler, FontWeight, Hsla,
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, TextRun, UTF16Selection, Window,
 };
+use mathglyph::math;
 
 use crate::pages::{note_metrics, row_metrics_with, PageEvent};
 use crate::platform;
@@ -207,7 +207,7 @@ impl NodePage {
                 source: gpui::SharedString,
                 display: bool,
                 raw_range: Range<usize>,
-                laid: Result<std::sync::Arc<flowie_math::MathLayout>, String>,
+                laid: Result<std::sync::Arc<mathglyph::MathLayout>, String>,
             },
         }
         let resolved: Vec<ResolvedPiece> = pieces
@@ -217,7 +217,7 @@ impl NodePage {
                 Piece::Math { source, display, raw_range, layout } => {
                     let laid = match layout {
                         Some(l) => Ok(l),
-                        None => flowie_math::layout(&source, display),
+                        None => mathglyph::layout(&source, display),
                     };
                     ResolvedPiece::Math { source, display, raw_range, laid }
                 }

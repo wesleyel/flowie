@@ -91,6 +91,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_HOOK: ${{ secrets.FLOWIE_SITE_DEPLOY_HOOK }}
+          DISPATCH_TOKEN: ${{ secrets.FLOWIE_SITE_DISPATCH_TOKEN }}
+          FLOWIE_SITE_REPO: ${{ vars.FLOWIE_SITE_REPO || format('{0}/flowie-site', github.repository_owner) }}
         run: |
           tar -czf "${RUNNER_TEMP}/flowie-web-dist.tar.gz" -C web/dist .
           if ! gh release view web-preview >/dev/null 2>&1; then
@@ -103,6 +105,9 @@ jobs:
           fi
           if [ -n "$DEPLOY_HOOK" ]; then
             curl -fsSL -X POST "$DEPLOY_HOOK" >/dev/null
+          fi
+          if [ -n "$DISPATCH_TOKEN" ]; then
+            GH_TOKEN="$DISPATCH_TOKEN" gh api "repos/${FLOWIE_SITE_REPO}/dispatches" -f event_type=upstream-updated >/dev/null
           fi
       - name: Generate legacy wesleyel.github.io/flowie redirects
         if: github.ref == 'refs/heads/main'

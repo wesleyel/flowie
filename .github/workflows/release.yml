@@ -272,10 +272,18 @@ jobs:
           fi
           gh release view "$GITHUB_REF_NAME" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
       - name: Trigger flowie.org rebuild on Cloudflare Pages
-        if: env.DEPLOY_HOOK != ''
+        if: env.DEPLOY_HOOK != '' || env.DISPATCH_TOKEN != ''
         env:
           DEPLOY_HOOK: ${{ secrets.FLOWIE_SITE_DEPLOY_HOOK }}
-        run: curl -fsSL -X POST "$DEPLOY_HOOK" >/dev/null
+          DISPATCH_TOKEN: ${{ secrets.FLOWIE_SITE_DISPATCH_TOKEN }}
+          FLOWIE_SITE_REPO: ${{ vars.FLOWIE_SITE_REPO || format('{0}/flowie-site', github.repository_owner) }}
+        run: |
+          if [ -n "$DEPLOY_HOOK" ]; then
+            curl -fsSL -X POST "$DEPLOY_HOOK" >/dev/null
+          fi
+          if [ -n "$DISPATCH_TOKEN" ]; then
+            GH_TOKEN="$DISPATCH_TOKEN" gh api "repos/${FLOWIE_SITE_REPO}/dispatches" -f event_type=upstream-updated >/dev/null
+          fi
 
   homebrew:
     name: Update Homebrew for the newest release

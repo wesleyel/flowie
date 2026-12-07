@@ -137,7 +137,7 @@ x 拆分并发布可复用基础 crate 到 crates.io（mathglyph、scrollmap、m
     2026-12-07 Why: 重型文档 CRDT（automerge/loro）对结构化节点应用过重，而自研分布式移动树（并发成环破环、删后复生 Revival、父节点挂起 Waiting）与字段级 HLC 同步是通用难点。Keypoint: 抽取 flowie-core/hlc.rs + tree 拓扑语义与 flowie-sync 无 IO 状态机（Engine/RecordStore/base 比较与 lost_text 冲突留档），将 Node/NodeId/BlockKind 等 Flowie 业务字段泛型化为 Payload；保持 wasm32 与 no-default-features 兼容，Flowie 通过适配器映射本地 schema。
 - 打磨桌面端与 iOS 视觉细节并扩充深浅色及护眼主题 +ui @now @added(2026-12-07)
   2026-12-07 针对桌面端与 iOS 全面视觉审查发现，收敛跨端设计令牌、修复截断与对齐破损，并扩充差异化深浅色及护眼主题。
-  - 扩充桌面端深浅色与护眼主题，修复底层控件配色、同心圆角与行内胶囊 @added(2026-12-07)
-  - 修复桌面端大纲页标题层级、左边缘对齐、图片卡片、侧边栏与行内查询排版 @added(2026-12-07)
-  - 修复桌面端设置页宽度坍缩、滚动留白、文本省略号、日历状态与二级页顶栏 @added(2026-12-07)
+  x 扩充桌面端深浅色与护眼主题，修复底层控件配色、同心圆角与行内胶囊 @added(2026-12-07) @done(2026-12-07)
+  x 修复桌面端大纲页标题层级、左边缘对齐、图片卡片、侧边栏与行内查询排版 @added(2026-12-07) @done(2026-12-07)
+  x 修复桌面端设置页宽度坍缩、滚动留白、文本省略号、日历状态与二级页顶栏 @added(2026-12-07) @done(2026-12-07)
   - 扩充 iOS 深浅色与护眼主题，修复安全区裁切、补全遮挡、大纲基线、键盘栏与 SVG 渲染 @added(2026-12-07)

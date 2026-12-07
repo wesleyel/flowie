@@ -378,13 +378,14 @@
         "offline_detail": "{error}. Edits are kept here and sent when the server can be reached."
       },
       "icloud": {
-        "hint": "Through the iCloud account this Mac is signed in to, with Flowie on your iPhone and other Macs that use the same account.",
+        "hint": "Through the iCloud account this Mac is signed in to, with Flowie on your iPhone, iPad, and other Macs that use the same account.",
+        "open_store": "View on the App Store",
         "status": {
           "checking": "Checking your iCloud account…",
           "no_account": "Not signed in to iCloud. Sign in under System Settings → Apple Account, and sync starts by itself.",
           "restricted": "iCloud is restricted on this Mac (Screen Time or a device profile).",
           "temporarily": "iCloud is temporarily unavailable. Flowie tries again by itself.",
-          "not_entitled": "iCloud is unavailable in this build. Only the Mac App Store version of Flowie can sync through iCloud; this one can sync with your own server.",
+          "not_entitled": "iCloud is unavailable in this build. Only the App Store version of Flowie (for Mac, iPhone, and iPad) can sync through iCloud; this one can sync with your own server.",
           "unsupported": "iCloud sync needs macOS 14 or later.",
           "failed": "Couldn’t check your iCloud account: {error}",
           "offline": "Can’t reach iCloud",

@@ -22,7 +22,10 @@ fn access_text(access: &Access) -> String {
 }
 
 fn unavailable_status(access: &Access) -> SyncStatus {
-    SyncStatus::new("cloud-off", SyncTone::Problem, t!("settings.sync.icloud.status.unavailable"), Some(access_text(access)))
+    let mut status =
+        SyncStatus::new("cloud-off", SyncTone::Problem, t!("settings.sync.icloud.status.unavailable"), Some(access_text(access)));
+    status.needs_app_store = matches!(access, Access::NotEntitled);
+    status
 }
 
 enum DesktopDriver {

@@ -345,13 +345,14 @@
         "offline_detail": "{error}。修改会先保存在本机，连上服务器后再发送。"
       },
       "icloud": {
-        "hint": "通过这台 Mac 登录的 iCloud 账户，与同一账户下 iPhone 和其他 Mac 上的 Flowie 同步。",
+        "hint": "通过这台 Mac 登录的 iCloud 账户，与同一账户下 iPhone、iPad 和其他 Mac 上的 Flowie 同步。",
+        "open_store": "在 App Store 查看",
         "status": {
           "checking": "正在检查你的 iCloud 账户…",
           "no_account": "未登录 iCloud。在「系统设置 → Apple 账户」里登录后，同步会自动开始。",
           "restricted": "这台 Mac 上的 iCloud 受到限制（屏幕使用时间或描述文件）。",
           "temporarily": "iCloud 暂时不可用，Flowie 会自动重试。",
-          "not_entitled": "此版本无法使用 iCloud。只有 Mac App Store 版的 Flowie 能通过 iCloud 同步；这个版本可以与你自己的服务器同步。",
+          "not_entitled": "此版本无法使用 iCloud。只有 App Store 版的 Flowie（Mac、iPhone 与 iPad 通用）能通过 iCloud 同步；这个版本可以连接你自己的服务器同步。",
           "unsupported": "iCloud 同步需要 macOS 14 或更高版本。",
           "failed": "无法检查你的 iCloud 账户：{error}",
           "offline": "连不上 iCloud",

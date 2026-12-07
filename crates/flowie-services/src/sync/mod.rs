@@ -39,11 +39,12 @@ pub struct SyncStatus {
     pub title: String,
     pub detail: Option<String>,
     pub time: Option<String>,
+    pub needs_app_store: bool,
 }
 
 impl SyncStatus {
     pub fn new(icon: &'static str, tone: SyncTone, title: impl Into<String>, detail: Option<String>) -> Self {
-        SyncStatus { icon, tone, title: title.into(), detail, time: None }
+        SyncStatus { icon, tone, title: title.into(), detail, time: None, needs_app_store: false }
     }
 }
 

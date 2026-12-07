@@ -80,9 +80,10 @@ impl SettingsPage {
         self.tab_body("sync", cx, groups)
     }
 
-    fn render_sync_status(&self, sync_cfg: &crate::config::SyncConfig, cx: &gpui::App) -> AnyElement {
+    fn render_sync_status(&mut self, sync_cfg: &crate::config::SyncConfig, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let status = self.session.read(cx).sync_status(sync_cfg);
+        let needs_store = status.needs_app_store;
         let color = match status.tone {
             SyncTone::Idle => theme.colors.muted,
             SyncTone::Active => theme.colors.accent,
@@ -119,6 +120,14 @@ impl SettingsPage {
                     )
                     .when_some(status.detail, |d, detail| {
                         d.child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(detail))
+                    })
+                    .when(needs_store, |d| {
+                        d.child(
+                            div().pt_1p5().child(
+                                Button::secondary("open-app-store", t!("settings.sync.icloud.open_store"))
+                                    .on_click(cx.listener(|_, _, _, cx| platform::host(cx).open_url(platform::APP_STORE_URL, cx))),
+                            ),
+                        )
                     }),
             )
             .into_any_element()

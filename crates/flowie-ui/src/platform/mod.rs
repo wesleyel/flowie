@@ -136,6 +136,8 @@ impl PlatformError {
 /// clipboard, external URLs, and platform metadata. Zero dependency on `Page` or `Outline`.
 /// Flowie's source repository (Help menu, Settings → About).
 pub const REPOSITORY_URL: &str = "https://github.com/wesleyel/flowie";
+/// App Store Universal Purchase listing for Mac, iPhone, and iPad.
+pub const APP_STORE_URL: &str = "https://apps.apple.com/app/id6835913837";
 
 pub trait PlatformHost: 'static {
     fn capabilities(&self) -> &PlatformCapabilities;

@@ -9,9 +9,9 @@
 </p>
 
 <p align="center">
-  <a href="https://wesleyel.github.io/flowie/"><img src="https://img.shields.io/badge/website-flowie-3557e6" alt="Website"></a>
-  <a href="https://wesleyel.github.io/flowie/app/"><img src="https://img.shields.io/badge/web%20app-try%20now-0EA5E9" alt="Browser Preview"></a>
-  <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-guide%20%26%20dev-0b7285" alt="Documentation"></a>
+  <a href="https://flowie.org/"><img src="https://img.shields.io/badge/website-flowie.org-3557e6" alt="Website"></a>
+  <a href="https://flowie.org/app/"><img src="https://img.shields.io/badge/web%20app-try%20now-0EA5E9" alt="Browser Preview"></a>
+  <a href="https://flowie.org/docs/"><img src="https://img.shields.io/badge/docs-EN%20%26%20%E4%B8%AD%E6%96%87-0b7285" alt="Documentation"></a>
   <a href="https://github.com/wesleyel/flowie/actions/workflows/ci.yml"><img src="https://github.com/wesleyel/flowie/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/wesleyel/flowie/pkgs/container/flowie-server"><img src="https://img.shields.io/badge/ghcr.io-flowie--server-2496ED?logo=docker&logoColor=white" alt="Docker Image on GHCR"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
@@ -21,10 +21,11 @@
 <p align="center">
   <b>English</b> ·
   <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="https://wesleyel.github.io/flowie/">Website</a> ·
-  <a href="https://wesleyel.github.io/flowie/app/">Browser Preview</a> ·
-  <a href="https://wesleyel.github.io/flowie/download.html">Downloads</a> ·
-  <a href="docs/README.md">Docs</a> ·
+  <a href="https://flowie.org/">Website</a> ·
+  <a href="https://flowie.org/app/">Browser Preview</a> ·
+  <a href="https://flowie.org/download/">Downloads</a> ·
+  <a href="https://flowie.org/docs/">Docs</a> ·
+  <a href="https://flowie.org/changelog/">Changelog</a> ·
   <a href="https://github.com/wesleyel/flowie/discussions">Discussions</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -50,18 +51,7 @@ It requires no account, no hosted cloud, and no tracking — and when you want m
 | **Self-hosted sync** | Sync devices through your own `flowie-server` via [Docker (GHCR)](https://github.com/wesleyel/flowie/pkgs/container/flowie-server), with field-by-field offline merging. |
 | **Keyboard and AI ready** | Every action has a customizable shortcut (including mouse side buttons) and a built-in [MCP](https://modelcontextprotocol.io) server. |
 
-## Start here
-
-| I want to… | Start with |
-|---|---|
-| Try in the browser | Open the [Browser Preview](https://wesleyel.github.io/flowie/app/) — runs locally in OPFS, works offline as a PWA. |
-| Install the desktop app | Get [macOS, Windows, or Linux builds](https://wesleyel.github.io/flowie/download.html) from GitHub Releases or Homebrew. |
-| Self-host sync with Docker | Pull `ghcr.io/wesleyel/flowie-server` and follow the [Sync & Self-Hosting guide](docs/guide/sync.md). |
-| Learn shortcuts and syntax | Read [Using Flowie](docs/guide/usage.md) for keybindings, markup, search filters, and import/export. |
-| Connect an AI assistant | Follow the [MCP setup guide](docs/guide/mcp.md) to expose your outline to Claude or other MCP clients. |
-| Build or contribute | Read [Building from Source](docs/dev/building.md), [Workspace Layout](docs/dev/workspace.md), and [`CONTRIBUTING.md`](CONTRIBUTING.md). |
-
-### Quick install & run
+## Quick install & run
 
 - **macOS (Homebrew)**:
 
@@ -69,7 +59,7 @@ It requires no account, no hosted cloud, and no tracking — and when you want m
 brew install --cask wesleyel/tap/flowie
 ```
 
-- **Windows 10/11 (x64 preview) & Linux (x86_64 preview)**: download the portable zip, AppImage, or `.tar.gz` from [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest) or the [Downloads page](https://wesleyel.github.io/flowie/download.html).
+- **Windows 10/11 (x64 preview) & Linux (x86_64 preview)**: download the portable zip, AppImage, or `.tar.gz` from [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest) or the [Downloads page](https://flowie.org/download/).
 - **Self-hosted sync server (Docker / GHCR)**:
 
 ```bash
@@ -105,9 +95,9 @@ Flowie draws only the rows on screen and computes every other row's height from 
 ## What you can do
 
 - **Write and organize.** Zoom in and out of any bullet with smooth animations; indent, collapse, drag, and multi-select bullets; switch between headings, to-dos, numbered lists, quotes, code blocks, and plain text via shortcuts or `/`; write notes, add images with captions, and undo everything.
-- **Render math natively.** Type inline `$…$` and display `$$…$$` LaTeX rendered directly with RaTeX and KaTeX fonts, with a live preview while editing.
-- **Connect ideas.** Link to any bullet with `[[` (with hover previews and backlinks), mirror bullets live across branches, autocomplete `#tags` and `@mentions`, and navigate daily journal pages with a calendar.
-- **Find anything.** Press `⌘P` to jump to any bullet, starred page, or saved search — or create a new page. Filter by phrases, tags, people, to-dos, headings, notes, dates, and `changed:Nd`.
+- **Render math natively.** Type inline `$…$` and display `$$…$$` LaTeX rendered directly with RaTeX and KaTeX fonts, folding raw LaTeX away unless the cursor touches the formula.
+- **Connect ideas.** Link to any bullet with `[[` (with hover previews and backlinks), mirror bullets live across branches, autocomplete `#tags` and `@mentions`, insert `/` templates, and navigate daily journal pages with a calendar.
+- **Find anything.** Press `⌘K` to jump to any bullet, starred page, or saved search — or press `⌘⇧K` for the Command Palette. Filter by phrases, tags, people, to-dos, headings, notes, dates, and `changed:Nd`, or embed live `{{query …}}` views.
 - **Keep and share your notes.** Import OPML, Markdown, and plain text (including Workflowy exports); export Markdown, OPML (preserving links and mirrors), or `.flowie` share packages with three-way merge; recover deleted items from the 30-day Trash.
 - **Work your way.** Rebind every shortcut (including mouse side buttons), switch light/dark themes and accent colors, switch between English and 简体中文, and follow the built-in tutorial.
 - **Collaborate with AI assistants.** Enable the built-in [MCP](https://modelcontextprotocol.io) server in **Settings → Agent** so assistants can read or make live, undoable edits to your outline.
@@ -120,7 +110,7 @@ Flowie draws only the rows on screen and computes every other row's height from 
     <img src="assets/showcase/01-writing.gif" width="820" alt="Writing and reorganizing bullets in Flowie">
   </p>
   <p align="center">
-    <b>Native math &amp; vector SVG</b> — live LaTeX equation preview, captioned SVG charts, and lightbox preview<br>
+    <b>Native math &amp; vector SVG</b> — live LaTeX equation rendering, captioned SVG charts, and lightbox preview<br>
     <img src="assets/showcase/02-math-media.gif" width="820" alt="Live LaTeX math and crisp vector SVG charts in Flowie">
   </p>
   <p align="center">
@@ -128,7 +118,7 @@ Flowie draws only the rows on screen and computes every other row's height from 
     <img src="assets/showcase/03-connected.gif" width="820" alt="Hover previews, backlinks, and live mirrors in Flowie">
   </p>
   <p align="center">
-    <b>Journal, search &amp; instant jump</b> — monthly calendar, structured filters, saved searches, and <code>⌘P</code><br>
+    <b>Journal, search &amp; instant jump</b> — monthly calendar, structured filters, saved searches, and <code>⌘K</code><br>
     <img src="assets/showcase/04-time-search.gif" width="820" alt="Journal calendar, structured search, and Quick Jump in Flowie">
   </p>
   <p align="center">
@@ -141,18 +131,11 @@ Flowie draws only the rows on screen and computes every other row's height from 
   </p>
 </details>
 
-## Docs and contributing
-
-- [Documentation hub](docs/README.md): user guides (shortcuts and syntax, sync and self-hosting, MCP) and developer guides (building, workspace layout, releases, versioning, translations).
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): checks to run before a pull request, changelog rules, and contribution licensing.
-- Questions and ideas: [GitHub Discussions](https://github.com/wesleyel/flowie/discussions) · Bugs: [GitHub Issues](https://github.com/wesleyel/flowie/issues) · Security: [`SECURITY.md`](SECURITY.md)
-- [Changelog](CHANGELOG.md) · [Privacy Policy](https://wesleyel.github.io/flowie/privacy.html) · [Terms of Use](https://wesleyel.github.io/flowie/terms.html) · [`llms.txt`](https://wesleyel.github.io/flowie/llms.txt)
-
 ## Credits and license
 
 Flowie builds on [GPUI](https://gpui.rs), [RaTeX](https://github.com/erweixin/RaTeX), KaTeX fonts, and [Lucide](https://lucide.dev) icons.
 
-Thanks to the [LINUX DO](https://linux.do) community for feedback and support.
+Thanks to the [LINUX DO](https://linux.do) community for feedback and support. Security reports: [`SECURITY.md`](SECURITY.md).
 
 © 2026 Wesley Yang. Flowie is licensed under the [GNU General Public License v3.0 or later](LICENSE); the app bundle lists every third-party license.
 

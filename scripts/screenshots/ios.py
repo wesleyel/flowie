@@ -28,8 +28,9 @@ language, its status bar is fixed at 9:41 with full bars, and the appearance is 
 Saves captures in appstore/fastlane/ios/screenshots-source/<locale>/ and frames them with the
 headlines in ios_artwork.py for screenshots/<locale>/iPhone-NN-name.png (1320×2868,
 iPhone 6.9") and iPad-NN-name.png (2752×2064, iPad 13" landscape). `fastlane ios screenshots`
-uploads the framed set. The raw home shot also goes to website/images/iphone-01-home-<locale>.jpg
-(600×1304) and ipad-01-home-<locale>.jpg (1200×900). Dates follow today.
+uploads the framed set. When ../flowie-site/public/images (or $FLOWIE_WEBSITE_DIR) exists, the
+raw home shot also goes to iphone-01-home-<locale>.jpg (600×1304) and ipad-01-home-<locale>.jpg
+(1200×900). Dates follow today.
 """
 
 import argparse
@@ -57,7 +58,7 @@ APP = DERIVED / "Build" / "Products" / "Debug-iphonesimulator" / "Flowie.app"
 LISTING = ROOT / "appstore" / "fastlane" / "ios"
 SOURCES = LISTING / "screenshots-source"
 OUT = LISTING / "screenshots"
-WEBSITE = ROOT / "website" / "images"  # the home shot, for the home page's device stage
+WEBSITE = Path(os.environ.get("FLOWIE_WEBSITE_DIR", ROOT.parent / "flowie-site" / "public" / "images"))
 WEB_WIDTH = {"iphone": 600, "ipad": 1200}
 BUNDLE_ID = "flowie.spokey.cn"
 GROUP = "group.flowie.spokey.cn"
@@ -336,12 +337,12 @@ def take(kind, locale, outline, today, shots):
                     sys.exit(f"{path} is {captured.size}, App Store Connect wants {expected}")
             candidate.replace(path)
         print(f"[{_job.name}] {path.relative_to(ROOT)} ({frames} frames, {time.monotonic() - began:.1f} s)", flush=True)
-        if shot[1] == "home":
+        if shot[1] == "home" and WEBSITE.is_dir():
             web = WEBSITE / f"{kind}-{shot[0]}-{shot[1]}-{locale}.jpg"
             image = Image.open(path).convert("RGB")
             width = WEB_WIDTH[kind]
             image.resize((width, round(image.height * width / image.width)), Image.Resampling.LANCZOS).save(web, quality=82)
-            print(f"[{_job.name}] {web.relative_to(ROOT)}", flush=True)
+            print(f"[{_job.name}] {web}", flush=True)
     subprocess.run(["xcrun", "simctl", "terminate", udid, BUNDLE_ID], capture_output=True)
     run("xcrun", "simctl", "shutdown", udid)
     print(f"[{_job.name}] done in {time.monotonic() - start:.0f} s", flush=True)

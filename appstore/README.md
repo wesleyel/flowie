@@ -84,8 +84,8 @@ cp ~/Library/Application\ Support/Flowie/flowie.sqlite* ~/Library/Application\ S
 ## Screenshots
 
 Ten shots per language, in two steps. `scripts/screenshots/macos.py` retakes the app captures
-from the current code: 2400×1500 PNGs in `fastlane/macos/screenshots-source/<locale>/` and the
-website's 1600×1000 JPEGs in `website/images/`. It builds Flowie with the `screenshots`
+from the current code: 2400×1500 PNGs in `fastlane/macos/screenshots-source/<locale>/` and (when
+`../flowie-site/public/images/` or `FLOWIE_WEBSITE_DIR` exists) the website's 1600×1000 JPEGs. It builds Flowie with the `screenshots`
 feature (into `target/screenshots`), runs it on a throwaway database with a 1200×750
 window, fills it with demo pages through the agent socket and captures each state with
 `screencapture`. The demo text and the list of shots are at the top of the script.
@@ -121,7 +121,7 @@ scripts/screenshots/ios.py --frame-only
 The first command takes fresh captures in the Simulator, updates the website’s four unframed
 Home images and frames the store set. The second reads the saved captures. Both accept
 `--device`, `--locale` and `--only`. Edit the headlines in `scripts/screenshots/ios_artwork.py`.
-The upload directory is `fastlane/ios/screenshots/<locale>/`. [Simulator setup](../docs/dev/building.md#ios-in-development)
+The upload directory is `fastlane/ios/screenshots/<locale>/`. [Simulator setup](https://flowie.org/dev/building/#ios-simulator)
 
 ## iOS submission checklist
 
@@ -134,9 +134,9 @@ The upload directory is `fastlane/ios/screenshots/<locale>/`. [Simulator setup](
 ## Releasing with fastlane
 
 App: **Flowie Outliner** (Apple ID 6835913837, bundle id `flowie.spokey.cn`,
-SKU `flowie-mac`). Marketing, support, privacy and terms pages are the GitHub Pages
-site https://wesleyel.github.io/flowie/ (source in `website/`, deployed by
-`.github/workflows/pages.yml`): `/`, `/#support`, `/privacy.html`, `/terms.html`.
+SKU `flowie-mac`). Marketing, support, privacy and terms pages live on
+https://flowie.org/ (source in `wesleyel/flowie-site`, deployed on Cloudflare Pages):
+`/`, `/#support`, `/privacy/`, `/terms/`.
 
 Authentication is an App Store Connect API key, set in `appstore/fastlane/.env`
 (git-ignored):

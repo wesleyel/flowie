@@ -10,7 +10,7 @@ cargo clippy --workspace --all-targets --locked
 cargo test --workspace --locked
 ```
 
-CI runs these on macOS, Windows and Linux with warnings as errors, plus the other checks in [Building from Source](docs/dev/building.md#local-checks) and `cargo deny check` (`deny.toml`).
+CI runs these on macOS, Windows and Linux with warnings as errors, plus the other checks in [Building from Source](https://flowie.org/dev/building/#local-ci-checks) and `cargo deny check` (`deny.toml`).
 
 - One topic per pull request.
 - Add user-visible changes under `[Unreleased]` in `CHANGELOG.md` and, in Chinese, `CHANGELOG.zh-CN.md` (新增/变更/修复); say so in the PR if you can't write Chinese.

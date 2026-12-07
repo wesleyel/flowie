@@ -31,7 +31,7 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 - `pages/`: the outline page (`node_page/`), Settings, Trash, What's New.
 - `services/` *(flowie-services)*: `DocumentSession` (transactions, undo), file IO, sync runtime.
 - `commands/`: command execution primitives (`CommandRegistry`), static user action metadata (`ActionId` / `ACTIONS`), and keymap, menu, `/` slash, and palette projections.
-- `agent/`: the MCP server ([AI Assistants](../guide/mcp.md)); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
+- `agent/`: the MCP server (<https://flowie.org/guide/mcp/>); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
 - `overlays/`, `share/`: floating overlays and modals, `.flowie` import/export.
 - `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations. Themes, fonts and sizes are described in [UI Framework](ui-framework.md).
 
@@ -65,5 +65,5 @@ Per-target code sits behind one `#[cfg]` at module level: the parent declares `#
 - `web/`: Vite shell that runs `flowie-app` on a `<canvas>` via `gpui_web`, with an OPFS storage worker, a PWA service worker and Playwright tests.
 - `scripts/`: build, packaging, benchmark, screenshot and check scripts (`ci/`, `release/`, `apple/`, `bench/`, `screenshots/`, `assets/`).
 - `appstore/`: App Store metadata and packaging config.
-- `website/`: the GitHub Pages site.
 - `wiki/`: local clone of the todo wiki, never committed ([Todo Wiki](wiki.md)).
+- `../flowie-site/` *(companion repo)*: the Astro + Starlight website and bilingual documentation at <https://flowie.org>.

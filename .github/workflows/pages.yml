@@ -1,14 +1,13 @@
-name: Website
+name: Web App & Site Sync
 
-# Builds website/ with Jekyll and the browser preview (web/dist -> /app/), and publishes both
-# to GitHub Pages: https://wesleyel.github.io/flowie/ and https://wesleyel.github.io/flowie/app/
-# (home page, privacy policy, terms of use and the hosted browser app — the App Store listing
-# and the app's Help menu link to /flowie/, /flowie/privacy.html, /flowie/terms.html and
-# /flowie/#support).
+# 1. Builds the WebAssembly browser preview (web/dist) on pull requests and main pushes.
+# 2. On main, publishes flowie-web-dist.tar.gz to the rolling `web-preview` GitHub prerelease
+#    (consumed by wesleyel/flowie-site for https://flowie.org/app/), deploys lightweight
+#    redirects at https://wesleyel.github.io/flowie/* for older installed clients, and triggers
+#    Cloudflare Pages (`FLOWIE_SITE_DEPLOY_HOOK`) to rebuild flowie.org.
 on:
   pull_request:
     paths:
-      - 'website/**'
       - 'web/**'
       - 'scripts/release/build-web.sh'
       - 'assets/icon.png'
@@ -29,7 +28,8 @@ on:
   push:
     branches: [main]
     paths:
-      - 'website/**'
+      - 'CHANGELOG.md'
+      - 'CHANGELOG.zh-CN.md'
       - 'web/**'
       - 'scripts/release/build-web.sh'
       - 'assets/icon.png'
@@ -57,10 +57,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Build and deploy are separate jobs: deploy-pages lists the run's artifacts, and right after
-  # an upload in the same job that list can still be empty ("No artifacts named github-pages").
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: ${{ github.ref == 'refs/heads/main' && 'write' || 'read' }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install
@@ -86,50 +86,55 @@ jobs:
           echo "${RUNNER_TEMP}/binaryen/bin" >> "$GITHUB_PATH"
       - name: Build browser app
         run: sh scripts/release/build-web.sh
-      - name: Build with Jekyll
-        uses: actions/jekyll-build-pages@v1
-        with:
-          source: ./website
-          destination: ./_site
-      - name: Add browser app at /app/
+      - name: Publish rolling web-preview archive and trigger flowie.org rebuild
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOOK: ${{ secrets.FLOWIE_SITE_DEPLOY_HOOK }}
         run: |
-          sudo chown -R "$USER:$USER" ./_site
-          cp -R web/dist ./_site/app
-      - name: Check links and images in the built site
-        # Every href/src on this site must resolve to a file in _site: /flowie/... and
-        # https://wesleyel.github.io/flowie/... map to _site/..., a trailing / to index.html,
-        # and a #fragment must match an id in the target page.
+          tar -czf "${RUNNER_TEMP}/flowie-web-dist.tar.gz" -C web/dist .
+          if ! gh release view web-preview >/dev/null 2>&1; then
+            gh release create web-preview "${RUNNER_TEMP}/flowie-web-dist.tar.gz" \
+              --prerelease --latest=false \
+              --title "Browser Preview Bundle (rolling)" \
+              --notes "Prebuilt web/dist bundle consumed by https://flowie.org/app/."
+          else
+            gh release upload web-preview "${RUNNER_TEMP}/flowie-web-dist.tar.gz" --clobber
+          fi
+          if [ -n "$DEPLOY_HOOK" ]; then
+            curl -fsSL -X POST "$DEPLOY_HOOK" >/dev/null
+          fi
+      - name: Generate legacy wesleyel.github.io/flowie redirects
+        if: github.ref == 'refs/heads/main'
         run: |
-          cd _site
-          rc=0
-          while IFS= read -r f; do
-            dir=$(dirname "$f")
-            while IFS= read -r ref; do
-              case "$ref" in
-                https://wesleyel.github.io/flowie/*) path="./${ref#https://wesleyel.github.io/flowie/}" ;;
-                /flowie/*) path="./${ref#/flowie/}" ;;
-                /flowie) path="./" ;;
-                http:*|https:*|mailto:*|//*) continue ;;
-                /*) echo "$f: $ref is missing the /flowie base path"; rc=1; continue ;;
-                \#*) path="$f$ref" ;;
-                *) path="$dir/$ref" ;;
-              esac
-              frag=""
-              case "$path" in *\#*) frag="${path#*#}"; path="${path%%#*}" ;; esac
-              path="${path%%\?*}"
-              case "$path" in */|.) path="${path%/}/index.html" ;; esac
-              if [ ! -f "$path" ]; then
-                echo "$f: $ref -> missing $path"; rc=1
-              elif [ -n "$frag" ] && ! grep -q "id=\"$frag\"" "$path"; then
-                echo "$f: $ref -> no id=\"$frag\" in $path"; rc=1
-              fi
-            done < <(grep -oE '(href|src)="[^"]*"' "$f" | sed -E 's/^(href|src)="//; s/"$//' | sort -u)
-          done < <(find . -name '*.html' | sort)
-          exit $rc
+          mkdir -p _redirect/app
+          emit_redirect() {
+            local file="$1" target="$2"
+            cat > "$file" <<EOF
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <title>Redirecting to flowie.org…</title>
+            <link rel="canonical" href="${target}">
+            <meta http-equiv="refresh" content="0; url=${target}">
+            <script>location.replace("${target}" + location.search + location.hash);</script>
+          </head>
+          <body><p>Redirecting to <a href="${target}">${target}</a>…</p></body>
+          </html>
+          EOF
+          }
+          emit_redirect _redirect/index.html        "https://flowie.org/"
+          emit_redirect _redirect/download.html     "https://flowie.org/download/"
+          emit_redirect _redirect/privacy.html      "https://flowie.org/privacy/"
+          emit_redirect _redirect/terms.html        "https://flowie.org/terms/"
+          emit_redirect _redirect/alternatives.html "https://flowie.org/alternatives/"
+          emit_redirect _redirect/app/index.html    "https://flowie.org/app/"
+          emit_redirect _redirect/404.html          "https://flowie.org/"
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main'
         with:
-          path: ./_site
+          path: ./_redirect
 
   deploy:
     needs: build

@@ -55,7 +55,7 @@ def place_device(canvas: Image.Image, capture: Image.Image, phone: bool) -> None
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, screen_w - 1, screen_h - 1), radius - bezel, fill=255)
     canvas.paste(screen, (x + bezel, y + bezel), mask)
     if phone:
-        # simctl omits the physical Dynamic Island. Same safe-area proportions as website/style.css.
+        # simctl omits the physical Dynamic Island. Same safe-area proportions as the website device stage.
         iw, ih = round(screen_w * 0.286), round(screen_w * 0.084)
         left, top = (canvas.width - iw) // 2, y + bezel + round(screen_w * 0.025)
         draw.rounded_rectangle((left, top, left + iw - 1, top + ih - 1), ih // 2, fill="#050506")

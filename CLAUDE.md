@@ -9,7 +9,8 @@ candidates use `X.Y.Z-rc.N` tags.
 
 See [docs/dev/workspace.md](docs/dev/workspace.md) for the crate breakdown (`crates/*`), desktop module
 layout (`crates/flowie-app/src/`), Apple (`apple/`) and browser (`web/`) layers, `third_party/`,
-and the edit/commit/render data flow.
+and the edit/commit/render data flow. The public website and bilingual documentation (<https://flowie.org>)
+live in the companion `flowie-site` repository (`../flowie-site` when cloned locally).
 
 ## Commands
 
@@ -26,8 +27,8 @@ scripts/setup-wiki.sh                           # bootstrap local wiki/ clone (t
 ```
 
 Debug env vars: `FLOWIE_DB`, `FLOWIE_THEME`, `FLOWIE_WINDOW_SIZE`, `FLOWIE_SHOT_*` (screenshots).
-See [docs/dev/building.md](docs/dev/building.md) for platform prerequisites, data paths, and local checks,
-and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publishing, and release pipelines.
+See <https://flowie.org/dev/building/> for platform toolchains and [docs/dev/releases.md](docs/dev/releases.md)
+for packaging, Docker GHCR publishing, and release pipelines.
 
 ## Rules
 
@@ -46,12 +47,12 @@ and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publ
 - **Database compatibility**: follow [docs/dev/versioning.md](docs/dev/versioning.md) — keep `BASELINE = 5`,
   never edit released `formats/v*.sql` snapshots or earlier migrations, use column-preserving upserts
   (`ON CONFLICT … DO UPDATE`), and pass `scripts/ci/check-formats.sh`.
-- **UI text & tutorial**: route strings through `t!(…)`, validate `en.json` and `zh-CN.json` with
-  `cargo test -p flowie-ui -p flowie-app i18n`, and add new features to `crates/flowie-app/tutorial/<locale>.md`
-  (see [docs/dev/translations.md](docs/dev/translations.md)).
-- **Docs scope**: `README.md`, `README.zh-CN.md`, `website/`, `llms.txt`, and App Store copy cover
-  core features only (never add UX polish there). Area-specific docs live in `docs/`; fix wording
-  that a change makes wrong.
+- **UI text & tutorial**: route strings through `t!(…)` (`crates/flowie-ui/locales/{en,zh-CN}.json`; for iOS,
+  `apple/FlowieApp/Resources/Localizable.xcstrings` formatted via `swift scripts/apple/format-xcstrings.swift`),
+  validate with `cargo test -p flowie-ui -p flowie-app i18n`, and add new features to `crates/flowie-app/tutorial/<locale>.md`.
+- **Docs scope**: `README.md`, `README.zh-CN.md`, and App Store copy cover core features only (never add UX
+  polish there). Internal architecture specs live in `docs/dev/`; public bilingual user and build guides live in
+  `flowie-site` (<https://flowie.org/docs/>). Fix wording that a change makes wrong.
 - **Feature requests**: clarify the requirement and record it in `todo.txt` via `to`
   ([docs/dev/wiki.md](docs/dev/wiki.md)); do not implement it unless asked.
 - **Architecture**: keep a feature's state, actions, and rendering together, and avoid GPUI
@@ -66,15 +67,13 @@ messages.
 
 ## Docs
 
-- [docs/README.md](docs/README.md) — documentation index
-- [docs/guide/usage.md](docs/guide/usage.md) — user guide: shortcuts, import/export, search, markup, data paths
-- [docs/guide/sync.md](docs/guide/sync.md) — self-hosted sync server (`flowie-server` / Docker GHCR), browser storage and sync, iCloud
-- [docs/guide/mcp.md](docs/guide/mcp.md) — MCP server tools and stability guarantees
+- [docs/README.md](docs/README.md) — internal maintainer docs index
 - [docs/dev/workspace.md](docs/dev/workspace.md) — workspace crates, desktop modules, Apple/web layers, data flow
-- [docs/dev/building.md](docs/dev/building.md) — platform toolchains, building, running, local checks
-- [docs/dev/releases.md](docs/dev/releases.md) — desktop releases, Docker GHCR image, website deployment, App Store packaging
+- [docs/dev/outline-navigation.md](docs/dev/outline-navigation.md) — navigation history, zoom-out positioning, off-screen caret
+- [docs/dev/ui-framework.md](docs/dev/ui-framework.md) — design tokens, themes, fonts, sizes
+- [docs/dev/releases.md](docs/dev/releases.md) — desktop releases, Docker GHCR image, crates.io libraries, `flowie.org` sync, App Store packaging
 - [docs/dev/icloud.md](docs/dev/icloud.md) — CloudKit schema, image `Blob` records, schema deployment
 - [docs/dev/versioning.md](docs/dev/versioning.md) — SemVer, SQLite migrations, package/wire/MCP compatibility
-- [docs/dev/translations.md](docs/dev/translations.md) — UI localization and translation checks
 - [docs/dev/wiki.md](docs/dev/wiki.md) — todo wiki setup (`scripts/setup-wiki.sh`), `to` workflow, conventions
 - [CONTRIBUTING.md](CONTRIBUTING.md) — contributor workflow and licensing
+- <https://flowie.org/docs/> (`../flowie-site`) — bilingual user guides, cheat sheets, Docker sync, MCP, and source build docs

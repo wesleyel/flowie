@@ -14,9 +14,12 @@
 - Pushes to `main` that touch the server or its crates: the `main` tag.
 - `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X` and `latest`. `vX.Y.Z-rc.N`: only `X.Y.Z-rc.N`.
 
-## Website and browser app
+## Website and browser app (`flowie.org`)
 
-`.github/workflows/pages.yml` builds `website/` and `web/` on pull requests and deploys them from `main` to <https://wesleyel.github.io/flowie/> and <https://wesleyel.github.io/flowie/app/>.
+The public website and bilingual documentation live in `wesleyel/flowie-site` and deploy on Cloudflare Pages at <https://flowie.org/> (browser preview at <https://flowie.org/app/>).
+
+- `.github/workflows/pages.yml` builds `web/dist`, uploads `flowie-web-dist.tar.gz` to the rolling `web-preview` GitHub prerelease on `main`, deploys lightweight `wesleyel.github.io/flowie/*` → `https://flowie.org/*` redirects, and triggers `FLOWIE_SITE_DEPLOY_HOOK` (when configured) so Cloudflare Pages rebuilds `flowie.org`.
+- `.github/workflows/release.yml` also triggers `FLOWIE_SITE_DEPLOY_HOOK` after publishing a desktop release so `/download/` and `/changelog/` refresh automatically.
 
 ## Crates.io libraries
 

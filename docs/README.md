@@ -1,25 +1,15 @@
-# Flowie Documentation
+# Flowie Internal Maintainer Docs
 
-Documentation is organized into **User Guides** (using Flowie, syncing, and MCP) and **Developer Guides** (workspace architecture, building from source, releases, and contributing).
+Bilingual user guides, keyboard & search cheat sheets, Docker sync instructions, MCP setup, and public source-build & contribution guides live on **<https://flowie.org/docs/>** (中文：**[flowie.org/zh-cn/docs/](https://flowie.org/zh-cn/docs/)**, maintained in the companion `flowie-site` repository).
 
-## User Guides
-
-| Guide | Covers |
-|---|---|
-| [Using Flowie](guide/usage.md) | Tutorial, keyboard shortcuts, inline markup, search syntax, import/export, Trash, and where local data lives |
-| [Sync & Self-Hosting](guide/sync.md) | Self-hosted sync with Docker (`ghcr.io/wesleyel/flowie-server`) or `flowie-server`, the browser preview and its storage, and iCloud |
-| [AI Assistants (MCP)](guide/mcp.md) | Built-in MCP server setup, available tools, undo behavior, and tool stability guarantees |
-
-## Developer & Maintainer Guides
+The files in `docs/dev/` document internal architecture, storage invariants, and release runbooks for maintainers and coding agents:
 
 | Guide | Covers |
 |---|---|
 | [Workspace Layout](dev/workspace.md) | Rust crates, desktop app modules, Apple (`apple/`) and browser (`web/`) layers, and data flow |
 | [Outline Navigation](dev/outline-navigation.md) | Accepted behavior for history, zooming out, and an off-screen editing caret |
 | [UI Framework](dev/ui-framework.md) | Design tokens, themes and theme files, fonts and sizes, and how components use them |
-| [Building from Source](dev/building.md) | Platform toolchains, building and running macOS / Windows / Linux / iOS / Web, and local CI checks |
-| [Releases & Packaging](dev/releases.md) | Desktop releases (`release.yml`), Docker GHCR publishing (`docker.yml`), GitHub Pages, and App Store packaging |
+| [Releases & Packaging](dev/releases.md) | Desktop releases (`release.yml`), Docker GHCR publishing (`docker.yml`), crates.io libraries (`crates.yml`), `web-preview` & `flowie.org` sync, and App Store packaging |
 | [iCloud Sync Internals](dev/icloud.md) | CloudKit container, record types, image files, and deploying schema changes |
 | [Versioning & Compatibility](dev/versioning.md) | SemVer rules, SQLite format migrations and backups, share packages, sync wire protocol, and MCP compatibility |
-| [Translating Flowie](dev/translations.md) | Desktop JSON locales, iOS string catalogs, and translation checks |
 | [Todo Wiki](dev/wiki.md) | The maintainer's todo list: local `wiki/` clone (`scripts/setup-wiki.sh`) and the `to` task CLI |

@@ -1,6 +1,6 @@
 # iCloud Sync Internals (CloudKit)
 
-For maintainers: what Flowie keeps in CloudKit and how images travel. For turning iCloud sync on, see [Sync & Self-Hosting](../guide/sync.md#icloud-app-store-editions-coming-soon). The engine is `flowie-doc`'s `NativeSync`, driven by `CKSyncEngine` from `apple/FlowieKit/Sources/FlowieCloudKit` (on the Mac through `crates/flowie-cloudkit`, on iOS through `flowie-ffi`).
+For maintainers: what Flowie keeps in CloudKit and how images travel. For turning iCloud sync on, see [Sync & Self-Hosting](https://flowie.org/guide/sync/#icloud-app-store-editions). The engine is `flowie-doc`'s `NativeSync`, driven by `CKSyncEngine` from `apple/FlowieKit/Sources/FlowieCloudKit` (on the Mac through `crates/flowie-cloudkit`, on iOS through `flowie-ffi`).
 
 ## Schema
 

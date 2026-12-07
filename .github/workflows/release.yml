@@ -271,6 +271,11 @@ jobs:
               --notes-file "$RUNNER_TEMP/notes.md" "$latest_flag"
           fi
           gh release view "$GITHUB_REF_NAME" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+      - name: Trigger flowie.org rebuild on Cloudflare Pages
+        if: env.DEPLOY_HOOK != ''
+        env:
+          DEPLOY_HOOK: ${{ secrets.FLOWIE_SITE_DEPLOY_HOOK }}
+        run: curl -fsSL -X POST "$DEPLOY_HOOK" >/dev/null
 
   homebrew:
     name: Update Homebrew for the newest release

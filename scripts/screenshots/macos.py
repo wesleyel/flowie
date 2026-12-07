@@ -15,7 +15,7 @@ agent socket, puts the window into each state with the `shot.*` methods
 Writes
     appstore/fastlane/macos/screenshots-source/<locale>/NN-name.png   2400×1500 captures (10 per locale);
         scripts/screenshots/macos_frame.py frames them as screenshots/<locale>/, 2880×1800
-    website/images/NN-name-<locale>.jpg                  1600×1000 (website)
+    ../flowie-site/public/images/NN-name-<locale>.jpg  1600×1000 (website, or $FLOWIE_WEBSITE_DIR)
 
 Needs a Retina display (2× scale) and Screen Recording permission for the app
 running this script (System Settings → Privacy & Security → Screen Recording).
@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = ROOT / "target" / "screenshots"
 BINARY = TARGET / "release" / "flowie"
 APPSTORE = ROOT / "appstore" / "fastlane" / "macos" / "screenshots-source"  # framed by macos_frame.py
-WEBSITE = ROOT / "website" / "images"
+WEBSITE = Path(os.environ.get("FLOWIE_WEBSITE_DIR", ROOT.parent / "flowie-site" / "public" / "images"))
 WINDOW = (1200, 750)  # points with the title bar; 2400×1500 pixels on a Retina display (16:10)
 TITLEBAR = 32  # points; FLOWIE_WINDOW_SIZE is the content size
 IDLE_TIMEOUT = 10  # seconds to wait for animations (zoom, flashes, popups, overlay scrollbars)
@@ -580,9 +580,10 @@ def run_session(locale, dark, shots, keep):
             w, h = image_size(png)
             if (w, h) != (WINDOW[0] * 2, WINDOW[1] * 2):
                 raise RuntimeError(f"{png.name} is {w}×{h}; expected {WINDOW[0] * 2}×{WINDOW[1] * 2} on a Retina display")
-            jpg = WEBSITE / f"{name}-{locale}.jpg"
-            subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "82", "-Z", "1600", str(png),
-                            "--out", str(jpg)], check=True, capture_output=True)
+            if WEBSITE.is_dir():
+                jpg = WEBSITE / f"{name}-{locale}.jpg"
+                subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "82", "-Z", "1600", str(png),
+                                "--out", str(jpg)], check=True, capture_output=True)
             if name not in WEBSITE_ONLY:
                 shutil.copyfile(png, APPSTORE / locale / png.name)
             print(f"{locale}  {name}")

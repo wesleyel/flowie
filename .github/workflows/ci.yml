@@ -78,7 +78,17 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Run flowie-wasm tests under Node
         run: sh scripts/ci/wasm-check.sh
-      - uses: taiki-e/install-action@wasm-opt
+      - name: Install wasm-opt
+        run: |
+          version="version_134.a"
+          archive="binaryen-${version}-x86_64-linux.tar.gz"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/WebAssembly/binaryen/releases/download/${version}/${archive}"
+          echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/binaryen"
+          tar -xzf "${RUNNER_TEMP}/${archive}" --strip-components=1 -C "${RUNNER_TEMP}/binaryen"
+          rm -f "${RUNNER_TEMP}/${archive}"
+          echo "${RUNNER_TEMP}/binaryen/bin" >> "$GITHUB_PATH"
       # flowie-wasm into web/pkg, then the page's type check and Vite build into web/dist
       - run: sh scripts/release/build-web.sh
       - name: Build flowie-server for end-to-end tests

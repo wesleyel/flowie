@@ -1,0 +1,26 @@
+[package]
+name = "midrank"
+version = "0.1.0"
+authors = ["Wesley Yang"]
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish = true
+description = "Concurrent-safe base-62 fractional indexing keys with ASCII byte-order sorting (extracted from https://github.com/wesleyel/flowie)"
+readme = "README.md"
+homepage = "https://flowie.org"
+repository = "https://github.com/wesleyel/flowie"
+keywords = ["fractional-indexing", "lexorank", "crdt", "order", "base62"]
+categories = ["algorithms", "data-structures"]
+
+[dependencies]
+uuid = { version = "1", default-features = false, features = ["v4"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+uuid = { version = "1", default-features = false, features = ["v4", "js"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

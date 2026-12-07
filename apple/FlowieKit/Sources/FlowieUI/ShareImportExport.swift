@@ -132,6 +132,7 @@ public struct ExportSheet: View {
                             Text(NSLocalizedString("Entire Outline", comment: "Export whole outline option")).tag(true)
                         }
                         .pickerStyle(.segmented)
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     }
                 }
 
@@ -151,15 +152,20 @@ public struct ExportSheet: View {
                                 }
                             }
                         }
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     }
                 }
 
                 if selectedKind.value == .package {
                     Section(NSLocalizedString("Package Options", comment: "Flowie package export options")) {
                         Toggle(NSLocalizedString("Include completion state", comment: "Package export toggle"), isOn: $includeCompletion.value)
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
                         Toggle(NSLocalizedString("Include notes", comment: "Package export toggle"), isOn: $includeNotes.value)
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
                         Toggle(NSLocalizedString("Include images", comment: "Package export toggle"), isOn: $includeImages.value)
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
                         TextField(NSLocalizedString("Author name (optional)", comment: "Package export author field"), text: $authorName)
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     }
                 }
 
@@ -168,6 +174,7 @@ public struct ExportSheet: View {
                         Text(error)
                             .font(.footnote)
                             .foregroundStyle(Color(uiColor: FlowieTheme.danger))
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     }
                 }
 
@@ -179,8 +186,11 @@ public struct ExportSheet: View {
                             .frame(maxWidth: .infinity, alignment: .center)
                             .fontWeight(.semibold)
                     }
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
             .navigationTitle(NSLocalizedString("Export / Share", comment: "Title of the Export sheet"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -198,6 +208,8 @@ public struct ExportSheet: View {
             }
         }
         .tint(Color(uiColor: FlowieTheme.accent))
+        .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
+        .presentationBackground(Color(uiColor: FlowieTheme.bg))
     }
 }
 
@@ -338,6 +350,7 @@ public struct PackageImportSheet: View {
                         .foregroundStyle(Color(uiColor: FlowieTheme.muted))
                     }
                     .padding(.vertical, 4)
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
 
                 if let update = activeUpdate {
@@ -345,6 +358,7 @@ public struct PackageImportSheet: View {
                         Text(updateSummary(update))
                             .font(.subheadline)
                             .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
 
                         ForEach(update.conflicts, id: \.id) { conflict in
                             VStack(alignment: .leading, spacing: 8) {
@@ -354,6 +368,7 @@ public struct PackageImportSheet: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(String(format: NSLocalizedString("Mine: %@", comment: "Local bullet text in conflict"), conflict.mine))
                                         .font(.footnote)
+                                        .foregroundStyle(Color(uiColor: FlowieTheme.text))
                                         .lineLimit(2)
                                     Text(String(format: NSLocalizedString("Package: %@", comment: "Incoming package bullet text in conflict"), conflict.theirs))
                                         .font(.footnote)
@@ -379,6 +394,7 @@ public struct PackageImportSheet: View {
                                 .pickerStyle(.segmented)
                             }
                             .padding(.vertical, 4)
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
                         }
 
                         Button {
@@ -387,19 +403,23 @@ public struct PackageImportSheet: View {
                             Label(NSLocalizedString("Update Existing", comment: "Apply 3-way package update button"), systemImage: "arrow.triangle.2.circlepath")
                                 .fontWeight(.semibold)
                         }
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     }
 
                     Section(NSLocalizedString("Or Import Separate Copy", comment: "Import package as copy section")) {
                         Toggle(NSLocalizedString("Keep completion state", comment: "Package import option"), isOn: $keepCompletion.value)
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
                         Button {
                             store.importPackage(atPath: item.path, parent: item.targetParent, keepCompletion: keepCompletion.value)
                         } label: {
                             Label(NSLocalizedString("Import as Copy", comment: "Import package with fresh IDs"), systemImage: "plus.square.on.square")
                         }
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     }
                 } else {
                     Section(NSLocalizedString("Import Options", comment: "Package import options section")) {
                         Toggle(NSLocalizedString("Keep completion state", comment: "Package import option"), isOn: $keepCompletion.value)
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
 
                         if let targetParent = item.targetParent {
                             let label = String(
@@ -412,6 +432,7 @@ public struct PackageImportSheet: View {
                                 Label(label, systemImage: "square.and.arrow.down")
                                     .fontWeight(.semibold)
                             }
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
                         }
 
                         Button {
@@ -420,6 +441,7 @@ public struct PackageImportSheet: View {
                             Label(NSLocalizedString("Import to Home", comment: "Import package at top level of Home"), systemImage: "house")
                                 .fontWeight(item.targetParent == nil ? .semibold : .regular)
                         }
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     }
                 }
 
@@ -437,10 +459,13 @@ public struct PackageImportSheet: View {
                                     .lineLimit(2)
                             }
                             .padding(.leading, CGFloat(min(Int(row.depth), 5)) * 14)
+                            .listRowBackground(Color(uiColor: FlowieTheme.surface))
                         }
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
             .navigationTitle(NSLocalizedString("Flowie Package", comment: "Title of the package import sheet"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -452,6 +477,8 @@ public struct PackageImportSheet: View {
             }
         }
         .tint(Color(uiColor: FlowieTheme.accent))
+        .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
+        .presentationBackground(Color(uiColor: FlowieTheme.bg))
     }
 
     private func updateSummary(_ update: PackageUpdatePreview) -> String {

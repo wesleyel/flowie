@@ -224,7 +224,7 @@ struct JumpSheet: View {
             }
         }
         .tint(Color(uiColor: FlowieTheme.accent))
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
         .presentationBackground(Color(uiColor: FlowieTheme.bg))
@@ -308,7 +308,14 @@ struct JumpSheet: View {
         let isCommandMode = text.hasPrefix(">")
         let cmdFilter = isCommandMode ? String(text.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : text
         let pages = isCommandMode ? [] : matchingPages(for: text)
-        let bullets = isCommandMode ? [] : store.search(query.value, limit: 60)
+        let shownPageIDs: Set<String> = {
+            var ids = Set(pages.map(\.id))
+            if matchesToday, let todayID = (try? store.outline.journalDay(date: LaunchMemory.today)) ?? nil {
+                ids.insert(todayID)
+            }
+            return ids
+        }()
+        let bullets = isCommandMode ? [] : store.search(query.value, limit: 60).filter { !shownPageIDs.contains($0.id) }
         let commands = (isCommandMode && cmdFilter.isEmpty) ? availableCommands : matchingCommands(for: cmdFilter)
         let hasPages = !isCommandMode && (matchesHome || matchesToday || !pages.isEmpty)
 
@@ -485,6 +492,12 @@ struct JumpSheet: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(Color(uiColor: FlowieTheme.muted))
             .textCase(nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(Color(uiColor: FlowieTheme.bg))
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color(uiColor: FlowieTheme.bg))
     }
 
     private var bottomSearchBar: some View {
@@ -557,7 +570,7 @@ struct JumpSheet: View {
                 .accessibilityLabel(NSLocalizedString("Close", comment: "Closes the Jump sheet"))
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(
             Color(uiColor: FlowieTheme.bg)

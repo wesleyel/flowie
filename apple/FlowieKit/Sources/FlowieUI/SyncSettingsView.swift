@@ -1,5 +1,8 @@
 import SwiftUI
 import FlowieFFI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Sync with a self-hosted server: its address and this device's token (docs/guide/sync.md).
 public struct SyncSettingsView: View {
@@ -17,7 +20,13 @@ public struct SyncSettingsView: View {
                 TextField("Server", text: $server, prompt: Text("https://sync.example.com"))
                     .textContentType(.URL)
                     .autocorrectionDisabled()
+                    #if canImport(UIKit)
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
+                    #endif
                 SecureField("Device token", text: $token)
+                    #if canImport(UIKit)
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
+                    #endif
             } footer: {
                 Text("Issue a token for this device on the server with flowie-server token add NAME.")
             }
@@ -25,17 +34,33 @@ public struct SyncSettingsView: View {
                 if store.syncStatus == .off {
                     Button("Sync") { store.startSync(server: server, token: token) }
                         .disabled(server.isEmpty || token.isEmpty)
+                        #if canImport(UIKit)
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
+                        #endif
                 } else {
                     Button("Stop Syncing", role: .destructive) {
                         store.stopSync()
                         store.resumeICloud()
                     }
+                    #if canImport(UIKit)
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
+                    #endif
                 }
                 Text(statusText)
                     .font(.footnote)
+                    #if canImport(UIKit)
+                    .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
+                    #else
                     .foregroundStyle(.secondary)
+                    #endif
             }
         }
+        #if canImport(UIKit)
+        .scrollContentBackground(.hidden)
+        .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
+        .tint(Color(uiColor: FlowieTheme.accent))
+        #endif
     }
 
     private var statusText: String {

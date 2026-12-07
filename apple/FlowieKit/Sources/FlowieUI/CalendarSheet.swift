@@ -105,95 +105,99 @@ public struct CalendarPickerSheet: View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
 
         return NavigationStack {
-            VStack(spacing: 16) {
-                HStack {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            displayedMonth.value.step(-1)
-                        }
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Color(uiColor: FlowieTheme.text))
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color(uiColor: FlowieTheme.surface)))
-                            .overlay(Circle().strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1))
-                    }
-                    .accessibilityLabel(NSLocalizedString("Previous Month", comment: "Calendar month navigation button"))
-
-                    Spacer()
-
-                    Button {
-                        let parts = today.split(separator: "-").compactMap { Int($0) }
-                        if parts.count == 3 {
+            ScrollView {
+                VStack(spacing: 16) {
+                    HStack {
+                        Button {
                             withAnimation(.snappy(duration: 0.2)) {
-                                displayedMonth.value = YearMonth(year: parts[0], month: parts[1])
+                                displayedMonth.value.step(-1)
                             }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                                .offset(x: -1)
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(Color(uiColor: FlowieTheme.surface)))
+                                .overlay(Circle().strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1))
                         }
-                    } label: {
-                        Text(monthTitle)
-                            .font(.headline)
-                            .foregroundStyle(Color(uiColor: FlowieTheme.text))
-                    }
-                    .buttonStyle(.plain)
+                        .accessibilityLabel(NSLocalizedString("Previous Month", comment: "Calendar month navigation button"))
 
-                    Spacer()
+                        Spacer()
 
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            displayedMonth.value.step(1)
-                        }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Color(uiColor: FlowieTheme.text))
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color(uiColor: FlowieTheme.surface)))
-                            .overlay(Circle().strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1))
-                    }
-                    .accessibilityLabel(NSLocalizedString("Next Month", comment: "Calendar month navigation button"))
-                }
-                .padding(.horizontal, 4)
-
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { _, name in
-                        Text(name)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color(uiColor: FlowieTheme.muted))
-                            .frame(maxWidth: .infinity)
-                    }
-
-                    ForEach(0..<grid.leading, id: \.self) { _ in
-                        Color.clear.frame(height: 44)
-                    }
-
-                    ForEach(1...grid.days, id: \.self) { day in
-                        let date = formatDay(day)
-                        let isSelected = date == selectedDay
-                        let isToday = date == today
-                        let hasJournal = journalSet.contains(date)
-                        let mentions = datedCounts[date] ?? 0
-                        CalendarDayCell(
-                            day: day,
-                            date: date,
-                            isSelected: isSelected,
-                            isToday: isToday,
-                            hasJournal: hasJournal,
-                            mentions: mentions,
-                            onSelect: {
-                                onSelectDay(date)
-                            },
-                            onSearchMentions: {
-                                onSearchMentions(date)
+                        Button {
+                            let parts = today.split(separator: "-").compactMap { Int($0) }
+                            if parts.count == 3 {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    displayedMonth.value = YearMonth(year: parts[0], month: parts[1])
+                                }
                             }
-                        )
+                        } label: {
+                            Text(monthTitle)
+                                .font(.headline)
+                                .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                        }
+                        .buttonStyle(.plain)
+
+                        Spacer()
+
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                displayedMonth.value.step(1)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                                .offset(x: 1)
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(Color(uiColor: FlowieTheme.surface)))
+                                .overlay(Circle().strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1))
+                        }
+                        .accessibilityLabel(NSLocalizedString("Next Month", comment: "Calendar month navigation button"))
+                    }
+                    .padding(.horizontal, 4)
+
+                    LazyVGrid(columns: columns, spacing: 8) {
+                        ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { _, name in
+                            Text(name)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+                                .frame(maxWidth: .infinity)
+                        }
+
+                        ForEach(0..<grid.leading, id: \.self) { _ in
+                            Color.clear.frame(height: 44)
+                        }
+
+                        ForEach(1...grid.days, id: \.self) { day in
+                            let date = formatDay(day)
+                            let isSelected = date == selectedDay
+                            let isToday = date == today
+                            let hasJournal = journalSet.contains(date)
+                            let mentions = datedCounts[date] ?? 0
+                            CalendarDayCell(
+                                day: day,
+                                date: date,
+                                isSelected: isSelected,
+                                isToday: isToday,
+                                hasJournal: hasJournal,
+                                mentions: mentions,
+                                onSelect: {
+                                    onSelectDay(date)
+                                },
+                                onSearchMentions: {
+                                    onSearchMentions(date)
+                                }
+                            )
+                        }
                     }
                 }
-
-                Spacer(minLength: 0)
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
+            .scrollIndicators(.hidden)
             .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
             .navigationTitle(NSLocalizedString("Choose Date", comment: "Title of the calendar date picker sheet"))
             .navigationBarTitleDisplayMode(.inline)
@@ -212,6 +216,8 @@ public struct CalendarPickerSheet: View {
         .tint(Color(uiColor: FlowieTheme.accent))
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .presentationCornerRadius(FlowieTheme.sheetCornerRadius)
+        .presentationBackground(Color(uiColor: FlowieTheme.bg))
     }
 }
 

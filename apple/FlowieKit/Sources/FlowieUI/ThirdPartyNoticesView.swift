@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Settings → About → Open-Source Notices: the licenses of the open-source components in the
 /// app, which their licenses (MIT, Apache-2.0, BSD, MPL-2.0…) ask to ship with the binary.
@@ -23,6 +26,9 @@ struct ThirdPartyNoticesView: View {
                         ForEach(sections.indices, id: \.self) { i in
                             Text(verbatim: sections[i])
                                 .font(.caption.monospaced())
+                                #if canImport(UIKit)
+                                .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                                #endif
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -35,8 +41,17 @@ struct ThirdPartyNoticesView: View {
                     systemImage: "doc.text",
                     description: Text("The licenses of Flowie’s open-source components are included in App Store builds.")
                 )
+                #if canImport(UIKit)
+                .foregroundStyle(Color(uiColor: FlowieTheme.text), Color(uiColor: FlowieTheme.muted))
+                #endif
             }
         }
+        #if canImport(UIKit)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: FlowieTheme.bg).ignoresSafeArea())
+        .foregroundStyle(Color(uiColor: FlowieTheme.text))
+        .tint(Color(uiColor: FlowieTheme.accent))
+        #endif
         .navigationTitle(NSLocalizedString("Open-Source Notices", comment: "Settings row"))
         #if canImport(UIKit)
         .navigationBarTitleDisplayMode(.inline)

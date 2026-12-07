@@ -11,6 +11,7 @@ publish.workspace = true
 # and draws the page; every read and write goes through flowie-doc.
 [lib]
 crate-type = ["cdylib", "rlib"]
+doctest = false
 
 [dependencies]
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }

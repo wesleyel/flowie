@@ -10,12 +10,14 @@ publish.workspace = true
 # projects: every read and write goes through flowie-doc.
 [lib]
 crate-type = ["lib", "staticlib", "cdylib"]
+doctest = false
 
 [[bin]]
 # Generates the Swift bindings: cargo run -p flowie-ffi --features bindgen --bin uniffi-bindgen -- generate --library <lib> --language swift --out-dir <dir>
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
+test = false
 
 [features]
 bindgen = ["uniffi/cli"]

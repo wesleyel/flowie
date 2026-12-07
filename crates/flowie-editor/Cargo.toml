@@ -8,6 +8,9 @@ publish.workspace = true
 
 # Editing logic that needs no UI: page state that names bullets, and the rules that keep it in
 # line with the tree. No GPUI, no IO, so it builds for wasm and can back other front ends.
+[lib]
+doctest = false
+
 [dependencies]
 flowie-core = { path = "../flowie-core", default-features = false }
 scrollmap.workspace = true

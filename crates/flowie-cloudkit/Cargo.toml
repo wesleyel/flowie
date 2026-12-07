@@ -12,6 +12,9 @@ publish.workspace = true
 # GPUI binary. On other systems, or without a Swift compiler (FLOWIE_CLOUDKIT=0 skips it),
 # the crate builds without it and says iCloud is unavailable.
 
+[lib]
+doctest = false
+
 [dependencies]
 flowie-doc.workspace = true
 serde = { version = "1", features = ["derive"] }

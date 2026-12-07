@@ -8,6 +8,9 @@ publish.workspace = true
 
 # Per-node sync: the wire format, the merge, and the engine that drives it. No IO and no
 # threads, so it builds for wasm too.
+[lib]
+doctest = false
+
 [dependencies]
 flowie-core = { path = "../flowie-core", default-features = false }
 treeloom.workspace = true

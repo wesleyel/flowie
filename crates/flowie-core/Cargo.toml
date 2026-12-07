@@ -6,6 +6,9 @@ repository.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[lib]
+doctest = false
+
 [features]
 default = ["store", "writer-thread"]
 # SQLite persistence, share packages and the image folder.

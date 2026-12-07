@@ -125,3 +125,13 @@ x 精简并对称化跨平台快捷键，优化命令面板对齐并在 / 菜单
 x 统一修饰键显示顺序（⌘/Ctrl 置首），并以结构化 VisualIcon 统一 /、右键、设置与搜索面板图标及颜色圆点 +ui @now @added(2026-12-07) @done(2026-12-07)
   2026-12-07 修饰键固定为 cmd-ctrl-alt-shift-fn 顺序；引入结构化 VisualIcon 与更多 Lucide 图标，修复命令面板颜色空心圆并统一四大面板图标。
 x 重构 commands 三层架构：保留底层 CommandRegistry 原语，引入强类型 ActionId 单一静态表投影快捷键/命令面板/斜杠/图标/菜单，并清理 CommandSpec 冗余字段 +arch @now @added(2026-12-07) @done(2026-12-07)
+- 拆分并发布可复用基础 crate 到 crates.io（mathglyph、scrollmap、midrank、treeloom） +platform @now @added(2026-12-07)
+  2026-12-07 Why: 沉淀 Flowie 中具备独立通用价值的算法与渲染基建，回馈 Rust / GPUI / Local-first 社区，避免内部耦合阻碍复用。Keypoint: 暂定名 mathglyph / scrollmap / midrank / treeloom（2026-12-07 核实 crates.io 均未占用）；拆出的独立库采用 MIT OR Apache-2.0 双许可（flowie-app 维持 GPL-3.0-or-later）；优先留在 Flowie workspace 内通过 path 联合开发与回归测试，同步更新 deny.toml 白名单并确保 wasm32 与 cargo publish --dry-run 通过。
+  - 拆分 mathglyph（原 flowie-math：RaTeX 原生公式布局与 GPUI 渲染） @now @added(2026-12-07)
+    2026-12-07 Why: GPUI 生态缺少不依赖 WebView/图片光栅化的原生数学公式渲染器，且可避开已占用的 ratex-gpui（位图方案）与 ratex-render（官方库）命名冲突。Keypoint: 核心保持无 UI 依赖（MathLayout + ttf-parser 矢量轮廓提取与有界缓存），GPUI 的 MathElement 与无 m 字形字体回退（KaTeX_AMS/Size1-4）置于 optional gpui feature；需声明针对 gpui-pre 版本并避免与 Flowie 本地 gpui-pre-macos/web patch 裂出双版本，发布前检查 docs.rs 无头环境编译与 ratex-* 依赖许可兼容。
+  - 拆分 scrollmap（Fenwick 变高虚拟列表高度引擎与 GPUI 滚动条模型） @now @added(2026-12-07)
+    2026-12-07 Why: GPUI uniform_list 仅支持等高，超长变高列表在估算与拖拽滚动条时易跳动及触发 f32 Pixels 精度损失。Keypoint: 纯数学核心（heights.rs 的 Fenwick 前缀和、find(y)、拖拽 frozen 防抖与 splice 增量更新）零 UI 依赖且兼容 wasm32；剥离 flowie_core::BlockKind 行高估算留在 flowie-editor 适配层；若后续附带 gpui-overlay-scrollbar（scrollbar.rs）需剥离 Theme 耦合改传样式配置。
+  - 拆分 midrank（原 rank.rs：并发安全的 Base-62 Fractional Indexing） @now @added(2026-12-07)
+    2026-12-07 Why: 协同列表与 Local-first 大纲需要支持任意插入且不重排兄弟节点的排序键，现有轻量移植常缺并发防撞设计。Keypoint: 保持 Base-62 ASCII 字典序（与 SQLite BINARY 一致）、正负变长整数前缀控制连续头尾插长度、4 位随机后缀避免离线并发撞 key 与 between 严格不变量；零重依赖、原生支持 wasm32，Flowie 侧可在 flowie-core::rank 保留薄转发与现有 proptest。
+  - 拆分 treeloom（无 IO 字段级 LWW 同步状态机与可移动树 CRDT 引擎） @now @added(2026-12-07)
+    2026-12-07 Why: 重型文档 CRDT（automerge/loro）对结构化节点应用过重，而自研分布式移动树（并发成环破环、删后复生 Revival、父节点挂起 Waiting）与字段级 HLC 同步是通用难点。Keypoint: 抽取 flowie-core/hlc.rs + tree 拓扑语义与 flowie-sync 无 IO 状态机（Engine/RecordStore/base 比较与 lost_text 冲突留档），将 Node/NodeId/BlockKind 等 Flowie 业务字段泛型化为 Payload；保持 wasm32 与 no-default-features 兼容，Flowie 通过适配器映射本地 schema。

@@ -41,5 +41,16 @@ if command -v cargo-about >/dev/null 2>&1; then
     cargo about generate -c appstore/macos/about.toml -m crates/flowie-app/Cargo.toml \
         appstore/macos/about.hbs -o web/public/notices.txt 2>/dev/null || rm -f web/public/notices.txt
 fi
+if [ -f web/public/notices.txt ]; then
+    {
+        printf '\n================================================================================\nLucide icons\n--------------------------------------------------------------------------------\n'
+        cat crates/flowie-ui/assets/icons/LICENSE
+        printf '\n================================================================================\ngpui-macos (control metrics and colors)\n--------------------------------------------------------------------------------\n'
+        cat crates/flowie-ui/src/ui/LICENSE-gpui-macos
+        printf '\n================================================================================\nBuilt-in theme palettes\n--------------------------------------------------------------------------------\n'
+        cat crates/flowie-ui/themes/LICENSE-themes
+        printf '\n'
+    } >> web/public/notices.txt
+fi
 (cd web && npm ci --no-audit --no-fund && node scripts/notices.mjs public/notices.txt && npm run check && npm run build)
 echo "built web/pkg and web/dist"

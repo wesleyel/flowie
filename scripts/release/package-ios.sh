@@ -67,6 +67,13 @@ scripts/apple/build-ios-ffi.sh
 # Generated before tuist so the Resources/** glob picks the file up.
 cargo about generate -c appstore/macos/about.toml -m crates/flowie-ffi/Cargo.toml \
     appstore/macos/about.hbs -o apple/FlowieApp/Resources/ThirdPartyNotices.txt 2>/dev/null
+FONTS_DIR=$(dirname "$(cargo metadata --format-version 1 | python3 -c 'import json,sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"]=="ratex-katex-fonts"))')")/fonts
+{
+    printf '\n================================================================================\nKaTeX fonts (SIL Open Font License 1.1)\n--------------------------------------------------------------------------------\n'
+    cat "$FONTS_DIR/FONT_NOTICE.txt" "$FONTS_DIR/OFL.txt"
+    printf '\n================================================================================\nBuilt-in theme palettes\n--------------------------------------------------------------------------------\n'
+    cat crates/flowie-ui/themes/LICENSE-themes
+} >> apple/FlowieApp/Resources/ThirdPartyNotices.txt
 (cd apple/FlowieApp && tuist generate --no-open)
 rm -rf "$ARCHIVE" "$IPA"
 mkdir -p "$OUT"

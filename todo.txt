@@ -141,3 +141,15 @@ x 打磨桌面端与 iOS 视觉细节并扩充深浅色及护眼主题 +ui @now 
   x 修复桌面端大纲页标题层级、左边缘对齐、图片卡片、侧边栏与行内查询排版 @added(2026-12-07) @done(2026-12-07)
   x 修复桌面端设置页宽度坍缩、滚动留白、文本省略号、日历状态与二级页顶栏 @added(2026-12-07) @done(2026-12-07)
   x 扩充 iOS 深浅色与护眼主题，修复安全区裁切、补全遮挡、大纲基线、键盘栏与 SVG 渲染 @added(2026-12-07) @done(2026-12-07)
+x 独立官网仓库重构（Astro + Starlight 绑定 flowie.org）与主仓文档解耦 +website @now @added(2026-12-07) @done(2026-12-07)
+  2026-12-07 Why: 将官网从简单宣传页升级为低维护、高价值的产品中心（站内双语文档与搜索、自动聚合更新日志与 RSS、社区讨论区），同时剥离主仓 website/ 与公开用户文档以减轻单仓体积与构建耦合。Keypoint: 挂在个人账号 wesleyel 下新建独立官网仓（如 wesleyel/flowie-site），绑定已购入并由 Cloudflare 管理的域名 https://flowie.org；基于 Astro + Starlight 重构（root 英文 / + zh-cn 中文 /zh-cn/），保留历史路径兼容与旧 wesleyel.github.io/flowie/* 301 跳转。
+  x 初始化 Astro + Starlight 双语站点骨架、Pagefind 搜索与 Giscus 社区接入 @now @added(2026-12-07) @done(2026-12-07)
+    2026-12-07 Why: 建立免后端维护的双语文档、全文搜索与文档内问答沉淀基础设施。Keypoint: 配置 root(en) 与 zh-cn 双语路由及 Flowie 浅/深水墨设计令牌；启用内置 Pagefind 中英静态全文搜索（⌘K）；在文档底部接入 wesleyel/flowie 的 GitHub Discussions Giscus 组件（repoId=R_kgDOVysuMQ，Q&A categoryId=DIC_kwDOVysuMc4DLZdw），将中英文同篇文档归一化到同一讨论映射并实时跟随主题深浅色与界面语言。
+  x 迁移并补齐中英双语用户手册、一页速查表与公开编译贡献文档 @now @added(2026-12-07) @done(2026-12-07)
+    2026-12-07 Why: 替代原跳往 GitHub 源码的纯英文 Markdown 外链，为全平台用户与外部贡献者提供闭环双语查阅体验。Keypoint: 迁入并双语化 docs/guide/{usage,sync,mcp}.md 与 tutorial/{en,zh-CN}.md，新增跨平台快捷键与搜索/行内语法一页速查表（Cheat Sheet）；docs/dev/ 仅迁出公开编译与贡献相关内容（building、translations 及 CONTRIBUTING 指南），其余内部架构与维护规范（workspace、outline-navigation、ui-framework、versioning、icloud、releases、wiki）留在 flowie 主仓供维护者与 Agent 参考。
+  x 重构定制落地页、智能下载中心与自动聚合双语更新日志及 RSS @now @added(2026-12-07) @done(2026-12-07)
+    2026-12-07 Why: 零双写复用主仓 CHANGELOG*.md，提升下载稳定性与版更可订阅性。Keypoint: 构建期同步解析 wesleyel/flowie 的 CHANGELOG.md 与 CHANGELOG.zh-CN.md，生成带 #vX.Y.Z 锚点和分类徽章的双语 /changelog 时间线及 /rss.xml、/zh-cn/rss.xml；升级下载页（UA 首屏推荐 + 构建期全版本静态编译归档 + 同步方案对比）；迁移首页（含 #support）、竞品对比、隐私政策、使用条款、llms.txt 并保留 .html 历史路径别名。
+  x 打通跨仓自动同步流水线、/app/ 网页版产物解耦与 Cloudflare/Pages 部署 @now @added(2026-12-07) @done(2026-12-07)
+    2026-12-07 Why: 避免官网仓重复安装 Rust/wasm-opt 编译客户端，确保主仓发版或改日志后官网自动更新。Keypoint: flowie 主仓在 web/ 或相关 crate 更新及发版时产出预编译 flowie-web-dist 归档并通过 Deploy Hook 唤醒官网仓；官网仓构建时同步主仓 CHANGELOG*.md、拉取静态 Releases 归档并解压网页版至 /app/，跑完死链与锚点校验后部署至 https://flowie.org。
+  x 切换 flowie.org 入口并清理 flowie 主仓旧官网、用户文档与各端链接常量 @now @added(2026-12-07) @done(2026-12-07)
+    2026-12-07 Why: 完成单仓减负并保证客户端菜单、服务端跨域与商店元数据指向新域名且不断链。Keypoint: 删除主仓 website/ 与已迁出的 docs/guide/ 及公开编译/翻译文档；主仓 README.md 与 README.zh-CN.md 仅在顶部导航链接至 https://flowie.org 各栏目；同步更新桌面端与 iOS 的 WEBSITE_URL、appstore/fastlane 元数据、release-notes.sh、flowie-server 的 https://flowie.org Origin 白名单及截图脚本的 FLOWIE_WEBSITE_DIR 输出目录，并为旧 wesleyel.github.io/flowie/* 保留 301 重定向过渡。

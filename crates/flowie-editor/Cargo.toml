@@ -10,6 +10,7 @@ publish.workspace = true
 # line with the tree. No GPUI, no IO, so it builds for wasm and can back other front ends.
 [dependencies]
 flowie-core = { path = "../flowie-core", default-features = false }
+scrollmap.workspace = true
 
 [lints]
 workspace = true

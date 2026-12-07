@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/flowie-core", "crates/flowie-doc", "crates/flowie-sync", "crates/flowie-editor", "crates/flowie-server", "crates/flowie-ffi", "crates/flowie-cloudkit", "crates/flowie-wasm", "crates/flowie-ui", "crates/flowie-services", "crates/flowie-app", "crates/flowie-bench-support", "crates/midrank", "crates/mathglyph"]
+members = ["crates/flowie-core", "crates/flowie-doc", "crates/flowie-sync", "crates/flowie-editor", "crates/flowie-server", "crates/flowie-ffi", "crates/flowie-cloudkit", "crates/flowie-wasm", "crates/flowie-ui", "crates/flowie-services", "crates/flowie-app", "crates/flowie-bench-support", "crates/midrank", "crates/mathglyph", "crates/scrollmap"]
 exclude = ["third_party/gpui-pre-macos", "third_party/gpui-pre-web"]
 
 [workspace.package]
@@ -32,6 +32,7 @@ flowie-doc = { path = "crates/flowie-doc" }
 flowie-sync = { path = "crates/flowie-sync" }
 flowie-editor = { path = "crates/flowie-editor" }
 mathglyph = { version = "0.1.0", path = "crates/mathglyph" }
+scrollmap = { version = "0.1.0", path = "crates/scrollmap" }
 midrank = { version = "0.1.0", path = "crates/midrank" }
 
 [profile.release]

@@ -31,6 +31,7 @@ gpui_platform.workspace = true
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 flowie-doc = { path = "../flowie-doc", default-features = false }
 mathglyph = { workspace = true, features = ["gpui"] }
+scrollmap = { workspace = true, features = ["gpui"] }
 flowie-sync.workspace = true
 flowie-editor.workspace = true
 unicode-segmentation = "1"

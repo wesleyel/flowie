@@ -1,0 +1,33 @@
+[package]
+name = "scrollmap"
+version = "0.1.0"
+authors = ["Wesley Yang"]
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish = true
+description = "Fenwick variable-height virtual list map and overlay scrollbar for GPUI (extracted from https://github.com/wesleyel/flowie)"
+readme = "README.md"
+homepage = "https://flowie.org"
+repository = "https://github.com/wesleyel/flowie"
+keywords = ["gpui", "scrollbar", "virtual-list", "fenwick", "ui"]
+categories = ["data-structures", "gui"]
+
+[features]
+default = []
+gpui = ["dep:gpui", "dep:web-time"]
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+web-time = { version = "1", optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

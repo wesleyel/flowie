@@ -7,8 +7,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flowie_core::{markup, BlockKind, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Tree, ROOT};
-use flowie_editor::heights::{wrap_lines, HeightMap, RowKey, ScrollTarget};
+use flowie_editor::heights::RowKey;
 use gpui::{px, App, Context, ListOffset, ListState, Pixels, Window};
+use scrollmap::{wrap_lines, HeightMap};
 
 use crate::config::LineSpacing;
 use crate::pages::{row_metrics_with, INDENT, PAD_X};
@@ -56,33 +57,22 @@ struct Cached {
 }
 
 fn scroll_px(map: &HeightMap, list: &ListState) -> f64 {
-    let top = list.logical_scroll_top();
-    map.scroll_px(top.item_ix, f32::from(top.offset_in_item))
+    scrollmap::gpui::list_scroll_px(map, list)
 }
 
 fn max_scroll(map: &HeightMap, list: &ListState) -> f64 {
-    map.max_scroll(f64::from(list.viewport_bounds().size.height))
+    scrollmap::gpui::list_max_scroll(map, list)
 }
 
 fn scroll_list_to(map: &HeightMap, list: &ListState, top_px: f64) {
-    match map.scroll_target(f64::from(list.viewport_bounds().size.height), top_px) {
-        ScrollTarget::End => list.scroll_to_end(),
-        ScrollTarget::At { item_ix, into } => list.scroll_to(ListOffset { item_ix, offset_in_item: px(into) }),
-    }
+    scrollmap::gpui::scroll_list_to(map, list, top_px);
 }
 
 /// Apply a real pixel delta to the current logical anchor. No absolute coordinate survives
 /// a frame: layout, a scrollbar jump or remeasurement can change the anchor. Returns false
 /// when movement should stop in this direction.
 pub(super) fn scroll_by(map: &HeightMap, list: &ListState, delta: Pixels) -> bool {
-    if map.is_frozen() || list.viewport_bounds().size.height <= Pixels::ZERO {
-        return false;
-    }
-    let max = max_scroll(map, list);
-    // scroll_to_end() uses a past-the-last-item sentinel until layout resolves it.
-    let target = scroll_px(map, list).min(max) + f64::from(delta);
-    scroll_list_to(map, list, target);
-    target > 0. && target < max
+    scrollmap::gpui::scroll_list_by(map, list, delta)
 }
 
 #[derive(Default)]

@@ -499,7 +499,7 @@ fn wheel_scroll_near_bottom_of_large_outline_moves_same_distance_as_top(cx: &mut
     // Simulate zoom-in/zoom-out after initial layout so uniform height hints stay intact.
     list_state.reset_with_uniform_height(300_000, px(60.));
 
-    let mut map = flowie_editor::heights::HeightMap::default();
+    let mut map = scrollmap::HeightMap::default();
     map.reset(vec![60.; 300_000]);
     let top = || {
         let anchor = list_state.logical_scroll_top();

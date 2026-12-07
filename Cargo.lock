@@ -1824,6 +1824,7 @@ dependencies = [
  "js-sys",
  "libc",
  "mathglyph",
+ "scrollmap",
  "serde",
  "serde_json",
  "sqlite-wasm-rs",
@@ -1885,6 +1886,7 @@ name = "flowie-editor"
 version = "1.1.9"
 dependencies = [
  "flowie-core",
+ "scrollmap",
 ]
 
 [[package]]
@@ -1975,6 +1977,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "png 0.18.1",
+ "scrollmap",
  "serde",
  "serde_json",
  "sqlite-wasm-rs",
@@ -5596,6 +5599,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "scrollmap"
+version = "0.1.0"
+dependencies = [
+ "gpui-pre",
+ "web-time",
 ]
 
 [[package]]

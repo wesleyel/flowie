@@ -171,7 +171,7 @@ impl WheelScroll {
     }
 
     #[cfg(test)]
-    pub(super) fn step_dt(&mut self, list: &gpui::ListState, map: &flowie_editor::heights::HeightMap, dt: f32) {
+    pub(super) fn step_dt(&mut self, list: &gpui::ListState, map: &scrollmap::HeightMap, dt: f32) {
         self.step_dt_with(dt, |step| super::heights::scroll_by(map, list, step));
     }
 

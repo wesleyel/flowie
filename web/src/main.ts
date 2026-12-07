@@ -109,10 +109,64 @@ function startStorageWorker(): Promise<StorageBridge> {
   });
 }
 
+function createMemoryStorageBridge(): StorageBridge {
+  return {
+    hasOpfs: () => false,
+    takeDb: () => null,
+    takeImages: () => [],
+    saveDb: () => {},
+    saveSnapshot: () => {},
+    saveImage: () => {},
+    clearImages: () => {},
+    flush: async () => {},
+  };
+}
+
+function installSandboxLocalStorage(lang: string | null): void {
+  const mem = new Map<string, string>();
+  if (lang === "zh-CN" || lang === "en") {
+    mem.set("flowie.config", JSON.stringify({ language: lang }));
+  }
+  const fakeStorage: Storage = {
+    get length() {
+      return mem.size;
+    },
+    clear() {
+      mem.clear();
+    },
+    getItem(key: string) {
+      return mem.has(key) ? mem.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(mem.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      mem.delete(key);
+    },
+    setItem(key: string, value: string) {
+      mem.set(key, String(value));
+    },
+  };
+  try {
+    Object.defineProperty(window, "localStorage", {
+      value: fakeStorage,
+      configurable: true,
+    });
+  } catch {
+    // Ignore if browser forbids redefining window.localStorage.
+  }
+}
+
 async function boot(): Promise<void> {
-  registerServiceWorker();
+  const params = new URLSearchParams(window.location.search);
+  const isSandbox = params.get("sandbox") === "1";
+  if (isSandbox) {
+    installSandboxLocalStorage(params.get("lang"));
+  } else {
+    registerServiceWorker();
+  }
   const [storage, wasm, bootFonts] = await Promise.all([
-    startStorageWorker(),
+    isSandbox ? Promise.resolve(createMemoryStorageBridge()) : startStorageWorker(),
     import("../pkg/flowie_app.js").then(async (m) => {
       await m.default();
       return m;

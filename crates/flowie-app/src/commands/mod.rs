@@ -1,6 +1,7 @@
 //! Objectified command architecture: metadata, capability gating, live state evaluation,
 //! macro orchestration, keybindings, script seam, and unified dispatch.
 
+pub mod actions;
 pub mod builtin;
 pub mod catalog;
 pub mod dispatcher;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::command_schema::{
     BindingTarget, CommandArgs, CommandCapability, CommandCategory, CommandId, CommandUndoPolicy, ContextSnapshot,
 };
+pub use crate::commands::actions::{ActionGroup, ActionId, ActionSpec};
 pub use crate::commands::dispatcher::CommandDispatcher;
 use crate::config::ConfigStore;
 use crate::services::file_service::FileService;

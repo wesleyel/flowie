@@ -145,7 +145,7 @@ impl CommandHost for AppShell {
             let os = platform::host(cx).capabilities().shortcut_os;
             let cfg = self.config.read(cx).config().clone();
             let reg = crate::commands::commands(cx);
-            Some(crate::commands::catalog::build_command_catalog(os, &cfg, &reg, |bt| reg.evaluate(bt, self, cx)))
+            Some(crate::commands::catalog::build_command_catalog(os, &cfg, |bt| reg.evaluate(bt, self, cx)))
         } else {
             None
         };

@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn placeholders_name_real_shortcuts_and_all_get_filled() {
-        let ids: std::collections::HashSet<&str> = crate::commands::keymap::DEFAULTS.iter().map(|b| b.shortcut_id).collect();
+        let ids: std::collections::HashSet<&str> = crate::commands::actions::shortcut_actions().filter_map(|a| a.shortcut_id).collect();
         let cfg = AppConfig::default();
         for (code, md) in TUTORIALS {
             let mut rest = *md;

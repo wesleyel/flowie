@@ -1,53 +1,15 @@
-//! Deduplicated searchable catalog of all commands for the Command Palette.
-//!
-//! Aggregates commands from four sources in priority order:
-//! 1. Named shortcuts from [`keymap::DEFAULTS`] (excluding raw character/caret motions),
-//! 2. Menu-only leaf actions from [`keymap::app_menus_for`],
-//! 3. Slash-only commands from [`builtin::SLASH`] (also enriching existing items with aliases/icons),
-//! 4. User custom commands, macros, and script bindings from [`AppConfig::bindings`].
+//! Searchable Command Palette catalog projected directly from [`crate::commands::actions::ACTIONS`]
+//! plus user custom commands, macros, and script bindings from [`AppConfig::bindings`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use crate::command_schema::{BindingTarget, CommandCategory};
-use crate::commands::builtin::{SlashCmd, SLASH};
-use crate::commands::icons;
-use crate::commands::keymap::{self, AppMenuItem};
-use crate::commands::{CommandRegistry, CommandState};
+use crate::command_schema::BindingTarget;
+use crate::commands::actions::{self, ActionId};
+use crate::commands::{icons, keymap, CommandState};
 use crate::config::AppConfig;
 use crate::i18n::{self, t};
 use crate::platform::{self, Os};
 use crate::ui::icons::VisualIcon;
-
-/// Raw typing / caret-motion shortcuts omitted from the command palette to keep it focused on actions.
-const EXCLUDED_SHORTCUTS: &[&str] = &[
-    "newline",
-    "line-break",
-    "backspace",
-    "delete",
-    "delete-word",
-    "kill-line",
-    "yank",
-    "left",
-    "right",
-    "up",
-    "down",
-    "word-left",
-    "word-right",
-    "select-left",
-    "select-right",
-    "select-word-left",
-    "select-word-right",
-    "select-up",
-    "select-down",
-    "select-page-up",
-    "select-page-down",
-    "home",
-    "end",
-    "select-home",
-    "select-end",
-    "escape",
-    "command-palette",
-];
 
 /// One snapshotted entry in the Command Palette.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,9 +21,9 @@ pub struct CommandPaletteItem {
     pub english_group_label: String,
     pub aliases: String,
     pub icon: VisualIcon,
-    /// Primary shortcut stroke for [`crate::components::Shortcut`] keycaps (e.g. `"cmd-shift-k"`).
+    /// Primary keyboard stroke for [`crate::components::ShortcutCaps`] keycaps (e.g. `"cmd-shift-k"`).
     pub shortcut_keys: Option<String>,
-    /// All active key bindings formatted for text search (e.g. `"⇧⌘P"` / `"Ctrl+Shift+P"`).
+    /// All active bindings formatted for text search (e.g. `"⌘⇧K"` / `"Ctrl+Shift+K"`).
     pub shortcut_text: String,
     pub enabled: bool,
     pub checked: bool,
@@ -71,63 +33,40 @@ fn target_dedup_key(target: &BindingTarget) -> String {
     serde_json::to_string(target).unwrap_or_default()
 }
 
-fn category_group_id(cat: CommandCategory) -> &'static str {
-    match cat {
-        CommandCategory::Editing => "editing",
-        CommandCategory::Formatting => "formatting",
-        CommandCategory::Outline => "outline",
-        CommandCategory::Navigation => "navigation",
-        CommandCategory::Search => "search",
-        CommandCategory::File | CommandCategory::App => "app",
-    }
-}
-
 fn format_shortcut_pair(os: Os, keys: &[String]) -> (Option<String>, String) {
-    let primary = keys.first().cloned();
+    let primary = keys.iter().find(|k| !k.starts_with("mouse-")).cloned();
     let text = keys.iter().map(|k| platform::key_text_on(os, k)).collect::<Vec<_>>().join(" ");
     (primary, text)
 }
 
-/// Build the full, deduplicated command palette catalog with live [`CommandState`] snapshotted
-/// via `evaluate` before any overlay steals focus.
+/// Build the Command Palette catalog from [`actions::ACTIONS`] (`in_palette: true`) and user custom
+/// bindings, with live [`CommandState`] snapshotted via `evaluate` before any overlay steals focus.
 pub fn build_command_catalog(
     os: Os,
     config: &AppConfig,
-    registry: &CommandRegistry,
     mut evaluate: impl FnMut(&BindingTarget) -> CommandState,
 ) -> Vec<CommandPaletteItem> {
-    let slash_by_key: HashMap<String, &'static SlashCmd> = SLASH.iter().map(|cmd| (target_dedup_key(&(cmd.target)()), cmd)).collect();
+    let mut seen: HashSet<String> = HashSet::with_capacity(actions::ACTIONS.len());
+    let mut items: Vec<CommandPaletteItem> = Vec::with_capacity(actions::ACTIONS.len());
 
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut items: Vec<CommandPaletteItem> = Vec::new();
-
-    // 1. Named commands from `keymap::DEFAULTS`.
-    for row in keymap::rows() {
-        if EXCLUDED_SHORTCUTS.contains(&row.shortcut_id) {
+    // 1. Built-in user actions declared in `actions::ACTIONS`.
+    for spec in actions::ACTIONS.iter().filter(|a| a.in_palette) {
+        if os == Os::Web && spec.id == ActionId::Quit {
             continue;
         }
-        if os == Os::Web && row.shortcut_id == "quit" {
-            continue;
-        }
-        let target = (row.target)();
-        let key = target_dedup_key(&target);
-        if !seen.insert(key.clone()) {
-            continue;
-        }
+        let target = (spec.target)();
+        seen.insert(target_dedup_key(&target));
         let state = evaluate(&target);
-        let slash_meta = slash_by_key.get(&key).copied();
-        let keys = keymap::keys_on(os, row.shortcut_id, config);
+        let keys = keymap::keys_for_action_on(os, spec.id, config);
         let (shortcut_keys, shortcut_text) = format_shortcut_pair(os, &keys);
-        let icon = icons::target(&target, Some(registry));
-        let label = state.label_override.unwrap_or_else(|| row.label().to_string());
         items.push(CommandPaletteItem {
             target,
-            label,
-            english_label: row.english_label().to_string(),
-            group_label: keymap::group_label(row.group).to_string(),
-            english_group_label: i18n::english_text(&format!("group.{}", row.group)).to_string(),
-            aliases: slash_meta.map(|s| s.aliases.to_string()).unwrap_or_default(),
-            icon,
+            label: state.label_override.unwrap_or_else(|| spec.label().to_string()),
+            english_label: spec.english_label().to_string(),
+            group_label: spec.group.label().to_string(),
+            english_group_label: spec.group.english_label().to_string(),
+            aliases: spec.aliases().to_string(),
+            icon: spec.icon,
             shortcut_keys,
             shortcut_text,
             enabled: state.enabled,
@@ -135,78 +74,13 @@ pub fn build_command_catalog(
         });
     }
 
-    // 2. Menu-only leaf commands from `keymap::app_menus_for`.
-    for menu in keymap::app_menus_for(os) {
-        let group_label = menu.name.to_string();
-        let english_group_label = menu.english_name().to_string();
-        let mut actions = Vec::new();
-        AppMenuItem::collect_actions(&menu.items, &mut actions);
-        for (label, label_key, shortcut_id, target) in actions {
-            let target = target();
-            if target.simple_command_id() == Some("app.command_palette") {
-                continue;
-            }
-            let key = target_dedup_key(&target);
-            if !seen.insert(key.clone()) {
-                continue;
-            }
-            let state = evaluate(&target);
-            let slash_meta = slash_by_key.get(&key).copied();
-            let keys = shortcut_id.map(|sid| keymap::keys_on(os, sid, config)).unwrap_or_default();
-            let (shortcut_keys, shortcut_text) = format_shortcut_pair(os, &keys);
-            let icon = icons::target(&target, Some(registry));
-            items.push(CommandPaletteItem {
-                target,
-                label: state.label_override.unwrap_or_else(|| label.to_string()),
-                english_label: i18n::english_text(label_key).to_string(),
-                group_label: group_label.clone(),
-                english_group_label: english_group_label.clone(),
-                aliases: slash_meta.map(|s| s.aliases.to_string()).unwrap_or_default(),
-                icon,
-                shortcut_keys,
-                shortcut_text,
-                enabled: state.enabled,
-                checked: state.checked,
-            });
-        }
-    }
-
-    // 3. Slash-only commands from `builtin::SLASH`.
-    for cmd in SLASH {
-        let target = (cmd.target)();
-        let key = target_dedup_key(&target);
-        if !seen.insert(key) {
-            continue;
-        }
-        let state = evaluate(&target);
-        let group_id = match &target {
-            BindingTarget::Command { id, .. } => registry.get(id).map(|s| category_group_id(s.category)).unwrap_or("formatting"),
-            _ => "formatting",
-        };
-        let icon = icons::target(&target, Some(registry));
-        items.push(CommandPaletteItem {
-            target,
-            label: state.label_override.unwrap_or_else(|| cmd.label().to_string()),
-            english_label: i18n::english_text(&format!("slash.{}", cmd.id)).to_string(),
-            group_label: keymap::group_label(group_id).to_string(),
-            english_group_label: i18n::english_text(&format!("group.{group_id}")).to_string(),
-            aliases: cmd.aliases.to_string(),
-            icon,
-            shortcut_keys: None,
-            shortcut_text: String::new(),
-            enabled: state.enabled,
-            checked: state.checked,
-        });
-    }
-
-    // 4. User custom commands / macros / script bindings from `AppConfig.bindings`.
+    // 2. User custom commands / macros / script bindings from `AppConfig.bindings`.
     for rule in &config.bindings {
         if rule.shortcut_id.is_some() {
             continue;
         }
         let Some(target) = rule.target.clone() else { continue };
-        let key = target_dedup_key(&target);
-        if !seen.insert(key) {
+        if !seen.insert(target_dedup_key(&target)) {
             continue;
         }
         let state = evaluate(&target);
@@ -220,16 +94,19 @@ pub fn build_command_catalog(
                 (name.clone(), name)
             }
             BindingTarget::Script(inv) => (inv.script_id.clone(), inv.script_id.clone()),
-            BindingTarget::Command { id, .. } => match registry.get(id) {
-                Some(spec) => (i18n::text(spec.title_key).to_string(), i18n::english_text(spec.title_key).to_string()),
+            BindingTarget::Command { id, .. } => match actions::by_target(&target).or_else(|| actions::by_command_id(id.as_str())) {
+                Some(spec) => (spec.label().to_string(), spec.english_label().to_string()),
                 None => (id.as_str().to_string(), id.as_str().to_string()),
             },
         };
         let label = state.label_override.unwrap_or(fallback_label);
         let raw_chord = rule.chord.as_str();
-        let (shortcut_keys, shortcut_text) =
-            if raw_chord.is_empty() { (None, String::new()) } else { (Some(raw_chord.to_string()), platform::key_text_on(os, raw_chord)) };
-        let icon = icons::target(&target, Some(registry));
+        let (shortcut_keys, shortcut_text) = if raw_chord.is_empty() || rule.chord.is_mouse() {
+            (None, if raw_chord.is_empty() { String::new() } else { platform::key_text_on(os, raw_chord) })
+        } else {
+            (Some(raw_chord.to_string()), platform::key_text_on(os, raw_chord))
+        };
+        let icon = icons::target(&target);
         items.push(CommandPaletteItem {
             target,
             label,
@@ -245,7 +122,7 @@ pub fn build_command_catalog(
         });
     }
 
-    // Enabled commands always sort ahead of disabled ones, preserving catalog order within each partition.
+    // Enabled commands always sort ahead of disabled ones, preserving action table order within each partition.
     items.sort_by_key(|item| !item.enabled);
     items
 }
@@ -306,17 +183,9 @@ pub fn filter_command_items(items: &[CommandPaletteItem], query: &str) -> Vec<us
 mod tests {
     use super::*;
     use crate::command_schema::{CommandId, KeybindingRule, MacroErrorPolicy, MacroSpec, MacroStep, TriggerChord, UndoGroupPolicy};
-    use crate::commands::builtin::register_builtins;
-
-    fn test_registry() -> CommandRegistry {
-        let mut reg = CommandRegistry::new();
-        register_builtins(&mut reg);
-        reg
-    }
 
     #[test]
-    fn catalog_collects_and_deduplicates_all_sources() {
-        let reg = test_registry();
+    fn catalog_projects_all_palette_actions_and_merges_custom_bindings() {
         let mut cfg = AppConfig::default();
         cfg.bindings.push(KeybindingRule {
             shortcut_id: None,
@@ -330,31 +199,24 @@ mod tests {
             })),
         });
 
-        let items = build_command_catalog(Os::Mac, &cfg, &reg, |_| CommandState::default());
+        let items = build_command_catalog(Os::Mac, &cfg, |_| CommandState::default());
 
-        // Deduplicated by canonical BindingTarget.
         let keys: HashSet<String> = items.iter().map(|it| target_dedup_key(&it.target)).collect();
         assert_eq!(keys.len(), items.len(), "catalog must not contain duplicate targets");
 
-        // Named DEFAULTS commands present (e.g. sidebar, bold, zoom_in), raw motions excluded.
         assert!(items.iter().any(|it| it.target == BindingTarget::simple("nav.toggle_sidebar")));
         assert!(items.iter().any(|it| it.target == crate::commands::builtin::wrap_target("**", "**")));
         assert!(!items.iter().any(|it| it.target == BindingTarget::simple("edit.left")));
         assert!(!items.iter().any(|it| it.target == BindingTarget::simple("app.command_palette")));
 
-        // Menu-only leaf commands present.
         for id in ["file.export_opml", "file.export_text", "nav.whats_new", "app.tutorial", "search.save"] {
-            assert!(items.iter().any(|it| it.target == BindingTarget::simple(id)), "missing menu-only command {id}");
+            assert!(items.iter().any(|it| it.target == BindingTarget::simple(id)), "missing command {id}");
         }
 
-        // Slash-only commands present.
         assert!(items.iter().any(|it| it.target == crate::commands::builtin::wrap_target("~~", "~~")));
         assert!(items.iter().any(|it| it.target == crate::commands::builtin::wrap_target("$$", "$$")));
-
-        // Custom user macro present.
         assert!(items.iter().any(|it| it.label == "Daily Setup"));
 
-        // Every resolved SVG icon exists in embedded assets, and color commands use ColorDot.
         for it in &items {
             if let VisualIcon::Svg(name) = it.icon {
                 assert!(crate::ui::icons::has_icon(name), "missing embedded icon {:?} for {:?}", name, it.label);
@@ -366,11 +228,9 @@ mod tests {
 
     #[test]
     fn filter_matches_localized_english_group_and_shortcut_and_sorts_enabled_first() {
-        let reg = test_registry();
         let cfg = AppConfig::default();
 
-        // Simulate `nav.star` disabled and `nav.toggle_sidebar` checked.
-        let items = build_command_catalog(Os::Windows, &cfg, &reg, |bt| {
+        let items = build_command_catalog(Os::Windows, &cfg, |bt| {
             if bt.simple_command_id() == Some("nav.star") {
                 CommandState { enabled: false, checked: false, label_override: None }
             } else if bt.simple_command_id() == Some("nav.toggle_sidebar") {
@@ -380,16 +240,13 @@ mod tests {
             }
         });
 
-        // Enabled items precede disabled items.
         let first_disabled = items.iter().position(|it| !it.enabled).unwrap();
         assert!(items[..first_disabled].iter().all(|it| it.enabled));
         assert!(items[first_disabled..].iter().all(|it| !it.enabled));
 
-        // Checked state preserved.
         let sidebar = items.iter().find(|it| it.target == BindingTarget::simple("nav.toggle_sidebar")).unwrap();
         assert!(sidebar.checked);
 
-        // Matches English label, group label, aliases, and shortcut text.
         let opml_hits = filter_command_items(&items, "export opml");
         assert!(opml_hits.iter().any(|&ix| items[ix].target == BindingTarget::simple("file.export_opml")));
 
@@ -409,10 +266,10 @@ mod tests {
             target: BindingTarget::simple("file.export_opml"),
             label: "导出为 OPML…".into(),
             english_label: "Export as OPML…".into(),
-            group_label: "文件".into(),
-            english_group_label: "File".into(),
+            group_label: "应用".into(),
+            english_group_label: "App".into(),
             aliases: String::new(),
-            icon: VisualIcon::Svg("package"),
+            icon: VisualIcon::Svg("file-code"),
             shortcut_keys: None,
             shortcut_text: String::new(),
             enabled: true,
@@ -421,7 +278,7 @@ mod tests {
 
         assert_eq!(filter_command_items(&items, "导出"), vec![0]);
         assert_eq!(filter_command_items(&items, "export"), vec![0]);
-        assert_eq!(filter_command_items(&items, "file opml"), vec![0]);
+        assert_eq!(filter_command_items(&items, "app opml"), vec![0]);
         assert!(filter_command_items(&items, "nonexistent").is_empty());
     }
 }

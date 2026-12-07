@@ -111,16 +111,15 @@ pub fn render_menu_bar(
                             );
                             push_menu_rows(items, ix, item_seq, rows, theme, config, plat, registry, host, cx, on_action);
                         }
-                        AppMenuItem::Action { label, shortcut_id, target, .. } => {
+                        AppMenuItem::Action(act) => {
                             let item_ix = *item_seq;
                             *item_seq += 1;
-                            let bt = target();
+                            let bt = act.target();
                             let cmd_state = registry.evaluate(&bt, host, cx);
-                            let shortcut =
-                                shortcut_id.and_then(|id| keymap::keys_on(plat.capabilities().shortcut_os, id, config).into_iter().next());
+                            let shortcut = keymap::primary_key_for_action_on(plat.capabilities().shortcut_os, act, config);
                             let on = theme.colors.on_accent;
                             let on_act = on_action.clone();
-                            let display_label = cmd_state.label_override.unwrap_or_else(|| label.to_string());
+                            let display_label = cmd_state.label_override.unwrap_or_else(|| act.menu_label().to_string());
                             let prefix = if cmd_state.checked { "✓ " } else { "" };
                             rows.push(
                                 div()

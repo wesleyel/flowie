@@ -38,9 +38,19 @@ fn keys_used_by_code_exist_and_none_are_unused() {
         }
     }
     // Keys built from tables.
-    used.extend(crate::commands::keymap::DEFAULTS.iter().map(|b| format!("shortcut.{}", b.shortcut_id)));
-    used.extend(crate::commands::keymap::GROUPS.iter().map(|g| format!("group.{g}")));
-    used.extend(crate::commands::builtin::SLASH.iter().map(|c| format!("slash.{}", c.id)));
+    for spec in crate::commands::actions::ACTIONS {
+        used.insert(spec.label_key.to_string());
+        if let Some(mk) = spec.menu_label_key {
+            used.insert(mk.to_string());
+        }
+        if let Some(sid) = spec.shortcut_id {
+            used.insert(format!("shortcut.{sid}"));
+        }
+        if let Some(slash) = spec.slash {
+            used.insert(slash.label_key.to_string());
+        }
+    }
+    used.extend(crate::commands::actions::ActionGroup::ALL.iter().map(|g| g.label_key().to_string()));
     used.extend(crate::ui::theme::ACCENTS.iter().map(|(name, ..)| format!("settings.appearance.accent.{}", name.to_lowercase())));
     let en = &catalogs()[0];
     let missing: Vec<_> = used.iter().filter(|k| !en.messages.contains_key(*k)).collect();

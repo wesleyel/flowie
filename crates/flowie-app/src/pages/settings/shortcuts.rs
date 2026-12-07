@@ -2,8 +2,7 @@
 
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
 
-use crate::commands::icons;
-use crate::commands::keymap::{self, DefaultBinding};
+use crate::commands::{keymap, ActionGroup, ActionSpec};
 use crate::components::{Button, HoverRow, IconButton, Keycap, ScrollArea, SettingsGroup, VisualIconSlot};
 use crate::config::AppConfig;
 use crate::i18n::t;
@@ -73,14 +72,14 @@ impl SettingsPage {
 
         let k = theme.ui_scale;
         let mut sections: Vec<AnyElement> = Vec::new();
-        for group in keymap::GROUPS {
+        for group in ActionGroup::ALL {
             let rows: Vec<_> = keymap::rows().into_iter().filter(|r| r.group == group && matches_query(r, &query, &cfg)).collect();
             if rows.is_empty() {
                 continue;
             }
             let mut items: Vec<AnyElement> = Vec::new();
             for row in rows {
-                let id = row.shortcut_id;
+                let Some(id) = row.shortcut_id else { continue };
                 let keys = keymap::keys_for(id, &cfg);
                 let custom = cfg.override_keys_for(id).is_some();
                 let conflict = conflicts.contains(id);
@@ -125,7 +124,6 @@ impl SettingsPage {
                     .into_any_element(),
                 );
 
-                let row_icon = icons::target(&(row.target)(), None);
                 items.push(
                     HoverRow::new(SharedString::from(format!("key-{id}")))
                         .h_flex()
@@ -137,7 +135,7 @@ impl SettingsPage {
                         .min_h(px(30. * k))
                         .py_1()
                         .when(is_rec, |d| d.bg(theme.colors.row_selected))
-                        .child(VisualIconSlot::new(row_icon).size(MD))
+                        .child(VisualIconSlot::new(row.icon).size(MD))
                         .child(div().flex_1().min_w_0().child(row.label()))
                         .when(conflict && !is_rec, |d| {
                             d.child(
@@ -173,7 +171,7 @@ impl SettingsPage {
                         .into_any_element(),
                 );
             }
-            sections.push(SettingsGroup::new().title(keymap::group_label(group)).children(items).into_any_element());
+            sections.push(SettingsGroup::new().title(group.label()).children(items).into_any_element());
         }
 
         if sections.is_empty() {
@@ -227,9 +225,10 @@ impl SettingsPage {
     }
 }
 
-pub(crate) fn matches_query(row: &DefaultBinding, query: &str, cfg: &AppConfig) -> bool {
-    let keys = keymap::keys_for(row.shortcut_id, cfg);
-    let mut haystack = format!("{} {} {}", row.label(), row.english_label(), row.shortcut_id);
+pub(crate) fn matches_query(row: &ActionSpec, query: &str, cfg: &AppConfig) -> bool {
+    let Some(sid) = row.shortcut_id else { return false };
+    let keys = keymap::keys_for(sid, cfg);
+    let mut haystack = format!("{} {} {} {}", row.label(), row.english_label(), sid, row.aliases());
     for key in &keys {
         haystack.push(' ');
         haystack.push_str(key);
@@ -242,16 +241,16 @@ pub(crate) fn matches_query(row: &DefaultBinding, query: &str, cfg: &AppConfig) 
 
 #[cfg(test)]
 mod tests {
-    use crate::commands::keymap;
+    use crate::commands::{keymap, ActionId};
     use crate::config::AppConfig;
     use crate::platform;
 
     #[test]
     fn search_matches_names_ids_and_keys() {
-        let bold = keymap::DEFAULTS.iter().find(|b| b.shortcut_id == "bold").unwrap();
+        let bold = ActionId::Bold.spec();
         let none = AppConfig::default();
         let key = keymap::keys_for("bold", &none)[0].clone();
-        for query in ["bold", "BOLD", "Bold", &key, &platform::key_text(&key), ""] {
+        for query in ["bold", "BOLD", "Bold", "strong", &key, &platform::key_text(&key), ""] {
             assert!(super::matches_query(bold, query, &none), "{query:?}");
         }
         assert!(!super::matches_query(bold, "italic", &none));

@@ -1,14 +1,14 @@
-//! Standalone right-click text format menu driven directly by `BindingTarget` + `ConfigStore`.
+//! Standalone right-click text format menu driven by `ActionId` + `ConfigStore`.
 
 use flowie_core::markup::COLORS;
 use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels, Point, Render, ScrollHandle, Window};
 
 use crate::command_schema::BindingTarget;
 use crate::commands::builtin::wrap_target;
-use crate::commands::{icons, keymap};
+use crate::commands::{keymap, ActionId};
 use crate::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuHeading, MenuItem, MenuSeparator};
 use crate::config::ConfigStore;
-use crate::i18n::{t, text};
+use crate::i18n::t;
 use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
@@ -17,22 +17,10 @@ pub enum FormatMenuEvent {
     Close,
 }
 
-const CLIPBOARD: &[(&str, &str, &str)] = &[
-    ("shortcut.cut", "cut", "edit.cut"),
-    ("shortcut.copy", "copy", "edit.copy"),
-    ("shortcut.copy-plain", "copy-plain", "edit.copy_plain"),
-    ("shortcut.paste", "paste", "edit.paste"),
-];
+const CLIPBOARD: &[ActionId] = &[ActionId::Cut, ActionId::Copy, ActionId::CopyPlain, ActionId::Paste];
 
-const STYLES: &[(&str, Option<&str>, fn() -> BindingTarget)] = &[
-    ("slash.bold", Some("bold"), || wrap_target("**", "**")),
-    ("slash.italic", Some("italic"), || wrap_target("*", "*")),
-    ("slash.strikethrough", None, || wrap_target("~~", "~~")),
-    ("slash.highlight", Some("highlight"), || wrap_target("==", "==")),
-    ("slash.inline_code", Some("code"), || wrap_target("`", "`")),
-    ("slash.math", Some("math"), || wrap_target("$", "$")),
-    ("shortcut.link", Some("link"), || BindingTarget::simple("format.link")),
-];
+const STYLES: &[ActionId] =
+    &[ActionId::Bold, ActionId::Italic, ActionId::Strikethrough, ActionId::Highlight, ActionId::InlineCode, ActionId::Math, ActionId::Link];
 
 pub struct FormatMenu {
     config: Entity<ConfigStore>,
@@ -64,13 +52,12 @@ impl Render for FormatMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let cfg = self.config.read(cx).config();
-        let chip = |id: &str| keymap::keys_for(id, cfg).into_iter().next();
 
         let clipboard =
-            CLIPBOARD.iter().enumerate().filter(|(_, c)| self.has_selection || c.2 == "edit.paste").map(|(i, &(label, key_id, cmd_id))| {
-                let bt = BindingTarget::simple(cmd_id);
-                MenuItem::new(("format-clip", i), icons::target(&bt, None), text(label))
-                    .shortcut(chip(key_id))
+            CLIPBOARD.iter().copied().enumerate().filter(|(_, act)| self.has_selection || *act == ActionId::Paste).map(|(i, act)| {
+                let bt = act.target();
+                MenuItem::new(("format-clip", i), act.icon(), act.label())
+                    .shortcut(keymap::primary_key_for_action(act, cfg))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(bt.clone()))))
             });
 
@@ -87,10 +74,10 @@ impl Render for FormatMenu {
             .children(clipboard);
 
         if self.has_selection {
-            let styles = STYLES.iter().enumerate().map(|(i, &(label, key_id, make_target))| {
-                let bt = make_target();
-                MenuItem::new(("format-item", i), icons::target(&bt, None), text(label))
-                    .shortcut(key_id.and_then(chip))
+            let styles = STYLES.iter().copied().enumerate().map(|(i, act)| {
+                let bt = act.target();
+                MenuItem::new(("format-item", i), act.icon(), act.label())
+                    .shortcut(keymap::primary_key_for_action(act, cfg))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(bt.clone()))))
             });
             let swatches = COLORS.iter().enumerate().map(|(i, &name)| {

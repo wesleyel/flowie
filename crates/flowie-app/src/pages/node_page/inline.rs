@@ -8,7 +8,8 @@ use flowie_core::{search::today, template::TemplateVars, Caret, NodeId, ROOT};
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
 use crate::command_schema::BindingTarget;
-use crate::commands::builtin::{color_target, SLASH};
+use crate::commands::actions::{ActionId, SLASH_ACTIONS};
+use crate::commands::builtin::color_target;
 use crate::commands::{icons, keymap, OverlayRequest, PaletteRequest};
 use crate::components::list::detail_color;
 use crate::components::menu::place;
@@ -158,8 +159,8 @@ impl NodePage {
             InlineKind::Slash(_) => {
                 let tpl_badge = t!("outline.template_badge");
                 let tpl_aliases = format!("template {}", tpl_badge.to_lowercase());
-                let make_slash = |c: &crate::commands::builtin::SlashCmd| {
-                    let bt = (c.target)();
+                let make_slash = |&act: &ActionId| {
+                    let bt = act.target();
                     let exec = match &bt {
                         BindingTarget::Command { id, args } if id.as_str() == "format.color" => {
                             let color_name = match args.get("color").and_then(|v| v.as_str()) {
@@ -176,11 +177,11 @@ impl NodePage {
                         }
                         _ => InlineExec::Dispatch(bt),
                     };
-                    InlineEntry { label: c.label().into(), detail: String::new(), icon: c.icon(), exec }
+                    InlineEntry { label: act.slash_label().into(), detail: String::new(), icon: act.icon(), exec }
                 };
                 let s = self.session.read(cx);
                 if q.is_empty() {
-                    let mut entries: Vec<InlineEntry> = SLASH.iter().map(make_slash).collect();
+                    let mut entries: Vec<InlineEntry> = SLASH_ACTIONS.iter().map(make_slash).collect();
                     for &tid in &templates {
                         entries.push(InlineEntry {
                             label: s.node_label(tid),
@@ -192,10 +193,12 @@ impl NodePage {
                     entries
                 } else {
                     let mut ranked: Vec<(u8, InlineEntry)> = Vec::new();
-                    for c in SLASH {
-                        let label_lower = c.label().to_lowercase();
-                        if let Some(rank) = slash_match_rank(&label_lower, c.id, c.aliases, &q) {
-                            ranked.push((rank, make_slash(c)));
+                    for &act in SLASH_ACTIONS {
+                        let spec = act.spec();
+                        let slash_id = spec.slash.map_or("", |sm| sm.id);
+                        let label_lower = act.slash_label().to_lowercase();
+                        if let Some(rank) = slash_match_rank(&label_lower, slash_id, spec.aliases(), &q) {
+                            ranked.push((rank, make_slash(&act)));
                         }
                     }
                     for &tid in &templates {

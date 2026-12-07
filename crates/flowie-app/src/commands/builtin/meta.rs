@@ -1,12 +1,11 @@
-//! Shared metadata specs: block kinds, colors, and slash-menu items.
+//! Shared command argument constructors and block/color helpers.
 
 use flowie_core::BlockKind;
 use serde_json::json;
 
 use crate::command_schema::BindingTarget;
+use crate::commands::actions::BLOCK_KIND_ACTIONS;
 use crate::commands::icons;
-use crate::i18n;
-use crate::ui::icons::VisualIcon;
 
 pub const COLORS: &[(&str, &str)] = &[
     ("red", "menu.format.color_red"),
@@ -49,32 +48,6 @@ pub fn block_kind_arg(kind: BlockKind) -> &'static str {
     }
 }
 
-pub struct SlashCmd {
-    /// Label key: `slash.<id>` in locale files.
-    pub id: &'static str,
-    pub aliases: &'static str,
-    pub target: fn() -> BindingTarget,
-}
-
-impl SlashCmd {
-    pub fn label(&self) -> &'static str {
-        i18n::text(&format!("slash.{}", self.id))
-    }
-
-    pub fn icon(&self) -> VisualIcon {
-        icons::target(&(self.target)(), None)
-    }
-
-    pub fn block_kind(&self) -> Option<BlockKind> {
-        match (self.target)() {
-            BindingTarget::Command { id, args } if id.as_str() == "format.block_kind" => {
-                args.get("kind").and_then(|v| v.as_str()).and_then(parse_block_kind)
-            }
-            _ => None,
-        }
-    }
-}
-
 pub fn wrap_target(open: &str, close: &str) -> BindingTarget {
     BindingTarget::command("format.wrap", json!({ "open": open, "close": close }))
 }
@@ -91,46 +64,7 @@ pub fn expand_level_target(level: usize) -> BindingTarget {
     BindingTarget::command("outline.expand_level", json!({ "level": level }))
 }
 
-/// Block types in `/` and bullet-menu order.
+/// Block types in `/` and bullet-menu order: `(kind, svg_name, localized_slash_label)`.
 pub fn block_kinds() -> impl Iterator<Item = (BlockKind, &'static str, &'static str)> {
-    SLASH.iter().filter_map(|c| {
-        let k = c.block_kind()?;
-        Some((k, icons::block_kind_svg(k), c.label()))
-    })
+    BLOCK_KIND_ACTIONS.iter().map(|&(kind, act)| (kind, icons::block_kind_svg(kind), act.slash_label()))
 }
-
-pub static SLASH: &[SlashCmd] = &[
-    SlashCmd { id: "bullet", aliases: "list item normal", target: || kind_target(BlockKind::Bullet) },
-    SlashCmd { id: "text", aliases: "paragraph plain", target: || kind_target(BlockKind::Paragraph) },
-    SlashCmd { id: "h1", aliases: "h1 title", target: || kind_target(BlockKind::H1) },
-    SlashCmd { id: "h2", aliases: "h2", target: || kind_target(BlockKind::H2) },
-    SlashCmd { id: "h3", aliases: "h3", target: || kind_target(BlockKind::H3) },
-    SlashCmd { id: "todo", aliases: "todo checkbox task", target: || kind_target(BlockKind::Todo) },
-    SlashCmd { id: "numbered", aliases: "ordered list number", target: || kind_target(BlockKind::Numbered) },
-    SlashCmd { id: "quote", aliases: "blockquote", target: || kind_target(BlockKind::Quote) },
-    SlashCmd { id: "code_block", aliases: "pre monospace", target: || kind_target(BlockKind::Code) },
-    SlashCmd { id: "highlight", aliases: "mark", target: || wrap_target("==", "==") },
-    SlashCmd { id: "bold", aliases: "strong", target: || wrap_target("**", "**") },
-    SlashCmd { id: "italic", aliases: "emphasis", target: || wrap_target("*", "*") },
-    SlashCmd { id: "strikethrough", aliases: "strike", target: || wrap_target("~~", "~~") },
-    SlashCmd { id: "inline_code", aliases: "code", target: || wrap_target("`", "`") },
-    SlashCmd { id: "math", aliases: "latex formula equation katex", target: || wrap_target("$", "$") },
-    SlashCmd { id: "display_math", aliases: "latex block equation", target: || wrap_target("$$", "$$") },
-    SlashCmd { id: "red", aliases: "color", target: || color_target("red") },
-    SlashCmd { id: "orange", aliases: "color", target: || color_target("orange") },
-    SlashCmd { id: "yellow", aliases: "color", target: || color_target("yellow") },
-    SlashCmd { id: "green", aliases: "color", target: || color_target("green") },
-    SlashCmd { id: "blue", aliases: "color", target: || color_target("blue") },
-    SlashCmd { id: "purple", aliases: "color", target: || color_target("purple") },
-    SlashCmd { id: "gray", aliases: "color grey", target: || color_target("gray") },
-    SlashCmd { id: "today", aliases: "date now", target: || BindingTarget::simple("nav.today") },
-    SlashCmd { id: "query", aliases: "search filter embed dynamic", target: || wrap_target("{{query ", "}}") },
-    SlashCmd { id: "complete", aliases: "done check finish", target: || BindingTarget::simple("outline.complete") },
-    SlashCmd { id: "note", aliases: "comment description", target: || BindingTarget::simple("edit.note") },
-    SlashCmd { id: "link", aliases: "internal reference", target: || BindingTarget::simple("format.link") },
-    SlashCmd { id: "mirror", aliases: "clone live copy", target: || BindingTarget::simple("outline.mirror") },
-    SlashCmd { id: "move", aliases: "relocate", target: || BindingTarget::simple("outline.move_to") },
-    SlashCmd { id: "whats_new", aliases: "changelog release notes update version", target: || BindingTarget::simple("nav.whats_new") },
-    SlashCmd { id: "image", aliases: "picture photo insert", target: || BindingTarget::simple("file.insert_image") },
-    SlashCmd { id: "export_package", aliases: "share send file", target: || BindingTarget::simple("file.export_package") },
-];

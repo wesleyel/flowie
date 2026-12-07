@@ -158,3 +158,5 @@ x 更新最新界面下的产品截图与 1+6 演示动图 +ui @now @added(2026-
 x 使用 Wrangler 完成 flowie-site 生产部署与域名绑定 +website @now @added(2026-12-07) @done(2026-12-07)
 x 迁移 App Store 发布素材与脚本至独立私有仓库，外部仓库命令与文档统一改为环境变量控制 +release @now @added(2026-12-07) @done(2026-12-07)
   Why: 剥离公开仓内的商店元数据、截图框脚本与送审配置，杜绝跨仓库硬编码相对路径。Keypoint: 将 appstore/ 及打包/加框/预检脚本整体迁至 FLOWIE_PRIVATE_DIR，保留开源许可证模板与 PrivacyInfo.xcprivacy 于主仓；所有跨仓库脚本与说明统一改由 FLOWIE_REPO / FLOWIE_SITE_DIR / FLOWIE_PRIVATE_DIR / FLOWIE_TAP_REPO / FLOWIE_WIKI_URL 环境变量控制。
+x 重构行内胶囊交互、多行可展开反链与中文【【】引用触发 +editor @now @added(2026-12-07) @done(2026-12-07)
+  2026-12-07 解决长标题引用胶囊截断、无法选中复制与改别名、反链单行截断无悬浮预览及中文输入法【【】触发引用的问题。

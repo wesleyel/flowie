@@ -572,10 +572,39 @@ pub fn dates(s: &str) -> Vec<&str> {
     parse(s).into_iter().filter(|r| r.kind == Kind::Date).map(|r| &s[r.range]).collect()
 }
 
+fn is_cjk_or_fullwidth_punct(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3000}'..='\u{303F}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{FF00}'..='\u{FFEF}'
+            | '\u{20000}'..='\u{2FA1F}'
+    )
+}
+
 fn find_inline_math_end(s: &str, open: usize) -> Option<usize> {
     let after = s[open + 1..].chars().next()?;
     if after.is_whitespace() || after == '$' {
         return None;
+    }
+    if after.is_ascii_digit() {
+        let mut k = open + 1;
+        let bytes = s.as_bytes();
+        while k < bytes.len() {
+            if bytes[k].is_ascii_digit() {
+                k += 1;
+            } else if matches!(bytes[k], b'.' | b',') && bytes.get(k + 1).is_some_and(u8::is_ascii_digit) {
+                k += 2;
+            } else {
+                break;
+            }
+        }
+        if s[k..].chars().next().is_some_and(is_cjk_or_fullwidth_punct) {
+            return None;
+        }
     }
     let mut j = open + 1;
     while j < s.len() {
@@ -588,9 +617,7 @@ fn find_inline_math_end(s: &str, open: usize) -> Option<usize> {
         if c == '$' {
             let before = s[..j].chars().next_back()?;
             let next = rest[1..].chars().next();
-            if !before.is_whitespace() && next.is_none_or(|n| !n.is_ascii_digit()) {
-                return Some(j);
-            }
+            return (!before.is_whitespace() && next.is_none_or(|n| !n.is_ascii_digit())).then_some(j);
         }
         j += c.len_utf8();
     }

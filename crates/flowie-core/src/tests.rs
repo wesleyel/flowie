@@ -360,10 +360,34 @@ fn markup_math() {
     assert_eq!(runs[1].0, "$e^{i\\pi}+1=0$");
     assert!(matches!(runs[1].1, Kind::Math { display: false, .. }));
     assert!(kinds("costs $5 and $6 today").iter().all(|(_, k)| *k == Kind::Text));
+    assert!(kinds("像 $5 和 $6 这样的价格").iter().all(|(_, k)| *k == Kind::Text));
     assert!(kinds("$ x $").iter().all(|(_, k)| *k == Kind::Text));
     let runs = kinds("$$\\int_0^1 x$$");
     assert!(matches!(runs[0].1, Kind::Math { display: true, .. }));
     assert_eq!(markup::plain_text("\\$5"), "$5");
+}
+
+#[test]
+fn markup_currency_before_inline_math() {
+    let cases = [
+        ("Cost is $5, where $x > 0$", "Cost is $5, where ", "$x > 0$"),
+        ("门票 $5，满足 $x > 0$", "门票 $5，满足 ", "$x > 0$"),
+        ("门票$5，满足$x>0$", "门票$5，满足", "$x>0$"),
+        ("价格$5.99到$6，公式$x=1$", "价格$5.99到$6，公式", "$x=1$"),
+    ];
+    for (input, prefix, math) in cases {
+        let runs = kinds(input);
+        assert_eq!(runs.len(), 2, "{input:?}: {runs:?}");
+        assert_eq!(runs[0], (prefix.to_string(), Kind::Text), "{input:?}");
+        assert_eq!(runs[1].0, math, "{input:?}");
+        assert!(matches!(runs[1].1, Kind::Math { display: false, .. }), "{input:?}");
+    }
+
+    for valid in ["$0$", "$1 + 2 = 3$", "$1, 2, 3$", "$2\\pi$", "$2π$", "$2×3$", "$\\text{价格 } \\$5$"] {
+        let runs = kinds(valid);
+        assert_eq!(runs.len(), 1, "{valid:?}: {runs:?}");
+        assert!(matches!(runs[0].1, Kind::Math { display: false, .. }), "{valid:?}");
+    }
 }
 
 #[test]

@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Inline math and currency**: currency amounts like `$5` no longer swallow surrounding prose when followed by a `$…$` formula on the same line (including in unspaced Chinese text).
+
 ## [1.2.0-rc.1] - 2026-12-07
 
 ### Added

@@ -154,7 +154,7 @@ x 独立官网仓库重构（Astro + Starlight 绑定 flowie.org）与主仓文�
   x 切换 flowie.org 入口并清理 flowie 主仓旧官网、用户文档与各端链接常量 @now @added(2026-12-07) @done(2026-12-07)
     2026-12-07 Why: 完成单仓减负并保证客户端菜单、服务端跨域与商店元数据指向新域名且不断链。Keypoint: 删除主仓 website/ 与已迁出的 docs/guide/ 及公开编译/翻译文档；主仓 README.md 与 README.zh-CN.md 仅在顶部导航链接至 https://flowie.org 各栏目；同步更新桌面端与 iOS 的 WEBSITE_URL、appstore/fastlane 元数据、release-notes.sh、flowie-server 的 https://flowie.org Origin 白名单及截图脚本的 FLOWIE_WEBSITE_DIR 输出目录，并为旧 wesleyel.github.io/flowie/* 保留 301 重定向过渡。
 x 完成三套大纲性能基准复测，新增独立性能文档并移除散落的重复描述 +docs @now @added(2026-12-07) @done(2026-12-07)
-- 更新最新界面下的产品截图与 1+6 演示动图 +ui @now @added(2026-12-07)
+x 更新最新界面下的产品截图与 1+6 演示动图 +ui @now @added(2026-12-07) @done(2026-12-07)
 x 使用 Wrangler 完成 flowie-site 生产部署与域名绑定 +website @now @added(2026-12-07) @done(2026-12-07)
 x 迁移 App Store 发布素材与脚本至独立私有仓库，外部仓库命令与文档统一改为环境变量控制 +release @now @added(2026-12-07) @done(2026-12-07)
   Why: 剥离公开仓内的商店元数据、截图框脚本与送审配置，杜绝跨仓库硬编码相对路径。Keypoint: 将 appstore/ 及打包/加框/预检脚本整体迁至 FLOWIE_PRIVATE_DIR，保留开源许可证模板与 PrivacyInfo.xcprivacy 于主仓；所有跨仓库脚本与说明统一改由 FLOWIE_REPO / FLOWIE_SITE_DIR / FLOWIE_PRIVATE_DIR / FLOWIE_TAP_REPO / FLOWIE_WIKI_URL 环境变量控制。

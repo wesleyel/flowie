@@ -826,6 +826,31 @@ func checkThemes() {
     print("Theme catalog check: ok")
 }
 
+func checkCalendarGrid() {
+    let weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    for month in 1...12 {
+        let grid = CalendarGridCell.build(weekdaySymbols: weekdays, year: 2026, month: month)
+        check(
+            grid.cells.count == weekdays.count + grid.leading + grid.days,
+            "calendar 2026-\(month) cell count matches headers + leading + days"
+        )
+        check(
+            Set(grid.cells.map(\.id)).count == grid.cells.count,
+            "calendar 2026-\(month) cell identifiers are globally unique inside LazyVGrid"
+        )
+        let days = grid.cells.compactMap { cell -> Int? in
+            if case .day(let day) = cell { return day }
+            return nil
+        }
+        check(days == Array(1...grid.days), "calendar 2026-\(month) preserves days 1...\(grid.days)")
+        if month == 12 {
+            // Dec 1, 2026 is Tuesday -> 1 leading Monday blank + 31 days + 7 weekday headers = 39 cells.
+            check(grid.leading == 1 && grid.days == 31 && grid.cells.count == 39, "December 2026 has leading=1, days=31, cells=39")
+        }
+    }
+    print("Calendar grid check: ok")
+}
+
 try MainActor.assumeIsolated {
     try run()
     try checkShares()
@@ -838,4 +863,5 @@ try MainActor.assumeIsolated {
     try checkReadingMode()
     try checkShellRedesignAndTwoPaneRules()
     checkThemes()
+    checkCalendarGrid()
 }

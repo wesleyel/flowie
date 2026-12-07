@@ -803,7 +803,11 @@ private final class CommandTileButton: UIControl {
     }
 
     func configure(symbol: String, title: String, active: Bool) {
-        let cfg = UIImage.SymbolConfiguration(pointSize: compact ? 15 : 18, weight: .medium)
+        var cfg: UIImage.Configuration = UIImage.SymbolConfiguration(pointSize: compact ? 15 : 18, weight: .medium)
+        if symbol == "textformat" {
+            // Keep the Latin `Aa` glyph across non-Latin locales so the tile does not repeat "格式".
+            cfg = cfg.applying(UIImage.Configuration(locale: Locale(identifier: "en")))
+        }
         iconView.image = UIImage(systemName: symbol, withConfiguration: cfg)
         titleLabel.text = title
         accessibilityLabel = title

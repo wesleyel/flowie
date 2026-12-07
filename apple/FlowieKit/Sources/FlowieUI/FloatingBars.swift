@@ -152,13 +152,14 @@ struct FloatingTopBar: View {
             LinearGradient(
                 stops: [
                     .init(color: Color(uiColor: FlowieTheme.bg), location: 0),
-                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0.88), location: 0.58),
+                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0.96), location: 0.50),
+                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0.80), location: 0.76),
                     .init(color: Color(uiColor: FlowieTheme.bg).opacity(0), location: 1),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: max(112, safeAreaTop + 64))
+            .frame(height: max(128, safeAreaTop + Self.barHeight + 28))
             .allowsHitTesting(false)
         }
         .animation(.easeOut(duration: 0.18), value: page.isEditing)

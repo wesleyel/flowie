@@ -1,3 +1,57 @@
+import Foundation
+
+/// Flat Monday-first calendar grid cell with distinct `String` ID namespaces (`w-`, `l-`, `d-`)
+/// so SwiftUI's `LazyVGrid` never collides weekday, leading-blank, and day `Int` identifiers.
+public enum CalendarGridCell: Identifiable, Equatable, Sendable {
+    case weekday(index: Int, symbol: String)
+    case leading(index: Int)
+    case day(Int)
+
+    public var id: String {
+        switch self {
+        case .weekday(let index, _): return "w-\(index)"
+        case .leading(let index): return "l-\(index)"
+        case .day(let day): return "d-\(day)"
+        }
+    }
+
+    public static func build(
+        weekdaySymbols: [String],
+        year: Int,
+        month: Int,
+        calendar: Calendar = Calendar(identifier: .gregorian)
+    ) -> (leading: Int, days: Int, cells: [CalendarGridCell]) {
+        var comps = DateComponents()
+        comps.year = year
+        comps.month = month
+        comps.day = 1
+        let (leading, days): (Int, Int)
+        if let first = calendar.date(from: comps),
+           let range = calendar.range(of: .day, in: .month, for: first) {
+            let weekday = calendar.component(.weekday, from: first) // 1 = Sun, 2 = Mon, ..., 7 = Sat
+            leading = (weekday + 5) % 7
+            days = range.count
+        } else {
+            leading = 0
+            days = 30
+        }
+        var cells: [CalendarGridCell] = []
+        cells.reserveCapacity(weekdaySymbols.count + leading + days)
+        for (index, symbol) in weekdaySymbols.enumerated() {
+            cells.append(.weekday(index: index, symbol: symbol))
+        }
+        for index in 0..<leading {
+            cells.append(.leading(index: index))
+        }
+        if days >= 1 {
+            for day in 1...days {
+                cells.append(.day(day))
+            }
+        }
+        return (leading, days, cells)
+    }
+}
+
 #if canImport(UIKit)
 import SwiftUI
 import UIKit
@@ -77,20 +131,6 @@ public struct CalendarPickerSheet: View {
         return date.formatted(.dateTime.year().month(.wide))
     }
 
-    private var monthGrid: (leading: Int, days: Int) {
-        var comps = DateComponents()
-        comps.year = displayedMonth.value.year
-        comps.month = displayedMonth.value.month
-        comps.day = 1
-        guard let first = calendar.date(from: comps),
-              let range = calendar.range(of: .day, in: .month, for: first) else {
-            return (0, 30)
-        }
-        let weekday = calendar.component(.weekday, from: first) // 1 = Sun, 2 = Mon, ..., 7 = Sat
-        let mondayOffset = (weekday + 5) % 7
-        return (mondayOffset, range.count)
-    }
-
     private func formatDay(_ day: Int) -> String {
         String(format: "%04d-%02d-%02d", displayedMonth.value.year, displayedMonth.value.month, day)
     }
@@ -101,7 +141,12 @@ public struct CalendarPickerSheet: View {
         let journalSet = Set(marks.journalDays)
         let datedCounts = Dictionary(uniqueKeysWithValues: marks.datedCounts.map { ($0.date, Int($0.count)) })
         let today = LaunchMemory.today
-        let grid = monthGrid
+        let grid = CalendarGridCell.build(
+            weekdaySymbols: weekdaySymbols,
+            year: displayedMonth.value.year,
+            month: displayedMonth.value.month,
+            calendar: calendar
+        )
         let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
 
         return NavigationStack {
@@ -159,37 +204,36 @@ public struct CalendarPickerSheet: View {
                     .padding(.horizontal, 4)
 
                     LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { _, name in
-                            Text(name)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(Color(uiColor: FlowieTheme.muted))
-                                .frame(maxWidth: .infinity)
-                        }
-
-                        ForEach(0..<grid.leading, id: \.self) { _ in
-                            Color.clear.frame(height: 44)
-                        }
-
-                        ForEach(1...grid.days, id: \.self) { day in
-                            let date = formatDay(day)
-                            let isSelected = date == selectedDay
-                            let isToday = date == today
-                            let hasJournal = journalSet.contains(date)
-                            let mentions = datedCounts[date] ?? 0
-                            CalendarDayCell(
-                                day: day,
-                                date: date,
-                                isSelected: isSelected,
-                                isToday: isToday,
-                                hasJournal: hasJournal,
-                                mentions: mentions,
-                                onSelect: {
-                                    onSelectDay(date)
-                                },
-                                onSearchMentions: {
-                                    onSearchMentions(date)
-                                }
-                            )
+                        ForEach(grid.cells) { cell in
+                            switch cell {
+                            case .weekday(_, let name):
+                                Text(name)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+                                    .frame(maxWidth: .infinity)
+                            case .leading:
+                                Color.clear.frame(height: 44)
+                            case .day(let day):
+                                let date = formatDay(day)
+                                let isSelected = date == selectedDay
+                                let isToday = date == today
+                                let hasJournal = journalSet.contains(date)
+                                let mentions = datedCounts[date] ?? 0
+                                CalendarDayCell(
+                                    day: day,
+                                    date: date,
+                                    isSelected: isSelected,
+                                    isToday: isToday,
+                                    hasJournal: hasJournal,
+                                    mentions: mentions,
+                                    onSelect: {
+                                        onSelectDay(date)
+                                    },
+                                    onSearchMentions: {
+                                        onSearchMentions(date)
+                                    }
+                                )
+                            }
                         }
                     }
                 }

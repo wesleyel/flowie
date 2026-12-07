@@ -140,26 +140,26 @@
       "zh_name": "Rosé Pine 晨曦",
       "appearance": "light",
       "eye_care": false,
-      "desktop_diff": "Matches Desktop palette with contrast-tuned yellow/orange for TextKit on blush paper; omits Desktop 6/8/12/16 radii.",
+      "desktop_diff": "Matches Desktop palette with contrast-tuned yellow/orange/muted/accent for >=4.5:1 WCAG AA legibility on blush paper; omits Desktop 6/8/12/16 radii.",
       "colors": {
         "bg": "#faf4ed",
         "elevated": "#fffaf3",
         "text": "#575279",
-        "muted": "#797593",
+        "muted": "#6b6784",
         "faint": "#9893a5",
         "guide": "#e8ded6",
-        "accent": "#b4637a",
+        "accent": "#a14d65",
         "accent_soft": "#f3e0e5",
         "date": "#286983",
         "mark": "#f6d992cc",
-        "danger": "#b4637a",
-        "red": "#b4637a",
+        "danger": "#a14d65",
+        "red": "#a14d65",
         "orange": "#c47d1e",
         "yellow": "#996815",
         "green": "#286983",
         "blue": "#56949f",
         "purple": "#907aa9",
-        "gray": "#797593"
+        "gray": "#6b6784"
       }
     },
     {

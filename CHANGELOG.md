@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.2.0-rc.1] - 2026-12-07
+
 ### Added
 
 - **Command palette with ⌘⇧K** (Ctrl+Shift+K on Windows and Linux, or typing `>` in `⌘K` Go to):
@@ -478,7 +480,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.9...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.0-rc.1...HEAD
+[1.2.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.1.9...v1.2.0-rc.1
 [1.1.9]: https://github.com/wesleyel/flowie/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/wesleyel/flowie/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/wesleyel/flowie/compare/v1.1.6...v1.1.7

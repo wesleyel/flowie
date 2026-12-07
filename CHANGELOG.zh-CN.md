@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.2.0-rc.1] - 2026-12-07
+
 ### 新增
 
 - **⌘⇧K 命令面板**（Windows 和 Linux 上为 Ctrl+Shift+K，或在 `⌘K`「前往…」中输入 `>`）：
@@ -474,7 +476,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.1.9...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.0-rc.1...HEAD
+[1.2.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.1.9...v1.2.0-rc.1
 [1.1.9]: https://github.com/wesleyel/flowie/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/wesleyel/flowie/compare/v1.1.7...v1.1.8
 [1.1.7]: https://github.com/wesleyel/flowie/compare/v1.1.6...v1.1.7

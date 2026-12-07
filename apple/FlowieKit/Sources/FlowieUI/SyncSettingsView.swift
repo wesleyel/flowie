@@ -4,7 +4,7 @@ import FlowieFFI
 import UIKit
 #endif
 
-/// Sync with a self-hosted server: its address and this device's token (docs/guide/sync.md).
+/// Sync with a self-hosted server: its address and this device's token (https://flowie.org/guide/sync/).
 public struct SyncSettingsView: View {
     @ObservedObject var store: OutlineStore
     @AppStorage("sync.server") private var server = ""

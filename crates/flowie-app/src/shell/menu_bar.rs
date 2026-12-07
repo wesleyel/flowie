@@ -13,7 +13,7 @@ use crate::platform::{self, Os, WindowFrameStyle};
 use crate::ui::styled::h_flex;
 use crate::ui::theme::Theme;
 
-const WEBSITE_URL: &str = "https://wesleyel.github.io/flowie/";
+const WEBSITE_URL: &str = "https://flowie.org/";
 const MENU_BAR_H: f32 = 28.0;
 const ROW: &str = "app-menu-row";
 

@@ -54,5 +54,5 @@ if [[ ${2:-} == --github ]]; then
   row "Windows 10/11 x64 (preview / 预览)" windows-x64.zip
   row "Linux x86_64, AppImage (preview / 预览; glibc 2.35+)" linux-x86_64.AppImage
   row "Linux x86_64, tar.gz (preview / 预览; glibc 2.35+)" linux-x86_64.tar.gz
-  printf '\n[Installation and upgrading from a release candidate / 安装与候选版升级说明](https://wesleyel.github.io/flowie/download.html) · [All versions / 全部版本](https://wesleyel.github.io/flowie/download.html#versions)\n'
+  printf '\n[Installation and upgrading from a release candidate / 安装与候选版升级说明](https://flowie.org/download/) · [All versions / 全部版本](https://flowie.org/download/#versions)\n'
 fi

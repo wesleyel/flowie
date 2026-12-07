@@ -19,7 +19,7 @@ let project = Project(
             // so Release Simulator builds, which build every architecture, leave Intel out.
             "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "x86_64",
             // Resources/Localizable.xcstrings is kept by hand, its strings marked "manual"
-            // (scripts/apple/format-xcstrings.swift, docs/dev/translations.md). Left on, Xcode's string
+            // (scripts/apple/format-xcstrings.swift, https://flowie.org/dev/translations/). Left on, Xcode's string
             // extraction marks FlowieKit's strings, which it doesn't see from here, stale and
             // rewrites the catalog after every build.
             "LOCALIZATION_EXPORT_SUPPORTED": "NO",

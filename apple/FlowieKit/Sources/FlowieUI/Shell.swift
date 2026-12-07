@@ -2073,13 +2073,13 @@ struct SettingsView: View {
                 Section(NSLocalizedString("About", comment: "Settings section")) {
                     LabeledContent(NSLocalizedString("Version", comment: "Settings row"), value: version)
                         .listRowBackground(Color(uiColor: FlowieTheme.surface))
-                    Link(NSLocalizedString("Website", comment: "Settings row"), destination: URL(string: "https://wesleyel.github.io/flowie/")!)
+                    Link(NSLocalizedString("Website", comment: "Settings row"), destination: URL(string: "https://flowie.org/")!)
                         .listRowBackground(Color(uiColor: FlowieTheme.surface))
-                    Link(NSLocalizedString("Support", comment: "Settings row"), destination: URL(string: "https://wesleyel.github.io/flowie/#support")!)
+                    Link(NSLocalizedString("Support", comment: "Settings row"), destination: URL(string: "https://flowie.org/#support")!)
                         .listRowBackground(Color(uiColor: FlowieTheme.surface))
-                    Link(NSLocalizedString("Privacy Policy", comment: "Settings row"), destination: URL(string: "https://wesleyel.github.io/flowie/privacy.html")!)
+                    Link(NSLocalizedString("Privacy Policy", comment: "Settings row"), destination: URL(string: "https://flowie.org/privacy/")!)
                         .listRowBackground(Color(uiColor: FlowieTheme.surface))
-                    Link(NSLocalizedString("Terms of Use", comment: "Settings row"), destination: URL(string: "https://wesleyel.github.io/flowie/terms.html")!)
+                    Link(NSLocalizedString("Terms of Use", comment: "Settings row"), destination: URL(string: "https://flowie.org/terms/")!)
                         .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     NavigationLink(NSLocalizedString("Open-Source Notices", comment: "Settings row")) {
                         ThirdPartyNoticesView()

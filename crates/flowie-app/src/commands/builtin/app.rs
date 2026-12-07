@@ -8,7 +8,7 @@ use crate::platform;
 
 use super::eval_node_only;
 
-const WEBSITE_URL: &str = "https://wesleyel.github.io/flowie";
+const WEBSITE_URL: &str = "https://flowie.org";
 const FEEDBACK_EMAIL: &str = "wesleyel@icloud.com";
 
 pub(super) fn register(reg: &mut CommandRegistry) {
@@ -109,7 +109,7 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         undo: CommandUndoPolicy::None,
         evaluate: |_, _, _| CommandState::default(),
         run: |host, _, _, cx| {
-            host.open_url(&format!("{WEBSITE_URL}/privacy.html"), cx);
+            host.open_url(&format!("{WEBSITE_URL}/privacy/"), cx);
             Ok(CommandOutput::Void)
         },
     });
@@ -120,7 +120,7 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         undo: CommandUndoPolicy::None,
         evaluate: |_, _, _| CommandState::default(),
         run: |host, _, _, cx| {
-            host.open_url(&format!("{WEBSITE_URL}/terms.html"), cx);
+            host.open_url(&format!("{WEBSITE_URL}/terms/"), cx);
             Ok(CommandOutput::Void)
         },
     });

@@ -167,6 +167,17 @@ fn notes_tree(locale: &str, new_after: Option<&str>) -> Tree {
                     };
                     children.push(Item::new(&text));
                 }
+                Block::SubItem(text) => {
+                    let children = match group {
+                        Some(idx) => &mut version.children[idx].children,
+                        None => &mut version.children,
+                    };
+                    if let Some(parent) = children.last_mut() {
+                        parent.children.push(Item::new(&text));
+                    } else {
+                        children.push(Item::new(&text));
+                    }
+                }
             }
         }
         tree.insert_items(ROOT, index, &[version]);
@@ -301,6 +312,7 @@ impl Render for WhatsNewPage {
 enum Block {
     Heading(String),
     Item(String),
+    SubItem(String),
     Para(String),
 }
 
@@ -324,9 +336,13 @@ fn blocks(body: &str) -> Vec<Block> {
         } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
             out.push(Block::Item(item.trim().to_string()));
         } else if line.starts_with(' ') {
-            match out.last_mut() {
-                Some(Block::Item(s) | Block::Para(s)) => join(s, trimmed),
-                _ => out.push(Block::Para(trimmed.to_string())),
+            if let Some(sub) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+                out.push(Block::SubItem(sub.trim().to_string()));
+            } else {
+                match out.last_mut() {
+                    Some(Block::Item(s) | Block::SubItem(s) | Block::Para(s)) => join(s, trimmed),
+                    _ => out.push(Block::Para(trimmed.to_string())),
+                }
             }
         } else {
             match out.last_mut() {
@@ -373,6 +389,10 @@ mod tests {
             ]
         );
         assert_eq!(blocks("- 中文\n  换行"), [Block::Item("中文换行".into())]);
+        assert_eq!(
+            blocks("- Parent\n  - First child\n    wrapped\n  - Second child"),
+            [Block::Item("Parent".into()), Block::SubItem("First child wrapped".into()), Block::SubItem("Second child".into()),]
+        );
     }
 
     #[test]

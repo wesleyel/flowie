@@ -57,7 +57,8 @@ impl Outline {
             let page_id = ws.tree.create_at(ROOT, n, &clean_title);
             let plain = markup::plain_text(&ws.tree.node(page_id).text);
             let raw_label = if plain.trim().is_empty() { clean_title.as_str() } else { plain.as_str() };
-            let label: String = raw_label.replace(['[', ']'], "").chars().take(48).collect();
+            let label = markup::default_link_label(raw_label);
+            let label = if label.is_empty() { clean_title.replace(['[', ']'], "") } else { label };
             let link = format!("[{label}](flowie:{page_id})");
 
             let next_text = format!("{}{link}{}", &old[..lo], &old[hi..]);

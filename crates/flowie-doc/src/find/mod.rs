@@ -133,13 +133,13 @@ pub fn search(tree: &Tree, query: &Query) -> Vec<NodeId> {
     hits
 }
 
-/// A Markdown link to bullet `id` (a mirror's source): `[its text](flowie:ID)`, the text
-/// plain, without brackets and cut to 48 characters; `untitled` when it has none.
+/// A Markdown link to bullet `id` (a mirror's source): `[its text](flowie:ID)`, using a
+/// concise plain concept label derived by `markup::default_link_label`; `untitled` when it has none.
 pub fn link(tree: &Tree, id: NodeId, untitled: &str) -> String {
     let src = tree.source(id);
     let text = markup::plain_text(&tree.node(src).text);
-    let text = if text.trim().is_empty() { untitled.to_string() } else { text };
-    let label: String = text.replace(['[', ']'], "").chars().take(48).collect();
+    let label = if text.trim().is_empty() { untitled.to_string() } else { markup::default_link_label(&text) };
+    let label = if label.is_empty() { untitled.to_string() } else { label };
     format!("[{label}](flowie:{src})")
 }
 

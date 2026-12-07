@@ -122,8 +122,9 @@ pub fn active_text_color(text: &str, start: u32, end: u32) -> Option<u8> {
     cs.iter().all(|&c| c == Some(first)).then_some(first)
 }
 
-/// Detect an inline completion trigger (`[[`, `/`, `、`, `#`, `@`) immediately before
-/// `caret_utf16` in `text`, returning UTF-16 `start..end` of the trigger token and its `query`.
+/// Detect an inline completion trigger (`[[`, `【【`, `[【`, `【[`, `/`, `、`, `#`, `@`) immediately
+/// before `caret_utf16` in `text`, returning UTF-16 `start..end` (including up to two immediately
+/// adjacent closing brackets after the caret for link triggers) and its `query`.
 pub fn detect_inline_trigger(text: &str, caret_utf16: u32) -> Option<InlineTrigger> {
     let caret = utf16::from_utf16(text, caret_utf16 as usize);
     if caret == 0 {
@@ -133,17 +134,17 @@ pub fn detect_inline_trigger(text: &str, caret_utf16: u32) -> Option<InlineTrigg
     let before = &text[..caret];
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
     let line = &before[line_start..];
-    if let Some(rel) = line.rfind("[[") {
+    if let Some((rel, trig_len, query_len)) = markup::rfind_link_trigger(line) {
         let open = line_start + rel;
-        let query = &before[open + 2..];
-        if !query.contains(']') {
-            return Some(InlineTrigger {
-                kind: InlineTriggerKind::Link,
-                start: utf16::to_utf16(text, open) as u32,
-                end,
-                query: query.to_string(),
-            });
-        }
+        let q_start = open + trig_len;
+        let query = &before[q_start..q_start + query_len];
+        let close_bytes = markup::link_trigger_close_bytes(&text[caret..]);
+        return Some(InlineTrigger {
+            kind: InlineTriggerKind::Link,
+            start: utf16::to_utf16(text, open) as u32,
+            end: utf16::to_utf16(text, caret + close_bytes) as u32,
+            query: query.to_string(),
+        });
     }
     let token_start = before.char_indices().rev().find(|&(_, ch)| ch.is_whitespace()).map_or(0, |(i, ch)| i + ch.len_utf8());
     let token = &before[token_start..];

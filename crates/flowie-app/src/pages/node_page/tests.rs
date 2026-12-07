@@ -2410,3 +2410,77 @@ fn inline_query_caches_across_renders_folds_and_unrelated_typing(cx: &mut TestAp
     assert_eq!(work_matches.len(), 3);
     assert!(work_matches.contains(&draft));
 }
+
+#[gpui::test]
+fn chinese_link_trigger_normalizes_and_consumes_closing_brackets_and_uses_concept_stem(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let concept = h.session.update(cx, |s, cx| {
+        let id = s.ws.tree.create_at(
+            ROOT,
+            2,
+            "资本主义经济危机：本质特征是生产相对过剩（相对于劳动人民有支付能力的需求），根源是资本主义基本矛盾",
+        );
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+
+    // Sequential Chinese `【`, `【`, `】` normalizes to `[[]`, keeps popup open at caret `[[|]`,
+    // and confirms cleanly to `[资本主义经济危机](flowie:<id>)`.
+    let page = h.page.clone();
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(h.a), 0, window, cx);
+                p.replace_edit_text(0..0, "【", false, cx);
+                assert!(p.inline.is_none());
+                p.replace_edit_text(3..3, "【", false, cx);
+                assert_eq!(p.edit_text(cx), "[[héllo wörld");
+                assert!(matches!(p.inline.as_ref().map(|i| i.kind), Some(super::inline::InlineKind::Link)));
+                assert_eq!(p.edit.as_ref().unwrap().caret(), 2);
+
+                // Reflexive closing `】` normalizes to `]` and keeps popup open inside `[[|]`.
+                p.replace_edit_text(2..2, "】", false, cx);
+                assert_eq!(p.edit_text(cx), "[[]héllo wörld");
+                assert_eq!(p.edit.as_ref().unwrap().caret(), 2);
+                assert!(p.inline.is_some());
+
+                // Filtering then confirming consumes the trailing `]` and uses concept stem.
+                let caret = p.edit.as_ref().unwrap().caret();
+                p.replace_edit_text(caret..caret, "资本", false, cx);
+                let ix = p
+                    .inline_entries(cx)
+                    .iter()
+                    .position(|e| matches!(e.exec, super::inline::InlineExec::LinkNode(id) if id == concept))
+                    .expect("concept node should appear in inline link entries");
+                assert!(p.inline_confirm(Some(ix), window, cx));
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let expected_a = format!("[资本主义经济危机](flowie:{concept})héllo wörld");
+    let text_after_seq = h.page.read_with(cx, |p, cx| p.edit_text(cx));
+    assert_eq!(text_after_seq, expected_a);
+
+    // One-shot IME commit `【【】】` normalizes to `[[]]` with caret inside `[[|]]`.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(h.b), 0, window, cx);
+                p.replace_edit_text(0..0, "【【】】", false, cx);
+                assert_eq!(p.edit_text(cx), "[[]]second");
+                assert_eq!(p.edit.as_ref().unwrap().caret(), 2);
+                assert!(matches!(p.inline.as_ref().map(|i| i.kind), Some(super::inline::InlineKind::Link)));
+                let ix = p
+                    .inline_entries(cx)
+                    .iter()
+                    .position(|e| matches!(e.exec, super::inline::InlineExec::LinkNode(id) if id == concept))
+                    .unwrap();
+                assert!(p.inline_confirm(Some(ix), window, cx));
+            });
+        })
+        .unwrap();
+    let expected_b = format!("[资本主义经济危机](flowie:{concept})second");
+    let text_after_ime = h.page.read_with(cx, |p, cx| p.edit_text(cx));
+    assert_eq!(text_after_ime, expected_b);
+}

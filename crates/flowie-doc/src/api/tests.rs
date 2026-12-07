@@ -953,7 +953,16 @@ fn detect_inline_trigger_recognizes_links_slash_tags_and_mentions_in_utf16() {
         detect_inline_trigger("see [[Project Plan", 18),
         Some(InlineTrigger { kind: InlineTriggerKind::Link, start: 4, end: 18, query: "Project Plan".into() })
     );
+    assert_eq!(
+        detect_inline_trigger("见 【【资本】】", 6),
+        Some(InlineTrigger { kind: InlineTriggerKind::Link, start: 2, end: 8, query: "资本".into() })
+    );
+    assert_eq!(
+        detect_inline_trigger("见 【【】", 5),
+        Some(InlineTrigger { kind: InlineTriggerKind::Link, start: 2, end: 5, query: "".into() })
+    );
     assert_eq!(detect_inline_trigger("see [[done]] after", 18), None);
+    assert_eq!(detect_inline_trigger("见 【【done】 after", 16), None);
     assert_eq!(detect_inline_trigger("see [[\nnext line", 16), None);
 }
 

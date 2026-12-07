@@ -1397,3 +1397,36 @@ fn package_without_notes_clears_notes_and_updates_checksum() {
     let roundtrip = Package::read(&pkg.to_bytes()).expect("updated checksum validates");
     assert!(roundtrip.outline.nodes.iter().all(|n| n.note.is_empty()));
 }
+
+#[test]
+fn default_link_label_extracts_concept_stems_and_breaks_cleanly() {
+    assert_eq!(markup::default_link_label("Short [Title]\nSecond line"), "Short Title");
+    assert_eq!(
+        markup::default_link_label("资本主义经济危机：本质特征是生产相对过剩（相对于劳动人民有支付能力的需求），根源是资本主义基本矛盾"),
+        "资本主义经济危机"
+    );
+    assert_eq!(markup::default_link_label("State Machine: transitions and invariants"), "State Machine");
+    assert_eq!(
+        markup::default_link_label("❌ 「经济危机通常由国家间的贸易失衡直接引发」，但根源在于资本主义制度本身的固有矛盾"),
+        "❌ 「经济危机通常由国家间的贸易失衡直接引发」…"
+    );
+    assert_eq!(
+        markup::default_link_label("Project planning milestones across four quarters without colons or commas"),
+        "Project planning milestones across…"
+    );
+}
+
+#[test]
+fn rfind_link_trigger_handles_ascii_chinese_and_closing_pairs() {
+    assert_eq!(markup::rfind_link_trigger("see [[Proj"), Some((4, 2, 4)));
+    assert_eq!(markup::rfind_link_trigger("见 【【资本"), Some((4, 6, 6)));
+    assert_eq!(markup::rfind_link_trigger("见 [【资本"), Some((4, 4, 6)));
+    assert_eq!(markup::rfind_link_trigger("见 【[资本"), Some((4, 4, 6)));
+    assert_eq!(markup::rfind_link_trigger("见 【【】"), Some((4, 6, 0)));
+    assert_eq!(markup::rfind_link_trigger("见 【【】】"), Some((4, 6, 0)));
+    assert_eq!(markup::rfind_link_trigger("see [[done]] after"), None);
+    assert_eq!(markup::rfind_link_trigger("见 【【done】 after"), None);
+    assert_eq!(markup::link_trigger_close_bytes("】】rest"), 6);
+    assert_eq!(markup::link_trigger_close_bytes("]]"), 2);
+    assert_eq!(markup::link_trigger_close_bytes("】】】"), 6);
+}

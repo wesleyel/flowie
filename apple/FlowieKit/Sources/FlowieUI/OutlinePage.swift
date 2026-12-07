@@ -2512,6 +2512,48 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
     }
 
+    private static func defaultLinkLabel(_ raw: String) -> String {
+        let firstLine = raw.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        let stripped = firstLine
+            .replacingOccurrences(of: "[", with: "")
+            .replacingOccurrences(of: "]", with: "")
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        guard !stripped.isEmpty else { return "" }
+
+        let separators = ["：", ": ", " — ", "——", " - "]
+        var bestStem: String?
+        var bestPos = stripped.endIndex
+        for sep in separators {
+            if let range = stripped.range(of: sep), range.lowerBound < bestPos {
+                let prefix = stripped[..<range.lowerBound].trimmingCharacters(in: .whitespaces)
+                if prefix.count >= 2 && prefix.count <= 28 && prefix.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains) {
+                    bestPos = range.lowerBound
+                    bestStem = String(prefix)
+                }
+            }
+        }
+        if let stem = bestStem { return stem }
+        if stripped.count <= 36 { return stripped }
+
+        let limitIdx = stripped.index(stripped.startIndex, offsetBy: 36)
+        let head = stripped[..<limitIdx]
+        var cutIdx: String.Index?
+        for (i, idx) in head.indices.enumerated() where i >= 14 {
+            let ch = head[idx]
+            if " ，。；、！？".contains(ch) {
+                cutIdx = idx
+            } else if ch == "）" || ch == ")" {
+                cutIdx = head.index(after: idx)
+            }
+        }
+        let slice = cutIdx.map { head[..<$0] } ?? stripped[..<stripped.index(stripped.startIndex, offsetBy: 32)]
+        let trimmed = slice.trimmingCharacters(in: CharacterSet(charactersIn: " ，。；、！？\t"))
+        return (trimmed.isEmpty ? String(stripped.prefix(32)) : trimmed) + "…"
+    }
+
     private func replaceTrigger(_ trigger: InlineTrigger, with replacement: String, stripTrailingSpaceAtStart: Bool = false) -> (row: RowView, caret: Int)? {
         guard !page.isReadOnly, let id = editingID, let editor = cell(for: id)?.textView,
               let row = rowsByID[id] else { return nil }
@@ -2540,7 +2582,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         case .createPageAndLink(let title):
             page.createPageAndLink(id: row.id, replaceStart: Int(trigger.start), replaceEnd: Int(trigger.end), title: title)
         case .linkBullet(let bullet):
-            let cleanLabel = String(bullet.title.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "").prefix(48))
+            let cleanLabel = Self.defaultLinkLabel(bullet.title)
             let markdown = "[\(cleanLabel)](flowie:\(bullet.id))"
             _ = replaceTrigger(trigger, with: markdown)
         case .tag(let tag):

@@ -743,6 +743,118 @@ pub fn rewrite_links(s: &str, mut f: impl FnMut(&str) -> LinkEdit) -> String {
     out
 }
 
+const MAX_DEFAULT_LINK_LABEL_CHARS: usize = 36;
+const CONCEPT_STEM_SEPARATORS: [&str; 5] = ["：", ": ", " — ", "——", " - "];
+
+/// Derive a concise, readable link display label from a bullet's plain text.
+/// Strips brackets, collapses whitespace on the first non-blank line, extracts a
+/// 2–28 character concept stem before a definition separator (`：`, `: `, ` — `, `——`, ` - `)
+/// when present, and otherwise truncates cleanly at punctuation or word boundaries.
+pub fn default_link_label(plain: &str) -> String {
+    let first_line = plain.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let mut cleaned = String::with_capacity(first_line.len());
+    let mut prev_space = true;
+    for c in first_line.chars() {
+        if c == '[' || c == ']' {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else {
+            cleaned.push(c);
+            prev_space = false;
+        }
+    }
+    while cleaned.ends_with(' ') {
+        cleaned.pop();
+    }
+    if cleaned.is_empty() {
+        return String::new();
+    }
+
+    let mut best_pos = usize::MAX;
+    let mut best_stem: Option<&str> = None;
+    for sep in CONCEPT_STEM_SEPARATORS {
+        if let Some(pos) = cleaned.find(sep) {
+            if pos < best_pos {
+                let prefix = cleaned[..pos].trim();
+                let chars = prefix.chars().count();
+                if (2..=28).contains(&chars) && prefix.chars().any(char::is_alphanumeric) {
+                    best_pos = pos;
+                    best_stem = Some(prefix);
+                }
+            }
+        }
+    }
+    if let Some(stem) = best_stem {
+        return stem.to_string();
+    }
+
+    if cleaned.chars().count() <= MAX_DEFAULT_LINK_LABEL_CHARS {
+        return cleaned;
+    }
+
+    let limit_byte = cleaned.char_indices().nth(MAX_DEFAULT_LINK_LABEL_CHARS).map_or(cleaned.len(), |(b, _)| b);
+    let head = &cleaned[..limit_byte];
+    let mut cut_byte = None;
+    for (idx, (b, c)) in head.char_indices().enumerate() {
+        if idx >= 14 {
+            if matches!(c, ' ' | '，' | '。' | '；' | '、' | '！' | '？') {
+                cut_byte = Some(b);
+            } else if matches!(c, '）' | ')') {
+                cut_byte = Some(b + c.len_utf8());
+            }
+        }
+    }
+    let slice = if let Some(b) = cut_byte {
+        head[..b].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '，' | '。' | '；' | '、' | '！' | '？'))
+    } else {
+        let fallback_byte = cleaned.char_indices().nth(32).map_or(cleaned.len(), |(b, _)| b);
+        cleaned[..fallback_byte].trim_end()
+    };
+    if slice.is_empty() {
+        let fallback: String = cleaned.chars().take(32).collect();
+        format!("{fallback}…")
+    } else {
+        format!("{slice}…")
+    }
+}
+
+/// Supported two-bracket internal link completion triggers (ASCII, Chinese fullwidth, and mixed IME pairs).
+pub const LINK_OPEN_TRIGGERS: [&str; 4] = ["[[", "【【", "[【", "【["];
+
+/// Whether `c` closes a link trigger (`]` or `】`).
+pub fn is_link_close_bracket(c: char) -> bool {
+    matches!(c, ']' | '】')
+}
+
+/// Find the rightmost active link trigger before the caret on a single line.
+/// Returns `(byte_start_in_line, trigger_byte_len, query_byte_len)`.
+pub fn rfind_link_trigger(line_before_caret: &str) -> Option<(usize, usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    for trig in LINK_OPEN_TRIGGERS {
+        if let Some(rel) = line_before_caret.rfind(trig) {
+            if best.is_none_or(|(b, _)| rel > b) {
+                best = Some((rel, trig.len()));
+            }
+        }
+    }
+    let (rel, trig_len) = best?;
+    let query = &line_before_caret[rel + trig_len..];
+    if matches!(query, "】" | "】】") {
+        return Some((rel, trig_len, 0));
+    }
+    (!query.chars().any(is_link_close_bracket)).then_some((rel, trig_len, query.len()))
+}
+
+/// Byte length of up to two immediately adjacent closing brackets (`]` or `】`) after the caret.
+pub fn link_trigger_close_bytes(after_caret: &str) -> usize {
+    after_caret.chars().take(2).take_while(|&c| is_link_close_bracket(c)).map(char::len_utf8).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

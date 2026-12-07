@@ -270,6 +270,39 @@ impl NodePage {
         self.cached_inline_entries(cx).to_vec()
     }
 
+    fn rewrite_inline_buffer(
+        &mut self,
+        node: NodeId,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        caret: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.caret();
+        let src = self.session.update(cx, |s, _| {
+            let src = s.ws.tree.source(node);
+            let old = s.ws.tree.node(src).text.clone();
+            let next = format!("{}{replacement}{}", &old[..range.start], &old[range.end..]);
+            s.ws.tree.set_text(src, &next);
+            src
+        });
+        if let Some(e) = self.edit.as_mut() {
+            e.sel = caret..caret;
+            e.reversed = false;
+            e.marked = None;
+        }
+        self.commit_typing(src, before, cx);
+    }
+
+    fn open_inline_at(&mut self, kind: InlineKind, node: NodeId, start: usize, cx: &mut Context<Self>) {
+        self.inline = Some(Inline { kind, node, start, selected: 0 });
+        self.popup_scroll.scroll_to_item(0);
+        self.inline_entries_len = self.cached_inline_entries(cx).len();
+        if self.inline_entries_len == 0 && kind != InlineKind::Link {
+            self.inline = None;
+        }
+    }
+
     pub fn check_inline(&mut self, inserted: &str, cx: &mut Context<Self>) {
         let Some((node, caret)) = self.edit.as_ref().and_then(|e| match e.target {
             Target::Text(node) => Some((node, e.caret())),
@@ -280,17 +313,42 @@ impl NodePage {
         };
         let text = self.session.read(cx).ws.tree.node(node).text.clone();
         if let Some(i) = &self.inline {
-            let from = i.start + trigger_len(i.kind);
-            let valid = i.node == node
+            let (kind, i_node, i_start) = (i.kind, i.node, i.start);
+            let from = i_start + trigger_len(kind);
+            // Swallow closing brackets typed reflexively (`【【】` / `【【】】`) right after opening
+            // `[[` when the query is still empty, normalizing to `]` and keeping the caret inside.
+            if kind == InlineKind::Link
+                && i_node == node
+                && from < caret
+                && caret <= text.len()
+                && !inserted.is_empty()
+                && from + inserted.len() == caret
+                && inserted.chars().all(flowie_core::markup::is_link_close_bracket)
+            {
+                let inserted_chars = inserted.chars().count();
+                let close_after = flowie_core::markup::link_trigger_close_bytes(&text[caret..]);
+                let after_chars = text[caret..caret + close_after].chars().count();
+                if inserted_chars + after_chars <= 2 {
+                    let replacement = "]".repeat(inserted_chars + after_chars);
+                    self.rewrite_inline_buffer(node, from..caret + close_after, &replacement, from, cx);
+                    if let Some(i) = self.inline.as_mut() {
+                        i.selected = 0;
+                    }
+                    self.popup_scroll.scroll_to_item(0);
+                    self.inline_entries_len = self.cached_inline_entries(cx).len();
+                    return;
+                }
+            }
+            let valid = i_node == node
                 && caret >= from
                 && caret <= text.len()
-                && text.get(i.start..from).is_some_and(|t| match i.kind {
+                && text.get(i_start..from).is_some_and(|t| match kind {
                     InlineKind::Slash(c) => t.starts_with(c),
                     InlineKind::Tag(c) => t.starts_with(c),
                     InlineKind::Link => t == "[[",
                 })
-                && match i.kind {
-                    InlineKind::Link => !text[from..caret].contains(']'),
+                && match kind {
+                    InlineKind::Link => !text[from..caret].chars().any(flowie_core::markup::is_link_close_bracket),
                     _ => !text[from..caret].contains(char::is_whitespace),
                 };
             if valid {
@@ -306,14 +364,42 @@ impl NodePage {
             }
             self.inline = None;
         }
-        if inserted.chars().count() != 1 || caret == 0 || caret > text.len() {
+        let inserted_chars = inserted.chars().count();
+        if inserted_chars == 0 || caret == 0 || caret > text.len() {
             return;
         }
         let before = &text[..caret];
+        let after = &text[caret..];
+        if inserted_chars <= 4 {
+            const PAIR_TRIGGERS: [(&str, usize); 5] = [("【【】】", 2), ("【【】", 1), ("【[】", 1), ("[【】", 1), ("[[]]", 2)];
+            if let Some((pat, close_count)) = PAIR_TRIGGERS
+                .iter()
+                .copied()
+                .find(|(pat, _)| before.ends_with(pat) && inserted.chars().any(flowie_core::markup::is_link_close_bracket))
+            {
+                let start = caret - pat.len();
+                let replacement = format!("[[{}", "]".repeat(close_count));
+                self.rewrite_inline_buffer(node, start..caret, &replacement, start + 2, cx);
+                self.open_inline_at(InlineKind::Link, node, start, cx);
+                return;
+            }
+            if let Some(trig) = flowie_core::markup::LINK_OPEN_TRIGGERS.iter().copied().find(|t| before.ends_with(t)) {
+                let start = caret - trig.len();
+                let close_bytes = flowie_core::markup::link_trigger_close_bytes(after);
+                if trig != "[[" || after[..close_bytes].contains('】') {
+                    let close_count = after[..close_bytes].chars().count();
+                    let replacement = format!("[[{}", "]".repeat(close_count));
+                    self.rewrite_inline_buffer(node, start..caret + close_bytes, &replacement, start + 2, cx);
+                }
+                self.open_inline_at(InlineKind::Link, node, start, cx);
+                return;
+            }
+        }
+        if inserted_chars != 1 {
+            return;
+        }
         let at_word_start = |pos: usize| pos == 0 || text[..pos].ends_with(char::is_whitespace);
-        let kind = if before.ends_with("[[") {
-            Some((InlineKind::Link, caret - 2))
-        } else if let Some((c, start)) = slash_trigger(&text, caret) {
+        let kind = if let Some((c, start)) = slash_trigger(&text, caret) {
             Some((InlineKind::Slash(c), start))
         } else if before.ends_with('#') && at_word_start(caret - 1) {
             Some((InlineKind::Tag('#'), caret - 1))
@@ -323,12 +409,7 @@ impl NodePage {
             None
         };
         if let Some((kind, start)) = kind {
-            self.inline = Some(Inline { kind, node, start, selected: 0 });
-            self.popup_scroll.scroll_to_item(0);
-            self.inline_entries_len = self.cached_inline_entries(cx).len();
-            if self.inline_entries_len == 0 && kind != InlineKind::Link {
-                self.inline = None;
-            }
+            self.open_inline_at(kind, node, start, cx);
         }
     }
 
@@ -396,7 +477,9 @@ impl NodePage {
             return true;
         }
 
-        self.replace_edit_text(i.start..caret, "", false, cx);
+        let close_bytes =
+            if i.kind == InlineKind::Link { flowie_core::markup::link_trigger_close_bytes(&self.edit_text(cx)[caret..]) } else { 0 };
+        self.replace_edit_text(i.start..caret + close_bytes, "", false, cx);
 
         match entry.exec {
             InlineExec::InsertTemplate(_) => unreachable!(),
@@ -472,7 +555,9 @@ impl NodePage {
             if !s.ws.tree.contains(node) {
                 return;
             }
-            let label: String = s.node_label(target).replace(['[', ']'], "").chars().take(48).collect();
+            let raw_label = s.node_label(target);
+            let extracted = flowie_core::markup::default_link_label(&raw_label);
+            let label = if extracted.is_empty() { raw_label.replace(['[', ']'], "") } else { extracted };
             format!("[{label}](flowie:{target})")
         };
         let len = self.session.read(cx).ws.tree.node(node).text.len();

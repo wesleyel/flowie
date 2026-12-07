@@ -3,6 +3,7 @@
 
 pub mod backlinks;
 pub mod blocks;
+pub mod capsule;
 pub mod clipboard;
 pub mod display;
 pub mod editing;
@@ -96,6 +97,8 @@ pub struct Edit {
     pub bounds: Option<Bounds<Pixels>>,
     pub cached_map: Option<(u64, Range<usize>, bool, crate::text::rich::EditMap)>,
     pub selecting_with_mouse: bool,
+    pub mouse_anchor: Option<usize>,
+    pub selected_atom_on_press: Option<Range<usize>>,
 }
 
 impl Edit {
@@ -109,6 +112,8 @@ impl Edit {
             bounds: None,
             cached_map: None,
             selecting_with_mouse: false,
+            mouse_anchor: None,
+            selected_atom_on_press: None,
         }
     }
 
@@ -164,6 +169,8 @@ pub struct NodePage {
     pub ghosts: NodeIdMap<Node>,
     pub popover: PopoverState,
     pub popover_scroll: ScrollHandle,
+    pub capsule_menu: Option<capsule::CapsuleMenu>,
+    pub alias_editor: Option<capsule::AliasEditor>,
     pub expanded_backlinks: HashSet<NodeId>,
     pub kill_buffer: String,
     pub wheel: WheelScroll,
@@ -251,6 +258,9 @@ impl NodePage {
                 this.restored_top = None;
                 this.title_settle_suppressed.set(false);
                 this.page_scrolls.clear();
+                this.popover.close();
+                this.capsule_menu = None;
+                this.alias_editor = None;
                 this.expanded_backlinks.clear();
                 this.block = None;
                 this.set_edit_only(None, cx);
@@ -321,6 +331,8 @@ impl NodePage {
             ghosts: NodeIdMap::default(),
             popover: PopoverState::default(),
             popover_scroll: ScrollHandle::new(),
+            capsule_menu: None,
+            alias_editor: None,
             expanded_backlinks: HashSet::new(),
             kill_buffer: String::new(),
             wheel: WheelScroll::default(),
@@ -368,6 +380,8 @@ impl NodePage {
             self.set_edit_only(None, cx);
             self.block = None;
             self.inline = None;
+            self.capsule_menu = None;
+            self.alias_editor = None;
             self.drop = None;
         }
         cx.emit(PageEvent::StateInvalidated);
@@ -485,6 +499,7 @@ impl NodePage {
         if out.edit_dropped {
             self.set_edit_only(None, cx);
         }
+        self.reconcile_capsule_overlays(cx);
         {
             let tree = &session.read(cx).ws.tree;
             self.expanded_backlinks.retain(|&id| tree.contains(id) && tree.has_children(tree.source(id)));
@@ -631,6 +646,8 @@ impl NodePage {
     fn handle_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.button == MouseButton::Left {
             self.popover.close();
+            self.capsule_menu = None;
+            self.alias_editor = None;
             self.inline = None;
             window.focus(&self.focus, cx);
             cx.notify();
@@ -642,6 +659,14 @@ impl NodePage {
             return;
         }
         if self.edit.is_some() {
+            if ev.keystroke.key == "f2" && !ev.keystroke.modifiers.modified() {
+                if let Some(cap) = self.selected_capsule(cx).filter(capsule::CapsuleSpan::is_link) {
+                    let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
+                    self.open_alias_editor(cap, fallback, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             if let Some(ch) = ev.keystroke.key_char.as_deref() {
                 if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt && ch == " " {
                     if let Some(id) = self.editing_node() {
@@ -740,6 +765,8 @@ impl Page for NodePage {
 
     fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.popover.close();
+        self.capsule_menu = None;
+        self.alias_editor = None;
         self.inline = None;
         self.remember_scroll();
         self.session.update(cx, |s, _| s.ws.history.seal());
@@ -958,7 +985,8 @@ impl Render for NodePage {
             .id("outline-scroll")
             .size_full()
             .on_scroll(cx.listener(|this, _, _, cx| {
-                if this.popover.close() {
+                let closed = this.popover.close() | this.capsule_menu.take().is_some() | this.alias_editor.take().is_some();
+                if closed {
                     cx.notify();
                 }
             }))
@@ -992,6 +1020,8 @@ impl Render for NodePage {
                                 }
                             }
                             this.popover.close();
+                            this.capsule_menu = None;
+                            this.alias_editor = None;
                             cx.notify();
                             true
                         });
@@ -1008,6 +1038,8 @@ impl Render for NodePage {
 
         let inline_el = self.render_inline(cx);
         let popover_el = self.render_popover(window, cx);
+        let capsule_menu_el = self.render_capsule_menu(window, cx);
+        let alias_editor_el = self.render_alias_editor(cx);
 
         let root = div()
             .id("node-page")
@@ -1021,6 +1053,8 @@ impl Render for NodePage {
                 cx.listener(|this, _, _, _| {
                     if let Some(e) = this.edit.as_mut() {
                         e.selecting_with_mouse = false;
+                        e.mouse_anchor = None;
+                        e.selected_atom_on_press = None;
                     }
                     this.mouse_block = false;
                 }),
@@ -1067,7 +1101,9 @@ impl Render for NodePage {
             ))
             .child(self.render_top_fade(cx))
             .children(inline_el)
-            .children(popover_el);
+            .children(popover_el)
+            .children(capsule_menu_el)
+            .children(alias_editor_el);
 
         let is_anim = self.is_animating();
         if is_anim {

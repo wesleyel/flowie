@@ -10,8 +10,17 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Inline capsule interactions and alias editing**:
+  - Single-clicking an internal link capsule while editing selects the full atom cleanly (`⌘C` copies the live link, `⌘⇧C` copies the plain display name, `Backspace`/`Delete` selects on the first press and removes on the second, and `⌘`-click / `Ctrl`-click opens the target).
+  - Double-clicking, pressing `Enter`/`F2`/`⌘⌥K` on a selected link, or right-clicking any capsule (in display or edit mode) opens an anchored **display-name editor** (with one-click reset to target title, open, and unlink actions) or a **capsule context menu** across links, `#tags`, `@mentions`, dates, and inline code.
+  - Hovering an internal link capsule now shows its preview card while editing as well as in display mode.
+- **Chinese `【【` / `【【】` reference trigger**: typing `【【` (or `【【】`, `[【`, `【[`) in Chinese input methods now automatically normalizes to `[[` and consumes auto-paired closing brackets when confirming a link.
+
 ### Changed
 
+- **Smart concept-stem link labels and display ellipsis**: `[[` link insertion extracts concise concept stems before `：` / `: ` / ` — ` or breaks at punctuation boundaries instead of cutting mid-word at 48 characters, while non-editing view visually caps long link pills at 28 characters with `…` (full text remains editable and visible on hover).
 - **Embedded `{{query …}}` performance**: caches live query results across redraws, folding, and unrelated typing so pages with embedded queries stay responsive in large outlines.
 
 ### Fixed

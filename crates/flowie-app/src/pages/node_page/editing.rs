@@ -156,6 +156,8 @@ impl NodePage {
         };
         self.block = None;
         self.inline = None;
+        self.capsule_menu = None;
+        self.alias_editor = None;
         self.popover.close();
         let len = {
             let s = self.session.read(cx);
@@ -313,7 +315,16 @@ impl NodePage {
         }
         let caret = e.caret();
         if caret > 0 {
-            let _ = self.ensure_edit_map(cx);
+            if let Some(atom) = self.ensure_edit_map(cx).atom_ending_at(caret) {
+                if let Some(e) = self.edit.as_mut() {
+                    e.sel = atom;
+                    e.reversed = true;
+                    e.marked = None;
+                }
+                self.inline = None;
+                cx.notify();
+                return;
+            }
             let start = self.prev_boundary(caret, cx);
             self.replace_edit_text(start..caret, "", false, cx);
             return;
@@ -357,7 +368,16 @@ impl NodePage {
         let caret = e.caret();
         let len = self.edit_text(cx).len();
         if caret < len {
-            let _ = self.ensure_edit_map(cx);
+            if let Some(atom) = self.ensure_edit_map(cx).atom_starting_at(caret) {
+                if let Some(e) = self.edit.as_mut() {
+                    e.sel = atom;
+                    e.reversed = false;
+                    e.marked = None;
+                }
+                self.inline = None;
+                cx.notify();
+                return;
+            }
             let end = self.next_boundary(caret, cx);
             self.replace_edit_text(caret..end, "", false, cx);
             return;
@@ -582,7 +602,19 @@ impl NodePage {
         cx.notify();
     }
 
+    pub fn link_or_edit_capsule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cap) = self.selected_capsule(cx).filter(|c| c.is_link()) {
+            let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
+            self.open_alias_editor(cap, fallback, window, cx);
+            return;
+        }
+        self.insert_markdown_link(cx);
+    }
+
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_capsule_overlays(window, cx) {
+            return;
+        }
         if self.popover.close() {
             cx.notify();
             return;

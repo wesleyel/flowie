@@ -2484,3 +2484,109 @@ fn chinese_link_trigger_normalizes_and_consumes_closing_brackets_and_uses_concep
     let text_after_ime = h.page.read_with(cx, |p, cx| p.edit_text(cx));
     assert_eq!(text_after_ime, expected_b);
 }
+
+#[gpui::test]
+fn capsule_selection_copy_two_stage_delete_alias_edit_and_unlink(cx: &mut TestAppContext) {
+    use super::capsule::{capsule_at_raw, CapsuleKind};
+    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    let target = h.session.update(cx, |s, cx| {
+        let id = s.ws.tree.create_at(ROOT, 2, "资本主义经济危机：本质特征是生产相对过剩");
+        s.ws.tree.set_text(h.a, &format!("见 [资本主义经济危机](flowie:{id}) 与 [Docs](https://example.com) #tag `cargo` 2026-12-07"));
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+
+    let raw_a = h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).text.clone());
+    let internal_start = raw_a.find("[资本主义").unwrap();
+    let internal_end = raw_a.find(" 与").unwrap();
+    assert_eq!(
+        capsule_at_raw(&raw_a, Target::Text(h.a), internal_start + 1, false, false),
+        Some(super::capsule::CapsuleSpan {
+            target: Target::Text(h.a),
+            raw_range: internal_start..internal_end,
+            kind: CapsuleKind::InternalLink { target, label: "资本主义经济危机".into() },
+        })
+    );
+    let web_start = raw_a.find("[Docs]").unwrap();
+    let tag_start = raw_a.find("#tag").unwrap();
+    let code_start = raw_a.find("`cargo`").unwrap();
+    let date_start = raw_a.find("2026-12-07").unwrap();
+    assert!(matches!(
+        capsule_at_raw(&raw_a, Target::Text(h.a), web_start + 1, false, false).unwrap().kind,
+        CapsuleKind::ExternalLink { bare: false, .. }
+    ));
+    assert!(matches!(capsule_at_raw(&raw_a, Target::Text(h.a), tag_start, false, false).unwrap().kind, CapsuleKind::Tag(_)));
+    assert!(matches!(capsule_at_raw(&raw_a, Target::Text(h.a), code_start, false, false).unwrap().kind, CapsuleKind::Code(_)));
+    assert!(matches!(capsule_at_raw(&raw_a, Target::Text(h.a), date_start, false, false).unwrap().kind, CapsuleKind::Date(_)));
+
+    // Two-stage Backspace: 1st press right after internal link selects atom; 2nd press deletes it.
+    let page = h.page.clone();
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(h.a), internal_end, window, cx);
+                p.backspace(cx);
+                assert_eq!(p.edit.as_ref().unwrap().sel, internal_start..internal_end);
+                assert_eq!(p.edit_text(cx), raw_a);
+
+                // Copy raw capsule (`⌘C`) and verify clipboard contents.
+                p.copy(cx);
+            });
+        })
+        .unwrap();
+    let expected_raw_cap = format!("[资本主义经济危机](flowie:{target})");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some(expected_raw_cap));
+
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                // Copy plain label (`⌘⇧C`) when capsule is selected.
+                p.copy_plain(cx);
+                let _ = window;
+            });
+        })
+        .unwrap();
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("资本主义经济危机".to_string()));
+
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                // Alias editing rewrites `[alias](flowie:target)` in place and keeps it selected.
+                let cap = p.selected_capsule(cx).unwrap();
+                p.open_alias_editor(cap, gpui::point(gpui::px(20.), gpui::px(20.)), window, cx);
+                let field = p.alias_editor.as_ref().unwrap().field.clone();
+                field.update(cx, |f, cx| f.set_text("经济[危机]简称", false, cx));
+                p.commit_alias_editor(false, window, cx);
+                let renamed = format!("[经济危机简称](flowie:{target})");
+                assert!(p.edit_text(cx).contains(&renamed));
+                assert_eq!(p.edit.as_ref().unwrap().sel, internal_start..internal_start + renamed.len());
+
+                // Unlink replaces the capsule with plain text only.
+                let updated_cap = p.selected_capsule(cx).unwrap();
+                p.unlink_capsule(&updated_cap, window, cx);
+                assert!(!p.edit_text(cx).contains(&format!("flowie:{target}")));
+                assert!(p.edit_text(cx).contains("经济危机简称"));
+            });
+        })
+        .unwrap();
+
+    // Two-stage Delete before an internal link: 1st press selects, 2nd press deletes.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.b, &format!("前置[名称](flowie:{target})后缀"));
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(h.b), "前置".len(), window, cx);
+                p.delete(cx);
+                let atom_end = "前置".len() + format!("[名称](flowie:{target})").len();
+                assert_eq!(p.edit.as_ref().unwrap().sel, "前置".len()..atom_end);
+                p.delete(cx);
+                assert_eq!(p.edit_text(cx), "前置后缀");
+            });
+        })
+        .unwrap();
+}

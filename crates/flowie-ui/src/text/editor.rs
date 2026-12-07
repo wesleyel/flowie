@@ -56,6 +56,13 @@ impl EditLayout {
         }
     }
 
+    pub fn display_index_at_point(&self, p: Point<Pixels>) -> Option<usize> {
+        match self {
+            Self::Plain { layout, .. } => layout.index_for_position(p).ok(),
+            Self::Segmented(seg) => seg.display_index_at_point(p),
+        }
+    }
+
     pub fn link_at_point(&self, p: Point<Pixels>, map: &EditMap) -> Option<Range<usize>> {
         match self {
             Self::Plain { layout, .. } => {

@@ -43,6 +43,13 @@ impl NodePage {
         if self.inline.is_some() && self.inline_confirm(None, window, cx) {
             return;
         }
+        if let Some(cap) = self.selected_capsule(cx) {
+            if matches!(cap.kind, super::capsule::CapsuleKind::InternalLink { .. }) {
+                let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
+                self.open_alias_editor(cap, fallback, window, cx);
+                return;
+            }
+        }
         if self.search_field.read(cx).is_focused(window) {
             if let Some(first) = self.rows.first().map(|r| r.id) {
                 let len = self.session.read(cx).ws.tree.node(first).text.len();

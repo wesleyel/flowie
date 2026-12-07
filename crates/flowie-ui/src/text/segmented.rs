@@ -567,6 +567,25 @@ impl SegmentedLayout {
         self.raw_for_x_on_line(line_ix, rel_x, caret_snap, map, raw_len)
     }
 
+    pub fn display_index_at_point(&self, p: Point<Pixels>) -> Option<usize> {
+        let bounds = self.bounds.get();
+        if p.y < bounds.top() || p.y > bounds.bottom() {
+            return None;
+        }
+        let rel_y = p.y - bounds.origin.y;
+        let line = self.lines.iter().find(|l| rel_y >= l.y && rel_y <= l.y + l.height)?;
+        let rel_x = p.x - bounds.origin.x;
+        for seg in &line.segs {
+            if let LineSeg::Text { x, width, shaped, disp_range, .. } = seg {
+                if rel_x >= *x && rel_x <= *x + *width {
+                    let local = shaped.index_for_x(rel_x - *x)?;
+                    return Some(disp_range.start + local);
+                }
+            }
+        }
+        None
+    }
+
     pub fn link_at_point(&self, p: Point<Pixels>, map: &EditMap) -> Option<Range<usize>> {
         let bounds = self.bounds.get();
         if p.y < bounds.top() || p.y > bounds.bottom() {
@@ -829,7 +848,7 @@ impl Element for SegmentedText {
         for line in &seg.lines {
             let y = bounds.origin.y + line.y + line.text_y_offset;
             let pill_y = y + ((lh - pill_h) * 0.5).floor();
-            let mut merged: Vec<(usize, Pixels, Pixels, Hsla)> = Vec::new();
+            let mut merged: Vec<(usize, Pixels, Pixels, Hsla, bool, bool)> = Vec::new();
             for s in &line.segs {
                 if let LineSeg::Text { x, shaped, disp_range, pills, .. } = s {
                     for pill in pills {
@@ -840,18 +859,24 @@ impl Element for SegmentedText {
                         }
                         let g_start = disp_range.start + pill.disp_range.start;
                         let g_end = disp_range.start + pill.disp_range.end;
-                        if let Some(prev) = merged.iter_mut().rev().find(|(end, _, _, bg)| *end == g_start && *bg == pill.bg) {
+                        if let Some(prev) = merged.iter_mut().rev().find(|(end, _, _, bg, _, _)| *end == g_start && *bg == pill.bg) {
                             prev.0 = g_end;
                             prev.2 = prev.2.max(x1);
+                            prev.5 = pill.cap_right;
                         } else {
-                            merged.push((g_end, x0, x1, pill.bg));
+                            merged.push((g_end, x0, x1, pill.bg, pill.cap_left, pill.cap_right));
                         }
                     }
                 }
             }
-            for (_, x0, x1, bg) in merged {
-                let quad = Bounds::new(point(x0 - px(2.), pill_y), size(x1 - x0 + px(4.), pill_h));
-                window.paint_quad(fill(quad, bg).corner_radii(self.pill_radius));
+            for (_, x0, x1, bg, cap_left, cap_right) in merged {
+                let bleed_l = if cap_left { px(2.) } else { px(0.) };
+                let bleed_r = if cap_right { px(2.) } else { px(0.) };
+                let rl = if cap_left { self.pill_radius } else { px(0.) };
+                let rr = if cap_right { self.pill_radius } else { px(0.) };
+                let quad = Bounds::new(point(x0 - bleed_l, pill_y), size(x1 - x0 + bleed_l + bleed_r, pill_h));
+                let corners = gpui::Corners { top_left: rl, top_right: rr, bottom_right: rr, bottom_left: rl };
+                window.paint_quad(fill(quad, bg).corner_radii(corners));
             }
         }
 

@@ -531,6 +531,8 @@ impl NodePage {
         self.set_edit_only(None, cx);
         self.block = None;
         self.inline = None;
+        self.capsule_menu = None;
+        self.alias_editor = None;
         self.anims.clear();
         self.session.update(cx, |s, _| {
             s.see_around(id);

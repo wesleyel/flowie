@@ -100,7 +100,7 @@
     - ## Connecting ideas {{collapsed}}
       - Tags #idea and mentions @alex: type # or @ for completion; click one to search for it
       - [ ] Type `[[` (or /link) to link to any bullet, like [Pages and zooming](flowie:@zoom)
-        Open that lesson: this link shows at the bottom of its page as a backlink.
+        Open that lesson: this link shows at the bottom of its page as a backlink. Right-click any link, `#tag`, `@mention`, date or inline code capsule to copy, edit its display text, unlink or delete it; while editing, click a link capsule to select and copy it ({{key:copy}} / {{key:copy-plain}}), press Enter or double-click to edit its display name, or ⌘-click (`Ctrl`-click on Windows/Linux) to open it.
       - Mirrors (/mirror or Outline → Mirror…) show one bullet in several places
         - I'm the original — edit me and watch the copy below {{#mirror}}
         - {{mirror mirror}}

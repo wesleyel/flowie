@@ -783,5 +783,17 @@
   "sidebar": {
     "starred": "收藏",
     "outline": "大纲"
+  },
+  "capsule": {
+    "open": "打开",
+    "search": "搜索",
+    "edit_alias": "修改显示文字…",
+    "alias_placeholder": "显示文字",
+    "reset_title": "恢复原条目文字",
+    "copy": "拷贝胶囊",
+    "copy_plain": "拷贝纯文本",
+    "unlink": "取消链接（保留文字）",
+    "delete": "删除",
+    "copied": "已拷贝"
   }
 }

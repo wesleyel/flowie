@@ -843,5 +843,17 @@
   "sidebar": {
     "starred": "Starred",
     "outline": "Outline"
+  },
+  "capsule": {
+    "open": "Open",
+    "search": "Search",
+    "edit_alias": "Edit Display Name…",
+    "alias_placeholder": "Display name",
+    "reset_title": "Reset to target title",
+    "copy": "Copy Capsule",
+    "copy_plain": "Copy Plain Text",
+    "unlink": "Unlink",
+    "delete": "Delete",
+    "copied": "Copied"
   }
 }

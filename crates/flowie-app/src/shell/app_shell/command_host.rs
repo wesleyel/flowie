@@ -162,7 +162,7 @@ impl CommandHost for AppShell {
             }
             PaletteRequest::Link { .. } => {
                 if let Some(np) = active_np {
-                    np.update(cx, |np, cx| np.insert_markdown_link(cx));
+                    np.update(cx, |np, cx| np.link_or_edit_capsule(window, cx));
                 }
                 return;
             }

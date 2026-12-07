@@ -149,7 +149,7 @@ impl NodePage {
 
         let reading_mode = self.reading_mode;
         if !has_math {
-            let Some(Piece::Text { text, runs, clicks, pills, .. }) = pieces.into_iter().next() else {
+            let Some(Piece::Text { text, runs, map, clicks, pills }) = pieces.into_iter().next() else {
                 return div()
                     .w_full()
                     .h(px(if note { 0. } else { line_h }))
@@ -158,15 +158,17 @@ impl NodePage {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            this.press_text(id, target, 0, None, ev, window, cx);
+                            this.press_text(id, target, 0, None, None, ev, window, cx);
                         }),
                     )
                     .into_any_element();
             };
-            debug_assert_eq!(text.len(), folded.display_len());
             let styled = PilledText::new(text, runs, pills, theme.radius.sm);
             let layout = styled.layout().clone();
+            let map = std::rc::Rc::new(map);
             let hover = (layout.clone(), clicks.clone());
+            let right_layout = layout.clone();
+            let right_map = map.clone();
             return div()
                 .id((if note { "note-text" } else { "row-text" }, id.as_usize()))
                 .w_full()
@@ -192,11 +194,23 @@ impl NodePage {
                             Err(i) => (i, false),
                         };
                         let click = inside.then(|| clicks.iter().find(|(r, _)| r.contains(&d)).map(|(_, c)| c.clone())).flatten();
+                        let raw_hit = inside.then(|| rich::display_to_raw(&map, d).min(raw_len));
                         let caret = match caret_index_for_position(&layout, ev.position) {
                             Ok(i) | Err(i) => i,
                         };
-                        let raw_ix = folded.to_raw(caret).min(raw_len);
-                        this.press_text(id, target, raw_ix, click, ev, window, cx);
+                        let raw_ix = folded.snap_nearest(rich::display_to_raw(&map, caret).min(raw_len));
+                        this.press_text(id, target, raw_ix, raw_hit, click, ev, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        if let Ok(d) = right_layout.index_for_position(ev.position) {
+                            let raw_hit = rich::display_to_raw(&right_map, d).min(raw_len);
+                            if this.try_open_capsule_menu_at_raw(id, target, raw_hit, ev.position, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }
                     }),
                 )
                 .child(styled)
@@ -261,6 +275,8 @@ impl NodePage {
                         let styled = PilledText::new(t_str, r, p, theme.radius.sm);
                         let layout = styled.layout().clone();
                         let (map, clicks, folded) = (map.clone(), clicks.clone(), folded.clone());
+                        let right_layout = layout.clone();
+                        let right_map = map.clone();
                         let hover = (layout.clone(), clicks.clone());
                         children.push(
                             div()
@@ -287,12 +303,24 @@ impl NodePage {
                                         };
                                         let click =
                                             inside.then(|| clicks.iter().find(|(r, _)| r.contains(&d)).map(|(_, c)| c.clone())).flatten();
+                                        let raw_hit = inside.then(|| rich::display_to_raw(&map, d).min(raw_len));
                                         let caret = start
                                             + match caret_index_for_position(&layout, ev.position) {
                                                 Ok(i) | Err(i) => i,
                                             };
                                         let raw_ix = folded.snap_nearest(rich::display_to_raw(&map, caret).min(raw_len));
-                                        this.press_text(id, target, raw_ix, click, ev, window, cx);
+                                        this.press_text(id, target, raw_ix, raw_hit, click, ev, window, cx);
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        if let Ok(i) = right_layout.index_for_position(ev.position) {
+                                            let raw_hit = rich::display_to_raw(&right_map, start + i).min(raw_len);
+                                            if this.try_open_capsule_menu_at_raw(id, target, raw_hit, ev.position, window, cx) {
+                                                cx.stop_propagation();
+                                            }
+                                        }
                                     }),
                                 )
                                 .child(div().h(line_h_px).child(styled))
@@ -318,7 +346,7 @@ impl NodePage {
                     let click_math = cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         let b = math_bounds.get();
                         let raw_ix = if ev.position.x - b.origin.x < b.size.width * 0.5 { raw_range.start } else { raw_range.end };
-                        this.press_text(id, target, raw_ix.min(raw_len), None, ev, window, cx);
+                        this.press_text(id, target, raw_ix.min(raw_len), None, None, ev, window, cx);
                     });
                     if display {
                         let row = div()
@@ -359,18 +387,20 @@ impl NodePage {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    this.press_text(id, target, raw_len, None, ev, window, cx);
+                    this.press_text(id, target, raw_len, None, None, ev, window, cx);
                 }),
             )
             .children(children)
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn press_text(
         &mut self,
         id: NodeId,
         target: Target,
         raw_ix: usize,
+        raw_hit: Option<usize>,
         click: Option<Click>,
         ev: &MouseDownEvent,
         window: &mut Window,
@@ -380,6 +410,18 @@ impl NodePage {
         if !self.reading_mode && ev.modifiers.shift {
             self.shift_click(id, cx);
             return;
+        }
+        if !self.reading_mode && ev.modifiers.alt {
+            if let Some(cap) = raw_hit.and_then(|hit| self.capsule_for_raw(target, hit, cx)) {
+                self.begin_edit(target, cap.raw_range.start, false, cx);
+                window.focus(&self.focus, cx);
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.sel = cap.raw_range;
+                    edit.reversed = false;
+                    edit.selecting_with_mouse = false;
+                }
+                return;
+            }
         }
         match click {
             Some(Click::Tag(tag)) => {
@@ -415,6 +457,8 @@ impl NodePage {
         if let Some(edit) = self.edit.as_mut() {
             edit.sel = sel;
             edit.selecting_with_mouse = true;
+            edit.mouse_anchor = Some(raw_ix);
+            edit.selected_atom_on_press = None;
         }
     }
 
@@ -423,9 +467,70 @@ impl NodePage {
             .id("editor-text")
             .w_full()
             .cursor_text()
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                if !*hovered {
+                    this.popover_hover_at(None, window.mouse_position(), cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    let cap = this.capsule_at_edit_point(ev.position, cx);
+                    if ev.modifiers.secondary(cx) && cap.as_ref().is_some_and(super::capsule::CapsuleSpan::is_navigable) {
+                        this.activate_capsule(cap.as_ref().unwrap(), window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if let Some(cap) = cap {
+                        if !ev.modifiers.shift {
+                            if matches!(cap.kind, super::capsule::CapsuleKind::InternalLink { .. }) {
+                                this.popover_hover_at(None, ev.position, cx);
+                                this.capsule_menu = None;
+                                this.alias_editor = None;
+                                if ev.click_count >= 2 {
+                                    this.open_alias_editor(cap, ev.position, window, cx);
+                                } else if let Some(e) = this.edit.as_mut() {
+                                    e.sel = cap.raw_range.clone();
+                                    e.reversed = false;
+                                    e.marked = None;
+                                    e.selecting_with_mouse = true;
+                                    e.mouse_anchor = Some(cap.raw_range.start);
+                                    e.selected_atom_on_press = Some(cap.raw_range);
+                                }
+                                this.inline = None;
+                                this.reveal_input_caret = true;
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
+                            if ev.click_count == 2 && matches!(cap.kind, super::capsule::CapsuleKind::ExternalLink { bare: false, .. }) {
+                                this.popover_hover_at(None, ev.position, cx);
+                                this.capsule_menu = None;
+                                this.open_alias_editor(cap, ev.position, window, cx);
+                                this.inline = None;
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
+                            if ev.click_count == 2 {
+                                if let Some(e) = this.edit.as_mut() {
+                                    e.sel = cap.raw_range.clone();
+                                    e.reversed = false;
+                                    e.marked = None;
+                                    e.selecting_with_mouse = true;
+                                    e.mouse_anchor = Some(cap.raw_range.start);
+                                    e.selected_atom_on_press = None;
+                                }
+                                this.capsule_menu = None;
+                                this.alias_editor = None;
+                                this.inline = None;
+                                this.reveal_input_caret = true;
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
+                        }
+                    }
                     if let Some(ix) = this.index_for_point(ev.position, cx) {
                         let text = this.edit_text(cx);
                         let link = this.link_at_point(ev.position, cx);
@@ -447,7 +552,11 @@ impl NodePage {
                             }
                             e.marked = None;
                             e.selecting_with_mouse = true;
+                            e.mouse_anchor = Some(ix);
+                            e.selected_atom_on_press = None;
                         }
+                        this.capsule_menu = None;
+                        this.alias_editor = None;
                         this.inline = None;
                         this.reveal_input_caret = true;
                     }
@@ -457,9 +566,21 @@ impl NodePage {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     this.popover.close();
+                    if let Some(cap) = this.capsule_at_edit_point(ev.position, cx) {
+                        let allow_capsule_menu = this.edit.as_ref().is_none_or(|e| e.sel.is_empty() || e.sel == cap.raw_range);
+                        if allow_capsule_menu {
+                            if let Some(e) = this.edit.as_mut() {
+                                e.sel = cap.raw_range.clone();
+                                e.reversed = false;
+                                e.marked = None;
+                            }
+                            this.open_capsule_menu(cap, ev.position, window, cx);
+                            return;
+                        }
+                    }
                     if let Some(Target::Text(id) | Target::Note(id)) = this.edit_target() {
                         let sel = this.edit.as_ref().map(|e| e.sel.clone()).unwrap_or(0..0);
                         if sel.is_empty() {
@@ -471,14 +592,39 @@ impl NodePage {
                 }),
             )
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                let Some(ix) = this.index_for_point(ev.position, cx) else { return };
-                let Some(e) = this.edit.as_mut() else { return };
-                if !e.selecting_with_mouse {
+                let selecting = this.edit.as_ref().is_some_and(|e| e.selecting_with_mouse);
+                if !selecting {
+                    let hover_id = if this.inline.is_none() && this.alias_editor.is_none() && this.capsule_menu.is_none() {
+                        match this.capsule_at_edit_point(ev.position, cx) {
+                            Some(super::capsule::CapsuleSpan {
+                                kind: super::capsule::CapsuleKind::InternalLink { target, .. }, ..
+                            }) => Some(target),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    this.popover_hover_at(hover_id.map(PopoverKind::Link), ev.position, cx);
                     return;
                 }
-                let anchor = if e.reversed { e.sel.end } else { e.sel.start };
-                e.reversed = ix < anchor;
-                e.sel = anchor.min(ix)..anchor.max(ix);
+                let Some(ix) = this.index_for_point(ev.position, cx) else { return };
+                let Some(e) = this.edit.as_mut() else { return };
+                if let Some(atom) = e.selected_atom_on_press.clone() {
+                    if atom.start <= ix && ix <= atom.end {
+                        e.sel = atom;
+                        e.reversed = false;
+                    } else if ix < atom.start {
+                        e.sel = ix..atom.end;
+                        e.reversed = true;
+                    } else {
+                        e.sel = atom.start..ix;
+                        e.reversed = false;
+                    }
+                } else {
+                    let anchor = e.mouse_anchor.unwrap_or(if e.reversed { e.sel.end } else { e.sel.start });
+                    e.reversed = ix < anchor;
+                    e.sel = anchor.min(ix)..anchor.max(ix);
+                }
                 cx.notify();
             }))
     }

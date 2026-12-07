@@ -13,6 +13,8 @@ use mathglyph::MathLayout;
 use crate::ui::theme::Theme;
 
 pub const MATH_SCALE: f32 = 1.1;
+/// Visual character cap for internal `flowie:` link pills in non-editing display mode.
+pub const DISPLAY_LINK_MAX_CHARS: usize = 28;
 
 #[derive(Clone, Debug)]
 pub enum Click {
@@ -158,6 +160,67 @@ impl<'a> Builder<'a> {
                 self.runs.push(run);
             }
         }
+    }
+
+    fn push_truncated_internal_link(
+        &mut self,
+        full_range: Range<usize>,
+        keep_end: usize,
+        template: &TextRun,
+        id: flowie_core::NodeId,
+        bg: Hsla,
+    ) {
+        let disp_start = self.text.len();
+        self.text.push_str(&self.raw[full_range.start..keep_end]);
+        let ell_disp_start = self.text.len();
+        self.text.push('…');
+        let disp_end = self.text.len();
+        self.map.push((disp_start, full_range.start, keep_end - full_range.start));
+        // Map clicks on `'…'` safely inside the raw link label without overshooting into `](url)`.
+        self.map.push((ell_disp_start, keep_end, '…'.len_utf8()));
+        self.clicks.push((disp_start..disp_end, Click::Node(id)));
+
+        let mut cuts = vec![full_range.start, keep_end];
+        for h in &self.hits {
+            for p in [h.start, h.end] {
+                if p > full_range.start && p < keep_end {
+                    cuts.push(p);
+                }
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let search_hit = self.style.theme.colors.search_hit;
+        let tail_has_hit = self.hits.iter().any(|h| h.start < full_range.end && keep_end < h.end);
+        let sub_hits: Vec<Range<usize>> = cuts
+            .windows(2)
+            .filter(|w| self.hits.iter().any(|h| h.start <= w[0] && w[1] <= h.end))
+            .map(|w| {
+                let ds = disp_start + (w[0] - full_range.start);
+                let de = disp_start + (w[1] - full_range.start);
+                ds..de
+            })
+            .collect();
+        let all_hit = sub_hits.len() == cuts.windows(2).len() && tail_has_hit;
+        if all_hit {
+            self.push_pill(disp_start..disp_end, search_hit);
+        } else {
+            self.push_pill(disp_start..disp_end, bg);
+            for r in sub_hits {
+                self.push_pill(r, search_hit);
+            }
+            if tail_has_hit {
+                self.push_pill(ell_disp_start..disp_end, search_hit);
+            }
+        }
+        for w in cuts.windows(2) {
+            let mut run = template.clone();
+            run.len = w[1] - w[0];
+            self.runs.push(run);
+        }
+        let mut ell_run = template.clone();
+        ell_run.len = '…'.len_utf8();
+        self.runs.push(ell_run);
     }
 
     fn flush_text(&mut self) {
@@ -465,6 +528,22 @@ impl EditMap {
         self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end).map(|(l, _)| l.clone())
     }
 
+    /// Raw byte index for a display glyph offset `disp` (returns an offset *inside* a visible
+    /// internal link label rather than snapping to its ends), for capsule hit-testing.
+    pub fn raw_inside_at_display(&self, disp: usize) -> Option<usize> {
+        self.segs.iter().find(|&&(d, _, len)| d <= disp && disp < d + len).map(|&(d, r, _)| r + (disp - d))
+    }
+
+    /// Internal link atom ending exactly at `raw_end` (used by two-stage Backspace).
+    pub fn atom_ending_at(&self, raw_end: usize) -> Option<Range<usize>> {
+        self.atoms.iter().find(|(l, _)| l.end == raw_end).map(|(l, _)| l.clone())
+    }
+
+    /// Internal link atom starting exactly at `raw_start` (used by two-stage Delete).
+    pub fn atom_starting_at(&self, raw_start: usize) -> Option<Range<usize>> {
+        self.atoms.iter().find(|(l, _)| l.start == raw_start).map(|(l, _)| l.clone())
+    }
+
     /// Move a raw offset out of any internal link: to its start (`forward` false) or end.
     pub fn snap(&self, raw: usize, forward: bool) -> usize {
         match self.atoms.iter().find(|(l, _)| l.start < raw && raw < l.end) {
@@ -516,11 +595,11 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
 /// Build the display-mode pieces and folded `EditMap` for `raw` from one parse.
 pub fn build_display(raw: &str, style: &Style) -> (Vec<Piece>, EditMap) {
     if style.code {
-        return (build_runs(raw, false, Vec::new(), &[], &[], style), EditMap::new(raw, true));
+        return (build_runs(raw, false, true, None, Vec::new(), &[], &[], style), EditMap::new(raw, true));
     }
     let parsed = markup::parse_markup(raw);
     let folding = Folding::new(raw, &parsed.spans, FoldMode::FoldAll);
-    let pieces = build_runs(raw, false, parsed.runs, &folding.hidden, &folding.math_layouts, style);
+    let pieces = build_runs(raw, false, true, None, parsed.runs, &folding.hidden, &folding.math_layouts, style);
     let map = EditMap::from_folding(raw, folding);
     (pieces, map)
 }
@@ -537,7 +616,7 @@ pub struct EditView {
 pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
     let folding = Folding::new(raw, &parsed.spans, FoldMode::AtSelection(sel));
-    let pieces = build_runs(raw, true, parsed.runs, &folding.hidden, &folding.math_layouts, style);
+    let pieces = build_runs(raw, true, false, Some(sel), parsed.runs, &folding.hidden, &folding.math_layouts, style);
     let map = if style.code { EditMap::new(raw, true) } else { EditMap::from_folding(raw, folding) };
     let shown_text_len: usize = pieces
         .iter()
@@ -554,12 +633,15 @@ fn build_with(raw: &str, edit: bool, mode: FoldMode<'_>, style: &Style) -> Vec<P
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
     // Display mode folds like an editor with no caret, so a click maps through `EditMap::folded`.
     let folding = Folding::new(raw, &parsed.spans, if edit { mode } else { FoldMode::FoldAll });
-    build_runs(raw, edit, parsed.runs, &folding.hidden, &folding.math_layouts, style)
+    build_runs(raw, edit, !edit, None, parsed.runs, &folding.hidden, &folding.math_layouts, style)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_runs(
     raw: &str,
     edit: bool,
+    trunc_display_links: bool,
+    active_sel: Option<&Range<usize>>,
     runs: Vec<markup::Run>,
     hidden: &[Range<usize>],
     math_layouts: &[(usize, Arc<MathLayout>)],
@@ -643,8 +725,17 @@ fn build_runs(
                 });
                 let pill_bg = internal.map(|_| {
                     t.background_color = None;
-                    theme.colors.link.opacity(0.10)
+                    let link_end = run.range.end + 2 + url.len() + 1;
+                    let selected = active_sel.is_some_and(|s| !s.is_empty() && s.start < run.range.start && s.end >= link_end);
+                    theme.colors.link.opacity(if selected { 0.22 } else { 0.10 })
                 });
+                if let (true, Some(id), Some(bg)) = (trunc_display_links, internal, pill_bg) {
+                    if let Some((keep_offset, _)) = raw[run.range.clone()].char_indices().nth(DISPLAY_LINK_MAX_CHARS) {
+                        let keep_end = run.range.start + keep_offset;
+                        b.push_truncated_internal_link(run.range, keep_end, &t, id, bg);
+                        continue;
+                    }
+                }
                 let click = match internal {
                     Some(id) => Click::Node(id),
                     None => Click::Link(url.clone()),
@@ -1250,5 +1341,60 @@ mod tests {
         assert_eq!(pair_map.column(pair, 0), 0);
         assert_eq!(pair_map.column(pair, 3), 1);
         assert_eq!(pair_map.column(pair, 6), 2);
+    }
+
+    #[test]
+    fn display_caps_long_internal_links_while_edit_stays_full_and_highlights_selected() {
+        let theme = Theme::light();
+        let long_label = "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十";
+        assert_eq!(long_label.chars().count(), 30);
+        let raw = format!("前[{long_label}](flowie:{ID})后");
+        let link = 3..raw.len() - 3;
+        let hl = vec!["三十".to_string()]; // Won't match; use tail chars instead:
+        let _ = hl;
+        let tail_hl = vec!["八九十".to_string()];
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &tail_hl,
+            code: false,
+            overdue_before: None,
+        };
+
+        // Display mode truncates internal link label to 28 chars + `'…'`, maps clicks safely,
+        // and surfaces tail search hits onto `'…'`.
+        let (disp_pieces, disp_map) = build_display(&raw, &style);
+        let Some(Piece::Text { text, runs, map, clicks, pills }) = disp_pieces.into_iter().next() else {
+            panic!("expected display text");
+        };
+        let expected_kept: String = long_label.chars().take(DISPLAY_LINK_MAX_CHARS).collect();
+        assert_eq!(text, format!("前{expected_kept}…后"));
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+        let ell_disp = "前".len() + expected_kept.len();
+        assert_eq!(disp_map.snap_nearest(display_to_raw(&map, ell_disp)), link.end);
+        assert!(clicks.iter().any(|(r, c)| r.contains(&ell_disp) && matches!(c, Click::Node(_))));
+        assert!(pills.iter().any(|p| p.disp_range.contains(&ell_disp) && p.bg == theme.colors.search_hit));
+
+        // Edit mode preserves the full 30-char label (`build_edit` display_len invariant holds)
+        // and boosts selected internal link pill opacity to 0.22.
+        let unselected = build_edit(&raw, &(0..0), &style);
+        let Some(Piece::Text { text: edit_txt, pills: unsel_pills, .. }) = unselected.pieces.into_iter().next() else {
+            panic!("expected edit text");
+        };
+        assert_eq!(edit_txt, format!("前{long_label}后"));
+        assert!(unsel_pills.iter().any(|p| p.bg == theme.colors.link.opacity(0.10)));
+
+        let selected = build_edit(&raw, &link, &style);
+        let Some(Piece::Text { pills: sel_pills, .. }) = selected.pieces.into_iter().next() else {
+            panic!("expected selected edit text");
+        };
+        assert!(sel_pills.iter().any(|p| p.bg == theme.colors.link.opacity(0.22)));
+
+        // EditMap raw_inside_at_display and edge helpers resolve internal link atoms.
+        assert_eq!(selected.map.atom_ending_at(link.end), Some(link.clone()));
+        assert_eq!(selected.map.atom_starting_at(link.start), Some(link.clone()));
+        assert_eq!(selected.map.raw_inside_at_display("前".len()), Some(link.start + 1));
     }
 }

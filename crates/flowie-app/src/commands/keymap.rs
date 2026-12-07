@@ -103,59 +103,57 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     b!("select-end", "editing", mac "ctrl-shift-e", other "", O, || BindingTarget::simple("edit.select_end")),
     b!("select-all", "editing", primary "a", O, || BindingTarget::simple("edit.select_all")),
     b!("copy", "editing", primary "c", O, || BindingTarget::simple("edit.copy")),
-    b!("copy-plain", "editing", mac "cmd-alt-c", other "alt-shift-c", O, || BindingTarget::simple("edit.copy_plain")),
+    b!("copy-plain", "editing", primary "shift-c", O, || BindingTarget::simple("edit.copy_plain")),
     b!("cut", "editing", primary "x", O, || BindingTarget::simple("edit.cut")),
     b!("paste", "editing", primary "v", O, || BindingTarget::simple("edit.paste")),
     b!("undo", "editing", primary "z", O, || BindingTarget::simple("edit.undo")),
     b!("redo", "editing", primary "shift-z", O, || BindingTarget::simple("edit.redo")),
     b!("redo", "editing", mac "", other "ctrl-y", O, || BindingTarget::simple("edit.redo")),
-    // Formatting
+    // Formatting (symmetric pairs: ⌘B/⌘I emphasis, ⌘E/⌘⇧E code & math, ⌘⌥K external link; colors & block kinds via `/` or Format submenus)
     b!("bold", "formatting", primary "b", E, || wrap_target("**", "**")),
     b!("italic", "formatting", primary "i", E, || wrap_target("*", "*")),
     b!("code", "formatting", primary "e", E, || wrap_target("`", "`")),
-    // ⌘M and ⌘⌥M stay with macOS: Minimize and Minimize All.
-    b!("math", "formatting", mac "cmd-ctrl-m", other "ctrl-m", E, || wrap_target("$", "$")),
-    b!("link", "formatting", primary "k", E, || BindingTarget::simple("format.link")),
-    b!("highlight", "formatting", primary "shift-y", E, || wrap_target("==", "==")),
-    b!("color-cycle", "formatting", mac "cmd-ctrl-c", other "alt-c", O, || BindingTarget::simple("format.color_cycle")),
-    b!("color-red", "formatting", mac "cmd-ctrl-1", other "alt-1", O, || color_target("red")),
-    b!("color-orange", "formatting", mac "cmd-ctrl-2", other "alt-2", O, || color_target("orange")),
-    b!("color-yellow", "formatting", mac "cmd-ctrl-3", other "alt-3", O, || color_target("yellow")),
-    b!("color-green", "formatting", mac "cmd-ctrl-4", other "alt-4", O, || color_target("green")),
-    b!("color-blue", "formatting", mac "cmd-ctrl-5", other "alt-5", O, || color_target("blue")),
-    b!("color-purple", "formatting", mac "cmd-ctrl-6", other "alt-6", O, || color_target("purple")),
-    b!("color-gray", "formatting", mac "cmd-ctrl-7", other "alt-7", O, || color_target("gray")),
-    b!("color-none", "formatting", mac "cmd-ctrl-0", other "alt-0", O, || color_target("none")),
-    b!("kind-bullet", "formatting", mac "cmd-alt-0", other "ctrl-shift-0", O, || kind_target(BlockKind::Bullet)),
-    b!("kind-h1", "formatting", mac "cmd-alt-1", other "ctrl-shift-1", O, || kind_target(BlockKind::H1)),
-    b!("kind-h2", "formatting", mac "cmd-alt-2", other "ctrl-shift-2", O, || kind_target(BlockKind::H2)),
-    b!("kind-h3", "formatting", mac "cmd-alt-3", other "ctrl-shift-3", O, || kind_target(BlockKind::H3)),
-    b!("kind-text", "formatting", mac "cmd-alt-4", other "ctrl-shift-4", O, || kind_target(BlockKind::Paragraph)),
-    b!("kind-todo", "formatting", mac "cmd-alt-5", other "ctrl-shift-5", O, || kind_target(BlockKind::Todo)),
-    b!("kind-numbered", "formatting", mac "cmd-alt-6", other "ctrl-shift-6", O, || kind_target(BlockKind::Numbered)),
-    b!("kind-quote", "formatting", mac "cmd-alt-7", other "ctrl-shift-7", O, || kind_target(BlockKind::Quote)),
-    b!("kind-code", "formatting", mac "cmd-alt-8", other "ctrl-shift-8", O, || kind_target(BlockKind::Code)),
-    // Outline
+    b!("math", "formatting", primary "shift-e", E, || wrap_target("$", "$")),
+    b!("link", "formatting", mac "cmd-alt-k", other "alt-k", E, || BindingTarget::simple("format.link")),
+    b!("highlight", "formatting", "", E, || wrap_target("==", "==")),
+    b!("color-cycle", "formatting", "", O, || BindingTarget::simple("format.color_cycle")),
+    b!("color-red", "formatting", "", O, || color_target("red")),
+    b!("color-orange", "formatting", "", O, || color_target("orange")),
+    b!("color-yellow", "formatting", "", O, || color_target("yellow")),
+    b!("color-green", "formatting", "", O, || color_target("green")),
+    b!("color-blue", "formatting", "", O, || color_target("blue")),
+    b!("color-purple", "formatting", "", O, || color_target("purple")),
+    b!("color-gray", "formatting", "", O, || color_target("gray")),
+    b!("color-none", "formatting", "", O, || color_target("none")),
+    b!("kind-bullet", "formatting", "", O, || kind_target(BlockKind::Bullet)),
+    b!("kind-h1", "formatting", "", O, || kind_target(BlockKind::H1)),
+    b!("kind-h2", "formatting", "", O, || kind_target(BlockKind::H2)),
+    b!("kind-h3", "formatting", "", O, || kind_target(BlockKind::H3)),
+    b!("kind-text", "formatting", "", O, || kind_target(BlockKind::Paragraph)),
+    b!("kind-todo", "formatting", "", O, || kind_target(BlockKind::Todo)),
+    b!("kind-numbered", "formatting", "", O, || kind_target(BlockKind::Numbered)),
+    b!("kind-quote", "formatting", "", O, || kind_target(BlockKind::Quote)),
+    b!("kind-code", "formatting", "", O, || kind_target(BlockKind::Code)),
+    // Outline (⌘↑/↓ fold vs ⌘⇧↑/↓ move; ⌘⌥1–3/0 whole-page fold levels; ⌘⌥R/⌘⌥T focus modes)
     b!("complete", "outline", primary "enter", O, || BindingTarget::simple("outline.complete")),
     b!("collapse", "outline", primary "up", O, || BindingTarget::simple("outline.collapse")),
     b!("expand", "outline", primary "down", O, || BindingTarget::simple("outline.expand")),
-    b!("expand-all", "outline", "ctrl-0", O, || BindingTarget::simple("outline.expand_all")),
-    b!("level-1", "outline", "ctrl-1", O, || expand_level_target(1)),
-    b!("level-2", "outline", "ctrl-2", O, || expand_level_target(2)),
-    b!("level-3", "outline", "ctrl-3", O, || expand_level_target(3)),
-    b!("level-4", "outline", "ctrl-4", O, || expand_level_target(4)),
+    b!("expand-all", "outline", mac "cmd-alt-0", other "alt-0", O, || BindingTarget::simple("outline.expand_all")),
+    b!("level-1", "outline", mac "cmd-alt-1", other "alt-1", O, || expand_level_target(1)),
+    b!("level-2", "outline", mac "cmd-alt-2", other "alt-2", O, || expand_level_target(2)),
+    b!("level-3", "outline", mac "cmd-alt-3", other "alt-3", O, || expand_level_target(3)),
     b!("move-up", "outline", primary "shift-up", O, || BindingTarget::simple("outline.move_up")),
     b!("move-down", "outline", primary "shift-down", O, || BindingTarget::simple("outline.move_down")),
     b!("move-to", "outline", primary "shift-m", O, || BindingTarget::simple("outline.move_to")),
-    b!("mirror", "outline", mac "cmd-alt-shift-m", other "alt-m", O, || BindingTarget::simple("outline.mirror")),
-    b!("link-to", "outline", primary "shift-k", E, || BindingTarget::simple("format.link_to_bullet")),
+    b!("mirror", "outline", "", O, || BindingTarget::simple("outline.mirror")),
+    b!("link-to", "outline", "", E, || BindingTarget::simple("format.link_to_bullet")),
     b!("delete-bullet", "outline", primary "shift-backspace", O, || BindingTarget::simple("outline.delete")),
     b!("duplicate", "outline", primary "d", O, || BindingTarget::simple("outline.duplicate")),
-    b!("toggle-completed", "outline", primary "o", O, || BindingTarget::simple("outline.toggle_completed")),
-    b!("content-width", "outline", mac "cmd-ctrl-w", other "alt-w", O, || BindingTarget::simple("outline.content_width")),
+    b!("toggle-completed", "outline", "", O, || BindingTarget::simple("outline.toggle_completed")),
+    b!("content-width", "outline", "", O, || BindingTarget::simple("outline.content_width")),
+    b!("reading-mode", "outline", mac "cmd-alt-r", other "alt-shift-r", O, || BindingTarget::simple("outline.reading_mode")),
     b!("typewriter-mode", "outline", mac "cmd-alt-t", other "alt-shift-t", O, || BindingTarget::simple("outline.typewriter_mode")),
-    b!("reading-mode", "outline", primary "shift-r", O, || BindingTarget::simple("outline.reading_mode")),
-    // Navigation
+    // Navigation (⌘K jump ↔ ⌘⇧K commands; ⌘] zoom in ↔ ⌘[ zoom out; ⌘⌥←/→ history; ⌘⇧T today ↔ ⌘⇧H home)
     b!("page-back", "navigation", "mouse-back", None, || BindingTarget::simple("nav.page_back")),
     b!("page-back", "navigation", mac "cmd-alt-left", other "alt-left", O, || BindingTarget::simple("nav.page_back")),
     b!("page-forward", "navigation", "mouse-forward", None, || BindingTarget::simple("nav.page_forward")),
@@ -164,15 +162,15 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     b!("zoom-in", "navigation", mac "alt-right", other "", S, || BindingTarget::simple("nav.zoom_in")),
     b!("zoom-out", "navigation", primary "[", O, || BindingTarget::simple("nav.zoom_out")),
     b!("zoom-out", "navigation", mac "alt-left", other "", S, || BindingTarget::simple("nav.zoom_out")),
-    b!("home-page", "navigation", primary "shift-h", O, || BindingTarget::simple("nav.zoom_home")),
+    b!("home-page", "navigation", primary "shift-h", None, || BindingTarget::simple("nav.zoom_home")),
+    b!("today", "navigation", primary "shift-t", None, || BindingTarget::simple("nav.today")),
     b!("scroll-top", "navigation", mac "cmd-alt-up", other "ctrl-home", O, || BindingTarget::simple("nav.scroll_top")),
     b!("scroll-bottom", "navigation", mac "cmd-alt-down", other "ctrl-end", O, || BindingTarget::simple("nav.scroll_bottom")),
     b!("page-up", "navigation", "pageup", O, || BindingTarget::simple("nav.page_up")),
     b!("page-down", "navigation", "pagedown", O, || BindingTarget::simple("nav.page_down")),
-    b!("jump", "navigation", primary "p", O, || BindingTarget::simple("nav.jump")),
-    b!("star", "navigation", primary "shift-s", O, || BindingTarget::simple("nav.star")),
-    b!("today", "navigation", primary "shift-d", O, || BindingTarget::simple("nav.today")),
-    b!("calendar", "navigation", primary "shift-c", O, || BindingTarget::simple("nav.calendar")),
+    b!("jump", "navigation", primary "k", None, || BindingTarget::simple("nav.jump")),
+    b!("star", "navigation", "", O, || BindingTarget::simple("nav.star")),
+    b!("calendar", "navigation", "", O, || BindingTarget::simple("nav.calendar")),
     b!("sidebar", "navigation", primary "\\", O, || BindingTarget::simple("nav.toggle_sidebar")),
     // Search
     b!("find", "search", primary "f", O, || BindingTarget::simple("search.find")),
@@ -182,14 +180,13 @@ pub static DEFAULTS: &[DefaultBinding] = &[
     b!("prev-match", "search", mac "", other "shift-f3", O, || BindingTarget::simple("search.prev_match")),
     b!("escape", "search", "escape", None, || BindingTarget::simple("search.escape")),
     // App
-    b!("import", "app", primary "shift-i", O, || BindingTarget::simple("file.import")),
-    b!("insert-image", "app", mac "cmd-alt-i", other "alt-shift-i", O, || BindingTarget::simple("file.insert_image")),
-    b!("export-md", "app", primary "shift-e", O, || BindingTarget::simple("file.export_markdown")),
-    b!("export-package", "app", mac "cmd-alt-e", other "alt-shift-e", O, || BindingTarget::simple("file.export_package")),
-    // Mac laptop keyboards have no forward delete (⌦), so the Mac key uses ⌫.
-    b!("trash", "app", mac "cmd-alt-backspace", other "ctrl-shift-delete", O, || BindingTarget::simple("nav.trash")),
+    b!("import", "app", "", O, || BindingTarget::simple("file.import")),
+    b!("insert-image", "app", "", O, || BindingTarget::simple("file.insert_image")),
+    b!("export-md", "app", "", O, || BindingTarget::simple("file.export_markdown")),
+    b!("export-package", "app", "", O, || BindingTarget::simple("file.export_package")),
+    b!("trash", "app", "", O, || BindingTarget::simple("nav.trash")),
     b!("settings", "app", primary ",", None, || BindingTarget::simple("nav.settings")),
-    b!("command-palette", "app", primary "shift-p", None, || BindingTarget::simple("app.command_palette")),
+    b!("command-palette", "app", primary "shift-k", None, || BindingTarget::simple("app.command_palette")),
     b!("quit", "app", primary "q", None, || BindingTarget::simple("app.quit")),
 ];
 
@@ -481,15 +478,14 @@ impl KeymapEngine {
     }
 
     fn build_native_menus_with(os: Os, mut evaluate: impl FnMut(&BindingTarget) -> CommandState) -> (Vec<Menu>, NativeMenuSignature) {
-        let app_menus = app_menus_for(os);
-        let mut menus = Vec::with_capacity(app_menus.len());
-        let mut layout = Vec::with_capacity(app_menus.len());
-        let mut checks = Vec::new();
-        for m in app_menus {
-            let menu_name: SharedString = m.name.into();
-            let mut items = Vec::with_capacity(m.items.len());
-            let mut sig_items = Vec::with_capacity(m.items.len());
-            for it in m.items {
+        fn build_items(
+            src: Vec<AppMenuItem>,
+            sig_items: &mut Vec<Option<SharedString>>,
+            checks: &mut Vec<bool>,
+            evaluate: &mut impl FnMut(&BindingTarget) -> CommandState,
+        ) -> Vec<MenuItem> {
+            let mut out = Vec::with_capacity(src.len());
+            for it in src {
                 match it {
                     AppMenuItem::Action { label, target, .. } => {
                         let bt = target();
@@ -499,20 +495,31 @@ impl KeymapEngine {
                         let disabled = !state.enabled;
                         sig_items.push(Some(name.clone()));
                         checks.push(checked);
-                        items.push(MenuItem::Action {
-                            name,
-                            action: Box::new(DispatchTarget::new(bt)),
-                            os_action: None,
-                            checked,
-                            disabled,
-                        });
+                        out.push(MenuItem::Action { name, action: Box::new(DispatchTarget::new(bt)), os_action: None, checked, disabled });
+                    }
+                    AppMenuItem::Submenu { label, items, .. } => {
+                        let sub_name: SharedString = label.into();
+                        sig_items.push(Some(sub_name.clone()));
+                        let sub = build_items(items, sig_items, checks, evaluate);
+                        out.push(MenuItem::Submenu(Menu { disabled: false, name: sub_name, items: sub }));
                     }
                     AppMenuItem::Separator => {
                         sig_items.push(None);
-                        items.push(MenuItem::separator());
+                        out.push(MenuItem::separator());
                     }
                 }
             }
+            out
+        }
+
+        let app_menus = app_menus_for(os);
+        let mut menus = Vec::with_capacity(app_menus.len());
+        let mut layout = Vec::with_capacity(app_menus.len());
+        let mut checks = Vec::new();
+        for m in app_menus {
+            let menu_name: SharedString = m.name.into();
+            let mut sig_items = Vec::with_capacity(m.items.len());
+            let items = build_items(m.items, &mut sig_items, &mut checks, &mut evaluate);
             layout.push((menu_name.clone(), sig_items));
             menus.push(Menu { disabled: false, name: menu_name, items });
         }
@@ -533,7 +540,23 @@ fn expand_gpui_context(shortcut_id: Option<&'static str>, base: Option<&str>) ->
 
 pub enum AppMenuItem {
     Action { label: &'static str, label_key: &'static str, shortcut_id: Option<&'static str>, target: fn() -> BindingTarget },
+    Submenu { label: &'static str, label_key: &'static str, items: Vec<AppMenuItem> },
     Separator,
+}
+
+impl AppMenuItem {
+    pub fn collect_actions(
+        items: &[AppMenuItem],
+        out: &mut Vec<(&'static str, &'static str, Option<&'static str>, fn() -> BindingTarget)>,
+    ) {
+        for item in items {
+            match item {
+                AppMenuItem::Action { label, label_key, shortcut_id, target } => out.push((label, label_key, *shortcut_id, *target)),
+                AppMenuItem::Submenu { items, .. } => Self::collect_actions(items, out),
+                AppMenuItem::Separator => {}
+            }
+        }
+    }
 }
 
 pub struct AppMenu {
@@ -669,27 +692,50 @@ pub(crate) fn app_menus_for(os: Os) -> Vec<AppMenu> {
                     BindingTarget::simple("format.link_to_bullet")
                 }),
                 AppMenuItem::Separator,
-                menu_item("menu.format.color_cycle", t!("menu.format.color_cycle"), Some("color-cycle"), || {
-                    BindingTarget::simple("format.color_cycle")
-                }),
-                menu_item("menu.format.color_red", t!("menu.format.color_red"), Some("color-red"), || color_target("red")),
-                menu_item("menu.format.color_orange", t!("menu.format.color_orange"), Some("color-orange"), || color_target("orange")),
-                menu_item("menu.format.color_yellow", t!("menu.format.color_yellow"), Some("color-yellow"), || color_target("yellow")),
-                menu_item("menu.format.color_green", t!("menu.format.color_green"), Some("color-green"), || color_target("green")),
-                menu_item("menu.format.color_blue", t!("menu.format.color_blue"), Some("color-blue"), || color_target("blue")),
-                menu_item("menu.format.color_purple", t!("menu.format.color_purple"), Some("color-purple"), || color_target("purple")),
-                menu_item("menu.format.color_gray", t!("menu.format.color_gray"), Some("color-gray"), || color_target("gray")),
-                menu_item("menu.format.color_none", t!("menu.format.color_none"), Some("color-none"), || color_target("none")),
-                AppMenuItem::Separator,
-                menu_item("menu.format.bullet", t!("menu.format.bullet"), Some("kind-bullet"), || kind_target(BlockKind::Bullet)),
-                menu_item("menu.format.h1", t!("menu.format.h1"), Some("kind-h1"), || kind_target(BlockKind::H1)),
-                menu_item("menu.format.h2", t!("menu.format.h2"), Some("kind-h2"), || kind_target(BlockKind::H2)),
-                menu_item("menu.format.h3", t!("menu.format.h3"), Some("kind-h3"), || kind_target(BlockKind::H3)),
-                menu_item("menu.format.text", t!("menu.format.text"), Some("kind-text"), || kind_target(BlockKind::Paragraph)),
-                menu_item("menu.format.todo", t!("menu.format.todo"), Some("kind-todo"), || kind_target(BlockKind::Todo)),
-                menu_item("menu.format.numbered", t!("menu.format.numbered"), Some("kind-numbered"), || kind_target(BlockKind::Numbered)),
-                menu_item("menu.format.quote", t!("menu.format.quote"), Some("kind-quote"), || kind_target(BlockKind::Quote)),
-                menu_item("menu.format.code_block", t!("menu.format.code_block"), Some("kind-code"), || kind_target(BlockKind::Code)),
+                AppMenuItem::Submenu {
+                    label: t!("menu.format.color_menu"),
+                    label_key: "menu.format.color_menu",
+                    items: vec![
+                        menu_item("menu.format.color_cycle", t!("menu.format.color_cycle"), Some("color-cycle"), || {
+                            BindingTarget::simple("format.color_cycle")
+                        }),
+                        AppMenuItem::Separator,
+                        menu_item("menu.format.color_red", t!("menu.format.color_red"), Some("color-red"), || color_target("red")),
+                        menu_item("menu.format.color_orange", t!("menu.format.color_orange"), Some("color-orange"), || {
+                            color_target("orange")
+                        }),
+                        menu_item("menu.format.color_yellow", t!("menu.format.color_yellow"), Some("color-yellow"), || {
+                            color_target("yellow")
+                        }),
+                        menu_item("menu.format.color_green", t!("menu.format.color_green"), Some("color-green"), || color_target("green")),
+                        menu_item("menu.format.color_blue", t!("menu.format.color_blue"), Some("color-blue"), || color_target("blue")),
+                        menu_item("menu.format.color_purple", t!("menu.format.color_purple"), Some("color-purple"), || {
+                            color_target("purple")
+                        }),
+                        menu_item("menu.format.color_gray", t!("menu.format.color_gray"), Some("color-gray"), || color_target("gray")),
+                        AppMenuItem::Separator,
+                        menu_item("menu.format.color_none", t!("menu.format.color_none"), Some("color-none"), || color_target("none")),
+                    ],
+                },
+                AppMenuItem::Submenu {
+                    label: t!("menu.format.block_menu"),
+                    label_key: "menu.format.block_menu",
+                    items: vec![
+                        menu_item("menu.format.bullet", t!("menu.format.bullet"), Some("kind-bullet"), || kind_target(BlockKind::Bullet)),
+                        menu_item("menu.format.h1", t!("menu.format.h1"), Some("kind-h1"), || kind_target(BlockKind::H1)),
+                        menu_item("menu.format.h2", t!("menu.format.h2"), Some("kind-h2"), || kind_target(BlockKind::H2)),
+                        menu_item("menu.format.h3", t!("menu.format.h3"), Some("kind-h3"), || kind_target(BlockKind::H3)),
+                        menu_item("menu.format.text", t!("menu.format.text"), Some("kind-text"), || kind_target(BlockKind::Paragraph)),
+                        menu_item("menu.format.todo", t!("menu.format.todo"), Some("kind-todo"), || kind_target(BlockKind::Todo)),
+                        menu_item("menu.format.numbered", t!("menu.format.numbered"), Some("kind-numbered"), || {
+                            kind_target(BlockKind::Numbered)
+                        }),
+                        menu_item("menu.format.quote", t!("menu.format.quote"), Some("kind-quote"), || kind_target(BlockKind::Quote)),
+                        menu_item("menu.format.code_block", t!("menu.format.code_block"), Some("kind-code"), || {
+                            kind_target(BlockKind::Code)
+                        }),
+                    ],
+                },
             ],
         },
         AppMenu {
@@ -743,7 +789,6 @@ pub(crate) fn app_menus_for(os: Os) -> Vec<AppMenu> {
                 menu_item("menu.outline.level_1", t!("menu.outline.level_1"), Some("level-1"), || expand_level_target(1)),
                 menu_item("menu.outline.level_2", t!("menu.outline.level_2"), Some("level-2"), || expand_level_target(2)),
                 menu_item("menu.outline.level_3", t!("menu.outline.level_3"), Some("level-3"), || expand_level_target(3)),
-                menu_item("menu.outline.level_4", t!("menu.outline.level_4"), Some("level-4"), || expand_level_target(4)),
                 AppMenuItem::Separator,
                 menu_item("menu.outline.toggle_completed", t!("menu.outline.toggle_completed"), Some("toggle-completed"), || {
                     BindingTarget::simple("outline.toggle_completed")
@@ -806,12 +851,67 @@ mod tests {
         }
     }
 
+    const UNBOUND_BY_DEFAULT: &[&str] = &[
+        "highlight",
+        "color-cycle",
+        "color-red",
+        "color-orange",
+        "color-yellow",
+        "color-green",
+        "color-blue",
+        "color-purple",
+        "color-gray",
+        "color-none",
+        "kind-bullet",
+        "kind-h1",
+        "kind-h2",
+        "kind-h3",
+        "kind-text",
+        "kind-todo",
+        "kind-numbered",
+        "kind-quote",
+        "kind-code",
+        "mirror",
+        "link-to",
+        "toggle-completed",
+        "content-width",
+        "star",
+        "calendar",
+        "import",
+        "insert-image",
+        "export-md",
+        "export-package",
+        "trash",
+    ];
+
     #[test]
-    fn every_shortcut_has_a_default_somewhere() {
+    fn core_shortcuts_have_defaults_and_low_frequency_commands_stay_unbound_by_default() {
         let cfg = AppConfig::default();
         for r in rows() {
-            assert!(ALL_OS.iter().any(|&os| !keys_on(os, r.shortcut_id, &cfg).is_empty()), "{} is unbound everywhere", r.shortcut_id);
+            if UNBOUND_BY_DEFAULT.contains(&r.shortcut_id) {
+                assert!(
+                    ALL_OS.iter().all(|&os| keys_on(os, r.shortcut_id, &cfg).is_empty()),
+                    "{} should be unbound by default",
+                    r.shortcut_id
+                );
+            } else {
+                assert!(ALL_OS.iter().any(|&os| !keys_on(os, r.shortcut_id, &cfg).is_empty()), "{} is unexpectedly unbound", r.shortcut_id);
+            }
         }
+        assert_eq!(keys_on(Os::Mac, "jump", &cfg), vec!["cmd-k"]);
+        assert_eq!(keys_on(Os::Mac, "command-palette", &cfg), vec!["cmd-shift-k"]);
+        assert_eq!(keys_on(Os::Mac, "reading-mode", &cfg), vec!["cmd-alt-r"]);
+        assert_eq!(keys_on(Os::Mac, "typewriter-mode", &cfg), vec!["cmd-alt-t"]);
+        assert_eq!(keys_on(Os::Mac, "today", &cfg), vec!["cmd-shift-t"]);
+        assert_eq!(keys_on(Os::Mac, "home-page", &cfg), vec!["cmd-shift-h"]);
+        assert_eq!(keys_on(Os::Mac, "code", &cfg), vec!["cmd-e"]);
+        assert_eq!(keys_on(Os::Mac, "math", &cfg), vec!["cmd-shift-e"]);
+        assert_eq!(keys_on(Os::Mac, "copy", &cfg), vec!["cmd-c"]);
+        assert_eq!(keys_on(Os::Mac, "copy-plain", &cfg), vec!["cmd-shift-c"]);
+        assert_eq!(keys_on(Os::Mac, "expand-all", &cfg), vec!["cmd-alt-0"]);
+        assert_eq!(keys_on(Os::Mac, "level-1", &cfg), vec!["cmd-alt-1"]);
+        assert_eq!(keys_on(Os::Mac, "level-2", &cfg), vec!["cmd-alt-2"]);
+        assert_eq!(keys_on(Os::Mac, "level-3", &cfg), vec!["cmd-alt-3"]);
     }
 
     #[test]
@@ -829,14 +929,11 @@ mod tests {
     fn app_menus_reference_known_shortcuts_and_keep_settings_and_quit() {
         for os in ALL_OS {
             let menus = app_menus_for(os);
-            let ids: Vec<&str> = menus
-                .iter()
-                .flat_map(|m| &m.items)
-                .filter_map(|it| match it {
-                    AppMenuItem::Action { shortcut_id, .. } => *shortcut_id,
-                    AppMenuItem::Separator => None,
-                })
-                .collect();
+            let mut actions = Vec::new();
+            for m in &menus {
+                AppMenuItem::collect_actions(&m.items, &mut actions);
+            }
+            let ids: Vec<&str> = actions.iter().filter_map(|(_, _, sid, _)| *sid).collect();
             for id in &ids {
                 assert!(DEFAULTS.iter().any(|b| b.shortcut_id == *id), "{os:?}: menu references unknown shortcut id {id:?}");
             }
@@ -861,14 +958,11 @@ mod tests {
             }
         }
 
-        let ids: Vec<&str> = app_menus_for(Os::Web)
-            .into_iter()
-            .flat_map(|m| m.items)
-            .filter_map(|item| match item {
-                AppMenuItem::Action { shortcut_id, .. } => shortcut_id,
-                AppMenuItem::Separator => None,
-            })
-            .collect();
+        let mut actions = Vec::new();
+        for m in app_menus_for(Os::Web) {
+            AppMenuItem::collect_actions(&m.items, &mut actions);
+        }
+        let ids: Vec<&str> = actions.into_iter().filter_map(|(_, _, sid, _)| sid).collect();
         assert_eq!(ids.iter().filter(|id| **id == "settings").count(), 1);
         assert!(!ids.contains(&"quit"));
         for id in ids {

@@ -77,60 +77,95 @@ pub fn render_menu_bar(
     for (ix, menu) in menus.into_iter().enumerate() {
         let is_open = state.open == Some(ix);
         let dropdown = is_open.then(|| {
-            let mut rows: Vec<AnyElement> = Vec::with_capacity(menu.items.len());
-            for (item_ix, entry) in menu.items.into_iter().enumerate() {
-                match entry {
-                    AppMenuItem::Separator => {
-                        rows.push(MenuSeparator::new().into_any_element());
-                    }
-                    AppMenuItem::Action { label, shortcut_id, target, .. } => {
-                        let bt = target();
-                        let cmd_state = registry.evaluate(&bt, host, cx);
-                        let shortcut =
-                            shortcut_id.and_then(|id| keymap::keys_on(plat.capabilities().shortcut_os, id, config).into_iter().next());
-                        let on = theme.colors.on_accent;
-                        let on_act = on_action.clone();
-                        let display_label = cmd_state.label_override.unwrap_or_else(|| label.to_string());
-                        let prefix = if cmd_state.checked { "✓ " } else { "" };
-                        rows.push(
-                            div()
-                                .id(("app-menu-item", ix * 100 + item_ix))
-                                .group(ROW)
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_4()
-                                .px_2()
-                                .h(px(26.))
-                                .rounded(theme.radius.md)
-                                .when(cmd_state.enabled, |d| {
-                                    d.cursor_pointer().text_color(theme.colors.text).hover(|s| s.bg(theme.colors.accent).text_color(on))
-                                })
-                                .when(!cmd_state.enabled, |d| d.text_color(theme.colors.muted.opacity(0.45)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .child(format!("{prefix}{display_label}")),
-                                )
-                                .when_some(shortcut, |d, k| {
-                                    d.child(Shortcut::new(k, theme.colors.muted.opacity(0.75)).hover_in(ROW, on.opacity(0.85)))
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .when(cmd_state.enabled, |d| {
-                                    d.on_click(move |_, window, cx| {
-                                        on_act(MenuBarAction::CloseMenu, window, cx);
-                                        on_act(MenuBarAction::Dispatch(bt.clone()), window, cx);
+            #[allow(clippy::too_many_arguments)]
+            fn push_menu_rows(
+                entries: Vec<AppMenuItem>,
+                ix: usize,
+                item_seq: &mut usize,
+                rows: &mut Vec<AnyElement>,
+                theme: Theme,
+                config: &AppConfig,
+                plat: &dyn crate::platform::PlatformHost,
+                registry: &crate::commands::CommandRegistry,
+                host: &dyn CommandHost,
+                cx: &App,
+                on_action: &(impl Fn(MenuBarAction, &mut Window, &mut App) + Clone + 'static),
+            ) {
+                for entry in entries {
+                    match entry {
+                        AppMenuItem::Separator => {
+                            rows.push(MenuSeparator::new().into_any_element());
+                        }
+                        AppMenuItem::Submenu { label, items, .. } => {
+                            rows.push(MenuSeparator::new().into_any_element());
+                            rows.push(
+                                div()
+                                    .flex_none()
+                                    .px_2()
+                                    .pt_1()
+                                    .pb(px(2.))
+                                    .text_size(theme.font_size.xs)
+                                    .text_color(theme.colors.muted)
+                                    .child(label)
+                                    .into_any_element(),
+                            );
+                            push_menu_rows(items, ix, item_seq, rows, theme, config, plat, registry, host, cx, on_action);
+                        }
+                        AppMenuItem::Action { label, shortcut_id, target, .. } => {
+                            let item_ix = *item_seq;
+                            *item_seq += 1;
+                            let bt = target();
+                            let cmd_state = registry.evaluate(&bt, host, cx);
+                            let shortcut =
+                                shortcut_id.and_then(|id| keymap::keys_on(plat.capabilities().shortcut_os, id, config).into_iter().next());
+                            let on = theme.colors.on_accent;
+                            let on_act = on_action.clone();
+                            let display_label = cmd_state.label_override.unwrap_or_else(|| label.to_string());
+                            let prefix = if cmd_state.checked { "✓ " } else { "" };
+                            rows.push(
+                                div()
+                                    .id(("app-menu-item", ix * 1000 + item_ix))
+                                    .group(ROW)
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_4()
+                                    .px_2()
+                                    .h(px(26.))
+                                    .rounded(theme.radius.md)
+                                    .when(cmd_state.enabled, |d| {
+                                        d.cursor_pointer().text_color(theme.colors.text).hover(|s| s.bg(theme.colors.accent).text_color(on))
                                     })
-                                })
-                                .into_any_element(),
-                        );
+                                    .when(!cmd_state.enabled, |d| d.text_color(theme.colors.muted.opacity(0.45)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(format!("{prefix}{display_label}")),
+                                    )
+                                    .when_some(shortcut, |d, k| {
+                                        d.child(Shortcut::new(k, theme.colors.muted.opacity(0.75)).hover_in(ROW, on.opacity(0.85)))
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .when(cmd_state.enabled, |d| {
+                                        d.on_click(move |_, window, cx| {
+                                            on_act(MenuBarAction::CloseMenu, window, cx);
+                                            on_act(MenuBarAction::Dispatch(bt.clone()), window, cx);
+                                        })
+                                    })
+                                    .into_any_element(),
+                            );
+                        }
                     }
                 }
             }
+
+            let mut rows: Vec<AnyElement> = Vec::with_capacity(menu.items.len());
+            let mut item_seq = 0usize;
+            push_menu_rows(menu.items, ix, &mut item_seq, &mut rows, theme, config, plat.as_ref(), &registry, host, cx, &on_action);
             let on_out = on_action.clone();
             let card = MenuCard::new(SharedString::from(format!("app-menu-card-{ix}")))
                 .w(px(250.))

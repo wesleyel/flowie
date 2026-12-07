@@ -6,47 +6,35 @@ In the [browser version](sync.md#in-a-browser-preview), shortcuts that the brows
 
 ## Keyboard shortcuts
 
-Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, and a few keys that Ctrl would clash with differ (for example ⌘⌥0–8 is Ctrl+Shift+0–8, colors are Alt+1–7, back and forward are Alt+← / Alt+→, math is Ctrl+M and mirror is Alt+M); **Settings → Shortcuts** lists every binding for your platform.
+Shortcuts are shown for macOS. On Windows and Linux, ⌘ is Ctrl, `⌘⌥` fold levels and back/forward use `Alt+1–3` / `Alt+0` and `Alt+←` / `Alt+→`, external link uses `Alt+K`, and reading / typewriter modes use `Alt+Shift+R` / `Alt+Shift+T`. Less frequent commands (colors, block types, import/export, mirror, star, calendar, Trash) stay unbound by default so you can run them from `/` or the Command Palette (`⌘⇧K`), or assign keys in **Settings → Shortcuts**.
 
 | Key | Action |
 |---|---|
-| Enter | New bullet (splits at the caret; in paragraphs, inserts a newline unless configured otherwise in Settings → Editor) |
-| Shift-Enter | Line break inside the bullet or its note (the path, links and the window title show its first line) |
-| ⌥Enter | Edit / leave the note (from the middle of a bullet, the text after the caret moves into the note); in a note, Enter on an empty last line starts the next bullet |
+| Enter / Shift-Enter | New bullet (splits at caret) / line break inside bullet or note |
+| ⌥Enter / ⌘Enter | Edit or leave note / complete (or check a to-do) |
 | Tab / Shift-Tab | Indent / outdent |
 | Backspace at start | Merge into the bullet above |
-| ⌘Enter | Complete (or check a to-do) |
-| ⌘↑ / ⌘↓ | Collapse / expand |
-| ⌃1 … ⌃4 / ⌃0 | Show 1–4 levels / expand all |
-| ⌘] / ⌘[ / ⌘⇧H | Zoom in / out / home (or click a bullet / breadcrumb) |
-| ⌘⌥↑ / ⌘⌥↓ | Scroll to the top / end of the page |
+| ⌘K / ⌘⇧K | Quick jump to any page (type `>` for commands) / Command Palette |
+| ⌘] / ⌘[ | Zoom into bullet / zoom out to parent |
 | Mouse back / forward, ⌘⌥← / ⌘⌥→ | Previous / next visited page (restores search and scroll position) |
-| ⌘P | Go to: starred pages, saved searches, any bullet; a name that matches no bullet offers a new page on Home |
-| ⌘⇧S | Star / unstar the page |
+| ⌘⇧T / ⌘⇧H | Today's journal page / Home |
+| ⌘\ | Show / hide outline sidebar |
+| ⌘↑ / ⌘↓ | Collapse / expand bullet |
+| ⌘⇧↑ / ⌘⇧↓ | Move bullet up / down |
+| ⌘⌥1 … ⌘⌥3 / ⌘⌥0 | Show 1–3 levels / expand all |
+| ⌘D / ⌘⇧Backspace | Duplicate bullet subtree / delete bullet (kept in Trash for 30 days) |
 | ⌘⇧M | Move to… (an existing bullet or a new page on Home) |
-| ⌘⌥⇧M | Mirror a bullet here (live copy: edits show in both places) |
-| ⌘⇧K or `[[` | Link to another bullet, or to a new page on Home (backlinks show at the bottom of its page) |
-| ⌘⇧↑ / ⌘⇧↓ | Move bullet |
-| ⌘⇧Backspace | Delete bullet (kept in Trash for 30 days) |
-| ⌘D | Duplicate the bullet (with its children) right below |
+| ⌘⌥R / ⌘⌥T | Reading mode / typewriter mode |
+| ⌘B / ⌘I | Bold / italic |
+| ⌘E / ⌘⇧E / ⌘⌥K | Inline code / inline math (`$…$`) / external link |
+| ⌘C / ⌘⇧C | Copy / copy as plain text (without markup or list prefixes) |
+| ⌘Z / ⌘⇧Z | Undo / redo |
+| ⌘F, ⌘G / ⌘⇧G | Search, next / previous match |
 | Esc | Select whole bullets; Shift-↑/↓ or dragging across rows extends |
 | Home / End (macOS also ⌘← / ⌘→, ⌃A / ⌃E) | Jump to line start / end (Shift extends selection) |
-| PgUp / PgDn (Shift extends selection) | Scroll or jump by one page |
-| `/` (or `、` from a Chinese input method) | Command menu: block types, colors, highlight, math, date, link, mirror, move |
-| `#` / `@` | Tag / mention completion |
-| ⌘⌥0–8 | Bullet, H1, H2, H3, text, to-do, numbered, quote, code block |
-| ⌘B ⌘I ⌘E ⌃⌘M ⌘K ⌘⇧Y | Bold, italic, code, math, link, highlight |
-| ⌘⌃1–7 / ⌘⌃0, ⌘⌃C | Text color (red … gray) / no color, cycle colors |
-| ⌘⌥I | Insert an image (PNG, JPEG, GIF, WebP or SVG) |
-| ⌘F, ⌘G / ⌘⇧G | Search, next / previous match |
-| ⌘⇧D | Today's journal page |
-| ⌘⇧C | Calendar (click a day: its journal page; ⌥-click: bullets dated that day) |
-| ⌘O | Show / hide completed |
-| ⌃⌘W | Content width: narrow, medium or full (cycles) |
-| ⌘Z / ⌘⇧Z | Undo / redo |
-| ⌘⇧I / ⌘⇧E | Import (OPML, Markdown, text — Workflowy exports work) / export Markdown |
-| ⌘⌥E | Export a `.flowie` share package |
-| ⌘⌥⌫ (Ctrl+Shift+Delete on Windows and Linux) | Trash |
+| PgUp / PgDn, ⌘⌥↑ / ⌘⌥↓ | Scroll by page, or jump to top / bottom of page |
+| `/` (or `、` from a Chinese input method) | Slash menu: block types, templates, colors, highlight, math, query, link, mirror, image |
+| `[[`, `#` / `@` | Internal bullet link, tag / mention completion |
 | ⌘, | Settings |
 
 Back and Forward restore the part of the page you were reading. If you scrolled away from the caret, typing in the editor brings the caret back into view. Zooming out one level shows the bullet you just left in its parent.
@@ -61,7 +49,7 @@ Import OPML, Markdown and text files together, or preview a `.flowie` share pack
 
 ## Search
 
-Search terms: words, `"phrases"`, `-exclude`, `#tag`, `@person`, `is:done`, `is:open`, `is:todo`, `is:heading`, `is:quote`, `is:code`, `has:note`, `changed:7d` (`m`/`h`/`d`/`w`), `date:2026-11`, `date:today`, `before:2026-12-01`, `after:today`, `is:new`. Save a search from the header to run it later from `⌘P`.
+Search terms: words, `"phrases"`, `-exclude`, `#tag`, `@person`, `is:done`, `is:open`, `is:todo`, `is:heading`, `is:quote`, `is:code`, `has:note`, `changed:7d` (`m`/`h`/`d`/`w`), `date:2026-11`, `date:today`, `before:2026-12-01`, `after:today`, `is:new`. Save a search from the header to run it later from `⌘K`.
 
 ## Markup
 

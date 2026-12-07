@@ -12,16 +12,16 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Added
 
-- **Copy as plain text with ⌘⌥C** (Alt+Shift+C on Windows and Linux): copies the selected text or bullets without Markdown formatting, bullet prefixes, or notes, while keeping nested indentation.
+- **Copy as plain text with ⌘⇧C** (Ctrl+Shift+C on Windows and Linux): copies the selected text or bullets without Markdown formatting, bullet prefixes, or notes, while keeping nested indentation.
 - **Display math alignment**: Settings → Editor lets you align `$$…$$` display formulas to the left or center.
 - **Expand backlink children inline**: backlinks with children show a disclosure chevron so you can inspect nested sub-bullets directly inside the backlinks section or reference popover without leaving the page.
 - **Typewriter mode with ⌘⌥T** (Alt+Shift+T on Windows and Linux): keeps the line you are typing near the vertical center of the window while still letting you scroll freely with the trackpad or mouse wheel.
-- **Reading mode with ⌘⇧R** (Ctrl+Shift+R on Windows and Linux): locks text editing, drag reordering, and structural shortcuts so you can read, fold, check off to-dos, follow links, and search without accidental changes.
+- **Reading mode with ⌘⌥R** (Alt+Shift+R on Windows and Linux): locks text editing, drag reordering, and structural shortcuts so you can read, fold, check off to-dos, follow links, and search without accidental changes.
 - **Expand search results inline**: search hits and context ancestors with children show a disclosure chevron so you can inspect sub-bullets in place without changing your saved fold state.
 - **Templates in `/` menu**: mark any bullet or subtree as a template from its context menu or the Outline menu, then insert a fresh copy via `/` with automatic `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, and `{{weekday}}` expansion.
 - **Embedded queries with `{{query …}}`**: write a bullet whose text is `{{query …}}` (or insert via `/query`) to render live search results inline with direct to-do checkboxes and one-click navigation.
 - **Outline sidebar with ⌘\\** (Ctrl+\\ on Windows and Linux): toggles a resizable tree sidebar ordered from Home showing starred pages and parent bullets for spatial navigation without changing outline fold state.
-- **Command palette with ⌘⇧P** (Ctrl+Shift+P on Windows and Linux, or typing `>` in Quick Jump): searches and runs any built-in or custom command with live shortcut hints and toggle states.
+- **Command palette with ⌘⇧K** (Ctrl+Shift+K on Windows and Linux, or typing `>` in `⌘K` Quick Jump): searches and runs any built-in or custom command with live shortcut hints and toggle states.
 - **iOS calendar picker and warm paper palette**: jump to any journal date from a Monday-first month calendar showing rings for existing journal pages and dots for dated bullets, paired with warm-paper light and deep-ink dark palette tokens across the outline.
 - **iOS block types, bullet duplication, and text colors**: format bullets as headings, interactive to-dos, numbered items, quotes, code cards, or paragraphs, duplicate subtrees, insert soft line breaks, and apply inline math or semantic text colors.
 - **iOS inline slash commands, link and tag completion, and mirrors**: type `/` (or `、`), `[[`, `#`, or `@` while editing to insert block commands, templates, page links, tags, or mentions from a floating completion bar, and create live mirrors of any bullet.
@@ -40,7 +40,8 @@ Homebrew cask follows the newest version, including candidates.
 - **Grouped backlinks**: groups backlinks by their parent path and shows a compact single-line snippet centered around the link, hiding notes unless the link itself is in the note.
 - **iOS floating navigation shell, quick capture card, and jump palette**: replaces the bottom tab bar with a constant-position floating top bar, a thumb-reachable three-icon bottom pill (**Today**, **Up**, **Jump**) plus a dedicated **+** capture button that records to Today without leaving your current page, and a bottom-input command & jump sheet.
 - **iOS editing bar and command grid**: fades out side navigation and bottom floating bars while typing, centers the active bullet above the keyboard, and replaces horizontal toolbar scrolling with a fixed seven-key accessory pill and a `4×3` command and format grid.
-- **iOS and iPad width-driven layout, two-pane rules, shortcuts, and pinch-to-fold**: switches between compact single-pane, centered `680pt` portrait column, and landscape two-pane layouts purely by window width, keeps left-pane context steady when opening bullets or jumping into the right pane, adds `⌘K` / `⌘N` / `⌘T` / `⌘↑` / `⌘[` / `⌘]` / `⌘\` hardware shortcuts, and folds or unfolds a level on iPhone with a two-finger pinch.
+- **iOS and iPad width-driven layout, two-pane rules, shortcuts, and pinch-to-fold**: switches between compact single-pane, centered `680pt` portrait column, and landscape two-pane layouts purely by window width, keeps left-pane context steady when opening bullets or jumping into the right pane, aligns hardware shortcuts (`⌘K` / `⌘⇧K` / `⌘⇧T` / `⌘⇧H` / `⌘]` / `⌘[` / `⌘⌥←` / `⌘⌥→` / `⌘\`) with the desktop, and folds or unfolds a level on iPhone with a two-finger pinch.
+- **Keyboard shortcuts and Format menu**: streamlines default bindings into symmetric cross-platform pairs (`⌘K` / `⌘⇧K` jump and command palette, `⌘⌥R` / `⌘⌥T` reading and typewriter modes, `⌘⇧T` / `⌘⇧H` Today and Home, `⌘E` / `⌘⇧E` inline code and math, `⌘C` / `⌘⇧C` copy and plain-text copy, and `⌘⌥1–3` / `⌘⌥0` fold levels), unbinds low-frequency actions by default while keeping them customizable in Settings → Shortcuts, and groups colors and block types into submenus under Format.
 
 ### Fixed
 

@@ -2082,10 +2082,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             key(NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), "d", .command, #selector(duplicateEdited)),
             key(NSLocalizedString("Move Up", comment: "Keyboard bar button"), UIKeyCommand.inputUpArrow, [.command, .shift], #selector(moveUp)),
             key(NSLocalizedString("Move Down", comment: "Keyboard bar button"), UIKeyCommand.inputDownArrow, [.command, .shift], #selector(moveDown)),
-            key(NSLocalizedString("Collapse", comment: "Menu item: hide a bullet's children"), ".", .command, #selector(collapse)),
-            key(NSLocalizedString("Expand", comment: "Menu item: show a bullet's children"), ",", .command, #selector(expand)),
+            key(NSLocalizedString("Collapse", comment: "Menu item: hide a bullet's children"), UIKeyCommand.inputUpArrow, .command, #selector(collapse)),
+            key(NSLocalizedString("Expand", comment: "Menu item: show a bullet's children"), UIKeyCommand.inputDownArrow, .command, #selector(expand)),
             key(NSLocalizedString("Move To…", comment: "Keyboard bar button"), "m", [.command, .shift], #selector(moveToFromKeyboard)),
-            key(NSLocalizedString("Zoom In", comment: "Opens a bullet as the page, for VoiceOver"), "]", [.command, .shift], #selector(zoomIntoEdited)),
+            key(NSLocalizedString("Zoom In", comment: "Opens a bullet as the page, for VoiceOver"), "]", .command, #selector(zoomIntoEdited)),
             key(NSLocalizedString("Delete", comment: "Menu item: move a bullet to Recently Deleted"), UIKeyCommand.inputDelete, [.command, .shift], #selector(deleteEdited)),
         ] + TextFormat.allCases.enumerated().compactMap { index, format in
             // ⌘B and ⌘I are the system's Bold and Italic: the text view takes them.
@@ -2097,7 +2097,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
     }()
 
-    /// The desktop's keys for folding the whole page to a level (⌃1 ⌃2 ⌃3 ⌃0), edited or not.
+    /// The desktop's keys for folding the whole page to a level (⌥⌘1 ⌥⌘2 ⌥⌘3 ⌥⌘0), edited or not.
     private lazy var pageKeyCommands: [UIKeyCommand] = {
         let levels: [(PageFoldDepth, String, String)] = [
             (.one, "1", NSLocalizedString("Collapse All", comment: "Toolbar menu item: fold every bullet on the page")),
@@ -2106,7 +2106,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             (.all, "0", NSLocalizedString("Expand All", comment: "Toolbar menu item: unfold every bullet on the page")),
         ]
         return levels.map { depth, key, title in
-            let command = UIKeyCommand(title: title, action: #selector(foldPage(_:)), input: key, modifierFlags: .control, propertyList: depth.rawValue)
+            let command = UIKeyCommand(title: title, action: #selector(foldPage(_:)), input: key, modifierFlags: [.command, .alternate], propertyList: depth.rawValue)
             command.discoverabilityTitle = title
             command.wantsPriorityOverSystemBehavior = true
             return command

@@ -171,8 +171,9 @@ pub fn build_command_catalog(
     for menu in keymap::app_menus_for(os) {
         let group_label = menu.name.to_string();
         let english_group_label = menu.english_name().to_string();
-        for item in menu.items {
-            let AppMenuItem::Action { label, label_key, shortcut_id, target } = item else { continue };
+        let mut actions = Vec::new();
+        AppMenuItem::collect_actions(&menu.items, &mut actions);
+        for (label, label_key, shortcut_id, target) in actions {
             let target = target();
             if target.simple_command_id() == Some("app.command_palette") {
                 continue;

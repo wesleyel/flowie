@@ -35,7 +35,7 @@
         - [ ] Book a checkup #home
       - ## Someday {{collapsed}}
         - [ ] Learn a new language
-      - [x] Finished to-dos fade; press {{key:toggle-completed}} to hide them
+      - [x] Finished to-dos fade; use the Command Palette ({{key:command-palette}}) or Outline → Show/Hide Completed to hide them
     - Reading notes: Principles {{collapsed}}
       By Ray Dalio. Notes as you read: chapters are bullets, quotes and thoughts each get a level.
       - ## Quotes
@@ -51,7 +51,7 @@
     Everything Flowie does, one lesson per heading. Tick each box as you try it.
     - ## Writing {{collapsed}}
       - [ ] Press Backspace at the start of a bullet to merge it into the one above
-      - [ ] Press {{key:toggle-completed}} to show or hide completed bullets
+      - [ ] Show or hide completed bullets from Outline → Show/Hide Completed (or {{key:command-palette}})
         - ~~This bullet is already done~~
       - [ ] Move a bullet with {{key:move-up}} / {{key:move-down}}, or drag it by its dot
       - [ ] Press Esc to select whole bullets, then Shift-↑ / Shift-↓ to select more
@@ -62,14 +62,14 @@
       - [ ] Press {{key:zoom-in}} to zoom into the bullet with the caret, {{key:home-page}} to go Home
       - [ ] Press {{key:sidebar}} (or click the sidebar button at the top left) to browse pages in the outline sidebar
       - [ ] Use the mouse back / forward buttons or {{key:page-back}} / {{key:page-forward}} to step through pages you visited
-      - [ ] Press {{key:level-1}} – {{key:level-4}} to show 1–4 levels, {{key:expand-all}} to expand everything
+      - [ ] Press {{key:level-1}} – {{key:level-3}} to show 1–3 levels, {{key:expand-all}} to expand everything
       - As you scroll down, the page title tucks into the top bar and the path shows where you are
       - [ ] Press {{key:scroll-bottom}} to jump to the end of a long page, {{key:scroll-top}} to come back to the top
       - A collapsed bullet — expand me {{collapsed}}
         - Hidden until you expanded it
           - Bullets nest as deep as you like
     - ## Block types {{collapsed}}
-      - Type / at the start of a bullet for the command menu, or press {{key:kind-bullet}}–{{key:kind-code}}
+      - Type / at the start of a bullet for the command menu, or choose Format → Block Type
       - # Heading 1
       - ## Heading 2
       - ### Heading 3
@@ -80,7 +80,7 @@
       - > A quote
       - fn main() { println!("A code block"); } {{code}}
     - ## Text styles {{collapsed}}
-      - **Bold** {{key:bold}} · *italic* {{key:italic}} · ~~strikethrough~~ · `code` {{key:code}} · ==highlight== {{key:highlight}}
+      - **Bold** {{key:bold}} · *italic* {{key:italic}} · ~~strikethrough~~ · `code` {{key:code}} · ==highlight== (`/highlight`)
       - Colors: {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
       - [ ] Select some text and right-click it for a style menu
       - [ ] Click **a styled word** or right beside it: markup characters and link addresses appear only where the cursor is
@@ -94,20 +94,20 @@
       - [ ] Click a formula or move the cursor onto it to edit its LaTeX; move away to render it again
       - Prices like $5 and $6 stay plain text
     - ## Images {{collapsed}}
-      - Paste an image, drop one on a bullet or use {{key:insert-image}}; the bullet's text is its caption
+      - Paste an image, drop one on a bullet or type /image; the bullet's text is its caption
       - Flowie's icon {{image icon}}
       - [ ] Select the image bullet above and press Space to see it full size
     - ## Connecting ideas {{collapsed}}
       - Tags #idea and mentions @alex: type # or @ for completion; click one to search for it
-      - [ ] Type `[[` or press {{key:link-to}} to link to any bullet, like [Pages and zooming](flowie:@zoom)
+      - [ ] Type `[[` (or /link) to link to any bullet, like [Pages and zooming](flowie:@zoom)
         Open that lesson: this link shows at the bottom of its page as a backlink.
-      - Mirrors ({{key:mirror}}) show one bullet in several places
+      - Mirrors (/mirror or Outline → Mirror…) show one bullet in several places
         - I'm the original — edit me and watch the copy below {{#mirror}}
         - {{mirror mirror}}
       - [ ] Press {{key:move-to}} to move bullets to another page, or to a new page on Home
       - [ ] Press {{key:duplicate}} to duplicate a bullet, with everything under it, right below itself
       - Right-click any bullet and choose Save as Template, then type / to insert it anywhere (supports `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, `{{weekday}}`)
-      - [ ] Press {{key:star}} to star a page; this tutorial is starred
+      - [ ] Click the star icon in the top bar (or use {{key:command-palette}}) to star a page; this tutorial is starred
     - ## Finding things {{collapsed}}
       - [ ] Press {{key:command-palette}} (or type `>` in {{key:jump}}) to search and run any command
       - [ ] In {{key:jump}}, type a name that doesn't exist yet to create a new page on Home
@@ -117,16 +117,16 @@
       - Type /query inside a bullet to embed live search results right where you need them
     - ## Journal and calendar {{collapsed}}
       - [ ] Press {{key:today}} for today's journal page
-      - [ ] Press {{key:calendar}} for the calendar: click a day for its journal page, {{mod:alt}}-click for bullets dated that day
+      - [ ] Open the calendar from the top bar (or {{key:command-palette}}): click a day for its journal page, {{mod:alt}}-click for bullets dated that day
     - ## Import, export, sharing and Trash {{collapsed}}
-      - [ ] Import OPML, Markdown or text with {{key:import}} — Workflowy exports work
-      - Export the page or the selected bullets as Markdown ({{key:export-md}}), OPML or plain text from the File menu
+      - [ ] Import OPML, Markdown or text from File → Import… — Workflowy exports work
+      - Export the page or the selected bullets as Markdown, OPML or plain text from the File menu
       - To send bullets to another Flowie user, choose Export as Package… in a bullet's menu (or type /export): you get one `.flowie` file with the bullets and everything under them
       - Open a `.flowie` file someone sent you to import it; new arrivals show a dot until you open them (search `is:new` to find them)
       - Deleted bullets ({{key:delete-bullet}}) stay in the Trash for 30 days: File → Trash
     - ## Make it yours, and AI {{collapsed}}
       - [ ] Press {{key:settings}} for Settings: theme, accent color, fonts and text size, content width, language
-      - [ ] In a wide window, press {{key:content-width}} to switch the text column between narrow, medium and full width
+      - [ ] In a wide window, switch the text column between narrow, medium and full width in Settings → Editor (or {{key:command-palette}})
       - [ ] Press {{key:typewriter-mode}} to keep the line you're editing centered on screen while writing
       - [ ] Press {{key:reading-mode}} for reading mode, locking edits while keeping links, folding and to-do checkboxes active
       - [ ] Click any shortcut in Settings to change it; + adds another key or a mouse side button, and the search box finds one by name or key

@@ -1633,6 +1633,11 @@ public struct FlowieCommands: Commands {
             }
             .keyboardShortcut("k", modifiers: .command)
 
+            Button(NSLocalizedString("Commands", comment: "Jump sheet section header for matching commands")) {
+                nav?.presentJump(query: ">")
+            }
+            .keyboardShortcut("k", modifiers: [.command, .shift])
+
             Button(NSLocalizedString("New Bullet", comment: "Menu bar item: quick capture")) {
                 nav?.triggerCaptureTap()
             }
@@ -1641,25 +1646,30 @@ public struct FlowieCommands: Commands {
             Button(NSLocalizedString("Today", comment: "Title of today's journal page")) {
                 nav?.showToday()
             }
-            .keyboardShortcut("t", modifiers: .command)
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+
+            Button(NSLocalizedString("Home", comment: "Title of the outline's top page")) {
+                nav?.openDestination(.home)
+            }
+            .keyboardShortcut("h", modifiers: [.command, .shift])
 
             Button(NSLocalizedString("Up a Level", comment: "Opens the page above the current one")) {
                 nav?.upLevel()
             }
-            .keyboardShortcut(.upArrow, modifiers: .command)
+            .keyboardShortcut("[", modifiers: .command)
 
             Divider()
 
             Button(NSLocalizedString("Back", comment: "Goes back to the page before in the history")) {
                 nav?.back()
             }
-            .keyboardShortcut("[", modifiers: .command)
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             .disabled(!(nav?.canGoBack ?? false))
 
             Button(NSLocalizedString("Forward", comment: "Goes forward to the next page in the history")) {
                 nav?.forward()
             }
-            .keyboardShortcut("]", modifiers: .command)
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
             .disabled(!(nav?.canGoForward ?? false))
 
             Divider()

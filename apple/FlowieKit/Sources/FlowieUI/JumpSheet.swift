@@ -305,10 +305,12 @@ struct JumpSheet: View {
 
     @ViewBuilder
     private func searchResultSections(for text: String) -> some View {
-        let pages = matchingPages(for: text)
-        let bullets = store.search(query.value, limit: 60)
-        let commands = matchingCommands(for: text)
-        let hasPages = matchesHome || matchesToday || !pages.isEmpty
+        let isCommandMode = text.hasPrefix(">")
+        let cmdFilter = isCommandMode ? String(text.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : text
+        let pages = isCommandMode ? [] : matchingPages(for: text)
+        let bullets = isCommandMode ? [] : store.search(query.value, limit: 60)
+        let commands = (isCommandMode && cmdFilter.isEmpty) ? availableCommands : matchingCommands(for: cmdFilter)
+        let hasPages = !isCommandMode && (matchesHome || matchesToday || !pages.isEmpty)
 
         if hasPages {
             Section {

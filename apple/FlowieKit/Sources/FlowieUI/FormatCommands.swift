@@ -165,10 +165,10 @@ extension TextFormat: CaseIterable {
         case .italic: ("i", .command)
         case .strikethrough: nil
         case .code: ("e", .command)
-        case .highlight: ("y", [.command, .shift])
-        case .math: ("m", [.command, .control])
+        case .highlight: nil
+        case .math: ("e", [.command, .shift])
         case .displayMath: nil
-        case .link: ("k", [.command, .shift])
+        case .link: ("k", [.command, .alternate])
         }
     }
 

@@ -296,29 +296,29 @@ pub fn render_auxiliary_header<P: Page>(
     let theme = cx.theme();
     let inner = h_flex()
         .w_full()
+        .h(px(HEADER_H))
         .pl(px(left_pad))
         .pr(px(right_pad))
-        .pt(px(10.))
-        .pb(px(6.))
         .gap_2()
+        .child(Button::plain("aux-back-btn", t!("common.back")).icon("arrow-left").on_click(cx.listener(|_, _, _, cx| {
+            cx.emit(PageEvent::GoBack);
+        })))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.))
+                .text_size(theme.font_size.body)
                 .line_height(px(20.))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.colors.text)
                 .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
                 .child(title.into()),
         )
-        .child(Button::plain("aux-back-btn", t!("common.back")).icon("arrow-left").on_click(cx.listener(|_, _, _, cx| {
-            cx.emit(PageEvent::GoBack);
-        })))
         .into_any_element();
 
-    div().w_full().flex_none().child(in_content_column(max_width, inner)).into_any_element()
+    div().w_full().flex_none().border_b_1().border_color(theme.colors.divider).child(in_content_column(max_width, inner)).into_any_element()
 }
 
 pub fn render_auxiliary_title(title: impl Into<SharedString>, theme: &Theme) -> Div {

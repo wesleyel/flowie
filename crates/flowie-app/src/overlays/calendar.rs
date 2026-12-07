@@ -101,10 +101,13 @@ impl Render for CalendarOverlay {
         ];
         let title: SharedString = t!("calendar.title", month = months[self.month as usize - 1], year = self.year).into();
 
+        let cell = (36. * theme.ui_scale).round();
+        let gap = 2.0f32;
+        let pad = (12. * theme.ui_scale).round();
         let s = self.session.read(cx);
         let mut cells: Vec<AnyElement> = Vec::new();
         for _ in 0..lead {
-            cells.push(div().size(px(36.)).into_any_element());
+            cells.push(div().size(px(cell)).into_any_element());
         }
         for d in 1..=days {
             let date = format!("{:04}-{:02}-{:02}", self.year, self.month, d);
@@ -112,19 +115,33 @@ impl Render for CalendarOverlay {
             let is_today = date == today;
             let has_page = journal::find_day(&s.ws.tree, &date).is_some();
             let date_click = date.clone();
+            let dot_color = if is_today { theme.colors.on_accent } else { theme.colors.accent };
             cells.push(
                 v_flex()
                     .id(SharedString::from(format!("day-{date}")))
-                    .size(px(36.))
+                    .size(px(cell))
                     .items_center()
                     .justify_center()
+                    .gap(px(2.))
                     .rounded(theme.radius.md)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.colors.hover))
-                    .when(is_today, |s| s.bg(theme.colors.row_selected).font_weight(FontWeight::BOLD))
-                    .when(has_page, |s| s.border_1().border_color(theme.colors.accent.opacity(0.6)))
-                    .child(d.to_string())
-                    .child(div().size(px(4.)).rounded_full().when(count > 0, |s| s.bg(theme.colors.accent)))
+                    .when(is_today, |s| {
+                        s.bg(theme.colors.accent)
+                            .text_color(theme.colors.on_accent)
+                            .font_weight(FontWeight::BOLD)
+                            .hover(|h| h.bg(theme.colors.accent.opacity(0.9)))
+                    })
+                    .when(!is_today && has_page, |s| {
+                        s.bg(theme.colors.date_bg)
+                            .text_color(theme.colors.date)
+                            .font_weight(FontWeight::MEDIUM)
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .hover(|h| h.border_color(theme.colors.date.opacity(0.5)))
+                    })
+                    .when(!is_today && !has_page, |s| s.text_color(theme.colors.text).hover(|h| h.bg(theme.colors.hover)))
+                    .child(div().line_height(px((16. * theme.ui_scale).round())).child(d.to_string()))
+                    .child(div().size(px(4.)).rounded_full().when(count > 0, |s| s.bg(dot_color)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
@@ -150,15 +167,18 @@ impl Render for CalendarOverlay {
             t!("calendar.weekday.sun"),
         ]
         .into_iter()
-        .map(|w| div().w(px(36.)).flex().justify_center().text_size(theme.font_size.xs).text_color(theme.colors.muted).child(w));
+        .map(|w| div().w(px(cell)).flex().justify_center().text_size(theme.font_size.xs).text_color(theme.colors.muted).child(w));
 
         let nav = |icon: &'static str, delta: i32, cx: &mut Context<Self>| {
-            IconButton::new(icon, icon).color(theme.colors.muted).on_left_mouse_down(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.shift_month(delta, cx);
-            }))
+            div().w(px(cell)).flex().justify_center().child(IconButton::new(icon, icon).color(theme.colors.muted).on_left_mouse_down(
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.shift_month(delta, cx);
+                }),
+            ))
         };
         let top = 46.0 + self.menu_bar_h;
+        let popover_w = cell * 7. + gap * 6. + pad * 2. + 2.;
 
         div()
             .id("calendar-overlay")
@@ -178,8 +198,8 @@ impl Render for CalendarOverlay {
                     .absolute()
                     .top(px(top))
                     .right(px(36.))
-                    .w(px(36. * 7. + 26.))
-                    .p_3()
+                    .w(px(popover_w))
+                    .p(px(pad))
                     .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
                     .child(
                         h_flex()
@@ -189,8 +209,8 @@ impl Render for CalendarOverlay {
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                             .child(nav("chevron-right", 1, cx)),
                     )
-                    .child(div().flex().children(head))
-                    .child(div().flex().flex_wrap().children(cells))
+                    .child(div().flex().gap(px(gap)).pb_1().children(head))
+                    .child(div().flex().flex_wrap().gap(px(gap)).children(cells))
                     .child(
                         div()
                             .pt_2()

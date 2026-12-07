@@ -90,16 +90,27 @@ impl SettingsPage {
                     .enumerate()
                     .map(|(index, key)| {
                         let active = recording.is_some_and(|r| r.id == id && r.index == Some(index));
+                        let chip: AnyElement = if active {
+                            h_flex()
+                                .flex_none()
+                                .h(px(20.))
+                                .px(px(6.))
+                                .rounded(theme.radius.sm)
+                                .bg(theme.colors.elevated)
+                                .border_1()
+                                .border_color(theme.colors.accent)
+                                .text_size(theme.font_size.xs)
+                                .text_color(theme.colors.accent)
+                                .whitespace_nowrap()
+                                .child(t!("settings.shortcuts.press_keys"))
+                                .into_any_element()
+                        } else {
+                            Keycap::new(key).border_color(conflict.then(|| theme.colors.danger.opacity(0.6))).into_any_element()
+                        };
                         div()
                             .id(SharedString::from(format!("key-{id}-{index}")))
                             .cursor_pointer()
-                            .child(Keycap::new(if active { t!("settings.shortcuts.press_keys") } else { key }).border_color(if active {
-                                Some(theme.colors.accent)
-                            } else if conflict {
-                                Some(theme.colors.danger.opacity(0.6))
-                            } else {
-                                None
-                            }))
+                            .child(chip)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.recording = Some(Recording { id, index: Some(index) });
@@ -128,15 +139,13 @@ impl SettingsPage {
                     HoverRow::new(SharedString::from(format!("key-{id}")))
                         .h_flex()
                         .gap_2()
-                        // The hover fill reaches into the card's padding.
-                        .mx(px(-8. * k))
                         .px(px(8. * k))
                         .my(px(4. * k))
                         .min_h(px(30. * k))
                         .py_1()
                         .when(is_rec, |d| d.bg(theme.colors.row_selected))
                         .child(VisualIconSlot::new(row.icon).size(MD))
-                        .child(div().flex_1().min_w_0().child(row.label()))
+                        .child(div().flex_1().truncate_line().child(row.label()))
                         .when(conflict && !is_rec, |d| {
                             d.child(
                                 div()
@@ -146,22 +155,16 @@ impl SettingsPage {
                             )
                         })
                         .child(div().flex().flex_wrap().justify_end().max_w(gpui::relative(0.6)).gap_1().children(chips))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("reset-{id}")))
-                                .flex_none()
-                                .size(px(24.))
-                                .when(custom, |d| {
-                                    d.child(
-                                        IconButton::new(SharedString::from(format!("reset-icon-{id}")), "rotate-ccw")
-                                            .color(theme.colors.muted),
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.reset_binding(id, cx);
-                                })),
-                        )
+                        .child(div().flex_none().size(px(24.)).when(custom, |d| {
+                            d.child(
+                                IconButton::new(SharedString::from(format!("reset-icon-{id}")), "rotate-ccw")
+                                    .color(theme.colors.muted)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.reset_binding(id, cx);
+                                    })),
+                            )
+                        }))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.recording =
                                 if this.recording.is_some_and(|r| r.id == id) { None } else { Some(Recording { id, index: None }) };

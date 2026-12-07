@@ -498,6 +498,7 @@ impl Render for PaletteModal {
                                     .max_w(px(220.))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .text_ellipsis()
                                     .text_size(theme.font_size.caption)
                                     .text_color(fg)
                                     .child(e.detail.clone()),
@@ -529,6 +530,7 @@ impl Render for PaletteModal {
                                 .max_w(px(220.))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
+                                .text_ellipsis()
                                 .text_size(theme.font_size.caption)
                                 .text_color(detail_fg)
                                 .child(e.detail.clone()),
@@ -569,19 +571,28 @@ impl Render for PaletteModal {
                     .max_w(gpui::relative(0.95))
                     .max_h(max_height)
                     .v_flex()
-                    .p(px(6.))
-                    .child(Overline::new(title).px_3().pt_1())
-                    .child(div().mx_3().my_2().child(self.query_field.clone()))
-                    .child(div().h(px(1.)).bg(theme.colors.divider).mb_1())
                     .child(
-                        ScrollArea::new(
-                            "palette-bar",
-                            &self.scroll,
-                            div().id("palette-list").absolute().inset_0().overflow_y_scroll().track_scroll(&self.scroll).children(rows),
-                        )
-                        // Short lists fit their rows. Longer lists shrink to the space below the query field.
-                        .h(px(ROW_HEIGHT * row_count as f32))
-                        .min_h_0(),
+                        div().px(px(6.)).pt(px(6.)).v_flex().child(Overline::new(title).px_2().pt_1()).child(
+                            h_flex()
+                                .px_2()
+                                .py_2()
+                                .gap_2()
+                                .child(VisualIconSlot::new(VisualIcon::Svg("search")).size(MD))
+                                .child(div().flex_1().min_w_0().child(self.query_field.clone())),
+                        ),
+                    )
+                    .child(div().w_full().h(px(1.)).bg(theme.colors.divider))
+                    .child(
+                        div().v_flex().min_h_0().px(px(6.)).pt(px(4.)).pb(px(6.)).child(
+                            ScrollArea::new(
+                                "palette-bar",
+                                &self.scroll,
+                                div().id("palette-list").absolute().inset_0().overflow_y_scroll().track_scroll(&self.scroll).children(rows),
+                            )
+                            // Short lists fit their rows. Longer lists shrink to the space below the query field.
+                            .h(px(ROW_HEIGHT * row_count as f32))
+                            .min_h_0(),
+                        ),
                     ),
             )
     }

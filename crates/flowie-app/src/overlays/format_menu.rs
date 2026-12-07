@@ -4,11 +4,13 @@ use flowie_core::markup::COLORS;
 use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels, Point, Render, ScrollHandle, Window};
 
 use crate::command_schema::BindingTarget;
-use crate::commands::builtin::wrap_target;
-use crate::commands::{keymap, ActionId};
-use crate::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuHeading, MenuItem, MenuSeparator};
+use crate::commands::builtin::{color_target, wrap_target};
+use crate::commands::{icons, keymap, ActionId};
+use crate::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
+use crate::components::VisualIconSlot;
 use crate::config::ConfigStore;
 use crate::i18n::t;
+use crate::ui::icons::SM;
 use crate::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
@@ -86,12 +88,18 @@ impl Render for FormatMenu {
                     cx.emit(FormatMenuEvent::Run(wrap_target(&open, "{/}")));
                 }))
             });
+            let clear_color = MenuCell::new("format-color-none", false)
+                .rounded_full()
+                .child(VisualIconSlot::new(icons::color("none")).size(SM).color(theme.colors.muted))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(FormatMenuEvent::Run(color_target("none")));
+                }));
             c = c
                 .child(MenuSeparator::new())
                 .children(styles)
                 .child(MenuSeparator::new())
                 .child(MenuHeading::new(t!("format_menu.color")))
-                .child(div().flex().justify_between().px_1().py_1().children(swatches));
+                .child(div().flex().justify_between().px_1().py_1().children(swatches).child(clear_color));
         }
 
         place(self.at, c)

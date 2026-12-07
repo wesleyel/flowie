@@ -352,10 +352,10 @@ impl Page for SettingsPage {
     }
 
     fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let max_width = self.config.read(cx).config().content_width.max_px();
+        let k = cx.theme().ui_scale;
+        let max_width = Some((1040. * k).round());
         let side_pad = header_side_pad(max_width, window);
-        // Align the header title with the tab icons inside `ListRow` (`px_2` = 8px inset).
-        render_auxiliary_header(t!("settings.heading"), side_pad + 8., side_pad, max_width, cx)
+        render_auxiliary_header(t!("settings.heading"), side_pad, side_pad, max_width, cx)
     }
 
     fn capture_view_state(&self, _cx: &App) -> PageViewState {
@@ -544,10 +544,9 @@ impl SettingsPage {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .px(px(32. * k))
-            .pt(px(24. * k))
-            .pb(px(40. * k))
+            .pt(px(20. * k))
             .text_size(theme.font_size.body)
-            .child(v_flex().w_full().max_w(px(760. * k)).gap(px(28. * k)).children(groups))
+            .child(v_flex().w_full().max_w(px(760. * k)).pb(px(40. * k)).gap(px(28. * k)).children(groups))
             .into_any_element()
     }
 }
@@ -590,7 +589,7 @@ impl Render for SettingsPage {
             );
         }
 
-        let max_width = self.config.read(cx).config().content_width.max_px();
+        let max_width = Some((1040. * k).round());
         let side_pad = header_side_pad(max_width, window);
         let sidebar = v_flex()
             .w(px(side_pad + 220. * k))
@@ -599,7 +598,7 @@ impl Render for SettingsPage {
             .pl(px(side_pad))
             .border_r_1()
             .border_color(theme.colors.divider)
-            .child(div().pr(px(12. * k)).pt(px(8. * k)).pb(px(4. * k)).child(self.search_field.clone()))
+            .child(div().pr(px(12. * k)).pt(px(16. * k)).pb(px(4. * k)).child(self.search_field.clone()))
             .child(
                 div()
                     .id("settings-nav")

@@ -149,10 +149,10 @@ impl Render for BulletContextMenu {
             let star_label = if starred { t!("bullet_menu.unstar") } else { t!("bullet_menu.star") };
             c = c.child(mk_act(4, ActionId::Star, star_label.into(), false, ContextMenuEvent::ToggleStar(first)));
             let tpl_label = if is_template { t!("bullet_menu.remove_template") } else { t!("bullet_menu.save_template") };
-            c = c.child(mk_act(14, ActionId::ToggleTemplate, tpl_label.into(), false, ContextMenuEvent::ToggleTemplate(first)));
+            c = c.child(mk_act(5, ActionId::ToggleTemplate, tpl_label.into(), false, ContextMenuEvent::ToggleTemplate(first)));
             if has_unread {
                 c = c.child(mk_row(
-                    13,
+                    6,
                     icons::MARK_SEEN,
                     t!("bullet_menu.mark_seen").into(),
                     None,
@@ -179,35 +179,35 @@ impl Render for BulletContextMenu {
         c = c
             .child(MenuSeparator::new())
             .child(MenuHeading::new(kind_title))
-            .child(div().flex().justify_between().px_1().py_1().children(kinds))
+            .child(div().flex().justify_between().gap(px(2.)).px_1().py_1().children(kinds))
             .child(MenuSeparator::new());
 
         c = c
-            .child(mk_act(5, ActionId::Copy, t!("bullet_menu.copy").into(), false, ContextMenuEvent::Copy(ids.clone())))
-            .child(mk_act(15, ActionId::CopyPlain, ActionId::CopyPlain.label().into(), false, ContextMenuEvent::CopyPlain(ids.clone())))
+            .child(mk_act(7, ActionId::Copy, t!("bullet_menu.copy").into(), false, ContextMenuEvent::Copy(ids.clone())))
+            .child(mk_act(8, ActionId::CopyPlain, ActionId::CopyPlain.label().into(), false, ContextMenuEvent::CopyPlain(ids.clone())))
             .child(mk_row(
-                6,
+                9,
                 icons::EXTERNAL_LINK,
                 t!("bullet_menu.copy_link").into(),
                 None,
                 false,
                 ContextMenuEvent::CopyLink(ids.clone()),
             ))
-            .child(mk_act(7, ActionId::Duplicate, t!("bullet_menu.duplicate").into(), false, ContextMenuEvent::Duplicate(ids.clone())))
+            .child(mk_act(10, ActionId::Duplicate, t!("bullet_menu.duplicate").into(), false, ContextMenuEvent::Duplicate(ids.clone())))
             .child(MenuSeparator::new());
 
         c = c
-            .child(mk_act(8, ActionId::MoveTo, ActionId::MoveTo.label().into(), false, ContextMenuEvent::MoveTo(ids.clone())))
-            .child(mk_act(9, ActionId::Mirror, t!("bullet_menu.mirror_to").into(), false, ContextMenuEvent::MirrorTo(ids.clone())))
+            .child(mk_act(11, ActionId::MoveTo, ActionId::MoveTo.label().into(), false, ContextMenuEvent::MoveTo(ids.clone())))
+            .child(mk_act(12, ActionId::Mirror, t!("bullet_menu.mirror_to").into(), false, ContextMenuEvent::MirrorTo(ids.clone())))
             .child(mk_act(
-                10,
+                13,
                 ActionId::ExportMarkdown,
                 ActionId::ExportMarkdown.label().into(),
                 false,
                 ContextMenuEvent::ExportMarkdown(ids.clone()),
             ))
             .child(mk_act(
-                12,
+                14,
                 ActionId::ExportPackage,
                 ActionId::ExportPackage.label().into(),
                 false,
@@ -221,7 +221,7 @@ impl Render for BulletContextMenu {
             (true, n) => t!("bullet_menu.delete_with_children", count = n),
             (false, _) => t!("bullet_menu.delete_count", count = ids.len()),
         };
-        c = c.child(mk_act(11, ActionId::DeleteBullet, delete_label, true, ContextMenuEvent::Delete(ids.clone())));
+        c = c.child(mk_act(15, ActionId::DeleteBullet, delete_label, true, ContextMenuEvent::Delete(ids.clone())));
 
         if single {
             let src = s.ws.tree.source(first);

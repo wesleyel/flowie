@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use flowie_core::{Item, Tree, ROOT};
 use flowie_doc::Workspace;
-use gpui::{prelude::*, AnyElement, App, Context, Entity, EventEmitter, Render, Window};
+use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, Render, Window};
 
 use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::CommandState;
@@ -200,8 +200,12 @@ impl WhatsNewPage {
         let locale = i18n::active();
         let ws = Workspace::new(notes_tree(locale, new_after.as_deref()));
         let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
-        let node_page =
-            cx.new(|cx| NodePage::new(session.clone(), config.clone(), ROOT, HashMap::new(), cx).with_ephemeral(t!("whats_new.title")));
+        let node_page = cx.new(|cx| {
+            let mut np = NodePage::new(session.clone(), config.clone(), ROOT, HashMap::new(), cx);
+            np.ephemeral = true;
+            np.reading_mode = true;
+            np
+        });
 
         let sub_page = cx.subscribe(&node_page, |_, _, ev: &PageEvent, cx| {
             cx.emit(ev.clone());
@@ -227,7 +231,7 @@ impl WhatsNewPage {
         self.locale = locale;
         let tree = notes_tree(locale, self.new_after.as_deref());
         self.node_page.update(cx, |np, _| {
-            np.root_title = Some(t!("whats_new.title").into());
+            np.reading_mode = true;
         });
         self.session.update(cx, |s, cx| {
             s.ws = Workspace::new(tree);
@@ -258,7 +262,15 @@ impl Page for WhatsNewPage {
             let side_pad = header_side_pad(max_width, window);
             render_auxiliary_header(t!("whats_new.title"), side_pad, side_pad, max_width, cx)
         } else {
-            self.node_page.update(cx, |np, cx| np.render_outline_top_bar(window, cx))
+            self.node_page.update(cx, |np, cx| {
+                // Keep What's New read-only without exposing the outline's toggleable reading-mode pill.
+                np.reading_mode = false;
+                np.root_title = Some(t!("whats_new.title").into());
+                let bar = np.render_outline_top_bar(window, cx);
+                np.root_title = None;
+                np.reading_mode = true;
+                bar
+            })
         }
     }
 
@@ -279,10 +291,16 @@ impl Page for WhatsNewPage {
     }
 
     fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {
+        if id.as_str() == "outline.reading_mode" {
+            return CommandState { enabled: false, checked: false, label_override: None };
+        }
         self.node_page.read(cx).command_state(id, args, cx)
     }
 
     fn handle_command(&mut self, id: &CommandId, args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        if id.as_str() == "outline.reading_mode" {
+            return Ok(false);
+        }
         if id.as_str() == "search.escape" {
             let idle = {
                 let np = self.node_page.read(cx);
@@ -304,7 +322,7 @@ impl Page for WhatsNewPage {
 
 impl Render for WhatsNewPage {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        self.node_page.clone()
+        div().size_full().pt_2().child(self.node_page.clone())
     }
 }
 

@@ -1,7 +1,7 @@
 //! About settings tab: version, language, settings file and data folder, outline
 //! statistics, and ways to get in touch.
 
-use gpui::{div, prelude::*, AnyElement, Context};
+use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight};
 
 use crate::command_schema::BindingTarget;
 use crate::components::{Button, Choice, SettingRow, SettingsGroup};
@@ -9,6 +9,7 @@ use crate::i18n::{self, t};
 use crate::pages::settings::SettingsPage;
 use crate::pages::PageEvent;
 use crate::platform;
+use crate::ui::styled::{h_flex, v_flex};
 use crate::ui::theme::ActiveTheme;
 
 impl SettingsPage {
@@ -47,9 +48,22 @@ impl SettingsPage {
             db => value(host.db_label(db.as_deref(), t!("settings.about.in_memory")).into_any_element()).into_any_element(),
         };
 
+        let hero = h_flex()
+            .px(px((2. * theme.ui_scale).round()))
+            .gap_3()
+            .items_baseline()
+            .child(div().text_size(theme.font_size.display).font_weight(FontWeight::BOLD).text_color(theme.colors.text).child("Flowie"))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .text_size(theme.font_size.caption)
+                    .text_color(theme.colors.muted)
+                    .child(t!("settings.about.version"))
+                    .child(version_label),
+            );
+
         let app = SettingsGroup::new()
-            .title("Flowie")
-            .child(SettingRow::new(t!("settings.about.version")).control(value(version_label.into_any_element())))
+            .child(SettingRow::new(t!("settings.about.bullets")).control(value(bullets_label.into_any_element())))
             .child(
                 SettingRow::new(t!("settings.about.language.label"))
                     .description(t!("settings.about.language.hint", os = caps.os_display_name))
@@ -66,9 +80,7 @@ impl SettingsPage {
             })
             .child(SettingRow::new(t!("settings.about.data")).description(t!("settings.about.data_hint")).control(data_control));
 
-        let stats = SettingsGroup::new()
-            .title(t!("settings.about.group.stats"))
-            .child(SettingRow::new(t!("settings.about.bullets")).control(value(bullets_label.into_any_element())));
+        let main = v_flex().gap(px((12. * theme.ui_scale).round())).child(hero).child(app);
 
         let contact = SettingsGroup::new()
             .title(t!("settings.about.group.contact"))
@@ -85,6 +97,6 @@ impl SettingsPage {
                 ),
             );
 
-        self.tab_body("about", cx, [app.into_any_element(), stats.into_any_element(), contact.into_any_element()])
+        self.tab_body("about", cx, [main.into_any_element(), contact.into_any_element()])
     }
 }

@@ -10,8 +10,8 @@ use crate::components::{Button, ScrollArea};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::t;
 use crate::pages::{
-    header_side_pad, in_content_column, render_auxiliary_header, render_auxiliary_title, scroll_handle_edge, scroll_handle_page, Page,
-    PageEvent, PageKeyContext, PageRoute, PageViewState,
+    header_side_pad, in_content_column, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext,
+    PageRoute, PageViewState,
 };
 use crate::services::session::{ago, DocumentSession, SessionEvent};
 use crate::ui::styled::{h_flex, v_flex};
@@ -214,45 +214,49 @@ impl Render for TrashPage {
 
         let rows = self.entries.iter().enumerate().map(|(ix, e)| {
             let root = e.root;
-            h_flex()
-                .gap_3()
-                .py(px(row_pad_y))
-                .border_b_1()
-                .border_color(theme.colors.border)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .line_height(px(row_line_h))
-                        .child(if e.label.trim().is_empty() { t!("common.untitled").to_string() } else { e.label.clone() }),
-                )
-                .child(
-                    div()
-                        .text_size(theme.font_size.caption)
-                        .line_height(px(meta_line_h))
-                        .text_color(theme.colors.muted)
-                        .whitespace_nowrap()
-                        .child(t!("trash.entry", count = e.count, ago = ago(e.deleted_at))),
-                )
-                .child(
-                    Button::link(("restore", ix), t!("trash.restore"))
-                        .icon("rotate-ccw")
-                        .on_click(cx.listener(move |this, _, _, cx| this.restore(root, cx))),
-                )
-                .child(
-                    Button::destructive(("purge", ix), t!("trash.delete_forever"))
-                        .icon("trash-2")
-                        .on_click(cx.listener(move |this, _, window, cx| this.confirm_purge(root, window, cx))),
-                )
+            div().border_b_1().border_color(theme.colors.divider).py(px(2.)).child(
+                h_flex()
+                    .gap_3()
+                    .px_2()
+                    .py(px(row_pad_y))
+                    .rounded(theme.radius.md)
+                    .hover(|s| s.bg(theme.colors.hover))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .line_height(px(row_line_h))
+                            .child(if e.label.trim().is_empty() { t!("common.untitled").to_string() } else { e.label.clone() }),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.font_size.caption)
+                            .line_height(px(meta_line_h))
+                            .text_color(theme.colors.muted)
+                            .whitespace_nowrap()
+                            .child(t!("trash.entry", count = e.count, ago = ago(e.deleted_at))),
+                    )
+                    .child(
+                        Button::secondary(("restore", ix), t!("trash.restore"))
+                            .icon("rotate-ccw")
+                            .on_click(cx.listener(move |this, _, _, cx| this.restore(root, cx))),
+                    )
+                    .child(
+                        Button::destructive(("purge", ix), t!("trash.delete_forever"))
+                            .icon("trash-2")
+                            .on_click(cx.listener(move |this, _, window, cx| this.confirm_purge(root, window, cx))),
+                    ),
+            )
         });
 
         let column = v_flex()
             .w_full()
             .px(px(side_pad))
+            .pt_4()
             .pb_8()
-            .child(render_auxiliary_title(t!("trash.title"), &theme))
             .child(
                 div()
                     .text_size(theme.font_size.caption)

@@ -61,6 +61,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Fixed
 
+- **Desktop settings, overlays, and secondary pages**: keeps Settings width independent of outline content width and adds real bottom scroll padding, moves `← Back` to the leading side across Settings, Trash, and read-only What's New, fixes shortcut recording pills and duplicate context-menu IDs, adds a clear-color swatch in Format menu, scales the Calendar grid cleanly across UI sizes with distinct Today/journal states, and adds ellipsis truncation to Palette and Trash rows.
 - **Desktop outline layout and typography**: renders zoomed page and journal titles with dedicated heading weight and click-to-edit date handling, aligns top bar, title, bullets, and backlinks to one horizontal axis, keeps inline code/link/tag chips height-proportioned across line-spacing presets, frames responsive images without blank caption gaps, aligns code/quote/numbered/query/backlink gutters and sidebar resize layering.
 - **Desktop controls and truncation**: adapts `on_accent` contrast when switching accent colors, keeps unchecked checkboxes and dark-mode off-state toggle thumbs clearly visible, borders high-contrast settings cards, enforces concentric inner radii and ellipsis truncation across menus, fields, and pickers, and unifies Chinese UI quotes.
 - **Zooming out**:

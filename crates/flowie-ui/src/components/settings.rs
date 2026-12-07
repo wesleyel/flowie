@@ -177,17 +177,24 @@ impl RenderOnce for SettingsGroup {
         let header = has_header.then(|| {
             h_flex()
                 .gap_2()
-                .px(step(&theme, 4.))
+                .px(step(&theme, 2.))
                 .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::SEMIBOLD).child(t)))
                 .when_some(self.title_trailing, |d, t| d.child(t))
         });
         let note =
-            |text: SharedString| div().px(step(&theme, 4.)).text_size(theme.font_size.caption).text_color(theme.colors.muted).child(text);
+            |text: SharedString| div().px(step(&theme, 2.)).text_size(theme.font_size.caption).text_color(theme.colors.muted).child(text);
         let rows = self.rows.into_iter().enumerate().map(|(ix, row)| {
             // Dividers sit inside the card's padding, like a grouped table.
             div().when(ix > 0, |d| d.border_t_1().border_color(theme.colors.divider)).child(row)
         });
-        let card = v_flex().px(pad).rounded(theme.radius.lg).bg(theme.colors.input_bg).children(rows);
+        let card = v_flex()
+            .px(pad)
+            .py(step(&theme, 2.))
+            .rounded(theme.radius.lg)
+            .bg(theme.colors.input_bg)
+            .border_1()
+            .border_color(theme.colors.divider)
+            .children(rows);
 
         let mut base = v_flex()
             .gap(step(&theme, 6.))

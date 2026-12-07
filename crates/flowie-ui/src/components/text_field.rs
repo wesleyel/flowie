@@ -483,6 +483,7 @@ impl TextField {
                 .text_color(theme.colors.faint)
                 .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
                 .child(self.placeholder.clone())
                 .into_any_element();
         }
@@ -491,6 +492,7 @@ impl TextField {
                 .text_color(theme.colors.text)
                 .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
                 .child("•".repeat(self.text.chars().count().min(24)))
                 .into_any_element();
         }

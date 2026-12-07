@@ -172,6 +172,13 @@ color_tokens! {
     Outline search_hit = |c, dark| if dark { hsla(48. / 360., 0.9, 0.5, 0.35) } else { hsla(48. / 360., 1.0, 0.55, 0.45) };
 }
 
+/// WCAG 2.x relative luminance (0 = black, 1 = white).
+fn relative_luminance(color: Hsla) -> f32 {
+    let c = Rgba::from(color);
+    let lin = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
 impl Colors {
     /// Text colors for `{red}…{/}` etc., in `markup::COLORS` order.
     pub fn palette(&self) -> [Hsla; 7] {
@@ -183,6 +190,9 @@ impl Colors {
     pub(crate) fn retint(&mut self, accent: Hsla, dark: bool, pinned: &ColorOverrides) {
         self.accent = accent;
         let derived = |name: &str| !pinned.contains(name);
+        if derived("on_accent") {
+            self.on_accent = if relative_luminance(accent) > 0.42 { black(0.88) } else { white(1.0) };
+        }
         if derived("link") {
             self.link = accent;
         }
@@ -380,5 +390,20 @@ mod tests {
         assert_eq!(c.accent, hex(0xff0000));
         assert_eq!(c.caret, hex(0xff0000));
         assert_eq!(c.link, hex(0x00ff00));
+    }
+
+    #[test]
+    fn retint_adapts_on_accent_luminance_unless_pinned() {
+        let empty = ColorOverrides::default();
+        let mut c = Colors::derive(false, &empty);
+        c.retint(hex(0xffd60a), false, &empty);
+        assert_eq!(c.on_accent, black(0.88));
+        c.retint(hex(0x007aff), false, &empty);
+        assert_eq!(c.on_accent, white(1.0));
+
+        let (pinned, _) = ColorOverrides::parse([("on_accent", "#123456")]);
+        let mut c = Colors::derive(false, &pinned);
+        c.retint(hex(0xffd60a), false, &pinned);
+        assert_eq!(c.on_accent, hex(0x123456));
     }
 }

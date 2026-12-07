@@ -1,0 +1,31 @@
+{
+  "id": "rose-pine-dawn",
+  "name": "Rosé Pine Dawn",
+  "appearance": "light",
+  "colors": {
+    "bg": "#faf4ed",
+    "elevated": "#fffaf3",
+    "input_bg": "#f2e9e1",
+    "code_bg": "#f2e9e1",
+    "control_fill": "#dfdad9",
+    "control_selected": "#fffaf3",
+    "text": "#575279",
+    "muted": "#797593",
+    "faint": "#9893a5",
+    "accent": "#b4637a",
+    "on_accent": "#ffffff",
+    "border": "#dfdad9",
+    "divider": "#f2e9e1",
+    "red": "#b4637a",
+    "orange": "#ea9d34",
+    "yellow": "#ea9d34",
+    "green": "#286983",
+    "blue": "#56949f",
+    "purple": "#907aa9",
+    "gray": "#797593",
+    "date": "#286983",
+    "mark": "#ea9d3440",
+    "search_hit": "#ea9d3459"
+  },
+  "radius": { "sm": 6, "md": 8, "lg": 12, "xl": 16 }
+}

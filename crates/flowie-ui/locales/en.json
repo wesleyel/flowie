@@ -281,6 +281,7 @@
       "dark_theme": {
         "label": "Dark theme"
       },
+      "eye_care": "Eye-Care",
       "custom_themes": {
         "hint": "Copies the current theme into settings.json with every field written out, switches to it and opens the file. Saved edits apply right away.",
         "errors": "Some custom themes could not be loaded:",

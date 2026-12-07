@@ -7,11 +7,12 @@
     "text": "#3c3836",
     "muted": "#665c54",
     "faint": "#a89984",
-    "accent": "#076678",
+    "accent": "#af3a03",
     "elevated": "#f9f5d7",
     "input_bg": "#f2e5bc",
     "code_bg": "#ebdbb2",
     "control_fill": "#ebdbb2",
+    "control_selected": "#fffdf2",
     "border": "#d5c4a1",
     "divider": "#ebdbb2",
     "red": "#9d0006",
@@ -22,7 +23,8 @@
     "purple": "#8f3f71",
     "gray": "#928374",
     "date": "#427b58",
-    "mark": "#fabd2f66"
+    "mark": "#fabd2f66",
+    "search_hit": "#fabd2f73"
   },
   "radius": { "sm": 2, "md": 4, "lg": 6, "xl": 8 }
 }

@@ -31,9 +31,7 @@ impl RenderOnce for Checkbox {
             .rounded(theme.radius.sm)
             .justify_center()
             .when(self.checked, |d| d.bg(theme.colors.accent).child(icon("check", 12., theme.colors.on_accent)))
-            .when(!self.checked, |d| {
-                d.bg(theme.colors.control_selected).border_1().border_color(theme.colors.faint).shadow(theme.control_shadow())
-            })
+            .when(!self.checked, |d| d.bg(theme.colors.input_bg).border_1().border_color(theme.colors.border))
     }
 }
 
@@ -87,6 +85,13 @@ impl Toggle {
 impl RenderOnce for Toggle {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let thumb_bg = if self.on {
+            theme.colors.on_accent
+        } else if theme.dark {
+            theme.colors.text
+        } else {
+            gpui::white()
+        };
         h_flex()
             .flex_none()
             .w(px(32.))
@@ -95,7 +100,7 @@ impl RenderOnce for Toggle {
             .rounded_full()
             .when(self.on, |d| d.justify_end().bg(theme.colors.accent))
             .when(!self.on, |d| d.justify_start().bg(theme.colors.control_fill))
-            .child(div().size(px(14.)).rounded_full().bg(theme.colors.on_accent).shadow(theme.control_shadow()))
+            .child(div().size(px(14.)).rounded_full().bg(thumb_bg).shadow(theme.control_shadow()))
     }
 }
 
@@ -127,14 +132,16 @@ impl Styled for Badge {
 impl RenderOnce for Badge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let color = self.color.unwrap_or(theme.colors.accent);
+        let c = self.color.unwrap_or(theme.colors.accent);
         let mut el = div()
-            .px_1p5()
-            .rounded_sm()
+            .bg(c.opacity(0.10))
             .border_1()
-            .border_color(color)
-            .text_color(color)
-            .text_size(px(10.))
+            .border_color(c.opacity(0.42))
+            .rounded(theme.radius.sm)
+            .px(px((5. * theme.ui_scale).round()))
+            .py(px((1. * theme.ui_scale).round()))
+            .text_color(c)
+            .text_size(px((10.5 * theme.ui_scale).round()))
             .font_weight(FontWeight::SEMIBOLD)
             .child(self.label);
         el.style().refine(&self.style);
@@ -350,7 +357,7 @@ impl RenderOnce for Keycap {
             .h(px(20.))
             .px(px(4.))
             .rounded(theme.radius.sm)
-            .bg(theme.colors.input_bg)
+            .bg(theme.colors.elevated)
             .border_1()
             .border_color(self.border.unwrap_or(theme.colors.border))
             .child(Shortcut::new(self.keys, theme.colors.text.opacity(0.85)))

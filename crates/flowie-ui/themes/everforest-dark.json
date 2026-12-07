@@ -1,0 +1,31 @@
+{
+  "id": "everforest-dark",
+  "name": "Everforest Dark",
+  "appearance": "dark",
+  "eye_care": true,
+  "colors": {
+    "bg": "#272e33",
+    "elevated": "#2e383c",
+    "input_bg": "#1e2326",
+    "code_bg": "#323c41",
+    "control_fill": "#374145",
+    "control_selected": "#495156",
+    "text": "#d3c6aa",
+    "muted": "#9da9a0",
+    "faint": "#7a8478",
+    "accent": "#a7c080",
+    "on_accent": "#1e2326",
+    "border": "#4f5b58",
+    "divider": "#374145",
+    "guide": "#414b50",
+    "red": "#e67e80",
+    "orange": "#e69875",
+    "yellow": "#dbbc7f",
+    "green": "#a7c080",
+    "blue": "#7fbbb3",
+    "purple": "#d699b6",
+    "gray": "#859289",
+    "date": "#83c092",
+    "mark": "#dbbc7f3d"
+  }
+}

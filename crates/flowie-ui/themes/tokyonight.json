@@ -9,7 +9,7 @@
     "faint": "#565f89",
     "accent": "#7aa2f7",
     "on_accent": "#16161e",
-    "elevated": "#16161e",
+    "elevated": "#222436",
     "input_bg": "#16161e",
     "code_bg": "#24283b",
     "control_fill": "#24283b",
@@ -25,5 +25,6 @@
     "gray": "#737aa2",
     "date": "#73daca",
     "mark": "#e0af6840"
-  }
+  },
+  "radius": { "sm": 3, "md": 5, "lg": 8, "xl": 10 }
 }

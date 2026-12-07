@@ -96,6 +96,7 @@ pub struct ChoiceList {
     choices: Vec<Choice>,
     selected: SharedString,
     max_height: Pixels,
+    row_radius: Option<Pixels>,
     empty: Option<SharedString>,
     on_select: Option<OnSelect>,
     style: StyleRefinement,
@@ -108,6 +109,7 @@ impl ChoiceList {
             choices: Vec::new(),
             selected: selected.into(),
             max_height: px(220.),
+            row_radius: None,
             empty: None,
             on_select: None,
             style: StyleRefinement::default(),
@@ -121,6 +123,11 @@ impl ChoiceList {
 
     pub fn max_height(mut self, height: Pixels) -> Self {
         self.max_height = height;
+        self
+    }
+
+    pub fn row_radius(mut self, radius: Pixels) -> Self {
+        self.row_radius = Some(radius);
         self
     }
 
@@ -166,6 +173,8 @@ impl RenderOnce for ChoiceList {
             return base.child(div().px_2().h(row_h).flex().items_center().text_color(theme.colors.muted).child(label));
         }
         let selected = self.selected;
+        let row_radius = self.row_radius.unwrap_or(theme.radius.md);
+        let swatch_size = px(12. * theme.ui_scale);
         base.children(self.choices.into_iter().enumerate().map(|(ix, choice)| {
             let on = choice.value == selected;
             let handler = self.on_select.clone();
@@ -176,12 +185,12 @@ impl RenderOnce for ChoiceList {
                 .h(row_h)
                 .px_2()
                 .gap_2()
-                .rounded(theme.radius.sm)
+                .rounded(row_radius)
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.colors.hover))
                 .when(on, |d| d.bg(theme.colors.row_selected))
+                .when(!on, |d| d.hover(|s| s.bg(theme.colors.hover)))
                 .child(div().flex_none().w(px(check)).when(on, |d| d.child(icon("check", check, theme.colors.accent))))
-                .when_some(choice.swatch, |d, s| d.child(s.dot(px(12.), theme.colors.border)))
+                .when_some(choice.swatch, |d, s| d.child(s.dot(swatch_size, theme.colors.border)))
                 .child(
                     div()
                         .flex_1()

@@ -1,0 +1,25 @@
+{
+  "id": "daylight",
+  "name": "Nordic Daylight",
+  "appearance": "light",
+  "colors": {
+    "bg": "#ffffff",
+    "elevated": "#ffffff",
+    "input_bg": "#f3f5f8",
+    "code_bg": "#edf0f5",
+    "control_fill": "#e2e7ef",
+    "control_selected": "#ffffff",
+    "text": "#0f172a",
+    "muted": "#526075",
+    "faint": "#8c9ab0",
+    "accent": "#365cf5",
+    "on_accent": "#ffffff",
+    "border": "#cbd5e1",
+    "divider": "#e2e8f0",
+    "guide": "#e2e8f0",
+    "date": "#0d7490",
+    "date_bg": "#e0f2fe",
+    "mark": "#fde04773"
+  },
+  "radius": { "sm": 3, "md": 5, "lg": 8, "xl": 10 }
+}

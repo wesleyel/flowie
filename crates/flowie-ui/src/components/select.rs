@@ -133,7 +133,7 @@ impl RenderOnce for Select {
             .text_color(theme.colors.text)
             .hover(|s| s.bg(theme.colors.control_selected.blend(theme.colors.hover)))
             .when_some(swatch, |d, s| d.child(s.dot(px(12. * k), theme.colors.border)))
-            .child(div().when_some(font, |d, f| d.font_family(f)).child(label))
+            .child(div().max_w(px(240. * k)).truncate_line().when_some(font, |d, f| d.font_family(f)).child(label))
             .child(icon("chevrons-up-down", f32::from(theme.control.icon_small), theme.colors.muted))
             .child(canvas(move |bounds, _, _| record.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())
             .when_some(toggle, |d, h| d.on_click(move |_, window, cx| h(window, cx)));
@@ -143,6 +143,7 @@ impl RenderOnce for Select {
             let on_select = self.on_select.clone();
             let mut list = ChoiceList::new(ElementId::from(SharedString::from(format!("{}-list", self.id))), self.selected.clone())
                 .choices(self.choices)
+                .row_radius((theme.radius.xl - px(5.)).max(px(0.)))
                 .border_0()
                 .bg(gpui::transparent_black())
                 .p_0();

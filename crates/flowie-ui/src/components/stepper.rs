@@ -4,7 +4,7 @@ use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, IntoElement, SharedS
 
 use crate::components::button::IconButton;
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, ControlSize};
+use crate::ui::theme::{ActiveTheme, ControlSize, Radii};
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -64,14 +64,16 @@ impl Styled for Stepper {
 impl RenderOnce for Stepper {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let step = |id: &str, icon: &'static str, enabled: bool, handler: Option<Handler>| {
-            IconButton::new(SharedString::from(id.to_string()), icon)
+        let inner_radius = Radii::inner(theme.radius.md);
+        let step = |suffix: &'static str, icon: &'static str, enabled: bool, handler: Option<Handler>| {
+            IconButton::new((self.id.clone(), suffix), icon)
                 .control_size(ControlSize::Small)
+                .rounded(inner_radius)
                 .disabled(!enabled)
                 .when_some(handler.filter(|_| enabled), |b, h| b.on_click(h))
         };
         let mut base =
-            h_flex().id(self.id).flex_none().self_start().p(px(1.)).gap(px(2.)).rounded(theme.radius.md).bg(theme.colors.control_fill);
+            h_flex().id(self.id.clone()).flex_none().p(px(1.)).gap(px(2.)).rounded(theme.radius.md).bg(theme.colors.control_fill);
         base.style().refine(&self.style);
         base.child(step("dec", "minus", self.can_decrement, self.on_decrement))
             .child(

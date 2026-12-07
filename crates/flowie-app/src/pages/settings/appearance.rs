@@ -2,14 +2,14 @@
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, AnyElement, App, Context, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, FontWeight, SharedString, Window};
 
-use crate::components::{Button, Choice, IconButton, Select, SettingRow, SettingsGroup, Stepper};
+use crate::components::{Badge, Button, Choice, IconButton, Select, SettingRow, SettingsGroup, Stepper};
 use crate::config::{AppConfig, FontRole, ThemeMode};
 use crate::i18n::{self, t};
 use crate::pages::settings::SettingsPage;
 use crate::platform;
-use crate::ui::styled::{h_flex, v_flex};
+use crate::ui::styled::{h_flex, v_flex, StyledExt};
 use crate::ui::theme::{
     ActiveTheme, ThemeRegistry, ACCENTS, CONTENT_SIZES, DEFAULT_CONTENT_SIZE, DEFAULT_DARK, DEFAULT_LIGHT, DEFAULT_UI_SIZE, UI_SIZES,
 };
@@ -79,8 +79,16 @@ impl SettingsPage {
                     .description(t!("settings.appearance.theme.hint", os = os_name))
                     .control(mode),
             )
-            .child(SettingRow::new(t!("settings.appearance.light_theme.label")).control(self.theme_select(false, &cfg.light_theme, cx)))
-            .child(SettingRow::new(t!("settings.appearance.dark_theme.label")).control(self.theme_select(true, &cfg.dark_theme, cx)))
+            .child(SettingRow::new(t!("settings.appearance.light_theme.label")).stacked().control(self.theme_gallery(
+                false,
+                &cfg.light_theme,
+                cx,
+            )))
+            .child(SettingRow::new(t!("settings.appearance.dark_theme.label")).stacked().control(self.theme_gallery(
+                true,
+                &cfg.dark_theme,
+                cx,
+            )))
             .when(files, |d| d.child(custom_row))
             .child(
                 SettingRow::new(t!("settings.appearance.accent.label"))
@@ -154,30 +162,103 @@ impl SettingsPage {
         platform::host(cx).open_file(&path, cx);
     }
 
-    /// Every registered theme of one appearance. The setting stays empty for the
-    /// built-in default, so a later default change reaches the user.
-    fn theme_select(&self, dark: bool, current: &str, cx: &mut Context<Self>) -> Select {
+    /// Interactive preview cards for every registered theme of one appearance.
+    /// The setting stays empty for the built-in default, so a later default change reaches the user.
+    fn theme_gallery(&self, dark: bool, current: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let k = theme.ui_scale;
         let registry = ThemeRegistry::global(cx);
         let default = if dark { DEFAULT_DARK } else { DEFAULT_LIGHT };
         let current = registry.find(current).filter(|e| e.dark == dark).map_or(default, |e| e.id);
-        let choices: Vec<Choice> = registry
-            .themes()
-            .iter()
-            .filter(|e| e.dark == dark)
-            .map(|e| Choice::new(e.id, e.name).split_swatch(e.swatch.bg, e.swatch.accent))
-            .collect();
-        self.select(if dark { "dark-theme" } else { "light-theme" }, current, choices, cx, move |this, id, cx| {
-            let value = if id == default { String::new() } else { id.to_string() };
-            this.config.update(cx, |store, cx| {
-                store.update_mut(cx, |c| {
-                    if dark {
-                        c.dark_theme = value.clone();
-                    } else {
-                        c.light_theme = value.clone();
-                    }
-                });
-            });
-        })
+        let entries: Vec<_> = registry.themes().iter().filter(|e| e.dark == dark).map(|e| (e.id, e.name, e.swatch, e.eye_care)).collect();
+
+        let card_w = px((148. * k).round());
+        let pad = (6. * k).round();
+        let slot_prefix = if dark { "dark" } else { "light" };
+
+        div().flex().flex_wrap().gap_3().children(entries.into_iter().map(|(id, name, swatch, eye_care)| {
+            let active = id == current;
+            let preview = v_flex()
+                .w_full()
+                .h(px((52. * k).round()))
+                .rounded(theme.radius.md)
+                .overflow_hidden()
+                .bg(swatch.bg)
+                .border_1()
+                .border_color(swatch.border)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .h(px((12. * k).round()))
+                        .px(px((6. * k).round()))
+                        .bg(swatch.elevated)
+                        .border_b_1()
+                        .border_color(swatch.border),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .px(px((8. * k).round()))
+                        .py(px((6. * k).round()))
+                        .gap(px((6. * k).round()))
+                        .justify_center()
+                        .child(
+                            h_flex()
+                                .gap(px((5. * k).round()))
+                                .child(div().flex_none().size(px((6. * k).round())).rounded_full().bg(swatch.accent))
+                                .child(div().flex_1().max_w(px((72. * k).round())).h(px((4. * k).round())).rounded_full().bg(swatch.text)),
+                        )
+                        .child(
+                            h_flex()
+                                .pl(px((8. * k).round()))
+                                .gap(px((5. * k).round()))
+                                .child(div().flex_none().size(px((4. * k).round())).rounded_full().bg(swatch.muted))
+                                .child(
+                                    div().flex_1().max_w(px((54. * k).round())).h(px((3.5 * k).round())).rounded_full().bg(swatch.muted),
+                                ),
+                        ),
+                );
+
+            v_flex()
+                .id(SharedString::from(format!("theme-card-{slot_prefix}-{id}")))
+                .w(card_w)
+                .gap(px((6. * k).round()))
+                .rounded(theme.radius.lg)
+                .cursor_pointer()
+                .when(active, |d| d.p(px((pad - 1.).max(0.))).border_2().border_color(theme.colors.accent).bg(theme.colors.row_selected))
+                .when(!active, |d| {
+                    d.p(px(pad)).border_1().border_color(theme.colors.border).bg(theme.colors.elevated).hover(|s| s.bg(theme.colors.hover))
+                })
+                .child(preview)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_1()
+                        .px(px(2.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate_line()
+                                .text_size(theme.font_size.caption)
+                                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                .text_color(theme.colors.text)
+                                .child(name),
+                        )
+                        .when(eye_care, |d| d.child(Badge::new(t!("settings.appearance.eye_care")).color(theme.colors.green).flex_none())),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let value = if id == default { String::new() } else { id.to_string() };
+                    this.config.update(cx, |store, cx| {
+                        store.update_mut(cx, |c| {
+                            if dark {
+                                c.dark_theme = value.clone();
+                            } else {
+                                c.light_theme = value.clone();
+                            }
+                        });
+                    });
+                }))
+        }))
     }
 
     /// "Theme" (the theme's own accent) followed by the fixed accent choices.

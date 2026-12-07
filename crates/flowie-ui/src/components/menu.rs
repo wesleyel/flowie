@@ -12,7 +12,7 @@ use crate::ui::scrollbar::ScrollArea;
 use crate::ui::styled::{h_flex, v_flex, StyledExt, Surface};
 use crate::ui::theme::ActiveTheme;
 
-pub const MENU_W: f32 = 240.;
+pub const MENU_W: f32 = 256.;
 /// Rows show their hover through this group, so the icon and shortcut can
 /// turn white with the label.
 const ROW: &str = "menu-row";
@@ -82,7 +82,7 @@ impl RenderOnce for MenuCard {
         let mut card = v_flex()
             .id(self.id)
             .occlude()
-            .w(px(MENU_W))
+            .w(px((MENU_W * theme.ui_scale).round()))
             .p(px(6.))
             .surface(&theme, Surface::Overlay)
             .text_size(theme.font_size.body)
@@ -159,7 +159,7 @@ impl RenderOnce for MenuItem {
             .text_color(fg)
             .hover(move |s| s.bg(fill).text_color(on))
             .child(VisualIconSlot::new(self.icon).size(ICON).color(icon_fg).hover_in(ROW, on))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(self.label))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(self.label))
             .when_some(self.shortcut, |d, k| d.child(Shortcut::new(k, theme.colors.muted.opacity(0.72)).hover_in(ROW, on.opacity(0.85))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when_some(self.on_click, |d, handler| d.on_click(handler))
@@ -248,12 +248,13 @@ impl RenderOnce for MenuCell {
         let theme = cx.theme();
         let mut base = h_flex()
             .id(self.id)
+            .flex_none()
             .size(px(24.))
             .justify_center()
             .rounded(theme.radius.md)
             .cursor_pointer()
             .when(self.selected, |d| d.bg(theme.colors.row_selected))
-            .hover(|s| s.bg(theme.colors.hover))
+            .when(!self.selected, |d| d.hover(|s| s.bg(theme.colors.hover)))
             .active(|s| s.bg(theme.colors.pressed))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         base.style().refine(&self.style);

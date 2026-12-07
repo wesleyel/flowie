@@ -143,6 +143,7 @@ pub fn render_menu_bar(
                                             .min_w_0()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .child(format!("{prefix}{display_label}")),
                                     )
                                     .when_some(shortcut, |d, k| {

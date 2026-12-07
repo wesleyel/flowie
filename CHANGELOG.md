@@ -22,6 +22,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Reading mode with ⌘⌥R** (Alt+Shift+R on Windows and Linux): locks text editing, drag reordering, and structural shortcuts so you can read, fold, check off to-dos, follow links, and search without accidental changes.
 - **Copy as plain text with ⌘⇧C** (Ctrl+Shift+C on Windows and Linux): copies the selected text, the bullet being edited, or selected subtrees without Markdown formatting or list prefixes, while keeping notes and nested indentation.
 - **Display math alignment**: Settings → Editor lets you align `$$…$$` display formulas to the center (default) or left.
+- **Built-in light, dark, and eye-care themes**: adds curated built-in themes across light (**Flowie Light**, **Celadon Eye-Care**, **Nordic Daylight**, **Gruvbox Light**, **Rosé Pine Dawn**, **High Contrast Light**) and dark (**Flowie Dark**, **Candlelight Eye-Care**, **Everforest Dark**, **Catppuccin Mocha**, **Tokyo Night**, **High Contrast Dark**) appearances, selectable via live preview cards in **Settings → Appearance**.
 - **Inline child expansion in search and backlinks**: search hits, context ancestors, and backlinks with children show a disclosure chevron so you can inspect nested sub-bullets in place without leaving the page or changing saved fold states.
 - **iOS app**:
   - **Calendar picker and warm paper palette**: Monday-first month calendar showing rings for journal pages and dots for dated bullets, paired with warm-paper light and deep-ink dark theme tokens.
@@ -60,6 +61,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Fixed
 
+- **Desktop controls and truncation**: adapts `on_accent` contrast when switching accent colors, keeps unchecked checkboxes and dark-mode off-state toggle thumbs clearly visible, borders high-contrast settings cards, enforces concentric inner radii and ellipsis truncation across menus, fields, and pickers, and unifies Chinese UI quotes.
 - **Zooming out**:
   - Jumping back across multiple levels via breadcrumbs or intermediate ancestors preserves earlier parent scroll positions.
   - Zooming out to an unvisited parent places the returned bullet (or its collapsed ancestor) near the upper third of the viewport without title-snap drift.

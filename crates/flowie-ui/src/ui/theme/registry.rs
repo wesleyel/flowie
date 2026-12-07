@@ -33,6 +33,9 @@ pub struct ThemeSpec {
     /// Another theme's id: its colors, radii and fonts apply first.
     #[serde(default)]
     pub extends: Option<String>,
+    /// Marked as a low-glare / eye-care theme.
+    #[serde(default)]
+    pub eye_care: bool,
     /// Token name → `#rrggbb`, `#rrggbbaa`, `token` or `token / alpha`.
     #[serde(default)]
     pub colors: BTreeMap<String, String>,
@@ -68,6 +71,7 @@ pub struct ThemeEntry {
     pub name: &'static str,
     pub dark: bool,
     pub builtin: bool,
+    pub eye_care: bool,
     overrides: ColorOverrides,
     radius: Radii,
     fonts: FontSpec,
@@ -85,15 +89,19 @@ pub struct ThemeSwatch {
     pub border: Hsla,
 }
 
-/// Catppuccin, Gruvbox and Tokyo Night use their projects' published palettes (MIT;
-/// see `themes/LICENSE-themes`). The high-contrast pair keeps every text color at
-/// WCAG AAA contrast (7:1) against its background.
+/// Catppuccin, Gruvbox, Rosé Pine, Everforest and Tokyo Night use their projects'
+/// published palettes (MIT; see `themes/LICENSE-themes`). The high-contrast pair
+/// keeps every text color at WCAG AAA contrast (7:1) against its background.
 const BUILTIN: &[&str] = &[
     include_str!("../../../themes/flowie-light.json"),
-    include_str!("../../../themes/catppuccin-latte.json"),
+    include_str!("../../../themes/celadon-light.json"),
+    include_str!("../../../themes/daylight.json"),
     include_str!("../../../themes/gruvbox-light.json"),
+    include_str!("../../../themes/rose-pine-dawn.json"),
     include_str!("../../../themes/high-contrast-light.json"),
     include_str!("../../../themes/flowie-dark.json"),
+    include_str!("../../../themes/amber-night.json"),
+    include_str!("../../../themes/everforest-dark.json"),
     include_str!("../../../themes/catppuccin-mocha.json"),
     include_str!("../../../themes/tokyonight.json"),
     include_str!("../../../themes/high-contrast-dark.json"),
@@ -241,8 +249,9 @@ impl ThemeRegistry {
 
         let c = Colors::derive(dark, &overrides);
         let swatch = ThemeSwatch { bg: c.bg, elevated: c.elevated, text: c.text, muted: c.muted, accent: c.accent, border: c.border };
+        let eye_care = spec.eye_care || base.as_ref().is_some_and(|b| b.eye_care);
         let name = if spec.name.trim().is_empty() { id } else { spec.name.trim() };
-        let entry = ThemeEntry { id: intern(id), name: intern(name), dark, builtin, overrides, radius, fonts, swatch };
+        let entry = ThemeEntry { id: intern(id), name: intern(name), dark, builtin, eye_care, overrides, radius, fonts, swatch };
         match self.themes.iter_mut().find(|t| t.id == entry.id) {
             // A user theme with a built-in's id replaces it.
             Some(slot) => *slot = entry,
@@ -267,6 +276,7 @@ impl ThemeRegistry {
             "name": name,
             "appearance": if entry.dark { "dark" } else { "light" },
             "extends": entry.id,
+            "eye_care": entry.eye_care,
             "colors": tokens,
             "radius": { "sm": f32::from(r.sm), "md": f32::from(r.md), "lg": f32::from(r.lg), "xl": f32::from(r.xl) },
             "fonts": { "ui": entry.fonts.ui, "content": entry.fonts.content, "mono": entry.fonts.mono },
@@ -337,8 +347,13 @@ mod tests {
     fn builtins_load_cleanly_and_cover_both_appearances() {
         let reg = ThemeRegistry::builtin();
         assert!(reg.errors.is_empty(), "{:?}", reg.errors);
-        assert!(reg.themes().iter().filter(|t| t.dark).count() >= 2);
-        assert!(reg.themes().iter().filter(|t| !t.dark).count() >= 2);
+        assert_eq!(reg.themes().iter().filter(|t| t.dark).count(), 6);
+        assert_eq!(reg.themes().iter().filter(|t| !t.dark).count(), 6);
+        assert!(reg.find("celadon-light").unwrap().eye_care);
+        assert!(reg.find("amber-night").unwrap().eye_care);
+        assert!(reg.find("everforest-dark").unwrap().eye_care);
+        assert!(!reg.find("flowie-light").unwrap().eye_care);
+        assert!(!reg.find("flowie-dark").unwrap().eye_care);
         for t in reg.themes() {
             let theme = reg.resolve(&opts(t.id, t.dark));
             assert_eq!(theme.id, t.id);
@@ -353,13 +368,13 @@ mod tests {
         let reg = ThemeRegistry::builtin();
         let light = reg.resolve(&opts("", false));
         assert_eq!(light.id, DEFAULT_LIGHT);
-        assert_eq!(light.colors.bg, hex(0xffffff));
-        assert_eq!(light.colors.accent, hex(0x007aff));
-        assert_eq!(light.colors.input_bg, hex(0xf7f7f7));
+        assert_eq!(light.colors.bg, hex(0xf8f6f1));
+        assert_eq!(light.colors.accent, hex(0x1e6b8c));
+        assert_eq!(light.colors.input_bg, hex(0xf0ede6));
         let dark = reg.resolve(&opts("", true));
         assert_eq!(dark.id, DEFAULT_DARK);
-        assert_eq!(dark.colors.bg, hex(0x1e1e1e));
-        assert_eq!(dark.colors.code_bg, hex(0x2a2a2a));
+        assert_eq!(dark.colors.bg, hex(0x181a1f));
+        assert_eq!(dark.colors.code_bg, hex(0x22262e));
     }
 
     /// WCAG contrast ratio of `fg` (flattened onto `bg`) against `bg`.
@@ -421,7 +436,7 @@ mod tests {
         assert_eq!(t.colors.accent, hex(0x34c759));
         assert_eq!(t.colors.link, hex(0x34c759));
         let own = reg.resolve(&opts("gruvbox-light", false));
-        assert_eq!(own.colors.accent, hex(0x076678));
+        assert_eq!(own.colors.accent, hex(0xaf3a03));
     }
 
     #[test]
@@ -430,11 +445,12 @@ mod tests {
         for base in reg.themes() {
             let template = reg.template(base.id, "copy", "Copy").unwrap();
             assert_eq!(template["colors"].as_object().unwrap().len(), COLOR_TOKENS.len());
-            for key in ["appearance", "extends", "radius", "fonts"] {
+            for key in ["appearance", "extends", "eye_care", "radius", "fonts"] {
                 assert!(template.get(key).is_some(), "{}: {key}", base.id);
             }
             let copy = ThemeRegistry::with_custom(&[template]);
             assert!(copy.errors.is_empty(), "{}: {:?}", base.id, copy.errors);
+            assert_eq!(copy.find("copy").unwrap().eye_care, base.eye_care);
             let (a, b) = (reg.resolve(&opts(base.id, base.dark)), copy.resolve(&opts("copy", base.dark)));
             assert_eq!(b.radius, a.radius);
             for (token, _) in COLOR_TOKENS {
@@ -458,10 +474,19 @@ mod tests {
         assert_eq!(rose.name, "Rose");
         assert_eq!(rose.colors.accent, hex(0xe11d48));
         // Inherited from the base.
-        assert_eq!(rose.colors.input_bg, hex(0xf7f7f7));
+        assert_eq!(rose.colors.input_bg, hex(0xf0ede6));
         assert_eq!(rose.radius.md, px(0.));
         assert_eq!(rose.radius.lg, px(10.));
         assert!(reg.find("orphan").is_none());
+
+        let eyecare_custom = vec![
+            serde_json::json!({ "id": "celadon-copy", "extends": "celadon-light" }),
+            serde_json::json!({ "id": "soft-flowie", "extends": "flowie-light", "eye_care": true }),
+        ];
+        let ec_reg = ThemeRegistry::with_custom(&eyecare_custom);
+        assert!(ec_reg.errors.is_empty(), "{:?}", ec_reg.errors);
+        assert!(ec_reg.find("celadon-copy").unwrap().eye_care);
+        assert!(ec_reg.find("soft-flowie").unwrap().eye_care);
     }
 
     #[test]

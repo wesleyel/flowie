@@ -272,7 +272,6 @@ jobs:
           fi
           gh release view "$GITHUB_REF_NAME" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
       - name: Trigger flowie.org rebuild on Cloudflare Pages
-        if: env.DEPLOY_HOOK != '' || env.DISPATCH_TOKEN != ''
         env:
           DEPLOY_HOOK: ${{ secrets.FLOWIE_SITE_DEPLOY_HOOK }}
           DISPATCH_TOKEN: ${{ secrets.FLOWIE_SITE_DISPATCH_TOKEN }}

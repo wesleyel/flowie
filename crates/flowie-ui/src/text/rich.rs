@@ -84,6 +84,17 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
+    fn push_pill(&mut self, range: Range<usize>, bg: Hsla) {
+        if range.is_empty() {
+            return;
+        }
+        if let Some(prev) = self.pills.iter_mut().rev().find(|p| p.disp_range.end == range.start && p.bg == bg) {
+            prev.disp_range.end = range.end;
+        } else {
+            self.pills.push(PillSpan { disp_range: range, bg });
+        }
+    }
+
     /// Append raw[range] with the given run template, split at search hits.
     fn push(&mut self, range: Range<usize>, template: &TextRun, click: Option<Click>, pill_bg: Option<Hsla>) {
         if range.is_empty() {
@@ -91,9 +102,10 @@ impl<'a> Builder<'a> {
         }
         let disp_start = self.text.len();
         self.text.push_str(&self.raw[range.clone()]);
+        let disp_end = self.text.len();
         self.map.push((disp_start, range.start, range.len()));
         if let Some(c) = click {
-            self.clicks.push((disp_start..self.text.len(), c));
+            self.clicks.push((disp_start..disp_end, c));
         }
         let mut cuts = vec![range.start, range.end];
         for h in &self.hits {
@@ -105,23 +117,38 @@ impl<'a> Builder<'a> {
         }
         cuts.sort_unstable();
         cuts.dedup();
-        for w in cuts.windows(2) {
-            let (s, e) = (w[0], w[1]);
-            let hit = self.hits.iter().any(|h| h.start <= s && e <= h.end);
-            let mut run = template.clone();
-            run.len = e - s;
-            if hit {
-                run.background_color = Some(self.style.theme.colors.search_hit);
-            } else if let Some(bg) = pill_bg {
-                let ds = disp_start + (s - range.start);
-                let de = disp_start + (e - range.start);
-                if let Some(last) = self.pills.last_mut().filter(|p| p.disp_range.end == ds && p.bg == bg) {
-                    last.disp_range.end = de;
-                } else {
-                    self.pills.push(PillSpan { disp_range: ds..de, bg });
+        let search_hit = self.style.theme.colors.search_hit;
+        if let Some(bg) = pill_bg {
+            let all_hit = cuts.windows(2).all(|w| self.hits.iter().any(|h| h.start <= w[0] && w[1] <= h.end));
+            if all_hit {
+                self.push_pill(disp_start..disp_end, search_hit);
+            } else {
+                self.push_pill(disp_start..disp_end, bg);
+                for w in cuts.windows(2) {
+                    let (s, e) = (w[0], w[1]);
+                    if self.hits.iter().any(|h| h.start <= s && e <= h.end) {
+                        let ds = disp_start + (s - range.start);
+                        let de = disp_start + (e - range.start);
+                        self.push_pill(ds..de, search_hit);
+                    }
                 }
             }
-            self.runs.push(run);
+            for w in cuts.windows(2) {
+                let mut run = template.clone();
+                run.len = w[1] - w[0];
+                self.runs.push(run);
+            }
+        } else {
+            for w in cuts.windows(2) {
+                let (s, e) = (w[0], w[1]);
+                let hit = self.hits.iter().any(|h| h.start <= s && e <= h.end);
+                let mut run = template.clone();
+                run.len = e - s;
+                if hit {
+                    run.background_color = Some(search_hit);
+                }
+                self.runs.push(run);
+            }
         }
     }
 
@@ -577,8 +604,8 @@ fn build_runs(
             }
             Kind::Code => {
                 t.font = inline_code_font(style.theme);
-                t.background_color = Some(theme.colors.code_bg);
-                b.push(run.range, &t, None, None);
+                t.background_color = None;
+                b.push(run.range, &t, None, Some(theme.colors.code_bg));
             }
             Kind::Math { source, display } => {
                 if hides(hidden, &run.range) {
@@ -606,14 +633,15 @@ fn build_runs(
                     color: Some(theme.colors.link.opacity(if internal.is_some() { 0.0 } else { 0.4 })),
                     wavy: false,
                 });
-                if internal.is_some() {
-                    t.background_color = Some(theme.colors.link.opacity(0.08));
-                }
+                let pill_bg = internal.map(|_| {
+                    t.background_color = None;
+                    theme.colors.link.opacity(0.10)
+                });
                 let click = match internal {
                     Some(id) => Click::Node(id),
                     None => Click::Link(url.clone()),
                 };
-                b.push(run.range, &t, Some(click), None);
+                b.push(run.range, &t, Some(click), pill_bg);
             }
             Kind::Date => {
                 let d = &raw[run.range.clone()];
@@ -1000,13 +1028,39 @@ mod tests {
         assert_eq!(runs[3].color, theme.colors.date);
         assert_eq!(runs[5].color, theme.colors.date);
 
-        // Search hit takes precedence over pill background on the matched span.
+        // Search hit on a pill renders smoothly via PillSpan instead of a full-height TextRun box,
+        // keeping pill continuity when a partial substring inside a chip matches.
         let hit_terms = vec!["2026-12-06".to_string()];
-        let hit_style = Style { highlights: &hit_terms, ..style };
+        let hit_style = Style { font: gpui::font(theme.fonts.content), highlights: &hit_terms, ..style };
         let edit = build_edit(raw, &(0..0), &hit_style);
         let Some(Piece::Text { runs: edit_runs, pills: edit_pills, .. }) = edit.pieces.first() else { panic!("expected text") };
-        assert_eq!(edit_pills[0], PillSpan { disp_range: 21..31, bg: theme.colors.date_bg });
-        assert!(edit_runs.iter().any(|r| r.background_color == Some(theme.colors.search_hit)));
+        assert_eq!(edit_pills[0], PillSpan { disp_range: 4..14, bg: theme.colors.search_hit });
+        assert_eq!(edit_pills[1], PillSpan { disp_range: 21..31, bg: theme.colors.date_bg });
+        assert!(edit_runs.iter().all(|r| r.background_color.is_none()));
+
+        let partial_terms = vec!["12-06".to_string()];
+        let partial_style = Style { font: gpui::font(theme.fonts.content), highlights: &partial_terms, ..style };
+        let partial_edit = build_edit(raw, &(0..0), &partial_style);
+        let Some(Piece::Text { runs: p_runs, pills: p_pills, .. }) = partial_edit.pieces.first() else { panic!("expected text") };
+        assert_eq!(p_pills[0], PillSpan { disp_range: 4..14, bg: theme.colors.date_overdue_bg });
+        assert_eq!(p_pills[1], PillSpan { disp_range: 9..14, bg: theme.colors.search_hit });
+        assert!(p_runs.iter().all(|r| r.background_color.is_none()));
+
+        // Inline code and internal links also route their chip backgrounds through PillSpan.
+        let chip_raw = format!("run `cargo test` on [Spec](flowie:{ID})");
+        let (chip_pieces, _) = build_display(&chip_raw, &style);
+        let Some(Piece::Text { text: chip_text, runs: chip_runs, pills: chip_pills, .. }) = chip_pieces.into_iter().next() else {
+            panic!("expected text");
+        };
+        assert_eq!(chip_text, "run cargo test on Spec");
+        assert!(chip_runs.iter().all(|r| r.background_color.is_none()));
+        assert_eq!(
+            chip_pills,
+            vec![
+                PillSpan { disp_range: 4..14, bg: theme.colors.code_bg },
+                PillSpan { disp_range: 18..22, bg: theme.colors.link.opacity(0.10) },
+            ]
+        );
 
         // Slicing pills to a token rebases offsets cleanly.
         assert_eq!(

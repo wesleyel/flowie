@@ -547,6 +547,7 @@ impl Render for PageHost {
         let show_sidebar = self.is_node_active(cx) && self.config.read(cx).config().sidebar_open;
         let zoom = self.current_zoom(cx);
         let sidebar = show_sidebar.then(|| self.sidebar.render(&self.session, &self.config, zoom, window, cx));
+        let resize_handle = show_sidebar.then(|| self.sidebar.render_resize_handle(&self.config, window, cx));
         let header = self.active.render_header(self.can_back(), self.can_forward(), window, cx);
         let body = self.active.render_body();
         let main_pane = div()
@@ -559,6 +560,7 @@ impl Render for PageHost {
             .child(div().flex_1().min_h_0().flex().flex_col().child(body));
 
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .flex()
@@ -595,6 +597,7 @@ impl Render for PageHost {
             )
             .children(sidebar)
             .child(main_pane)
+            .children(resize_handle)
     }
 }
 

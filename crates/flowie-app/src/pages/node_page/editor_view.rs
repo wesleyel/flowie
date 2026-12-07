@@ -63,17 +63,27 @@ impl NodePage {
             let raw = if note { node.note.clone() } else { node.text.clone() };
             (s.ws.tree.revision(), kind, raw, node.completed)
         };
+        let is_title = !note && id == self.zoom;
+        let is_image_caption = !note && !is_title && kind == BlockKind::Image;
+        let is_journal_date_title = is_title && is_standalone_iso_date(&raw);
         let (mut font, mut color) = self.base_style(window, completed, cx);
-        let heading = !note && matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
+        if is_title && kind == BlockKind::Code {
+            font.family = theme.fonts.mono.into();
+        }
+        let heading =
+            (is_title && kind != BlockKind::Code) || (!note && !is_title && matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3));
         if heading {
             font.weight = FontWeight::BOLD;
         }
-        let ancestor = !note && id != self.zoom && role == SearchRole::Ancestor;
-        if note || ancestor || (kind == BlockKind::Quote && !completed) {
+        let ancestor = !note && !is_title && role == SearchRole::Ancestor;
+        if note || ancestor || is_image_caption || (kind == BlockKind::Quote && !completed && !is_journal_date_title) {
             color = theme.colors.muted;
         }
-        let (font_size, line_h) = if note {
+        let (font_size, line_h) = if note || is_image_caption {
             note_metrics(spacing, &theme.content)
+        } else if is_title {
+            let fs = if kind == BlockKind::Code { (theme.content.title.size * 0.82).round() } else { theme.content.title.size };
+            (fs, theme.content.title.line_height)
         } else {
             let (fs, lh, _) = row_metrics_with(kind, spacing, &theme.content);
             (fs, lh)
@@ -94,6 +104,9 @@ impl NodePage {
 
         if let Some(sel) = editing_sel {
             let rich::EditView { mut pieces, map } = rich::build_edit(&raw, &sel, &style);
+            if is_journal_date_title {
+                strip_journal_title_date_pill(&mut pieces, color, terms.is_empty(), theme.colors.search_hit);
+            }
             if let Some(e) = self.edit.as_mut() {
                 e.cached_map = Some((revision, sel, code, map.clone()));
             }
@@ -127,7 +140,10 @@ impl NodePage {
 
         // Clicks map through the same folded view the editor opens with, so a
         // point lands where it would on an already-edited row.
-        let (pieces, folded) = rich::build_display(&raw, &style);
+        let (mut pieces, folded) = rich::build_display(&raw, &style);
+        if is_journal_date_title {
+            strip_journal_title_date_pill(&mut pieces, color, terms.is_empty(), theme.colors.search_hit);
+        }
         let has_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
         let raw_len = raw.len();
 
@@ -770,6 +786,32 @@ fn link_target(clicks: &[(Range<usize>, Click)], d: usize) -> Option<NodeId> {
         Click::Node(n) if r.contains(&d) => Some(*n),
         _ => None,
     })
+}
+
+pub(super) fn is_standalone_iso_date(raw: &str) -> bool {
+    let b = raw.trim().as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn strip_journal_title_date_pill(pieces: &mut [Piece], color: Hsla, clear_all_pills: bool, search_hit: Hsla) {
+    for piece in pieces {
+        if let Piece::Text { runs, clicks, pills, .. } = piece {
+            if clear_all_pills {
+                pills.clear();
+            } else {
+                pills.retain(|p| p.bg == search_hit);
+            }
+            clicks.retain(|(_, c)| !matches!(c, Click::Date(_)));
+            for run in runs {
+                run.color = color;
+            }
+        }
+    }
 }
 
 /// The word at raw offset `ix` for a double-click. A click beside markup

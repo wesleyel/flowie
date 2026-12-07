@@ -4,6 +4,7 @@ use flowie_core::{NodeId, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, Window};
 
 use crate::i18n::t;
+use crate::pages::PAD_X;
 use crate::ui::theme::ActiveTheme;
 
 use super::backlinks::{BacklinkListOpts, FOOTER_SNIPPET_CHARS};
@@ -44,8 +45,10 @@ impl NodePage {
         let theme = cx.theme();
         let kind = PopoverKind::References(src_id);
         let open = self.popover.is_open(&kind);
+        let fg = if open { theme.colors.link } else { theme.colors.muted };
         let badge = div()
             .id(("reference-count", src_id.as_usize()))
+            .group("ref-count")
             .flex_none()
             .ml_2()
             .px_1()
@@ -54,11 +57,11 @@ impl NodePage {
             .items_center()
             .gap_1()
             .text_size(px(12.))
-            .text_color(if open { theme.colors.link } else { theme.colors.muted })
+            .text_color(fg)
             .when(open, |d| d.bg(theme.colors.hover))
             .cursor_pointer()
             .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.link))
-            .child(crate::ui::icons::icon("link", crate::ui::icons::SM, theme.colors.muted))
+            .child(crate::ui::icons::icon("link", crate::ui::icons::SM, fg).group_hover("ref-count", |s| s.text_color(theme.colors.link)))
             .child(count.to_string());
         Some(self.popover_anchor(badge, kind, true, cx).into_any_element())
     }
@@ -104,19 +107,25 @@ impl NodePage {
                 cx,
             ));
         }
-        let (max_width, typewriter) = {
-            let cfg = self.config.read(cx).config();
-            (cfg.content_width.max_px(), cfg.typewriter_mode)
-        };
-        let side_pad = crate::pages::header_side_pad_for(max_width, self.pane_width(window, cx));
+        let typewriter = self.config.read(cx).config().typewriter_mode;
         let min_h = footer_min_height(f32::from(window.viewport_size().height), self.display.is_empty(), typewriter);
+        let backlinks_block = (!section.is_empty()).then(|| {
+            div().px(px(PAD_X)).child(
+                div()
+                    .mt_3()
+                    .border_t_1()
+                    .border_color(theme.colors.divider)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(section),
+            )
+        });
         div()
             .id("footer")
             .w_full()
             .min_h(px(min_h))
             .flex()
             .flex_col()
-            .child(div().px(px(side_pad)).children(section))
+            .children(backlinks_block)
             .child(div().flex_1().min_h(px((min_h - 40.).max(200.))))
             .on_mouse_down(
                 MouseButton::Left,

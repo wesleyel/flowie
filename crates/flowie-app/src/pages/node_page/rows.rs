@@ -18,7 +18,6 @@ use super::structure::DragNode;
 use super::{BlockSel, NodePage, Target, HEAD};
 
 pub(super) const INLINE_QUERY_LIMIT: usize = 20;
-pub(super) const QUERY_RESULT_ROW_H: f32 = 26.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct InlineQueryMetrics {
@@ -112,14 +111,15 @@ impl NodePage {
         Some(InlineQueryMetrics { expanded: true, result_count: matches.len(), has_more })
     }
 
-    pub(super) fn inline_query_extra_height(m: InlineQueryMetrics) -> f32 {
+    pub(super) fn inline_query_extra_height(m: InlineQueryMetrics, note_line_h: f32) -> f32 {
         if !m.expanded {
             return 0.0;
         }
         if m.result_count == 0 {
-            return 26.0;
+            return note_line_h + 6.0;
         }
-        4.0 + m.result_count as f32 * QUERY_RESULT_ROW_H + if m.has_more { 24.0 } else { 0.0 }
+        let row_step = note_line_h + 6.0;
+        4.0 + m.result_count as f32 * row_step + if m.has_more { note_line_h + 4.0 } else { 0.0 }
     }
 
     pub(super) fn locate_query_match(&mut self, hit_id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -143,6 +143,7 @@ impl NodePage {
         id: NodeId,
         expr: &str,
         raw_len: usize,
+        line_h: f32,
         count_label: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -161,6 +162,7 @@ impl NodePage {
         };
         div()
             .id(("inline-query-chip", id.as_usize()))
+            .min_h(px(line_h))
             .flex()
             .items_center()
             .max_w_full()
@@ -172,6 +174,7 @@ impl NodePage {
                     .max_w_full()
                     .px_2()
                     .py(px(1.))
+                    .line_height(px(20.))
                     .rounded_md()
                     .bg(theme.colors.input_bg)
                     .border_1()
@@ -207,11 +210,12 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let res_line_h = self.config.read(cx).config().line_spacing.scale_line_h(theme.content.note.line_height);
         let rows: Vec<AnyElement> = if matches.is_empty() {
             vec![div()
                 .py(px(2.))
                 .text_size(theme.font_size.xs)
-                .line_height(px(18.))
+                .line_height(px(res_line_h))
                 .text_color(theme.colors.muted)
                 .child(t!("outline.query_no_matches"))
                 .into_any_element()]
@@ -238,6 +242,8 @@ impl NodePage {
                         div()
                             .id(("query-hit-cb", id.as_usize() ^ hit_id.as_usize()))
                             .flex_none()
+                            .w(px(16.))
+                            .h(px(res_line_h))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -252,8 +258,8 @@ impl NodePage {
                     } else {
                         div()
                             .flex_none()
-                            .w(px(14.))
-                            .h(px(20.))
+                            .w(px(16.))
+                            .h(px(res_line_h))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -281,7 +287,7 @@ impl NodePage {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_size(px(theme.content.note.size))
-                                .line_height(px(20.))
+                                .line_height(px(res_line_h))
                                 .text_color(if hit_done { theme.colors.muted } else { theme.colors.text })
                                 .child(snippet),
                         )
@@ -293,7 +299,7 @@ impl NodePage {
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .text_size(theme.font_size.xs)
-                                .line_height(px(20.))
+                                .line_height(px(res_line_h))
                                 .text_color(theme.colors.muted)
                                 .child(crumb),
                         )
@@ -316,7 +322,7 @@ impl NodePage {
                 .rounded_sm()
                 .cursor_pointer()
                 .text_size(theme.font_size.xs)
-                .line_height(px(20.))
+                .line_height(px(res_line_h))
                 .text_color(theme.colors.link)
                 .hover(|s| s.bg(theme.colors.hover))
                 .child(t!("outline.query_show_all"))
@@ -381,9 +387,11 @@ impl NodePage {
             .flex_none()
             .w(px(18.))
             .h(px(line_h))
+            .when(kind == BlockKind::Code, |d| d.mt(px(4.)))
             .flex()
             .items_center()
-            .justify_center()
+            .when(number.is_some(), |d| d.justify_end().pr(px(2.)))
+            .when(number.is_none(), |d| d.justify_center())
             .cursor_pointer();
         if kind == BlockKind::Todo {
             let todo = base
@@ -405,12 +413,25 @@ impl NodePage {
                 .into_any_element()
             };
         }
+        let folded_dot = !searching && collapsed && has_kids;
         let inner = if let Some(n) = number {
-            div().text_size(px(13.)).text_color(theme.colors.muted).child(format!("{n}.")).into_any_element()
+            div()
+                .whitespace_nowrap()
+                .font_family(theme.fonts.content)
+                .text_size(px(theme.content.note.size))
+                .text_color(theme.colors.muted)
+                .child(format!("{n}."))
+                .into_any_element()
         } else if kind == BlockKind::Paragraph {
             div().size(px(5.)).rounded_full().bg(theme.colors.faint).opacity(0.).group_hover("row", |s| s.opacity(1.)).into_any_element()
         } else {
-            bullet_dot(theme, !searching && collapsed && has_kids, is_mirror, completed || ancestor).into_any_element()
+            let dot = bullet_dot(theme, folded_dot, is_mirror, completed || ancestor);
+            let dot = if kind == BlockKind::Quote && !folded_dot && !is_mirror {
+                dot.opacity(0.).group_hover("row", |s| s.opacity(1.))
+            } else {
+                dot
+            };
+            dot.into_any_element()
         };
         let base = if unread {
             self.popover_anchor(
@@ -514,8 +535,9 @@ impl NodePage {
             p = ease_out(t);
         }
         let est_lines = 1.0 + (text_len as f32 / 90.0).floor();
-        let image_h = self.row_image(id, cx).map_or(0., |(_, info)| crate::image::image_box(info).1 + 6.);
-        let est_h = line_h * est_lines + top_pad + bottom_pad + if has_note { note_line_h } else { 0.0 } + image_h;
+        let image_h =
+            self.row_image(id, cx).map_or(0., |(_, info)| Self::scaled_image_frame(info, self.heights.column, d.row.depth).1 + 6.);
+        let est_h = line_h * est_lines + top_pad + bottom_pad + if has_note { note_line_h + 2.0 } else { 0.0 } + image_h;
 
         let done_p = self.anims.t(id, Channel::Complete).map(ease_out).unwrap_or(1.0);
         let text_opacity = if completed { 1.0 - 0.45 * done_p } else { 0.55 + 0.45 * done_p };
@@ -526,25 +548,29 @@ impl NodePage {
         let searching = !self.query.is_empty();
         let is_expanded_in_search = searching && (self.search_expanded.contains(&id) || self.search_expanded.contains(&src_id));
         let foldable = has_kids || inline_query.is_some();
+        let picture = self.render_row_image(id, d.row.depth, window, cx);
+        let has_picture = picture.is_some();
+        let hide_empty_caption = has_picture && inline_query.is_none() && text_len == 0 && !editing_text;
         let (text_el, query_results_el) = if let (Some(expr), false) = (inline_query.as_deref(), editing_text) {
             if !collapsed && !expr.is_empty() {
                 let (matches, has_more) = self.eval_inline_query(id, expr, cx);
                 let count = if has_more { format!("{INLINE_QUERY_LIMIT}+") } else { matches.len().to_string() };
-                let chip = self.render_inline_query_chip(id, expr, text_len, Some(count), cx);
+                let chip = self.render_inline_query_chip(id, expr, text_len, line_h, Some(count), cx);
                 let results = self.render_inline_query_results(id, expr, matches, has_more, cx);
-                (chip, Some(results))
+                (Some(chip), Some(results))
             } else {
-                let chip = self.render_inline_query_chip(id, expr, text_len, None, cx);
-                (chip, None)
+                let chip = self.render_inline_query_chip(id, expr, text_len, line_h, None, cx);
+                (Some(chip), None)
             }
+        } else if hide_empty_caption {
+            (None, None)
         } else {
-            (self.render_row_text(id, d.row.role, window, cx), None)
+            (Some(self.render_row_text(id, d.row.role, window, cx)), None)
         };
         let note_el = (has_note || editing_note).then(|| self.render_text(id, true, window, cx));
         let marker = self.render_marker(id, d.row.role, line_h, cx);
         let template_badge = self.render_template_badge(id, cx);
         let references = self.render_reference_count(id, cx);
-        let picture = self.render_row_image(id, cx);
 
         let drop_line = self.drop.filter(|t| t.node == id).map(|t| {
             let el = div()
@@ -561,11 +587,12 @@ impl NodePage {
             }
         });
 
+        let gutter_offset = if kind == BlockKind::Code { 4. } else { 0. };
         let chevron = div()
             .id(("chevron", id.as_usize()))
             .absolute()
             .left(px(left - 20.))
-            .top(px(top_pad))
+            .top(px(top_pad + gutter_offset))
             .w(px(18.))
             .h(px(line_h))
             .flex()
@@ -594,6 +621,25 @@ impl NodePage {
                 }),
             );
 
+        let is_caption_style = has_picture && inline_query.is_none();
+        let text_row = if let Some(text_el) = text_el {
+            Some(
+                div()
+                    .flex()
+                    .items_start()
+                    .when(is_caption_style, |d| {
+                        d.text_size(px(theme.content.note.size)).line_height(px(note_line_h)).text_color(theme.colors.muted)
+                    })
+                    .child(div().flex_1().min_w_0().child(text_el))
+                    .children(template_badge)
+                    .children(references),
+            )
+        } else if template_badge.is_some() || references.is_some() {
+            Some(div().flex().items_center().children(template_badge).children(references))
+        } else {
+            None
+        };
+
         let content = div()
             .flex_1()
             .min_w_0()
@@ -606,27 +652,45 @@ impl NodePage {
             .line_height(px(line_h))
             .when(matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3), |d| d.font_weight(FontWeight::BOLD))
             .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.colors.quote_bar).pl(px(10.)))
-            .when(kind == BlockKind::Code, |d| d.bg(theme.colors.code_bg).rounded_md().px_2().py(px(4.)))
+            .when(kind == BlockKind::Code, |d| d.ml(px(6.)).bg(theme.colors.code_bg).rounded_md().px_2().py(px(4.)))
             .children(picture)
-            .child(div().flex().items_start().child(div().flex_1().min_w_0().child(text_el)).children(template_badge).children(references))
-            .children(note_el.map(|n| div().text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)))
+            .children(text_row)
+            .children(note_el.map(|n| div().pt(px(2.)).text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)))
             .children(query_results_el);
+
+        let rest_bg = if selected {
+            Some(theme.colors.row_selected)
+        } else if editing_row {
+            Some(theme.colors.row_selected.opacity(0.35))
+        } else {
+            None
+        };
+        let row_bg = match self.anims.t(id, Channel::Flash) {
+            Some(t) => {
+                let k = (1.0 - ease_in_out(t)).clamp(0.0, 1.0);
+                let flash = gpui::Rgba::from(theme.colors.accent.opacity(0.18));
+                let rest = rest_bg.map(gpui::Rgba::from).unwrap_or(gpui::Rgba { r: flash.r, g: flash.g, b: flash.b, a: 0.0 });
+                let a = rest.a + (flash.a - rest.a) * k;
+                (a > 1e-4).then(|| {
+                    let r = (rest.r * rest.a * (1.0 - k) + flash.r * flash.a * k) / a;
+                    let g = (rest.g * rest.a * (1.0 - k) + flash.g * flash.a * k) / a;
+                    let b = (rest.b * rest.a * (1.0 - k) + flash.b * flash.a * k) / a;
+                    gpui::Hsla::from(gpui::Rgba { r, g, b, a })
+                })
+            }
+            None => rest_bg,
+        };
+        let highlight_underlay =
+            row_bg.map(|bg| div().absolute().top_0().bottom_0().left(px(8.)).right(px(8.)).rounded(theme.radius.sm).bg(bg));
 
         let row = div()
             .id(("row", id.as_usize()))
             .group("row")
             .relative()
             .w_full()
+            .children(highlight_underlay)
             .children(indent_guides(d.row.depth, theme))
-            .child(
-                bullet_row_with(d.row.depth, top_pad, bottom_pad)
-                    .when(selected, |d| d.bg(theme.colors.row_selected))
-                    .when(editing_row && !selected, |d| d.bg(theme.colors.row_selected.opacity(0.45)))
-                    .when_some(self.anims.t(id, Channel::Flash), |d, t| d.bg(theme.colors.accent.opacity(0.18 * (1.0 - ease_in_out(t)))))
-                    .child(chevron)
-                    .child(marker)
-                    .child(content),
-            )
+            .child(bullet_row_with(d.row.depth, top_pad, bottom_pad).child(chevron).child(marker).child(content))
             .children(drop_line)
             .on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
                 if this.reading_mode {

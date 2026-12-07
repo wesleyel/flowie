@@ -174,23 +174,27 @@ pub fn paint_selection(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, bounds: B
     window.paint_quad(fill(Bounds::from_corners(point(bounds.left(), b.y), point(b.x, b.y + lh)), color));
 }
 
-/// Paint rounded pill underlays behind inline tags, mentions, and dates without
-/// changing glyph advances (`±1.5px` horizontal bleed, `2px` vertical inset).
+/// Paint rounded pill underlays behind inline tags, mentions, dates, code spans,
+/// and internal links without changing glyph advances (`±2px` horizontal bleed,
+/// font-size-derived height centered within the line box).
 pub fn paint_pills(layout: &TextLayout, pills: &[PillSpan], radius: Pixels, window: &mut Window) {
     if pills.is_empty() {
         return;
     }
     let bounds = layout.bounds();
     let lh = layout.line_height();
-    let pill_h = (lh - px(4.)).max(px(1.));
     let mut logical_start = 0usize;
     let mut y = bounds.origin.y;
     for line in layout.line_layouts() {
+        let fs = line.unwrapped_layout.font_size;
+        let pill_h = if fs > px(0.) { (fs * 1.34).round().min(lh - px(2.)).max(px(1.)) } else { (lh - px(4.)).max(px(1.)) };
+        let pill_y_off = ((lh - pill_h) * 0.5).floor();
         let mut sub_start = 0usize;
         let sub_ends = line.wrap_boundaries().iter().map(|wb| line.runs()[wb.run_ix].glyphs[wb.glyph_ix].index).chain([line.len()]);
         for sub_end in sub_ends {
             let abs_start = logical_start + sub_start;
             let abs_end = logical_start + sub_end;
+            let pill_y = y + pill_y_off;
             for pill in pills {
                 let s = pill.disp_range.start.max(abs_start);
                 let e = pill.disp_range.end.min(abs_end);
@@ -199,7 +203,7 @@ pub fn paint_pills(layout: &TextLayout, pills: &[PillSpan], radius: Pixels, wind
                     let x0 = bounds.origin.x + line.unwrapped_layout.x_for_index(s - logical_start) - line_x0;
                     let x1 = bounds.origin.x + line.unwrapped_layout.x_for_index(e - logical_start) - line_x0;
                     if x1 > x0 {
-                        let quad = Bounds::new(point(x0 - px(1.5), y + px(2.)), size(x1 - x0 + px(3.), pill_h));
+                        let quad = Bounds::new(point(x0 - px(2.), pill_y), size(x1 - x0 + px(4.), pill_h));
                         window.paint_quad(fill(quad, pill.bg).corner_radii(radius));
                     }
                 }

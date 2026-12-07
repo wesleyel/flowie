@@ -68,6 +68,7 @@ struct VisualLine {
 pub struct SegmentedLayout {
     bounds: Cell<Bounds<Pixels>>,
     wrap_width: Option<Pixels>,
+    pub font_size: Pixels,
     pub line_height: Pixels,
     raw_len: usize,
     lines: Vec<VisualLine>,
@@ -434,7 +435,7 @@ impl SegmentedLayout {
             last.raw_range.end = last.raw_range.end.max(raw_len);
         }
 
-        Self { bounds: Cell::new(Bounds::default()), wrap_width, line_height, raw_len, lines }
+        Self { bounds: Cell::new(Bounds::default()), wrap_width, font_size, line_height, raw_len, lines }
     }
 
     pub fn bounds(&self) -> Bounds<Pixels> {
@@ -819,18 +820,19 @@ impl Element for SegmentedText {
         let Some(seg) = state.borrow().clone() else { return };
         seg.bounds.set(bounds);
         let lh = seg.line_height;
-        let pill_h = (lh - px(4.)).max(px(1.));
+        let pill_h = (seg.font_size * 1.34).round().min(lh - px(2.)).max(px(1.));
 
-        // 1. Rounded pill underlays behind tags, mentions, and dates.
+        // 1. Rounded pill underlays behind tags, mentions, dates, code spans, and internal links.
         for line in &seg.lines {
             let y = bounds.origin.y + line.y + line.text_y_offset;
+            let pill_y = y + ((lh - pill_h) * 0.5).floor();
             for s in &line.segs {
                 if let LineSeg::Text { x, shaped, pills, .. } = s {
                     for pill in pills {
                         let x0 = bounds.origin.x + *x + shaped.x_for_index(pill.disp_range.start);
                         let x1 = bounds.origin.x + *x + shaped.x_for_index(pill.disp_range.end);
                         if x1 > x0 {
-                            let quad = Bounds::new(point(x0 - px(1.5), y + px(2.)), size(x1 - x0 + px(3.), pill_h));
+                            let quad = Bounds::new(point(x0 - px(2.), pill_y), size(x1 - x0 + px(4.), pill_h));
                             window.paint_quad(fill(quad, pill.bg).corner_radii(self.pill_radius));
                         }
                     }

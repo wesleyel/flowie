@@ -41,7 +41,7 @@ fn fast_line_count(text: &str, width: f32, font_size: f32, mono: bool) -> usize 
     }
 }
 
-fn row_text_width(column: f32, depth: u16, kind: BlockKind) -> f32 {
+pub(super) fn row_text_width(column: f32, depth: u16, kind: BlockKind) -> f32 {
     let extra = match kind {
         BlockKind::Quote => 12.,
         BlockKind::Code => 16.,
@@ -97,7 +97,7 @@ pub struct Heights {
     zoom: Option<(NodeId, bool)>,
     pub(super) edges: (Option<f64>, Option<f64>),
     glyphs: HashMap<(char, u32, bool, &'static str), f32>,
-    column: f32,
+    pub(super) column: f32,
     line_spacing: LineSpacing,
     typography: Option<(ContentMetrics, Fonts)>,
     scroll_epoch: Rc<Cell<u64>>,
@@ -175,7 +175,8 @@ impl Heights {
 
     fn header_height(&self, zoom: NodeId, empty_hint: bool) -> f64 {
         let measured = if self.zoom == Some((zoom, empty_hint)) { self.edges.0 } else { None };
-        measured.unwrap_or(if zoom == ROOT && !empty_hint { 0. } else { 64. })
+        let title_h = self.typography.map_or(54., |(c, _)| c.title.line_height + 20.);
+        measured.unwrap_or(if zoom == ROOT && !empty_hint { 8. } else { f64::from(title_h) })
     }
 
     fn prune(&mut self, tree: &Tree, display_len: usize, virtual_rows: &[NodeId]) {
@@ -316,7 +317,7 @@ impl NodePage {
             let mut values = Vec::with_capacity(self.display.len() + HEAD + 1);
             values.push(self.heights.header_height(self.zoom, has_header));
             values.extend(self.seed_heights(&self.display, cx));
-            values.push(self.heights.edges.1.unwrap_or(40.));
+            values.push(self.heights.edges.1.unwrap_or_else(|| self.default_footer_height(window, cx)));
             self.heights.map.borrow_mut().reset(values);
             self.heights.reset_refinement(self.display.len());
             self.heights.inserted = 0..0;
@@ -394,21 +395,32 @@ impl NodePage {
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let code = node.kind == BlockKind::Code;
         let width = row_text_width(column, depth, node.kind);
-        let lines = fast_line_count(&src.text, width, font_size, code);
-        let image = if node.kind == BlockKind::Image && !src.image.is_empty() {
-            self.row_image(id, cx).map_or(0., |(_, info)| crate::image::image_box(info).1 + 6.)
+        let image_box = if node.kind == BlockKind::Image && !src.image.is_empty() {
+            self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, column, depth))
         } else {
-            0.
+            None
         };
-        let mut h = top_pad + bottom_pad + lines as f32 * line_h + image;
+        let editing_text = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
+        let editing_note = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
+        let body_h = if let Some((_, img_h)) = image_box {
+            let caption_h = if src.text.is_empty() && !editing_text {
+                0.
+            } else {
+                fast_line_count(&src.text, width, theme.content.note.size, false) as f32 * note_line_h
+            };
+            (img_h + 6. + caption_h).max(line_h)
+        } else {
+            fast_line_count(&src.text, width, font_size, code) as f32 * line_h
+        };
+        let mut h = top_pad + bottom_pad + body_h;
         if code {
             h += 8.;
         }
-        if !src.note.is_empty() {
-            h += fast_line_count(&src.note, width, theme.content.note.size, false) as f32 * note_line_h;
+        if !src.note.is_empty() || editing_note {
+            h += 2. + fast_line_count(&src.note, width, theme.content.note.size, false) as f32 * note_line_h;
         }
         if let Some(m) = self.inline_query_metrics(id, cx) {
-            h += Self::inline_query_extra_height(m);
+            h += Self::inline_query_extra_height(m, note_line_h);
         }
         f64::from(h)
     }
@@ -628,6 +640,16 @@ impl NodePage {
         }
     }
 
+    fn default_footer_height(&self, window: &Window, cx: &App) -> f64 {
+        if self.config.read(cx).config().typewriter_mode {
+            let list_h = f32::from(self.list.viewport_bounds().size.height);
+            let viewport_h = if list_h > 0. { list_h } else { f32::from(window.viewport_size().height) };
+            f64::from((0.55 * viewport_h).max(40.))
+        } else {
+            40.
+        }
+    }
+
     fn measured_or_predicted_height(&mut self, ix: usize, window: &Window, cx: &App) -> f64 {
         if let Some(h) = self.measured_item_height(ix, cx) {
             return h;
@@ -637,7 +659,7 @@ impl NodePage {
             return self.heights.header_height(self.zoom, has_header);
         }
         if ix >= self.display.len() + HEAD {
-            return self.heights.edges.1.unwrap_or(40.);
+            return self.heights.edges.1.unwrap_or_else(|| self.default_footer_height(window, cx));
         }
         let spacing = self.config.read(cx).config().line_spacing;
         let row_ix = ix - HEAD;
@@ -767,23 +789,30 @@ impl NodePage {
     }
 
     pub(super) fn row_key(&self, id: NodeId, depth: u16, cx: &App) -> Option<(RowKey, Option<(f32, f32)>)> {
-        let (mut key, image_box) = {
+        let (mut key, image_box, empty_img_editing, empty_note_editing) = {
             let s = self.session.read(cx);
             let tree = &s.ws.tree;
             let node = tree.get(id)?;
             let src = tree.node(tree.source(id));
             let image_box = if node.kind == BlockKind::Image && !src.image.is_empty() {
-                self.row_image(id, cx).map(|(_, info)| crate::image::image_box(info))
+                self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, self.heights.column, depth))
             } else {
                 None
             };
             let key = RowKey::new(&src.text, &src.note, &src.image, image_box, node.kind, depth, self.heights.column);
-            (key, image_box)
+            let empty_img_editing =
+                image_box.is_some() && src.text.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
+            let empty_note_editing = src.note.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
+            (key, image_box, empty_img_editing, empty_note_editing)
         };
-        if let Some(m) = self.inline_query_metrics(id, cx) {
+        let inline_q = self.inline_query_metrics(id, cx);
+        if inline_q.is_some() || empty_img_editing || empty_note_editing {
             use std::hash::{Hash as _, Hasher as _};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (1u8, m.expanded, m.result_count, m.has_more).hash(&mut h);
+            if let Some(m) = inline_q {
+                (1u8, m.expanded, m.result_count, m.has_more).hash(&mut h);
+            }
+            (empty_img_editing, empty_note_editing).hash(&mut h);
             key = key.with_extra(h.finish());
         }
         Some((key, image_box))
@@ -824,28 +853,48 @@ impl NodePage {
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let code = kind == BlockKind::Code;
         let width = row_text_width(self.heights.column, depth, kind);
-        let image = image_box.map_or(0., |(_, h)| h + 6.);
-        let bold = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
-        let family = if code { theme.fonts.mono } else { theme.fonts.content };
-        let text_h = self.predict_content_height(&raw_text, code, width, font_size, line_h, bold, family, window);
-        let mut h = top_pad + bottom_pad + text_h + image;
+        let editing_text = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
+        let editing_note = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
+        let body_h = if let Some((_, img_h)) = image_box {
+            let caption_h = if raw_text.is_empty() && !editing_text {
+                0.
+            } else {
+                self.predict_content_height(
+                    &raw_text,
+                    false,
+                    width,
+                    theme.content.note.size,
+                    note_line_h,
+                    false,
+                    theme.fonts.content,
+                    window,
+                )
+            };
+            (img_h + 6. + caption_h).max(line_h)
+        } else {
+            let bold = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
+            let family = if code { theme.fonts.mono } else { theme.fonts.content };
+            self.predict_content_height(&raw_text, code, width, font_size, line_h, bold, family, window)
+        };
+        let mut h = top_pad + bottom_pad + body_h;
         if code {
             h += 8.;
         }
-        if !raw_note.is_empty() {
-            h += self.predict_content_height(
-                &raw_note,
-                false,
-                width,
-                theme.content.note.size,
-                note_line_h,
-                false,
-                theme.fonts.content,
-                window,
-            );
+        if !raw_note.is_empty() || editing_note {
+            h += 2.
+                + self.predict_content_height(
+                    &raw_note,
+                    false,
+                    width,
+                    theme.content.note.size,
+                    note_line_h,
+                    false,
+                    theme.fonts.content,
+                    window,
+                );
         }
         if let Some(m) = self.inline_query_metrics(id, cx) {
-            h += Self::inline_query_extra_height(m);
+            h += Self::inline_query_extra_height(m, note_line_h);
         }
         f64::from(h)
     }
@@ -998,7 +1047,7 @@ mod tests {
         let page_b = NodeId::random();
 
         assert!(h.sync_zoom(page_a, false));
-        assert_eq!(h.header_height(page_a, false), 64.);
+        assert_eq!(h.header_height(page_a, false), 54.);
         h.edges = (Some(88.), Some(260.));
         assert_eq!(h.header_height(page_a, false), 88.);
         assert!(!h.sync_zoom(page_a, false));
@@ -1007,12 +1056,12 @@ mod tests {
         assert!(h.sync_zoom(ROOT, false));
         assert_eq!(h.edges, (None, None));
         assert!(h.dirty);
-        assert_eq!(h.header_height(ROOT, false), 0.);
+        assert_eq!(h.header_height(ROOT, false), 8.);
 
-        h.edges.0 = Some(0.);
+        h.edges.0 = Some(8.);
         assert!(h.sync_zoom(page_b, false));
         assert_eq!(h.edges, (None, None));
-        assert_eq!(h.header_height(page_b, false), 64.);
+        assert_eq!(h.header_height(page_b, false), 54.);
 
         h.sync_zoom(ROOT, false);
         h.edges.0 = Some(0.);

@@ -2280,3 +2280,63 @@ fn inline_query_locate_match_navigates_or_restores_focus_in_parent(cx: &mut Test
     assert!(matches!(evs[1], PageEvent::Navigate(PageRoute::Node(id)) if id == with_kids));
     assert!(matches!(evs[2], PageEvent::FocusRestoreAndOpen { parent, focus_node } if parent == top && focus_node == leaf));
 }
+
+#[gpui::test]
+fn journal_date_title_image_caption_heights_and_proportional_scaling(cx: &mut TestAppContext) {
+    use flowie_core::images::BlobInfo;
+    use flowie_core::BlockKind;
+    use gpui::{px, size};
+
+    assert!(super::editor_view::is_standalone_iso_date("2026-12-07"));
+    assert!(super::editor_view::is_standalone_iso_date("  2026-12-07\n"));
+    assert!(!super::editor_view::is_standalone_iso_date("Sprint 2026-12-07"));
+    assert!(!super::editor_view::is_standalone_iso_date("2026-12-7"));
+    assert!(!super::editor_view::is_standalone_iso_date("abcd-ef-gh"));
+
+    let info = BlobInfo { name: "wide.png".into(), mime: "image/png".into(), width: 1120, height: 560, size: 1024 };
+    let (wide_w, wide_h) = NodePage::scaled_image_frame(Some(&info), 800., 0);
+    assert_eq!((wide_w, wide_h), (564., 284.));
+    let (narrow_w, narrow_h) = NodePage::scaled_image_frame(Some(&info), 368., 0);
+    // avail_w = 368 - 40 - 24 = 304 -> max_inner_w = 300 -> 300x150 inner + 4px frame = 304x154
+    assert_eq!((narrow_w, narrow_h), (304., 154.));
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let img_node = session.update(cx, |s, cx| {
+        let n = s.ws.tree.create_at(ROOT, 0, "");
+        let mut rec = s.ws.tree.node(n).clone();
+        rec.kind = BlockKind::Image;
+        rec.image = "wide.png".into();
+        s.ws.tree.put(rec);
+        s.ws.blobs.insert("wide.png".into(), info.clone());
+        s.commit_structure(None, None, None, false, false, cx);
+        n
+    });
+    let mut cfg = AppConfig::default();
+    cfg.typewriter_mode = true;
+    let config = cx.new(|_| ConfigStore::new(cfg));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+
+    // Cold typewriter sync seeds footer height at >= 55% of viewport, and empty unedited image skips caption line.
+    let (unedit_h, edit_h, captioned_h) = cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.heights = super::heights::Heights::default();
+            p.sync_heights(800., window, cx);
+            let footer_ix = p.display.len() + super::HEAD;
+            let (_, footer_seed) = p.heights.item_span(footer_ix).unwrap();
+            assert!(footer_seed >= 300., "expected typewriter footer seed >= 300px, got {footer_seed}");
+
+            let spacing = p.config.read(cx).config().line_spacing;
+            let frame = Some((564., 284.));
+            let h0 = p.predict_row_height(img_node, 0, frame, spacing, window, cx);
+            p.set_edit_only(Some(Edit::new(Target::Text(img_node), 0)), cx);
+            let h1 = p.predict_row_height(img_node, 0, frame, spacing, window, cx);
+            p.set_edit_only(None, cx);
+            session.update(cx, |s, _| s.ws.tree.set_text(img_node, "Diagram caption"));
+            let h2 = p.predict_row_height(img_node, 0, frame, spacing, window, cx);
+            (h0, h1, h2)
+        })
+    });
+    assert!((edit_h - unedit_h - 20.).abs() < 0.5, "editing empty caption adds one note-sized line ({unedit_h} -> {edit_h})");
+    assert!((captioned_h - edit_h).abs() < 0.5);
+}

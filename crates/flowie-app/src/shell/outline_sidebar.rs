@@ -222,13 +222,41 @@ impl OutlineSidebar {
             .py(px(8. * k))
             .child(v_flex().gap(px(2. * k)).children(content));
 
+        div()
+            .id("outline-sidebar")
+            .relative()
+            .flex_none()
+            .w(px(width_px))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme.colors.input_bg)
+            .border_r_1()
+            .border_color(theme.colors.divider)
+            .font_family(theme.fonts.ui)
+            .text_size(theme.font_size.body)
+            .text_color(theme.colors.text)
+            .child(ScrollArea::new("outline-sidebar-bar", &self.scroll, scroll_list).flex_1().min_h_0())
+            .into_any_element()
+    }
+
+    pub fn render_resize_handle(
+        &self,
+        config: &gpui::Entity<crate::config::ConfigStore>,
+        window: &Window,
+        cx: &mut Context<PageHost>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let k = theme.ui_scale;
+        let win_w = f32::from(window.viewport_size().width);
+        let width_px = self.current_width(config.read(cx).config(), k, win_w);
         let resizing = self.is_resizing();
-        let handle = div()
+        div()
             .id("outline-sidebar-resize")
             .absolute()
             .top_0()
             .bottom_0()
-            .right(px(-3.))
+            .left(px(width_px - 3.))
             .w(px(6.))
             .cursor_col_resize()
             .flex()
@@ -250,32 +278,14 @@ impl OutlineSidebar {
                         host.start_sidebar_resize(f32::from(ev.position.x), width_px, cx);
                     }
                 }),
-            );
-
-        div()
-            .id("outline-sidebar")
-            .relative()
-            .flex_none()
-            .w(px(width_px))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme.colors.input_bg)
-            .border_r_1()
-            .border_color(theme.colors.divider)
-            .font_family(theme.fonts.ui)
-            .text_size(theme.font_size.body)
-            .text_color(theme.colors.text)
-            .child(ScrollArea::new("outline-sidebar-bar", &self.scroll, scroll_list).flex_1().min_h_0())
-            .child(handle)
+            )
             .into_any_element()
     }
 }
 
 fn render_starred_row(ix: usize, id: NodeId, label: String, active: bool, theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
     let k = theme.ui_scale;
-    let icon_sz = f32::from(theme.control.icon_small);
-    let icon_color = if active { theme.colors.accent } else { theme.colors.star };
+    let icon_sz = 14. * k;
     h_flex()
         .id(("sidebar-starred", ix))
         .flex_none()
@@ -286,7 +296,7 @@ fn render_starred_row(ix: usize, id: NodeId, label: String, active: bool, theme:
         .cursor_pointer()
         .when(active, |d| d.bg(theme.colors.row_selected).font_weight(FontWeight::MEDIUM))
         .when(!active, |d| d.hover(|s| s.bg(theme.colors.hover)))
-        .child(h_flex().flex_none().size(px(16. * k)).justify_center().child(icon("star", icon_sz, icon_color)))
+        .child(h_flex().flex_none().size(px(16. * k)).justify_center().child(icon("star", icon_sz, theme.colors.star)))
         .child(div().flex_1().min_w_0().truncate().child(label))
         .on_click(cx.listener(move |host, _, window, cx| {
             host.navigate(PageRoute::Node(id), Some(window), cx);
@@ -296,7 +306,7 @@ fn render_starred_row(ix: usize, id: NodeId, label: String, active: bool, theme:
 
 fn render_home_row(active: bool, theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
     let k = theme.ui_scale;
-    let icon_sz = f32::from(theme.control.icon_medium);
+    let icon_sz = 14. * k;
     let icon_color = if active { theme.colors.accent } else { theme.colors.muted };
     h_flex()
         .id("sidebar-home")
@@ -319,10 +329,10 @@ fn render_home_row(active: bool, theme: Theme, cx: &mut Context<PageHost>) -> An
 fn render_outline_row(ix: usize, row: SidebarRow, label: String, active: bool, theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
     let k = theme.ui_scale;
     let id = row.id;
-    let indent = px((8. + row.depth.min(MAX_VISUAL_DEPTH) as f32 * 14.) * k);
+    let indent = px((8. + row.depth.min(MAX_VISUAL_DEPTH) as f32 * 16.) * k);
     let chevron_sz = f32::from(theme.control.icon_small);
 
-    let disclosure: AnyElement = if row.has_qualifying_children {
+    let leading: AnyElement = if row.has_qualifying_children {
         let chevron_name = if row.expanded { "chevron-down" } else { "chevron-right" };
         h_flex()
             .id(("sidebar-toggle", ix))
@@ -338,18 +348,13 @@ fn render_outline_row(ix: usize, row: SidebarRow, label: String, active: bool, t
                 host.toggle_sidebar_node(id, cx);
             }))
             .into_any_element()
-    } else {
-        div().flex_none().w(px(16. * k)).into_any_element()
-    };
-
-    let marker: AnyElement = if row.starred {
-        let color = if active { theme.colors.accent } else { theme.colors.star };
-        h_flex().flex_none().size(px(14. * k)).justify_center().child(icon("star", chevron_sz, color)).into_any_element()
+    } else if row.starred {
+        h_flex().flex_none().size(px(16. * k)).justify_center().child(icon("star", 14. * k, theme.colors.star)).into_any_element()
     } else {
         let dot_color = if active { theme.colors.accent } else { theme.colors.bullet };
         h_flex()
             .flex_none()
-            .size(px(14. * k))
+            .size(px(16. * k))
             .justify_center()
             .child(div().size(px(5. * k)).rounded_full().bg(dot_color))
             .into_any_element()
@@ -361,14 +366,16 @@ fn render_outline_row(ix: usize, row: SidebarRow, label: String, active: bool, t
         .h(theme.control.large)
         .pl(indent)
         .pr(px(8. * k))
-        .gap(px(4. * k))
+        .gap(px(6. * k))
         .rounded(theme.radius.md)
         .cursor_pointer()
         .when(active, |d| d.bg(theme.colors.row_selected).font_weight(FontWeight::MEDIUM))
         .when(!active, |d| d.hover(|s| s.bg(theme.colors.hover)))
-        .child(disclosure)
-        .child(marker)
+        .child(leading)
         .child(div().flex_1().min_w_0().truncate().child(label))
+        .when(row.has_qualifying_children && row.starred, |d| {
+            d.child(h_flex().flex_none().size(px(14. * k)).justify_center().child(icon("star", chevron_sz, theme.colors.star)))
+        })
         .on_click(cx.listener(move |host, _, window, cx| {
             host.navigate(PageRoute::Node(id), Some(window), cx);
         }))

@@ -6,7 +6,8 @@ use gpui::{div, prelude::*, px, AnyElement, App, Context, FontWeight, MouseButto
 use crate::commands::OverlayRequest;
 use crate::components::IconButton;
 use crate::i18n::t;
-use crate::pages::{in_content_column, row_metrics_with, PageEvent, PAD_X};
+use crate::pages::{in_content_column, PageEvent, PAD_X};
+use crate::ui::icons::{Icon, SM};
 use crate::ui::theme::ActiveTheme;
 
 use super::navigation::{SEARCH_CLOSED_W, SEARCH_OPEN_W};
@@ -72,11 +73,11 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         const MAX: f32 = 180.;
-        const ICON_W: f32 = crate::ui::icons::SM + 8.;
         let home_icon = home_icon && levels.first() == Some(&ROOT);
         const SEP: f32 = 18.;
         const ELLIPSIS: f32 = 44.;
         let theme = cx.theme();
+        let icon_w = SM * theme.ui_scale + 8.;
         let session = self.session.read(cx);
         let labels: Vec<String> = levels
             .iter()
@@ -99,7 +100,7 @@ impl NodePage {
             .collect();
         let mut widths = widths;
         if home_icon && !widths.is_empty() {
-            widths[0] = ICON_W;
+            widths[0] = icon_w;
         }
         let width = width.max(80.);
         let full = widths.iter().sum::<f32>() + SEP * (levels.len().saturating_sub(1)) as f32;
@@ -151,11 +152,13 @@ impl NodePage {
                     .text_ellipsis()
                     .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text));
                 crumb = if ix == 0 && home_icon {
-                    crumb.w(px(18.)).h(px(20.)).flex().items_center().justify_center().child(crate::ui::icons::icon(
-                        "house",
-                        crate::ui::icons::SM,
-                        theme.colors.muted,
-                    ))
+                    crumb
+                        .w(px((18. * theme.ui_scale).round()))
+                        .h(px((20. * theme.ui_scale).round()))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new("house").size(SM))
                 } else {
                     crumb.px_1().child(label)
                 };
@@ -215,8 +218,9 @@ impl NodePage {
         let reading_pill = self.reading_mode.then(|| {
             div()
                 .id("reading-mode-pill")
+                .group("reading-mode-pill")
                 .flex_none()
-                .h(px(22.))
+                .h(px((22. * theme.ui_scale).round()))
                 .px_2()
                 .rounded_full()
                 .bg(theme.colors.hover)
@@ -229,7 +233,10 @@ impl NodePage {
                 .text_color(theme.colors.muted)
                 .cursor_pointer()
                 .hover(|s| s.text_color(theme.colors.text).bg(theme.colors.row_selected))
-                .child(crate::ui::icons::icon("book-open", crate::ui::icons::SM, theme.colors.muted))
+                .child(
+                    crate::ui::icons::icon("book-open", SM * theme.ui_scale, theme.colors.muted)
+                        .group_hover("reading-mode-pill", |s| s.text_color(theme.colors.text)),
+                )
                 .child(t!("outline.reading_mode_badge"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -291,46 +298,44 @@ impl NodePage {
         });
 
         let max_width = self.config.read(cx).config().content_width.max_px();
-        let pane_w = self.pane_width(window, cx);
-        let side_pad = crate::pages::header_side_pad_for(max_width, pane_w);
-        let left_pad = if self.root_title.is_none() { PAD_X } else { side_pad };
         let path_width = {
-            const TOOL: f32 = 28.;
-            const GAP: f32 = 4.;
+            let k = theme.ui_scale;
+            let tool_w = 28. * k;
+            let gap = 4. * k;
             let mut widths = Vec::new();
             if !ephemeral {
-                widths.push(TOOL);
+                widths.push(tool_w);
             }
             if sync_enabled {
-                widths.push(TOOL);
+                widths.push(tool_w);
             }
             if !ephemeral && self.zoom != ROOT {
-                widths.push(TOOL);
+                widths.push(tool_w);
             }
             if !ephemeral && !self.query.trim().is_empty() {
-                widths.push(TOOL);
+                widths.push(tool_w);
             }
             if self.reading_mode {
-                widths.push(108.);
+                widths.push(108. * k);
             }
             if let Some(count) = has_references {
-                widths.push(8. + 8. + crate::ui::icons::SM + 4. + 8. * count.to_string().len() as f32);
+                widths.push(8. + 8. + SM + 4. + 8. * count.to_string().len() as f32);
             }
             if search_open > 0. {
                 widths.push(6. * search_open);
             }
-            widths.push(SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * search_open);
-            let tools_w: f32 = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
-            let left_tool_w = if !ephemeral { TOOL + GAP } else { 0. };
-            self.content_width(window, cx) - left_pad - side_pad - 12. - tools_w - left_tool_w
+            let closed_w = SEARCH_CLOSED_W * k;
+            widths.push(closed_w + (SEARCH_OPEN_W - closed_w) * search_open);
+            let tools_w: f32 = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
+            let left_tool_w = if !ephemeral { tool_w + gap } else { 0. };
+            self.content_width(window, cx) - 2. * PAD_X - 12. * k - tools_w - left_tool_w
         };
 
         let bar = div()
             .flex()
             .items_center()
             .justify_between()
-            .pl(px(left_pad))
-            .pr(px(side_pad))
+            .px(px(PAD_X))
             .pt(px(10.))
             .pb(px(6.))
             .gap_3()
@@ -351,15 +356,16 @@ impl NodePage {
 
     pub(super) fn render_page_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let max_width = self.config.read(cx).config().content_width.max_px();
-        let side_pad = crate::pages::header_side_pad_for(max_width, self.pane_width(window, cx));
-        let title = self.render_title(window, cx).or_else(|| {
-            self.root_title
-                .as_ref()
-                .map(|t| div().px(px(side_pad)).child(crate::pages::render_auxiliary_title(t.clone(), &theme)).into_any_element())
-        });
+        let title = self
+            .render_title(window, cx)
+            .or_else(|| {
+                self.root_title
+                    .as_ref()
+                    .map(|t| div().px(px(PAD_X)).child(crate::pages::render_auxiliary_title(t.clone(), &theme)).into_any_element())
+            })
+            .or_else(|| Some(div().h(px(8.)).into_any_element()));
         let empty_hint = (self.rows.is_empty() && !self.query.is_empty())
-            .then(|| div().px(px(side_pad)).py_4().text_color(theme.colors.muted).child(t!("outline.no_match", query = self.query)));
+            .then(|| div().px(px(PAD_X)).py_4().text_color(theme.colors.muted).child(t!("outline.no_match", query = self.query)));
         div().children(title).children(empty_hint).into_any_element()
     }
 
@@ -492,27 +498,28 @@ impl NodePage {
                 !s.ws.tree.node(s.ws.tree.source(id)).note.is_empty() || self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
             (kind, has_note)
         };
-        let (font_size, line_h, _) = row_metrics_with(kind, spacing, &theme.content);
+        let (font_family, font_size, line_h) = if kind == BlockKind::Code {
+            (theme.fonts.mono, (theme.content.title.size * 0.82).round(), theme.content.title.line_height)
+        } else {
+            (theme.fonts.content, theme.content.title.size, theme.content.title.line_height)
+        };
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
-        let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
         let text = self.render_text(id, false, window, cx);
         let template_badge = self.render_template_badge(id, cx);
         let references = self.render_reference_count(id, cx);
         let note = has_note.then(|| self.render_text(id, true, window, cx));
-        let max_width = self.config.read(cx).config().content_width.max_px();
-        let side_pad = crate::pages::header_side_pad_for(max_width, self.pane_width(window, cx));
         Some(
             div()
-                .px(px(side_pad))
+                .px(px(PAD_X))
                 .pt_2()
                 .pb_3()
                 .child(
                     div()
                         .opacity(1.0 - self.title_collapsed)
-                        .font_family(theme.fonts.content)
+                        .font_family(font_family)
                         .text_size(px(font_size))
                         .line_height(px(line_h))
-                        .when(heading, |d| d.font_weight(FontWeight::BOLD))
+                        .when(kind != BlockKind::Code, |d| d.font_weight(FontWeight::BOLD))
                         .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.colors.quote_bar).pl(px(10.)))
                         .when(kind == BlockKind::Code, |d| d.bg(theme.colors.code_bg).rounded_md().px_2().py(px(4.)))
                         .flex()
@@ -521,7 +528,14 @@ impl NodePage {
                         .children(template_badge)
                         .children(references),
                 )
-                .children(note.map(|n| div().pt_1().text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)))
+                .children(note.map(|n| {
+                    div()
+                        .opacity(1.0 - self.title_collapsed)
+                        .pt_1()
+                        .text_size(px(theme.content.note.size))
+                        .line_height(px(note_line_h))
+                        .child(n)
+                }))
                 .into_any_element(),
         )
     }

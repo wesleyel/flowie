@@ -61,6 +61,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Fixed
 
+- **Desktop outline layout and typography**: renders zoomed page and journal titles with dedicated heading weight and click-to-edit date handling, aligns top bar, title, bullets, and backlinks to one horizontal axis, keeps inline code/link/tag chips height-proportioned across line-spacing presets, frames responsive images without blank caption gaps, aligns code/quote/numbered/query/backlink gutters and sidebar resize layering.
 - **Desktop controls and truncation**: adapts `on_accent` contrast when switching accent colors, keeps unchecked checkboxes and dark-mode off-state toggle thumbs clearly visible, borders high-contrast settings cards, enforces concentric inner radii and ellipsis truncation across menus, fields, and pickers, and unifies Chinese UI quotes.
 - **Zooming out**:
   - Jumping back across multiple levels via breadcrumbs or intermediate ancestors preserves earlier parent scroll positions.

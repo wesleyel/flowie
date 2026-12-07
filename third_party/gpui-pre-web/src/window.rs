@@ -292,8 +292,11 @@ impl WebWindow {
             let dpr = inner.browser_window.device_pixel_ratio();
             let dpr_f32 = dpr as f32;
 
+            let rect = entry.content_rect();
             let (physical_width, physical_height, logical_width, logical_height) =
-                if inner.has_device_pixel_support {
+                if inner.has_device_pixel_support
+                    && entry.device_pixel_content_box_size().length() > 0
+                {
                     let size: web_sys::ResizeObserverSize = entry
                         .device_pixel_content_box_size()
                         .get(0)
@@ -302,10 +305,22 @@ impl WebWindow {
                     let ph = size.block_size() as u32;
                     let lw = pw as f64 / dpr;
                     let lh = ph as f64 / dpr;
-                    (pw, ph, lw as f32, lh as f32)
+                    // Flowie patch: under CDP / DevTools device emulation (e.g. Playwright
+                    // `deviceScaleFactor`), Chromium reports host-display pixels in
+                    // `devicePixelContentBoxSize` while overriding `window.devicePixelRatio`,
+                    // halving the logical viewport and offsetting DOM pointer coordinates.
+                    // Fall back to `contentRect` when the derived CSS size diverges.
+                    if (lw - rect.width()).abs() > 2.0 || (lh - rect.height()).abs() > 2.0 {
+                        let lw = rect.width() as f32;
+                        let lh = rect.height() as f32;
+                        let pw = (lw as f64 * dpr).round() as u32;
+                        let ph = (lh as f64 * dpr).round() as u32;
+                        (pw, ph, lw, lh)
+                    } else {
+                        (pw, ph, lw as f32, lh as f32)
+                    }
                 } else {
                     // Safari fallback: use contentRect (always CSS px).
-                    let rect = entry.content_rect();
                     let lw = rect.width() as f32;
                     let lh = rect.height() as f32;
                     let pw = (lw as f64 * dpr).round() as u32;

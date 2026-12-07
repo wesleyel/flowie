@@ -1,6 +1,6 @@
 // The iOS app, generated with Tuist: `tuist generate` here (after scripts/apple/build-ios-ffi.sh,
 // which builds the Rust core it links). Simulator builds need no signing; device builds and
-// App Store archives (scripts/release/package-ios.sh) sign automatically with the team below.
+// App Store archives sign automatically with the team below.
 import ProjectDescription
 
 let project = Project(
@@ -9,7 +9,7 @@ let project = Project(
     settings: .settings(
         base: [
             // Like the desktop: the version is the workspace's in Cargo.toml and the build number
-            // the git commit count. scripts/release/package-ios.sh sets both when it archives; these are
+            // the git commit count. Archive scripts set both when packaging; these are
             // what Simulator builds show.
             "MARKETING_VERSION": "1.1.9",
             "CURRENT_PROJECT_VERSION": "1",
@@ -88,7 +88,7 @@ let project = Project(
             // The app's own strings in English and Simplified Chinese, the app icon
             // (`swift scripts/assets/make-icon.swift --ios …`), and the Mac app's privacy manifest:
             // no tracking, no data collected.
-            resources: ["Resources/**", "../../appstore/macos/PrivacyInfo.xcprivacy"],
+            resources: ["Resources/**", "../PrivacyInfo.xcprivacy"],
             // The outline lives in the App Group container, and syncs through iCloud's private
             // database (CloudKit, with pushes for changes). The Simulator needs nothing more;
             // device builds need the group registered on the App ID, and a profile with it, iCloud
@@ -130,7 +130,7 @@ let project = Project(
             ]),
             sources: ["Control/**", "Shared/**"],
             // App Review reads each extension's own privacy manifest.
-            resources: ["Resources/Localizable.xcstrings", "../../appstore/macos/PrivacyInfo.xcprivacy"],
+            resources: ["Resources/Localizable.xcstrings", "../PrivacyInfo.xcprivacy"],
             settings: .settings(base: ["SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) FLOWIE_CONTROL"])
         ),
         // The share extension: a sheet that leaves what was shared, text or a web page, in the App
@@ -156,7 +156,7 @@ let project = Project(
                 "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
             ]),
             sources: ["Share/**"],
-            resources: ["Resources/Localizable.xcstrings", "../../appstore/macos/PrivacyInfo.xcprivacy"],
+            resources: ["Resources/Localizable.xcstrings", "../PrivacyInfo.xcprivacy"],
             // The inbox is in the App Group container; device builds need the group on this
             // App ID too.
             entitlements: .dictionary([
@@ -164,8 +164,8 @@ let project = Project(
             ]),
             dependencies: [.package(product: "FlowieInbox")]
         ),
-        // Turns the iPad Simulator to landscape for the App Store screenshots
-        // (scripts/screenshots/ios.py): only XCTest can turn a Simulator. Not part of the app.
+        // Turns the iPad Simulator to landscape for screenshot automation:
+        // only XCTest can turn a Simulator. Not part of the app.
         .target(
             name: "ScreenshotTests", destinations: [.iPhone, .iPad], product: .uiTests,
             bundleId: "flowie.spokey.cn.ScreenshotTests", deploymentTargets: .iOS("26.0"),

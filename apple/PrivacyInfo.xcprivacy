@@ -3,8 +3,8 @@
 <!-- Privacy manifest: Flowie collects no data and does no tracking. It reads
      file timestamps of its own files, SQLite asks the file system about the database's
      volume (statfs / fstatfs) before writing, and it uses NSUserDefaults (via AppKit on the
-     Mac, directly on iOS). The iOS app and its two extensions (apple/FlowieApp/Project.swift)
-     ship this file too. -->
+     Mac, directly on iOS). The iOS app, its two extensions (apple/FlowieApp/Project.swift),
+     and the Mac App Store bundle ship this file. -->
 <plist version="1.0">
 <dict>
 	<key>NSPrivacyTracking</key>

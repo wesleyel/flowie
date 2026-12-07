@@ -1,1 +1,0 @@
-../../../macos/metadata/review_information/last_name.txt

@@ -55,18 +55,5 @@ bench-wiki zh='target/bench-data/public-wiki/wiki-zh.md' en='target/bench-data/p
     @if [ "{{zh}}" = "target/bench-data/public-wiki/wiki-zh.md" ] && [ "{{en}}" = "target/bench-data/public-wiki/wiki-en.md" ]; then python3 scripts/bench/fetch.py wikipedia; fi
     python3 scripts/bench/wikipedia.py "{{zh}}" "{{en}}" {{args}}
 
-screenshots-mac *args:
-    python3 scripts/screenshots/macos.py {{args}}
-
-screenshots-mac-frame:
-    python3 scripts/screenshots/macos_frame.py
-
-screenshots-ios *args:
-    python3 scripts/screenshots/ios.py {{args}}
-
-# Record the 1+6 showcase GIFs and MP4s (e.g. `just demo-gif --only hero --no-build`).
-demo-gif *args:
-    python3 scripts/screenshots/demo_gif.py {{args}}
-
 setup-wiki:
     sh scripts/setup-wiki.sh

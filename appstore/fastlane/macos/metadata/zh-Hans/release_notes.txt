@@ -1,1 +1,0 @@
-Flowie 登陆 Mac App Store。每个条目都能单独打开成一页，用日记记录每天的笔记；在「设置 → 同步」里打开 iCloud 同步，Mac、iPhone 和 iPad 上的大纲就能保持一致（需 macOS 14 或更高版本）。

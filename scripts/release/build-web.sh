@@ -38,8 +38,8 @@ fi
 mkdir -p web/public
 rm -f web/public/notices.txt
 if command -v cargo-about >/dev/null 2>&1; then
-    cargo about generate -c appstore/macos/about.toml -m crates/flowie-app/Cargo.toml \
-        appstore/macos/about.hbs -o web/public/notices.txt 2>/dev/null || rm -f web/public/notices.txt
+    cargo about generate -c scripts/release/about.toml -m crates/flowie-app/Cargo.toml \
+        scripts/release/about.hbs -o web/public/notices.txt 2>/dev/null || rm -f web/public/notices.txt
 fi
 if [ -f web/public/notices.txt ]; then
     {

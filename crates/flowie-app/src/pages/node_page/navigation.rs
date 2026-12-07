@@ -526,6 +526,7 @@ impl NodePage {
         self.zoom = id;
         if id != from {
             self.expanded_backlinks.clear();
+            self.expanded_backlink_texts.clear();
             self.search_expanded.clear();
         }
         self.set_edit_only(None, cx);

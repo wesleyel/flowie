@@ -13,6 +13,8 @@
   "outline": {
     "linked_from": "引用来源",
     "mirrored_in": "镜像位置",
+    "show_more": "展开全部",
+    "show_less": "收起",
     "reading_mode_badge": "阅读模式",
     "no_match": "没有匹配“{query}”的条目",
     "link_count": "引用来源 · {count}",

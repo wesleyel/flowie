@@ -2590,3 +2590,49 @@ fn capsule_selection_copy_two_stage_delete_alias_edit_and_unlink(cx: &mut TestAp
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn backlink_text_expansion_is_local_clears_on_zoom_and_invalidates_footer(cx: &mut TestAppContext) {
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (target, linker, other) = session.update(cx, |s, cx| {
+        let target = s.ws.tree.create_at(ROOT, 0, "资本主义经济危机");
+        let long_prefix =
+            "这是一段很长的辨析内容，用于验证页面底部反向链接可以多行完整换行并在超过四行时默认折叠、点击展开全部。".repeat(4);
+        let linker = s.ws.tree.create_at(ROOT, 1, &format!("{long_prefix} 见 [资本主义经济危机](flowie:{target})"));
+        let other = s.ws.tree.create_at(ROOT, 2, "Other");
+        s.commit_structure(None, None, None, false, false, cx);
+        (target, linker, other)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, target, Default::default(), cx));
+    let window = cx.add_window(|_, _| Root);
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        p.heights.edges.1 = Some(300.);
+        p.toggle_backlink_text_expanded(linker, cx);
+        assert!(p.expanded_backlink_texts.contains(&linker));
+        assert!(p.heights.edges.1.is_none());
+        p.toggle_backlink_text_expanded(linker, cx);
+        assert!(!p.expanded_backlink_texts.contains(&linker));
+        p.toggle_backlink_text_expanded(linker, cx);
+    });
+
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| p.open_zoom(other, false, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.expanded_backlink_texts.is_empty()));
+
+    // Trashing the backlink externally prunes expanded_backlink_texts during reconcile_with_tree.
+    page.update(cx, |p, cx| p.toggle_backlink_text_expanded(linker, cx));
+    assert!(page.read_with(cx, |p, _| p.expanded_backlink_texts.contains(&linker)));
+    session.update(cx, |s, cx| {
+        s.ws.tree.trash(linker);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(!p.expanded_backlink_texts.contains(&linker)));
+}

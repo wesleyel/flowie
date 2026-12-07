@@ -13,6 +13,8 @@
   "outline": {
     "linked_from": "Linked from",
     "mirrored_in": "Mirrored in",
+    "show_more": "Show more",
+    "show_less": "Show less",
     "reading_mode_badge": "Reading mode",
     "no_match": "No bullets match “{query}”",
     "link_count": "Linked from · {count}",

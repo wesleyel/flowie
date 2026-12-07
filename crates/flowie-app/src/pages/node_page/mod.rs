@@ -172,6 +172,7 @@ pub struct NodePage {
     pub capsule_menu: Option<capsule::CapsuleMenu>,
     pub alias_editor: Option<capsule::AliasEditor>,
     pub expanded_backlinks: HashSet<NodeId>,
+    pub expanded_backlink_texts: HashSet<NodeId>,
     pub kill_buffer: String,
     pub wheel: WheelScroll,
     pub heights: Heights,
@@ -262,6 +263,7 @@ impl NodePage {
                 this.capsule_menu = None;
                 this.alias_editor = None;
                 this.expanded_backlinks.clear();
+                this.expanded_backlink_texts.clear();
                 this.block = None;
                 this.set_edit_only(None, cx);
                 this.inline_cache.borrow_mut().clear();
@@ -334,6 +336,7 @@ impl NodePage {
             capsule_menu: None,
             alias_editor: None,
             expanded_backlinks: HashSet::new(),
+            expanded_backlink_texts: HashSet::new(),
             kill_buffer: String::new(),
             wheel: WheelScroll::default(),
             heights: Heights::default(),
@@ -503,6 +506,7 @@ impl NodePage {
         {
             let tree = &session.read(cx).ws.tree;
             self.expanded_backlinks.retain(|&id| tree.contains(id) && tree.has_children(tree.source(id)));
+            self.expanded_backlink_texts.retain(|&id| tree.contains(id));
         }
         out.zoom_gone
     }

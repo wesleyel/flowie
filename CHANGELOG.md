@@ -21,6 +21,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Changed
 
 - **Smart concept-stem link labels and display ellipsis**: `[[` link insertion extracts concise concept stems before `：` / `: ` / ` — ` or breaks at punctuation boundaries instead of cutting mid-word at 48 characters, while non-editing view visually caps long link pills at 28 characters with `…` (full text remains editable and visible on hover).
+- **Multi-line wrapped backlinks and wider breadcrumbs**: page-footer backlinks render rich formatting wrapped across multiple lines with a 4-line default clamp, a **Show more** / **Show less** toggle for long items, and hover preview cards; references popovers wrap across 3 lines; breadcrumbs use available horizontal width before truncating.
 - **Embedded `{{query …}}` performance**: caches live query results across redraws, folding, and unrelated typing so pages with embedded queries stay responsive in large outlines.
 
 ### Fixed

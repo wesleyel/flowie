@@ -1,19 +1,27 @@
-//! Shared backlinks grouping, link-centered single-line snippets, and rendering
-//! for both the page footer and the references popover.
+//! Shared backlinks grouping, multi-line rich footer rendering with collapse/hover,
+//! and link-centered snippets for the references popover.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use flowie_core::{markup, NodeId, Tree, ROOT};
+use flowie_core::{markup, BlockKind, NodeId, Tree, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, StyledText, TextRun, Window};
+use mathglyph::math;
+use scrollmap::wrap_lines;
 
 use crate::i18n::t;
+use crate::text::editor::PilledText;
+use crate::text::rich::{self, Click, Piece, MATH_SCALE};
+use crate::ui::styled::v_flex;
 use crate::ui::theme::{ActiveTheme, Theme};
 
+use super::popover::PopoverKind;
 use super::{NodePage, HEAD};
 
-pub(super) const FOOTER_SNIPPET_CHARS: usize = 90;
-pub(super) const POPOVER_SNIPPET_CHARS: usize = 56;
+pub(super) const POPOVER_SNIPPET_CHARS: usize = 180;
+const FOOTER_MAX_LINES: usize = 4;
+const BACKLINK_FONT_SIZE: f32 = 13.;
+const BACKLINK_LINE_H: f32 = 20.;
 const MAX_BACKLINK_DEPTH: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +147,22 @@ fn window_snippet(plain: String, span: Option<Range<usize>>, max_chars: usize) -
     Snippet { text, highlight }
 }
 
-/// Extract a centered single-line snippet for a backlink item.
+pub(crate) fn backlink_source_raw<'a>(raw_text: &'a str, raw_note: &'a str, target: Option<NodeId>) -> &'a str {
+    let raw_links_to = |raw: &str, want: NodeId| {
+        markup::parse(raw).into_iter().any(|run| match run.kind {
+            markup::Kind::Link { url } => url.strip_prefix("flowie:").and_then(|s| s.parse::<NodeId>().ok()) == Some(want),
+            _ => false,
+        })
+    };
+    if let Some(want) = target {
+        if !raw_links_to(raw_text, want) && !raw_note.is_empty() && raw_links_to(raw_note, want) {
+            return raw_note;
+        }
+    }
+    raw_text
+}
+
+/// Extract a centered snippet for a backlink item.
 /// Notes are hidden by default and only used if `raw_text` does not contain the link
 /// to `target` (i.e. when the backlink came solely from `node.note`).
 pub(crate) fn extract_snippet(raw_text: &str, raw_note: &str, target: Option<NodeId>, max_chars: usize) -> Snippet {
@@ -157,10 +180,24 @@ pub(crate) fn extract_snippet(raw_text: &str, raw_note: &str, target: Option<Nod
     window_snippet(plain, span, max_chars)
 }
 
+fn estimate_wrapped_lines(display_text: &str, avail_width: f32, font: &gpui::Font, window: &Window) -> usize {
+    if display_text.is_empty() {
+        return 1;
+    }
+    let system = window.text_system();
+    let font_id = system.resolve_font(font);
+    let mut glyphs: HashMap<char, f32> = HashMap::new();
+    wrap_lines(display_text, avail_width.max(120.), |ch| {
+        *glyphs
+            .entry(ch)
+            .or_insert_with(|| system.advance(font_id, px(BACKLINK_FONT_SIZE), ch).map_or(BACKLINK_FONT_SIZE * 0.5, |a| f32::from(a.width)))
+    })
+}
+
 fn render_snippet_text(snippet: Snippet, theme: Theme, window: &Window) -> AnyElement {
     let font = window.text_style().font();
     if snippet.text.is_empty() {
-        return div().flex_1().min_w_0().truncate().text_color(theme.colors.muted).child(t!("common.untitled")).into_any_element();
+        return div().flex_1().min_w_0().text_color(theme.colors.muted).child(t!("common.untitled")).into_any_element();
     }
     let base_color = theme.colors.text;
     let total_len = snippet.text.len();
@@ -199,7 +236,7 @@ fn render_snippet_text(snippet: Snippet, theme: Theme, window: &Window) -> AnyEl
         }
         _ => vec![TextRun { len: total_len, font, color: base_color, background_color: None, underline: None, strikethrough: None }],
     };
-    div().flex_1().min_w_0().truncate().child(StyledText::new(snippet.text).with_runs(runs)).into_any_element()
+    div().w_full().min_w_0().max_h(px(60.)).overflow_hidden().child(StyledText::new(snippet.text).with_runs(runs)).into_any_element()
 }
 
 #[derive(Clone, Copy)]
@@ -208,6 +245,7 @@ pub(super) struct BacklinkListOpts {
     pub mirror: bool,
     pub max_chars: usize,
     pub path_width: f32,
+    pub content_width: f32,
     pub popovers: bool,
     pub in_popover: bool,
 }
@@ -224,13 +262,123 @@ impl NodePage {
                 self.expanded_backlinks.insert(id);
             }
         }
+        self.invalidate_footer_height();
+        cx.notify();
+    }
+
+    /// Toggle multi-line text expansion for a long backlink item in the page footer.
+    pub fn toggle_backlink_text_expanded(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if !self.expanded_backlink_texts.remove(&id) && self.session.read(cx).ws.tree.contains(id) {
+            self.expanded_backlink_texts.insert(id);
+        }
+        self.invalidate_footer_height();
+        cx.notify();
+    }
+
+    fn invalidate_footer_height(&mut self) {
         self.heights.edges.1 = None;
         self.heights.bounds_stale = true;
         let footer_ix = self.display.len() + HEAD;
         if footer_ix < self.list.item_count() {
             self.list.remeasure_items(footer_ix..footer_ix + 1);
         }
-        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_footer_backlink_body(
+        &self,
+        raw: &str,
+        code: bool,
+        completed: bool,
+        target: Option<NodeId>,
+        avail_w: f32,
+        text_expanded: bool,
+        theme: Theme,
+        window: &Window,
+    ) -> (AnyElement, bool) {
+        if raw.trim().is_empty() {
+            return (div().w_full().min_w_0().text_color(theme.colors.muted).child(t!("common.untitled")).into_any_element(), false);
+        }
+        let mut font = window.text_style().font();
+        font.family = theme.fonts.content.into();
+        let color = if completed { theme.colors.muted } else { theme.colors.text };
+        let terms = self.highlight_terms.clone();
+        let style = rich::Style { theme: &theme, font: font.clone(), color, completed, highlights: &terms, code, overdue_before: None };
+        let (mut pieces, _) = rich::build_display(raw, &style);
+
+        let mut plain_measure = String::new();
+        for piece in &mut pieces {
+            match piece {
+                Piece::Text { text, clicks, pills, .. } => {
+                    plain_measure.push_str(text);
+                    if let Some(want) = target {
+                        for (click_range, click) in clicks.iter() {
+                            if matches!(click, Click::Node(n) if *n == want) {
+                                for pill in pills.iter_mut() {
+                                    if pill.disp_range.start < click_range.end
+                                        && click_range.start < pill.disp_range.end
+                                        && pill.bg != theme.colors.search_hit
+                                    {
+                                        pill.bg = theme.colors.link.opacity(0.18);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Piece::Math { source, display, .. } => {
+                    if *display {
+                        plain_measure.push('\n');
+                        plain_measure.push_str(source);
+                        plain_measure.push('\n');
+                    } else {
+                        plain_measure.push('$');
+                        plain_measure.push_str(source);
+                        plain_measure.push('$');
+                    }
+                }
+            }
+        }
+
+        let overflows = estimate_wrapped_lines(&plain_measure, avail_w, &font, window) > FOOTER_MAX_LINES;
+        let has_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
+        let body = if !has_math {
+            match pieces.into_iter().next() {
+                Some(Piece::Text { text, runs, pills, .. }) => {
+                    div().w_full().min_w_0().child(PilledText::new(text, runs, pills, theme.radius.sm))
+                }
+                _ => div().w_full().min_w_0().text_color(theme.colors.muted).child(t!("common.untitled")),
+            }
+        } else {
+            let mfs = BACKLINK_FONT_SIZE * MATH_SCALE;
+            let mut inline_children: Vec<AnyElement> = Vec::new();
+            for piece in pieces {
+                match piece {
+                    Piece::Text { text, runs, pills, .. } => {
+                        for tok in rich::tokens_preserving_pills(&text, &pills) {
+                            let s = text[tok.clone()].to_string();
+                            let r = rich::slice_runs(&runs, tok.clone());
+                            let p = rich::slice_pills(&pills, tok);
+                            inline_children
+                                .push(div().h(px(BACKLINK_LINE_H)).child(PilledText::new(s, r, p, theme.radius.sm)).into_any_element());
+                        }
+                    }
+                    Piece::Math { source, display, .. } => {
+                        let m = math(source, display).font_size(px(mfs)).color(color);
+                        if display {
+                            inline_children.push(div().w_full().flex().py_1().child(m).into_any_element());
+                        } else {
+                            inline_children.push(div().px(px(1.)).child(m).into_any_element());
+                        }
+                    }
+                }
+            }
+            div().w_full().min_w_0().flex().flex_wrap().items_end().children(inline_children)
+        };
+
+        let clamped =
+            if overflows && !text_expanded { body.max_h(px(FOOTER_MAX_LINES as f32 * BACKLINK_LINE_H)).overflow_hidden() } else { body };
+        (clamped.into_any_element(), overflows)
     }
 
     pub(super) fn render_backlink_groups(
@@ -268,12 +416,17 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (src_id, snippet, is_mirror, completed, has_kids, folded_kids, children) = {
+        let (src_id, source_raw, snippet, is_code, is_mirror, completed, has_kids, folded_kids, children) = {
             let s = self.session.read(cx);
             let node = s.ws.tree.node(id);
             let src_id = s.ws.tree.source(id);
             let src = s.ws.tree.node(src_id);
-            let snippet = extract_snippet(&src.text, &src.note, opts.target, opts.max_chars);
+            let source_raw = backlink_source_raw(&src.text, &src.note, opts.target).to_string();
+            let snippet = if opts.in_popover {
+                extract_snippet(&src.text, &src.note, opts.target, opts.max_chars)
+            } else {
+                Snippet { text: String::new(), highlight: None }
+            };
             let has_kids = s.ws.tree.has_children(src_id);
             let folded_kids = node.collapsed && has_kids;
             let children = if has_kids && depth < MAX_BACKLINK_DEPTH && self.expanded_backlinks.contains(&id) {
@@ -281,9 +434,20 @@ impl NodePage {
             } else {
                 Vec::new()
             };
-            (src_id, snippet, (depth == 0 && opts.mirror) || node.mirror != ROOT, src.completed, has_kids, folded_kids, children)
+            (
+                src_id,
+                source_raw,
+                snippet,
+                src.kind == BlockKind::Code,
+                (depth == 0 && opts.mirror) || node.mirror != ROOT,
+                src.completed,
+                has_kids,
+                folded_kids,
+                children,
+            )
         };
         let is_expanded = has_kids && self.expanded_backlinks.contains(&id);
+        let is_text_expanded = self.expanded_backlink_texts.contains(&id);
         let id_salt = id.as_usize().wrapping_mul(31).wrapping_add(depth).wrapping_add(if opts.mirror { 1_000 } else { 0 });
 
         let chevron_key = if opts.in_popover { "popover-ref-chevron" } else { "backlink-chevron" };
@@ -330,31 +494,62 @@ impl NodePage {
                 this.zoom_to(id, window, cx);
             }));
 
-        let snippet_el = render_snippet_text(snippet, theme, window);
-        let text_btn = div()
+        let (body_el, overflows) = if opts.in_popover {
+            (render_snippet_text(snippet, theme, window), false)
+        } else {
+            let avail_w = (opts.content_width - 2. * crate::pages::PAD_X - 52. - depth as f32 * 36.).max(120.);
+            self.render_footer_backlink_body(&source_raw, is_code, completed, opts.target, avail_w, is_text_expanded, theme, window)
+        };
+        let mut text_btn = div()
             .id((text_key, id_salt))
-            .flex_1()
+            .w_full()
             .min_w_0()
             .cursor_pointer()
-            .child(snippet_el)
+            .child(body_el)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.locate_node(id, window, cx)));
+        if opts.popovers {
+            text_btn = self.popover_anchor(text_btn, PopoverKind::Link(src_id), false, cx);
+        }
+
+        let mut text_col = v_flex().flex_1().min_w_0().items_start().child(text_btn);
+        if !opts.in_popover && overflows {
+            let label = if is_text_expanded { t!("outline.show_less") } else { t!("outline.show_more") };
+            text_col = text_col.child(
+                div()
+                    .id(("backlink-more", id_salt))
+                    .mt(px(2.))
+                    .px_1()
+                    .rounded_sm()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(theme.colors.link)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.colors.hover))
+                    .child(label)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_backlink_text_expanded(id, cx);
+                    })),
+            );
+        }
 
         let row = div()
             .id((row_key, id_salt))
             .flex()
-            .items_center()
+            .items_start()
             .gap(px(4.))
             .w_full()
             .px(px(4.))
             .py(px(3.))
             .rounded(theme.radius.sm)
-            .text_size(px(13.))
-            .line_height(px(20.))
+            .text_size(px(BACKLINK_FONT_SIZE))
+            .line_height(px(BACKLINK_LINE_H))
             .hover(|s| s.bg(theme.colors.hover))
             .child(chevron)
             .child(dot)
-            .child(text_btn);
+            .child(text_col);
 
         if children.is_empty() || !visited.insert(src_id) {
             return row.into_any_element();

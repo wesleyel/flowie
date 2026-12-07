@@ -72,7 +72,7 @@ impl NodePage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        const MAX: f32 = 180.;
+        const MAX: f32 = 260.;
         let home_icon = home_icon && levels.first() == Some(&ROOT);
         const SEP: f32 = 18.;
         const ELLIPSIS: f32 = 44.;
@@ -120,20 +120,19 @@ impl NodePage {
                 break;
             }
         }
-        let mut slots: Vec<(Option<NodeId>, String, f32, Option<Vec<NodeId>>)> = vec![(Some(ROOT), labels[0].clone(), MAX, None)];
+        let (home_max, tail_maxs) = if fits {
+            (widths[0] + 1., (tail..levels.len()).map(|ix| widths[ix] + 1.).collect())
+        } else {
+            distribute_crumb_max_widths(&widths, tail, width, SEP, ELLIPSIS, home_icon, icon_w, MAX)
+        };
+        let mut slots: Vec<(Option<NodeId>, String, f32, Option<Vec<NodeId>>)> =
+            vec![(Some(ROOT), labels[0].clone(), home_max, (!home_icon && widths[0] > home_max + 0.5).then(|| vec![levels[0]]))];
         if tail > 1 {
             slots.push((None, "…".into(), ELLIPSIS, Some(levels[1..tail].to_vec())));
         }
-        let last_max = (width - 58. - if tail > 1 { ELLIPSIS } else { 0. }).clamp(24., MAX);
-        for ix in tail..levels.len() {
-            let max = if fits {
-                widths[ix] + 1.
-            } else if ix + 1 == levels.len() && levels.len() > 1 {
-                last_max
-            } else {
-                MAX
-            };
-            let truncated = widths[ix] > max;
+        for (offset, ix) in (tail..levels.len()).enumerate() {
+            let max = tail_maxs[offset];
+            let truncated = widths[ix] > max + 0.5;
             slots.push((Some(levels[ix]), labels[ix].clone(), max, truncated.then(|| vec![levels[ix]])));
         }
         let count = slots.len();
@@ -538,5 +537,71 @@ impl NodePage {
                 }))
                 .into_any_element(),
         )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn distribute_crumb_max_widths(
+    widths: &[f32],
+    tail: usize,
+    avail_width: f32,
+    sep: f32,
+    ellipsis: f32,
+    home_icon: bool,
+    icon_w: f32,
+    max_cap: f32,
+) -> (f32, Vec<f32>) {
+    let mut home_max = if home_icon { icon_w } else { widths[0].min(max_cap) };
+    let tail_count = levels_tail_count(widths.len(), tail);
+    let sep_count = tail_count + usize::from(tail > 1);
+    let overhead = home_max + if tail > 1 { ellipsis } else { 0. } + sep_count as f32 * sep;
+    let tail_budget = (avail_width - overhead).max(24.);
+
+    let mut allocs: Vec<f32> = (tail..widths.len()).map(|ix| widths[ix].min(max_cap)).collect();
+    let sum: f32 = allocs.iter().sum();
+    if let Some(last) = allocs.last_mut() {
+        if sum > tail_budget {
+            *last = (*last - (sum - tail_budget)).max(48.);
+        }
+    }
+    let mut slack = (tail_budget - allocs.iter().sum::<f32>()).max(0.);
+    for (k, alloc) in allocs.iter_mut().enumerate().rev() {
+        if slack <= 0. {
+            break;
+        }
+        let need = (widths[tail + k] + 1. - *alloc).max(0.);
+        let add = need.min(slack);
+        *alloc += add;
+        slack -= add;
+    }
+    if !home_icon && slack > 0. {
+        let add = ((widths[0] + 1.) - home_max).max(0.).min(slack);
+        home_max += add;
+    }
+    (home_max, allocs)
+}
+
+fn levels_tail_count(len: usize, tail: usize) -> usize {
+    len.saturating_sub(tail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::distribute_crumb_max_widths;
+
+    #[test]
+    fn breadcrumb_slack_distributes_before_truncating_parent_segments() {
+        let widths = [44., 120., 80., 290., 76., 150.];
+        // Plenty of remaining space: 290px parent crumb fits unclipped alongside slack for home.
+        let (home_max, allocs) = distribute_crumb_max_widths(&widths, 3, 700., 18., 44., false, 26., 260.);
+        assert_eq!(home_max, 45.);
+        assert!(allocs[0] >= 290.9, "290px parent should use remaining slack rather than truncating at 180px: {allocs:?}");
+        assert!(allocs[1] >= 77.);
+        assert!(allocs[2] >= 151.);
+
+        // Tighter bar: home keeps 44px without overflow while slack still expands parent past 260px.
+        let (home_tight, tight_allocs) = distribute_crumb_max_widths(&widths, 3, 660., 18., 44., false, 26., 260.);
+        assert_eq!(home_tight, 44.);
+        assert!(tight_allocs[0] >= 272.);
     }
 }

@@ -222,6 +222,7 @@ impl NodePage {
                         mirror: false,
                         max_chars: POPOVER_SNIPPET_CHARS,
                         path_width: 384.,
+                        content_width: 400.,
                         popovers: false,
                         in_popover: true,
                     },
@@ -246,7 +247,7 @@ impl NodePage {
                             .px_2()
                             .py_1()
                             .hover_text_color(theme.colors.link)
-                            .child(label)
+                            .child(div().min_w_0().w_full().child(label))
                             .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(id, window, cx)))
                             .into_any_element()

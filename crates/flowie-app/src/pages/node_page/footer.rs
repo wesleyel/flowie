@@ -7,7 +7,7 @@ use crate::i18n::t;
 use crate::pages::PAD_X;
 use crate::ui::theme::ActiveTheme;
 
-use super::backlinks::{BacklinkListOpts, FOOTER_SNIPPET_CHARS};
+use super::backlinks::BacklinkListOpts;
 use super::popover::PopoverKind;
 use super::NodePage;
 
@@ -77,7 +77,8 @@ impl NodePage {
                 (ROOT, Vec::new(), Vec::new())
             }
         };
-        let path_w = self.content_width(window, cx) - 120.;
+        let col_w = self.content_width(window, cx);
+        let path_w = (col_w - 2. * PAD_X - 16.).max(160.);
         let mut section = Vec::new();
         for (mirror, title, ids) in [(false, t!("outline.linked_from"), links), (true, t!("outline.mirrored_in"), mirrors)] {
             if ids.is_empty() {
@@ -98,8 +99,9 @@ impl NodePage {
                 BacklinkListOpts {
                     target: (!mirror).then_some(target_src),
                     mirror,
-                    max_chars: FOOTER_SNIPPET_CHARS,
+                    max_chars: 0,
                     path_width: path_w,
+                    content_width: col_w,
                     popovers: true,
                     in_popover: false,
                 },

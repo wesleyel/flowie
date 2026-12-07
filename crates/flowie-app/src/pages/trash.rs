@@ -39,7 +39,29 @@ use gpui::Entity;
 fn trash_label(tree: &Tree, id: NodeId) -> String {
     let node = tree.node(id);
     let shown = (node.mirror != ROOT).then(|| tree.record(node.mirror)).flatten().unwrap_or(node);
-    markup::plain_text(&shown.text).chars().take(80).collect()
+    let plain = markup::plain_text(&shown.text);
+    // Keep up to 240 single-line chars so GPUI's `.truncate_line()` supplies the responsive `…`
+    // ellipsis at the column edge rather than hard-clipping mid-word at 80 characters.
+    let mut normalized = String::new();
+    let mut chars = 0usize;
+    let mut truncated = false;
+    for word in plain.split_whitespace() {
+        let wlen = word.chars().count();
+        let sep = usize::from(!normalized.is_empty());
+        if chars + sep + wlen > 240 {
+            truncated = true;
+            break;
+        }
+        if sep > 0 {
+            normalized.push(' ');
+        }
+        normalized.push_str(word);
+        chars += sep + wlen;
+    }
+    if truncated {
+        normalized.push('…');
+    }
+    normalized
 }
 
 impl TrashPage {

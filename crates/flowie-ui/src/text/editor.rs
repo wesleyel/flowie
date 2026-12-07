@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    fill, point, px, size, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point,
+    fill, point, px, size, App, Bounds, Corners, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point,
     SharedString, StyledText, TextLayout, TextRun, Window,
 };
 
@@ -203,8 +203,15 @@ pub fn paint_pills(layout: &TextLayout, pills: &[PillSpan], radius: Pixels, wind
                     let x0 = bounds.origin.x + line.unwrapped_layout.x_for_index(s - logical_start) - line_x0;
                     let x1 = bounds.origin.x + line.unwrapped_layout.x_for_index(e - logical_start) - line_x0;
                     if x1 > x0 {
-                        let quad = Bounds::new(point(x0 - px(2.), pill_y), size(x1 - x0 + px(4.), pill_h));
-                        window.paint_quad(fill(quad, pill.bg).corner_radii(radius));
+                        let left_cap = s > pill.disp_range.start || pill.cap_left;
+                        let right_cap = e < pill.disp_range.end || pill.cap_right;
+                        let bleed_l = if left_cap { px(2.) } else { px(0.) };
+                        let bleed_r = if right_cap { px(2.) } else { px(0.) };
+                        let rl = if left_cap { radius } else { px(0.) };
+                        let rr = if right_cap { radius } else { px(0.) };
+                        let quad = Bounds::new(point(x0 - bleed_l, pill_y), size(x1 - x0 + bleed_l + bleed_r, pill_h));
+                        let corners = Corners { top_left: rl, top_right: rr, bottom_right: rr, bottom_left: rl };
+                        window.paint_quad(fill(quad, pill.bg).corner_radii(corners));
                     }
                 }
             }

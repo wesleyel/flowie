@@ -253,7 +253,7 @@ impl NodePage {
                 ResolvedPiece::Text { text, runs, map, clicks, pills } => {
                     let map = std::rc::Rc::new(map);
                     let clicks = std::rc::Rc::new(clicks);
-                    for tok in rich::tokens(&text) {
+                    for tok in rich::tokens_preserving_pills(&text, &pills) {
                         let t_str = text[tok.clone()].to_string();
                         let start = tok.start;
                         let r = rich::slice_runs(&runs, tok.clone());

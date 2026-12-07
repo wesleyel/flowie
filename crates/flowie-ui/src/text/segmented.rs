@@ -144,7 +144,8 @@ fn build_pre_items(pieces: &[Piece], edit_map: &EditMap, font_size: Pixels, line
                 for (part_end, has_nl) in &mut iter {
                     let part = part_start..part_end;
                     if !part.is_empty() {
-                        for rel_tok in rich::tokens(&text[part.clone()]) {
+                        let part_pills = rich::slice_pills(pills, part.clone());
+                        for rel_tok in rich::tokens_preserving_pills(&text[part.clone()], &part_pills) {
                             let tok = (part.start + rel_tok.start)..(part.start + rel_tok.end);
                             let disp_range = (global_disp + tok.start)..(global_disp + tok.end);
                             let raw_map = slice_raw_map(map, &tok);
@@ -823,20 +824,34 @@ impl Element for SegmentedText {
         let pill_h = (seg.font_size * 1.34).round().min(lh - px(2.)).max(px(1.));
 
         // 1. Rounded pill underlays behind tags, mentions, dates, code spans, and internal links.
+        // Merge byte-contiguous slices of the same pill on each visual line before painting so
+        // adjacent tokens never double-blend across a 4px inner bleed overlap.
         for line in &seg.lines {
             let y = bounds.origin.y + line.y + line.text_y_offset;
             let pill_y = y + ((lh - pill_h) * 0.5).floor();
+            let mut merged: Vec<(usize, Pixels, Pixels, Hsla)> = Vec::new();
             for s in &line.segs {
-                if let LineSeg::Text { x, shaped, pills, .. } = s {
+                if let LineSeg::Text { x, shaped, disp_range, pills, .. } = s {
                     for pill in pills {
                         let x0 = bounds.origin.x + *x + shaped.x_for_index(pill.disp_range.start);
                         let x1 = bounds.origin.x + *x + shaped.x_for_index(pill.disp_range.end);
-                        if x1 > x0 {
-                            let quad = Bounds::new(point(x0 - px(2.), pill_y), size(x1 - x0 + px(4.), pill_h));
-                            window.paint_quad(fill(quad, pill.bg).corner_radii(self.pill_radius));
+                        if x1 <= x0 {
+                            continue;
+                        }
+                        let g_start = disp_range.start + pill.disp_range.start;
+                        let g_end = disp_range.start + pill.disp_range.end;
+                        if let Some(prev) = merged.iter_mut().rev().find(|(end, _, _, bg)| *end == g_start && *bg == pill.bg) {
+                            prev.0 = g_end;
+                            prev.2 = prev.2.max(x1);
+                        } else {
+                            merged.push((g_end, x0, x1, pill.bg));
                         }
                     }
                 }
+            }
+            for (_, x0, x1, bg) in merged {
+                let quad = Bounds::new(point(x0 - px(2.), pill_y), size(x1 - x0 + px(4.), pill_h));
+                window.paint_quad(fill(quad, bg).corner_radii(self.pill_radius));
             }
         }
 

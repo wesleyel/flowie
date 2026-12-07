@@ -26,6 +26,14 @@ pub enum Click {
 pub struct PillSpan {
     pub disp_range: Range<usize>,
     pub bg: Hsla,
+    pub cap_left: bool,
+    pub cap_right: bool,
+}
+
+impl PillSpan {
+    pub fn new(disp_range: Range<usize>, bg: Hsla) -> Self {
+        Self { disp_range, bg, cap_left: true, cap_right: true }
+    }
 }
 
 /// A piece of displayed content.
@@ -91,7 +99,7 @@ impl<'a> Builder<'a> {
         if let Some(prev) = self.pills.iter_mut().rev().find(|p| p.disp_range.end == range.start && p.bg == bg) {
             prev.disp_range.end = range.end;
         } else {
-            self.pills.push(PillSpan { disp_range: range, bg });
+            self.pills.push(PillSpan::new(range, bg));
         }
     }
 
@@ -723,14 +731,81 @@ pub fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
     out
 }
 
-/// Slice pill spans to a sub-range of their display text, rebasing offsets to `0`.
+/// Max byte length for keeping a multi-word or CJK `PillSpan` in a single unbroken token
+/// when interleaving text beside inline math; longer pills still split to allow soft wrapping.
+const ATOMIC_PILL_MAX_BYTES: usize = 64;
+
+/// Tokenize `text` like `tokens`, keeping `PillSpan` ranges up to 64 bytes unbroken so spaces or
+/// CJK characters inside links, tags, mentions, or inline code never split into overlapping quads.
+pub fn tokens_preserving_pills(text: &str, pills: &[PillSpan]) -> Vec<Range<usize>> {
+    if pills.is_empty() {
+        return tokens(text);
+    }
+    let mut atomic: Vec<Range<usize>> = pills
+        .iter()
+        .filter_map(|p| {
+            let s = p.disp_range.start.min(text.len());
+            let e = p.disp_range.end.min(text.len());
+            (s < e && e - s <= ATOMIC_PILL_MAX_BYTES && text.is_char_boundary(s) && text.is_char_boundary(e)).then_some(s..e)
+        })
+        .collect();
+    if atomic.is_empty() {
+        return tokens(text);
+    }
+    atomic.sort_unstable_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(atomic.len());
+    for r in atomic {
+        let mut push_range = Some(r);
+        if let Some(last) = merged.last_mut() {
+            let cur = push_range.take().unwrap();
+            if cur.start < last.end {
+                let end = last.end.max(cur.end);
+                if end - last.start <= ATOMIC_PILL_MAX_BYTES {
+                    last.end = end;
+                } else if last.end < cur.end {
+                    push_range = Some(last.end..cur.end);
+                }
+            } else {
+                push_range = Some(cur);
+            }
+        }
+        if let Some(span) = push_range {
+            merged.push(span);
+        }
+    }
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    for span in merged {
+        if pos < span.start {
+            for r in tokens(&text[pos..span.start]) {
+                out.push((pos + r.start)..(pos + r.end));
+            }
+        }
+        out.push(span.clone());
+        pos = span.end;
+    }
+    if pos < text.len() {
+        for r in tokens(&text[pos..]) {
+            out.push((pos + r.start)..(pos + r.end));
+        }
+    }
+    out
+}
+
+/// Slice pill spans to a sub-range of their display text, rebasing offsets to `0` and
+/// clearing inner caps when a multi-token pill is split across tokens.
 pub fn slice_pills(pills: &[PillSpan], range: Range<usize>) -> Vec<PillSpan> {
     pills
         .iter()
         .filter_map(|p| {
             let a = p.disp_range.start.max(range.start);
             let b = p.disp_range.end.min(range.end);
-            (a < b).then(|| PillSpan { disp_range: (a - range.start)..(b - range.start), bg: p.bg })
+            (a < b).then(|| PillSpan {
+                disp_range: (a - range.start)..(b - range.start),
+                bg: p.bg,
+                cap_left: p.cap_left && a == p.disp_range.start,
+                cap_right: p.cap_right && b == p.disp_range.end,
+            })
         })
         .collect()
 }
@@ -1017,11 +1092,11 @@ mod tests {
         assert_eq!(
             pills,
             vec![
-                PillSpan { disp_range: 4..14, bg: theme.colors.date_overdue_bg },
-                PillSpan { disp_range: 21..31, bg: theme.colors.date_bg },
-                PillSpan { disp_range: 38..48, bg: theme.colors.date_bg },
-                PillSpan { disp_range: 49..54, bg: theme.colors.tag_bg },
-                PillSpan { disp_range: 55..59, bg: theme.colors.tag_bg },
+                PillSpan::new(4..14, theme.colors.date_overdue_bg),
+                PillSpan::new(21..31, theme.colors.date_bg),
+                PillSpan::new(38..48, theme.colors.date_bg),
+                PillSpan::new(49..54, theme.colors.tag_bg),
+                PillSpan::new(55..59, theme.colors.tag_bg),
             ]
         );
         assert_eq!(runs[1].color, theme.colors.danger);
@@ -1034,16 +1109,16 @@ mod tests {
         let hit_style = Style { font: gpui::font(theme.fonts.content), highlights: &hit_terms, ..style };
         let edit = build_edit(raw, &(0..0), &hit_style);
         let Some(Piece::Text { runs: edit_runs, pills: edit_pills, .. }) = edit.pieces.first() else { panic!("expected text") };
-        assert_eq!(edit_pills[0], PillSpan { disp_range: 4..14, bg: theme.colors.search_hit });
-        assert_eq!(edit_pills[1], PillSpan { disp_range: 21..31, bg: theme.colors.date_bg });
+        assert_eq!(edit_pills[0], PillSpan::new(4..14, theme.colors.search_hit));
+        assert_eq!(edit_pills[1], PillSpan::new(21..31, theme.colors.date_bg));
         assert!(edit_runs.iter().all(|r| r.background_color.is_none()));
 
         let partial_terms = vec!["12-06".to_string()];
         let partial_style = Style { font: gpui::font(theme.fonts.content), highlights: &partial_terms, ..style };
         let partial_edit = build_edit(raw, &(0..0), &partial_style);
         let Some(Piece::Text { runs: p_runs, pills: p_pills, .. }) = partial_edit.pieces.first() else { panic!("expected text") };
-        assert_eq!(p_pills[0], PillSpan { disp_range: 4..14, bg: theme.colors.date_overdue_bg });
-        assert_eq!(p_pills[1], PillSpan { disp_range: 9..14, bg: theme.colors.search_hit });
+        assert_eq!(p_pills[0], PillSpan::new(4..14, theme.colors.date_overdue_bg));
+        assert_eq!(p_pills[1], PillSpan::new(9..14, theme.colors.search_hit));
         assert!(p_runs.iter().all(|r| r.background_color.is_none()));
 
         // Inline code and internal links also route their chip backgrounds through PillSpan.
@@ -1054,19 +1129,55 @@ mod tests {
         };
         assert_eq!(chip_text, "run cargo test on Spec");
         assert!(chip_runs.iter().all(|r| r.background_color.is_none()));
-        assert_eq!(
-            chip_pills,
-            vec![
-                PillSpan { disp_range: 4..14, bg: theme.colors.code_bg },
-                PillSpan { disp_range: 18..22, bg: theme.colors.link.opacity(0.10) },
-            ]
-        );
+        assert_eq!(chip_pills, vec![PillSpan::new(4..14, theme.colors.code_bg), PillSpan::new(18..22, theme.colors.link.opacity(0.10)),]);
 
         // Slicing pills to a token rebases offsets cleanly.
-        assert_eq!(
-            slice_pills(&pills, 48..60),
-            vec![PillSpan { disp_range: 1..6, bg: theme.colors.tag_bg }, PillSpan { disp_range: 7..11, bg: theme.colors.tag_bg },]
-        );
+        assert_eq!(slice_pills(&pills, 48..60), vec![PillSpan::new(1..6, theme.colors.tag_bg), PillSpan::new(7..11, theme.colors.tag_bg)]);
+    }
+
+    #[test]
+    fn math_line_preserves_spaced_and_cjk_pills_without_splitting() {
+        let theme = Theme::light();
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        let raw = format!("Retention $R = e^{{-t/S}}$ see [Reading List](flowie:{ID}) and `cargo test` #设计测试");
+        let (pieces, _) = build_display(&raw, &style);
+        assert!(pieces.iter().any(|p| matches!(p, Piece::Math { .. })));
+        let Some(Piece::Text { text, pills, .. }) = pieces.iter().rfind(|p| matches!(p, Piece::Text { .. })) else {
+            panic!("expected trailing text piece");
+        };
+        let toks: Vec<&str> = tokens_preserving_pills(text, pills).into_iter().map(|r| &text[r]).collect();
+        assert!(toks.contains(&"Reading List"), "spaced internal link stays a single token: {toks:?}");
+        assert!(toks.contains(&"cargo test"), "spaced inline code stays a single token: {toks:?}");
+        assert!(toks.contains(&"#设计测试"), "CJK tag stays a single token: {toks:?}");
+        for r in tokens_preserving_pills(text, pills) {
+            for p in slice_pills(pills, r) {
+                assert!(p.cap_left && p.cap_right);
+            }
+        }
+
+        // Edit mode preserves the same spaced link & code pills alongside folded math.
+        let edit = build_edit(&raw, &(0..0), &style);
+        let Some(Piece::Text { text: edit_text, pills: edit_pills, .. }) = edit.pieces.iter().rfind(|p| matches!(p, Piece::Text { .. }))
+        else {
+            panic!("expected trailing edit piece");
+        };
+        let edit_toks: Vec<&str> = tokens_preserving_pills(edit_text, edit_pills).into_iter().map(|r| &edit_text[r]).collect();
+        assert!(edit_toks.contains(&"Reading List"), "edit mode keeps spaced internal link whole: {edit_toks:?}");
+
+        // Over-long (>64 byte) pill splits cleanly with asymmetric outer caps only.
+        let long_pill = vec![PillSpan::new(0..70, theme.colors.tag_bg)];
+        let left = slice_pills(&long_pill, 0..35);
+        let right = slice_pills(&long_pill, 35..70);
+        assert!((left[0].cap_left, left[0].cap_right) == (true, false));
+        assert!((right[0].cap_left, right[0].cap_right) == (false, true));
     }
 
     #[test]

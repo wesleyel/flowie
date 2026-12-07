@@ -172,15 +172,16 @@ impl SettingsPage {
         let current = registry.find(current).filter(|e| e.dark == dark).map_or(default, |e| e.id);
         let entries: Vec<_> = registry.themes().iter().filter(|e| e.dark == dark).map(|e| (e.id, e.name, e.swatch, e.eye_care)).collect();
 
-        let card_w = px((148. * k).round());
+        let card_w = px((156. * k).round());
         let pad = (6. * k).round();
         let slot_prefix = if dark { "dark" } else { "light" };
 
         div().flex().flex_wrap().gap_3().children(entries.into_iter().map(|(id, name, swatch, eye_care)| {
             let active = id == current;
             let preview = v_flex()
+                .relative()
                 .w_full()
-                .h(px((52. * k).round()))
+                .h(px((56. * k).round()))
                 .rounded(theme.radius.md)
                 .overflow_hidden()
                 .bg(swatch.bg)
@@ -214,10 +215,24 @@ impl SettingsPage {
                                 .gap(px((5. * k).round()))
                                 .child(div().flex_none().size(px((4. * k).round())).rounded_full().bg(swatch.muted))
                                 .child(
-                                    div().flex_1().max_w(px((54. * k).round())).h(px((3.5 * k).round())).rounded_full().bg(swatch.muted),
+                                    div()
+                                        .flex_1()
+                                        .max_w(px(((if eye_care { 34. } else { 54. }) * k).round()))
+                                        .h(px((3.5 * k).round()))
+                                        .rounded_full()
+                                        .bg(swatch.muted),
                                 ),
                         ),
-                );
+                )
+                .when(eye_care, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px((4. * k).round()))
+                            .right(px((5. * k).round()))
+                            .child(Badge::new(t!("settings.appearance.eye_care")).color(swatch.accent)),
+                    )
+                });
 
             v_flex()
                 .id(SharedString::from(format!("theme-card-{slot_prefix}-{id}")))
@@ -231,20 +246,14 @@ impl SettingsPage {
                 })
                 .child(preview)
                 .child(
-                    h_flex()
+                    div()
                         .w_full()
-                        .gap_1()
+                        .truncate_line()
                         .px(px(2.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate_line()
-                                .text_size(theme.font_size.caption)
-                                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                .text_color(theme.colors.text)
-                                .child(name),
-                        )
-                        .when(eye_care, |d| d.child(Badge::new(t!("settings.appearance.eye_care")).color(theme.colors.green).flex_none())),
+                        .text_size(theme.font_size.caption)
+                        .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .text_color(theme.colors.text)
+                        .child(name),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let value = if id == default { String::new() } else { id.to_string() };

@@ -410,8 +410,10 @@ impl NodePage {
             return gpui::ListOffset { item_ix, offset_in_item: anchor.offset };
         }
         let row = anchor.nearby.iter().find_map(|&id| self.display_index(id)).or_else(|| {
-            let ix = anchor.index.min(self.rows.len().saturating_sub(1));
-            self.rows.get(ix).and_then(|row| self.display_index(row.id))
+            (!self.rows.is_empty()).then(|| {
+                let ix = anchor.index.min(self.rows.len() - 1);
+                self.row_to_display_index(ix)
+            })
         });
         gpui::ListOffset { item_ix: row.map_or(0, |ix| ix + HEAD), offset_in_item: px(0.) }
     }

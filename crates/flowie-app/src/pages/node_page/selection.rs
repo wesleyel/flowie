@@ -20,6 +20,7 @@ struct BlockRangeKey {
 pub(crate) struct BlockRangeCache {
     memo: Option<(BlockRangeKey, Option<RangeInclusive<usize>>, Option<RangeInclusive<usize>>)>,
     anchor_memo: Option<(u64, NodeId, Option<usize>)>,
+    head_memo: Option<(u64, NodeId, Option<usize>)>,
 }
 
 /// Everything `NodePage::targets` depends on.
@@ -320,16 +321,25 @@ impl NodePage {
     }
 
     pub(super) fn resolve_row_index_in(&self, id: NodeId, tree: &Tree) -> Option<usize> {
+        self.sync_scroll_top_row();
         if let Some(d_ix) = self.display_pos.fast_window_lookup(&self.display, id) {
             return Some(d_ix - self.leaving_indices.partition_point(|&leaving| leaving < d_ix));
         }
-        if let Some(r_ix) = super::display::find_live_row_in_search(&self.rows, tree, self.zoom, id) {
-            return Some(r_ix);
+        if self.display_pos.is_ready() {
+            return None;
         }
-        self.rows.iter().position(|r| r.id == id)
+        let exact_tree_order = self.query.is_empty()
+            && self.virtual_rows.is_empty()
+            && !self.zoom.is_virtual()
+            && !id.is_virtual()
+            && tree.get(self.zoom).is_none_or(|n| n.mirror == ROOT);
+        if exact_tree_order {
+            return super::display::find_live_row_in_search(&self.rows, tree, self.zoom, id);
+        }
+        self.row_index(id)
     }
 
-    fn row_to_display_index(&self, row_ix: usize) -> usize {
+    pub(super) fn row_to_display_index(&self, row_ix: usize) -> usize {
         if self.leaving_indices.is_empty() {
             return row_ix;
         }
@@ -369,7 +379,20 @@ impl NodePage {
                 }
             }
         };
-        let head_row = if b.head == b.anchor { anchor_row } else { self.resolve_row_index_in(b.head, tree) };
+        let head_row = if b.head == b.anchor {
+            anchor_row
+        } else {
+            let cached =
+                self.block_range_cache.borrow().head_memo.and_then(|(rg, hid, ix)| (rg == self.rows_gen && hid == b.head).then_some(ix));
+            match cached {
+                Some(ix) => ix,
+                None => {
+                    let ix = self.resolve_row_index_in(b.head, tree);
+                    self.block_range_cache.borrow_mut().head_memo = Some((self.rows_gen, b.head, ix));
+                    ix
+                }
+            }
+        };
         let (row_range, display_range) = match (anchor_row, head_row) {
             (Some(a), Some(h)) => {
                 let (lo, hi) = (a.min(h), a.max(h));

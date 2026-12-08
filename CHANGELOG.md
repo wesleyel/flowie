@@ -17,6 +17,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Drag-and-drop responsiveness on large expanded outlines**: dragging bullets on outlines with tens or hundreds of thousands of expanded rows (including immediately after a bulk expand while off-screen heights are still refining) now hit-tests only visible viewport rows and caps unindexed hint scans instead of scanning the full outline on every pointer move.
 - **Keyboard selection to note boundaries**: pressing `Shift+↑` on the first line of a note or `Shift+↓` on the last line of a note now extends the selection cleanly to the start or end of the note while keeping note editing isolated from multi-bullet block selection.
 - **Dropping or indenting bullets around mirrors**: moving or indenting a bullet under a mirror now places it into the mirror's source (unfolding both the mirror and its source instead of hiding the bullet), blocks direct or chained mirror-source cycles, and keeps outdented drops below virtual mirror children on the current page instead of jumping to the source's branch.
+- **Row-index lookup stability across edits on huge outlines**: single-bullet inserts, deletes, and animations on 250k+ expanded outlines now update a chunked block-offset display index incrementally instead of discarding the index and falling back to full-outline linear scans.
 
 ## [1.2.0] - 2026-12-08
 

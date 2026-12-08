@@ -20,8 +20,8 @@ cargo run -p flowie-app                         # dev run; FLOWIE_DB=/tmp/x.sqli
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked
 cargo test --workspace --locked
-cargo check -p flowie-core -p flowie-sync -p midrank -p mathglyph -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
-scripts/ci/check-crates.sh                      # standalone crates (midrank, mathglyph, scrollmap, treeloom) checks
+cargo check -p flowie-core -p flowie-sync -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
+scripts/ci/check-crates.sh                      # standalone crates (midrank, mathglyph, outlinemd, scrollmap, treeloom) checks
 scripts/ci/check-formats.sh                     # SQLite format snapshot & upsert checks
 scripts/release/release-notes.sh --check        # verify CHANGELOG.md and CHANGELOG.zh-CN.md match
 scripts/setup-wiki.sh                           # bootstrap local wiki/ clone (todo list), .to, excludes, and `to` CLI

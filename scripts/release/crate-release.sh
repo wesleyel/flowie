@@ -12,7 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-ALL_CRATES=(midrank mathglyph scrollmap treeloom)
+ALL_CRATES=(midrank mathglyph outlinemd scrollmap treeloom)
 
 usage() {
   cat >&2 <<'EOF'
@@ -27,7 +27,7 @@ Commands:
   tag <crate>                   Verify clean tree & checks, then create annotated <crate>-v<version> tag.
   publish <crate> [--dry-run]   Run cargo publish --locked -p <crate> [--dry-run].
 
-Crates: midrank mathglyph scrollmap treeloom
+Crates: midrank mathglyph outlinemd scrollmap treeloom
 EOF
 }
 

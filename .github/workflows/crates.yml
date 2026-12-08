@@ -5,6 +5,7 @@ on:
     tags:
       - 'midrank-v*'
       - 'mathglyph-v*'
+      - 'outlinemd-v*'
       - 'scrollmap-v*'
       - 'treeloom-v*'
   workflow_dispatch:
@@ -18,6 +19,7 @@ on:
           - all
           - midrank
           - mathglyph
+          - outlinemd
           - scrollmap
           - treeloom
       publish:
@@ -73,7 +75,7 @@ jobs:
             crate="${GITHUB_REF_NAME%%-v*}"
             version="${GITHUB_REF_NAME#*-v}"
             case "$crate" in
-              midrank|mathglyph|scrollmap|treeloom) ;;
+              midrank|mathglyph|outlinemd|scrollmap|treeloom) ;;
               *)
                 echo "Unexpected crate tag '$GITHUB_REF_NAME'" >&2
                 exit 1
@@ -97,7 +99,7 @@ jobs:
               echo "Publishing via workflow_dispatch requires selecting a single crate, not 'all'" >&2
               exit 1
             fi
-            echo "crates=midrank mathglyph scrollmap treeloom" >> "$GITHUB_OUTPUT"
+            echo "crates=midrank mathglyph outlinemd scrollmap treeloom" >> "$GITHUB_OUTPUT"
             echo "crate=" >> "$GITHUB_OUTPUT"
             echo "version=" >> "$GITHUB_OUTPUT"
           else

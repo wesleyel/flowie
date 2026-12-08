@@ -41,7 +41,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Fixed
 
-- **Multi-line paste and Markdown round-trips**: pasting multi-line text into quotes, paragraphs, notes, or `$…$` / `$$…$$` formulas (or pasting a standalone multi-line `$$…$$` equation) now stays in one block without downgrading quote or paragraph types, and Markdown export/import preserves multi-line display math, blockquotes, and `Shift-Enter` line breaks instead of moving continuation lines into notes.
+- **Multi-line paste and Markdown round-trips**: pasting multi-line text into quotes, paragraphs, notes, or `$…$` / `$$…$$` formulas (or pasting a left-aligned fenced multi-line `$$…$$` equation) now stays in one block without downgrading quote or paragraph types, and Markdown export/import preserves fenced multi-line display math, blockquotes, and `Shift-Enter` line breaks without letting unclosed or mid-line `$$` literals swallow sibling or child bullets.
 - **Command palette, Go to, and search keyboard isolation**: pressing `Enter` in the command palette, Go to (`⌘K`), page search, or package export no longer bubbles `Enter` to split the underlying bullet, and pressing `Esc` in Settings search now clears the filter first before closing Settings on a second press.
 - **Large-outline block selection and search stability**: selecting bullets (such as pressing `Esc`, `⌘A`, Shift-arrow, or recoloring) or filtering search results on pages with more than 4,096 visible rows no longer crashes with a re-entrant list borrow, and block selections reconcile cleanly when rows are filtered or hidden.
 - **Multi-line math error fallback**: unfocusing an incomplete or invalid multi-line `$$…$$` formula now renders the error source across lines instead of crashing.

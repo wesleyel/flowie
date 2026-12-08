@@ -162,7 +162,7 @@ impl NodePage {
                 let is_code = body_kind == Some(BlockKind::Code);
                 let is_note = matches!(target, Target::Note(_));
                 let in_math = inside_math_span(&cur_text, sel, is_code);
-                let single_math_block = is_single_display_math_block(&text);
+                let single_math_block = io::is_fenced_display_math_block(&text);
                 let prose_in_quote_or_para =
                     matches!(body_kind, Some(BlockKind::Quote | BlockKind::Paragraph)) && !is_structured_outline_text(&text);
                 if is_code || is_note || in_math || single_math_block || prose_in_quote_or_para {
@@ -307,11 +307,6 @@ pub(super) fn inside_math_span(raw: &str, sel: &std::ops::Range<usize>, is_code:
         i += c.len_utf8();
     }
     open_display || open_inline
-}
-
-fn is_single_display_math_block(text: &str) -> bool {
-    let t = text.trim();
-    t.len() >= 4 && t.starts_with("$$") && t.ends_with("$$") && !t[2..t.len() - 2].contains("$$")
 }
 
 fn is_structured_outline_text(text: &str) -> bool {

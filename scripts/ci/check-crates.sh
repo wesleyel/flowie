@@ -5,12 +5,12 @@
 # Usage:
 #   scripts/ci/check-crates.sh [--quick] [crate...]
 #
-# Defaults to: midrank mathglyph scrollmap treeloom.
+# Defaults to: midrank mathglyph outlinemd scrollmap treeloom.
 # With --quick, only manifest/file/package-list checks run (fast for CI lint).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-ALL_CRATES=(midrank mathglyph scrollmap treeloom)
+ALL_CRATES=(midrank mathglyph outlinemd scrollmap treeloom)
 QUICK=0
 CRATES=()
 
@@ -18,7 +18,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage: scripts/ci/check-crates.sh [--quick] [crate...]
 
-Crates: midrank mathglyph scrollmap treeloom
+Crates: midrank mathglyph outlinemd scrollmap treeloom
   --quick   Run manifest, required-file, and cargo package --list checks only.
 EOF
 }

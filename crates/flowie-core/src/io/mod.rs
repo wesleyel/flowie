@@ -1,50 +1,45 @@
 //! Import and export: indented text / Markdown and OPML (including
-//! Workflowy's OPML exports). Everything goes through `Item`, a detached
-//! subtree with optional Flowie OPML identity.
-
-mod opml;
-mod text;
+//! Workflowy's OPML exports), backed by [`outlinemd`]. Everything goes through
+//! [`Item`], a detached subtree with optional Flowie OPML identity.
 
 use std::collections::{HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
+use outlinemd::OpmlNamespace;
 
-use crate::markup::{rewrite_links, LinkEdit};
+use crate::markup::{plain_text_cow, rewrite_links, LinkEdit};
 use crate::tree::{BlockKind, Node, NodeId, Tree, ROOT};
 
-pub use opml::{parse_opml, to_opml};
-pub use text::{image_path, parse_text, to_markdown, to_plain_text};
+pub use outlinemd::{image_path, is_fenced_display_math_block};
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Item {
-    #[serde(skip)]
-    pub id: Option<NodeId>,
-    #[serde(skip)]
-    pub mirror_of: Option<NodeId>,
-    pub text: String,
-    #[serde(default)]
-    pub note: String,
-    #[serde(default)]
-    pub completed: bool,
-    #[serde(default)]
-    pub kind: BlockKind,
-    #[serde(default)]
-    pub collapsed: bool,
-    #[serde(default)]
-    pub children: Vec<Item>,
-    /// An image: its stored name, or (from Markdown) the path it was written with.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub image: String,
+pub type Item = outlinemd::Item<NodeId>;
+
+const OPML_NAMESPACE: &str = "https://github.com/wesleyel/flowie/ns/opml/1";
+
+fn parse_flowie_node_id(value: &str) -> Option<NodeId> {
+    value.parse::<NodeId>().ok().filter(|id| *id != ROOT && !id.is_virtual())
 }
 
-impl Item {
-    pub fn new(text: &str) -> Item {
-        Item { text: text.to_string(), ..Default::default() }
-    }
+const FLOWIE_OPML_NS: OpmlNamespace<'static, NodeId> =
+    OpmlNamespace { prefix: "flowie", uri: OPML_NAMESPACE, legacy_kind_attr: Some("_flowieKind"), parse_id: parse_flowie_node_id };
 
-    pub fn count(items: &[Item]) -> usize {
-        items.iter().map(|i| 1 + Item::count(&i.children)).sum()
-    }
+pub fn parse_text(text: &str) -> Vec<Item> {
+    outlinemd::parse_text(text)
+}
+
+pub fn to_markdown(items: &[Item]) -> String {
+    outlinemd::to_markdown(items)
+}
+
+pub fn to_plain_text(items: &[Item]) -> String {
+    outlinemd::to_plain_text_with(items, plain_text_cow)
+}
+
+pub fn to_opml(title: &str, items: &[Item]) -> String {
+    outlinemd::to_opml_with_namespace(title, items, Some(&FLOWIE_OPML_NS))
+}
+
+pub fn parse_opml(xml: &str) -> Vec<Item> {
+    outlinemd::parse_opml_with_namespace(xml, Some(&FLOWIE_OPML_NS))
 }
 
 impl Tree {

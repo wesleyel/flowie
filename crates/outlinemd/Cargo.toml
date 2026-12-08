@@ -1,0 +1,31 @@
+[package]
+name = "outlinemd"
+version = "0.1.0"
+authors = ["Wesley Yang"]
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish = true
+description = "Lossless Markdown, indented plain-text, and OPML 2.0 outline parser and serializer (extracted from https://github.com/wesleyel/flowie)"
+readme = "README.md"
+homepage = "https://flowie.org"
+repository = "https://github.com/wesleyel/flowie"
+keywords = ["markdown", "opml", "outline", "outliner", "parser"]
+categories = ["parser-implementations", "encoding", "text-processing"]
+
+[features]
+default = ["opml", "serde"]
+# OPML 2.0 import and export (including Workflowy HTML and custom XML extension namespaces).
+opml = ["dep:roxmltree"]
+# Derive `serde::Serialize` and `serde::Deserialize` on `BlockKind` and `Item`.
+serde = ["dep:serde"]
+
+[dependencies]
+roxmltree = { version = "0.21", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

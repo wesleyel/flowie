@@ -2853,6 +2853,22 @@ fn multiline_paste_preserves_quotes_paragraphs_and_display_math_while_lists_stil
     session.read_with(cx, |s, _| {
         assert_eq!(s.ws.tree.children(ROOT).len(), 6);
     });
+
+    // 6. Non-pure `$$...$$` containing `- ` list markers splits into parent + child bullets on paste.
+    let split_math_id = session.update(cx, |s, cx| {
+        let id = s.ws.tree.create_at(ROOT, 6, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(split_math_id), 0, window, cx);
+        p.paste_clipboard_item(&ClipboardItem::new_string("- $$var = 1\n  - sub 1\n  - sub 2$$".into()), cx);
+    });
+    session.read_with(cx, |s, _| {
+        let inserted = *s.ws.tree.children(ROOT).last().unwrap();
+        assert_eq!(s.ws.tree.node(inserted).text, "$$var = 1");
+        assert_eq!(s.ws.tree.children(inserted).len(), 2);
+    });
 }
 
 #[gpui::test]

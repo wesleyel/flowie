@@ -32,7 +32,7 @@ check-crates *args:
     bash scripts/ci/check-crates.sh {{args}}
 
 check-wasm:
-    cargo check --locked -p flowie-core -p flowie-sync -p midrank -p mathglyph -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
+    cargo check --locked -p flowie-core -p flowie-sync -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
     sh scripts/ci/wasm-check.sh
 
 check-apple:

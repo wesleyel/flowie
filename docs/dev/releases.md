@@ -29,7 +29,7 @@ The public website and bilingual documentation live in the companion website rep
 
 ## Crates.io libraries
 
-Four workspace crates (`midrank`, `mathglyph`, `scrollmap`, `treeloom`) are dual-licensed (`MIT OR Apache-2.0`) and released independently to crates.io on their own SemVer cadence:
+Five workspace crates (`midrank`, `mathglyph`, `outlinemd`, `scrollmap`, `treeloom`) are dual-licensed (`MIT OR Apache-2.0`) and released independently to crates.io on their own SemVer cadence:
 
 - **Maintainer CLI** (`scripts/release/crate-release.sh`):
   - `status`: show each crate's current version, latest `<crate>-v*` tag, and changed files since that tag.

@@ -1060,6 +1060,31 @@ fn multiline_display_math_quotes_and_hard_breaks_round_trip_through_markdown() {
 }
 
 #[test]
+fn non_fenced_double_dollars_never_swallow_sibling_or_child_bullets() {
+    let md = "\
+- Wikipedia
+  - Bob Costas
+    - Recurring guest role on the HBO series Arli$$.
+    - Another paragraph in Bob Costas.
+  - Perl References
+    - $foo = \\$bar; print $$foo;
+    - $$var = '1';
+    - }
+    - print $$var;
+  - $$var = 1
+    - child one
+    - child two$$
+";
+    let parsed = io::parse_text(md);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].children.len(), 3);
+    assert_eq!(parsed[0].children[0].children.len(), 2);
+    assert_eq!(parsed[0].children[1].children.len(), 4);
+    assert_eq!(parsed[0].children[2].text, "$$var = 1");
+    assert_eq!(parsed[0].children[2].children.len(), 2);
+}
+
+#[test]
 fn markdown_images_round_trip() {
     let name = format!("{}.png", "ab".repeat(32));
     let items = io::parse_text("- ![A *cat*](pics/cat.png)\n  - under it");

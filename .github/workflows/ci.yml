@@ -59,7 +59,7 @@ jobs:
         run: bash scripts/ci/check-formats.sh
       - name: Check standalone crates
         run: bash scripts/ci/check-crates.sh --quick
-      - run: cargo check --locked -p flowie-core -p flowie-sync -p midrank -p mathglyph -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
+      - run: cargo check --locked -p flowie-core -p flowie-sync -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
 
   web:
     name: Browser version
@@ -144,6 +144,6 @@ jobs:
       - uses: taiki-e/install-action@nextest
       # Test binaries run in parallel; standalone crate doctests and no-default-features run right after.
       - run: cargo nextest run --workspace --locked
-      - run: cargo nextest run --locked -p midrank -p mathglyph -p scrollmap -p treeloom --no-default-features
-      - run: cargo nextest run --locked -p midrank -p mathglyph -p scrollmap -p treeloom --all-features
-      - run: cargo test --doc --locked -p midrank -p mathglyph -p scrollmap -p treeloom --all-features
+      - run: cargo nextest run --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features
+      - run: cargo nextest run --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features
+      - run: cargo test --doc --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features

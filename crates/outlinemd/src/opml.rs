@@ -1,9 +1,23 @@
-//! OPML import and export, including Workflowy HTML and Flowie extensions.
+//! OPML 2.0 outline parsing and serialization, including Workflowy inline HTML and pluggable
+//! XML extension namespaces.
 
-use super::Item;
-use crate::{BlockKind, NodeId, ROOT};
+use std::fmt::Display;
 
-const OPML_NAMESPACE: &str = "https://github.com/wesleyel/flowie/ns/opml/1";
+use crate::{BlockKind, Item};
+
+/// Custom XML namespace configuration for preserving node identity, transclusion/mirror targets,
+/// block kinds, and fold state in OPML 2.0 documents.
+#[derive(Clone, Copy)]
+pub struct OpmlNamespace<'a, Id> {
+    /// XML namespace prefix written on `<opml>` (for example, `"outline"` or `"flowie"`).
+    pub prefix: &'a str,
+    /// XML namespace URI matched when reading and declared when writing.
+    pub uri: &'a str,
+    /// Optional legacy unprefixed attribute name for [`BlockKind`] (for example, `"_flowieKind"`).
+    pub legacy_kind_attr: Option<&'a str>,
+    /// Parse a serialized node ID attribute into `Id`.
+    pub parse_id: fn(&str) -> Option<Id>,
+}
 
 fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -23,43 +37,69 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-pub fn to_opml(title: &str, items: &[Item]) -> String {
-    fn walk(it: &Item, depth: usize, out: &mut String) {
+/// Serialize `items` as standard OPML 2.0 XML (`_note` and `_complete` attributes, no custom XML
+/// namespace).
+///
+/// Use [`to_opml_with_namespace`] to emit application-specific identity, mirror, fold, and block
+/// kind extension attributes.
+pub fn to_opml<Id: Display>(title: &str, items: &[Item<Id>]) -> String {
+    to_opml_with_namespace(title, items, None)
+}
+
+/// Serialize `items` as OPML 2.0 XML, optionally emitting attributes under a custom
+/// [`OpmlNamespace`].
+pub fn to_opml_with_namespace<Id: Display>(title: &str, items: &[Item<Id>], ns: Option<&OpmlNamespace<'_, Id>>) -> String {
+    fn walk<Id: Display>(it: &Item<Id>, depth: usize, ns: Option<&OpmlNamespace<'_, Id>>, out: &mut String) {
         let pad = "  ".repeat(depth + 2);
         out.push_str(&format!("{pad}<outline text=\"{}\"", xml_escape(&it.text)));
-        if let Some(id) = it.id {
-            out.push_str(&format!(" flowie:id=\"{id}\""));
-        }
-        if let Some(source) = it.mirror_of {
-            out.push_str(&format!(" flowie:mirrorOf=\"{source}\""));
-        }
-        if !it.note.is_empty() {
-            out.push_str(&format!(" flowie:note=\"{}\"", xml_escape(&it.note)));
-        }
-        if it.completed {
-            out.push_str(" flowie:complete=\"true\"");
-        }
-        if it.collapsed {
-            out.push_str(" flowie:collapsed=\"true\"");
-        }
-        if it.kind != BlockKind::Bullet {
-            out.push_str(&format!(" flowie:kind=\"{}\"", it.kind.name()));
+        if let Some(ns) = ns {
+            let p = ns.prefix;
+            if let Some(id) = &it.id {
+                out.push_str(&format!(" {p}:id=\"{id}\""));
+            }
+            if let Some(source) = &it.mirror_of {
+                out.push_str(&format!(" {p}:mirrorOf=\"{source}\""));
+            }
+            if !it.note.is_empty() {
+                out.push_str(&format!(" {p}:note=\"{}\"", xml_escape(&it.note)));
+            }
+            if it.completed {
+                out.push_str(&format!(" {p}:complete=\"true\""));
+            }
+            if it.collapsed {
+                out.push_str(&format!(" {p}:collapsed=\"true\""));
+            }
+            if it.kind != BlockKind::Bullet {
+                out.push_str(&format!(" {p}:kind=\"{}\"", it.kind.name()));
+            }
+        } else {
+            if !it.note.is_empty() {
+                out.push_str(&format!(" _note=\"{}\"", xml_escape(&it.note)));
+            }
+            if it.completed {
+                out.push_str(" _complete=\"true\"");
+            }
         }
         if it.children.is_empty() {
             out.push_str("/>\n");
         } else {
             out.push_str(">\n");
             for k in &it.children {
-                walk(k, depth + 1, out);
+                walk(k, depth + 1, ns, out);
             }
             out.push_str(&format!("{pad}</outline>\n"));
         }
     }
-    let mut out =
-        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\" xmlns:flowie=\"{OPML_NAMESPACE}\">\n  <head>\n");
+
+    let mut out = match ns {
+        Some(ns) => {
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\" xmlns:{}=\"{}\">\n  <head>\n", ns.prefix, ns.uri)
+        }
+        None => "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n".to_string(),
+    };
     out.push_str(&format!("    <title>{}</title>\n  </head>\n  <body>\n", xml_escape(title)));
     for it in items {
-        walk(it, 0, &mut out);
+        walk(it, 0, ns, &mut out);
     }
     out.push_str("  </body>\n</opml>\n");
     out
@@ -118,7 +158,7 @@ fn parse_attrs(tag: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Workflowy puts light HTML in OPML text; turn it into Flowie markup.
+/// Workflowy embeds light inline HTML inside OPML attributes; convert it to Markdown syntax.
 fn html_to_markup(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -151,7 +191,6 @@ fn html_to_markup(s: &str) -> String {
             }
             "br" => out.push(' '),
             "span" | "u" | "font" => {}
-            // Not markup we know: keep it literally.
             _ => out.push_str(&rest[lt..lt + gt + 1]),
         }
         rest = &rest[lt + gt + 1..];
@@ -160,21 +199,26 @@ fn html_to_markup(s: &str) -> String {
     out
 }
 
-pub fn parse_opml(xml: &str) -> Vec<Item> {
-    fn children(parent: roxmltree::Node<'_, '_>) -> Vec<Item> {
+/// Parse standard OPML XML (including Workflowy inline HTML, `_note`, and `_complete`) into a tree
+/// of [`Item`]s.
+pub fn parse_opml<Id>(xml: &str) -> Vec<Item<Id>> {
+    parse_opml_with_namespace(xml, None)
+}
+
+/// Parse OPML XML into a tree of [`Item`]s, reading optional identity, mirror, fold, note,
+/// completion, and block kind attributes from `ns` when declared on the document.
+pub fn parse_opml_with_namespace<Id>(xml: &str, ns: Option<&OpmlNamespace<'_, Id>>) -> Vec<Item<Id>> {
+    fn children<Id>(parent: roxmltree::Node<'_, '_>, ns: Option<&OpmlNamespace<'_, Id>>) -> Vec<Item<Id>> {
         parent
             .children()
             .filter(|node| node.has_tag_name("outline") && node.tag_name().namespace().is_none())
             .map(|node| {
-                let extension = |name| node.attribute((OPML_NAMESPACE, name));
-                let identity =
-                    |name| extension(name).and_then(|value| value.parse::<NodeId>().ok()).filter(|id| *id != ROOT && !id.is_virtual());
+                let extension = |name: &str| ns.and_then(|ns| node.attribute((ns.uri, name)));
+                let identity = |name: &str| ns.and_then(|ns| node.attribute((ns.uri, name)).and_then(ns.parse_id));
+                let has_ns = ns.is_some_and(|ns| node.namespaces().any(|n| n.uri() == ns.uri));
                 let raw = node.attribute("text").unwrap_or_default();
-                let text = if node.namespaces().any(|namespace| namespace.uri() == OPML_NAMESPACE) {
-                    raw.to_owned()
-                } else {
-                    html_to_markup(raw).replace('\n', " ")
-                };
+                let text = if has_ns { raw.to_owned() } else { html_to_markup(raw).replace('\n', " ") };
+                let legacy_kind = ns.and_then(|ns| ns.legacy_kind_attr).and_then(|attr| node.attribute(attr));
                 Item {
                     text,
                     id: identity("id"),
@@ -182,10 +226,10 @@ pub fn parse_opml(xml: &str) -> Vec<Item> {
                     note: extension("note")
                         .map(str::to_owned)
                         .unwrap_or_else(|| html_to_markup(node.attribute("_note").unwrap_or_default())),
-                    kind: extension("kind").or_else(|| node.attribute("_flowieKind")).and_then(BlockKind::from_name).unwrap_or_default(),
+                    kind: extension("kind").or(legacy_kind).and_then(BlockKind::from_name).unwrap_or_default(),
                     completed: extension("complete").or_else(|| node.attribute("_complete")) == Some("true"),
                     collapsed: extension("collapsed") == Some("true"),
-                    children: children(node),
+                    children: children(node, ns),
                     ..Item::default()
                 }
             })
@@ -195,8 +239,31 @@ pub fn parse_opml(xml: &str) -> Vec<Item> {
     let root = document.root_element();
     if root.tag_name().name() == "opml" {
         if let Some(body) = root.children().find(|node| node.has_tag_name("body") && node.tag_name().namespace().is_none()) {
-            return children(body);
+            return children(body, ns);
         }
     }
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_opml_and_workflowy_html_round_trip() {
+        let mut root = Item::<String>::new("Project & <Plan>");
+        root.note = "Line 1\nLine 2".into();
+        let mut child = Item::new("Done item");
+        child.completed = true;
+        root.children.push(child);
+
+        let xml = to_opml("Outline", std::slice::from_ref(&root));
+        assert_eq!(parse_opml::<String>(&xml), vec![root]);
+
+        let wf = r#"<opml><body><outline text="&lt;b&gt;Bold&lt;/b&gt; and &lt;a href=&quot;https://flowie.org&quot;&gt;link&lt;/a&gt;" _complete="true"><outline text="kid"/></outline></body></opml>"#;
+        let items: Vec<Item> = parse_opml(wf);
+        assert_eq!(items[0].text, "**Bold** and [link](https://flowie.org)");
+        assert!(items[0].completed);
+        assert_eq!(items[0].children[0].text, "kid");
+    }
 }

@@ -450,8 +450,11 @@ func checkRendering() throws {
     check(afterMathTag?.text == "#tag" && afterMathTag?.shown == 15..<19 && afterMathTag?.stored == (mathStored.utf16.count - 4)..<mathStored.utf16.count, "tag after math keeps exact UTF-16 shown/stored ranges")
     check(mathShown.storedOffset(4) == 4 && mathShown.storedOffset(5) == 15, "math attachment edges map to $...$ bounds")
     check(mathShown.storedOffset(10) == 20 && mathShown.storedOffset(11) == 22 && mathShown.storedOffset(14) == 25 && mathShown.storedOffset(15) == mathStored.utf16.count - 4, "storedOffset past math attachment stays exact")
-    let invalidMath = RenderedText(#"Broken $\sqrt{$ and #tag"#, renderMath: true)
-    check(!invalidMath.hasMathAttachment && invalidMath.piece(at: invalidMath.string.utf16.count - 4)?.text == "#tag", "incomplete LaTeX falls back to raw source")
+    let repairedMath = RenderedText(#"Broken $\sqrt{x$ and #tag"#, renderMath: true)
+    check(repairedMath.hasMathAttachment && repairedMath.piece(at: repairedMath.string.utf16.count - 4)?.text == "#tag", "incomplete LaTeX renders tolerantly in place")
+    let overNested = String(repeating: "{", count: 40) + "x" + String(repeating: "}", count: 40)
+    let fallbackMath = RenderedText("Broken $\(overNested)$ and #tag", renderMath: true)
+    check(!fallbackMath.hasMathAttachment && fallbackMath.piece(at: fallbackMath.string.utf16.count - 4)?.text == "#tag", "hard-limit LaTeX falls back to raw source")
 
     // Thumbnails: at most 64pt high, the pixel size at 2×, and a placeholder of the same size
     // when the size isn't known.
@@ -512,7 +515,11 @@ func checkExtendedBridge() throws {
     check(o.completeTags(sigil: "#", query: "ta", limit: 5).first?.tag == "#tag", "completeTags")
     let scene = layoutMath(source: #"\sqrt{x} + \sum_{i=1}^n i + \color{red}{y} + \text{中文}"#, display: true)
     check(scene != nil && !scene!.items.isEmpty, "layoutMath builds scene")
-    check(layoutMath(source: #"\sqrt{"#, display: false) == nil, "invalid math returns nil")
+    let repairedScene = layoutMath(source: #"\sqrt{x + \foo"#, display: false)
+    check(repairedScene != nil && !repairedScene!.items.isEmpty, "malformed math lays out tolerantly")
+    check(validateMath(source: #"\sqrt{"#, display: false) != nil, "validateMath remains strict")
+    let overNestedMath = String(repeating: "{", count: 40) + "x" + String(repeating: "}", count: 40)
+    check(layoutMath(source: overNestedMath, display: false) == nil, "hard-limit math returns nil")
 
     // Batch edits & `.flowie` package round-trip.
     let dups = try o.duplicateMany(ids: [a, b])

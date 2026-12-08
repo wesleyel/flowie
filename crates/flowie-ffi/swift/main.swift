@@ -97,7 +97,10 @@ let frac = layoutMath(source: #"\frac{a}{b} + \text{中文}"#, display: true)
 check(frac != nil && frac!.width > 0 && frac!.height > 0, "layoutMath valid")
 check(frac!.items.contains { if case .rule = $0 { return true }; return false }, "layoutMath emits fraction rule")
 check(frac!.items.contains { if case .text(_, _, _, let s, _, _, _) = $0 { return s == "中" }; return false }, "layoutMath CJK fallback")
-check(layoutMath(source: #"\frac{1"#, display: false) == nil, "layoutMath invalid returns nil")
+check(layoutMath(source: #"\frac{1"#, display: false) != nil, "layoutMath repairs incomplete LaTeX")
+check(validateMath(source: #"\frac{1"#, display: false) != nil, "validateMath still flags invalid LaTeX")
+let overNested = String(repeating: "{", count: 40) + "x" + String(repeating: "}", count: 40)
+check(layoutMath(source: overNested, display: false) == nil, "layoutMath hard limit returns nil")
 
 let numA = try again.create(parent: nil, index: 0, text: "Step A").focus!.id
 let numB = try again.createAfter(sibling: numA, text: "Step B").focus!.id

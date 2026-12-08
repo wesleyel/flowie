@@ -81,10 +81,13 @@ fn transform_cmds(commands: &[PathCommand], ox: f64, oy: f64, scale: f64) -> Vec
         .collect()
 }
 
-/// Parse and lay out LaTeX `source` (without `$` delimiters), returning `None` on invalid LaTeX.
+const MATH_ERROR_COLOR: &str = "#dc2626";
+
+/// Parse and lay out LaTeX `source` (without `$` delimiters), repairing incomplete or malformed
+/// fragments in red (`#dc2626`) and returning `None` only when hard parser resource limits fail.
 #[uniffi::export]
 pub fn layout_math(source: String, display: bool) -> Option<MathScene> {
-    let laid = mathglyph::layout(&source, display).ok()?;
+    let laid = mathglyph::layout_tolerant(&source, display, MATH_ERROR_COLOR).ok()?.layout;
     let mut items = Vec::with_capacity(laid.items().len());
     for item in laid.items() {
         match item {

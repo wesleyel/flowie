@@ -923,7 +923,14 @@ mod tests {
 
     #[test]
     fn layout_math_emits_paths_rules_colors_and_cjk_fallback_text() {
-        assert_eq!(layout_math(r"\frac{1".into(), false), None);
+        let repaired = layout_math(r"\frac{1}{2} + \foo".into(), false).expect("malformed formula renders tolerantly");
+        assert!(repaired.width > 0.0 && !repaired.items.is_empty());
+        assert!(repaired.items.iter().any(|i| matches!(
+            i,
+            MathDrawItem::Path { color, .. } | MathDrawItem::Text { color, .. } if !color.uses_foreground && color.r > 0.5
+        )));
+        let deep = format!("{}x{}", "{".repeat(40), "}".repeat(40));
+        assert_eq!(layout_math(deep, false), None);
         assert!(validate_math(r"\frac{1".into(), false).is_some());
         assert_eq!(validate_math(r"x^2".into(), false), None);
 

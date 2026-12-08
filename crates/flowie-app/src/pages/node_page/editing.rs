@@ -94,10 +94,40 @@ impl NodePage {
     /// [`Self::replace_edit_text`]; `line_break` keeps newlines in a bullet's text, where pasted
     /// newlines otherwise become spaces.
     pub(super) fn replace_edit_text_with(&mut self, range: Range<usize>, new: &str, mark: bool, line_break: bool, cx: &mut Context<Self>) {
+        self.replace_edit_text_opts(range, new, mark, line_break, false, None, cx);
+    }
+
+    /// Replace edited text as an isolated (non-coalescing) history step, optionally landing the
+    /// selection on `final_sel` before committing so redo restores the exact caret.
+    pub(super) fn replace_edit_text_sealed(
+        &mut self,
+        range: Range<usize>,
+        new: &str,
+        final_sel: Option<Range<usize>>,
+        line_break: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_edit_text_opts(range, new, false, line_break, true, final_sel, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn replace_edit_text_opts(
+        &mut self,
+        range: Range<usize>,
+        new: &str,
+        mark: bool,
+        line_break: bool,
+        seal: bool,
+        final_sel: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
         if self.reading_mode {
             return;
         }
         let Some(target) = self.edit.as_ref().map(|e| e.target) else { return };
+        if seal {
+            self.seal_history(cx);
+        }
         let before = self.caret();
         let old = self.edit_text(cx);
         let range = range.start.min(old.len())..range.end.min(old.len());
@@ -113,20 +143,59 @@ impl NodePage {
         let new = if allow_newline { new.replace("\r\n", "\n").replace('\r', "\n") } else { new.replace(['\n', '\r'], " ") };
         let text = format!("{}{}{}", &old[..range.start], new, &old[range.end..]);
         let caret = range.start + new.len();
+        let sel = match final_sel {
+            Some(sel) => {
+                let s = text.floor_char_boundary(sel.start.min(text.len()));
+                let e = text.floor_char_boundary(sel.end.min(text.len())).max(s);
+                s..e
+            }
+            None => caret..caret,
+        };
         if let Some(e) = self.edit.as_mut() {
-            e.sel = caret..caret;
+            e.sel = sel;
             e.reversed = false;
             e.marked = (mark && !new.is_empty()).then_some(range.start..caret);
         }
         match target {
             Target::Text(id) => {
-                let src = self.session.update(cx, |s, _| {
+                let (new_stem, new_full) = flowie_core::markup::default_link_labels_for_text(&text);
+                let src_pre = self.session.read(cx).ws.tree.source(id);
+                if self.pending_rename_base.as_ref().is_none_or(|(base_src, _, _)| *base_src != src_pre) {
+                    let (old_stem, old_full) = flowie_core::markup::default_link_labels_for_text(&old);
+                    if !old_stem.is_empty() || !old_full.is_empty() {
+                        self.pending_rename_base = Some((src_pre, old_stem, old_full));
+                    }
+                }
+                let rename_base = if !new_stem.is_empty() {
+                    self.pending_rename_base
+                        .as_ref()
+                        .filter(|(base_src, _, _)| *base_src == src_pre)
+                        .map(|(_, old_stem, old_full)| (old_stem.clone(), old_full.clone()))
+                } else {
+                    None
+                };
+                let (src, synced) = self.session.update(cx, |s, _| {
                     let src = s.ws.tree.source(id);
                     s.ws.tree.set_text(src, &text);
-                    src
+                    let synced = match &rename_base {
+                        Some((old_stem, old_full)) => {
+                            s.ws.tree.sync_default_link_labels(src, old_stem, old_full, &new_stem, &new_full)
+                        }
+                        None => Vec::new(),
+                    };
+                    (src, synced)
                 });
+                if !new_stem.is_empty() {
+                    self.pending_rename_base = Some((src, new_stem, new_full));
+                }
                 self.commit_typing(src, before, cx);
-                if !mark {
+                for synced_id in synced {
+                    self.heights.invalidate_row(synced_id);
+                }
+                if seal {
+                    self.seal_history(cx);
+                }
+                if !mark && !seal {
                     self.check_inline(&new, cx);
                 }
             }
@@ -137,6 +206,9 @@ impl NodePage {
                     src
                 });
                 self.commit_typing(src, before, cx);
+                if seal {
+                    self.seal_history(cx);
+                }
             }
         }
     }
@@ -151,7 +223,7 @@ impl NodePage {
             return;
         }
         if self.edit.as_ref().is_some_and(|e| e.target != target) {
-            self.session.update(cx, |s, _| s.ws.history.seal());
+            self.seal_history(cx);
         }
         let id = match target {
             Target::Text(id) | Target::Note(id) => Some(id),
@@ -186,6 +258,9 @@ impl NodePage {
         if prev != Some(target) {
             self.invalidate_query_row_if_needed(prev, cx);
             self.invalidate_query_row_if_needed(Some(target), cx);
+            self.seed_pending_rename(Some(target), cx);
+        } else if self.pending_rename_base.is_none() {
+            self.seed_pending_rename(Some(target), cx);
         }
         self.session.update(cx, |s, _| s.set_editing_node(id));
         if reveal {
@@ -645,7 +720,7 @@ impl NodePage {
             }
             Some(Target::Text(id)) => {
                 if id != self.zoom {
-                    self.session.update(cx, |s, _| s.ws.history.seal());
+                    self.seal_history(cx);
                     self.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
                 } else if !self.query.is_empty() {
                     self.set_query(String::new(), cx);

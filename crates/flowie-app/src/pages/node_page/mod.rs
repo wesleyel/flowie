@@ -154,6 +154,9 @@ pub struct NodePage {
     pub(crate) display_pos: display::DisplayPos,
     pub list: ListState,
     pub edit: Option<Edit>,
+    /// Last non-empty default `(stem, full)` link labels of the edited text source, so renaming a
+    /// target updates unaliased backlinks even across an empty intermediate edit (`⌘A` → `⌫`).
+    pending_rename_base: Option<(NodeId, String, String)>,
     pub block: Option<BlockSel>,
     pub mouse_block: bool,
     pub anims: Anims,
@@ -289,6 +292,7 @@ impl NodePage {
                 this.inline_query_pages.clear();
                 this.block = None;
                 this.set_edit_only(None, cx);
+                this.clear_pending_rename();
                 this.close_inline();
                 this.inline_cache.borrow_mut().clear();
                 this.inline_query_cache.borrow_mut().clear();
@@ -356,6 +360,7 @@ impl NodePage {
             display_pos: display::DisplayPos::default(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             edit: None,
+            pending_rename_base: None,
             block: None,
             mouse_block: false,
             anims: Anims::default(),
@@ -446,8 +451,34 @@ impl NodePage {
         if prev != next {
             self.invalidate_query_row_if_needed(prev, cx);
             self.invalidate_query_row_if_needed(next, cx);
+            self.seed_pending_rename(next, cx);
         }
         self.session.update(cx, |s, _| s.set_editing_node(node));
+    }
+
+    pub(super) fn seed_pending_rename(&mut self, target: Option<Target>, cx: &App) {
+        self.pending_rename_base = match target {
+            Some(Target::Text(id)) => {
+                let s = self.session.read(cx);
+                if s.ws.tree.contains(id) {
+                    let src = s.ws.tree.source(id);
+                    let (stem, full) = flowie_core::markup::default_link_labels_for_text(&s.ws.tree.content(id).text);
+                    (!stem.is_empty() || !full.is_empty()).then_some((src, stem, full))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+    }
+
+    pub(super) fn clear_pending_rename(&mut self) {
+        self.pending_rename_base = None;
+    }
+
+    pub(super) fn seal_history(&mut self, cx: &mut App) {
+        self.session.update(cx, |s, _| s.ws.history.seal());
+        self.clear_pending_rename();
     }
 
     pub(super) fn invalidate_query_row_if_needed(&mut self, target: Option<Target>, cx: &App) {
@@ -466,6 +497,7 @@ impl NodePage {
         self.block = block;
         if self.block.is_some() {
             self.edit = None;
+            self.clear_pending_rename();
             self.close_inline();
             self.session.update(cx, |s, _| s.set_editing_node(None));
         }
@@ -600,6 +632,7 @@ impl NodePage {
         if outcome.focus.is_some() && self.config.read(cx).config().agent_follow_edits {
             self.follow_edit();
         }
+        self.seed_pending_rename(self.edit_target(), cx);
         cx.notify();
     }
 
@@ -608,6 +641,7 @@ impl NodePage {
         let zoom_gone = self.reconcile_with_tree(cx);
         self.block = None;
         self.close_inline();
+        self.clear_pending_rename();
 
         if let Some(c) = caret {
             let zoom_target = {
@@ -693,6 +727,7 @@ impl NodePage {
             }
         }
 
+        self.seed_pending_rename(self.edit_target(), cx);
         self.follow_edit();
         cx.notify();
     }
@@ -872,7 +907,7 @@ impl Page for NodePage {
         self.alias_editor = None;
         self.close_inline();
         self.remember_scroll();
-        self.session.update(cx, |s, _| s.ws.history.seal());
+        self.seal_history(cx);
     }
 
     fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {

@@ -2586,7 +2586,7 @@ fn capsule_selection_copy_two_stage_delete_alias_edit_and_unlink(cx: &mut TestAp
                 p.open_alias_editor(cap, gpui::point(gpui::px(20.), gpui::px(20.)), window, cx);
                 let field = p.alias_editor.as_ref().unwrap().field.clone();
                 field.update(cx, |f, cx| f.set_text("经济[危机]简称", false, cx));
-                p.commit_alias_editor(false, window, cx);
+                p.commit_alias_editor(None, false, window, cx);
                 let renamed = format!("[经济危机简称](flowie:{target})");
                 assert!(p.edit_text(cx).contains(&renamed));
                 assert_eq!(p.edit.as_ref().unwrap().sel, internal_start..internal_start + renamed.len());

@@ -362,9 +362,10 @@ impl NodePage {
                 .with_text(initial_label)
                 .with_placeholder_fn(|| t!("capsule.alias_placeholder").into())
                 .with_width(280.)
-                .on_submit(move |_, window, cx| {
+                .on_submit(move |text, window, cx| {
+                    let entered = text.to_string();
                     let _ = entity_submit.update(cx, |this, cx| {
-                        this.commit_alias_editor(false, window, cx);
+                        this.commit_alias_editor(Some(entered), false, window, cx);
                     });
                 })
                 .on_escape(move |window, cx| {
@@ -374,8 +375,11 @@ impl NodePage {
                 })
                 .on_key_intercept(move |ev, window, cx| {
                     if ev.keystroke.modifiers.secondary(cx) && ev.keystroke.key == "enter" {
-                        let _ = entity_key.update(cx, |this, cx| {
-                            this.commit_alias_editor(true, window, cx);
+                        let weak = entity_key.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.commit_alias_editor(None, true, window, cx);
+                            });
                         });
                         return true;
                     }
@@ -396,9 +400,15 @@ impl NodePage {
         cx.notify();
     }
 
-    pub fn commit_alias_editor(&mut self, and_open: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn commit_alias_editor(
+        &mut self,
+        entered_override: Option<String>,
+        open_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ed) = self.alias_editor.take() else { return };
-        let entered = ed.field.read(cx).text().to_string();
+        let entered = entered_override.unwrap_or_else(|| ed.field.read(cx).text().to_string());
         let fallback_title = match &ed.capsule.kind {
             CapsuleKind::InternalLink { target, .. } => {
                 let s = self.session.read(cx);
@@ -407,11 +417,11 @@ impl NodePage {
             _ => None,
         };
         if let Some(replacement) = format_alias_replacement(&ed.capsule.kind, &entered, fallback_title.as_deref()) {
-            self.rewrite_capsule_range(&ed.capsule, &replacement, !and_open, window, cx);
+            self.rewrite_capsule_range(&ed.capsule, &replacement, !open_after, window, cx);
         } else {
             window.focus(&self.focus, cx);
         }
-        if and_open {
+        if open_after {
             self.activate_capsule(&ed.capsule, window, cx);
         }
         cx.notify();
@@ -558,7 +568,7 @@ impl NodePage {
         }
         let open_btn = Button::link("alias-open", t!("capsule.open")).control_size(ControlSize::Small).icon("corner-down-right").on_click(
             cx.listener(move |this, _, window, cx| {
-                this.commit_alias_editor(true, window, cx);
+                this.commit_alias_editor(None, true, window, cx);
             }),
         );
         right = right.child(open_btn);

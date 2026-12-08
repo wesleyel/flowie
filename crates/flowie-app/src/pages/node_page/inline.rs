@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flowie_core::{search::today, template::TemplateVars, Caret, NodeId, TemplateEntry, ROOT};
+use flowie_core::{search::today, template::TemplateVars, NodeId, TemplateEntry, ROOT};
 use flowie_doc::find::QuickFind;
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Task, Window};
 
@@ -655,11 +655,18 @@ impl NodePage {
             cx.notify();
             return false;
         };
+        let before = self.caret();
         let caret = self.edit.as_ref().map(|e| e.caret()).unwrap_or(i.start);
+        let edit_text = self.edit_text(cx);
+        let close_bytes = if i.kind == InlineKind::Link && caret <= edit_text.len() {
+            flowie_core::markup::link_trigger_close_bytes(&edit_text[caret..])
+        } else {
+            0
+        };
+        let replace_range = i.start..(caret + close_bytes).min(edit_text.len()).max(i.start);
         self.close_inline();
 
         if let InlineExec::InsertTemplate(template_id) = entry.exec {
-            let before = self.caret();
             let zoom = self.zoom;
             let vars = local_template_vars();
             let new_caret = self.session.update(cx, |s, _| {
@@ -689,71 +696,89 @@ impl NodePage {
             return true;
         }
 
-        let close_bytes =
-            if i.kind == InlineKind::Link { flowie_core::markup::link_trigger_close_bytes(&self.edit_text(cx)[caret..]) } else { 0 };
-        self.replace_edit_text(i.start..caret + close_bytes, "", false, cx);
-
         match entry.exec {
             InlineExec::InsertTemplate(_) => unreachable!(),
-            InlineExec::LinkNode(target) => self.insert_link_to(i.node, i.start, target, window, cx),
-            InlineExec::LinkNewPage(name) => self.link_to_new_page(i.node, i.start, &name, window, cx),
+            InlineExec::LinkNode(target) => self.insert_link_to_replacing(i.node, replace_range, target, window, cx),
+            InlineExec::LinkNewPage(name) => self.link_to_new_page_replacing(i.node, replace_range, &name, window, cx),
             InlineExec::InsertText(t_str) => {
-                if let Some(sel) = self.edit.as_ref().map(|e| e.sel.clone()) {
-                    self.replace_edit_text(sel, &t_str, false, cx);
-                }
+                self.replace_edit_text_sealed(replace_range, &t_str, None, false, cx);
             }
             InlineExec::ColorTyping(name) => {
-                if let Some(sel) = self.edit.as_ref().map(|e| e.sel.clone()) {
-                    let inner = self.edit_text(cx)[sel.clone()].to_string();
-                    let open = format!("{{{name}}}");
-                    self.replace_edit_text(sel.clone(), &format!("{open}{inner}{{/}}"), false, cx);
-                    if let Some(e) = self.edit.as_mut() {
-                        let s = sel.start + open.len();
-                        e.sel = s..s + inner.len();
-                    }
-                }
+                let open = format!("{{{name}}}");
+                let pos = replace_range.start + open.len();
+                self.replace_edit_text_sealed(replace_range, &format!("{open}{{/}}"), Some(pos..pos), false, cx);
             }
             InlineExec::Dispatch(target) => {
                 if let BindingTarget::Command { ref id, ref args } = target {
                     match id.as_str() {
                         "nav.today" => {
-                            if let Some(sel) = self.edit.as_ref().map(|e| e.sel.clone()) {
-                                self.replace_edit_text(sel, &format!("{} ", today()), false, cx);
-                            }
+                            self.replace_edit_text_sealed(replace_range, &format!("{} ", today()), None, false, cx);
                         }
-                        "format.link" => {
-                            cx.emit(PageEvent::OpenPalette(PaletteRequest::Link { editing_node: Some(i.node) }));
-                        }
-                        "outline.mirror" => cx.emit(PageEvent::OpenPalette(PaletteRequest::Mirror)),
-                        "outline.move_to" => cx.emit(PageEvent::OpenPalette(PaletteRequest::Move)),
-                        "nav.whats_new" => cx.emit(PageEvent::Navigate(crate::pages::PageRoute::WhatsNew)),
-                        "file.insert_image" => self.pick_and_insert_images(None, cx),
-                        "file.export_package" => cx.emit(PageEvent::OpenOverlay(OverlayRequest::ExportPackage)),
-                        "outline.manage_templates" => cx.emit(PageEvent::OpenOverlay(OverlayRequest::Templates(None))),
                         "format.wrap" => {
                             let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");
                             let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");
-                            if let Some(sel) = self.edit.as_ref().map(|e| e.sel.clone()) {
-                                let inner = self.edit_text(cx)[sel.clone()].to_string();
-                                self.replace_edit_text(sel.clone(), &format!("{open}{inner}{close}"), false, cx);
-                                if let Some(e) = self.edit.as_mut() {
-                                    let s = sel.start + open.len();
-                                    e.sel = s..s + inner.len();
-                                }
-                            }
+                            let pos = replace_range.start + open.len();
+                            self.replace_edit_text_sealed(replace_range, &format!("{open}{close}"), Some(pos..pos), false, cx);
                         }
                         "format.block_kind" => {
                             if let Some(kind) =
                                 args.get("kind").and_then(|v| v.as_str()).and_then(crate::commands::builtin::parse_block_kind)
                             {
-                                let before = Some(Caret::text(i.node, self.caret().map_or(0, |c| c.offset)));
-                                self.session.update(cx, |s, _| s.ws.tree.set_kind(i.node, kind));
+                                let start = self.session.update(cx, |s, _| {
+                                    let src = s.ws.tree.source(i.node);
+                                    let old = s.ws.tree.node(src).text.clone();
+                                    let start = old.floor_char_boundary(replace_range.start.min(old.len()));
+                                    let end = old.floor_char_boundary(replace_range.end.min(old.len())).max(start);
+                                    let next = format!("{}{}", &old[..start], &old[end..]);
+                                    s.ws.tree.set_text(src, &next);
+                                    s.ws.tree.set_kind(i.node, kind);
+                                    start
+                                });
+                                if let Some(e) = self.edit.as_mut() {
+                                    e.sel = start..start;
+                                    e.reversed = false;
+                                    e.marked = None;
+                                }
                                 self.commit_structure(before, false, cx);
+                            } else {
+                                self.replace_edit_text_sealed(replace_range, "", None, false, cx);
                             }
                         }
-                        _ => cx.emit(PageEvent::Dispatch(target)),
+                        "format.link" => {
+                            self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                            cx.emit(PageEvent::OpenPalette(PaletteRequest::Link { editing_node: Some(i.node) }));
+                        }
+                        "outline.mirror" => {
+                            self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                            cx.emit(PageEvent::OpenPalette(PaletteRequest::Mirror));
+                        }
+                        "outline.move_to" => {
+                            self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                            cx.emit(PageEvent::OpenPalette(PaletteRequest::Move));
+                        }
+                        "nav.whats_new" => {
+                            self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                            cx.emit(PageEvent::Navigate(crate::pages::PageRoute::WhatsNew));
+                        }
+                        "file.insert_image" => {
+                            self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                            self.pick_and_insert_images(None, cx);
+                        }
+                        "file.export_package" => {
+                            self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                            cx.emit(PageEvent::OpenOverlay(OverlayRequest::ExportPackage));
+                        }
+                        "outline.manage_templates" => {
+                            self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                            cx.emit(PageEvent::OpenOverlay(OverlayRequest::Templates(None)));
+                        }
+                        _ => {
+                            self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                            cx.emit(PageEvent::Dispatch(target));
+                        }
                     }
                 } else {
+                    self.replace_edit_text_sealed(replace_range, "", None, false, cx);
                     cx.emit(PageEvent::Dispatch(target));
                 }
             }
@@ -763,6 +788,25 @@ impl NodePage {
     }
 
     pub fn insert_link_to(&mut self, node: NodeId, at: usize, target: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let len = {
+            let s = self.session.read(cx);
+            if !s.ws.tree.contains(node) {
+                return;
+            }
+            s.ws.tree.content(node).text.len()
+        };
+        let at = at.min(len);
+        self.insert_link_to_replacing(node, at..at, target, window, cx);
+    }
+
+    fn insert_link_to_replacing(
+        &mut self,
+        node: NodeId,
+        replace: std::ops::Range<usize>,
+        target: NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let link = {
             let s = self.session.read(cx);
             if !s.ws.tree.contains(node) {
@@ -773,20 +817,55 @@ impl NodePage {
             let label = if extracted.is_empty() { raw_label.replace(['[', ']'], "") } else { extracted };
             format!("[{label}](flowie:{target})")
         };
-        let len = self.session.read(cx).ws.tree.node(node).text.len();
-        let at = at.min(len);
-        self.start_edit(Target::Text(node), at, window, cx);
-        self.replace_edit_text(at..at, &link, false, cx);
+        if self.edit_target() != Some(Target::Text(node)) {
+            self.start_edit(Target::Text(node), replace.start, window, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        self.replace_edit_text_sealed(replace, &link, None, false, cx);
     }
 
     pub fn link_to_new_page(&mut self, node: NodeId, at: usize, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (page, page_name) = self.session.update(cx, |s, _| {
+        self.link_to_new_page_replacing(node, at..at, name, window, cx);
+    }
+
+    fn link_to_new_page_replacing(
+        &mut self,
+        node: NodeId,
+        replace: std::ops::Range<usize>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.caret();
+        let in_note = matches!(self.edit_target(), Some(Target::Note(n)) if n == node);
+        let created = self.session.update(cx, |s, _| {
+            if !s.ws.tree.contains(node) {
+                return None;
+            }
             let n = s.ws.tree.children(ROOT).len();
-            let p = s.ws.tree.create_at(ROOT, n, name);
-            (p, s.node_label(p))
+            let page = s.ws.tree.create_at(ROOT, n, name);
+            let page_name = s.node_label(page);
+            let extracted = flowie_core::markup::default_link_label(&page_name);
+            let label = if extracted.is_empty() { page_name.replace(['[', ']'], "") } else { extracted };
+            let link = format!("[{label}](flowie:{page})");
+            let src = s.ws.tree.source(node);
+            let old = if in_note { s.ws.tree.node(src).note.clone() } else { s.ws.tree.node(src).text.clone() };
+            let start = old.floor_char_boundary(replace.start.min(old.len()));
+            let end = old.floor_char_boundary(replace.end.min(old.len())).max(start);
+            let next = format!("{}{link}{}", &old[..start], &old[end..]);
+            if in_note {
+                s.ws.tree.set_note(src, &next);
+            } else {
+                s.ws.tree.set_text(src, &next);
+            }
+            Some((page_name, start + link.len()))
         });
-        self.commit_structure(None, false, cx);
-        self.insert_link_to(node, at, page, window, cx);
+        let Some((page_name, new_caret)) = created else { return };
+        let target = if in_note { Target::Note(node) } else { Target::Text(node) };
+        self.set_edit_only(Some(super::Edit::new(target, new_caret)), cx);
+        window.focus(&self.focus, cx);
+        self.commit_structure(before, false, cx);
         cx.emit(PageEvent::Toast(t!("toast.page_created", name = page_name)));
     }
 

@@ -378,7 +378,6 @@ impl NodePage {
                         let warn_badge = self.render_math_warning_badge(
                             ("backlink-math-warn", src_id.as_usize() ^ raw_range.start),
                             Some(src_id),
-                            None,
                             source.clone(),
                             display,
                             diagnostics,

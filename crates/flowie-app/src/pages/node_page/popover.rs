@@ -18,20 +18,12 @@ use crate::ui::icons::icon;
 use crate::ui::theme::ActiveTheme;
 
 use super::backlinks::{BacklinkListOpts, POPOVER_SNIPPET_CHARS};
-use super::{NodePage, Target};
+use super::NodePage;
 
 const HOVER_OPEN: Duration = Duration::from_millis(280);
 const MATH_HOVER_OPEN: Duration = Duration::from_millis(140);
 const HOVER_CLOSE: Duration = Duration::from_millis(220);
 const LINK_PREVIEW_CHILDREN: usize = 5;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MathErrorTarget {
-    pub node: NodeId,
-    pub note: bool,
-    /// Byte offset in the bullet's raw text/note where inner formula `source` starts (after `$` or `$$`).
-    pub source_offset: usize,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PopoverKind {
@@ -41,7 +33,6 @@ pub enum PopoverKind {
     Import(NodeId),
     MathError {
         anchor_node: Option<NodeId>,
-        edit_jump: Option<MathErrorTarget>,
         source: SharedString,
         display: bool,
         diagnostics: Arc<[RepairDiagnostic]>,
@@ -334,7 +325,7 @@ impl NodePage {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_internal_link(id, window, cx)))
                     .into_any_element()]
             }
-            PopoverKind::MathError { anchor_node: _, edit_jump, source, display: _, diagnostics, hard_error } => {
+            PopoverKind::MathError { anchor_node: _, source, display: _, diagnostics, hard_error } => {
                 let is_hard = hard_error.is_some();
                 let tone = if is_hard { theme.colors.danger } else { theme.colors.orange };
                 let title = if is_hard {
@@ -342,9 +333,8 @@ impl NodePage {
                 } else {
                     t!("outline.math_warning_title", count = diagnostics.len())
                 };
-                let can_jump = edit_jump.is_some() && !self.reading_mode;
 
-                let mut header = div().px_2().py_1().flex().items_center().justify_between().gap_2().child(
+                let header = div().px_2().py_1().flex().items_center().justify_between().gap_2().child(
                     div()
                         .flex()
                         .items_center()
@@ -353,11 +343,6 @@ impl NodePage {
                         .child(icon("triangle-alert", 13.0 * theme.ui_scale, tone))
                         .child(div().text_size(theme.font_size.caption).text_color(theme.colors.text).child(title)),
                 );
-                if can_jump {
-                    header = header.child(
-                        div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(t!("outline.math_jump_to_source")),
-                    );
-                }
 
                 let mut out = vec![header.into_any_element()];
                 if let Some(err) = hard_error {
@@ -391,7 +376,7 @@ impl NodePage {
                             .into_any_element(),
                     );
                 } else {
-                    for (ix, diag) in diagnostics.iter().enumerate() {
+                    for diag in diagnostics.iter() {
                         let (line, col, before, highlighted, after) = format_diagnostic_excerpt(source, &diag.span);
                         let loc = format!("{} · {}", diag.code.code(), t!("outline.math_pos", line = line, col = col));
                         let msg = format!("ParseError: {}", diag.message);
@@ -440,23 +425,7 @@ impl NodePage {
                             .child(div().font_family(theme.fonts.mono).text_size(theme.font_size.caption).text_color(tone).child(msg))
                             .child(snippet);
 
-                        if can_jump {
-                            let jump = edit_jump.expect("checked above");
-                            let diag_span = diag.span.clone();
-                            out.push(
-                                HoverRow::new(("popover-math-diag", ix))
-                                    .px_2()
-                                    .py_1()
-                                    .child(item_body)
-                                    .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.jump_to_math_diagnostic(jump, &diag_span, window, cx);
-                                    }))
-                                    .into_any_element(),
-                            );
-                        } else {
-                            out.push(div().px_2().py_1().child(item_body).into_any_element());
-                        }
+                        out.push(div().px_2().py_1().child(item_body).into_any_element());
                     }
                 }
                 out
@@ -470,7 +439,6 @@ impl NodePage {
         &self,
         id_key: impl Into<gpui::ElementId>,
         anchor_node: Option<NodeId>,
-        edit_jump: Option<MathErrorTarget>,
         source: SharedString,
         display: bool,
         diagnostics: Arc<[RepairDiagnostic]>,
@@ -491,46 +459,11 @@ impl NodePage {
             ));
         if interactive_popover {
             let btn = btn.cursor_pointer().hover(move |s| s.bg(tone.opacity(0.14)));
-            let kind = PopoverKind::MathError { anchor_node, edit_jump, source, display, diagnostics, hard_error };
+            let kind = PopoverKind::MathError { anchor_node, source, display, diagnostics, hard_error };
             Some(self.popover_anchor(btn, kind, true, cx).into_any_element())
         } else {
             Some(btn.into_any_element())
         }
-    }
-
-    pub(super) fn jump_to_math_diagnostic(
-        &mut self,
-        jump: MathErrorTarget,
-        diag_span: &Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.popover.close();
-        if self.reading_mode {
-            cx.notify();
-            return;
-        }
-        let sel = {
-            let s = self.session.read(cx);
-            if !s.ws.tree.contains(jump.node) {
-                cx.notify();
-                return;
-            }
-            let content = s.ws.tree.content(jump.node);
-            let raw = if jump.note { &content.note } else { &content.text };
-            let start = raw.floor_char_boundary((jump.source_offset.saturating_add(diag_span.start)).min(raw.len()));
-            let end = raw.floor_char_boundary((jump.source_offset.saturating_add(diag_span.end)).min(raw.len()).max(start));
-            start..end
-        };
-        let target_field = if jump.note { Target::Note(jump.node) } else { Target::Text(jump.node) };
-        self.begin_edit(target_field, sel.start, false, cx);
-        if let Some(e) = self.edit.as_mut() {
-            e.sel = sel;
-            e.reversed = false;
-            e.marked = None;
-        }
-        window.focus(&self.focus, cx);
-        cx.notify();
     }
 
     fn finish_popover(&self, body: Vec<AnyElement>, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) -> AnyElement {

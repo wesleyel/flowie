@@ -3570,8 +3570,8 @@ fn zoom_clears_search_sticky_outdent_and_hide_completed_consistency(cx: &mut Tes
 }
 
 #[gpui::test]
-fn repaired_math_warning_popover_renders_jumps_to_source_and_closes_on_delete(cx: &mut TestAppContext) {
-    use super::popover::{MathErrorTarget, PopoverKind};
+fn repaired_math_warning_popover_renders_and_closes_on_delete(cx: &mut TestAppContext) {
+    use super::popover::PopoverKind;
     use crate::text::rich::{self, Piece, Style};
     use gpui::{px, size};
 
@@ -3587,7 +3587,7 @@ fn repaired_math_warning_popover_renders_jumps_to_source_and_closes_on_delete(cx
     cx.simulate_resize(size(px(900.), px(720.)));
     cx.run_until_parked();
 
-    let (source, raw_range, diagnostics) = {
+    let (source, diagnostics) = {
         let theme = crate::ui::theme::Theme::light();
         let style = Style {
             theme: &theme,
@@ -3602,7 +3602,7 @@ fn repaired_math_warning_popover_renders_jumps_to_source_and_closes_on_delete(cx
         pieces
             .into_iter()
             .find_map(|p| match p {
-                Piece::Math { source, raw_range, diagnostics, .. } => Some((source, raw_range, diagnostics)),
+                Piece::Math { source, diagnostics, .. } => Some((source, diagnostics)),
                 Piece::Text { .. } => None,
             })
             .expect("repaired math piece")
@@ -3610,11 +3610,7 @@ fn repaired_math_warning_popover_renders_jumps_to_source_and_closes_on_delete(cx
     assert!(!diagnostics.is_empty());
     assert!(diagnostics.iter().all(|d| !d.message.trim().is_empty()));
 
-    let source_offset = raw_range.start + 1;
-    let first_span = diagnostics[0].span.clone();
-    let jump = MathErrorTarget { node: bullet, note: false, source_offset };
-    let kind =
-        PopoverKind::MathError { anchor_node: Some(bullet), edit_jump: Some(jump), source, display: false, diagnostics, hard_error: None };
+    let kind = PopoverKind::MathError { anchor_node: Some(bullet), source, display: false, diagnostics, hard_error: None };
 
     page.update_in(cx, |p, window, cx| {
         p.popover.shot_open(kind.clone(), gpui::point(px(120.), px(120.)));
@@ -3624,20 +3620,6 @@ fn repaired_math_warning_popover_renders_jumps_to_source_and_closes_on_delete(cx
     });
     cx.run_until_parked();
 
-    page.update_in(cx, |p, window, cx| {
-        p.jump_to_math_diagnostic(jump, &first_span, window, cx);
-        assert!(!p.popover.any_open());
-        assert_eq!(p.editing_node(), Some(bullet));
-        let sel = p.edit.as_ref().expect("edit active").sel.clone();
-        assert!(sel.start >= source_offset && sel.end <= raw_range.end);
-    });
-    cx.run_until_parked();
-
-    page.update(cx, |p, cx| {
-        p.popover.shot_open(kind.clone(), gpui::point(px(120.), px(120.)));
-        assert!(p.popover.any_open());
-        cx.notify();
-    });
     session.update(cx, |s, cx| {
         s.ws.tree.trash(bullet);
         s.commit_structure(None, None, None, false, false, cx);

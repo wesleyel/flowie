@@ -305,8 +305,6 @@ struct Folding {
     tokens: Vec<Range<usize>>,
     /// Formulas the caret or selection touches (source, display), for the live preview strip.
     active_math: Vec<(String, bool)>,
-    /// Raw byte start offset (past `$`/`$$`) of each active math formula.
-    active_math_offsets: Vec<usize>,
 }
 
 impl Folding {
@@ -319,7 +317,6 @@ impl Folding {
             math_layouts: Vec::new(),
             tokens: Vec::new(),
             active_math: Vec::new(),
-            active_math_offsets: Vec::new(),
         };
         for span in spans {
             if span.kind == markup::SpanKind::Style {
@@ -341,7 +338,6 @@ impl Folding {
                 if active {
                     if !src.trim().is_empty() {
                         f.active_math.push((src.to_string(), *display));
-                        f.active_math_offsets.push(source.start);
                     }
                     continue;
                 }
@@ -654,8 +650,6 @@ pub struct EditView {
     /// Source and display mode of each formula the caret or selection touches, shown as a live
     /// preview under the row.
     pub preview: Vec<(String, bool)>,
-    /// Raw byte start offset (after `$` / `$$`) for each entry in `preview`.
-    pub preview_offsets: Vec<usize>,
 }
 
 /// Build the edit-mode view of `raw`, expanding only the markup (and formulas) the caret
@@ -665,7 +659,6 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
     let folding = Folding::new(raw, &parsed.spans, FoldMode::AtSelection(sel));
     let pieces = build_runs(raw, true, false, Some(sel), parsed.runs, &folding.hidden, &folding.math_layouts, style);
     let preview = folding.active_math.clone();
-    let preview_offsets = folding.active_math_offsets.clone();
     let map = if style.code { EditMap::new(raw, true) } else { EditMap::from_folding(raw, folding) };
     let shown_text_len: usize = pieces
         .iter()
@@ -675,7 +668,7 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
         })
         .sum();
     debug_assert_eq!(shown_text_len, map.display_len(), "edit text and its map disagree for {raw:?}");
-    EditView { pieces, map, preview, preview_offsets }
+    EditView { pieces, map, preview }
 }
 
 fn build_with(raw: &str, edit: bool, mode: FoldMode<'_>, style: &Style) -> Vec<Piece> {
@@ -1404,7 +1397,7 @@ mod tests {
     }
 
     #[test]
-    fn math_pieces_carry_repair_diagnostics_and_edit_preview_offsets() {
+    fn math_pieces_carry_repair_diagnostics_and_edit_preview() {
         let theme = Theme::light();
         let style = Style {
             theme: &theme,
@@ -1440,9 +1433,8 @@ mod tests {
         let raw = r"a $x^2$ b $$\frac{a}{b$$";
         let view = build_edit(raw, &(4..15), &style);
         assert_eq!(view.preview.len(), 2);
-        assert_eq!(view.preview_offsets, vec![3, 12]);
-        assert!(raw[view.preview_offsets[0]..].starts_with("x^2"));
-        assert!(raw[view.preview_offsets[1]..].starts_with(r"\frac{a}{b"));
+        assert_eq!(view.preview[0], ("x^2".to_string(), false));
+        assert_eq!(view.preview[1], (r"\frac{a}{b".to_string(), true));
     }
 
     #[test]

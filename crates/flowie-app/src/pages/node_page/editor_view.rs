@@ -17,7 +17,7 @@ use crate::text::rich::{self, Click, EditMap, Piece, PillSpan, Style, MATH_SCALE
 use crate::text::segmented::SegmentedText;
 use crate::ui::theme::ActiveTheme;
 
-use super::popover::{MathErrorTarget, PopoverKind};
+use super::popover::PopoverKind;
 use super::{NodePage, Target};
 
 impl NodePage {
@@ -103,7 +103,7 @@ impl NodePage {
         };
 
         if let Some(sel) = editing_sel {
-            let rich::EditView { mut pieces, map, preview, preview_offsets } = rich::build_edit(&raw, &sel, &style);
+            let rich::EditView { mut pieces, map, preview } = rich::build_edit(&raw, &sel, &style);
             if is_journal_date_title {
                 strip_journal_title_date_pill(&mut pieces, color, terms.is_empty(), theme.colors.search_hit);
             }
@@ -140,18 +140,16 @@ impl NodePage {
             let strip = (!preview.is_empty()).then(|| {
                 let items: Vec<AnyElement> = preview
                     .into_iter()
-                    .zip(preview_offsets)
                     .enumerate()
-                    .map(|(ix, ((src, display), src_offset))| {
+                    .map(|(ix, (src, display))| {
                         let (laid, diagnostics, hard_error) = match rich::layout_math_tolerant(&src, display) {
                             Ok(tol) => (Ok(tol.layout), tol.diagnostics, None),
                             Err(e) => (Err(e.clone()), std::sync::Arc::from([]), Some(gpui::SharedString::from(e))),
                         };
                         let math_src: gpui::SharedString = src.into();
                         let badge = self.render_math_warning_badge(
-                            ("preview-math-warn", id.as_usize() ^ (ix << 8) ^ src_offset),
+                            ("preview-math-warn", id.as_usize() ^ (ix << 8)),
                             Some(id),
-                            Some(MathErrorTarget { node: id, note, source_offset: src_offset }),
                             math_src.clone(),
                             display,
                             diagnostics,
@@ -385,12 +383,10 @@ impl NodePage {
                             Err(_) => extra_depth,
                         }
                     };
-                    let source_offset = raw_range.start + if display { 2 } else { 1 };
                     let hard_error = laid.as_ref().err().map(|e| gpui::SharedString::from(e.clone()));
                     let warn_badge = self.render_math_warning_badge(
                         (if note { "note-math-warn" } else { "row-math-warn" }, id.as_usize() ^ raw_range.start),
                         Some(id),
-                        Some(MathErrorTarget { node: id, note, source_offset }),
                         source.clone(),
                         display,
                         diagnostics,

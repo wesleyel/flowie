@@ -34,8 +34,28 @@ impl MoveTarget {
 
 #[derive(Clone)]
 pub struct DragNode {
+    pub session: gpui::EntityId,
     pub id: NodeId,
+    pub ids: Vec<NodeId>,
     pub label: String,
+    pub count: usize,
+}
+
+const EDGE_SCROLL_ZONE: f32 = 40.0;
+const EDGE_SCROLL_OUTER_BAND: f32 = 24.0;
+const EDGE_SCROLL_MIN_HEIGHT: f32 = 120.0;
+const EDGE_SCROLL_BASE_SPEED: f32 = 120.0;
+const EDGE_SCROLL_ACCEL_SPEED: f32 = 600.0;
+const EDGE_DROP_SNAP_BAND: f32 = 20.0;
+
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveDragState {
+    pub(crate) dragged: Vec<NodeId>,
+    pub(crate) last_pos: gpui::Point<Pixels>,
+    pub(crate) last_key: Option<(NodeId, u64, usize, bool, u16)>,
+    pub(crate) last_scroll_tick: Option<std::time::Instant>,
+    pub(crate) scroll_blocked: bool,
+    pub(crate) saw_active_drag: bool,
 }
 
 impl NodePage {
@@ -438,24 +458,230 @@ impl NodePage {
         cx.emit(PageEvent::Toast(t!("toast.duplicated", count = copies.len())));
     }
 
-    pub fn update_drop(&mut self, over: NodeId, bounds: Bounds<Pixels>, pos: gpui::Point<Pixels>, dragged: NodeId, cx: &mut Context<Self>) {
-        if self.reading_mode {
-            if self.drop.take().is_some() {
-                cx.notify();
+    pub fn make_drag_node(&self, id: NodeId, label: String, cx: &gpui::App) -> DragNode {
+        self.make_drag_node_with_selected(id, self.is_block_selected(id), label, cx)
+    }
+
+    pub(super) fn make_drag_node_with_selected(&self, id: NodeId, selected: bool, label: String, cx: &gpui::App) -> DragNode {
+        let session = self.session.entity_id();
+        let ids = if selected {
+            let roots = self.block_roots(cx).unwrap_or_default();
+            if roots.is_empty() {
+                vec![id]
+            } else {
+                roots
             }
+        } else {
+            vec![id]
+        };
+        let count = ids.len();
+        DragNode { session, id, ids, label, count }
+    }
+
+    pub(crate) fn clear_active_drag_state(&mut self, cx: &mut Context<Self>) {
+        self.drag_state = None;
+        if self.drop.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn drag_edge_scroll_velocity(&self) -> Option<f32> {
+        let state = self.drag_state.as_ref()?;
+        if self.reading_mode || !self.query.is_empty() || self.search_task.is_some() || self.rows.is_empty() || state.scroll_blocked {
+            return None;
+        }
+        let view = self.list.viewport_bounds();
+        if f32::from(view.size.height) <= EDGE_SCROLL_MIN_HEIGHT {
+            return None;
+        }
+        let pos = state.last_pos;
+        if pos.x < view.left() || pos.x > view.right() {
+            return None;
+        }
+        let top = f32::from(view.top());
+        let bottom = f32::from(view.bottom());
+        let y = f32::from(pos.y);
+        if y >= top - EDGE_SCROLL_OUTER_BAND && y < top + EDGE_SCROLL_ZONE {
+            let dist = (y - top).max(0.0);
+            let t = ((EDGE_SCROLL_ZONE - dist) / EDGE_SCROLL_ZONE).clamp(0.0, 1.0);
+            if t > 0.0 {
+                return Some(-(EDGE_SCROLL_BASE_SPEED + EDGE_SCROLL_ACCEL_SPEED * t * t));
+            }
+        }
+        if y <= bottom + EDGE_SCROLL_OUTER_BAND && y > bottom - EDGE_SCROLL_ZONE {
+            let dist = (bottom - y).max(0.0);
+            let t = ((EDGE_SCROLL_ZONE - dist) / EDGE_SCROLL_ZONE).clamp(0.0, 1.0);
+            if t > 0.0 {
+                return Some(EDGE_SCROLL_BASE_SPEED + EDGE_SCROLL_ACCEL_SPEED * t * t);
+            }
+        }
+        None
+    }
+
+    pub(super) fn is_drag_auto_scrolling(&self, cx: &gpui::App) -> bool {
+        cx.has_active_drag() && self.drag_edge_scroll_velocity().is_some()
+    }
+
+    pub(super) fn step_drag_auto_scroll(&mut self, window: &Window, cx: &gpui::App) -> bool {
+        let Some(vel) = self.drag_edge_scroll_velocity() else {
+            if let Some(state) = self.drag_state.as_mut() {
+                state.last_scroll_tick = None;
+            }
+            return false;
+        };
+        let now = std::time::Instant::now();
+        let dt = self
+            .drag_state
+            .as_ref()
+            .and_then(|s| s.last_scroll_tick)
+            .map_or(1.0 / 60.0, |prev| now.duration_since(prev).as_secs_f32().clamp(1.0 / 240.0, 0.05));
+        if let Some(state) = self.drag_state.as_mut() {
+            state.last_scroll_tick = Some(now);
+        }
+        let delta = gpui::px(vel * dt);
+        let before = self.list.logical_scroll_top();
+        let can_continue = self.scroll_by_pixels(delta, window, cx);
+        let after = self.list.logical_scroll_top();
+        let moved = after != before;
+        if !moved && !can_continue {
+            if let Some(state) = self.drag_state.as_mut() {
+                state.scroll_blocked = true;
+            }
+        }
+        moved
+    }
+
+    pub fn update_drop_for_drag(&mut self, drag: &DragNode, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        if drag.session != self.session.entity_id() {
+            self.clear_active_drag_state(cx);
             return;
         }
-        let Some(ix) = self.row_index(over) else { return };
-        let below_half = pos.y > bounds.center().y;
-        let gap = if below_half { ix + 1 } else { ix };
+        self.update_drop_at_point(pos, &drag.ids, cx);
+    }
+
+    pub fn update_drop_at_point(&mut self, pos: gpui::Point<Pixels>, dragged: &[NodeId], cx: &mut Context<Self>) {
+        let changed = self.sync_drop_at_point(pos, dragged, cx);
+        let needs_scroll_wake =
+            self.drag_edge_scroll_velocity().is_some() && self.drag_state.as_ref().is_some_and(|s| s.last_scroll_tick.is_none());
+        if changed || needs_scroll_wake {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn sync_drop_at_point(&mut self, pos: gpui::Point<Pixels>, dragged: &[NodeId], cx: &gpui::App) -> bool {
+        if self.reading_mode || !self.query.is_empty() || self.search_task.is_some() || self.rows.is_empty() || dragged.is_empty() {
+            self.drag_state = None;
+            return self.drop.take().is_some();
+        }
+        let view = self.list.viewport_bounds();
+        let active_drag = cx.has_active_drag();
+        let state = self.drag_state.get_or_insert_with(|| ActiveDragState {
+            dragged: dragged.to_vec(),
+            last_pos: pos,
+            last_key: None,
+            last_scroll_tick: None,
+            scroll_blocked: false,
+            saw_active_drag: active_drag,
+        });
+        state.saw_active_drag |= active_drag;
+        if state.dragged != dragged {
+            state.dragged = dragged.to_vec();
+            state.last_key = None;
+            state.scroll_blocked = false;
+        }
+        if state.last_pos != pos {
+            state.last_pos = pos;
+            state.scroll_blocked = false;
+        }
+        if self.drag_edge_scroll_velocity().is_none() {
+            if let Some(state) = self.drag_state.as_mut() {
+                state.last_scroll_tick = None;
+            }
+        }
+        if !view.contains(&pos) {
+            if let Some(state) = self.drag_state.as_mut() {
+                state.last_key = None;
+            }
+            return self.drop.take().is_some();
+        }
+
+        let list_w = f32::from(view.size.width);
+        let max_w = self.config.read(cx).config().content_width.max_px();
+        let col_left = match max_w {
+            Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
+            _ => f32::from(view.left()),
+        };
+        let want = ((f32::from(pos.x) - col_left - PAD_X) / INDENT).floor().max(0.0) as u16;
+
+        let start_ix = self.list.logical_scroll_top().item_ix.max(super::HEAD);
+        let row_end = (super::HEAD + self.display.len()).min(self.list.item_count());
+        let mut leaving_cur = self.leaving_indices.partition_point(|&l| l < start_ix - super::HEAD);
+        let mut first_live: Option<(usize, Bounds<Pixels>)> = None;
+        let mut last_live: Option<(usize, Bounds<Pixels>)> = None;
+        let mut hit: Option<(usize, bool)> = None;
+
+        for ix in start_ix..row_end {
+            let d_ix = ix - super::HEAD;
+            while leaving_cur < self.leaving_indices.len() && self.leaving_indices[leaving_cur] < d_ix {
+                leaving_cur += 1;
+            }
+            if leaving_cur < self.leaving_indices.len() && self.leaving_indices[leaving_cur] == d_ix {
+                leaving_cur += 1;
+                continue;
+            }
+            let Some(bounds) = self.list.bounds_for_item(ix) else { break };
+            if bounds.top() >= view.bottom() {
+                break;
+            }
+            let row_ix = d_ix - leaving_cur;
+            if first_live.is_none() {
+                first_live = Some((row_ix, bounds));
+            }
+            last_live = Some((row_ix, bounds));
+            if pos.y >= bounds.top() && pos.y <= bounds.bottom() {
+                hit = Some((row_ix, pos.y > bounds.center().y));
+                break;
+            }
+        }
+
+        if hit.is_none() {
+            if let Some((0, fb)) = first_live {
+                if pos.y < fb.top() && pos.y >= fb.top() - gpui::px(EDGE_DROP_SNAP_BAND) {
+                    hit = Some((0, false));
+                }
+            }
+        }
+        if hit.is_none() {
+            if let Some((last_row_ix, lb)) = last_live {
+                if last_row_ix + 1 == self.rows.len() && pos.y > lb.bottom() && pos.y <= lb.bottom() + gpui::px(EDGE_DROP_SNAP_BAND) {
+                    hit = Some((last_row_ix, true));
+                }
+            }
+        }
+
+        let Some((row_ix, below_half)) = hit else {
+            if let Some(state) = self.drag_state.as_mut() {
+                state.last_key = None;
+            }
+            return self.drop.take().is_some();
+        };
+
+        let key = (self.zoom, self.rows_gen, row_ix, below_half, want);
+        if self.drag_state.as_ref().is_some_and(|s| s.last_key == Some(key)) {
+            return false;
+        }
+        if let Some(state) = self.drag_state.as_mut() {
+            state.last_key = Some(key);
+        }
+
+        let gap = if below_half { row_ix + 1 } else { row_ix };
         let above = gap.checked_sub(1).and_then(|i| self.rows.get(i)).copied();
         let below = self.rows.get(gap).copied();
-        let x = f32::from(pos.x - bounds.left()) - PAD_X;
-        let want = (x / INDENT).floor().max(0.0) as u16;
         let place = {
             let s = self.session.read(cx);
-            flowie_doc::drop::place(&s.ws.tree, self.zoom, above.map(|a| (a.id, a.depth)), below.map(|b| b.depth), want, Some(dragged))
+            flowie_doc::drop::place_in_rows(&s.ws.tree, self.zoom, &self.rows, gap, want, dragged)
         };
+        let over = self.rows[row_ix].id;
         let target = place.map(|p| match below {
             Some(b) if !below_half || above.is_none() => {
                 DropTarget { node: b.id, below: false, depth: p.depth, parent: p.parent, index: p.index }
@@ -464,64 +690,132 @@ impl NodePage {
         });
         if self.drop != target {
             self.drop = target;
-            cx.notify();
+            true
+        } else {
+            false
         }
     }
 
-    pub fn clear_drop_outside_rows(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        if self.reading_mode {
+    pub fn perform_drop(&mut self, dragged: NodeId, cx: &mut Context<Self>) {
+        self.perform_drop_nodes(None, &[dragged], cx);
+    }
+
+    pub fn perform_drop_nodes(&mut self, session: Option<gpui::EntityId>, dragged: &[NodeId], cx: &mut Context<Self>) {
+        self.drag_state = None;
+        if self.reading_mode
+            || !self.query.is_empty()
+            || self.search_task.is_some()
+            || dragged.is_empty()
+            || session.is_some_and(|sid| sid != self.session.entity_id())
+        {
             if self.drop.take().is_some() {
                 cx.notify();
             }
             return;
         }
-        if self.drop.is_none() {
-            return;
-        }
-        if !self.visible_row_contains_point(pos) && self.drop.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn visible_row_contains_point(&self, pos: gpui::Point<Pixels>) -> bool {
-        let view = self.list.viewport_bounds();
-        if !view.contains(&pos) {
-            return false;
-        }
-        let row_end = self.display.len() + super::HEAD;
-        let mut ix = self.list.logical_scroll_top().item_ix.max(super::HEAD);
-        let view_bottom = view.bottom();
-        while ix < row_end {
-            let Some(bounds) = self.list.bounds_for_item(ix) else { break };
-            if !self.display[ix - super::HEAD].leaving && bounds.contains(&pos) {
-                return true;
-            }
-            if bounds.top() >= view_bottom {
-                break;
-            }
-            ix += 1;
-        }
-        false
-    }
-
-    pub fn perform_drop(&mut self, dragged: NodeId, cx: &mut Context<Self>) {
-        if self.reading_mode {
-            self.drop = None;
-            return;
-        }
         let Some(t) = self.drop.take() else { return };
+        if self.reconcile_with_tree(cx) {
+            self.refresh_reset(cx);
+            cx.notify();
+            return;
+        }
+        let was_block_drag = dragged.len() > 1 || self.block.is_some_and(|_| dragged.iter().all(|&id| self.is_block_selected(id)));
+        if !was_block_drag && self.block.is_some() {
+            self.set_block_only(None, cx);
+        }
+        let old_edit_target = self.edit.as_mut().map(|e| {
+            e.marked = None;
+            e.bounds = None;
+            e.layout = None;
+            e.cached_map = None;
+            e.target
+        });
         let before = self.caret();
+        let moved_real: Vec<NodeId> = {
+            let mut seen = flowie_core::NodeIdSet::default();
+            let tree = &self.session.read(cx).ws.tree;
+            dragged.iter().map(|&d| tree.resolve(d)).filter(|&r| seen.insert(r)).collect()
+        };
         let moved = self.session.update(cx, |s, _| {
-            if s.ws.tree.move_to(dragged, t.parent, t.index) {
-                s.ws.tree.set_collapsed(t.parent, false);
-                true
-            } else {
-                false
+            if t.parent != ROOT && !s.ws.tree.contains(t.parent) {
+                return false;
             }
+            flowie_doc::drop::apply_drop(
+                &mut s.ws.tree,
+                dragged,
+                flowie_doc::drop::Place { parent: t.parent, index: t.index, depth: t.depth },
+            )
         });
         if moved {
-            self.anims.start(dragged, Channel::Enter, anim::ROW_IN);
+            if moved_real.len() <= 20 {
+                for &id in &moved_real {
+                    self.anims.start(id, Channel::Enter, anim::ROW_IN);
+                }
+            }
             self.commit_structure(before, false, cx);
+            if let Some(old_target) = old_edit_target {
+                let old_id = old_target.node();
+                if old_id != self.zoom && self.row_index(old_id).is_none() {
+                    let remapped = {
+                        let tree = &self.session.read(cx).ws.tree;
+                        let real = tree.resolve(old_id);
+                        self.rows.iter().find(|r| tree.resolve(r.id) == real).map(|r| match old_target {
+                            Target::Text(_) => Target::Text(r.id),
+                            Target::Note(_) => Target::Note(r.id),
+                        })
+                    };
+                    match remapped {
+                        Some(new_target) => {
+                            if let Some(e) = self.edit.as_mut() {
+                                e.target = new_target;
+                            }
+                            self.session.update(cx, |s, _| s.set_editing_node(Some(new_target.node())));
+                        }
+                        None => {
+                            self.set_edit_only(None, cx);
+                        }
+                    }
+                }
+            }
+            if moved_real.len() <= 20 && (t.parent.is_virtual() || self.zoom.is_virtual()) {
+                let tree = &self.session.read(cx).ws.tree;
+                for &vid in &self.virtual_rows {
+                    if moved_real.contains(&tree.resolve(vid)) {
+                        self.anims.start(vid, Channel::Enter, anim::ROW_IN);
+                    }
+                }
+            }
+            if was_block_drag {
+                let mut min_ix: Option<usize> = None;
+                let mut max_ix: Option<usize> = None;
+                if t.parent.is_virtual() || self.zoom.is_virtual() {
+                    let tree = &self.session.read(cx).ws.tree;
+                    let min_row = if t.parent == self.zoom { 0 } else { self.row_index(t.parent).unwrap_or(0) };
+                    for &vid in &self.virtual_rows {
+                        if moved_real.contains(&tree.resolve(vid)) {
+                            if let Some(ix) = self.row_index(vid) {
+                                if ix >= min_row {
+                                    min_ix = Some(min_ix.map_or(ix, |m| m.min(ix)));
+                                    max_ix = Some(max_ix.map_or(ix, |m| m.max(ix)));
+                                }
+                            }
+                        }
+                    }
+                }
+                if min_ix.is_none() {
+                    for &id in &moved_real {
+                        if let Some(ix) = self.row_index(id) {
+                            min_ix = Some(min_ix.map_or(ix, |m| m.min(ix)));
+                            max_ix = Some(max_ix.map_or(ix, |m| m.max(ix)));
+                        }
+                    }
+                }
+                if let (Some(lo), Some(hi)) = (min_ix, max_ix) {
+                    let first = self.rows[lo].id;
+                    let last = self.rows[hi].id;
+                    self.set_block_only(Some(super::BlockSel { anchor: first, head: last }), cx);
+                }
+            }
         }
         cx.notify();
     }

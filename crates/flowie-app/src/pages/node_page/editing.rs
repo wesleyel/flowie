@@ -821,6 +821,10 @@ impl NodePage {
     }
 
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.stop_active_drag(window) {
+            self.clear_active_drag_state(cx);
+            return;
+        }
         if self.close_capsule_overlays(window, cx) {
             return;
         }

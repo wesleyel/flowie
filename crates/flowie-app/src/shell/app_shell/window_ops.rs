@@ -40,6 +40,8 @@ impl AppShell {
                 if window.is_window_active() {
                     this.record_whats_new_if_pending(cx);
                     this.session.update(cx, |s, cx| s.pump_sync(cx));
+                } else {
+                    cx.stop_active_drag(window);
                 }
             }),
             cx.observe_window_appearance(window, |_this, _window, cx| {

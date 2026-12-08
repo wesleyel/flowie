@@ -17,7 +17,6 @@ use crate::ui::icons::{icon, SM};
 use crate::ui::theme::{ActiveTheme, Theme};
 
 use super::popover::PopoverKind;
-use super::structure::DragNode;
 use super::{BlockSel, NodePage, Target, HEAD};
 
 pub(super) const INLINE_QUERY_LIMIT: usize = 20;
@@ -84,6 +83,7 @@ pub(super) struct InlineQueryPageView {
 
 struct DragPreview {
     label: SharedString,
+    count: usize,
     theme: Theme,
 }
 
@@ -99,7 +99,24 @@ impl Render for DragPreview {
             .shadow(self.theme.popover_shadow())
             .text_color(self.theme.colors.text)
             .text_size(px(self.theme.content.body.size))
+            .flex()
+            .items_center()
+            .gap_2()
             .child(self.label.clone())
+            .when(self.count > 1, |d| {
+                d.child(
+                    div()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(self.theme.colors.accent.opacity(0.14))
+                        .border_1()
+                        .border_color(self.theme.colors.accent.opacity(0.35))
+                        .text_size(self.theme.font_size.xs)
+                        .text_color(self.theme.colors.accent)
+                        .child(format!("+{}", self.count - 1)),
+                )
+            })
     }
 }
 
@@ -577,9 +594,18 @@ impl NodePage {
             .into_any_element()
     }
 
-    fn render_marker(&mut self, id: NodeId, role: SearchRole, line_h: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_marker(
+        &mut self,
+        id: NodeId,
+        role: SearchRole,
+        leaving: bool,
+        selected: bool,
+        line_h: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let searching = !self.query.is_empty();
+        let can_drag = !self.reading_mode && self.query.is_empty() && self.search_task.is_none() && !leaving;
         let ancestor = role == SearchRole::Ancestor;
         let (kind, is_mirror, completed, has_kids, collapsed, label, number, unread) = {
             let s = self.session.read(cx);
@@ -591,7 +617,7 @@ impl NodePage {
                 let real = s.ws.tree.resolve(id);
                 let parent = s.ws.tree.parent(real);
                 let sibs = s.ws.tree.children(parent);
-                let ix = sibs.iter().position(|x| *x == real).unwrap_or(0);
+                let ix = s.ws.tree.index_in_parent(real);
                 let mut n = 1;
                 for prev in sibs[..ix].iter().rev() {
                     if s.hide_completed && s.ws.tree.content(*prev).completed {
@@ -642,11 +668,11 @@ impl NodePage {
                         }
                     }),
                 );
-            return if self.reading_mode {
+            return if !can_drag {
                 todo.into_any_element()
             } else {
-                todo.on_drag(DragNode { id, label }, move |drag, _, _, cx| {
-                    cx.new(|_| DragPreview { label: drag.label.clone().into(), theme })
+                todo.on_drag(self.make_drag_node_with_selected(id, selected, label, cx), move |drag, _, _, cx| {
+                    cx.new(|_| DragPreview { label: drag.label.clone().into(), count: drag.count, theme })
                 })
                 .into_any_element()
             };
@@ -709,11 +735,13 @@ impl NodePage {
                     }
                 }),
             );
-        if self.reading_mode {
+        if !can_drag {
             dot.into_any_element()
         } else {
-            dot.on_drag(DragNode { id, label }, move |drag, _, _, cx| cx.new(|_| DragPreview { label: drag.label.clone().into(), theme }))
-                .into_any_element()
+            dot.on_drag(self.make_drag_node_with_selected(id, selected, label, cx), move |drag, _, _, cx| {
+                cx.new(|_| DragPreview { label: drag.label.clone().into(), count: drag.count, theme })
+            })
+            .into_any_element()
         }
     }
 
@@ -826,11 +854,11 @@ impl NodePage {
             (Some(self.render_row_text(id, d.row.role, window, cx)), None)
         };
         let note_el = (has_note || editing_note).then(|| self.render_text(id, true, window, cx));
-        let marker = self.render_marker(id, d.row.role, line_h, cx);
+        let marker = self.render_marker(id, d.row.role, d.leaving, selected, line_h, cx);
         let template_badge = self.render_template_badge(id, cx);
         let references = self.render_reference_count(id, cx);
 
-        let drop_line = self.drop.filter(|t| t.node == id).map(|t| {
+        let drop_line = (!d.leaving).then(|| self.drop.filter(|t| t.node == id)).flatten().map(|t| {
             let el = div()
                 .absolute()
                 .left(px(PAD_X + t.depth as f32 * INDENT))
@@ -950,17 +978,20 @@ impl NodePage {
             .children(indent_guides(d.row.depth, theme))
             .child(bullet_row_with(d.row.depth, top_pad, bottom_pad).child(chevron).child(marker).child(content))
             .children(drop_line)
-            .on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
-                if this.reading_mode {
-                    return;
-                }
-                let images: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| crate::image::is_image_path(p)).cloned().collect();
-                let (parent, index) = {
-                    let s = this.session.read(cx);
-                    (s.ws.tree.parent(id), s.ws.tree.index_in_parent(id) + 1)
-                };
-                this.insert_image_files(&images, Some((parent, index)), cx);
-            }))
+            .when(!d.leaving, |el| {
+                el.on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
+                    if this.reading_mode {
+                        return;
+                    }
+                    let images: Vec<std::path::PathBuf> =
+                        paths.paths().iter().filter(|p| crate::image::is_image_path(p)).cloned().collect();
+                    let (parent, index) = {
+                        let s = this.session.read(cx);
+                        (s.ws.tree.parent(id), s.ws.tree.index_in_parent(id) + 1)
+                    };
+                    this.insert_image_files(&images, Some((parent, index)), cx);
+                }))
+            })
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 if this.reading_mode || ev.pressed_button != Some(MouseButton::Left) {
                     return;
@@ -982,15 +1013,6 @@ impl NodePage {
                             cx.notify();
                         }
                     }
-                }
-            }))
-            .on_drag_move(cx.listener(move |this, ev: &gpui::DragMoveEvent<DragNode>, _, cx| {
-                if this.reading_mode {
-                    return;
-                }
-                if ev.bounds.contains(&ev.event.position) {
-                    let dragged = ev.drag(cx).id;
-                    this.update_drop(id, ev.bounds, ev.event.position, dragged, cx);
                 }
             }));
 

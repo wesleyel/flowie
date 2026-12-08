@@ -667,7 +667,14 @@ fn main() {
     })
     .unwrap();
 
-    let ((over_id, over_bounds), (dragged_id, dragged_bounds)) = page.read_with(&cx, |p, _| {
+    let (over_bounds, (dragged_id, dragged_bounds, drag_bullet_center)) = page.read_with(&cx, |p, cx| {
+        let view = p.list.viewport_bounds();
+        let list_w = f32::from(view.size.width);
+        let max_w = p.config.read(cx).config().content_width.max_px();
+        let col_left = match max_w {
+            Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
+            _ => f32::from(view.left()),
+        };
         let row_end = p.display.len() + HEAD;
         let mut ix = p.list.logical_scroll_top().item_ix.max(HEAD);
         let mut mounted = Vec::new();
@@ -675,34 +682,42 @@ fn main() {
             let Some(bounds) = p.list.bounds_for_item(ix) else { break };
             let dr = &p.display[ix - HEAD];
             if !dr.leaving {
-                mounted.push((dr.row.id, bounds));
+                mounted.push((dr.row.id, bounds, dr.row.depth));
             }
             ix += 1;
         }
         assert!(mounted.len() >= 2, "expected at least two mounted trailing rows");
-        (mounted[mounted.len() - 2], mounted[mounted.len() - 1])
+        let over = mounted[mounted.len() - 2];
+        let dragged = mounted[mounted.len() - 1];
+        let bullet_x = col_left + flowie_app::pages::PAD_X + dragged.2 as f32 * flowie_app::pages::INDENT + 9.0;
+        let bullet_center = gpui::point(px(bullet_x), dragged.1.center().y);
+        (over.1, (dragged.0, dragged.1, bullet_center))
     });
     let drag_parent = session.read_with(&cx, |s, _| s.ws.tree.parent(dragged_id));
     let orig_drag_siblings = session.read_with(&cx, |s, _| s.ws.tree.children(drag_parent).to_vec());
+
+    let mut vcx = gpui::VisualTestContext::from_window(window, &cx);
+    vcx.simulate_mouse_down(drag_bullet_center, gpui::MouseButton::Left, gpui::Modifiers::none());
+    vcx.simulate_mouse_move(drag_bullet_center + gpui::point(px(10.), px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.update(|cx| cx.has_active_drag()), "expected active GPUI drag before drag-move benchmark");
 
     r.step("drag-move 20 pointer events after bulk expand near row ~247k (hit-test)", || {
         page.update(&mut cx, |p, cx| {
             for step in 0..20usize {
                 if step == 6 {
                     let over_footer = gpui::point(over_bounds.left() + px(64.), dragged_bounds.bottom() + px(24.));
-                    p.clear_drop_outside_rows(over_footer, cx);
+                    p.update_drop_at_point(over_footer, &[dragged_id], cx);
                     assert!(p.drop.is_none(), "footer hover must clear drop target");
                 } else if step == 13 {
                     let outside = gpui::point(px(-10.), over_bounds.center().y);
-                    p.clear_drop_outside_rows(outside, cx);
+                    p.update_drop_at_point(outside, &[dragged_id], cx);
                     assert!(p.drop.is_none(), "outside-viewport pointer must clear drop target");
                 } else {
                     let upper_half = step == 19 || step % 2 == 0;
                     let x = over_bounds.left() + px(72.0 + (step % 4) as f32 * 22.0);
                     let y = if upper_half { over_bounds.top() + px(3.) } else { over_bounds.bottom() - px(3.) };
                     let pos = gpui::point(x, y);
-                    p.update_drop(over_id, over_bounds, pos, dragged_id, cx);
-                    p.clear_drop_outside_rows(pos, cx);
+                    p.update_drop_at_point(pos, &[dragged_id], cx);
                     assert!(p.drop.is_some(), "visible row hover must resolve drop target");
                 }
             }
@@ -716,9 +731,13 @@ fn main() {
         .unwrap();
     });
     r.step("drag perform_drop reorder near row ~247k + render", || {
-        page.update(&mut cx, |p, cx| p.perform_drop(dragged_id, cx));
+        page.update(&mut cx, |p, cx| p.perform_drop_nodes(None, &[dragged_id], cx));
         draw_frame(&mut cx);
     });
+    cx.update_window(window, |_, window, cx| {
+        cx.stop_active_drag(window);
+    })
+    .unwrap();
     assert_ne!(
         session.read_with(&cx, |s, _| s.ws.tree.children(drag_parent).to_vec()),
         orig_drag_siblings,

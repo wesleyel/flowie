@@ -223,6 +223,9 @@ impl CommandHost for AppShell {
     }
 
     fn close_overlays_or_escape(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        if cx.stop_active_drag(window) {
+            return true;
+        }
         if self.menu_bar.close() {
             return true;
         }

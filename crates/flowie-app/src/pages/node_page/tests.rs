@@ -3958,25 +3958,24 @@ fn drag_move_after_bulk_expand_on_large_outline_stays_viewport_bounded(cx: &mut 
     // update and clear `drop` via viewport-bounded checks without scanning all 6,000 rows per event.
     let inside = point(first_bounds.left() + px(48.), first_bounds.top() + px(2.));
     page.update(cx, |p, cx| {
-        p.update_drop(first, first_bounds, inside, dragged, cx);
-        p.clear_drop_outside_rows(inside, cx);
+        p.update_drop_at_point(inside, &[dragged], cx);
     });
     assert!(page.read_with(cx, |p, _| p.drop.is_some()), "drop target stays active while pointer is over a visible row");
 
     let over_footer = point(first_bounds.left() + px(48.), dragged_bounds.bottom() + px(40.));
-    page.update(cx, |p, cx| p.clear_drop_outside_rows(over_footer, cx));
+    page.update(cx, |p, cx| p.update_drop_at_point(over_footer, &[dragged], cx));
     assert!(page.read_with(cx, |p, _| p.drop.is_none()), "moving onto footer outside outline rows clears drop target");
 
-    page.update(cx, |p, cx| p.update_drop(first, first_bounds, inside, dragged, cx));
+    page.update(cx, |p, cx| p.update_drop_at_point(inside, &[dragged], cx));
     assert!(page.read_with(cx, |p, _| p.drop.is_some()));
     let outside_viewport = point(px(-10.), px(10.));
-    page.update(cx, |p, cx| p.clear_drop_outside_rows(outside_viewport, cx));
+    page.update(cx, |p, cx| p.update_drop_at_point(outside_viewport, &[dragged], cx));
     assert!(page.read_with(cx, |p, _| p.drop.is_none()), "moving outside viewport clears drop target");
 
     // Re-hover above `first` and drop `dragged` before `first`.
     page.update(cx, |p, cx| {
-        p.update_drop(first, first_bounds, inside, dragged, cx);
-        p.perform_drop(dragged, cx);
+        p.update_drop_at_point(inside, &[dragged], cx);
+        p.perform_drop_nodes(None, &[dragged], cx);
     });
     cx.update(|window, cx| {
         window.refresh();
@@ -4078,5 +4077,218 @@ fn note_shift_vertical_selection_reaches_note_boundaries_without_block_escalatio
     page.read_with(cx, |p, _| {
         assert_eq!(p.edit_target(), Some(Target::Note(a)));
         assert!(p.block.is_none(), "mouse drag originating in a note must not escalate to multi-row BlockSel");
+    });
+}
+
+#[gpui::test]
+fn drag_hit_testing_narrow_column_margins_updates_without_freezing(cx: &mut TestAppContext) {
+    use crate::config::ContentWidth;
+    use gpui::{point, px, size};
+
+    let mut tree = Tree::new();
+    let a = tree.create_at(ROOT, 0, "a");
+    let a1 = tree.create_at(a, 0, "a1");
+    let b = tree.create_at(ROOT, 1, "b");
+    let dragged = tree.create_at(ROOT, 2, "dragged");
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let mut cfg = AppConfig::default();
+    cfg.content_width = ContentWidth::Narrow;
+    let config = cx.new(|_| ConfigStore::new(cfg));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(1280.), px(640.)));
+    cx.run_until_parked();
+
+    let (a1_bounds, b_bounds) = page.read_with(cx, |p, _| {
+        let a1_ix = p.list_item(a1).expect("a1 mounted");
+        let b_ix = p.list_item(b).expect("b mounted");
+        (p.list.bounds_for_item(a1_ix).unwrap(), p.list.bounds_for_item(b_ix).unwrap())
+    });
+
+    // Moving horizontally into the left side margin (x = 40 < col_left = 300) clamps to depth 0.
+    let left_margin_below_a1 = point(px(40.), a1_bounds.bottom() - px(2.));
+    page.update(cx, |p, cx| p.update_drop_at_point(left_margin_below_a1, &[dragged], cx));
+    let drop_left = page.read_with(cx, |p, _| p.drop.expect("drop target in left margin"));
+    assert_eq!((drop_left.node, drop_left.below, drop_left.depth), (a1, true, 0));
+
+    // Moving into the right side margin (x = 1200 > col_left + 680 = 980) updates & clamps to depth 2 (child of a1).
+    let right_margin_below_a1 = point(px(1200.), a1_bounds.bottom() - px(2.));
+    page.update(cx, |p, cx| p.update_drop_at_point(right_margin_below_a1, &[dragged], cx));
+    let drop_right = page.read_with(cx, |p, _| p.drop.expect("drop target in right margin"));
+    assert_eq!((drop_right.node, drop_right.below, drop_right.depth), (a1, true, 2));
+
+    // Moving vertically onto `b` while still in the right side margin updates to `b` instead of freezing on `a1`.
+    let right_margin_over_b = point(px(1200.), b_bounds.top() + px(2.));
+    page.update(cx, |p, cx| p.update_drop_at_point(right_margin_over_b, &[dragged], cx));
+    let drop_b = page.read_with(cx, |p, _| p.drop.expect("drop target on b from right margin"));
+    assert_eq!(drop_b.node, b);
+    assert!(!drop_b.below);
+}
+
+#[gpui::test]
+fn drag_multi_row_block_sel_and_unselected_drag_preserve_invariants(cx: &mut TestAppContext) {
+    use gpui::{point, px, size};
+
+    let mut tree = Tree::new();
+    let a = tree.create_at(ROOT, 0, "a");
+    let b1 = tree.create_at(ROOT, 1, "b1");
+    let b2 = tree.create_at(ROOT, 2, "b2");
+    let b3 = tree.create_at(ROOT, 3, "b3");
+    let c = tree.create_at(ROOT, 4, "c");
+    let target = tree.create_at(ROOT, 5, "target");
+
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+
+    let a_bounds = page.read_with(cx, |p, _| {
+        let ix = p.list_item(a).unwrap();
+        p.list.bounds_for_item(ix).unwrap()
+    });
+
+    // Select [b1..b3] and verify DragNode payload captures all 3 in order.
+    page.update(cx, |p, cx| {
+        p.set_block_only(Some(BlockSel { anchor: b1, head: b3 }), cx);
+        let drag = p.make_drag_node(b2, "b2".into(), cx);
+        assert_eq!(drag.session, p.session.entity_id());
+        assert_eq!(drag.ids, vec![b1, b2, b3]);
+        assert_eq!(drag.count, 3);
+
+        let top_of_a = point(px(220.), a_bounds.top() + px(2.));
+        p.update_drop_for_drag(&drag, top_of_a, cx);
+        p.perform_drop_nodes(Some(drag.session), &drag.ids, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(ROOT).to_vec()), vec![b1, b2, b3, a, c, target]);
+    assert_eq!(page.read_with(cx, |p, _| p.block), Some(BlockSel { anchor: b1, head: b3 }));
+
+    // Single undo step reverts all 3 moved bullets together.
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.handle_command(&CommandId::new("edit.undo"), &serde_json::json!({}), window, cx).unwrap());
+    });
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(ROOT).to_vec()), vec![a, b1, b2, b3, c, target]);
+
+    // Dragging an unselected bullet `c` clears existing `BlockSel` without tearing selection.
+    let a_bounds = page.read_with(cx, |p, _| {
+        let ix = p.list_item(a).unwrap();
+        p.list.bounds_for_item(ix).unwrap()
+    });
+    page.update(cx, |p, cx| {
+        p.set_block_only(Some(BlockSel { anchor: b1, head: b3 }), cx);
+        let drag = p.make_drag_node(c, "c".into(), cx);
+        assert_eq!(drag.ids, vec![c]);
+        assert_eq!(drag.count, 1);
+
+        let top_of_a = point(px(220.), a_bounds.top() + px(2.));
+        p.update_drop_for_drag(&drag, top_of_a, cx);
+        p.perform_drop_nodes(Some(drag.session), &drag.ids, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(ROOT).to_vec()), vec![c, a, b1, b2, b3, target]);
+    assert_eq!(page.read_with(cx, |p, _| p.block), None);
+}
+
+#[gpui::test]
+fn drag_guards_reject_search_foreign_session_and_heal_stale_drop(cx: &mut TestAppContext) {
+    use super::structure::DragNode;
+    use gpui::{point, px, size, MouseButton};
+
+    let mut tree = Tree::new();
+    let a = tree.create_at(ROOT, 0, "alpha");
+    let b = tree.create_at(ROOT, 1, "beta");
+
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let foreign_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+
+    let (a_center, b_bullet) = page.read_with(cx, |p, cx| {
+        let view = p.list.viewport_bounds();
+        let list_w = f32::from(view.size.width);
+        let max_w = p.config.read(cx).config().content_width.max_px();
+        let col_left = match max_w {
+            Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
+            _ => f32::from(view.left()),
+        };
+        let a_bounds = p.list.bounds_for_item(p.list_item(a).unwrap()).unwrap();
+        let b_bounds = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap();
+        let b_bullet = point(px(col_left + crate::pages::PAD_X + 9.0), b_bounds.center().y);
+        (a_bounds.center(), b_bullet)
+    });
+
+    // 1. Stale `p.drop` (both bare `p.drop` and cancelled GPUI drag) self-heals to `None` on next render when `!cx.has_active_drag()`.
+    page.update(cx, |p, _| {
+        p.drop = Some(super::structure::DropTarget { node: a, below: false, depth: 0, parent: ROOT, index: 0 });
+    });
+    assert!(!cx.read(|cx| cx.has_active_drag()));
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    assert!(page.read_with(cx, |p, _| p.drop.is_none() && p.drag_state.is_none()));
+
+    // Start a real GPUI drag on `b`, hover `a`, then stop active drag (simulating Escape / window deactivation).
+    cx.simulate_mouse_down(b_bullet, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(b_bullet + point(px(10.), px(0.)), MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(a_center, MouseButton::Left, Default::default());
+    assert!(cx.read(|cx| cx.has_active_drag()));
+    assert!(page.read_with(cx, |p, _| p.drop.is_some()));
+    cx.update(|window, cx| {
+        cx.stop_active_drag(window);
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    assert!(!cx.read(|cx| cx.has_active_drag()));
+    assert!(page.read_with(cx, |p, _| p.drop.is_none() && p.drag_state.is_none()));
+
+    // Right-click during an active drag cancels the drag without triggering `on_drop`.
+    let rev_before = session.read_with(cx, |s, _| s.ws.tree.revision());
+    cx.simulate_mouse_down(b_bullet, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(b_bullet + point(px(10.), px(0.)), MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(a_center, MouseButton::Left, Default::default());
+    assert!(cx.read(|cx| cx.has_active_drag()));
+    assert!(page.read_with(cx, |p, _| p.drop.is_some()));
+    cx.simulate_mouse_down(a_center, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(a_center, MouseButton::Right, Default::default());
+    assert!(!cx.read(|cx| cx.has_active_drag()));
+    assert!(page.read_with(cx, |p, _| p.drop.is_none() && p.drag_state.is_none()));
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.revision()), rev_before);
+
+    // 2. Foreign-session `DragNode` guard ignores & clears `p.drop`.
+    let foreign_id = foreign_session.entity_id();
+    page.update(cx, |p, cx| {
+        p.update_drop_at_point(a_center, &[b], cx);
+        assert!(p.drop.is_some());
+        let foreign_drag = DragNode { session: foreign_id, id: b, ids: vec![b], label: "b".into(), count: 1 };
+        p.update_drop_for_drag(&foreign_drag, a_center, cx);
+        assert!(p.drop.is_none(), "foreign drag session must clear drop target");
+
+        p.update_drop_at_point(a_center, &[b], cx);
+        assert!(p.drop.is_some());
+        p.perform_drop_nodes(Some(foreign_id), &[b], cx);
+        assert!(p.drop.is_none(), "foreign perform_drop_nodes must clear drop target");
+    });
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.revision()), rev_before);
+
+    // 3. Search-mode guard refuses to set `p.drop`.
+    page.update(cx, |p, cx| p.set_query("alpha".into(), cx));
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    page.update(cx, |p, cx| {
+        p.update_drop_at_point(a_center, &[b], cx);
+        assert!(p.drop.is_none(), "search mode must refuse to set drop target");
     });
 }

@@ -321,7 +321,6 @@ impl NodePage {
     }
 
     pub(super) fn resolve_row_index_in(&self, id: NodeId, tree: &Tree) -> Option<usize> {
-        self.sync_scroll_top_row();
         if let Some(d_ix) = self.display_pos.fast_window_lookup(&self.display, id) {
             return Some(d_ix - self.leaving_indices.partition_point(|&leaving| leaving < d_ix));
         }

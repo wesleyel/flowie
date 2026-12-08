@@ -166,6 +166,7 @@ pub struct NodePage {
     pub title_collapsed: f32,
     pub title_settle: Option<gpui::Task<()>>,
     pub drop: Option<DropTarget>,
+    pub(crate) drag_state: Option<structure::ActiveDragState>,
     pub highlight_terms: Vec<String>,
     pub inline: Option<Inline>,
     inline_link_search: Option<inline::InlineLinkSearch>,
@@ -292,6 +293,8 @@ impl NodePage {
             SessionEvent::WorkspaceReset => {
                 this.ghosts.clear();
                 this.anims.clear();
+                this.drop = None;
+                this.drag_state = None;
                 this.zoom = ROOT;
                 this.prepared_zoom = None;
                 this.zoom_origin = None;
@@ -386,6 +389,7 @@ impl NodePage {
             title_collapsed: 0.,
             title_settle: None,
             drop: None,
+            drag_state: None,
             highlight_terms: Vec::new(),
             inline: None,
             inline_link_search: None,
@@ -496,6 +500,7 @@ impl NodePage {
             self.capsule_menu = None;
             self.alias_editor = None;
             self.drop = None;
+            self.drag_state = None;
         }
         cx.emit(PageEvent::StateInvalidated);
         cx.notify();
@@ -645,6 +650,9 @@ impl NodePage {
         }
         if self.inline.is_none() {
             self.inline_link_search = None;
+        }
+        if let Some(d) = self.drag_state.as_mut() {
+            d.last_key = None;
         }
         self.reconcile_capsule_overlays(cx);
         {
@@ -987,6 +995,8 @@ impl Page for NodePage {
         self.capsule_menu = None;
         self.alias_editor = None;
         self.close_inline();
+        self.drop = None;
+        self.drag_state = None;
         self.remember_scroll();
         self.seal_history(cx);
     }
@@ -1155,9 +1165,18 @@ impl Page for NodePage {
 
 impl Render for NodePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stale_drag = !cx.has_active_drag() && self.drag_state.as_ref().is_none_or(|s| s.saw_active_drag);
+        if (stale_drag || !self.query.is_empty() || self.search_task.is_some() || self.reading_mode)
+            && (self.drop.is_some() || self.drag_state.is_some())
+        {
+            self.drop = None;
+            self.drag_state = None;
+        }
+        self.sync_scroll_top_row();
         self.tick(cx);
         let theme = cx.theme();
         self.update_heights(window, cx);
+        let mut drag_scrolled = false;
         if self.wheel.running() {
             let mut wheel = std::mem::take(&mut self.wheel);
             let mut moved = false;
@@ -1167,7 +1186,20 @@ impl Render for NodePage {
             });
             self.wheel = wheel;
             if moved {
+                drag_scrolled = true;
                 self.on_user_scroll();
+            }
+        }
+        if cx.has_active_drag() && self.step_drag_auto_scroll(window, cx) {
+            drag_scrolled = true;
+            self.on_user_scroll();
+        }
+        if drag_scrolled {
+            if let Some((last_pos, dragged)) = self.drag_state.as_mut().map(|s| {
+                s.last_key = None;
+                (s.last_pos, s.dragged.clone())
+            }) {
+                self.sync_drop_at_point(last_pos, &dragged, cx);
             }
         }
         self.watch_title_scroll(cx);
@@ -1246,6 +1278,14 @@ impl Render for NodePage {
                             this.popover.close();
                             this.capsule_menu = None;
                             this.alias_editor = None;
+                            if cx.has_active_drag() {
+                                if let Some((last_pos, dragged)) = this.drag_state.as_mut().map(|s| {
+                                    s.last_key = None;
+                                    (s.last_pos, s.dragged.clone())
+                                }) {
+                                    this.sync_drop_at_point(last_pos, &dragged, cx);
+                                }
+                            }
                             cx.notify();
                             true
                         });
@@ -1272,6 +1312,13 @@ impl Render for NodePage {
             .size_full()
             .when(!self.compact_capture, |d| d.bg(theme.colors.bg))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                if ev.button == MouseButton::Right && cx.has_active_drag() {
+                    cx.stop_active_drag(window);
+                    this.clear_active_drag_state(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| {
@@ -1281,6 +1328,12 @@ impl Render for NodePage {
                         e.selected_atom_on_press = None;
                     }
                     this.mouse_block = false;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.clear_active_drag_state(cx);
                 }),
             )
             .on_key_down(cx.listener(Self::handle_key_down))
@@ -1294,14 +1347,11 @@ impl Render for NodePage {
                 }
             }))
             .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<structure::DragNode>, _, cx| {
-                this.clear_drop_outside_rows(ev.event.position, cx);
+                let drag = ev.drag(cx).clone();
+                this.update_drop_for_drag(&drag, ev.event.position, cx);
             }))
             .on_drop(cx.listener(|this, dragged: &structure::DragNode, _, cx| {
-                if this.reading_mode {
-                    this.drop = None;
-                    return;
-                }
-                this.perform_drop(dragged.id, cx);
+                this.perform_drop_nodes(Some(dragged.session), &dragged.ids, cx);
             }))
             .child(placement)
             .child(wheel_catcher)
@@ -1318,7 +1368,7 @@ impl Render for NodePage {
             .children(capsule_menu_el)
             .children(alias_editor_el);
 
-        let is_anim = self.is_animating();
+        let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx);
         if is_anim {
             window.request_animation_frame();
         }

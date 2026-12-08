@@ -627,7 +627,7 @@ impl NodePage {
     }
 
     pub(super) fn premeasure_above_viewport(&mut self, viewport_w: f32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.heights.dirty || self.heights.map.borrow().is_frozen() || viewport_w <= 0. {
+        if self.heights.dirty || self.heights.map.borrow().is_frozen() || viewport_w <= 0. || cx.has_active_drag() {
             return;
         }
         const ABOVE_PREMEASURE: usize = 16;

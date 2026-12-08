@@ -1049,7 +1049,6 @@ impl NodePage {
     }
 
     pub fn display_index(&self, id: NodeId) -> Option<usize> {
-        self.sync_scroll_top_row();
         self.display_pos.lookup(&self.display, id)
     }
 

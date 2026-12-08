@@ -23,6 +23,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Changed
 
+- **Live formula preview while editing**: the formula under the caret shows a rendered preview strip below the line as you type, with half-typed LaTeX drawn in place and only the broken fragment in red.
 - **Malformed formulas keep their shape**: when the caret leaves a formula with a typo, an unfinished command, or a missing brace, it now renders in place with only the broken fragment in red instead of collapsing to raw source or an all-red error; click it to edit the source as before.
 - **Smart concept-stem link labels and display ellipsis**: `[[` link insertion extracts concise concept stems before `：` / `: ` / ` — ` or breaks at punctuation boundaries instead of cutting mid-word at 48 characters, while non-editing view visually caps long link pills at 28 characters with `…` (full text remains editable and visible on hover).
 - **Multi-line wrapped backlinks and wider breadcrumbs**: page-footer backlinks render rich formatting wrapped across multiple lines with a 4-line default clamp, a **Show more** / **Show less** toggle for long items, and hover preview cards; references popovers wrap across 3 lines; breadcrumbs use available horizontal width before truncating.

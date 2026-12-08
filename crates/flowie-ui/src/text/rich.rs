@@ -296,6 +296,8 @@ struct Folding {
     math_layouts: Vec<(usize, Arc<MathLayout>)>,
     /// Style markers longer than one character (`**`, `{red}`, `{/}`).
     tokens: Vec<Range<usize>>,
+    /// Formulas the caret or selection touches (source, display), for the live preview strip.
+    active_math: Vec<(String, bool)>,
 }
 
 impl Folding {
@@ -307,6 +309,7 @@ impl Folding {
             folded_math: Vec::new(),
             math_layouts: Vec::new(),
             tokens: Vec::new(),
+            active_math: Vec::new(),
         };
         for span in spans {
             if span.kind == markup::SpanKind::Style {
@@ -324,10 +327,13 @@ impl Folding {
                 FoldMode::AtSelection(sel) => span_active(&span.range, sel),
             };
             if let markup::SpanKind::Math { source, display } = &span.kind {
+                let src = &raw[source.clone()];
                 if active {
+                    if !src.trim().is_empty() {
+                        f.active_math.push((src.to_string(), *display));
+                    }
                     continue;
                 }
-                let src = &raw[source.clone()];
                 if src.trim().is_empty() {
                     continue;
                 }
@@ -620,6 +626,9 @@ pub struct EditView {
     pub pieces: Vec<Piece>,
     /// How visible text maps to the raw text; the same as `EditMap::for_selection`.
     pub map: EditMap,
+    /// Source and display mode of each formula the caret or selection touches, shown as a live
+    /// preview under the row.
+    pub preview: Vec<(String, bool)>,
 }
 
 /// Build the edit-mode view of `raw`, expanding only the markup (and formulas) the caret
@@ -628,6 +637,7 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
     let folding = Folding::new(raw, &parsed.spans, FoldMode::AtSelection(sel));
     let pieces = build_runs(raw, true, false, Some(sel), parsed.runs, &folding.hidden, &folding.math_layouts, style);
+    let preview = folding.active_math.clone();
     let map = if style.code { EditMap::new(raw, true) } else { EditMap::from_folding(raw, folding) };
     let shown_text_len: usize = pieces
         .iter()
@@ -637,7 +647,7 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
         })
         .sum();
     debug_assert_eq!(shown_text_len, map.display_len(), "edit text and its map disagree for {raw:?}");
-    EditView { pieces, map }
+    EditView { pieces, map, preview }
 }
 
 fn build_with(raw: &str, edit: bool, mode: FoldMode<'_>, style: &Style) -> Vec<Piece> {
@@ -986,6 +996,31 @@ mod tests {
         assert_eq!(m.to_display(raw.len()), 1);
         assert_eq!(m.to_raw(1), raw.len());
         assert_eq!(m.to_raw(0), 0);
+    }
+
+    fn edit_preview(raw: &str, sel: Range<usize>) -> Vec<(String, bool)> {
+        let theme = Theme::light();
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        build_edit(raw, &sel, &style).preview
+    }
+
+    #[test]
+    fn edit_preview_lists_only_formulas_the_caret_touches() {
+        let raw = "a $x^2$ b $$\\frac{1$$ c $ $";
+        // "$x^2$" = 2..7, "$$\frac{1$$" = 10..21; the blank `$ $` never previews.
+        assert!(edit_preview(raw, 0..0).is_empty());
+        assert_eq!(edit_preview(raw, 4..4), [("x^2".to_string(), false)]);
+        assert_eq!(edit_preview(raw, 15..15), [("\\frac{1".to_string(), true)]);
+        assert_eq!(edit_preview(raw, 4..15).len(), 2);
+        assert!(edit_preview(raw, 26..26).is_empty());
     }
 
     fn edit_shown(raw: &str, sel: Range<usize>) -> String {

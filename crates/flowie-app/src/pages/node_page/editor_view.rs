@@ -103,7 +103,7 @@ impl NodePage {
         };
 
         if let Some(sel) = editing_sel {
-            let rich::EditView { mut pieces, map } = rich::build_edit(&raw, &sel, &style);
+            let rich::EditView { mut pieces, map, preview } = rich::build_edit(&raw, &sel, &style);
             if is_journal_date_title {
                 strip_journal_title_date_pill(&mut pieces, color, terms.is_empty(), theme.colors.search_hit);
             }
@@ -135,7 +135,25 @@ impl NodePage {
                     cx,
                 )
             };
-            return self.editor_mouse(cx).child(editor).into_any_element();
+            // Live preview of the formula(s) being edited; malformed LaTeX renders with red fragments.
+            let strip = (!preview.is_empty()).then(|| {
+                div()
+                    .mt(px(2.))
+                    .mb(px(2.))
+                    .px_2()
+                    .py(px(4.))
+                    .rounded_md()
+                    .bg(theme.colors.code_bg)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_4()
+                    .children(preview.into_iter().map(|(src, display)| {
+                        let laid = rich::layout_math(&src, display);
+                        math(src, display).font_size(px(theme.content.body.size * MATH_SCALE)).color(theme.colors.text).with_layout(laid)
+                    }))
+            });
+            return self.editor_mouse(cx).child(editor).children(strip).into_any_element();
         }
 
         // Clicks map through the same folded view the editor opens with, so a

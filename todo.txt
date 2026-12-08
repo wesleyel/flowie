@@ -178,43 +178,43 @@ x 支持模板自定义名称、斜杠缩写触发与模板管理面板（含 is
   2026-12-08 支持为单行或多行模板设置独立显示名与 / 缩写触发词，补充 is:template 搜索谓词与模板管理面板以支持快速定位跳转源节点、改名设缩写与移除模板。
 x 支持桌面端全局快捷键呼出独立快捷录入浮窗（Quick Capture） +platform @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 支持在任意应用下通过可配置的系统级全局热键（及托盘菜单、应用内命令）呼出轻量浮动快捷录入面板，默认追加至今日日记并可切换目标节点；复用单一 DocumentSession 保证撤销栈、本地持久化与多端同步零分叉，草稿防误触丢失且兼容 Mac App Store 沙盒。
-- 实测问题 +editor @later @added(2026-12-08)
+- 实测问题 +editor @now @added(2026-12-08)
   2026-12-08 基于无头 GPUI debug_api 桌面端全功能与边缘体验端到端测试及 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34) 两份 25–27 万节点维基真实语料性能实测归档的待修复项（编辑态多行公式实时容错预览已单独跟踪）。
-  - 修复设置等非大纲页面内 ⌘F 搜索与翻页快捷键失效的问题 @added(2026-12-08)
+  - 修复设置等非大纲页面内 ⌘F 搜索与翻页快捷键失效的问题 @now @added(2026-12-08)
     2026-12-08 SettingsPage 已实现 search.find 与 PageUp/PageDown/ScrollTop/ScrollBottom，但 key_contexts 仅声明 Settings 而默认快捷键绑定在 when: Outline 下，导致在设置页按 ⌘F 无反应且首次按 Esc 直接退出设置页（TrashPage、WhatsNewPage 等非大纲二级页同理排查）。
-  - 修复内置中英文教程中模板日期变量示例被指令解析器擦除的问题 @added(2026-12-08)
+  - 修复内置中英文教程中模板日期变量示例被指令解析器擦除的问题 @now @added(2026-12-08)
     2026-12-08 tutorial/{en,zh-CN}.md 中的 {{date}}、{{time}}、{{datetime}}、{{tomorrow}}、{{weekday}} 示例经 flowie_doc::tutorial::insert 处理时被当作未知指令替换为空串，新用户在内置教程中看到空白反引号。
-  - 异步化 [[ 行内引用补全过滤并避免首键同步构建全量 FindIndex @added(2026-12-08)
+  - 异步化 [[ 行内引用补全过滤并避免首键同步构建全量 FindIndex @now @added(2026-12-08)
     2026-12-08 Discussion #34 的 24.8–27 万节点维基大纲下，InlineKind::Link 按键同帧同步执行 quick_find 且 has_page_label 在首键懒加载构建全量 FindIndex，阻塞主线程 456–611 ms；应切入 search_work 异步分片并避免首键同步建全表索引。
-  - 优化超大型大纲单步撤销（⌘Z）的视图刷新耗时 @added(2026-12-08)
+  - 优化超大型大纲单步撤销（⌘Z）的视图刷新耗时 @now @added(2026-12-08)
     2026-12-08 24.8–27 万节点大纲下单步 ⌘Z 耗时 170–221 ms（明显慢于 Enter/Tab/移动节点的 16–38 ms），因 NodePage::on_history_applied 撤销后无条件走 refresh(true) 全量重建投影。
-  - 修复解绑快捷键时收藏与保存搜索 Toast 出现双空格断句的问题 @added(2026-12-08)
+  - 修复解绑快捷键时收藏与保存搜索 Toast 出现双空格断句的问题 @now @added(2026-12-08)
     2026-12-08 toast.starred 与 toast.search_saved 固定拼接 {shortcut} 占位符，当用户在设置中解绑 jump 等快捷键或无快捷键上下文触发时，会渲染出“按  跳转” / “—  to jump to it”的残缺双空格文案。
-  - 优化模板管理面板缩写输入框前导斜杠叠字显示并补充重复缩写冲突提示 @added(2026-12-08)
+  - 优化模板管理面板缩写输入框前导斜杠叠字显示并补充重复缩写冲突提示 @now @added(2026-12-08)
     2026-12-08 TemplatesModal 缩写输入框左侧已有静态 / 前缀，用户输入 /abbr 时实时叠字显示为“/ /abbr”；此外为多个模板设置相同缩写时静默保存无冲突提示。
-  - 修复 debug_api 无头暗色主题识别、窗口尺寸更新、废纸篓按 ID 恢复与滚轮结算截断问题 @added(2026-12-08)
+  - 修复 debug_api 无头暗色主题识别、窗口尺寸更新、废纸篓按 ID 恢复与滚轮结算截断问题 @now @added(2026-12-08)
     2026-12-08 apply_shot_request 仅按名称子串猜测暗色导致 candlelight 等护眼暗色回退为浅色且未校验未知主题 id，常驻 IPC 下 shot.capture 的 size 参数未重设已开窗口；shot.trash_restore 通过 agent_node 校验拒绝废纸篓节点导致传 id 必败；settle_window 单帧后调用 wheel.stop() 截断平滑滚轮距离。
-  - 修复 Quick Capture 面板快捷键（⌘Enter/⌘⇧Enter/⌘⌫）与链接别名编辑器回车确认触发的 TextField 重入借用闪退 @added(2026-12-08)
+  - 修复 Quick Capture 面板快捷键（⌘Enter/⌘⇧Enter/⌘⌫）与链接别名编辑器回车确认触发的 TextField 重入借用闪退 @now @added(2026-12-08)
     2026-12-08 QuickCapturePanel::intercept_field_key 在 TextField::on_key_down 持有独占可变借用时同步调用 submit 与 clear_draft 重新读写 bullet_field/note_field，且 NodePage::open_alias_editor 在 on_submit/on_key_intercept 内同步调用 commit_alias_editor 读取 ed.field.read(cx)，导致按下 ⌘Enter、⌘⇧Enter、⌘⌫ 或 F2 改别名按回车时必现 GPUI double_lease_panic 主线程崩溃。
-  - 修复镜像节点完成状态/块类型/编号/灯箱图注未解析源节点及框选镜像虚拟子项越权误删原树的问题 @added(2026-12-08)
+  - 修复镜像节点完成状态/块类型/编号/灯箱图注未解析源节点及框选镜像虚拟子项越权误删原树的问题 @now @added(2026-12-08)
     2026-12-08 toggle_complete 与 set_kind_of_targets/斜杠块类型切换未通过 source(id) 作用于原节点，导致镜像按 ⌘Enter 静默失效、改块类型与原节点分叉；render_marker 未对虚拟 ID 做 resolve 且未跳过隐藏已完成项导致镜像内及隐藏待办后的有序编号错置为 1.；ImagePreviewModal 未取 source(id) 导致图片镜像全屏预览丢失图注；block_roots_in_tree 按 tree.parent 追溯虚拟子项回到原节点而非镜像，导致框选“镜像+虚拟子项”按 ⌘D 或删除时会误复制/误删原节点下的真实子项。
-  - 修复多节点框选在首尾边界执行缩进（Tab）与上下移动（⌘⇧↑/↓）时拆散层级或倒置顺序的问题 @added(2026-12-08)
+  - 修复多节点框选在首尾边界执行缩进（Tab）与上下移动（⌘⇧↑/↓）时拆散层级或倒置顺序的问题 @now @added(2026-12-08)
     2026-12-08 NodePage::indent 与 move_up/move_down 对多选节点逐项循环而缺少整体边界前置校验：框选首项及次项 [N1, N2] 按 Tab 时 N1 失败但 N2 被拆散缩进到 N1 下，框选顶部 [A, B] 按 ⌘⇧↑ 或底部 [C, D] 按 ⌘⇧↓ 时贴边项不动而后项越过前项导致顺序倒置。
-  - 修复聚焦页标题备注按 ↓ 困死、镜像备注开头按 ⌫ 误退回正文，以及撤销后丢失备注焦点或虚拟节点光标隐身的问题 @added(2026-12-08)
+  - 修复聚焦页标题备注按 ↓ 困死、镜像备注开头按 ⌫ 误退回正文，以及撤销后丢失备注焦点或虚拟节点光标隐身的问题 @now @added(2026-12-08)
     2026-12-08 NodePage::down 对 Target::Note(self.zoom) 未特判取首个子节点而调 neighbor 返回 None 导致光标困在页标题备注；backspace 与 escape 对备注判空未调 source(id) 导致镜像非空备注在 offset=0 按退格被踢回正文；Caret 与 on_history_applied 未记录/恢复 Note 目标导致备注内 ⌘Z 丢失备注焦点，且在镜像虚拟子项编辑后进入原节点页按 ⌘Z 时未 resolve 虚拟 ID 导致光标在画面隐身却仍可盲打，Quick Capture 提交后在主窗口 ⌘Z 也会清空主大纲原有编辑焦点。
-  - 修复嵌套行内格式开关误剥外层标记（**bold** 按 ⌘I 损坏为 *bold*）及快打后立即加粗/剪切被单步 ⌘Z 连并吞字的问题 @added(2026-12-08)
+  - 修复嵌套行内格式开关误剥外层标记（**bold** 按 ⌘I 损坏为 *bold*）及快打后立即加粗/剪切被单步 ⌘Z 连并吞字的问题 @now @added(2026-12-08)
     2026-12-08 markup::toggle_wrap 仅按前后缀匹配分隔符而未校验外侧相邻定界符，选中 **bold** 内文本按 ⌘I 或 $$x^2$$ 内按 ⌘⇧E 会误剥内层星号/美元符损坏原格式（且代码块内仍插入字面 **）；此外 format.wrap、颜色切换与行内 ⌘X 剪切直接走 commit_typing 未先 seal 历史，1.2s 内单次 ⌘Z 会将刚输入的整段文字一并清空。
-  - 修复按词移动与按词删除（⌥→/⌥←/⌥⌫）撕裂组合重音字素簇及颜色标记语法的问题 @added(2026-12-08)
+  - 修复按词移动与按词删除（⌥→/⌥←/⌥⌫）撕裂组合重音字素簇及颜色标记语法的问题 @now @added(2026-12-08)
     2026-12-08 prev_word/next_word 按 char 与 is_alphanumeric 步进（EditMap::offset_for_column 亦按 char_indices 计列），在含组合重音符如 cafe+U+0301 时按词选中删除会拆散字素簇残留孤立重音符，在 {red}|bar{/} 边界按 ⌥⌫ 会单独删掉 {red} 留下破损字面量 {/}。
-  - 合并 [[ 新建页面并插入链接为单步原子撤销，并在目标节点改名时同步或兜底默认链接标题 @added(2026-12-08)
+  - 合并 [[ 新建页面并插入链接为单步原子撤销，并在目标节点改名时同步或兜底默认链接标题 @now @added(2026-12-08)
     2026-12-08 NodePage::link_to_new_page 将根节点创建与正文链接插入拆成两次历史提交，按一次 ⌘Z 仅删掉链接文本却在首页遗留孤立空白页；此外被引用节点改名后未重写或动态解析未设自定义别名的 [旧标题](flowie:id) 胶囊文本。
-  - 修复跨页跳转残留上一页 ⌘F 过滤词、搜索内反缩进条目闪消及隐藏已完成项时的焦点与搜索一致性问题 @added(2026-12-08)
+  - 修复跨页跳转残留上一页 ⌘F 过滤词、搜索内反缩进条目闪消及隐藏已完成项时的焦点与搜索一致性问题 @now @added(2026-12-08)
     2026-12-08 NodePage::switch_zoom 切换页面（如点击侧边栏）时未清空 self.query 导致新页面被旧搜索词静默过滤；搜索展开子项按 Shift+Tab 反缩进时未像 indent 那样保留可见性导致非匹配行编辑中途瞬间消失；开启隐藏已完成时对含子节点的父待办按 ⌘Enter 会将焦点跳入即将一并隐藏的子节点，且已完成父节点下的未完成子项在普通视图被隐藏却在搜索视图展示。
-  - 支持 date:/before:/after: 检索备注中的日期，并在日期胶囊识别中校验真实历法合法性 @added(2026-12-08)
+  - 支持 date:/before:/after: 检索备注中的日期，并在日期胶囊识别中校验真实历法合法性 @now @added(2026-12-08)
     2026-12-08 search::Query::matches_with 的日期谓词仅扫描 node.text 而遗漏 node.note 中的日期（与全文及标签搜索行为不一致，日历圆点统计同理）；markup::date_len 与 journal::is_date 仅检查月 1..=12 和日 1..=31，导致 2025-02-29、2026-02-31 等不存在日期被渲染为日期胶囊并命中日期过滤。
-  - 修复热切换界面语言后搜索框占位符残留旧语言，以及 Quick Capture 底栏与右键删除菜单英文文案截断问题 @added(2026-12-08)
+  - 修复热切换界面语言后搜索框占位符残留旧语言，以及 Quick Capture 底栏与右键删除菜单英文文案截断问题 @now @added(2026-12-08)
     2026-12-08 SettingsPage 与 NodePage 的各搜索 TextField 仅在初始化时求值一次 t!(...)，运行期切换语言后占位符仍停留在旧语言；540px 宽的 Quick Capture 底栏英文快捷键提示末尾被截断为“⌘Backspace Cl...”，含子项节点的右键菜单删除文案被截断为“Delete (with 1 bullet be...”。
-  - 支持桌面端命令行 --help/-h/--version 输出并拦截未知 CLI 参数，避免静默忽略后直接拉起默认数据库窗口 @added(2026-12-08)
+  - 支持桌面端命令行 --help/-h/--version 输出并拦截未知 CLI 参数，避免静默忽略后直接拉起默认数据库窗口 @now @added(2026-12-08)
     2026-12-08 run_desktop 仅匹配 mcp/shot/bench-ui 等固定参数而未校验未知标志，终端执行 flowie --help 或拼错参数如 --headles 时会静默忽略并直接打开默认数据库与桌面窗口。
 x 公式容错渲染：写错的公式原地标红渲染，不再整段退回源码 +editor @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 实时输入时公式几乎总是不完整，严格解析一出错预览就整段空白或整行红字；改用 RaTeX 单遍 throwOnError: false 容错解析，只把出错片段标红、其余照常排版，并保证严格模式能过的公式不被改动。

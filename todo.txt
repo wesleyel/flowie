@@ -178,3 +178,19 @@ x 支持模板自定义名称、斜杠缩写触发与模板管理面板（含 is
   2026-12-08 支持为单行或多行模板设置独立显示名与 / 缩写触发词，补充 is:template 搜索谓词与模板管理面板以支持快速定位跳转源节点、改名设缩写与移除模板。
 x 支持桌面端全局快捷键呼出独立快捷录入浮窗（Quick Capture） +platform @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 支持在任意应用下通过可配置的系统级全局热键（及托盘菜单、应用内命令）呼出轻量浮动快捷录入面板，默认追加至今日日记并可切换目标节点；复用单一 DocumentSession 保证撤销栈、本地持久化与多端同步零分叉，草稿防误触丢失且兼容 Mac App Store 沙盒。
+- 实测问题 +editor @later @added(2026-12-08)
+  2026-12-08 基于无头 GPUI debug_api 桌面端全功能与边缘体验端到端测试及 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34) 两份 25–27 万节点维基真实语料性能实测归档的待修复项（编辑态多行公式实时容错预览已单独跟踪）。
+  - 修复设置等非大纲页面内 ⌘F 搜索与翻页快捷键失效的问题 @added(2026-12-08)
+    2026-12-08 SettingsPage 已实现 search.find 与 PageUp/PageDown/ScrollTop/ScrollBottom，但 key_contexts 仅声明 Settings 而默认快捷键绑定在 when: Outline 下，导致在设置页按 ⌘F 无反应且首次按 Esc 直接退出设置页（TrashPage、WhatsNewPage 等非大纲二级页同理排查）。
+  - 修复内置中英文教程中模板日期变量示例被指令解析器擦除的问题 @added(2026-12-08)
+    2026-12-08 tutorial/{en,zh-CN}.md 中的 {{date}}、{{time}}、{{datetime}}、{{tomorrow}}、{{weekday}} 示例经 flowie_doc::tutorial::insert 处理时被当作未知指令替换为空串，新用户在内置教程中看到空白反引号。
+  - 异步化 [[ 行内引用补全过滤并避免首键同步构建全量 FindIndex @added(2026-12-08)
+    2026-12-08 Discussion #34 的 24.8–27 万节点维基大纲下，InlineKind::Link 按键同帧同步执行 quick_find 且 has_page_label 在首键懒加载构建全量 FindIndex，阻塞主线程 456–611 ms；应切入 search_work 异步分片并避免首键同步建全表索引。
+  - 优化超大型大纲单步撤销（⌘Z）的视图刷新耗时 @added(2026-12-08)
+    2026-12-08 24.8–27 万节点大纲下单步 ⌘Z 耗时 170–221 ms（明显慢于 Enter/Tab/移动节点的 16–38 ms），因 NodePage::on_history_applied 撤销后无条件走 refresh(true) 全量重建投影。
+  - 修复解绑快捷键时收藏与保存搜索 Toast 出现双空格断句的问题 @added(2026-12-08)
+    2026-12-08 toast.starred 与 toast.search_saved 固定拼接 {shortcut} 占位符，当用户在设置中解绑 jump 等快捷键或无快捷键上下文触发时，会渲染出“按  跳转” / “—  to jump to it”的残缺双空格文案。
+  - 优化模板管理面板缩写输入框前导斜杠叠字显示并补充重复缩写冲突提示 @added(2026-12-08)
+    2026-12-08 TemplatesModal 缩写输入框左侧已有静态 / 前缀，用户输入 /abbr 时实时叠字显示为“/ /abbr”；此外为多个模板设置相同缩写时静默保存无冲突提示。
+  - 修复 debug_api 无头暗色主题识别、窗口尺寸更新、废纸篓按 ID 恢复与滚轮结算截断问题 @added(2026-12-08)
+    2026-12-08 apply_shot_request 仅按名称子串猜测暗色导致 candlelight 等护眼暗色回退为浅色且未校验未知主题 id，常驻 IPC 下 shot.capture 的 size 参数未重设已开窗口；shot.trash_restore 通过 agent_node 校验拒绝废纸篓节点导致传 id 必败；settle_window 单帧后调用 wheel.stop() 截断平滑滚轮距离。

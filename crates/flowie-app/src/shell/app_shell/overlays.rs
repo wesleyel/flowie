@@ -320,4 +320,138 @@ mod tests {
             assert!(s.config.read(cx).config().sidebar_open, "nav.toggle_sidebar should have executed");
         });
     }
+
+    #[gpui::test]
+    fn enter_and_escape_keystrokes_in_palette_jump_search_and_settings_never_leak_to_outline(cx: &mut TestAppContext) {
+        use crate::commands::keymap::KeymapEngine;
+        use crate::commands::SettingsTabId;
+        use crate::pages::node_page::Target;
+        use crate::pages::PageRoute;
+
+        let mut cfg = AppConfig::default();
+        cfg.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+        let host_plat = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host_plat.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+            KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        });
+
+        let mut tree = Tree::new();
+        let row1 = tree.create_at(ROOT, 0, "HelloWorld");
+        let row2 = tree.create_at(ROOT, 1, "SecondTarget");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/settings-isolation.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+
+        // Put caret right in the middle of "HelloWorld" (`Hello|World`, offset 5).
+        let np = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
+        np.update_in(vcx, |p, window, cx| {
+            p.start_edit(Target::Text(row1), 5, window, cx);
+        });
+        vcx.run_until_parked();
+
+        // 1. Command Palette + real `enter` keystroke must NOT split "HelloWorld".
+        shell.update_in(vcx, |s, window, cx| {
+            CommandDispatcher::dispatch(&BindingTarget::simple("app.command_palette"), s, window, cx).unwrap();
+        });
+        vcx.run_until_parked();
+        let pal = shell.read_with(vcx, |s, cx| s.overlays.read(cx).active_palette().cloned().unwrap());
+        pal.update(vcx, |m, cx| m.set_query("toggle sidebar".into(), cx));
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+
+        shell.read_with(vcx, |s, cx| {
+            assert!(s.overlays.read(cx).is_empty());
+            assert!(s.config.read(cx).config().sidebar_open);
+            let sess = s.session.read(cx);
+            assert_eq!(sess.ws.tree.children(ROOT).len(), 2, "Enter in Command Palette must not split active bullet");
+            assert_eq!(sess.ws.tree.node(row1).text, "HelloWorld");
+        });
+
+        // 2. Quick Jump (`nav.jump`) + real `enter` keystroke must NOT split "HelloWorld".
+        np.update_in(vcx, |p, window, cx| {
+            p.start_edit(Target::Text(row1), 5, window, cx);
+        });
+        shell.update_in(vcx, |s, window, cx| {
+            CommandDispatcher::dispatch(&BindingTarget::simple("nav.jump"), s, window, cx).unwrap();
+        });
+        vcx.run_until_parked();
+        let jump_pal = shell.read_with(vcx, |s, cx| s.overlays.read(cx).active_palette().cloned().unwrap());
+        jump_pal.update(vcx, |m, cx| m.set_query("SecondTarget".into(), cx));
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+
+        shell.read_with(vcx, |s, cx| {
+            let sess = s.session.read(cx);
+            assert_eq!(sess.ws.tree.node(row1).text, "HelloWorld", "Enter in Quick Jump must not split active bullet");
+            assert_eq!(sess.ws.tree.node(row2).text, "SecondTarget");
+        });
+
+        // 3. Page search (`search.find`): Enter focuses first match without splitting; Escape clears search.
+        shell.update_in(vcx, |s, window, cx| {
+            s.page_host.update(cx, |ph, cx| ph.navigate(PageRoute::Node(ROOT), Some(window), cx));
+        });
+        vcx.run_until_parked();
+        np.update_in(vcx, |p, window, cx| {
+            p.search_for("SecondTarget", window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.session.read(cx).ws.tree.children(ROOT).len(), 2, "Enter in page search must not split matched bullet");
+        });
+        np.update_in(vcx, |p, window, cx| p.find(window, cx));
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert_eq!(np.read_with(vcx, |p, _| p.query.clone()), "");
+
+        // 4. Settings search: 1st Escape clears query and stays in Settings; 2nd Escape exits Settings.
+        shell.update_in(vcx, |s, window, cx| {
+            s.page_host.update(cx, |ph, cx| ph.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx));
+        });
+        vcx.run_until_parked();
+        shell.update_in(vcx, |s, window, cx| {
+            CommandDispatcher::dispatch(&BindingTarget::simple("search.find"), s, window, cx).unwrap();
+        });
+        vcx.run_until_parked();
+        vcx.simulate_input("theme");
+        vcx.run_until_parked();
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
+            matches!(shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_route(cx)), PageRoute::Settings(_)),
+            "first Escape on non-empty Settings search must stay in Settings"
+        );
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(
+            matches!(shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_route(cx)), PageRoute::Node(_)),
+            "second Escape on empty Settings search must exit Settings"
+        );
+    }
 }

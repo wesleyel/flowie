@@ -30,6 +30,19 @@ pub enum TextFieldEvent {
     Blurred,
 }
 
+/// How a focused [`TextField`] handles `search.escape` (`Esc`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EscapePolicy {
+    /// Consume `search.escape` after running `on_escape` and emitting [`TextFieldEvent::Escape`].
+    #[default]
+    Consume,
+    /// Clear non-empty text and keep focus on the first `Esc`; only emit `Escape` and propagate
+    /// once the field is already empty.
+    ClearThenPropagate,
+    /// Always propagate `search.escape` after running `on_escape` and emitting `Escape`.
+    Propagate,
+}
+
 impl EventEmitter<TextFieldEvent> for TextField {}
 
 pub type TextCallback = Box<dyn Fn(&str, &mut Window, &mut App) + 'static>;
@@ -57,6 +70,7 @@ pub struct TextField {
     pub show_clear: bool,
     pub embedded: bool,
     pub rich: bool,
+    escape_policy: EscapePolicy,
 
     on_change: Option<TextCallback>,
     on_submit: Option<TextCallback>,
@@ -88,6 +102,7 @@ impl TextField {
             show_clear: false,
             embedded: false,
             rich: false,
+            escape_policy: EscapePolicy::Consume,
             on_change: None,
             on_submit: None,
             on_escape: None,
@@ -151,6 +166,11 @@ impl TextField {
 
     pub fn with_rich(mut self, rich: bool) -> Self {
         self.rich = rich;
+        self
+    }
+
+    pub fn with_escape_policy(mut self, policy: EscapePolicy) -> Self {
+        self.escape_policy = policy;
         self
     }
 
@@ -459,19 +479,33 @@ impl TextField {
                     cb(&text, window, cx);
                 }
                 cx.emit(TextFieldEvent::Submitted(text));
-                if self.on_submit.is_none() {
+            }
+            "search.escape" => match self.escape_policy {
+                EscapePolicy::Consume => {
+                    if let Some(cb) = &self.on_escape {
+                        cb(window, cx);
+                    }
+                    cx.emit(TextFieldEvent::Escape);
+                }
+                EscapePolicy::ClearThenPropagate => {
+                    if !self.text.is_empty() {
+                        self.replace_range(0..self.text.len(), "", false, window, cx);
+                    } else {
+                        if let Some(cb) = &self.on_escape {
+                            cb(window, cx);
+                        }
+                        cx.emit(TextFieldEvent::Escape);
+                        cx.propagate();
+                    }
+                }
+                EscapePolicy::Propagate => {
+                    if let Some(cb) = &self.on_escape {
+                        cb(window, cx);
+                    }
+                    cx.emit(TextFieldEvent::Escape);
                     cx.propagate();
                 }
-            }
-            "search.escape" => {
-                if let Some(cb) = &self.on_escape {
-                    cb(window, cx);
-                }
-                cx.emit(TextFieldEvent::Escape);
-                if self.on_escape.is_none() {
-                    cx.propagate();
-                }
-            }
+            },
             _ => cx.propagate(),
         }
     }

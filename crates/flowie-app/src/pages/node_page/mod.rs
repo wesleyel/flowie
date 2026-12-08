@@ -211,10 +211,20 @@ impl NodePage {
     ) -> Self {
         let focus = cx.focus_handle();
         let find_shortcut = crate::commands::keymap::keys_for("find", config.read(cx).config()).into_iter().next().unwrap_or_default();
-        let search_field = cx.new(|cx| {
-            let _ = find_shortcut;
-            TextField::new(cx).with_placeholder(t!("common.search")).with_leading_icon("search").with_clear_button(true).with_width(240.)
-        });
+        let search_field = {
+            let submit_focus = focus.clone();
+            let escape_focus = focus.clone();
+            cx.new(move |cx| {
+                let _ = find_shortcut;
+                TextField::new(cx)
+                    .with_placeholder(t!("common.search"))
+                    .with_leading_icon("search")
+                    .with_clear_button(true)
+                    .with_width(240.)
+                    .on_submit(move |_, window, cx| window.focus(&submit_focus, cx))
+                    .on_escape(move |window, cx| window.focus(&escape_focus, cx))
+            })
+        };
 
         let sub_search = cx.subscribe(&search_field, |this, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed(next) => {
@@ -223,7 +233,13 @@ impl NodePage {
             TextFieldEvent::Submitted(_) => this.submit_search(cx),
             TextFieldEvent::Escape => {
                 this.set_query(String::new(), cx);
+                if !this.reading_mode {
+                    if let Some(first) = this.rows.first().map(|r| r.id) {
+                        this.set_edit_only(Some(Edit::new(Target::Text(first), 0)), cx);
+                    }
+                }
                 cx.emit(PageEvent::StateInvalidated);
+                cx.notify();
             }
             TextFieldEvent::Blurred => {}
         });

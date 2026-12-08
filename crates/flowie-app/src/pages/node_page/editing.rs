@@ -626,9 +626,12 @@ impl NodePage {
         if self.search_field.read(cx).is_focused(window) {
             self.set_query(String::new(), cx);
             window.focus(&self.focus, cx);
-            if let Some(first) = self.rows.first().map(|r| r.id) {
-                self.set_edit_only(Some(Edit::new(Target::Text(first), 0)), cx);
+            if !self.reading_mode {
+                if let Some(first) = self.rows.first().map(|r| r.id) {
+                    self.set_edit_only(Some(Edit::new(Target::Text(first), 0)), cx);
+                }
             }
+            cx.emit(PageEvent::StateInvalidated);
             cx.notify();
             return;
         }

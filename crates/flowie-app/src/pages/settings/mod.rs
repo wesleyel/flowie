@@ -18,7 +18,7 @@ use gpui::{
 
 use crate::command_schema::{CommandArgs, CommandId};
 use crate::commands::{icons, keymap, CommandState, SettingsTabId};
-use crate::components::{Badge, Choice, NavItem, NavSection, ScrollArea, Select, TextField, TextFieldEvent};
+use crate::components::{Badge, Choice, EscapePolicy, NavItem, NavSection, ScrollArea, Select, TextField, TextFieldEvent};
 use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::{self, t};
 use crate::pages::{
@@ -77,27 +77,52 @@ impl SettingsPage {
             }
         };
 
-        let author_name_field =
-            cx.new(|cx| TextField::new(cx).with_text(initial.author.name.clone()).with_placeholder(initial_author_placeholder));
-        let sync_server_field =
-            cx.new(|cx| TextField::new(cx).with_text(initial.sync.server.clone()).with_placeholder("https://sync.example.com"));
-        let sync_token_field = cx.new(|cx| {
-            TextField::new(cx)
-                .with_text(initial.sync.token.clone())
-                .with_placeholder(t!("settings.sync.token.placeholder"))
-                .with_secret(true)
-                .with_wrap(true)
-        });
+        let focus = cx.focus_handle();
+
+        let author_name_field = {
+            let page_focus = focus.clone();
+            cx.new(move |cx| {
+                TextField::new(cx)
+                    .with_text(initial.author.name.clone())
+                    .with_placeholder(initial_author_placeholder)
+                    .on_escape(move |w, cx| w.focus(&page_focus, cx))
+            })
+        };
+        let sync_server_field = {
+            let page_focus = focus.clone();
+            cx.new(move |cx| {
+                TextField::new(cx)
+                    .with_text(initial.sync.server.clone())
+                    .with_placeholder("https://sync.example.com")
+                    .on_escape(move |w, cx| w.focus(&page_focus, cx))
+            })
+        };
+        let sync_token_field = {
+            let page_focus = focus.clone();
+            cx.new(move |cx| {
+                TextField::new(cx)
+                    .with_text(initial.sync.token.clone())
+                    .with_placeholder(t!("settings.sync.token.placeholder"))
+                    .with_secret(true)
+                    .with_wrap(true)
+                    .on_escape(move |w, cx| w.focus(&page_focus, cx))
+            })
+        };
         let shortcut_search_field = cx.new(|cx| {
             TextField::new(cx)
                 .with_placeholder(t!("settings.shortcuts.search"))
                 .with_leading_icon("search")
                 .with_clear_button(true)
                 .with_width(210.0)
+                .with_escape_policy(EscapePolicy::ClearThenPropagate)
         });
 
         let search_field = cx.new(|cx| {
-            TextField::new(cx).with_placeholder(t!("settings.search.placeholder")).with_leading_icon("search").with_clear_button(true)
+            TextField::new(cx)
+                .with_placeholder(t!("settings.search.placeholder"))
+                .with_leading_icon("search")
+                .with_clear_button(true)
+                .with_escape_policy(EscapePolicy::ClearThenPropagate)
         });
         let sub_settings_search = cx.subscribe(&search_field, |this, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed(_) | TextFieldEvent::Submitted(_) => {
@@ -117,16 +142,19 @@ impl SettingsPage {
                 }
                 cx.notify();
             }
-            TextFieldEvent::Escape => {
-                this.search_field.update(cx, |f, cx| f.set_text("", false, cx));
-                cx.notify();
-            }
-            TextFieldEvent::Blurred => {}
+            TextFieldEvent::Escape | TextFieldEvent::Blurred => {}
         });
 
-        let font_search_field = cx.new(|cx| {
-            TextField::new(cx).with_placeholder(t!("settings.appearance.font.search")).with_leading_icon("search").with_clear_button(true)
-        });
+        let font_search_field = {
+            let page_focus = focus.clone();
+            cx.new(move |cx| {
+                TextField::new(cx)
+                    .with_placeholder(t!("settings.appearance.font.search"))
+                    .with_leading_icon("search")
+                    .with_clear_button(true)
+                    .on_escape(move |w, cx| w.focus(&page_focus, cx))
+            })
+        };
         let sub_font_search = cx.subscribe(&font_search_field, |this, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed(_) => cx.notify(),
             TextFieldEvent::Escape => {
@@ -165,13 +193,10 @@ impl SettingsPage {
             }
             TextFieldEvent::Escape => {}
         });
-        let sub_search = cx.subscribe(&shortcut_search_field, |this, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Changed(_) => cx.notify(),
-            TextFieldEvent::Escape => {
-                this.shortcut_search_field.update(cx, |f, cx| f.set_text("", false, cx));
+        let sub_search = cx.subscribe(&shortcut_search_field, |_, _, event: &TextFieldEvent, cx| {
+            if matches!(event, TextFieldEvent::Changed(_)) {
                 cx.notify();
             }
-            TextFieldEvent::Submitted(_) | TextFieldEvent::Blurred => {}
         });
         let sub_config = cx.subscribe(&config, |this, _, event: &ConfigEvent, cx| match event {
             ConfigEvent::ReloadedFromDisk => {
@@ -198,7 +223,7 @@ impl SettingsPage {
             file_service,
             tab,
             scroll: ScrollHandle::new(),
-            focus: cx.focus_handle(),
+            focus,
             tray_available,
             recording: None,
             author_name_field,
@@ -383,19 +408,24 @@ impl Page for SettingsPage {
 
     fn command_state(&self, id: &CommandId, _args: &CommandArgs, _cx: &App) -> CommandState {
         match id.as_str() {
-            "search.escape" | "nav.page_up" | "nav.page_down" | "nav.scroll_top" | "nav.scroll_bottom" => CommandState::default(),
+            "search.find" | "search.escape" | "nav.page_up" | "nav.page_down" | "nav.scroll_top" | "nav.scroll_bottom" => {
+                CommandState::default()
+            }
             _ => CommandState { enabled: false, checked: false, label_override: None },
         }
     }
 
-    fn handle_command(
-        &mut self,
-        id: &CommandId,
-        _args: &CommandArgs,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<bool, String> {
+    fn handle_command(&mut self, id: &CommandId, _args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
         match id.as_str() {
+            "search.find" => {
+                let target = if self.tab == SettingsTabId::Shortcuts { &self.shortcut_search_field } else { &self.search_field };
+                target.update(cx, |f, cx| {
+                    f.focus(window, cx);
+                    f.select_all_text(cx);
+                });
+                cx.notify();
+                Ok(true)
+            }
             "search.escape" => {
                 if self.recording.take().is_some() {
                     cx.notify();

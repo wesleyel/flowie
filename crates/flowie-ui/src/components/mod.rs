@@ -32,7 +32,7 @@ pub use settings::{NavItem, NavSection, SettingRow, SettingsGroup, Switch};
 pub use stepper::Stepper;
 pub use surface::{Popover, Scrim, Sheet};
 pub use text::{CodeBlock, Overline, PageTitle};
-pub use text_field::{TextField, TextFieldEvent};
+pub use text_field::{EscapePolicy, TextField, TextFieldEvent};
 pub use toast::Toast;
 
 pub use crate::ui::icons::{Icon, IconSlot, VisualIcon, VisualIconSlot};

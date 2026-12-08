@@ -26,6 +26,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Fixed
 
+- **Command palette, Go to, and search keyboard isolation**: pressing `Enter` in the command palette, Go to (`⌘K`), page search, or package export no longer bubbles `Enter` to split the underlying bullet, and pressing `Esc` in Settings search now clears the filter first before closing Settings on a second press.
 - **Large-outline block selection and search stability**: selecting bullets (such as pressing `Esc`, `⌘A`, Shift-arrow, or recoloring) or filtering search results on pages with more than 4,096 visible rows no longer crashes with a re-entrant list borrow, and block selections reconcile cleanly when rows are filtered or hidden.
 - **Multi-line math error fallback**: unfocusing an incomplete or invalid multi-line `$$…$$` formula now renders the error source across lines instead of crashing.
 - **Inline math and currency**: currency amounts like `$5` no longer swallow surrounding prose when followed by a `$…$` formula on the same line (including in unspaced Chinese text).

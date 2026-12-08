@@ -3765,3 +3765,74 @@ fn compact_capture_bridges_tags_links_and_templates_from_reference_session(cx: &
     assert_eq!(ref_rev_after, ref_rev_before);
     assert_eq!(ref_len_after, ref_len_before);
 }
+
+#[gpui::test]
+fn newline_below_two_tall_display_formulas_does_not_scroll_upward(cx: &mut TestAppContext) {
+    use gpui::{px, size, ListOffset};
+
+    let aligned = r"$$\begin{aligned}\frac1{1-\frac13\mathrm{e}^{\mathrm{i}\theta}}& =\frac1{1-\frac13\cos(\theta)-\mathrm{i}\frac13\sin(\theta)}  \\&=\frac1{1-\frac13\cos(\theta)-\mathrm{i}\frac13\sin(\theta)}\cdot\frac{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)}{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)} \\&=\frac{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)}{\left(1-\frac13\cos(\theta)\right)^2+\left(\frac13\sin(\theta)\right)^2} \\&=\frac{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)}{1-\frac23\cos(\theta)+\frac19\cos^2(\theta)+\frac19\sin^2(\theta)} \\&=\frac{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)}{1-\frac23\cos(\theta)+\frac19} \\&=\frac{9-3\cos(\theta)+\mathrm{i}3\sin(\theta)}{10-6\cos(\theta)} \\&=\frac{9-3\cos(\theta)}{10-6\cos(\theta)}+\mathrm{i}\frac{3\sin(\theta)}{10-6\cos(\theta)}.\end{aligned}$$";
+
+    let mut tree = Tree::new();
+    let _intro = tree.create_at(ROOT, 0, "Intro");
+    let group = tree.create_at(ROOT, 1, "Formulas");
+    let f1 = tree.create_at(group, 0, aligned);
+    let _f2 = tree.create_at(group, 1, aligned);
+    let b1 = tree.create_at(group, 2, "");
+    let b2 = tree.create_at(group, 3, "");
+    let _b3 = tree.create_at(group, 4, "");
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(720.)));
+    cx.run_until_parked();
+
+    // Measure initial rows and then scroll deep into the first tall formula so `b1` sits in the
+    // middle of the viewport while `goal_top` for revealing `b1`/`b2` still falls earlier inside `f1`.
+    let f1_ix = page.read_with(cx, |p, _| p.list_item(f1).unwrap());
+    let f1_h = page.read_with(cx, |p, _| p.list.bounds_for_item(f1_ix).unwrap().size.height);
+    assert!(f1_h > px(200.), "expected tall 7-line aligned formula, got {f1_h:?}");
+
+    let pinned = ListOffset { item_ix: f1_ix, offset_in_item: f1_h - px(48.) };
+    page.update(cx, |p, cx| {
+        p.list.scroll_to(pinned);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let settled_top = page.read_with(cx, |p, _| {
+        let view = p.list.viewport_bounds();
+        let b1_bounds = p.list.bounds_for_item(p.list_item(b1).unwrap()).expect("b1 visible");
+        assert!(b1_bounds.bottom() + px(80.) < view.bottom(), "b1 should sit well above the viewport bottom: {b1_bounds:?} vs {view:?}");
+        p.list.logical_scroll_top()
+    });
+    assert_eq!(settled_top.item_ix, f1_ix);
+
+    // Moving down across visible bullets and creating a new bullet below the two tall formulas
+    // must keep the viewport steady rather than scrolling backward to pin the new row at the bottom.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(b1), 0, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.list.logical_scroll_top()), settled_top);
+
+    page.update_in(cx, |p, window, cx| {
+        p.down(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| (p.editing_node(), p.list.logical_scroll_top())), (Some(b2), settled_top));
+
+    page.update_in(cx, |p, window, cx| {
+        p.newline(window, cx);
+    });
+    cx.run_until_parked();
+    for _ in 0..10 {
+        page.update(cx, |p, cx| {
+            p.anims.clear();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    let after_newline = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+    assert_eq!(after_newline, settled_top, "creating a visible bullet below two tall formulas must not scroll upward");
+}

@@ -795,7 +795,14 @@ impl NodePage {
 
     pub(crate) fn reveal(&self, id: NodeId) {
         if let Some(ix) = self.list_item(id) {
+            let before = self.list.logical_scroll_top();
             self.list.scroll_to_reveal_item(ix);
+            if ix > before.item_ix {
+                let after = self.list.logical_scroll_top();
+                if after.item_ix < before.item_ix || (after.item_ix == before.item_ix && after.offset_in_item < before.offset_in_item) {
+                    self.list.scroll_to(before);
+                }
+            }
         }
     }
 
@@ -833,6 +840,8 @@ impl NodePage {
     fn row_fully_on_screen(&self, id: NodeId) -> bool {
         let Some(ix) = self.list_item(id) else { return false };
         let view = self.list.viewport_bounds();
-        self.list.bounds_for_item(ix).is_some_and(|b| b.top() >= view.top() && b.bottom() <= view.bottom())
+        self.list.bounds_for_item(ix).is_some_and(|b| {
+            (b.top() >= view.top() && b.bottom() <= view.bottom()) || (b.top() <= view.top() && b.bottom() >= view.bottom())
+        })
     }
 }

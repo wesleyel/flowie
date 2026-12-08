@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Outline scrolling below tall multi-line formulas**: creating or moving across visible bullets beneath two consecutive tall rows (such as multi-line `aligned` display formulas) no longer jumps the viewport upward and pins the active bullet to the bottom edge of the window.
+
 ## [1.2.0] - 2026-12-08
 
 ### Added

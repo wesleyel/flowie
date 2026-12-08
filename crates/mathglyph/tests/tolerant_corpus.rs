@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use mathglyph::{layout, layout_tolerant, ToleranceStatus};
+use mathglyph::{layout, layout_tolerant, Color, DisplayItem, MathLayout, ToleranceStatus};
 
 const CORPORA_TSV: &str = include_str!("fixtures/public_corpora.tsv");
 
@@ -373,5 +373,53 @@ fn multithreaded_throughput_and_cache_isolation_stress() {
         total_ops,
         elapsed,
         total_ops as f64 / elapsed.as_secs_f64()
+    );
+}
+
+const ERROR_COLOR: &str = "#dc2626";
+
+fn is_error_red(c: &Color) -> bool {
+    (c.r - 220.0 / 255.0).abs() < 0.01 && (c.g - 38.0 / 255.0).abs() < 0.01 && (c.b - 38.0 / 255.0).abs() < 0.01
+}
+
+/// `true` when nothing in the layout is drawn in a normal color, i.e. recovery gave up and the
+/// whole formula came back as red text.
+fn is_all_error_red(laid: &MathLayout) -> bool {
+    !laid.items().is_empty()
+        && laid.items().iter().all(|it| match it {
+            DisplayItem::GlyphPath { color, .. }
+            | DisplayItem::Line { color, .. }
+            | DisplayItem::Rect { color, .. }
+            | DisplayItem::Path { color, .. } => is_error_red(color),
+        })
+}
+
+/// Rendering something is not enough: a single missing `}` in one table cell must leave the rest of
+/// the formula typeset normally instead of turning everything red.
+#[test]
+fn deleting_a_closing_brace_keeps_the_rest_typeset() {
+    let entries = load_corpora();
+    let (mut mutations, mut degraded) = (0usize, Vec::new());
+    for entry in &entries {
+        if entry.dataset == "katex_spec_invalid" || !entry.tex.contains("\\begin{") || layout(&entry.tex, true).is_err() {
+            continue;
+        }
+        for (at, _) in entry.tex.match_indices('}') {
+            let mutated = format!("{}{}", &entry.tex[..at], &entry.tex[at + 1..]);
+            mutations += 1;
+            if let Ok(tol) = layout_tolerant(&mutated, true, ERROR_COLOR) {
+                if is_all_error_red(&tol.layout) {
+                    degraded.push(mutated);
+                }
+            }
+        }
+    }
+    println!("BRACE_DELETION mutations={mutations} all_red={} {degraded:?}", degraded.len());
+    assert!(mutations > 300, "only {mutations} mutations");
+    assert!(
+        degraded.len() * 50 <= mutations,
+        "{} of {mutations} turned fully red, first: {:#?}",
+        degraded.len(),
+        &degraded[..degraded.len().min(10)]
     );
 }

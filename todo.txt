@@ -200,3 +200,5 @@ x 公式容错渲染：写错的公式原地标红渲染，不再整段退回源
   2026-12-08 mathglyph 目前通过 [patch.crates-io] 依赖 wesleyel/RaTeX fork（feat/throw-on-error），git 依赖进不了发布包，发布后会依赖没有 parse_tolerant 的 ratex-parser 0.1.16；等上游 PR erweixin/RaTeX#200 合并发版后去掉 patch、抬高依赖版本再发布。
 - flowie-ffi 的公式排版与校验接入容错渲染 +platform #ios @later @added(2026-12-08)
   2026-12-08 flowie-ffi 的 layout_math / validate_math 仍走严格排版，iOS 端写错的公式仍整段失败；桌面端已接入容错渲染，需决定 validate_math 是否仍报告语法错误。
+- RaTeX 容错解析：分组内的错误应在 & \\ \end 处就地恢复，不能整段退化为红色字面量 +editor @now @added(2026-12-08)
+  2026-12-08 \begin{aligned} 中某一行含未闭合的 { 时（如 \frac{a 之后还有 \\ 和 \end{aligned}），throw_on_error: false 的单遍恢复会让未闭合分组吞掉后续行，错误冒到最外层后整段输入变成单个红色字面量；而这正是边写边改多行 aligned 公式的主要场景。旧的多遍方案在 & \\ } \end 设有同步点，错误只影响当前行。需在 fork 的 parser 分组解析处补同步点恢复，并让 mathglyph 的语料测试增加整段退化的质量断言（当前只检查有输出），同时更新上游 PR erweixin/RaTeX#200 说明。

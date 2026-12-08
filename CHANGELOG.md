@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Fixed
 
 - **Outline scrolling below tall multi-line formulas**: creating or moving across visible bullets beneath two consecutive tall rows (such as multi-line `aligned` display formulas) no longer jumps the viewport upward and pins the active bullet to the bottom edge of the window.
+- **Caret movement across internal link capsules on math lines**: stepping the caret right or left past an internal `[[…]]` link capsule on a row containing a folded `$…$` or `$$…$$` formula now lands cleanly right after the capsule instead of visually skipping the first character following the link.
 
 ## [1.2.0] - 2026-12-08
 

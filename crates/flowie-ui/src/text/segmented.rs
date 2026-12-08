@@ -119,15 +119,11 @@ fn slice_raw_map(map: &[(usize, usize, usize)], range: &Range<usize>) -> Vec<(us
 fn effective_text_raw_range(raw_map: &[(usize, usize, usize)], disp_range: &Range<usize>, edit_map: &EditMap) -> Range<usize> {
     let mut start = raw_map.first().map_or(0, |&(_, r, _)| r);
     let mut end = raw_map.last().map_or(start, |&(_, r, len)| r + len);
-    if let Some(link) = edit_map.atom_at_display(disp_range.start.saturating_add(1)).or_else(|| edit_map.atom_for_edge(disp_range.start)) {
-        if link.start <= start && start <= link.end {
-            start = start.min(link.start);
-        }
+    if let Some(link) = edit_map.atom_opening_in_display(disp_range) {
+        start = start.min(link.start);
     }
-    if let Some(link) = edit_map.atom_at_display(disp_range.end.saturating_sub(1)).or_else(|| edit_map.atom_for_edge(disp_range.end)) {
-        if link.start <= end && end <= link.end {
-            end = end.max(link.end);
-        }
+    if let Some(link) = edit_map.atom_closing_in_display(disp_range) {
+        end = end.max(link.end);
     }
     start..end
 }

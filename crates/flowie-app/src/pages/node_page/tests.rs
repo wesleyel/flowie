@@ -3836,3 +3836,78 @@ fn newline_below_two_tall_display_formulas_does_not_scroll_upward(cx: &mut TestA
     let after_newline = page.read_with(cx, |p, _| p.list.logical_scroll_top());
     assert_eq!(after_newline, settled_top, "creating a visible bullet below two tall formulas must not scroll upward");
 }
+
+#[gpui::test]
+fn segmented_math_and_internal_link_caret_steps_never_skip_following_glyphs(cx: &mut TestAppContext) {
+    use crate::text::editor::EditLayout;
+    use gpui::{px, size};
+
+    let mut tree = Tree::new();
+    let target_a = tree.create_at(ROOT, 0, "测");
+    let target_b = tree.create_at(ROOT, 1, "a");
+    let link_a = format!("[测](flowie:{target_a})");
+    let link_b = format!("[a](flowie:{target_b})");
+    let prefix = "有点反直觉$a^{a^{a}}$ ";
+    let raw = format!("{prefix}{link_a}222");
+    let row = tree.create_at(ROOT, 2, &raw);
+    let adj_raw = format!("$x${link_b}{link_a}22");
+    let adj_row = tree.create_at(ROOT, 3, &adj_raw);
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(600.)));
+    cx.run_until_parked();
+
+    let painted_caret_x = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext| -> (usize, gpui::Pixels) {
+        page.read_with(cx, |p, app| {
+            let e = p.edit.as_ref().expect("active edit");
+            assert!(matches!(e.layout, Some(EditLayout::Segmented(_))), "expected folded math SegmentedLayout");
+            let caret = e.caret();
+            let map = p.edit_map(app);
+            let (pt, _) = e.layout.as_ref().unwrap().position_for_raw(caret, &map).expect("caret position");
+            (caret, pt.x)
+        })
+    };
+
+    // Place caret right before `[测](flowie:...)` (past the space after `$a^{a^{a}}$`, so math is folded).
+    let link_start = prefix.len();
+    let link_end = link_start + link_a.len();
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), link_start, window, cx));
+    cx.run_until_parked();
+
+    let mut positions = vec![painted_caret_x(&page, cx)];
+    for _ in 0..4 {
+        page.update_in(cx, |p, window, cx| p.right(window, cx));
+        cx.run_until_parked();
+        positions.push(painted_caret_x(&page, cx));
+    }
+
+    let expected_offsets = [link_start, link_end, link_end + 1, link_end + 2, link_end + 3];
+    let actual_offsets: Vec<usize> = positions.iter().map(|(off, _)| *off).collect();
+    assert_eq!(actual_offsets, expected_offsets);
+    for pair in positions.windows(2) {
+        assert!(
+            pair[1].1 > pair[0].1 + px(2.),
+            "painted caret x must strictly advance across link pill and each trailing '2': {positions:?}"
+        );
+    }
+
+    // Also verify 1-byte link label + back-to-back internal links immediately after folded math.
+    let b_start = "$x$".len();
+    let b_end = b_start + link_b.len();
+    let a_end = b_end + link_a.len();
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(adj_row), b_end, window, cx));
+    cx.run_until_parked();
+    let (_, x_between_links) = painted_caret_x(&page, cx);
+    page.update_in(cx, |p, window, cx| p.right(window, cx));
+    cx.run_until_parked();
+    let (off_after_second, x_after_second) = painted_caret_x(&page, cx);
+    assert_eq!(off_after_second, a_end);
+    assert!(x_after_second > x_between_links + px(2.));
+    page.update_in(cx, |p, window, cx| p.right(window, cx));
+    cx.run_until_parked();
+    let (off_after_first_two, x_after_first_two) = painted_caret_x(&page, cx);
+    assert_eq!(off_after_first_two, a_end + 1);
+    assert!(x_after_first_two > x_after_second + px(2.));
+}

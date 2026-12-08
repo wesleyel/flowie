@@ -562,6 +562,18 @@ impl EditMap {
         self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end).map(|(l, _)| l.clone())
     }
 
+    /// Internal link whose visible label opens inside `disp_range`, so the segment starting that
+    /// label claims the hidden `[` prefix (`link.start`) without spilling into preceding tokens.
+    pub fn atom_opening_in_display(&self, disp_range: &Range<usize>) -> Option<Range<usize>> {
+        self.atoms.iter().find(|(_, d)| !d.is_empty() && disp_range.contains(&d.start)).map(|(l, _)| l.clone())
+    }
+
+    /// Internal link whose visible label closes inside `disp_range`, so the segment ending that
+    /// label claims the hidden `](flowie:…)` suffix (`link.end`) without spilling into trailing tokens.
+    pub fn atom_closing_in_display(&self, disp_range: &Range<usize>) -> Option<Range<usize>> {
+        self.atoms.iter().find(|(_, d)| !d.is_empty() && disp_range.start < d.end && d.end <= disp_range.end).map(|(l, _)| l.clone())
+    }
+
     /// Raw byte index for a display glyph offset `disp` (returns an offset *inside* a visible
     /// internal link label rather than snapping to its ends), for capsule hit-testing.
     pub fn raw_inside_at_display(&self, disp: usize) -> Option<usize> {

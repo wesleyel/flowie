@@ -107,29 +107,30 @@ enum SlashCatalog {
         return list
     }
 
-    static func filter(query: String, templates: [BulletView]) -> [InlineCompletionItem] {
+    static func filter(query: String, templates: [TemplateView]) -> [InlineCompletionItem] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var exactAbbrMatches: [InlineCompletionItem] = []
         var prefixMatches: [InlineCompletionItem] = []
         var containsMatches: [InlineCompletionItem] = []
 
         let templateLabel = NSLocalizedString("Template", comment: "Subtitle for user templates in slash menu")
         for tpl in templates {
-            let title = tpl.title
-            let lowerTitle = title.lowercased()
+            guard let rank = tpl.slashMatchRank(query: q, templateLabel: templateLabel) else { continue }
             let item = InlineCompletionItem(
-                id: "tpl:\(tpl.id)",
-                title: title,
-                subtitle: templateLabel,
+                id: "tpl:\(tpl.bullet.id)",
+                title: tpl.displayTitle,
+                subtitle: tpl.slashSubtitle(templateLabel: templateLabel),
                 badge: nil,
                 image: UIImage(systemName: "doc.on.doc"),
                 tintColor: FlowieTheme.accent,
-                action: .template(tpl.id)
+                action: .template(tpl.bullet.id)
             )
-            if q.isEmpty {
+            switch rank {
+            case 0:
+                exactAbbrMatches.append(item)
+            case 1:
                 prefixMatches.append(item)
-            } else if lowerTitle.hasPrefix(q) || "template".hasPrefix(q) || templateLabel.lowercased().hasPrefix(q) {
-                prefixMatches.append(item)
-            } else if lowerTitle.contains(q) || "template 模板".contains(q) {
+            default:
                 containsMatches.append(item)
             }
         }
@@ -155,7 +156,7 @@ enum SlashCatalog {
             }
         }
 
-        return prefixMatches + containsMatches
+        return exactAbbrMatches + prefixMatches + containsMatches
     }
 }
 

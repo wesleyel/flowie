@@ -3,7 +3,7 @@
 use flowie_core::template::{self, TemplateVars};
 use flowie_core::{markup, BlockKind, Caret, NodeId, ROOT};
 
-use super::{normalize_newlines, parse, rows, BulletView, EditOutcome, Error, LinkCompletion, Outline, TagCompletion};
+use super::{normalize_newlines, parse, rows, EditOutcome, Error, LinkCompletion, Outline, TagCompletion, TemplateView};
 use crate::{find, utf16};
 
 impl Outline {
@@ -77,10 +77,15 @@ impl Outline {
         self.template_entries().into_iter().map(|e| e.id).filter(|&id| id != ROOT && self.ws.tree.contains(id)).collect()
     }
 
-    /// Active template bullets, in the order saved in the synced `"templates"` preference.
-    pub fn templates(&self) -> Vec<BulletView> {
+    /// Active template bullets with their custom display names and `/` trigger abbreviations, in
+    /// the order saved in the synced `"templates"` preference.
+    pub fn templates(&self) -> Vec<TemplateView> {
         let tree = &self.ws.tree;
-        self.active_template_ids().into_iter().map(|id| rows::bullet_view(tree, id)).collect()
+        self.template_entries()
+            .into_iter()
+            .filter(|e| e.id != ROOT && tree.contains(e.id))
+            .map(|e| TemplateView { bullet: rows::bullet_view(tree, e.id), name: e.name, abbr: e.abbr })
+            .collect()
     }
 
     /// Whether `id` (or its mirror source) is saved as a template.

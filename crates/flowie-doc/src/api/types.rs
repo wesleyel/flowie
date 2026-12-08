@@ -362,6 +362,17 @@ pub struct LinkCompletion {
     pub can_create: bool,
 }
 
+/// A saved template bullet together with its synced custom display name and `/` abbreviation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct TemplateView {
+    pub bullet: BulletView,
+    /// Custom display name shown in `/` completion; empty falls back to `bullet`'s title.
+    pub name: String,
+    /// Optional `/` trigger abbreviation without leading `/` (e.g. `"align"` for `/align`).
+    pub abbr: String,
+}
+
 /// What a batch edit changed, together with the newly created bullet ids (e.g. `duplicate_many`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]

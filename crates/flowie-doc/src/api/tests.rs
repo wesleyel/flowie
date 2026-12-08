@@ -1016,7 +1016,19 @@ fn templates_save_list_and_expand_in_one_undo_step() {
     assert!(!outline.is_template(&tpl));
     outline.set_template(&tpl, true).unwrap();
     assert!(outline.is_template(&tpl));
-    assert_eq!(outline.templates().iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), [tpl.as_str()]);
+    assert_eq!(
+        outline.templates().iter().map(|t| (t.bullet.id.as_str(), t.name.as_str(), t.abbr.as_str())).collect::<Vec<_>>(),
+        [(tpl.as_str(), "", "")]
+    );
+
+    // Synced custom display name and `/` abbreviation surface in `templates()` and survive `set_template(true)`.
+    outline.ws.set_pref("templates", &format!("{tpl}\tMorning Standup\tstandup"));
+    outline.set_template(&tpl, true).unwrap();
+    assert_eq!(
+        outline.templates().iter().map(|t| (t.bullet.id.as_str(), t.name.as_str(), t.abbr.as_str())).collect::<Vec<_>>(),
+        [(tpl.as_str(), "Morning Standup", "standup")]
+    );
+    assert_eq!(outline.search("is:template", 10).iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), [tpl.as_str()]);
 
     let target = add(&mut outline, None, 1, "/daily");
     let out = outline.insert_template(&target, 0, 6, &tpl, None, Some("星期一")).unwrap();

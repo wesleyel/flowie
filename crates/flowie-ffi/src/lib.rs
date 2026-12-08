@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use flowie_doc::api::{
     self, BacklinkView, BatchEditOutcome, BulletView, CalendarMarks, DropPlace, EditOutcome, ExportFormat, FormattedText, ImportOutcome,
-    IndexedPage, InlineTrigger, LinkCompletion, LostCopyView, MarkupRun, PackageInspection, RowView, TagCompletion, TextFormat, TrashView,
+    IndexedPage, InlineTrigger, LinkCompletion, LostCopyView, MarkupRun, PackageInspection, RowView, TagCompletion, TemplateView,
+    TextFormat, TrashView,
 };
 use flowie_doc::{FileTaken, NativeSaved, NativeSync, SyncDriver, SyncPhase, Wire, WireFile};
 use flowie_sync::http::HttpBackend;
@@ -418,7 +419,7 @@ impl Outline {
         self.with(|o| o.create_page_and_link(&id, replace_start, replace_end, &title))
     }
 
-    pub fn templates(&self) -> Vec<BulletView> {
+    pub fn templates(&self) -> Vec<TemplateView> {
         self.with(|o| o.templates())
     }
 

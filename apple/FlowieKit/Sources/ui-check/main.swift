@@ -521,6 +521,18 @@ func checkExtendedBridge() throws {
     let overNestedMath = String(repeating: "{", count: 40) + "x" + String(repeating: "}", count: 40)
     check(layoutMath(source: overNestedMath, display: false) == nil, "hard-limit math returns nil")
 
+    // Templates surface synced custom display names, `/` abbreviations, and `is:template` search.
+    docs.setTemplate(a, true)
+    check(docs.isTemplate(a) && docs.templates().map(\.bullet.id) == [a], "setTemplate & templates()")
+    check(docs.search("is:template").map(\.id) == [a], "is:template search on iOS")
+    let customTpl = TemplateView(bullet: docs.templates()[0].bullet, name: "Aligned Equation", abbr: "align")
+    check(customTpl.displayTitle == "Aligned Equation" && customTpl.slashSubtitle(templateLabel: "Template") == "/align · Template", "TemplateView title & subtitle")
+    check(customTpl.slashMatchRank(query: "align", templateLabel: "Template") == 0, "exact abbreviation ranks first")
+    check(customTpl.slashMatchRank(query: "ali", templateLabel: "Template") == 1, "abbreviation prefix matches")
+    check(customTpl.slashMatchRank(query: "first", templateLabel: "Template") == 1, "underlying bullet title still matches")
+    docs.setTemplate(a, false)
+    check(docs.templates().isEmpty && docs.search("is:template").isEmpty, "unmark template")
+
     // Batch edits & `.flowie` package round-trip.
     let dups = try o.duplicateMany(ids: [a, b])
     check(dups.ids.count == 2, "duplicateMany")

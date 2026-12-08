@@ -433,7 +433,7 @@ public final class OutlineStore: ObservableObject {
         outline.quickFind(query: query, exclude: exclude, limit: UInt32(limit))
     }
 
-    public func templates() -> [BulletView] {
+    public func templates() -> [TemplateView] {
         outline.templates()
     }
 
@@ -1526,6 +1526,45 @@ extension BulletView {
         }
         if tail.count == parts.count - 1 { return whole }
         return ([first, "…"] + tail).joined(separator: sep)
+    }
+}
+
+extension TemplateView {
+    /// Custom display name when set, falling back to the template bullet's title.
+    public var displayTitle: String {
+        let custom = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? bullet.title : custom
+    }
+
+    /// Subtitle shown in `/` completion: `"/abbr · Template"` when an abbreviation is set, else `"Template"`.
+    public func slashSubtitle(templateLabel: String) -> String {
+        let cleanAbbr = abbr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanAbbr.isEmpty ? templateLabel : "/\(cleanAbbr) · \(templateLabel)"
+    }
+
+    /// Match rank against a lowercased, trimmed `/` query (`0`: exact abbreviation, `1`: prefix, `2`: substring).
+    public func slashMatchRank(query q: String, templateLabel: String) -> Int? {
+        if q.isEmpty { return 1 }
+        let cleanAbbr = abbr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !cleanAbbr.isEmpty && cleanAbbr == q { return 0 }
+        let lowerTitle = displayTitle.lowercased()
+        let lowerFallback = bullet.title.lowercased()
+        let lowerLabel = templateLabel.lowercased()
+        if (!cleanAbbr.isEmpty && cleanAbbr.hasPrefix(q))
+            || lowerTitle.hasPrefix(q)
+            || lowerFallback.hasPrefix(q)
+            || "template".hasPrefix(q)
+            || lowerLabel.hasPrefix(q) {
+            return 1
+        }
+        if (!cleanAbbr.isEmpty && cleanAbbr.contains(q))
+            || lowerTitle.contains(q)
+            || lowerFallback.contains(q)
+            || "template 模板".contains(q)
+            || lowerLabel.contains(q) {
+            return 2
+        }
+        return nil
     }
 }
 

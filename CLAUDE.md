@@ -24,14 +24,16 @@ cargo check -p flowie-core -p flowie-sync -p midrank -p mathglyph -p outlinemd -
 scripts/ci/check-crates.sh                      # standalone crates (midrank, mathglyph, outlinemd, scrollmap, treeloom) checks
 scripts/ci/check-formats.sh                     # SQLite format snapshot & upsert checks
 scripts/release/release-notes.sh --check        # verify CHANGELOG.md and CHANGELOG.zh-CN.md match
+python3 scripts/bench/record.py --check         # verify docs/dev/benchmarks.json release snapshots
 scripts/setup-wiki.sh                           # bootstrap local wiki/ clone (todo list), .to, excludes, and `to` CLI
 ```
 
 Debug env vars: `FLOWIE_DB`, `FLOWIE_THEME`, `FLOWIE_WINDOW_SIZE`, `FLOWIE_SHOT_*` (screenshots).
 External-repo env vars (never hardcode sibling paths): `FLOWIE_SITE_DIR`, `FLOWIE_PRIVATE_DIR`,
 `FLOWIE_TAP_REPO`, `FLOWIE_WIKI_URL`, `FLOWIE_TO_GIT_URL` (see `.env.example`).
-See <https://flowie.org/dev/building/> for platform toolchains, <https://flowie.org/dev/performance/> for
-benchmarks, and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Docker GHCR publishing, and release pipelines.
+See <https://flowie.org/dev/building/> for platform toolchains, [docs/dev/performance.md](docs/dev/performance.md)
+(<https://flowie.org/dev/performance/>) for benchmarks, and [docs/dev/releases.md](docs/dev/releases.md) for
+packaging, Docker GHCR publishing, and release pipelines.
 
 ## Rules
 
@@ -47,6 +49,9 @@ benchmarks, and [docs/dev/releases.md](docs/dev/releases.md) for packaging, Dock
 - **Before every commit**: for user-visible changes, add an `## [Unreleased]` entry in **both**
   `CHANGELOG.md` (`Added`/`Changed`/`Fixed`) and `CHANGELOG.zh-CN.md` (`新增`/`变更`/`修复`), which
   What's New shows in Chinese. Then run `fmt` and `clippy` as above.
+- **Before every release**: run the benchmark suite (`just bench-record <X.Y.Z> --summary-en "…" --summary-zh "…"`,
+  see [docs/dev/performance.md](docs/dev/performance.md)) to record the versioned snapshot in
+  `docs/dev/benchmarks.json` and pass `python3 scripts/bench/record.py --check` before tagging `vX.Y.Z`.
 - **Database compatibility**: follow [docs/dev/versioning.md](docs/dev/versioning.md) — keep `BASELINE = 5`,
   never edit released `formats/v*.sql` snapshots or earlier migrations, use column-preserving upserts
   (`ON CONFLICT … DO UPDATE`), and pass `scripts/ci/check-formats.sh`.
@@ -76,6 +81,7 @@ messages.
 - [docs/dev/workspace.md](docs/dev/workspace.md) — workspace crates, desktop modules, Apple/web layers, data flow
 - [docs/dev/outline-navigation.md](docs/dev/outline-navigation.md) — navigation history, zoom-out positioning, off-screen caret
 - [docs/dev/ui-framework.md](docs/dev/ui-framework.md) — design tokens, themes, fonts, sizes
+- [docs/dev/performance.md](docs/dev/performance.md) — benchmark suites (`bench-core`, `bench-app`, `bench-wiki`) and pre-release `benchmarks.json` snapshots
 - [docs/dev/releases.md](docs/dev/releases.md) — desktop releases, Docker GHCR image, crates.io libraries, `flowie.org` sync, external release repos
 - [docs/dev/icloud.md](docs/dev/icloud.md) — CloudKit schema, image `Blob` records, schema deployment
 - [docs/dev/versioning.md](docs/dev/versioning.md) — SemVer, SQLite migrations, package/wire/MCP compatibility

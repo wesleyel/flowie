@@ -42,7 +42,7 @@ It requires no account, no hosted cloud, and no tracking — and when you want m
 | | What it means |
 |---|---|
 | **Local-first storage** | Outlines, images, and history live in a local SQLite database (or OPFS in the browser) with no account or tracking. |
-| **Native GPU speed** | Written in Rust on [GPUI](https://gpui.rs); only visible rows are drawn while off-screen row heights are tracked incrementally, keeping 10,000–700,000+ bullet outlines responsive ([benchmarks](https://flowie.org/dev/performance/)). |
+| **Native GPU speed** | Written in Rust on [GPUI](https://gpui.rs), keeping outlines with hundreds of thousands of bullets responsive ([benchmarks](https://flowie.org/dev/performance/)). |
 | **Connected thinking** | Every bullet is a page; link with `[[` and backlinks, mirror bullets across locations, and keep daily journals. |
 | **Math and rich blocks** | Inline `$…$` and display `$$…$$` LaTeX rendered natively as you type, plus headings, to-dos, code blocks, and images. |
 | **Self-hosted sync** | Sync devices through your own `flowie-server` via [Docker (GHCR)](https://github.com/wesleyel/flowie/pkgs/container/flowie-server), with field-by-field offline merging. |

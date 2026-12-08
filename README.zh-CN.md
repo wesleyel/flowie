@@ -42,7 +42,7 @@ Flowie 把嵌套大纲、双向链接、实时 LaTeX 公式、条件搜索和 AI
 | | 对你意味着什么 |
 |---|---|
 | **本地优先存储** | 大纲、图片与历史记录保存在本地 SQLite 数据库（浏览器版存在 OPFS），无需账号、无追踪。 |
-| **原生 GPU 渲染** | 基于 Rust 与 [GPUI](https://gpui.rs) 构建，仅绘制视窗可见行并增量追踪全局行高，万级至七十万级条目大纲依然流畅（[性能基准](https://flowie.org/zh-cn/dev/performance/)）。 |
+| **原生 GPU 渲染** | 基于 Rust 与 [GPUI](https://gpui.rs) 构建，数十万级条目大纲依然流畅（[性能基准](https://flowie.org/zh-cn/dev/performance/)）。 |
 | **连接与复用想法** | 每个条目都是一个页面；支持 `[[` 双向链接与反向链接、多处实时镜像、日记与日历。 |
 | **公式与丰富块类型** | 原生实时渲染行内 `$…$` 与独立 `$$…$$` LaTeX 公式，支持标题、待办、代码块与图片。 |
 | **自建同步与开放格式** | 支持通过 [Docker (GHCR)](https://github.com/wesleyel/flowie/pkgs/container/flowie-server) 运行 `flowie-server` 按字段离线合并同步，随时导入导出 OPML / Markdown。 |

@@ -545,7 +545,7 @@ impl DocumentSession {
 
     pub fn row_image_source(&self, id: NodeId) -> Option<(ImageSource, Option<&BlobInfo>)> {
         let n = self.ws.tree.node(self.ws.tree.source(id));
-        if n.image.is_empty() || self.ws.tree.node(id).kind != flowie_core::BlockKind::Image {
+        if n.image.is_empty() || self.ws.tree.kind(id) != flowie_core::BlockKind::Image {
             return None;
         }
         let info = self.ws.blobs.get(&n.image);

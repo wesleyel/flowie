@@ -263,8 +263,9 @@ impl AppShell {
         let sess = self.session.read(cx);
         let node = sess.ws.tree.node(id);
         let src = sess.ws.tree.node(sess.ws.tree.source(id));
+        let kind = sess.ws.tree.kind(id);
         let text = self.shorten_links(&src.text, cx);
-        let body = match node.kind {
+        let body = match kind {
             BlockKind::H1 => format!("# {text}"),
             BlockKind::H2 => format!("## {text}"),
             BlockKind::H3 => format!("### {text}"),
@@ -279,10 +280,10 @@ impl AppShell {
             tags.push(format!("mirror of id:{}", self.sid(node.mirror, cx)));
         }
         if !matches!(
-            node.kind,
+            kind,
             BlockKind::Bullet | BlockKind::H1 | BlockKind::H2 | BlockKind::H3 | BlockKind::Todo | BlockKind::Quote | BlockKind::Code
         ) {
-            tags.push(node.kind.name().to_string());
+            tags.push(kind.name().to_string());
         }
         format!("{body}  [{}]", tags.join(", "))
     }
@@ -696,7 +697,10 @@ impl AppShell {
             let mark = sess.ws.tree.journal_mark();
             let src = sess.ws.tree.source(id);
             if let Some(t) = text {
+                let (old_stem, old_full) = flowie_core::markup::default_link_labels_for_text(&sess.ws.tree.node(src).text);
                 sess.ws.tree.set_text(src, &t);
+                let (new_stem, new_full) = flowie_core::markup::default_link_labels_for_text(&t);
+                sess.ws.tree.sync_default_link_labels(src, &old_stem, &old_full, &new_stem, &new_full);
             }
             if let Some(note) = note {
                 sess.ws.tree.set_note(src, &note);

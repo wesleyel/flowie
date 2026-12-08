@@ -91,8 +91,8 @@ impl Render for BulletContextMenu {
         let all_done = ids.iter().all(|id| s.ws.tree.node(s.ws.tree.source(*id)).completed);
         let starred = s.ws.tree.is_starred(first);
         let is_template = s.is_template(first);
-        let kind = s.ws.tree.node(first).kind;
-        let same_kind = ids.iter().all(|id| s.ws.tree.node(*id).kind == kind);
+        let kind = s.ws.tree.kind(first);
+        let same_kind = ids.iter().all(|id| s.ws.tree.kind(*id) == kind);
         let has_unread = single && s.unread(first).is_some();
 
         let mk_row = |ix: usize, icon_val: VisualIcon, label: String, shortcut: Option<String>, danger: bool, ev: ContextMenuEvent| {

@@ -85,10 +85,7 @@ pub fn primary_key_for_target(target: &BindingTarget, config: &AppConfig) -> Opt
 /// or `None` when unbound.
 pub fn shortcut_text_on(os: Os, shortcut_id: &str, config: &AppConfig) -> Option<String> {
     let display_os = if os == Os::Web { platform::key_os() } else { os };
-    keys_on(os, shortcut_id, config)
-        .into_iter()
-        .find(|k| !k.starts_with("mouse-"))
-        .map(|k| platform::key_text_on(display_os, &k))
+    keys_on(os, shortcut_id, config).into_iter().find(|k| !k.starts_with("mouse-")).map(|k| platform::key_text_on(display_os, &k))
 }
 
 /// A binding's first non-mouse keyboard stroke formatted as prose on the current platform,

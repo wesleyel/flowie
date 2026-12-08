@@ -328,8 +328,7 @@ impl CommandHost for AppShell {
             return;
         }
         let cfg = self.config.read(cx).config().clone();
-        let jump_shortcut =
-            keymap::shortcut_text_on(platform::host(cx).capabilities().shortcut_os, "jump", &cfg).unwrap_or_default();
+        let jump_shortcut = keymap::shortcut_text_on(platform::host(cx).capabilities().shortcut_os, "jump", &cfg).unwrap_or_default();
         self.session.update(cx, |s, cx| s.toggle_saved_search(&query, &jump_shortcut, cx));
     }
 

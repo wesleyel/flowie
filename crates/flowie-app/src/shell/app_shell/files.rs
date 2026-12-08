@@ -138,6 +138,11 @@ impl AppShell {
 
     #[cfg(feature = "debug-api")]
     pub(crate) fn shot_open_image_preview(&mut self, key: String, node: Option<NodeId>, cx: &mut Context<Self>) {
+        let node = node.map(|target| {
+            let sess = self.page_host.read(cx).active_session(cx);
+            let s = sess.read(cx);
+            s.ws.tree.source(target)
+        });
         self.pending_ops.push(PendingWindowOp::ShowImagePreview { key, node });
         cx.notify();
     }

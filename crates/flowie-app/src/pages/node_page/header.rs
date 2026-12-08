@@ -492,7 +492,7 @@ impl NodePage {
         let spacing = self.config.read(cx).config().line_spacing;
         let (kind, has_note) = {
             let s = self.session.read(cx);
-            let kind = s.ws.tree.node(id).kind;
+            let kind = s.ws.tree.kind(id);
             let has_note =
                 !s.ws.tree.node(s.ws.tree.source(id)).note.is_empty() || self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
             (kind, has_note)

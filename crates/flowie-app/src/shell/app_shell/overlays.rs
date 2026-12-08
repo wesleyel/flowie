@@ -10,7 +10,6 @@ use crate::i18n::t;
 use crate::overlays::context_menu::ContextMenuEvent;
 use crate::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
 use crate::pages::node_page::structure::MoveTarget;
-use crate::pages::node_page::Target;
 use crate::platform;
 use crate::services::session::SessionEvent;
 
@@ -172,10 +171,7 @@ impl AppShell {
             ContextMenuEvent::SetKind { ids, kind } => {
                 if let Some(np) = active_np {
                     np.update(cx, |np, cx| {
-                        if let Some(first) = ids.first().copied() {
-                            np.set_edit_only(Some(crate::pages::node_page::Edit::new(Target::Text(first), 0)), cx);
-                        }
-                        np.set_kind_of_targets(kind, cx);
+                        np.set_kind_of_ids(&ids, kind, cx);
                     });
                 }
             }
@@ -457,5 +453,89 @@ mod tests {
         vcx.run_until_parked();
         let route3 = shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_route(cx));
         assert!(matches!(route3, PageRoute::Node(_)));
+    }
+
+    #[gpui::test]
+    fn context_menu_set_kind_preserves_multi_selection_code_links_disabled_and_mcp_syncs_links(cx: &mut TestAppContext) {
+        use crate::pages::node_page::{BlockSel, Target};
+        use flowie_core::BlockKind;
+
+        let mut cfg = AppConfig::default();
+        cfg.agent = crate::config::AgentMode::ReadWrite;
+        cfg.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+        let host_plat = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host_plat.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "Alpha");
+        let b = tree.create_at(ROOT, 1, "Beta");
+        let linker = tree.create_at(ROOT, 2, &format!("See [Alpha](flowie:{a})"));
+        let code = tree.create_at(ROOT, 3, "let x = 1;");
+        tree.set_kind(code, BlockKind::Code);
+        tree.take_journal();
+
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/settings-cross-layer.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+
+        // 1. ContextMenuEvent::SetKind updates all ids without wiping multi-selection.
+        let np = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
+        np.update(vcx, |p, cx| {
+            p.set_block_only(Some(BlockSel { anchor: a, head: b }), cx);
+        });
+        shell.update_in(vcx, |s, window, cx| {
+            s.apply_context_menu_event(ContextMenuEvent::SetKind { ids: vec![a, b], kind: BlockKind::Todo }, window, cx);
+        });
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| {
+            let t = &s.session.read(cx).ws.tree;
+            assert_eq!(t.kind(a), BlockKind::Todo);
+            assert_eq!(t.kind(b), BlockKind::Todo);
+        });
+        assert_eq!(np.read_with(vcx, |p, _| p.block), Some(BlockSel { anchor: a, head: b }));
+
+        // 2. format.link and format.link_to_bullet are disabled on Code Target::Text, enabled on Code Target::Note.
+        np.update_in(vcx, |p, window, cx| p.start_edit(Target::Text(code), 0, window, cx));
+        shell.read_with(vcx, |s, cx| {
+            let reg = crate::commands::commands(cx);
+            assert!(!reg.evaluate(&BindingTarget::simple("format.link"), s, cx).enabled);
+            assert!(!reg.evaluate(&BindingTarget::simple("format.link_to_bullet"), s, cx).enabled);
+        });
+        np.update_in(vcx, |p, window, cx| p.start_edit(Target::Note(code), 0, window, cx));
+        shell.read_with(vcx, |s, cx| {
+            let reg = crate::commands::commands(cx);
+            assert!(reg.evaluate(&BindingTarget::simple("format.link"), s, cx).enabled);
+            assert!(reg.evaluate(&BindingTarget::simple("format.link_to_bullet"), s, cx).enabled);
+        });
+
+        // 3. MCP update text edit syncs default link labels on backlinkers.
+        shell.update(vcx, |s, cx| {
+            let params = serde_json::json!({ "id": a.to_string(), "text": "Alpha Renamed" });
+            s.handle_agent("update", &params, None, cx).unwrap();
+        });
+        shell.read_with(vcx, |s, cx| {
+            let t = &s.session.read(cx).ws.tree;
+            assert_eq!(t.node(linker).text, format!("See [Alpha Renamed](flowie:{a})"));
+        });
     }
 }

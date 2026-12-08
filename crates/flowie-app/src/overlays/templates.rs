@@ -492,13 +492,11 @@ impl Render for TemplatesModal {
                                     ))),
                             )
                             .when_some(conflict, |d, (abbr, other_name)| {
-                                d.child(
-                                    div()
-                                        .text_size(theme.font_size.xs)
-                                        .text_color(theme.colors.danger)
-                                        .truncate_line()
-                                        .child(t!("templates.abbr_conflict", abbr = abbr, name = other_name)),
-                                )
+                                d.child(div().text_size(theme.font_size.xs).text_color(theme.colors.danger).truncate_line().child(t!(
+                                    "templates.abbr_conflict",
+                                    abbr = abbr,
+                                    name = other_name
+                                )))
                             })
                             .into_any_element();
                     }

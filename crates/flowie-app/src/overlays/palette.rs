@@ -110,30 +110,30 @@ impl PaletteModal {
                 })
                 .with_embedded(true)
                 .on_key_intercept(move |ev, _window, cx| {
-                let ks = &ev.keystroke;
-                if !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
-                    match ks.key.as_str() {
-                        "up" => {
-                            let _ = entity_for_key.update(cx, |this, cx| this.move_selection(-1, cx));
-                            return true;
+                    let ks = &ev.keystroke;
+                    if !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
+                        match ks.key.as_str() {
+                            "up" => {
+                                let _ = entity_for_key.update(cx, |this, cx| this.move_selection(-1, cx));
+                                return true;
+                            }
+                            "down" => {
+                                let _ = entity_for_key.update(cx, |this, cx| this.move_selection(1, cx));
+                                return true;
+                            }
+                            "pageup" => {
+                                let _ = entity_for_key.update(cx, |this, cx| this.page_selection(-1, cx));
+                                return true;
+                            }
+                            "pagedown" => {
+                                let _ = entity_for_key.update(cx, |this, cx| this.page_selection(1, cx));
+                                return true;
+                            }
+                            _ => {}
                         }
-                        "down" => {
-                            let _ = entity_for_key.update(cx, |this, cx| this.move_selection(1, cx));
-                            return true;
-                        }
-                        "pageup" => {
-                            let _ = entity_for_key.update(cx, |this, cx| this.page_selection(-1, cx));
-                            return true;
-                        }
-                        "pagedown" => {
-                            let _ = entity_for_key.update(cx, |this, cx| this.page_selection(1, cx));
-                            return true;
-                        }
-                        _ => {}
                     }
-                }
-                false
-            })
+                    false
+                })
         });
 
         let sub = cx.subscribe(&query_field, |this, _, event: &TextFieldEvent, cx| match event {

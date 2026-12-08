@@ -720,8 +720,7 @@ mod tests {
         let cfg_for_fs = config.clone();
         let file_service =
             cx.new(|cx| FileService::new(std::path::PathBuf::from("/tmp/flowie-test-settings-esc.json"), None, cfg_for_fs, rx, cx));
-        let (page, vcx) =
-            cx.add_window_view(|_, cx| SettingsPage::new(SettingsTabId::General, session, config, file_service, false, cx));
+        let (page, vcx) = cx.add_window_view(|_, cx| SettingsPage::new(SettingsTabId::General, session, config, file_service, false, cx));
 
         let went_back = Rc::new(RefCell::new(0usize));
         let wb = went_back.clone();

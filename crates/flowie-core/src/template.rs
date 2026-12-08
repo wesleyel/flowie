@@ -156,6 +156,17 @@ pub fn apply_vars(item: &mut Item, vars: &TemplateVars) {
     }
 }
 
+/// Clear node IDs and mirror pointers recursively before expanding or copying an [`Item`]
+/// across separate outlines, keeping external `flowie:<id>` links intact without colliding
+/// with destination tree IDs.
+pub fn detach_item(item: &mut Item) {
+    item.id = None;
+    item.mirror_of = None;
+    for child in &mut item.children {
+        detach_item(child);
+    }
+}
+
 /// Insert a snapshot of `template_id` at `target_id` (caret at `caret_offset`, after any `/`
 /// trigger text has already been stripped from `target_id`).
 ///
@@ -184,7 +195,23 @@ pub fn insert_template(
     if src_t == ROOT || !tree.contains(src_t) || !tree.contains(target_id) {
         return None;
     }
-    let mut snap = tree.to_items(&[src_t]).into_iter().next()?;
+    let snap = tree.to_items(&[src_t]).into_iter().next()?;
+    insert_template_item(tree, snap, target_id, caret_offset, zoom, vars)
+}
+
+/// Expand a pre-snapshotted template [`Item`] (from this outline or a reference outline) into
+/// `tree` at `(target_id, caret_offset)` within `zoom`.
+pub fn insert_template_item(
+    tree: &mut Tree,
+    mut snap: Item,
+    target_id: NodeId,
+    caret_offset: usize,
+    zoom: NodeId,
+    vars: &TemplateVars,
+) -> Option<Caret> {
+    if !tree.contains(target_id) {
+        return None;
+    }
     apply_vars(&mut snap, vars);
 
     let target_src = tree.source(target_id);

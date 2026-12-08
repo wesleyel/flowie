@@ -281,6 +281,37 @@ impl DocumentSession {
         Ok(outcome)
     }
 
+    /// Append pre-built outline [`flowie_core::io::Item`] subtrees (e.g. from Quick Capture's
+    /// scratch outline) into `target` in one atomic undoable transaction, detaching scratch IDs
+    /// and expanding local template variables without stealing focus in open outline pages.
+    pub fn capture_items_into(
+        &mut self,
+        target: CaptureTarget,
+        mut items: Vec<flowie_core::io::Item>,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<CaptureOutcome>, String> {
+        items.retain(|it| {
+            !it.text.trim().is_empty()
+                || !it.note.trim().is_empty()
+                || !it.children.is_empty()
+                || it.kind == flowie_core::BlockKind::Image
+                || !it.image.is_empty()
+        });
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let vars = local_template_vars();
+        for item in &mut items {
+            template::detach_item(item);
+            template::apply_vars(item, &vars);
+        }
+        if !self.ws.in_transaction() {
+            self.ws.history.seal();
+        }
+        let keep = self.editing_node.map(|id| self.ws.tree.resolve(id));
+        self.transact(None, |_| None, true, false, cx, |ws| capture::append_items_into(&mut ws.tree, target, &items, keep))
+    }
+
     pub fn begin_transaction(&mut self) -> ManualTx {
         self.ws.begin_manual_transaction()
     }

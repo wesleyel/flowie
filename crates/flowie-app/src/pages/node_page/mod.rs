@@ -187,6 +187,8 @@ pub struct NodePage {
     reveal_input_caret: bool,
     pub reading_mode: bool,
     pub ephemeral: bool,
+    pub compact_capture: bool,
+    pub reference_session: Option<Entity<DocumentSession>>,
     pub root_title: Option<gpui::SharedString>,
     /// Live sidebar width override during drag resize (in scaled pixels).
     pub sidebar_inset_override: Option<f32>,
@@ -404,6 +406,8 @@ impl NodePage {
             reveal_input_caret: false,
             reading_mode: false,
             ephemeral: false,
+            compact_capture: false,
+            reference_session: None,
             root_title: None,
             sidebar_inset_override: None,
             history_seen: 0,
@@ -424,6 +428,50 @@ impl NodePage {
         self.ephemeral = true;
         self.root_title = Some(root_title.into());
         self
+    }
+
+    /// Configure this `NodePage` as a compact embedded Quick Capture editor backed by its scratch
+    /// `session` while consulting `reference_session` read-only for completion and link previews.
+    pub fn with_compact_capture(mut self, reference_session: Entity<DocumentSession>) -> Self {
+        self.ephemeral = true;
+        self.compact_capture = true;
+        self.reference_session = Some(reference_session);
+        self
+    }
+
+    /// Session queried read-only for cross-outline autocomplete (`[[`, `#`, `@`, `/templates`)
+    /// and internal-link hover previews.
+    pub(super) fn lookup_session(&self) -> &Entity<DocumentSession> {
+        self.reference_session.as_ref().unwrap_or(&self.session)
+    }
+
+    pub fn is_transient_popup_open(&self) -> bool {
+        self.inline.is_some() || self.popover.any_open() || self.alias_editor.is_some() || self.capsule_menu.is_some()
+    }
+
+    pub fn is_editing_note(&self) -> bool {
+        matches!(self.edit_target(), Some(Target::Note(_)))
+    }
+
+    pub fn clear_block_to_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(b) = self.block.take() else {
+            return false;
+        };
+        let target_id = {
+            let tree = &self.session.read(cx).ws.tree;
+            if tree.contains(b.head) {
+                Some(b.head)
+            } else {
+                self.rows.first().map(|r| r.id)
+            }
+        };
+        if let Some(id) = target_id {
+            let len = self.session.read(cx).ws.tree.content(id).text.len();
+            self.begin_edit(Target::Text(id), len, false, cx);
+        }
+        cx.emit(PageEvent::StateInvalidated);
+        cx.notify();
+        true
     }
 
     pub fn caret(&self) -> Option<Caret> {
@@ -574,6 +622,8 @@ impl NodePage {
     /// Returns whether the zoomed page was gone (the zoom is then Home and the list needs a reset).
     pub(crate) fn reconcile_with_tree(&mut self, cx: &mut App) -> bool {
         let session = self.session.clone();
+        let ref_session = self.reference_session.clone();
+        let mut dummy_popover = PopoverState::default();
         let out = reconcile::reconcile(
             &session.read(cx).ws.tree,
             reconcile::PageIds {
@@ -582,9 +632,14 @@ impl NodePage {
                 block: &mut self.block,
                 inline: &mut self.inline,
                 drop: &mut self.drop,
-                popover: &mut self.popover,
+                popover: if ref_session.is_some() { &mut dummy_popover } else { &mut self.popover },
             },
         );
+        if let Some(ref_sess) = ref_session {
+            let local_tree = &session.read(cx).ws.tree;
+            let ref_tree = &ref_sess.read(cx).ws.tree;
+            self.popover.close_if_gone_split(&|id| local_tree.contains(id), &|id| ref_tree.contains(id) || local_tree.contains(id));
+        }
         if out.edit_dropped {
             self.set_edit_only(None, cx);
         }
@@ -1215,7 +1270,7 @@ impl Render for NodePage {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .bg(theme.colors.bg)
+            .when(!self.compact_capture, |d| d.bg(theme.colors.bg))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_up(
                 MouseButton::Left,

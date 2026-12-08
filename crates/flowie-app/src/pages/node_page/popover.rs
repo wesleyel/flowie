@@ -94,10 +94,17 @@ impl PopoverState {
 
     /// Close the open popover (and forget a pending one) when it names a bullet `live` rejects.
     pub fn close_if_gone(&mut self, live: &dyn Fn(NodeId) -> bool) -> bool {
+        self.close_if_gone_split(live, live)
+    }
+
+    /// Like [`Self::close_if_gone`], using `live_link` for `PopoverKind::Link` so compact pages
+    /// can keep internal-link previews referencing a separate read-only session.
+    pub fn close_if_gone_split(&mut self, live_local: &dyn Fn(NodeId) -> bool, live_link: &dyn Fn(NodeId) -> bool) -> bool {
         let names_gone = |kind: &PopoverKind| match kind {
-            PopoverKind::References(id) | PopoverKind::Link(id) | PopoverKind::Import(id) => !live(*id),
-            PopoverKind::Path(ids) => ids.iter().any(|id| !live(*id)),
-            PopoverKind::MathError { anchor_node: Some(id), .. } => !live(*id),
+            PopoverKind::Link(id) => !live_link(*id),
+            PopoverKind::References(id) | PopoverKind::Import(id) => !live_local(*id),
+            PopoverKind::Path(ids) => ids.iter().any(|id| !live_local(*id)),
+            PopoverKind::MathError { anchor_node: Some(id), .. } => !live_local(*id),
             PopoverKind::MathError { anchor_node: None, .. } => false,
         };
         if self.pending.as_ref().is_some_and(names_gone) {

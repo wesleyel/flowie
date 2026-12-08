@@ -141,7 +141,12 @@ impl PageHost {
                 this.sidebar.clear_expanded();
                 cx.notify();
             }
-            SessionEvent::TreeChanged { .. } | SessionEvent::HistoryApplied { .. } | SessionEvent::DisplayPrefChanged => {
+            SessionEvent::TreeChanged { outcome, .. } | SessionEvent::HistoryApplied { outcome, .. } => {
+                if this.needs_notify_for_outcome(outcome, cx) {
+                    cx.notify();
+                }
+            }
+            SessionEvent::DisplayPrefChanged => {
                 cx.notify();
             }
             _ => {}
@@ -197,6 +202,41 @@ impl PageHost {
 
     pub fn is_node_active(&self, cx: &App) -> bool {
         matches!(self.active.route(cx), PageRoute::Node(_))
+    }
+
+    fn needs_notify_for_outcome(&self, outcome: &flowie_doc::Outcome, cx: &App) -> bool {
+        if !self.is_node_active(cx) || outcome.structure_changed {
+            return true;
+        }
+        if outcome.changed_ids.is_empty() {
+            return false;
+        }
+        let cfg = self.config.read(cx).config();
+        if cfg.sync.enabled {
+            return true;
+        }
+        let sidebar_open = cfg.sidebar_open;
+        let zoom = self.current_zoom(cx);
+        if zoom != ROOT && self.node_page.read(cx).title_collapsed > 0. {
+            return true;
+        }
+        if !sidebar_open && zoom == ROOT {
+            return false;
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        let zoom_src = (zoom != ROOT).then(|| tree.source(zoom));
+        outcome.changed_ids.iter().any(|&id| {
+            if sidebar_open && crate::shell::outline_sidebar::is_qualifying(tree, id) {
+                return true;
+            }
+            if let Some(zsrc) = zoom_src {
+                let src = tree.source(id);
+                if id == zoom || src == zsrc || tree.is_ancestor(id, zoom) || tree.is_ancestor(src, zsrc) {
+                    return true;
+                }
+            }
+            false
+        })
     }
 
     pub(crate) fn toggle_sidebar_node(&mut self, id: NodeId, cx: &mut Context<Self>) {

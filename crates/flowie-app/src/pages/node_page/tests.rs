@@ -4292,3 +4292,65 @@ fn drag_guards_reject_search_foreign_session_and_heal_stale_drop(cx: &mut TestAp
         assert!(p.drop.is_none(), "search mode must refuse to set drop target");
     });
 }
+
+#[gpui::test]
+fn external_typing_takes_content_fast_path_and_structural_edit_refreshes(cx: &mut TestAppContext) {
+    let mut tree = Tree::new();
+    let a = tree.create_at(ROOT, 0, "short a");
+    let b = tree.create_at(ROOT, 1, "short b");
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page_a = cx.new(|cx| NodePage::new(session.clone(), config.clone(), ROOT, Default::default(), cx));
+    let win_b = cx.add_window(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    let page_b = cx.update(|cx| win_b.entity(cx).unwrap());
+    cx.run_until_parked();
+
+    // Settle heights on page_b and record baseline metrics.
+    win_b
+        .update(cx, |p, w, cx| {
+            p.sync_heights(600., w, cx);
+            while p.heights.refined_count < p.display.len() {
+                p.sync_heights(600., w, cx);
+            }
+        })
+        .unwrap();
+    let rows_gen_before = page_b.read_with(cx, |p, _| p.rows_gen);
+    let height_a_before = page_b.read_with(cx, |p, _| p.heights.cached_height(a, 0).expect("a height cached"));
+    let height_b_before = page_b.read_with(cx, |p, _| p.heights.cached_height(b, 0).expect("b height cached"));
+
+    // Pure text edit in page_a must update page_b via the O(1) content fast-path without re-flattening.
+    let long = "wrapping word ".repeat(80);
+    page_a.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(a), 0)), cx);
+        p.replace_edit_text(0..0, &long, false, cx);
+    });
+    cx.run_until_parked();
+
+    page_b.read_with(cx, |p, _| {
+        assert_eq!(p.rows_gen, rows_gen_before, "pure content edit must skip full flatten on peer NodePage");
+        assert!(!p.heights.dirty, "pure content edit must not invalidate full height table");
+    });
+    win_b.update(cx, |p, w, cx| p.sync_heights(600., w, cx)).unwrap();
+    let height_a_after = page_b.read_with(cx, |p, _| p.heights.cached_height(a, 0).expect("a height re-predicted"));
+    let height_b_after = page_b.read_with(cx, |p, _| p.heights.cached_height(b, 0).expect("b height preserved"));
+    assert!(height_a_after > height_a_before, "edited row height must grow after invalidation");
+    assert_eq!(height_b_after, height_b_before, "unedited sibling height must stay intact");
+
+    // Structural edit in page_a must increment rows_gen on page_b and keep existing rows refined.
+    let c = page_a.update(cx, |p, cx| {
+        let id = p.session.update(cx, |s, _| s.ws.tree.create_after(a, "created sibling"));
+        p.set_edit_only(Some(Edit::new(Target::Text(id), 0)), cx);
+        p.commit_structure(None, false, cx);
+        id
+    });
+    cx.run_until_parked();
+
+    page_b.read_with(cx, |p, _| {
+        assert!(p.rows_gen > rows_gen_before, "structural edit must refresh rows on peer NodePage");
+        assert!(p.row_index(c).is_some(), "newly created sibling must appear in peer NodePage");
+        assert!(p.heights.refined_count >= 2, "local structural splice must keep existing rows refined");
+    });
+}

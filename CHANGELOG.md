@@ -14,6 +14,7 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Large-outline startup, import, purge, and SQLite write throughput**: opening large outlines now builds topology and reverse indexes in a single zero-clone pass without allocating empty leaf child lists, wide-parent imports and permanent Trash purges update sibling lists in batch instead of `O(K²)` relisting, and SQLite saves sort clustered `WITHOUT ROWID` writes by `NodeId` into multi-row column-preserving upserts.
 - **SIMD search and branch-and-bound Quick Jump / `[[` completion**: substring matching now uses `memchr` SIMD scanning, `Ctrl+F` filtering avoids redundant mirror content lookups, and `⌘K` / `[[` completion prunes long candidates via an exact length-lower-bound flat corpus with incremental delta overlays.
+- **Cross-view typing, smooth wheel scrolling, and `{{query …}}` frame budgets**: external text edits (Quick Capture, MCP, sync, and multi-view sessions) now update `NodePage` in `O(1)` without re-flattening 250k rows, local structural splices preserve off-screen height refinement instead of resetting it, smooth wheel scrolling pauses background off-screen refinement, `{{query …}}` defers match-set hashing, and native menu sync avoids cloning selected target lists.
 
 ### Fixed
 

@@ -24,7 +24,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use flowie_core::{io, BlockKind, Caret, DisplayRow, Node, NodeId, NodeIdMap, NodeIdSet, Row, ROOT};
+use flowie_core::{io, Caret, DisplayRow, Node, NodeId, NodeIdMap, NodeIdSet, Row, ROOT};
 use gpui::{
     canvas, div, list, prelude::*, px, AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, HitboxBehavior,
     KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, Window,
@@ -610,6 +610,11 @@ impl NodePage {
         let origin = cx.entity_id();
         self.session.update(cx, |s, cx| s.commit_typing(origin, src, before, after, cx));
         self.heights.invalidate_row(src);
+        let (rev, content_rev) = {
+            let tree = &self.session.read(cx).ws.tree;
+            (tree.revision(), tree.content_rev())
+        };
+        self.heights.sync_revision(rev, content_rev);
         self.reveal_input_caret = self.edit.is_some();
         if let Some(id) = self.editing_node().filter(|&id| !self.row_on_screen(id)) {
             // Start layout at the unmounted row, independent of its estimated height.
@@ -673,44 +678,70 @@ impl NodePage {
     }
 
     fn on_external_tree_change(&mut self, outcome: &flowie_doc::Outcome, animate: bool, _follow: bool, cx: &mut Context<Self>) {
+        let old_zoom = self.zoom;
         let zoom_gone = self.reconcile_with_tree(cx);
-        if let Some(focus) = outcome.focus {
-            if self.config.read(cx).config().agent_follow_edits && self.session.read(cx).ws.tree.contains(focus.node) {
-                let target_zoom = {
-                    let s = self.session.read(cx);
-                    if focus.node == self.zoom || s.ws.tree.is_ancestor(self.zoom, focus.node) {
-                        None
-                    } else {
-                        Some(s.ws.tree.parent(focus.node))
-                    }
-                };
-                if let Some(z) = target_zoom {
-                    if z != self.zoom {
-                        self.zoom = z;
-                        self.search_expanded.clear();
-                        self.search_sticky_nodes.clear();
-                    }
+        let follow_focus = outcome
+            .focus
+            .filter(|focus| self.config.read(cx).config().agent_follow_edits && self.session.read(cx).ws.tree.contains(focus.node));
+        if let Some(focus) = follow_focus {
+            let target_zoom = {
+                let s = self.session.read(cx);
+                if focus.node == self.zoom || s.ws.tree.is_ancestor(self.zoom, focus.node) {
+                    None
+                } else {
+                    Some(s.ws.tree.parent(focus.node))
                 }
-                let (target, off) = {
-                    let s = self.session.read(cx);
-                    let content = s.ws.tree.content(focus.node);
-                    let text = if focus.in_note { &content.note } else { &content.text };
-                    let off = text.floor_char_boundary(focus.offset.min(text.len()));
-                    let target = if focus.in_note { Target::Note(focus.node) } else { Target::Text(focus.node) };
-                    (target, off)
-                };
-                self.set_edit_only(Some(Edit::new(target, off)), cx);
-                self.anims.start(focus.node, crate::ui::anim::Channel::Flash, crate::ui::anim::FLASH);
+            };
+            if let Some(z) = target_zoom {
+                if z != self.zoom {
+                    self.zoom = z;
+                    self.search_expanded.clear();
+                    self.search_sticky_nodes.clear();
+                }
             }
+            let (target, off) = {
+                let s = self.session.read(cx);
+                let content = s.ws.tree.content(focus.node);
+                let text = if focus.in_note { &content.note } else { &content.text };
+                let off = text.floor_char_boundary(focus.offset.min(text.len()));
+                let target = if focus.in_note { Target::Note(focus.node) } else { Target::Text(focus.node) };
+                (target, off)
+            };
+            self.set_edit_only(Some(Edit::new(target, off)), cx);
+            self.anims.start(focus.node, crate::ui::anim::Channel::Flash, crate::ui::anim::FLASH);
         }
-        if zoom_gone {
+        let hide_completed = self.session.read(cx).hide_completed;
+        let focus_needs_refresh = follow_focus.is_some_and(|focus| focus.node != self.zoom && self.row_index(focus.node).is_none());
+        let can_fast_content = !zoom_gone
+            && self.zoom == old_zoom
+            && !outcome.structure_changed
+            && !(hide_completed && outcome.completed_changed)
+            && self.query.is_empty()
+            && !focus_needs_refresh;
+
+        if zoom_gone || self.zoom != old_zoom {
             self.search_expanded.clear();
             self.search_sticky_nodes.clear();
             self.refresh_reset(cx);
+        } else if can_fast_content {
+            let (rev, content_rev, query_sources) = {
+                let s = self.session.read(cx);
+                let tree = &s.ws.tree;
+                let q = if tree.has_inline_queries() { tree.inline_query_sources().collect::<Vec<_>>() } else { Vec::new() };
+                (tree.revision(), tree.content_rev(), q)
+            };
+            for &id in &outcome.changed_ids {
+                self.heights.invalidate_row(id);
+            }
+            for qid in query_sources {
+                self.heights.invalidate_row(qid);
+            }
+            self.heights.sync_revision(rev, content_rev);
+            cx.emit(PageEvent::StateInvalidated);
         } else {
             self.refresh(animate, cx);
         }
-        if outcome.focus.is_some() && self.config.read(cx).config().agent_follow_edits {
+        if follow_focus.is_some() {
             self.follow_edit();
         }
         self.seed_pending_rename(self.edit_target(), cx);
@@ -753,10 +784,11 @@ impl NodePage {
             self.search_sticky_nodes.clear();
             self.refresh_reset(cx);
         } else if fast_path {
-            let (rev, query_sources) = {
+            let (rev, content_rev, query_sources) = {
                 let s = self.session.read(cx);
-                let q = if s.ws.tree.has_inline_queries() { s.ws.tree.inline_query_sources().collect::<Vec<_>>() } else { Vec::new() };
-                (s.ws.tree.revision(), q)
+                let tree = &s.ws.tree;
+                let q = if tree.has_inline_queries() { tree.inline_query_sources().collect::<Vec<_>>() } else { Vec::new() };
+                (tree.revision(), tree.content_rev(), q)
             };
             for &id in &outcome.changed_ids {
                 self.heights.invalidate_row(id);
@@ -764,7 +796,7 @@ impl NodePage {
             for qid in query_sources {
                 self.heights.invalidate_row(qid);
             }
-            self.heights.sync_revision(rev);
+            self.heights.sync_revision(rev, content_rev);
         } else if !self.query.is_empty() {
             self.filter_rows(cx);
         } else {
@@ -817,8 +849,7 @@ impl NodePage {
         if self.edit.is_some() {
             return self.edit_allows_inline_formatting(cx);
         }
-        let tree = &self.session.read(cx).ws.tree;
-        self.targets(cx).into_iter().any(|id| tree.contains(id) && tree.kind(id) != BlockKind::Code)
+        self.target_summary(cx).has_non_code
     }
 
     pub fn template_target(&self) -> Option<NodeId> {
@@ -1029,7 +1060,7 @@ impl Page for NodePage {
                 let kind = args.get("kind").and_then(|v| v.as_str()).and_then(parse_block_kind);
                 let summary = self.target_summary(cx);
                 let checked = kind.is_some() && summary.kind == kind;
-                let enabled = !self.targets(cx).is_empty() || self.editing_node().is_some();
+                let enabled = summary.has_targets || self.editing_node().is_some();
                 CommandState { enabled, checked, label_override: None }
             }
             "edit.copy" | "edit.cut" => CommandState {
@@ -1368,7 +1399,7 @@ impl Render for NodePage {
             .children(capsule_menu_el)
             .children(alias_editor_el);
 
-        let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx);
+        let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx) || self.needs_height_refinement(cx);
         if is_anim {
             window.request_animation_frame();
         }

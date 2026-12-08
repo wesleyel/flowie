@@ -47,14 +47,22 @@ pub(crate) struct TargetSummary {
     pub color: Option<Option<u8>>,
     /// `Some(k)`: every target is a `k` block.
     pub kind: Option<BlockKind>,
+    /// Whether there is at least one target bullet.
+    pub has_targets: bool,
+    /// Whether at least one live target bullet is not a `BlockKind::Code` block.
+    pub has_non_code: bool,
 }
 
 impl TargetSummary {
     fn of(ids: &[NodeId], tree: &Tree) -> Self {
         let mut color: Option<Option<Option<u8>>> = None;
         let mut kind: Option<Option<BlockKind>> = None;
+        let mut has_non_code = false;
         for &id in ids {
             let this_kind = tree.contains(id).then(|| tree.kind(id));
+            if this_kind.is_some_and(|k| k != BlockKind::Code) {
+                has_non_code = true;
+            }
             let this_color = tree.get(tree.source(id)).and_then(|n| {
                 let cs = flowie_core::markup::colors_in(&n.text, 0..n.text.len());
                 let first = *cs.first()?;
@@ -69,7 +77,7 @@ impl TargetSummary {
                 Some(c) => c.filter(|c| Some(*c) == this_color),
             });
         }
-        Self { color: color.flatten(), kind: kind.flatten() }
+        Self { color: color.flatten(), kind: kind.flatten(), has_targets: !ids.is_empty(), has_non_code }
     }
 }
 

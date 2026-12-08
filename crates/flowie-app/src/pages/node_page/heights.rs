@@ -92,6 +92,7 @@ pub struct Heights {
     /// Small newly inserted ranges take priority over the off-screen sweep.
     inserted: Range<usize>,
     revision: u64,
+    content_rev: u64,
     /// The list's last paint may predate a splice, edit, or page/column change.
     pub(super) bounds_stale: bool,
     zoom: Option<(NodeId, bool)>,
@@ -163,8 +164,9 @@ impl Heights {
         }
     }
 
-    pub(super) fn sync_revision(&mut self, revision: u64) {
+    pub(super) fn sync_revision(&mut self, revision: u64, content_rev: u64) {
         self.revision = revision;
+        self.content_rev = content_rev;
     }
 
     fn sync_zoom(&mut self, zoom: NodeId, empty_hint: bool) -> bool {
@@ -247,6 +249,81 @@ impl Heights {
             title_settle_suppressed,
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn predict_content_height(
+        &mut self,
+        raw: &str,
+        code: bool,
+        width: f32,
+        size: f32,
+        line_h: f32,
+        bold: bool,
+        family: &'static str,
+        window: &Window,
+    ) -> f32 {
+        if code {
+            return self.count_lines(raw, width, size, bold, family, window) as f32 * line_h;
+        }
+        if !raw.contains("$$") {
+            let plain = markup::plain_text_cow(raw);
+            return self.count_lines(&plain, width, size, bold, family, window) as f32 * line_h;
+        }
+        let mfs = size * crate::text::rich::MATH_SCALE;
+        let mut buf = String::new();
+        let mut total = 0.0_f32;
+        let mut any_block = false;
+        let mut after_block = false;
+        for run in markup::parse(raw) {
+            match run.kind {
+                markup::Kind::Marker => {}
+                markup::Kind::Math { source, display: true } => {
+                    let src = &raw[source];
+                    if !src.trim().is_empty() {
+                        if let Ok(laid) = crate::text::rich::layout_math(src, true) {
+                            let s = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
+                            if !s.is_empty() {
+                                let seg = s.strip_suffix('\n').unwrap_or(s);
+                                total += self.count_lines(seg, width, size, bold, family, window) as f32 * line_h;
+                            }
+                            buf.clear();
+                            total += (laid.total_height() * mfs + 8.0).max(line_h);
+                            any_block = true;
+                            after_block = true;
+                            continue;
+                        }
+                    }
+                    buf.push_str(&raw[run.range]);
+                }
+                _ => buf.push_str(&raw[run.range]),
+            }
+        }
+        if !any_block {
+            return self.count_lines(&buf, width, size, bold, family, window) as f32 * line_h;
+        }
+        let tail = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
+        if !tail.is_empty() {
+            total += self.count_lines(tail, width, size, bold, family, window) as f32 * line_h;
+        }
+        total
+    }
+
+    fn count_lines(&mut self, text: &str, width: f32, size: f32, bold: bool, family: &'static str, window: &Window) -> usize {
+        let mut font = window.text_style().font();
+        if bold {
+            font.weight = gpui::FontWeight::BOLD;
+        }
+        font.family = family.into();
+        let system = window.text_system();
+        let font_id = system.resolve_font(&font);
+        let glyphs = &mut self.glyphs;
+        let size_key = (size * 4.).round() as u32;
+        wrap_lines(text, width, |ch| {
+            *glyphs
+                .entry((ch, size_key, bold, family))
+                .or_insert_with(|| system.advance(font_id, px(size), ch).map_or(size * 0.5, |advance| f32::from(advance.width)))
+        })
+    }
 }
 
 struct MappedScroll {
@@ -282,11 +359,17 @@ impl crate::ui::scrollbar::ScrollModel for MappedScroll {
 }
 
 impl NodePage {
+    pub(super) fn needs_height_refinement(&self, cx: &App) -> bool {
+        self.heights.refined_count < self.display.len()
+            && !self.heights.map.borrow().is_frozen()
+            && !cx.has_active_drag()
+            && !self.wheel.running()
+    }
+
     pub(super) fn update_heights(&mut self, window: &Window, cx: &App) {
         let list_w = f32::from(self.list.viewport_bounds().size.width);
         let needs_measurement = self.sync_heights(list_w, window, cx);
-        let refining = self.heights.refined_count < self.display.len() && !self.heights.map.borrow().is_frozen() && !cx.has_active_drag();
-        if needs_measurement || refining {
+        if needs_measurement || self.needs_height_refinement(cx) {
             window.request_animation_frame();
         }
     }
@@ -320,12 +403,16 @@ impl NodePage {
             }
             let mut values = Vec::with_capacity(self.display.len() + HEAD + 1);
             values.push(self.heights.header_height(self.zoom, has_header));
-            values.extend(self.seed_heights(&self.display, cx));
+            self.seed_heights_into(&self.display, 0..self.display.len(), &mut values, cx);
             values.push(self.heights.edges.1.unwrap_or_else(|| self.default_footer_height(window, cx)));
             self.heights.map.borrow_mut().reset(values);
             self.heights.reset_refinement(self.display.len());
             self.heights.inserted = 0..0;
-            self.heights.revision = self.session.read(cx).ws.tree.revision();
+            {
+                let tree = &self.session.read(cx).ws.tree;
+                self.heights.revision = tree.revision();
+                self.heights.content_rev = tree.content_rev();
+            }
             self.heights.bounds_stale = true;
             self.heights.note_layout_reset();
         }
@@ -342,36 +429,126 @@ impl NodePage {
         stale
     }
 
-    fn seed_heights<'a>(&'a self, rows: &'a [DisplayRow], cx: &'a App) -> impl Iterator<Item = f64> + 'a {
+    #[allow(clippy::too_many_arguments)]
+    fn seed_single_row(
+        &self,
+        d: DisplayRow,
+        fast_per_row: bool,
+        has_cached: bool,
+        has_queries: bool,
+        check_unmeasured_queries: bool,
+        fallback: f64,
+        column: f32,
+        spacing: LineSpacing,
+        theme: &crate::ui::theme::Theme,
+        cx: &App,
+    ) -> f64 {
+        if d.leaving {
+            return 0.;
+        }
+        let cached = has_cached.then(|| self.heights.rows.get(&d.row.id)).flatten();
+        if has_queries
+            && (fast_per_row || check_unmeasured_queries || cached.is_some())
+            && self.session.read(cx).ws.tree.is_inline_query(d.row.id)
+        {
+            if let Some(c) = cached {
+                if let Some((key, _)) = self.row_key(d.row.id, d.row.depth, cx) {
+                    if c.key == key {
+                        return c.measured.unwrap_or(c.predicted);
+                    }
+                }
+            }
+            return self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, theme, cx);
+        }
+        if let Some(c) = cached.filter(|c| c.key.depth == d.row.depth) {
+            c.measured.unwrap_or(c.predicted)
+        } else if fast_per_row {
+            self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, theme, cx)
+        } else {
+            fallback
+        }
+    }
+
+    fn seed_heights_into(&self, full_display: &[DisplayRow], range: Range<usize>, out: &mut Vec<f64>, cx: &App) {
+        let rows = &full_display[range.clone()];
+        if rows.is_empty() {
+            return;
+        }
         let fast_per_row = rows.len() <= FAST_SEED_LIMIT;
         let fallback = if !fast_per_row { f64::from(self.row_height_hint(rows, cx)) } else { 0. };
         let has_cached = !self.heights.rows.is_empty();
+        let has_queries = self.session.read(cx).ws.tree.has_inline_queries();
         let spacing = self.config.read(cx).config().line_spacing;
         let theme = cx.theme();
         let column = self.heights.column.max(MIN_TEXT_WIDTH);
-        rows.iter().map(move |d| {
-            if d.leaving {
-                0.
-            } else {
-                let check_query = fast_per_row || (has_cached && self.heights.rows.contains_key(&d.row.id));
-                let maybe_query = check_query && self.session.read(cx).ws.tree.is_inline_query(d.row.id);
-                if maybe_query {
-                    if let Some((key, _)) = self.row_key(d.row.id, d.row.depth, cx) {
-                        if let Some(cached) = self.heights.rows.get(&d.row.id).filter(|c| c.key == key) {
-                            return cached.measured.unwrap_or(cached.predicted);
-                        }
-                    }
-                    return self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, &theme, cx);
-                }
-                if let Some(cached) = has_cached.then(|| self.heights.cached_height(d.row.id, d.row.depth)).flatten() {
-                    f64::from(cached)
-                } else if fast_per_row {
-                    self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, &theme, cx)
-                } else {
-                    fallback
+
+        if !fast_per_row && self.heights.rows.len().saturating_mul(16) < rows.len() {
+            let out_base = out.len();
+            out.resize(out_base + rows.len(), fallback);
+            for &ix in &self.leaving_indices {
+                if ix >= range.start && ix < range.end {
+                    out[out_base + (ix - range.start)] = 0.;
                 }
             }
-        })
+            if !has_cached && !has_queries {
+                return;
+            }
+            if self.display_pos.is_ready() {
+                for (&id, cached) in &self.heights.rows {
+                    let Some(d_ix) = self.display_pos.fast_window_lookup(full_display, id) else {
+                        continue;
+                    };
+                    if d_ix < range.start || d_ix >= range.end {
+                        continue;
+                    }
+                    let d = full_display[d_ix];
+                    if d.leaving {
+                        continue;
+                    }
+                    if has_queries && self.session.read(cx).ws.tree.is_inline_query(d.row.id) {
+                        let h = self.row_key(d.row.id, d.row.depth, cx).filter(|(key, _)| cached.key == *key).map_or_else(
+                            || self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, &theme, cx),
+                            |_| cached.measured.unwrap_or(cached.predicted),
+                        );
+                        out[out_base + (d_ix - range.start)] = h;
+                    } else if cached.key.depth == d.row.depth {
+                        out[out_base + (d_ix - range.start)] = cached.measured.unwrap_or(cached.predicted);
+                    }
+                }
+                if has_queries {
+                    let query_ids: Vec<NodeId> = {
+                        let tree = &self.session.read(cx).ws.tree;
+                        tree.inline_query_sources().flat_map(|qid| std::iter::once(qid).chain(tree.mirrors_of(qid))).collect()
+                    };
+                    for qid in query_ids {
+                        if let Some(d_ix) = self.display_pos.fast_window_lookup(full_display, qid) {
+                            if d_ix >= range.start && d_ix < range.end && !self.heights.rows.contains_key(&qid) {
+                                let d = full_display[d_ix];
+                                if !d.leaving {
+                                    out[out_base + (d_ix - range.start)] =
+                                        self.fast_estimate_height(d.row.id, d.row.depth, column, spacing, &theme, cx);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                let top = self.list.logical_scroll_top().item_ix.saturating_sub(HEAD);
+                let win_lo = top.saturating_sub(64).max(range.start).min(range.end);
+                let win_hi = top.saturating_add(192).max(range.start).min(range.end);
+                for (offset, &d) in full_display[win_lo..win_hi].iter().enumerate() {
+                    let d_ix = win_lo + offset;
+                    out[out_base + (d_ix - range.start)] =
+                        self.seed_single_row(d, false, has_cached, has_queries, true, fallback, column, spacing, &theme, cx);
+                }
+            }
+            return;
+        }
+
+        out.reserve(rows.len());
+        for &d in rows {
+            out.push(self.seed_single_row(d, fast_per_row, has_cached, has_queries, false, fallback, column, spacing, &theme, cx));
+        }
     }
 
     fn fast_estimate_height(
@@ -430,27 +607,66 @@ impl NodePage {
     }
 
     /// The prefix and suffix keep their current measurements when an edit changes row order.
-    /// A refresh can also carry arbitrary content changes outside its splice (undo, sync, etc.).
-    /// Revalidate those seeds in later frames when the tree revision has changed.
+    /// Small local structural edits splice refinement in place and invalidate only the few
+    /// content-modified records via `recent_records_since`, reserving full refinement resets
+    /// for bulk splices (> 4096 rows) or bulk content changes.
     pub(super) fn splice_height_estimates(&mut self, display: &[DisplayRow], removed: Range<usize>, inserted: Range<usize>, cx: &App) {
         if self.heights.dirty {
             return;
         }
-        let revision = self.session.read(cx).ws.tree.revision();
-        let rev_changed = revision != self.heights.revision;
-        if rev_changed {
+        let (revision, content_rev, recent_ids, query_sources, bulk_content_changed) = {
+            let tree = &self.session.read(cx).ws.tree;
+            let rev = tree.revision();
+            let crev = tree.content_rev();
+            let q = if rev != self.heights.revision && tree.has_inline_queries() {
+                tree.inline_query_sources().collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            if crev == self.heights.content_rev {
+                (rev, crev, Vec::new(), q, false)
+            } else if let Some(recent) = tree.recent_records_since(self.heights.content_rev) {
+                let mut ids = Vec::new();
+                let mut overflow = false;
+                for id in recent {
+                    if !ids.contains(&id) {
+                        if ids.len() >= 64 {
+                            overflow = true;
+                            break;
+                        }
+                        ids.push(id);
+                    }
+                }
+                if overflow {
+                    (rev, crev, Vec::new(), q, true)
+                } else {
+                    (rev, crev, ids, q, false)
+                }
+            } else {
+                (rev, crev, Vec::new(), q, true)
+            }
+        };
+        if revision != self.heights.revision || content_rev != self.heights.content_rev {
             self.heights.revision = revision;
+            self.heights.content_rev = content_rev;
             self.heights.bounds_stale = true;
         }
+        for id in recent_ids {
+            self.heights.invalidate_row(id);
+        }
+        for qid in query_sources {
+            self.heights.invalidate_row(qid);
+        }
         if removed.is_empty() && inserted.is_empty() {
-            if rev_changed {
+            if bulk_content_changed {
                 self.heights.reset_refinement(display.len());
             }
             return;
         }
-        let estimates = self.seed_heights(&display[inserted.clone()], cx).collect();
+        let mut estimates = Vec::with_capacity(inserted.len());
+        self.seed_heights_into(display, inserted.clone(), &mut estimates, cx);
         self.heights.map.borrow_mut().splice(removed.start + HEAD..removed.end + HEAD, estimates);
-        if rev_changed {
+        if bulk_content_changed || removed.len().max(inserted.len()) > 4096 {
             self.heights.reset_refinement(display.len());
         } else {
             self.heights.splice_refinement(removed, inserted.len());
@@ -490,8 +706,9 @@ impl NodePage {
     }
 
     fn refine_estimates(&mut self, spacing: LineSpacing, window: &Window, cx: &App) {
-        // Scrollbar or bullet dragging needs crisp frame pacing; resume off-screen refinement on release.
-        if self.heights.map.borrow().is_frozen() || cx.has_active_drag() {
+        // Scrollbar dragging, bullet dragging, or active smooth wheel scrolling needs crisp frame
+        // pacing; resume off-screen refinement once interaction settles.
+        if self.heights.map.borrow().is_frozen() || cx.has_active_drag() || self.wheel.running() {
             return;
         }
         let n = self.display.len();
@@ -757,6 +974,7 @@ impl NodePage {
         for ix in hits {
             let h = self.row_height(ix, spacing, window, cx);
             self.heights.map.borrow_mut().set(ix + HEAD, h);
+            self.heights.mark_refined(ix);
         }
     }
 
@@ -848,136 +1066,65 @@ impl NodePage {
         window: &Window,
         cx: &App,
     ) -> f64 {
-        let (kind, raw_text, raw_note) = {
-            let tree = &self.session.read(cx).ws.tree;
-            let src = tree.content(id);
-            (src.kind, src.text.clone(), src.note.clone())
-        };
         let theme = cx.theme();
-        let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
-        let bottom_pad = 3.0 + spacing.extra_row_pad();
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
-        let code = kind == BlockKind::Code;
-        let width = row_text_width(self.heights.column, depth, kind);
         let editing_text = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
-        let body_h = if let Some((_, img_h)) = image_box {
-            let caption_h = if raw_text.is_empty() && !editing_text {
-                0.
+        let (mut h, maybe_query) = {
+            let tree = &self.session.read(cx).ws.tree;
+            let src = tree.content(id);
+            let kind = src.kind;
+            let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
+            let bottom_pad = 3.0 + spacing.extra_row_pad();
+            let code = kind == BlockKind::Code;
+            let width = row_text_width(self.heights.column, depth, kind);
+            let body_h = if let Some((_, img_h)) = image_box {
+                let caption_h = if src.text.is_empty() && !editing_text {
+                    0.
+                } else {
+                    self.heights.predict_content_height(
+                        &src.text,
+                        false,
+                        width,
+                        theme.content.note.size,
+                        note_line_h,
+                        false,
+                        theme.fonts.content,
+                        window,
+                    )
+                };
+                (img_h + 6. + caption_h).max(line_h)
             } else {
-                self.predict_content_height(
-                    &raw_text,
-                    false,
-                    width,
-                    theme.content.note.size,
-                    note_line_h,
-                    false,
-                    theme.fonts.content,
-                    window,
-                )
+                let bold = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
+                let family = if code { theme.fonts.mono } else { theme.fonts.content };
+                self.heights.predict_content_height(&src.text, code, width, font_size, line_h, bold, family, window)
             };
-            (img_h + 6. + caption_h).max(line_h)
-        } else {
-            let bold = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
-            let family = if code { theme.fonts.mono } else { theme.fonts.content };
-            self.predict_content_height(&raw_text, code, width, font_size, line_h, bold, family, window)
+            let mut h = top_pad + bottom_pad + body_h;
+            if code {
+                h += 8.;
+            }
+            if !src.note.is_empty() || editing_note {
+                h += 2.
+                    + self.heights.predict_content_height(
+                        &src.note,
+                        false,
+                        width,
+                        theme.content.note.size,
+                        note_line_h,
+                        false,
+                        theme.fonts.content,
+                        window,
+                    );
+            }
+            let maybe_query = !code && tree.has_inline_queries() && src.text.contains("{{");
+            (h, maybe_query)
         };
-        let mut h = top_pad + bottom_pad + body_h;
-        if code {
-            h += 8.;
-        }
-        if !raw_note.is_empty() || editing_note {
-            h += 2.
-                + self.predict_content_height(
-                    &raw_note,
-                    false,
-                    width,
-                    theme.content.note.size,
-                    note_line_h,
-                    false,
-                    theme.fonts.content,
-                    window,
-                );
-        }
-        if let Some(m) = self.inline_query_metrics(id, cx) {
-            h += Self::inline_query_extra_height(m, note_line_h);
-        }
-        f64::from(h)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn predict_content_height(
-        &mut self,
-        raw: &str,
-        code: bool,
-        width: f32,
-        size: f32,
-        line_h: f32,
-        bold: bool,
-        family: &'static str,
-        window: &Window,
-    ) -> f32 {
-        if code {
-            return self.count_lines(raw, width, size, bold, family, window) as f32 * line_h;
-        }
-        if !raw.contains("$$") {
-            let plain = markup::plain_text_cow(raw);
-            return self.count_lines(&plain, width, size, bold, family, window) as f32 * line_h;
-        }
-        let mfs = size * crate::text::rich::MATH_SCALE;
-        let mut buf = String::new();
-        let mut total = 0.0_f32;
-        let mut any_block = false;
-        let mut after_block = false;
-        for run in markup::parse(raw) {
-            match run.kind {
-                markup::Kind::Marker => {}
-                markup::Kind::Math { source, display: true } => {
-                    let src = &raw[source];
-                    if !src.trim().is_empty() {
-                        if let Ok(laid) = crate::text::rich::layout_math(src, true) {
-                            let s = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
-                            if !s.is_empty() {
-                                let seg = s.strip_suffix('\n').unwrap_or(s);
-                                total += self.count_lines(seg, width, size, bold, family, window) as f32 * line_h;
-                            }
-                            buf.clear();
-                            total += (laid.total_height() * mfs + 8.0).max(line_h);
-                            any_block = true;
-                            after_block = true;
-                            continue;
-                        }
-                    }
-                    buf.push_str(&raw[run.range]);
-                }
-                _ => buf.push_str(&raw[run.range]),
+        if maybe_query {
+            if let Some(m) = self.inline_query_metrics(id, cx) {
+                h += Self::inline_query_extra_height(m, note_line_h);
             }
         }
-        if !any_block {
-            return self.count_lines(&buf, width, size, bold, family, window) as f32 * line_h;
-        }
-        let tail = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
-        if !tail.is_empty() {
-            total += self.count_lines(tail, width, size, bold, family, window) as f32 * line_h;
-        }
-        total
-    }
-
-    fn count_lines(&mut self, text: &str, width: f32, size: f32, bold: bool, family: &'static str, window: &Window) -> usize {
-        let mut font = window.text_style().font();
-        if bold {
-            font.weight = gpui::FontWeight::BOLD;
-        }
-        font.family = family.into();
-        let system = window.text_system();
-        let font_id = system.resolve_font(&font);
-        let glyphs = &mut self.heights.glyphs;
-        let size_key = (size * 4.).round() as u32;
-        wrap_lines(text, width, |ch| {
-            *glyphs
-                .entry((ch, size_key, bold, family))
-                .or_insert_with(|| system.advance(font_id, px(size), ch).map_or(size * 0.5, |advance| f32::from(advance.width)))
-        })
+        f64::from(h)
     }
 }
 

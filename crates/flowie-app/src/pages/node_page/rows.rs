@@ -43,7 +43,16 @@ struct InlineQueryMemo {
     unread: Vec<NodeId>,
     templates: Vec<NodeId>,
     all_matches: Rc<Vec<NodeId>>,
-    match_set: NodeIdSet,
+    match_set: std::cell::OnceCell<NodeIdSet>,
+}
+
+impl InlineQueryMemo {
+    fn contains_match(&self, id: NodeId) -> bool {
+        if self.all_matches.len() <= 64 {
+            return self.all_matches.contains(&id);
+        }
+        self.match_set.get_or_init(|| self.all_matches.iter().copied().collect()).contains(&id)
+    }
 }
 
 fn is_inline_query_candidate(tree: &flowie_core::Tree, query_row: NodeId, self_src: NodeId, nid: NodeId, hide_completed: bool) -> bool {
@@ -55,13 +64,14 @@ fn is_inline_query_candidate(tree: &flowie_core::Tree, query_row: NodeId, self_s
     }
     let mut cur = nid;
     while cur != ROOT {
-        if cur == query_row || cur == self_src || tree.node(cur).mirror != ROOT {
+        let node = tree.node(cur);
+        if cur == query_row || cur == self_src || node.mirror != ROOT {
             return false;
         }
-        if hide_completed && tree.content(cur).completed {
+        if hide_completed && node.completed {
             return false;
         }
-        cur = tree.parent(cur);
+        cur = node.parent;
     }
     true
 }
@@ -172,9 +182,8 @@ impl NodePage {
                             if !seen.insert(nid) {
                                 continue;
                             }
-                            let was_in = memo.match_set.contains(&nid);
                             if !tree.contains(nid) {
-                                if was_in {
+                                if memo.contains_match(nid) {
                                     invariant = false;
                                     break;
                                 }
@@ -184,6 +193,7 @@ impl NodePage {
                                 invariant = false;
                                 break;
                             }
+                            let was_in = memo.contains_match(nid);
                             let matches_now = is_inline_query_candidate(tree, id, self_src, nid, hide_completed)
                                 && query.matches_with(tree.node(nid), now, &mut scratch);
                             if structure_changed {
@@ -206,6 +216,10 @@ impl NodePage {
             }
         }
 
+        let other_query_sources: Vec<NodeId> =
+            tree.inline_query_sources().filter(|&qid| qid != self_src && qid != id && tree.node(qid).kind != BlockKind::Code).collect();
+        let other_query_set: Option<NodeIdSet> = (other_query_sources.len() > 8).then(|| other_query_sources.iter().copied().collect());
+
         let mut cursor = OutlineCursor::below(ROOT);
         let mut scratch = flowie_core::search::SearchScratch::default();
         let mut matches = Vec::new();
@@ -223,14 +237,15 @@ impl NodePage {
                 cursor.skip_children();
                 continue;
             }
-            if tree.is_inline_query(nid) {
+            if !other_query_sources.is_empty()
+                && other_query_set.as_ref().map_or_else(|| other_query_sources.contains(&nid), |set| set.contains(&nid))
+            {
                 continue;
             }
             if query.matches_with(node, now, &mut scratch) {
                 matches.push(nid);
             }
         }
-        let match_set: NodeIdSet = matches.iter().copied().collect();
         let all_matches = Rc::new(matches);
 
         let mut cache = self.inline_query_cache.borrow_mut();
@@ -249,7 +264,7 @@ impl NodePage {
                 unread,
                 templates,
                 all_matches: Rc::clone(&all_matches),
-                match_set,
+                match_set: std::cell::OnceCell::new(),
             },
         );
         all_matches

@@ -164,7 +164,7 @@ fn main() {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.refresh();
-            let _ = window.draw(cx);
+            window.draw(cx).clear(cx);
         })
         .unwrap();
     };
@@ -274,7 +274,7 @@ fn main() {
                 .update_window(window, |_, window, cx| {
                     page.update(cx, |p, cx| p.show_levels(levels, cx));
                     window.refresh();
-                    let _ = window.draw(cx);
+                    window.draw(cx).clear(cx);
                     start.elapsed()
                 })
                 .unwrap();
@@ -494,7 +494,7 @@ fn main() {
                     p.replace_edit_text(end..end, token, false, cx);
                 });
                 window.refresh();
-                let _ = window.draw(cx);
+                window.draw(cx).clear(cx);
             })
             .unwrap();
         });
@@ -574,7 +574,7 @@ fn main() {
                     .update_window(window, |_, window, cx| {
                         let cont = page.update(cx, |p, cx| p.step_wheel_headless(1.0 / 60.0, window, cx));
                         window.refresh();
-                        let _ = window.draw(cx);
+                        window.draw(cx).clear(cx);
                         cont
                     })
                     .unwrap();
@@ -663,7 +663,7 @@ fn main() {
     // row heights remain mid-refinement during drag hit-testing.
     cx.update_window(window, |_, window, cx| {
         window.refresh();
-        let _ = window.draw(cx);
+        window.draw(cx).clear(cx);
     })
     .unwrap();
 
@@ -726,7 +726,7 @@ fn main() {
     r.step("drag-move drop indicator frame render near row ~247k (mid-refinement)", || {
         cx.update_window(window, |_, window, cx| {
             window.refresh();
-            let _ = window.draw(cx);
+            window.draw(cx).clear(cx);
         })
         .unwrap();
     });
@@ -786,7 +786,7 @@ fn main() {
         cx.run_until_parked();
         cx.update_window(any_win, |_, w, cx| {
             w.refresh();
-            let _ = w.draw(cx);
+            w.draw(cx).clear(cx);
         })
         .unwrap();
         win
@@ -798,7 +798,7 @@ fn main() {
         cx.run_until_parked();
         cx.update_window(host_any, |_, w, cx| {
             w.refresh();
-            let _ = w.draw(cx);
+            w.draw(cx).clear(cx);
         })
         .unwrap();
     });
@@ -814,7 +814,7 @@ fn main() {
         cx.run_until_parked();
         cx.update_window(host_any, |_, w, cx| {
             w.refresh();
-            let _ = w.draw(cx);
+            w.draw(cx).clear(cx);
         })
         .unwrap();
     });

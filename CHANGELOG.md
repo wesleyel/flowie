@@ -10,6 +10,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **Large-outline startup, import, purge, and SQLite write throughput**: opening large outlines now builds topology and reverse indexes in a single zero-clone pass without allocating empty leaf child lists, wide-parent imports and permanent Trash purges update sibling lists in batch instead of `O(K²)` relisting, and SQLite saves sort clustered `WITHOUT ROWID` writes by `NodeId` into multi-row column-preserving upserts.
+
 ### Fixed
 
 - **Outline scrolling below tall multi-line formulas**: creating or moving across visible bullets beneath two consecutive tall rows (such as multi-line `aligned` display formulas) no longer jumps the viewport upward and pins the active bullet to the bottom edge of the window.

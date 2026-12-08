@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use outlinemd::OpmlNamespace;
 
 use crate::markup::{plain_text_cow, rewrite_links, LinkEdit};
-use crate::tree::{BlockKind, Node, NodeId, Tree, ROOT};
+use crate::tree::{BlockKind, Node, NodeId, NodeSync, Tree, ROOT};
 
 pub use outlinemd::{image_path, is_fenced_display_math_block};
 
@@ -105,52 +105,79 @@ impl Tree {
 
     /// Insert items at `index` under `parent`; returns the new top-level ids.
     pub fn insert_items(&mut self, parent: NodeId, index: usize, items: &[Item]) -> Vec<NodeId> {
-        let mut roots = Vec::new();
+        let mut roots = Vec::with_capacity(items.len());
         let parent = self.source(parent);
         // (parent in the tree, rank, item), parents before children.
         let mut stack: Vec<_> =
             items.iter().zip(self.ranks_at(parent, index, items.len())).rev().map(|(item, rank)| (parent, rank, item)).collect();
-        let mut imported = Vec::new();
+        let mut total = 0usize;
+        let mut has_any_id = false;
+        let mut has_any_mirror = false;
         let mut seen_ids = HashSet::new();
         let mut ambiguous = HashSet::new();
         let mut pending: Vec<_> = items.iter().collect();
         while let Some(item) = pending.pop() {
+            total += 1;
+            if item.mirror_of.is_some() {
+                has_any_mirror = true;
+            }
             if let Some(id) = item.id.filter(|id| *id != ROOT && !id.is_virtual()) {
+                has_any_id = true;
                 if !seen_ids.insert(id) {
                     ambiguous.insert(id);
                 }
             }
             pending.extend(&item.children);
         }
+        let need_post_pass = has_any_id || has_any_mirror;
+        let mut imported = if need_post_pass { Vec::with_capacity(total) } else { Vec::new() };
         let mut mapped = HashMap::new();
-        while let Some((under, rank, item)) = stack.pop() {
-            let original = item.id.filter(|id| *id != ROOT && !id.is_virtual() && !ambiguous.contains(id));
-            let id = original.filter(|id| !self.contains(*id)).unwrap_or_else(|| self.alloc_id());
-            if let Some(original) = original {
-                mapped.insert(original, id);
+        self.insert_batch(total, |batch| {
+            let now = batch.now();
+            while let Some((under, rank, item)) = stack.pop() {
+                let original = item.id.filter(|id| *id != ROOT && !id.is_virtual() && !ambiguous.contains(id));
+                let id = original.filter(|id| !batch.contains(*id)).unwrap_or_else(|| batch.alloc_id());
+                if let Some(original) = original {
+                    mapped.insert(original, id);
+                }
+                let node = Node {
+                    id,
+                    parent: under,
+                    rank,
+                    text: item.text.clone(),
+                    note: item.note.clone(),
+                    completed: item.completed,
+                    collapsed: item.collapsed && (!item.children.is_empty() || item.mirror_of.is_some()),
+                    created: now,
+                    modified: now,
+                    kind: item.kind,
+                    mirror: ROOT,
+                    image: if item.kind == BlockKind::Image { item.image.clone() } else { String::new() },
+                    star: String::new(),
+                    deleted_at: None,
+                    sync: NodeSync { moved_from: under, ..NodeSync::default() },
+                };
+                batch.put(node);
+                if under == parent {
+                    roots.push(id);
+                }
+                if need_post_pass {
+                    imported.push((id, item.mirror_of));
+                }
+                // `id` is new, so its children are the only ones.
+                if !item.children.is_empty() {
+                    stack.extend(
+                        item.children
+                            .iter()
+                            .zip(crate::rank::n_between(None, None, item.children.len()))
+                            .rev()
+                            .map(|(child, rank)| (id, rank, child)),
+                    );
+                }
             }
-            let mut node = Node::new(id, under, rank);
-            node.text = item.text.clone();
-            node.note = item.note.clone();
-            node.completed = item.completed;
-            node.kind = item.kind;
-            node.collapsed = item.collapsed && (!item.children.is_empty() || item.mirror_of.is_some());
-            if item.kind == BlockKind::Image {
-                node.image = item.image.clone();
-            }
-            self.put(node);
-            if under == parent {
-                roots.push(id);
-            }
-            imported.push((id, item.mirror_of));
-            // `id` is new, so its children are the only ones.
-            stack.extend(
-                item.children
-                    .iter()
-                    .zip(crate::rank::n_between(None, None, item.children.len()))
-                    .rev()
-                    .map(|(child, rank)| (id, rank, child)),
-            );
+        });
+        if !need_post_pass {
+            return roots;
         }
         let mirrors: HashSet<_> = imported.iter().filter(|(_, source)| source.is_some()).map(|(id, _)| *id).collect();
         let remap = |target: NodeId| mapped.get(&target).copied().unwrap_or(target);
@@ -167,6 +194,13 @@ impl Tree {
             });
             if source.is_none() && mapped.is_empty() && ambiguous.is_empty() {
                 continue;
+            }
+            if source.is_none() {
+                let cur = self.node(id);
+                let has_link = (cur.kind != BlockKind::Code && cur.text.contains("flowie:")) || cur.note.contains("flowie:");
+                if !has_link {
+                    continue;
+                }
             }
             let mut node = self.node(id).clone();
             if let Some(source) = source {

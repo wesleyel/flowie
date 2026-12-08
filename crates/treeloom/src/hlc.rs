@@ -251,15 +251,57 @@ impl<const N: usize> Clocks<N> {
         }
     }
 
+    /// Maximum encoded byte length for [`Clocks::to_bytes`] and [`Clocks::encode_into`]: `16 + N * 17`.
+    pub const MAX_ENCODED_LEN: usize = 16 + N * 17;
+
+    /// Encodes into `buf` without heap allocation, returning the written prefix.
+    ///
+    /// Produces the exact same bytes as [`Clocks::to_bytes`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `N > 256` or `buf.len() < Self::MAX_ENCODED_LEN`.
+    pub fn encode_into<'a>(&self, buf: &'a mut [u8]) -> &'a [u8] {
+        assert!(N <= 256, "Clocks<{N}> exceeds 256-slot byte encoding");
+        assert!(buf.len() >= Self::MAX_ENCODED_LEN, "buffer too small for Clocks<{N}>");
+        buf[..16].copy_from_slice(&self.created.to_bytes());
+        let mut len = 16;
+        if let Some(regs) = &self.regs {
+            for (idx, &at) in regs.iter().enumerate() {
+                if at != self.created {
+                    buf[len] = idx as u8;
+                    buf[len + 1..len + 17].copy_from_slice(&at.to_bytes());
+                    len += 17;
+                }
+            }
+        } else if self.base != self.created {
+            let base_bytes = self.base.to_bytes();
+            for idx in 0..N {
+                buf[len] = idx as u8;
+                buf[len + 1..len + 17].copy_from_slice(&base_bytes);
+                len += 17;
+            }
+        }
+        &buf[..len]
+    }
+
     /// Encodes as `created[16]` followed by `(idx_u8, hlc[16])` for each register differing from `created`.
     pub fn to_bytes(&self) -> Vec<u8> {
         assert!(N <= 256, "Clocks<{N}> exceeds 256-slot byte encoding");
         let mut out = self.created.to_bytes().to_vec();
-        for idx in 0..N {
-            let at = self.get_idx(idx);
-            if at != self.created {
+        if let Some(regs) = &self.regs {
+            for (idx, &at) in regs.iter().enumerate() {
+                if at != self.created {
+                    out.push(idx as u8);
+                    out.extend_from_slice(&at.to_bytes());
+                }
+            }
+        } else if self.base != self.created {
+            let base_bytes = self.base.to_bytes();
+            out.reserve(N * 17);
+            for idx in 0..N {
                 out.push(idx as u8);
-                out.extend_from_slice(&at.to_bytes());
+                out.extend_from_slice(&base_bytes);
             }
         }
         out
@@ -336,9 +378,17 @@ mod tests {
         assert_eq!(clocks, spelled_out);
 
         assert_eq!(clocks.to_bytes().len(), 16);
+        let mut buf = [0u8; Clocks::<9>::MAX_ENCODED_LEN];
+        assert_eq!(clocks.encode_into(&mut buf), clocks.to_bytes().as_slice());
+
+        let derived = Clocks::<9>::derived(created, Hlc { wall: 150, counter: 2, actor: 1 });
+        assert_eq!(derived.encode_into(&mut buf), derived.to_bytes().as_slice());
+        assert_eq!(Clocks::<9>::from_bytes(derived.encode_into(&mut buf)), Some(derived));
+
         clocks.set_idx(1, Hlc { wall: 200, counter: 1, actor: 3 });
         clocks.set_idx(0, Hlc { wall: 300, counter: 0, actor: 4 });
         let saved = clocks.to_bytes();
+        assert_eq!(clocks.encode_into(&mut buf), saved.as_slice());
         assert_eq!(saved.len(), 16 + 2 * 17);
         assert_eq!(Clocks::<9>::from_bytes(&saved), Some(clocks.clone()));
         assert_eq!(clocks.max(), Hlc { wall: 300, counter: 0, actor: 4 });

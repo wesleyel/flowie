@@ -223,25 +223,95 @@ where
     M: RecordMap<Id>,
     S: BuildHasher + Default,
 {
-    let mut done: HashSet<Id, S> = HashSet::default();
+    use std::collections::hash_map::Entry;
+    let mut visited: HashMap<Id, u32, S> = HashMap::with_capacity_and_hasher(records.record_count(), S::default());
+    let mut path: Vec<Id> = Vec::new();
+    let mut mark: u32 = 0;
     for &start in ids {
-        let mut path = Vec::new();
-        let mut on_path: HashMap<Id, usize, S> = HashMap::default();
-        let mut n = start;
-        while n != root && !done.contains(&n) {
-            let Some(rec) = records.get_record(&n) else {
-                break;
-            };
-            if let Some(&i) = on_path.get(&n) {
-                return Some(path.split_off(i));
-            }
-            on_path.insert(n, path.len());
-            path.push(n);
-            n = moved.get(&n).copied().unwrap_or_else(|| rec.parent());
+        if start == root || visited.contains_key(&start) {
+            continue;
         }
-        done.extend(path);
+        mark = mark.wrapping_add(1);
+        if mark == 0 {
+            visited.clear();
+            mark = 1;
+        }
+        path.clear();
+        let mut n = start;
+        while n != root {
+            match visited.entry(n) {
+                Entry::Occupied(e) => {
+                    if *e.get() == mark {
+                        let i = path.iter().position(|&x| x == n).expect("marked node is on path");
+                        return Some(path.split_off(i));
+                    }
+                    break;
+                }
+                Entry::Vacant(e) => {
+                    let Some(rec) = records.get_record(&n) else {
+                        break;
+                    };
+                    e.insert(mark);
+                    path.push(n);
+                    n = if moved.is_empty() { rec.parent() } else { moved.get(&n).copied().unwrap_or_else(|| rec.parent()) };
+                }
+            }
+        }
     }
     None
+}
+
+/// Fast allocation-minimal cycle existence check that avoids sorting `ids` when the tree is acyclic.
+fn has_any_cycle<Id, M, S>(records: &M, root: Id) -> bool
+where
+    Id: Copy + Eq + Hash,
+    M: RecordMap<Id>,
+    S: BuildHasher + Default,
+{
+    use std::collections::hash_map::Entry;
+    let count = records.record_count();
+    if count == 0 {
+        return false;
+    }
+    let mut visited: HashMap<Id, u32, S> = HashMap::with_capacity_and_hasher(count, S::default());
+    let mut mark: u32 = 0;
+    let mut found = false;
+    records.for_each_record(|start, rec| {
+        if found || start == root {
+            return;
+        }
+        let first_parent = match visited.entry(start) {
+            Entry::Occupied(_) => return,
+            Entry::Vacant(e) => {
+                mark = mark.wrapping_add(1);
+                if mark == 0 {
+                    found = true;
+                    return;
+                }
+                e.insert(mark);
+                rec.parent()
+            }
+        };
+        let mut n = first_parent;
+        while n != root {
+            match visited.entry(n) {
+                Entry::Occupied(e) => {
+                    if *e.get() == mark {
+                        found = true;
+                    }
+                    break;
+                }
+                Entry::Vacant(e) => {
+                    let Some(r) = records.get_record(&n) else {
+                        break;
+                    };
+                    e.insert(mark);
+                    n = r.parent();
+                }
+            }
+        }
+    });
+    found
 }
 
 /// Computes cycle-breaking parent overrides (`id -> settled_parent`) deterministically.
@@ -256,10 +326,13 @@ where
     S: BuildHasher + Default,
 {
     let mut moved: HashMap<Id, Id, S> = HashMap::default();
+    if !has_any_cycle::<Id, M, S>(records, root) {
+        return moved;
+    }
     let mut undone: HashMap<Id, u32, S> = HashMap::default();
     let mut ids = Vec::with_capacity(records.record_count());
     records.push_ids_excluding(root, &mut ids);
-    ids.sort();
+    ids.sort_unstable();
     while let Some(cycle) = find_cycle(records, &ids, &moved, root) {
         let latest = cycle
             .into_iter()
@@ -306,7 +379,35 @@ where
     Id: Copy + Ord,
     M: RecordMap<Id>,
 {
-    siblings.sort_by(|a, b| {
+    if siblings.len() <= 1 {
+        return;
+    }
+    if siblings.len() >= 64 {
+        // Linear already-sorted fast path (common after batch imports with ascending ranks)
+        // avoids allocating the temporary keyed vector.
+        let mut prev_id = siblings[0];
+        let mut prev_rank = records.get_record(&prev_id).expect("sibling exists").rank();
+        let mut sorted = true;
+        for &id in &siblings[1..] {
+            let rank = records.get_record(&id).expect("sibling exists").rank();
+            if (prev_rank, prev_id) > (rank, id) {
+                sorted = false;
+                break;
+            }
+            prev_rank = rank;
+            prev_id = id;
+        }
+        if sorted {
+            return;
+        }
+        let mut keyed: Vec<(&str, Id)> = siblings.iter().map(|&id| (records.get_record(&id).expect("sibling exists").rank(), id)).collect();
+        keyed.sort_unstable();
+        for (dst, (_, id)) in siblings.iter_mut().zip(keyed) {
+            *dst = id;
+        }
+        return;
+    }
+    siblings.sort_unstable_by(|a, b| {
         let ra = records.get_record(a).expect("sibling exists").rank();
         let rb = records.get_record(b).expect("sibling exists").rank();
         ra.cmp(rb).then_with(|| a.cmp(b))
@@ -486,14 +587,18 @@ where
     pub fn rebuild<M: RecordMap<Id>, P: PurgedSet<Id>>(&mut self, root: Id, records: &M, purged: &P) {
         self.moved = undo_cycles(records, root);
 
-        let mut children: HashMap<Id, Vec<Id>, S> = HashMap::with_capacity_and_hasher(records.record_count() + 1, S::default());
-        children.entry(root).or_default();
-        records.for_each_record(|id, _| {
-            children.entry(id).or_default();
-        });
+        let mut children: HashMap<Id, Vec<Id>, S> = HashMap::with_capacity_and_hasher(records.record_count() / 4 + 1, S::default());
+        let mut any_deleted = false;
+        let mut any_waiting = false;
         records.for_each_record(|id, rec| {
             if id != root {
+                if rec.deleted_at().is_some() {
+                    any_deleted = true;
+                }
                 let p = settled_parent_raw(records, purged, &self.moved, root, id, rec.parent());
+                if p != root && !records.contains_record(&p) {
+                    any_waiting = true;
+                }
                 children.entry(p).or_default().push(id);
             }
         });
@@ -501,17 +606,50 @@ where
             sort_siblings(records, list);
         }
 
-        self.revived = revivals(records, &children, root);
+        if any_deleted {
+            self.revived = revivals(records, &children, root);
+        } else {
+            self.revived.clear();
+        }
         self.children = children;
-        self.derive_reach(root, records);
+        self.derive_reach_inner(root, records, any_deleted, any_waiting);
     }
 
     /// Rebuilds `live` lists and `hidden` reachability from `children` and `revived`.
     pub fn derive_reach<M: RecordMap<Id>>(&mut self, root: Id, records: &M) {
-        let parents: Vec<Id> = self.children.keys().copied().collect();
+        self.derive_reach_inner(root, records, true, true);
+    }
+
+    fn derive_reach_inner<M: RecordMap<Id>>(&mut self, root: Id, records: &M, check_deleted: bool, check_waiting: bool) {
         self.live.clear();
-        for parent in parents {
-            self.relist(parent, records);
+        if !check_deleted {
+            self.live.reserve(self.children.len());
+            for (&parent, kids) in &self.children {
+                if !kids.is_empty() {
+                    self.live.insert(parent, kids.clone());
+                }
+            }
+            if !check_waiting {
+                // Acyclic, no standing deletions, and every settled parent is present (or root):
+                // every non-root record is reachable from `root`.
+                self.hidden.clear();
+                return;
+            }
+        } else {
+            let children = &self.children;
+            let revived = &self.revived;
+            let live_map = &mut self.live;
+            live_map.reserve(children.len());
+            for (&parent, kids) in children {
+                let live: Vec<Id> = kids
+                    .iter()
+                    .copied()
+                    .filter(|c| records.get_record(c).is_some_and(|r| r.deleted_at().is_none() || revived.contains(c)))
+                    .collect();
+                if !live.is_empty() {
+                    live_map.insert(parent, live);
+                }
+            }
         }
         let mut seen: HashSet<Id, S> = HashSet::with_capacity_and_hasher(records.record_count() + 1, S::default());
         let mut stack = vec![root];

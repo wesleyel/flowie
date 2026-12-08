@@ -113,8 +113,7 @@ impl Workspace {
         );
         let sync = store::load_sync(&conn)?;
         let writer = Writer::spawn_with_error_hook(conn, on_save_status);
-        let mut tree = Tree::from_nodes(nodes);
-        tree.set_purged(purged);
+        let tree = Tree::from_nodes_with_purged(nodes, purged);
         let mut ws = Workspace {
             tree,
             history: History::new(),

@@ -117,9 +117,9 @@ x 修复大型大纲 zoom-in 后 zoom-out 回父页面时节点概率性掉出�
     2026-12-08 性能迭代 Round 1C：侧栏/多视图打字延迟、平滑滚轮帧预算、{{query}} 惰性集合与 TargetSummary 零克隆
   - 实现 QuickFind 长度下界精确剪枝、memchr SIMD 匹配、FilterRows 查表去重与 Row/DisplayRow 内存紧缩 @now @added(2026-12-08)
     2026-12-08 性能迭代 Round 1B：⌘K / [[ 补全、Ctrl+F 搜索过滤与树展平结构紧缩
-  - 消除 Tree::insert_items 宽父节点 O(K^2) 重排、Workspace::open 双重重索引与深拷贝，并按主键顺序批量加速 SQLite 写入与 purge @now @added(2026-12-08)
+  x 消除 Tree::insert_items 宽父节点 O(K^2) 重排、Workspace::open 双重重索引与深拷贝，并按主键顺序批量加速 SQLite 写入与 purge @now @added(2026-12-08) @done(2026-12-08)
     2026-12-08 性能迭代 Round 1A：冷启动、大纲批量导入、SQLite 聚簇表顺序写入与回收站永久清理提速
-  - 真实维基语料冷启动 open_ms 较官网基线增加约 70–114 ms @now @added(2026-12-08)
+  x 真实维基语料冷启动 open_ms 较官网基线增加约 70–114 ms @now @added(2026-12-08) @done(2026-12-08)
     2026-12-08 hyperfine 20 轮复测 Discussion #34 原件：折叠与展开 P95 均优于或持平官网基线，但 open_ms 在维基语料.md（677.7 -> 747.6 ms）与 goodwiki_all.md（520.9 -> 635.4 ms）上增加约 10%–22%。
   - 1.9 万项侧栏展开状态下普通叶子节点打字单键耗时约 31.8 ms（关闭侧栏 4.0 ms） @now @added(2026-12-08)
     2026-12-08 Discussion #34 扩展基准实测：18,996 项虚拟化侧栏稳态渲染已降至 6.1 ms，但任意叶子节点打字会触发全局 content_rev 导致侧栏缓存失效并重扫 24.7 万节点。

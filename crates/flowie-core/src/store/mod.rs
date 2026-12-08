@@ -151,39 +151,41 @@ pub fn open(path: &Path) -> Result<Connection, OpenError> {
 }
 
 pub fn load(conn: &Connection) -> rusqlite::Result<(Vec<Node>, Vec<(String, String)>)> {
+    let count: usize = conn.query_row("SELECT count(*) FROM nodes", [], |r| r.get::<_, i64>(0)).unwrap_or(0).max(0) as usize;
     let mut stmt = conn.prepare(
         "SELECT id, parent, rank, text, note, completed, collapsed, created, modified, kind, mirror, image, star, deleted_at,
                 clocks, moved_from, extra FROM nodes",
     )?;
-    let nodes = stmt
-        .query_map([], |r| {
-            let parent: NodeId = r.get(1)?;
-            let (created, modified): (i64, i64) = (r.get(7)?, r.get(8)?);
-            let clocks: Vec<u8> = r.get(14)?;
-            let moved_from: Vec<u8> = r.get(15)?;
-            Ok(Node {
-                id: r.get(0)?,
-                parent,
-                rank: r.get(2)?,
-                text: r.get(3)?,
-                note: r.get(4)?,
-                completed: r.get::<_, i64>(5)? != 0,
-                collapsed: r.get::<_, i64>(6)? != 0,
-                created,
-                modified,
-                kind: crate::tree::BlockKind::from_u8(r.get::<_, i64>(9)? as u8),
-                mirror: r.get(10)?,
-                image: r.get(11)?,
-                star: r.get(12)?,
-                deleted_at: r.get(13)?,
-                sync: crate::tree::NodeSync {
-                    clocks: Clocks::from_bytes(&clocks).unwrap_or_else(|| Clocks::derived(created, modified)),
-                    moved_from: NodeId::from_bytes(&moved_from).unwrap_or(parent),
-                    extra: r.get(16)?,
-                },
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut nodes = Vec::with_capacity(count);
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let id: NodeId = r.get(0)?;
+        let parent: NodeId = r.get(1)?;
+        let (created, modified): (i64, i64) = (r.get(7)?, r.get(8)?);
+        let clocks_blob = r.get_ref(14)?.as_blob()?;
+        let moved_from_blob = r.get_ref(15)?.as_blob()?;
+        nodes.push(Node {
+            id,
+            parent,
+            rank: r.get(2)?,
+            text: r.get(3)?,
+            note: r.get(4)?,
+            completed: r.get::<_, i64>(5)? != 0,
+            collapsed: r.get::<_, i64>(6)? != 0,
+            created,
+            modified,
+            kind: crate::tree::BlockKind::from_u8(r.get::<_, i64>(9)? as u8),
+            mirror: r.get(10)?,
+            image: r.get(11)?,
+            star: r.get(12)?,
+            deleted_at: r.get(13)?,
+            sync: crate::tree::NodeSync {
+                clocks: Clocks::from_bytes(clocks_blob).unwrap_or_else(|| Clocks::derived(created, modified)),
+                moved_from: NodeId::from_bytes(moved_from_blob).unwrap_or(parent),
+                extra: r.get(16)?,
+            },
+        });
+    }
     let mut stmt = conn.prepare("SELECT key, value FROM meta")?;
     let meta = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((nodes, meta))
@@ -194,15 +196,16 @@ pub fn load(conn: &Connection) -> rusqlite::Result<(Vec<Node>, Vec<(String, Stri
 pub fn load_prefs(conn: &Connection) -> rusqlite::Result<Vec<(String, String, Hlc)>> {
     let mut stmt = conn.prepare("SELECT key, value, at FROM prefs")?;
     let prefs = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, Hlc::from_bytes(&r.get::<_, Vec<u8>>(2)?).unwrap_or_default())))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, Hlc::from_bytes(r.get_ref(2)?.as_blob()?).unwrap_or_default())))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(prefs)
 }
 
 pub fn write_pref(conn: &Connection, key: &str, value: &str, at: Hlc) -> rusqlite::Result<()> {
+    let at_bytes = at.to_bytes();
     conn.execute(
         "INSERT INTO prefs (key, value, at) VALUES (?1, ?2, ?3) ON CONFLICT(key) DO UPDATE SET value=?2, at=?3",
-        params![key, value, at.to_bytes().to_vec()],
+        params![key, value, &at_bytes[..]],
     )?;
     Ok(())
 }
@@ -317,10 +320,7 @@ pub fn write_sync(conn: &Connection, write: &SyncWrite) -> rusqlite::Result<()> 
 /// The records removed for good, with when (`Tree::set_purged`).
 pub fn load_purged(conn: &Connection) -> rusqlite::Result<Vec<(NodeId, Hlc)>> {
     let mut stmt = conn.prepare("SELECT id, at FROM purged")?;
-    let rows = stmt.query_map([], |r| {
-        let at: Vec<u8> = r.get(1)?;
-        Ok((r.get(0)?, Hlc::from_bytes(&at).unwrap_or_default()))
-    })?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, Hlc::from_bytes(r.get_ref(1)?.as_blob()?).unwrap_or_default())))?;
     rows.collect()
 }
 
@@ -331,6 +331,126 @@ pub fn write_batch(conn: &mut Connection, dirty: &Dirty, meta: &[(String, String
     tx.commit()
 }
 
+/// 1 shared `local_seq` param + 50 × 17 row params = 851 (well under SQLite's 999 param limit).
+const NODES_UPSERT_CHUNK: usize = 50;
+/// 1 shared `REMOVED` param + 200 × 2 row params = 401 (well under SQLite's 999 param limit).
+const BATCH_CHUNK: usize = 200;
+
+fn nodes_upsert_sql(rows: usize) -> String {
+    use std::fmt::Write;
+    let mut sql = String::from(
+        "INSERT INTO nodes (id, parent, rank, text, note, completed, collapsed, created, modified, kind, mirror, image, star, deleted_at, clocks, moved_from, extra, local_seq) VALUES ",
+    );
+    for i in 0..rows {
+        if i > 0 {
+            sql.push(',');
+        }
+        let b = 2 + i * 17;
+        let _ = write!(
+            sql,
+            "(?{},?{},?{},?{},?{},?{},?{},?{},?{},?{},?{},?{},?{},?{},?{},?{},?{},?1)",
+            b,
+            b + 1,
+            b + 2,
+            b + 3,
+            b + 4,
+            b + 5,
+            b + 6,
+            b + 7,
+            b + 8,
+            b + 9,
+            b + 10,
+            b + 11,
+            b + 12,
+            b + 13,
+            b + 14,
+            b + 15,
+            b + 16,
+        );
+    }
+    sql.push_str(
+        " ON CONFLICT(id) DO UPDATE SET parent=excluded.parent, rank=excluded.rank, text=excluded.text, note=excluded.note, \
+         completed=excluded.completed, collapsed=excluded.collapsed, modified=excluded.modified, kind=excluded.kind, \
+         mirror=excluded.mirror, image=excluded.image, star=excluded.star, deleted_at=excluded.deleted_at, \
+         clocks=excluded.clocks, moved_from=excluded.moved_from, extra=excluded.extra, local_seq=excluded.local_seq",
+    );
+    sql
+}
+
+fn delete_by_ids_sql(table: &str, rows: usize) -> String {
+    use std::fmt::Write;
+    let mut sql = format!("DELETE FROM {table} WHERE id IN (");
+    for i in 0..rows {
+        if i > 0 {
+            sql.push(',');
+        }
+        let _ = write!(sql, "?{}", i + 1);
+    }
+    sql.push(')');
+    sql
+}
+
+fn purged_upsert_sql(rows: usize) -> String {
+    use std::fmt::Write;
+    let mut sql = String::from("INSERT INTO purged (id, at) VALUES ");
+    for i in 0..rows {
+        if i > 0 {
+            sql.push(',');
+        }
+        let b = 1 + i * 2;
+        let _ = write!(sql, "(?{},?{})", b, b + 1);
+    }
+    sql.push_str(" ON CONFLICT(id) DO UPDATE SET at = excluded.at");
+    sql
+}
+
+fn outbox_upsert_sql(rows: usize) -> String {
+    use std::fmt::Write;
+    let mut sql = String::from("INSERT INTO outbox (id, dirty_mask) VALUES ");
+    for i in 0..rows {
+        if i > 0 {
+            sql.push(',');
+        }
+        let b = 2 + i * 2;
+        let _ = write!(sql, "(?{},?{})", b, b + 1);
+    }
+    sql.push_str(
+        " ON CONFLICT(id) DO UPDATE SET dirty_mask = CASE WHEN excluded.dirty_mask & ?1 != 0 THEN excluded.dirty_mask ELSE (dirty_mask & ~?1) | excluded.dirty_mask END",
+    );
+    sql
+}
+
+fn bind_node_row(
+    stmt: &mut rusqlite::Statement<'_>,
+    base: usize,
+    n: &Node,
+    clocks_buf: &mut [u8; treeloom::hlc::Clocks::<9>::MAX_ENCODED_LEN],
+) -> rusqlite::Result<()> {
+    let id = n.id.to_bytes();
+    let parent = n.parent.to_bytes();
+    let mirror = n.mirror.to_bytes();
+    let moved_from = n.sync.moved_from.to_bytes();
+    let clocks = n.sync.clocks.encode_into(clocks_buf);
+    stmt.raw_bind_parameter(base, &id[..])?;
+    stmt.raw_bind_parameter(base + 1, &parent[..])?;
+    stmt.raw_bind_parameter(base + 2, &n.rank)?;
+    stmt.raw_bind_parameter(base + 3, &n.text)?;
+    stmt.raw_bind_parameter(base + 4, &n.note)?;
+    stmt.raw_bind_parameter(base + 5, n.completed as i64)?;
+    stmt.raw_bind_parameter(base + 6, n.collapsed as i64)?;
+    stmt.raw_bind_parameter(base + 7, n.created)?;
+    stmt.raw_bind_parameter(base + 8, n.modified)?;
+    stmt.raw_bind_parameter(base + 9, n.kind.to_u8() as i64)?;
+    stmt.raw_bind_parameter(base + 10, &mirror[..])?;
+    stmt.raw_bind_parameter(base + 11, &n.image)?;
+    stmt.raw_bind_parameter(base + 12, &n.star)?;
+    stmt.raw_bind_parameter(base + 13, n.deleted_at)?;
+    stmt.raw_bind_parameter(base + 14, clocks)?;
+    stmt.raw_bind_parameter(base + 15, &moved_from[..])?;
+    stmt.raw_bind_parameter(base + 16, &n.sync.extra)?;
+    Ok(())
+}
+
 fn write_nodes_tx(tx: &rusqlite::Transaction<'_>, dirty: &Dirty, meta: &[(String, String)]) -> rusqlite::Result<()> {
     // Rows written together share one write order, after every earlier one.
     let seq: i64 = if dirty.upserts.is_empty() && dirty.collapsed.is_empty() {
@@ -339,64 +459,144 @@ fn write_nodes_tx(tx: &rusqlite::Transaction<'_>, dirty: &Dirty, meta: &[(String
         tx.query_row("SELECT ifnull(MAX(local_seq), 0) + 1 FROM nodes", [], |r| r.get(0))?
     };
     if !dirty.upserts.is_empty() {
-        let mut up = tx.prepare_cached(
-            "INSERT INTO nodes (id, parent, rank, text, note, completed, collapsed, created, modified, kind, mirror, image, star, deleted_at,
-                                clocks, moved_from, extra, local_seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
-             ON CONFLICT(id) DO UPDATE SET parent=?2, rank=?3, text=?4, note=?5,
-               completed=?6, collapsed=?7, modified=?9, kind=?10, mirror=?11, image=?12, star=?13, deleted_at=?14,
-               clocks=?15, moved_from=?16, extra=?17, local_seq=?18",
-        )?;
-        let mut unpurge = tx.prepare_cached("DELETE FROM purged WHERE id = ?1")?;
-        for n in &dirty.upserts {
-            up.execute(params![
-                n.id,
-                n.parent,
-                &n.rank,
-                n.text,
-                n.note,
-                n.completed as i64,
-                n.collapsed as i64,
-                n.created,
-                n.modified,
-                n.kind.to_u8() as i64,
-                n.mirror,
-                n.image,
-                n.star,
-                n.deleted_at,
-                n.sync.clocks.to_bytes(),
-                n.sync.moved_from,
-                n.sync.extra,
-                seq
-            ])?;
-            unpurge.execute(params![n.id])?;
+        let mut upserts: Vec<&Node> = dirty.upserts.iter().collect();
+        if upserts.len() > 1 {
+            // Big-endian UUID order matches SQLite's WITHOUT ROWID primary-key B-Tree order.
+            upserts.sort_by_key(|n| n.id);
+        }
+        let has_purged: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM purged LIMIT 1)", [], |r| r.get(0))?;
+        let mut clocks_buf = [0u8; treeloom::hlc::Clocks::<9>::MAX_ENCODED_LEN];
+
+        let (chunks, rem) = upserts.as_chunks::<NODES_UPSERT_CHUNK>();
+        if !chunks.is_empty() {
+            let batch_sql = nodes_upsert_sql(NODES_UPSERT_CHUNK);
+            let mut batch_up = tx.prepare_cached(&batch_sql)?;
+            for chunk in chunks {
+                batch_up.raw_bind_parameter(1, seq)?;
+                for (i, n) in chunk.iter().enumerate() {
+                    bind_node_row(&mut batch_up, 2 + i * 17, n, &mut clocks_buf)?;
+                }
+                batch_up.raw_execute()?;
+            }
+        }
+        if !rem.is_empty() {
+            let single_sql = nodes_upsert_sql(1);
+            let mut single_up = tx.prepare_cached(&single_sql)?;
+            for n in rem {
+                single_up.raw_bind_parameter(1, seq)?;
+                bind_node_row(&mut single_up, 2, n, &mut clocks_buf)?;
+                single_up.raw_execute()?;
+            }
+        }
+        if has_purged {
+            let (id_chunks, rem) = upserts.as_chunks::<BATCH_CHUNK>();
+            if !id_chunks.is_empty() {
+                let del_sql = delete_by_ids_sql("purged", BATCH_CHUNK);
+                let mut batch_unpurge = tx.prepare_cached(&del_sql)?;
+                for chunk in id_chunks {
+                    for (i, n) in chunk.iter().enumerate() {
+                        let id = n.id.to_bytes();
+                        batch_unpurge.raw_bind_parameter(i + 1, &id[..])?;
+                    }
+                    batch_unpurge.raw_execute()?;
+                }
+            }
+            if !rem.is_empty() {
+                let mut unpurge = tx.prepare_cached("DELETE FROM purged WHERE id = ?1")?;
+                for n in rem {
+                    let id = n.id.to_bytes();
+                    unpurge.execute(params![&id[..]])?;
+                }
+            }
         }
     }
     if !dirty.collapsed.is_empty() {
+        let mut collapsed = dirty.collapsed.clone();
+        if collapsed.len() > 1 {
+            collapsed.sort_by_key(|(id, _)| *id);
+        }
         let mut fold = tx.prepare_cached("UPDATE nodes SET collapsed = ?2, local_seq = ?3 WHERE id = ?1")?;
-        for &(id, collapsed) in &dirty.collapsed {
-            fold.execute(params![id, collapsed as i64, seq])?;
+        for (id, is_collapsed) in collapsed {
+            let id_bytes = id.to_bytes();
+            fold.execute(params![&id_bytes[..], is_collapsed as i64, seq])?;
         }
     }
-    let mut del = tx.prepare_cached("DELETE FROM nodes WHERE id = ?1")?;
-    let mut purge = tx.prepare_cached(
-        "INSERT INTO purged (id, at) VALUES (?1, ?2)
-         ON CONFLICT(id) DO UPDATE SET at = excluded.at",
-    )?;
-    for (id, at) in &dirty.removed {
-        del.execute(params![id])?;
-        purge.execute(params![id, at.to_bytes().to_vec()])?;
+    if !dirty.removed.is_empty() {
+        let mut removed: Vec<&(NodeId, Hlc)> = dirty.removed.iter().collect();
+        if removed.len() > 1 {
+            removed.sort_by_key(|(id, _)| *id);
+        }
+        let (chunks, rem) = removed.as_chunks::<BATCH_CHUNK>();
+        if !chunks.is_empty() {
+            let del_sql = delete_by_ids_sql("nodes", BATCH_CHUNK);
+            let mut batch_del = tx.prepare_cached(&del_sql)?;
+            let purge_sql = purged_upsert_sql(BATCH_CHUNK);
+            let mut batch_purge = tx.prepare_cached(&purge_sql)?;
+            for chunk in chunks {
+                for (i, (id, at)) in chunk.iter().enumerate() {
+                    let id_bytes = id.to_bytes();
+                    let at_bytes = at.to_bytes();
+                    batch_del.raw_bind_parameter(i + 1, &id_bytes[..])?;
+                    let b = 1 + i * 2;
+                    batch_purge.raw_bind_parameter(b, &id_bytes[..])?;
+                    batch_purge.raw_bind_parameter(b + 1, &at_bytes[..])?;
+                }
+                batch_del.raw_execute()?;
+                batch_purge.raw_execute()?;
+            }
+        }
+        if !rem.is_empty() {
+            let mut del = tx.prepare_cached("DELETE FROM nodes WHERE id = ?1")?;
+            let mut purge = tx.prepare_cached(
+                "INSERT INTO purged (id, at) VALUES (?1, ?2)
+                 ON CONFLICT(id) DO UPDATE SET at = excluded.at",
+            )?;
+            for (id, at) in rem {
+                let id_bytes = id.to_bytes();
+                let at_bytes = at.to_bytes();
+                del.execute(params![&id_bytes[..]])?;
+                purge.execute(params![&id_bytes[..], &at_bytes[..]])?;
+            }
+        }
     }
-    let mut outbox = tx.prepare_cached(
-        "INSERT INTO outbox (id, dirty_mask) VALUES (?1, ?2)
-         ON CONFLICT(id) DO UPDATE SET dirty_mask = CASE WHEN ?2 & ?3 != 0 THEN ?2 ELSE (dirty_mask & ~?3) | ?2 END",
-    )?;
-    for (id, mask) in &dirty.unsent {
-        outbox.execute(params![id, *mask as i64, crate::hlc::REMOVED as i64])?;
+    if !dirty.unsent.is_empty() {
+        let mut unsent: Vec<&(NodeId, u16)> = dirty.unsent.iter().collect();
+        if unsent.len() > 1 {
+            unsent.sort_by_key(|(id, _)| *id);
+        }
+        let removed_bit = crate::hlc::REMOVED as i64;
+        let (chunks, rem) = unsent.as_chunks::<BATCH_CHUNK>();
+        if !chunks.is_empty() {
+            let batch_sql = outbox_upsert_sql(BATCH_CHUNK);
+            let mut batch_outbox = tx.prepare_cached(&batch_sql)?;
+            for chunk in chunks {
+                batch_outbox.raw_bind_parameter(1, removed_bit)?;
+                for (i, (id, mask)) in chunk.iter().enumerate() {
+                    let id_bytes = id.to_bytes();
+                    let b = 2 + i * 2;
+                    batch_outbox.raw_bind_parameter(b, &id_bytes[..])?;
+                    batch_outbox.raw_bind_parameter(b + 1, *mask as i64)?;
+                }
+                batch_outbox.raw_execute()?;
+            }
+        }
+        if !rem.is_empty() {
+            let single_sql = outbox_upsert_sql(1);
+            let mut outbox = tx.prepare_cached(&single_sql)?;
+            for (id, mask) in rem {
+                let id_bytes = id.to_bytes();
+                outbox.raw_bind_parameter(1, removed_bit)?;
+                outbox.raw_bind_parameter(2, &id_bytes[..])?;
+                outbox.raw_bind_parameter(3, *mask as i64)?;
+                outbox.raw_execute()?;
+            }
+        }
     }
-    let mut m = tx.prepare_cached("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2")?;
-    for (key, value) in meta {
-        m.execute(params![key, value])?;
+    if !meta.is_empty() {
+        let mut m = tx.prepare_cached("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2")?;
+        for (key, value) in meta {
+            m.execute(params![key, value])?;
+        }
     }
     Ok(())
 }
@@ -769,5 +969,66 @@ mod tests {
         tables.sort();
         tested.sort();
         assert_eq!(tested, tables, "every table in the schema must be covered by the extra-column test");
+    }
+
+    #[test]
+    fn batched_write_roundtrips_and_preserves_unknown_columns() {
+        use crate::hlc::{Reg, REMOVED};
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open(&dir.path().join("flowie.sqlite")).unwrap();
+        for table in ["nodes", "outbox", "purged"] {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN future TEXT NOT NULL DEFAULT ''")).unwrap();
+        }
+        // Exceed both NODES_UPSERT_CHUNK (50) and BATCH_CHUNK (200).
+        let n_rows = 235;
+        let ranks = crate::rank::n_between(None, None, n_rows);
+        let mut nodes: Vec<Node> = ranks
+            .into_iter()
+            .enumerate()
+            .map(|(i, rank)| {
+                let mut n = Node::new(NodeId::random(), ROOT, rank);
+                n.text = format!("row {i}");
+                n.sync.clocks = Clocks::new(Hlc { wall: 100 + i as u64, counter: 0, actor: 1 });
+                n
+            })
+            .collect();
+        let unsent: Vec<(NodeId, u16)> = nodes.iter().map(|n| (n.id, Reg::Text.bit())).collect();
+        write_batch(&mut conn, &Dirty { upserts: nodes.clone(), unsent, ..Dirty::default() }, &[]).unwrap();
+
+        conn.execute("UPDATE nodes SET future = 'keep'", []).unwrap();
+        conn.execute("UPDATE outbox SET future = 'keep'", []).unwrap();
+
+        // Update all rows via batched upsert + outbox bit merge.
+        for (i, n) in nodes.iter_mut().enumerate() {
+            n.text = format!("updated {i}");
+        }
+        let unsent2: Vec<(NodeId, u16)> = nodes.iter().map(|n| (n.id, Reg::Note.bit())).collect();
+        write_batch(&mut conn, &Dirty { upserts: nodes.clone(), unsent: unsent2, ..Dirty::default() }, &[]).unwrap();
+
+        let (mut loaded, _) = load(&conn).unwrap();
+        loaded.sort_by_key(|n| n.id);
+        let mut expected = nodes.clone();
+        expected.sort_by_key(|n| n.id);
+        assert_eq!(loaded, expected);
+        let node_futures: Vec<String> =
+            conn.prepare("SELECT future FROM nodes").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert!(node_futures.iter().all(|v| v == "keep"));
+        let outbox_masks: Vec<i64> =
+            conn.prepare("SELECT dirty_mask FROM outbox").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(outbox_masks.len(), n_rows);
+        assert!(outbox_masks.iter().all(|&m| m == (Reg::Text.bit() | Reg::Note.bit()) as i64));
+
+        // Batched remove + purged upsert.
+        let gone_at = Hlc { wall: 999, counter: 1, actor: 2 };
+        let removed: Vec<(NodeId, Hlc)> = nodes.iter().map(|n| (n.id, gone_at)).collect();
+        let unsent_del: Vec<(NodeId, u16)> = nodes.iter().map(|n| (n.id, REMOVED)).collect();
+        write_batch(&mut conn, &Dirty { removed, unsent: unsent_del, ..Dirty::default() }, &[]).unwrap();
+        assert!(load(&conn).unwrap().0.is_empty());
+        assert_eq!(load_purged(&conn).unwrap().len(), n_rows);
+
+        // Re-inserting unpurges via batched DELETE FROM purged.
+        write_batch(&mut conn, &Dirty { upserts: nodes.clone(), ..Dirty::default() }, &[]).unwrap();
+        assert!(load_purged(&conn).unwrap().is_empty());
+        assert_eq!(load(&conn).unwrap().0.len(), n_rows);
     }
 }

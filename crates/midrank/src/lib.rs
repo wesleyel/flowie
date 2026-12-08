@@ -148,58 +148,85 @@ fn midpoint(a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
     }
 }
 
-fn increment_integer(x: &[u8]) -> Option<Vec<u8>> {
-    let (head, digits) = (x[0], &x[1..]);
-    let mut digits = digits.to_vec();
-    for d in digits.iter_mut().rev() {
+fn increment_integer_in_place(int: &mut Vec<u8>) -> bool {
+    let head = int[0];
+    if head == b'z' && int[1..].iter().all(|&d| d == LAST) {
+        return false;
+    }
+    for d in int[1..].iter_mut().rev() {
         if *d == LAST {
             *d = ZERO;
         } else {
             *d = DIGITS[index(*d) + 1];
-            return Some([&[head][..], &digits].concat());
+            return true;
         }
     }
     // Every digit carried: move to the next head (one digit longer for
     // positive integers, one shorter for negative ones).
     match head {
-        b'z' => None,
-        b'Z' => Some(b"a0".to_vec()),
+        b'z' => false,
+        b'Z' => {
+            int.clear();
+            int.extend_from_slice(b"a0");
+            true
+        }
         _ => {
-            let head = head + 1;
-            if head > b'a' {
-                digits.push(ZERO);
+            let next_head = head + 1;
+            int[0] = next_head;
+            if next_head > b'a' {
+                int.push(ZERO);
             } else {
-                digits.pop();
+                int.pop();
             }
-            Some([&[head][..], &digits].concat())
+            true
         }
     }
 }
 
-fn decrement_integer(x: &[u8]) -> Option<Vec<u8>> {
-    let (head, digits) = (x[0], &x[1..]);
-    let mut digits = digits.to_vec();
-    for d in digits.iter_mut().rev() {
+fn decrement_integer_in_place(int: &mut Vec<u8>) -> bool {
+    let head = int[0];
+    if head == b'A' && int[1..].iter().all(|&d| d == ZERO) {
+        return false;
+    }
+    for d in int[1..].iter_mut().rev() {
         if *d == ZERO {
             *d = LAST;
         } else {
             *d = DIGITS[index(*d) - 1];
-            return Some([&[head][..], &digits].concat());
+            return true;
         }
     }
     match head {
-        b'A' => None,
-        b'a' => Some(vec![b'Z', LAST]),
+        b'A' => false,
+        b'a' => {
+            int.clear();
+            int.push(b'Z');
+            int.push(LAST);
+            true
+        }
         _ => {
-            let head = head - 1;
-            if head < b'Z' {
-                digits.push(LAST);
+            let prev_head = head - 1;
+            int[0] = prev_head;
+            if prev_head < b'Z' {
+                int.push(LAST);
             } else {
-                digits.pop();
+                int.pop();
             }
-            Some([&[head][..], &digits].concat())
+            true
         }
     }
+}
+
+fn increment_integer(x: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(x.len() + 1 + SUFFIX_LEN);
+    out.extend_from_slice(x);
+    increment_integer_in_place(&mut out).then_some(out)
+}
+
+fn decrement_integer(x: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(x.len() + 1 + SUFFIX_LEN);
+    out.extend_from_slice(x);
+    decrement_integer_in_place(&mut out).then_some(out)
 }
 
 /// The deterministic part of a key between `a` and `b`: strictly between
@@ -245,6 +272,19 @@ fn base_between(a: Option<&[u8]>, b: Option<&[u8]>) -> Vec<u8> {
 
 /// `key` plus `SUFFIX_LEN` digits taken from `entropy` (last one non-zero).
 fn with_suffix(mut key: Vec<u8>, mut entropy: u64) -> String {
+    key.reserve(SUFFIX_LEN);
+    for i in 0..SUFFIX_LEN {
+        let d = if i + 1 == SUFFIX_LEN { 1 + (entropy % (BASE as u64 - 1)) as usize } else { (entropy % BASE as u64) as usize };
+        entropy /= BASE as u64;
+        key.push(DIGITS[d]);
+    }
+    String::from_utf8(key).expect("ASCII")
+}
+
+/// Allocates a new key from `base` plus `SUFFIX_LEN` digits from `entropy` in one allocation.
+fn with_suffix_slice(base: &[u8], mut entropy: u64) -> String {
+    let mut key = Vec::with_capacity(base.len() + SUFFIX_LEN);
+    key.extend_from_slice(base);
     for i in 0..SUFFIX_LEN {
         let d = if i + 1 == SUFFIX_LEN { 1 + (entropy % (BASE as u64 - 1)) as usize } else { (entropy % BASE as u64) as usize };
         entropy /= BASE as u64;
@@ -257,6 +297,29 @@ fn with_suffix(mut key: Vec<u8>, mut entropy: u64) -> String {
 /// including `wasm32-unknown-unknown` via `js`).
 fn entropy() -> u64 {
     (uuid::Uuid::new_v4().as_u128() as u64) & ((1 << 62) - 1)
+}
+
+/// Fast SplitMix64 PRNG seeded once per `n_between` batch from OS entropy.
+struct BatchRng(u64);
+
+impl BatchRng {
+    fn seeded() -> Self {
+        Self(entropy())
+    }
+
+    #[inline]
+    fn next_entropy(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) & ((1 << 62) - 1)
+    }
+}
+
+#[inline]
+fn between_unchecked(a: Option<&str>, b: Option<&str>, entropy: u64) -> String {
+    with_suffix(base_between(a.map(str::as_bytes), b.map(str::as_bytes)), entropy)
 }
 
 fn check(a: Option<&str>, b: Option<&str>) {
@@ -347,38 +410,70 @@ pub fn between_with(a: Option<&str>, b: Option<&str>, entropy: u64) -> String {
 pub fn n_between(a: Option<&str>, b: Option<&str>, n: usize) -> Vec<String> {
     check(a, b);
     let mut out = Vec::with_capacity(n);
-    fill(a, b, n, &mut out);
+    if n == 0 {
+        return out;
+    }
+    let mut rng = BatchRng::seeded();
+    fill(a, b, n, &mut rng, &mut out);
     out
 }
 
-fn fill(a: Option<&str>, b: Option<&str>, n: usize, out: &mut Vec<String>) {
+fn fill(a: Option<&str>, b: Option<&str>, n: usize, rng: &mut BatchRng, out: &mut Vec<String>) {
     match n {
         0 => {}
-        1 => out.push(between(a, b)),
+        1 => out.push(between_unchecked(a, b, rng.next_entropy())),
         _ if b.is_none() => {
-            let mut last = a.map(str::to_string);
-            for _ in 0..n {
-                let key = between(last.as_deref(), None);
-                out.push(key.clone());
-                last = Some(key);
+            let mut int = Vec::with_capacity(27);
+            let mut remaining = n;
+            match a {
+                None => {
+                    int.extend_from_slice(b"a0");
+                    out.push(with_suffix_slice(&int, rng.next_entropy()));
+                    remaining -= 1;
+                }
+                Some(a_str) => {
+                    int.extend_from_slice(split(a_str.as_bytes()).0);
+                }
+            }
+            for i in 0..remaining {
+                if increment_integer_in_place(&mut int) {
+                    out.push(with_suffix_slice(&int, rng.next_entropy()));
+                } else {
+                    for _ in i..remaining {
+                        let key = between_unchecked(out.last().map(String::as_str).or(a), None, rng.next_entropy());
+                        out.push(key);
+                    }
+                    break;
+                }
             }
         }
         _ if a.is_none() => {
             let start = out.len();
-            let mut first = b.map(str::to_string);
-            for _ in 0..n {
-                let key = between(None, first.as_deref());
-                out.push(key.clone());
-                first = Some(key);
+            let b_str = b.expect("b is Some");
+            let ib = split(b_str.as_bytes()).0;
+            let mut int = Vec::with_capacity(27);
+            int.extend_from_slice(ib);
+            for i in 0..n {
+                if decrement_integer_in_place(&mut int) {
+                    out.push(with_suffix_slice(&int, rng.next_entropy()));
+                } else {
+                    for _ in i..n {
+                        let key = between_unchecked(None, out.last().map(String::as_str).or(b), rng.next_entropy());
+                        out.push(key);
+                    }
+                    break;
+                }
             }
             out[start..].reverse();
         }
         _ => {
             let mid = n / 2;
-            let c = between(a, b);
-            fill(a, Some(&c), mid, out);
-            out.push(c.clone());
-            fill(Some(&c), b, n - mid - 1, out);
+            let c = between_unchecked(a, b, rng.next_entropy());
+            fill(a, Some(&c), mid, rng, out);
+            let pos = out.len();
+            out.push(String::new());
+            fill(Some(&c), b, n - mid - 1, rng, out);
+            out[pos] = c;
         }
     }
 }

@@ -216,6 +216,133 @@ fn link_targets(node: &Node) -> NodeIdSet {
     out
 }
 
+impl Index {
+    /// Add (`add`) or remove a node's entries in the reverse indexes.
+    fn apply(&mut self, node: &Node, add: bool) {
+        if node.id == ROOT {
+            return;
+        }
+        if !node.star.is_empty() {
+            let key = (node.star.clone(), node.id);
+            if add {
+                self.stars.insert(key);
+            } else {
+                self.stars.remove(&key);
+            }
+        }
+        let edit = |map: &mut NodeIdMap<BTreeSet<NodeId>>, key: NodeId| {
+            if add {
+                map.entry(key).or_default().insert(node.id);
+            } else if let Some(set) = map.get_mut(&key) {
+                set.remove(&node.id);
+                if set.is_empty() {
+                    map.remove(&key);
+                }
+            }
+        };
+        for target in link_targets(node) {
+            edit(&mut self.links, target);
+        }
+        if node.mirror != ROOT {
+            edit(&mut self.mirrors, node.mirror);
+        } else if node.text.contains("{{") && crate::markup::parse_inline_query(&node.text).is_some() {
+            if add {
+                self.inline_queries.insert(node.id);
+            } else {
+                self.inline_queries.remove(&node.id);
+            }
+        }
+    }
+}
+
+/// Scoped batch inserter for bulk imports/pastes (`Tree::insert_batch`).
+///
+/// Inserts brand-new nodes under live parents without repeating `sort_siblings` and
+/// `relist` per child, then sorts and relists each touched parent once on completion.
+pub(crate) struct BatchInserter<'a> {
+    tree: &'a mut Tree,
+    now: i64,
+    touched_parents: NodeIdSet,
+    inserted: usize,
+}
+
+impl BatchInserter<'_> {
+    #[inline]
+    pub(crate) fn now(&self) -> i64 {
+        self.now
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, id: NodeId) -> bool {
+        self.tree.contains(id)
+    }
+
+    #[inline]
+    pub(crate) fn alloc_id(&mut self) -> NodeId {
+        self.tree.alloc_id()
+    }
+
+    pub(crate) fn put(&mut self, mut node: Node) {
+        assert!(node.id != ROOT, "the root is immutable");
+        let id = node.id;
+        let parent = node.parent;
+        let fast = self.tree.index.moved.is_empty()
+            && self.tree.index.revived.is_empty()
+            && node.deleted_at.is_none()
+            && !self.tree.nodes.contains_key(&id)
+            && !self.tree.purged.contains_key(&id)
+            && !self.tree.is_hidden(parent)
+            && self.tree.nodes.contains_key(&parent)
+            && self.tree.index.children.get(&id).is_none_or(|c| c.is_empty());
+        if !fast {
+            self.flush_touched();
+            self.tree.put(node);
+            return;
+        }
+        let at = self.tree.clock.tick(self.now);
+        node.sync.clocks = Clocks::new(at);
+        node.sync.moved_from = parent;
+        self.tree.unsent.insert(id, ALL_REGS);
+        self.tree.index.apply(&node, true);
+        if !self.tree.journal.is_empty() {
+            self.tree.journal_needs_compact = true;
+        }
+        self.tree.journal.push(Change { id, edit: Edit::Create { parent } });
+        if !self.tree.dirty_collapsed.is_empty() {
+            self.tree.dirty_collapsed.remove(&id);
+        }
+        self.tree.dirty.insert(id);
+        self.tree.index.children.entry(parent).or_default().push(id);
+        self.touched_parents.insert(parent);
+        self.tree.nodes.insert(id, node);
+        self.tree.revision += 1;
+        self.tree.structure_rev += 1;
+        if self.inserted < RECENT_RECORDS_CAP {
+            self.tree.record_recent(id);
+        } else if self.inserted == RECENT_RECORDS_CAP {
+            self.tree.reset_recent_records();
+        }
+        self.inserted += 1;
+    }
+
+    fn flush_touched(&mut self) {
+        if self.touched_parents.is_empty() {
+            return;
+        }
+        let all_live = self.tree.index.hidden.is_empty();
+        for parent in self.touched_parents.drain() {
+            if let Some(list) = self.tree.index.children.get_mut(&parent) {
+                treeloom::topology::sort_siblings(&self.tree.nodes, list);
+                if all_live {
+                    self.tree.index.live.insert(parent, list.clone());
+                    continue;
+                }
+            }
+            self.tree.relist(parent);
+        }
+    }
+}
+
 impl Tree {
     pub fn new() -> Self {
         let mut tree = Tree::default();
@@ -227,23 +354,57 @@ impl Tree {
     /// Build from loaded nodes (any order). Nothing is rewritten: records whose parent is
     /// missing wait for it, and parent cycles are settled in the view (see the module docs).
     pub fn from_nodes(nodes: impl IntoIterator<Item = Node>) -> Self {
+        Self::from_nodes_with_purged(nodes, std::iter::empty())
+    }
+
+    /// Build from loaded nodes and purged tombstones in a single topology pass.
+    pub fn from_nodes_with_purged(nodes: impl IntoIterator<Item = Node>, purged: impl IntoIterator<Item = (NodeId, Hlc)>) -> Self {
         let mut tree = Tree::new();
+        let nodes = nodes.into_iter();
+        let (lo, _) = nodes.size_hint();
+        if lo > 0 {
+            tree.nodes.reserve(lo);
+        }
         for n in nodes {
             if n.id != ROOT {
                 tree.nodes.insert(n.id, n);
             }
         }
-        let latest = tree.nodes.values().map(|n| n.sync.clocks.max()).max().unwrap_or_default();
-        tree.clock.observe(latest);
+        let purged = purged.into_iter();
+        let (plo, _) = purged.size_hint();
+        if plo > 0 {
+            tree.purged.reserve(plo);
+        }
+        for (id, at) in purged {
+            tree.purged.insert(id, at);
+        }
+        let latest_node = tree.nodes.values().map(|n| n.sync.clocks.max()).max().unwrap_or_default();
+        let latest_purged = tree.purged.values().copied().max().unwrap_or_default();
+        tree.clock.observe(latest_node.max(latest_purged));
         tree.reindex();
         if tree.repair_ranks() {
             tree.reindex();
         }
-        let all: Vec<Node> = tree.nodes.values().cloned().collect();
-        for n in &all {
-            tree.index(n, true);
+        for n in tree.nodes.values() {
+            tree.index.apply(n, true);
         }
         tree
+    }
+
+    /// Run a bulk-insert session that pre-reserves storage and defers sibling sorting and
+    /// `relist` to once per affected parent.
+    pub(crate) fn insert_batch<R>(&mut self, expected: usize, f: impl FnOnce(&mut BatchInserter<'_>) -> R) -> R {
+        if expected > 0 {
+            self.nodes.reserve(expected);
+            self.dirty.reserve(expected);
+            self.unsent.reserve(expected);
+            self.journal.reserve(expected);
+        }
+        let now = now_millis();
+        let mut inserter = BatchInserter { tree: self, now, touched_parents: NodeIdSet::default(), inserted: 0 };
+        let result = f(&mut inserter);
+        inserter.flush_touched();
+        result
     }
 
     /// Who writes through this tree: its process's actor id, stamped
@@ -265,23 +426,21 @@ impl Tree {
     /// Stamp a local write that takes a record from `before` (None: new) to `node`: the
     /// fields it changes get a new clock, and a move remembers the parent it left.
     fn stamp(&mut self, before: Option<&Node>, node: &mut Node) {
-        let regs = match before {
-            None => Reg::ALL.to_vec(),
-            Some(b) => change::changed_regs(b, node),
-        };
-        if regs.is_empty() {
-            return;
-        }
-        let at = self.clock.tick(now_millis());
-        let unsent = self.unsent.entry(node.id).or_default();
         match before {
             None => {
+                let at = self.clock.tick(now_millis());
                 node.sync.clocks = Clocks::new(at);
                 node.sync.moved_from = node.parent;
-                *unsent = ALL_REGS;
+                self.unsent.insert(node.id, ALL_REGS);
                 self.purged.remove(&node.id);
             }
             Some(b) => {
+                let regs = change::changed_regs(b, node);
+                if regs.is_empty() {
+                    return;
+                }
+                let at = self.clock.tick(now_millis());
+                let unsent = self.unsent.entry(node.id).or_default();
                 for reg in regs {
                     node.sync.clocks.set(reg, at);
                     *unsent = (*unsent & !REMOVED) | reg.bit();
@@ -302,11 +461,14 @@ impl Tree {
     /// The records removed for good that this tree knows of (loaded from the database), with
     /// when they were removed. Records under them show at the top level.
     pub fn set_purged(&mut self, purged: impl IntoIterator<Item = (NodeId, Hlc)>) {
+        let was_empty = self.purged.is_empty();
         self.purged = purged.into_iter().collect();
         if let Some(latest) = self.purged.values().max() {
             self.clock.observe(*latest);
         }
-        self.reindex();
+        if !(was_empty && self.purged.is_empty()) {
+            self.reindex();
+        }
     }
 
     /// Every record this tree knows was removed for good, with when.
@@ -386,39 +548,7 @@ impl Tree {
 
     /// Add (`add`) or remove a node's entries in the reverse indexes.
     fn index(&mut self, node: &Node, add: bool) {
-        if node.id == ROOT {
-            return;
-        }
-        if !node.star.is_empty() {
-            let key = (node.star.clone(), node.id);
-            if add {
-                self.index.stars.insert(key);
-            } else {
-                self.index.stars.remove(&key);
-            }
-        }
-        let edit = |map: &mut NodeIdMap<BTreeSet<NodeId>>, key: NodeId| {
-            if add {
-                map.entry(key).or_default().insert(node.id);
-            } else if let Some(set) = map.get_mut(&key) {
-                set.remove(&node.id);
-                if set.is_empty() {
-                    map.remove(&key);
-                }
-            }
-        };
-        for target in link_targets(node) {
-            edit(&mut self.index.links, target);
-        }
-        if node.mirror != ROOT {
-            edit(&mut self.index.mirrors, node.mirror);
-        } else if node.text.contains("{{") && crate::markup::parse_inline_query(&node.text).is_some() {
-            if add {
-                self.index.inline_queries.insert(node.id);
-            } else {
-                self.index.inline_queries.remove(&node.id);
-            }
-        }
+        self.index.apply(node, add);
     }
 
     /// True when at least one record in the outline has `{{query …}}` text.
@@ -822,25 +952,69 @@ impl Tree {
     /// the removed ids, for `History::forget`.
     pub fn purge(&mut self, id: NodeId) -> Vec<NodeId> {
         let id = self.resolve(id);
-        if self.nodes.get(&id).is_none_or(|n| !self.is_deleted(n)) {
+        let Some(root_node) = self.nodes.get(&id).filter(|n| self.is_deleted(n)) else {
             return Vec::new();
-        }
+        };
+        let root_parent = self.view_parent(root_node);
         let mut ids = Vec::new();
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
             ids.push(n);
             stack.extend(self.index.children.get(&n).into_iter().flatten().copied());
         }
+        let incremental = self.index.moved.is_empty() && self.index.revived.is_empty();
+        if incremental {
+            if let Some(list) = self.index.children.get_mut(&root_parent) {
+                if list.len() > 32 {
+                    let target_rank = self.nodes[&id].rank.as_str();
+                    if let Ok(pos) = list.binary_search_by(|&c| (self.nodes[&c].rank.as_str(), c).cmp(&(target_rank, id))) {
+                        list.remove(pos);
+                    } else {
+                        list.retain(|c| *c != id);
+                    }
+                } else {
+                    list.retain(|c| *c != id);
+                }
+                if list.is_empty() && root_parent != ROOT {
+                    self.index.children.remove(&root_parent);
+                }
+            }
+            debug_assert!(!self.index.live.get(&root_parent).is_some_and(|live| live.contains(&id)));
+        }
+        let now = now_millis();
+        self.purged.reserve(ids.len());
+        self.unsent.reserve(ids.len());
+        self.dirty.reserve(ids.len());
+        let has_dirty_collapsed = !self.dirty_collapsed.is_empty();
         for &n in ids.iter().rev() {
-            self.remove_record(n);
+            let Some(node) = self.nodes.remove(&n) else { continue };
+            let at = self.clock.tick(now);
+            self.purged.insert(n, at);
+            self.unsent.insert(n, REMOVED);
+            if has_dirty_collapsed {
+                self.dirty_collapsed.remove(&n);
+            }
+            self.dirty.insert(n);
+            self.index.apply(&node, false);
+            self.index.hidden.remove(&n);
+            self.index.children.remove(&n);
+            self.index.live.remove(&n);
         }
-        let gone: NodeIdSet = ids.iter().copied().collect();
-        self.journal.retain(|c| !gone.contains(&c.id));
-        if self.journal.is_empty() {
-            self.journal_has_removals = false;
-            self.journal_needs_compact = false;
+        if !self.journal.is_empty() {
+            let gone: NodeIdSet = ids.iter().copied().collect();
+            self.journal.retain(|c| !gone.contains(&c.id));
+            if self.journal.is_empty() {
+                self.journal_has_removals = false;
+                self.journal_needs_compact = false;
+            }
         }
-        self.reindex();
+        self.revision += ids.len() as u64;
+        if incremental {
+            self.structure_rev += 1;
+            self.reset_recent_records();
+        } else {
+            self.reindex();
+        }
         ids
     }
 
@@ -992,7 +1166,6 @@ impl Tree {
                 list.retain(|c| *c != id);
             }
             self.insert_sorted(&node);
-            self.index.children.entry(id).or_default();
         }
         self.nodes.insert(id, node);
         if full {
@@ -1045,7 +1218,7 @@ impl Tree {
                 || self.index.hidden.contains(&after.parent)
                 || !self.nodes.contains_key(&after.parent)
                 || self.purged.contains_key(&after.id)
-                || self.closes_cycle(after))
+                || (before.is_some() && self.closes_cycle(after)))
     }
 
     /// Journal the patches that took a record from `before` (None: it is new) to `after`.
@@ -1315,7 +1488,6 @@ impl Tree {
                                 .is_some_and(|roots| roots.iter().any(|r| self.nodes.get(r).is_some_and(|n| n.parent == id))));
                     if can_inc {
                         self.insert_sorted(new_node);
-                        self.index.children.entry(id).or_default();
                         self.relist(parent);
                         self.structure_rev += 1;
                         self.record_recent(id);
@@ -1939,5 +2111,30 @@ mod tests {
         t.revert(&redo_bulk);
         assert_derived(&t);
         assert_eq!(t.len(), 140);
+    }
+
+    #[test]
+    fn from_nodes_with_purged_and_wide_purge_match_full_rebuild() {
+        let gone = NodeId::random();
+        let orphan = NodeId::random();
+        let purged_at = Hlc { wall: 500, counter: 2, actor: 9 };
+        let mut t = Tree::from_nodes_with_purged([record(orphan, gone, 100, None)], [(gone, purged_at)]);
+        assert!(t.contains(orphan));
+        assert_eq!(t.parent(orphan), ROOT);
+        assert_eq!(t.removed_at(gone), Some(purged_at));
+        assert!(t.tick() > purged_at);
+        assert_derived(&t);
+
+        // Wide parent (> 32 children) exercising binary-search removal in incremental purge.
+        let wide_children: Vec<NodeId> = (0..80).map(|i| t.create_at(ROOT, i, &format!("wide {i}"))).collect();
+        let target = wide_children[40];
+        let sub_a = t.create_at(target, 0, "sub a");
+        let _sub_b = t.create_at(sub_a, 0, "sub b");
+        t.trash(target);
+        assert_derived(&t);
+        let purged = t.purge(target);
+        assert_eq!(purged.len(), 3);
+        assert!(!t.has_record(target) && !t.has_record(sub_a));
+        assert_derived(&t);
     }
 }

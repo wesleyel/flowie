@@ -28,9 +28,9 @@ When `FLOWIE_WIKI_URL` is omitted, `scripts/setup-wiki.sh` derives `<origin>.wik
 
 ## Agent workflow
 
-- A new feature idea or bug report the maintainer didn't ask to build: `to add "…" --scope <scope> [--tag <tag>] --later -m "YYYY-MM-DD …"` (or batch via JSON `to add -i -`).
+- A new feature idea or bug report the maintainer didn't ask to build: `to add "…" --scope <scope> [--tag <tag>] [--parent <id>] --later -m "YYYY-MM-DD …"` (or batch via JSON `to add -i -`). Group related follow-ups or subtasks under an existing parent task whenever one fits.
 - Starting a task: `to edit <id> --now`.
-- Finishing one: commit in the main repository, then `to done <id>`.
+- Finishing one: run `to done <id>` first and stage `todo.txt` in the **same commit** as the code change in the main repository.
 - Refreshing and pushing the wiki: run `to export -i wiki/export.json`, commit in `wiki/` as `todo: <what changed>`, and push right away.
 
 ## `to` commands

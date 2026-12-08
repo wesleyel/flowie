@@ -103,7 +103,7 @@ x 修复大型大纲 zoom-in/zoom-out 后在滚动条下方用滚轮滚动距离
 x 修复大型大纲 zoom-in 后 zoom-out 回父页面时节点概率性掉出视窗下方的问题 +nav @now @added(2026-12-06) @done(2026-12-06)
   2026-12-06 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)：当前记录首行加行内偏移，在滚入或刚越过 header 时被丢弃且 scroll_to_reveal_item 按均匀估算行高重算会把目标节点挤到视窗下方（或缩小首行偏移）；改为记录 zoom-in 节点及其距视窗顶部偏移并在 zoom-out 后恢复原位。
   2026-12-06 已确认产品规则，详见 docs/dev/outline-navigation.md。历史后退恢复每次离开时的阅读视口，光标独立保存；缩小一级要求刚退出的节点可见，尽量保持进入前的屏幕高度。
-x 超大型大纲（十万级节点）性能优化 +nav @later @added(2026-12-06) @done(2026-12-07)
+- 超大型大纲（十万级节点）性能优化 +nav @now @added(2026-12-06)
   2026-12-06 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)。同机 Apple M4 release 基准使用 247,001 个合成中英节点，其中一个父节点有 19,000 个直属子节点。以下耗时为单次观测，后续按操作到首帧和完整结果分别追踪。
   x 让大型大纲的 Ctrl+F 和快速跳转分批搜索，输入新查询即取消旧查询 @added(2026-12-06) @done(2026-12-06)
     2026-12-06 Ctrl+F 输入处理从 193.7–246.7 ms 降至 2.7–2.9 ms，Ctrl+P 输入处理为 0.2–0.3 ms。已有输入法提交、快速改词和结果排序回归。
@@ -113,6 +113,16 @@ x 超大型大纲（十万级节点）性能优化 +nav @later @added(2026-12-06
     2026-12-06 页面建立后的首帧由 726.8 ms 降至 4.0 ms，加载 SQLite、建立页面与首次绘制合计约 1.74 → 1.06 秒。缩放进入维基父页/返回首页的切换阶段由 857.4/862.6 ms 降至 63.7/60.9 ms。
   x 缩短快速跳转完整结果的等待时间 @added(2026-12-06) @done(2026-12-07)
     2026-12-06 分批搜索后 Ctrl+P 可继续输入，完整结果仍需约 159–182 ms。相同词条的同步 quick_find 从约 80–97 ms 增至 113–122 ms；优先定位扫描和排序开销，验证前 40 项及同分顺序一致。
+  - 补齐 NodePage 跨视图内容变更 O(1) 快路径、修复行高精算重置与滚轮帧抢占，消除内联查询与菜单状态冗余克隆 @now @added(2026-12-08)
+    2026-12-08 性能迭代 Round 1C：侧栏/多视图打字延迟、平滑滚轮帧预算、{{query}} 惰性集合与 TargetSummary 零克隆
+  - 实现 QuickFind 长度下界精确剪枝、memchr SIMD 匹配、FilterRows 查表去重与 Row/DisplayRow 内存紧缩 @now @added(2026-12-08)
+    2026-12-08 性能迭代 Round 1B：⌘K / [[ 补全、Ctrl+F 搜索过滤与树展平结构紧缩
+  - 消除 Tree::insert_items 宽父节点 O(K^2) 重排、Workspace::open 双重重索引与深拷贝，并按主键顺序批量加速 SQLite 写入与 purge @now @added(2026-12-08)
+    2026-12-08 性能迭代 Round 1A：冷启动、大纲批量导入、SQLite 聚簇表顺序写入与回收站永久清理提速
+  - 真实维基语料冷启动 open_ms 较官网基线增加约 70–114 ms @now @added(2026-12-08)
+    2026-12-08 hyperfine 20 轮复测 Discussion #34 原件：折叠与展开 P95 均优于或持平官网基线，但 open_ms 在维基语料.md（677.7 -> 747.6 ms）与 goodwiki_all.md（520.9 -> 635.4 ms）上增加约 10%–22%。
+  - 1.9 万项侧栏展开状态下普通叶子节点打字单键耗时约 31.8 ms（关闭侧栏 4.0 ms） @now @added(2026-12-08)
+    2026-12-08 Discussion #34 扩展基准实测：18,996 项虚拟化侧栏稳态渲染已降至 6.1 ms，但任意叶子节点打字会触发全局 content_rev 导致侧栏缓存失效并重扫 24.7 万节点。
 x 使用 hyperfine 对比中英文维基真实大纲的性能 +nav @now @added(2026-12-06) @done(2026-12-07)
   2026-12-06 使用 Discussion #34 的两份实际 Markdown，记录重复测量的样本与数据来源。
   2026-12-06 已先用可复现的 20231101.zh/en 公共语料（各约 100 MiB，10,661 / 12,404 篇，740,141 / 643,088 节点；非 Discussion #34 OneDrive 原件，原件链接直接获取被拒）跑完 hyperfine 20 次实测（2 次预热）：全流程中位数 zh 2.686 s / en 2.129 s；打开到首帧中位数（P95）zh 2210.41 (5179.86) ms、en 1726.53 (2301.79) ms；整页折叠 zh 94.32 (259.70) ms、en 90.13 (109.76) ms；整页展开 zh 271.08 (644.66) ms、en 229.69 (272.93) ms。此项保留待获取 OneDrive 原件后复测。
@@ -238,10 +248,6 @@ x Markdown 导入与多行粘贴在含字面量 $$ 的大型语料上跨条目�
   2026-12-08 跑 just bench-wiki 时发现 21ea52c 的跨行 $$ 识别在 wiki-en.md（HBO 剧名 Arli$$）与 wiki-zh.md（用$$取代$、PHP $$var）上跨 19–48 万行误吞无关列表项并每行重扫导致 prepare 卡死 >8 分钟，无 $$ 的 25.5 MB Markdown 解析也从 21.4 ms 退化至 60.1 ms（2.8x）；clipboard::is_single_display_math_block 亦存在跨行边界歧义。具体跨行独立公式识别边界待讨论敲定。
 x 补全 Discussion #34 剩余性能基准（深层滚轮/跨级面包屑 + 公共维基 bench-wiki）并固化 +nav @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 已在工作区 super_outline.rs 初版实测 ⌘Z 撤销、⌘A 全选、[[ 异步补全、{{query}} 共处编辑、24 万行缩放还原、7 行容错 aligned 公式与 1.9 万项侧栏；待补齐 24 万行深层滚轮连续步进、跨级面包屑跳退及 74 万/64 万节点公共维基 bench-wiki 复测。
-- 1.9 万项侧栏展开状态下普通叶子节点打字单键耗时约 31.8 ms（关闭侧栏 4.0 ms） +nav @later @added(2026-12-08)
-  2026-12-08 Discussion #34 扩展基准实测：18,996 项虚拟化侧栏稳态渲染已降至 6.1 ms，但任意叶子节点打字会触发全局 content_rev 导致侧栏缓存失效并重扫 24.7 万节点。
-- 真实维基语料冷启动 open_ms 较官网基线增加约 70–114 ms +nav @later @added(2026-12-08)
-  2026-12-08 hyperfine 20 轮复测 Discussion #34 原件：折叠与展开 P95 均优于或持平官网基线，但 open_ms 在维基语料.md（677.7 -> 747.6 ms）与 goodwiki_all.md（520.9 -> 635.4 ms）上增加约 10%–22%。
 x Linux 全局快捷键改用纯 Rust x11rb 并通过 ashpd 接入 Wayland GlobalShortcuts 门户 +platform #linux @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 用工作区 Cargo.lock 已有的安全纯 Rust x11rb + xkeysym 替换 Linux X11 手写 dlopen/dlsym，并通过 ashpd 接入 XDG Desktop Portal GlobalShortcuts 支持 KDE/GNOME 48+/Hyprland 原生 Wayland 全局呼出，保留无门户环境下的 flowie --capture 回退提示
 x 拆分并抽取独立通用大纲导入导出库 outlinemd（Markdown / 缩进纯文本 / OPML） +platform @now @added(2026-12-08) @done(2026-12-08)
@@ -255,5 +261,11 @@ x 修复含折叠公式的多段编辑行中内部链接胶囊相邻文本吞并
   2026-12-08 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34#discussioncomment-20230790)：SegmentedLayout::effective_text_raw_range 使用闭区间 atom_for_edge 匹配 token 首尾边界，使紧邻链接胶囊前后的普通文本 token 吞并整个内部链接 raw_range，导致光标移动到 link.end 时仍被前驱 token 画在胶囊左侧并在下一次按右方向键时视觉跳过链接后首字符。
 x 修复超大型展开大纲拖拽移动节点触发 O(N^2) 线性扫描卡死与每像素全表遍历掉帧，并补充拖拽性能基准 +nav @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34#discussioncomment-20230790)：NodePage 根容器 on_drag_move 每次鼠标移动遍历全量 this.rows，且批量展开 >4096 行后 DisplayPos.hint_range 跨度达数十万行导致 fast_window_lookup 退化为无上限线性扫描且永不触发建哈希表，单次拖拽事件触发 300 亿次比较卡死主线程近 10 秒；建表后每事件全表查 bounds_for_item 仍掉帧。一并在 super_outline.rs 补充大规模展开态拖拽基准。
+  x 修复镜像拖拽/缩进数据黑洞与虚拟行跨分支逃逸，补齐镜像防环与 reconcile 落点清理 @now @added(2026-12-08) @done(2026-12-08)
+    2026-12-08 Discussion #34 拖拽结构化重构 Layer 3：Tree::move_to/indent 解析 source(parent) 与镜像防环，flowie_doc::drop 支持显示行祖先定位与多节点原子落点，reconcile 清空陈旧 drop
+  x 将 DisplayPos 升级为分块偏移索引并消除大纲行号反查隐式 O(N) 退化 @now @added(2026-12-08) @done(2026-12-08)
+    2026-12-08 Discussion #34 拖拽结构化重构 Layer 2：避免 250k+ 大纲单行增删即清空 NodeIdMap，收口 resolve_row_index_in / on_history_applied / resolve_anchor 线性扫描
+  x 重构 NodePage 为单一页面级拖拽几何命中器，补齐取消生命周期、边缘滚屏、搜索禁拖与多选整块拖拽 @now @added(2026-12-08) @done(2026-12-08)
+    2026-12-08 Discussion #34 拖拽结构化重构 Layer 1 & 4：移除逐行 on_drag_move 与窄栏冻结，支持 Esc/右键/失焦取消、跨 Session 隔离、上下边缘自动滚屏及 BlockSel 批量拖拽
 x 修复备注首尾行按 Shift+↑/↓ 无法将文本选区延伸至备注开头或末尾的问题 +editor @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34#discussioncomment-20230790) 复核备注跨节点扩选隔离设计时发现：维持鼠标拖选与键盘扩选隔离在备注内防误触，但 NodePage::extend_block 在延伸到首尾偏移 0/len 之前就对 Target::Note 提前返回，导致备注首行按 Shift+↑ 或末行按 Shift+↓ 无反应。

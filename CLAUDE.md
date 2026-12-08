@@ -37,7 +37,7 @@ packaging, Docker GHCR publishing, and release pipelines.
 
 ## Rules
 
-- **Start new feature**: create task with `to` cli. Tick it when completed.
+- **Start new feature**: create task with `to` cli (group related subtasks under an existing parent node via `--parent`), tick it with `to done` before committing, and include `todo.txt` changes in the **same commit** as the corresponding code change.
 - **Commit on `main`**, without feature branches. Push only when asked.
 - **Atomic commits & Conventional Commits**: strictly follow the atomic-commit principle — one logical change per commit, never mixing unrelated fixes, features, or refactors. Focus on intent ("Why", not "What") and format every commit message using Conventional Commits:
   ```text
@@ -72,8 +72,9 @@ packaging, Docker GHCR publishing, and release pipelines.
 
 Tasks live in `todo.txt` at the repository root and export to `wiki/` (`TODO.md` via `to export`).
 See [docs/dev/wiki.md](docs/dev/wiki.md) for setup (`scripts/setup-wiki.sh`), `to` workflow, and
-format conventions. Never cite the wiki or `todo.txt` task IDs in code, comments, or commit
-messages.
+format conventions. Group related work as subtasks under an existing parent task when applicable, and
+always commit `todo.txt` changes in the same commit as the change itself. Never cite the wiki or
+`todo.txt` task IDs in code, comments, or commit messages.
 
 ## Docs
 

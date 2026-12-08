@@ -414,12 +414,7 @@ fn deleting_a_closing_brace_keeps_the_rest_typeset() {
             }
         }
     }
-    println!("BRACE_DELETION mutations={mutations} all_red={} {degraded:?}", degraded.len());
+    println!("BRACE_DELETION mutations={mutations} all_red={}", degraded.len());
     assert!(mutations > 300, "only {mutations} mutations");
-    assert!(
-        degraded.len() * 50 <= mutations,
-        "{} of {mutations} turned fully red, first: {:#?}",
-        degraded.len(),
-        &degraded[..degraded.len().min(10)]
-    );
+    assert!(degraded.is_empty(), "{} of {mutations} turned fully red, first: {:#?}", degraded.len(), &degraded[..degraded.len().min(10)]);
 }

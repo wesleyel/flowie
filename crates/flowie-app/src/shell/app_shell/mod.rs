@@ -292,7 +292,11 @@ impl AppShell {
                 key_ctx.add("Modal");
             }
         } else {
-            self.page_host.read(cx).key_contexts(cx).apply_to(&mut key_ctx);
+            let pk = self.page_host.read(cx).key_contexts(cx);
+            pk.apply_to(&mut key_ctx);
+            if !pk.names.contains(&"ShortcutRecorder") {
+                key_ctx.add("Page");
+            }
         }
         key_ctx
     }

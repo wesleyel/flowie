@@ -63,13 +63,19 @@ impl CommandHost for AppShell {
 
     fn context_snapshot(&self, _window: &Window, cx: &App) -> ContextSnapshot {
         let mut snap = ContextSnapshot::default();
-        if let Some(overlay_ctx) = self.overlays.read(cx).top_key_context() {
+        let overlay_open = if let Some(overlay_ctx) = self.overlays.read(cx).top_key_context() {
             snap.flags.push(overlay_ctx);
             if overlay_ctx != "Modal" {
                 snap.flags.push("Modal");
             }
-        }
+            true
+        } else {
+            false
+        };
         let pk = self.page_host.read(cx).key_contexts(cx);
+        if !overlay_open && !pk.names.contains(&"ShortcutRecorder") {
+            snap.flags.push("Page");
+        }
         for name in pk.names {
             if !snap.flags.contains(&name) {
                 snap.flags.push(name);

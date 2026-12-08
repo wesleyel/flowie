@@ -160,6 +160,7 @@ impl SettingsPage {
             TextFieldEvent::Changed(_) => cx.notify(),
             TextFieldEvent::Escape => {
                 this.open_select = None;
+                this.font_search_field.update(cx, |f, cx| f.set_text("", false, cx));
                 cx.notify();
             }
             TextFieldEvent::Submitted(_) | TextFieldEvent::Blurred => {}
@@ -373,11 +374,10 @@ impl Page for SettingsPage {
     }
 
     fn key_contexts(&self, _cx: &App) -> PageKeyContext {
-        let ctx = PageKeyContext::new(["Settings"]).with_var("Page", "Settings");
         if self.recording.is_some() {
-            PageKeyContext::new(["Settings", "ShortcutRecorder"]).with_var("Page", "Settings")
+            PageKeyContext::new(["Settings", "ShortcutRecorder"])
         } else {
-            ctx
+            PageKeyContext::new(["Settings"]).with_var("Page", "Settings")
         }
     }
 
@@ -433,6 +433,23 @@ impl Page for SettingsPage {
             }
             "search.escape" => {
                 if self.recording.take().is_some() {
+                    cx.notify();
+                    return Ok(true);
+                }
+                if self.open_select.take().is_some() {
+                    self.font_search_field.update(cx, |f, cx| f.set_text("", false, cx));
+                    window.focus(&self.focus, cx);
+                    cx.notify();
+                    return Ok(true);
+                }
+                let active_search = if self.tab == SettingsTabId::Shortcuts { &self.shortcut_search_field } else { &self.search_field };
+                if !active_search.read(cx).text().is_empty() {
+                    active_search.update(cx, |f, cx| f.set_text("", false, cx));
+                    cx.notify();
+                    return Ok(true);
+                }
+                if self.search_field.read(cx).is_focused(window) || self.shortcut_search_field.read(cx).is_focused(window) {
+                    window.focus(&self.focus, cx);
                     cx.notify();
                     return Ok(true);
                 }
@@ -678,5 +695,92 @@ impl Render for SettingsPage {
                     .child(sidebar)
                     .child(v_flex().flex_1().min_w_0().h_full().child(content)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use flowie_core::Tree;
+    use flowie_doc::Workspace;
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::config::{AppConfig, ConfigStore};
+
+    #[gpui::test]
+    fn settings_escape_respects_priority_and_recording_excludes_page_context(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let cfg_for_fs = config.clone();
+        let file_service =
+            cx.new(|cx| FileService::new(std::path::PathBuf::from("/tmp/flowie-test-settings-esc.json"), None, cfg_for_fs, rx, cx));
+        let (page, vcx) =
+            cx.add_window_view(|_, cx| SettingsPage::new(SettingsTabId::General, session, config, file_service, false, cx));
+
+        let went_back = Rc::new(RefCell::new(0usize));
+        let wb = went_back.clone();
+        let _sub = vcx.update(|_, cx| {
+            cx.subscribe(&page, move |_, ev: &PageEvent, _| {
+                if matches!(ev, PageEvent::GoBack) {
+                    *wb.borrow_mut() += 1;
+                }
+            })
+        });
+
+        let esc = CommandId::new("search.escape");
+        let empty = CommandArgs::default();
+
+        // 1. Recording excludes `Page` var and is cleared first on Escape.
+        page.update_in(vcx, |p, window, cx| {
+            p.recording = Some(RecordTarget::GlobalQuickCapture);
+            p.open_select = Some("font-ui");
+            p.font_search_field.update(cx, |f, cx| f.set_text("inter", false, cx));
+            p.search_field.update(cx, |f, cx| f.set_text("sync", false, cx));
+            let rec_ctx = p.key_contexts(cx);
+            assert!(rec_ctx.names.contains(&"ShortcutRecorder"));
+            assert!(!rec_ctx.vars.iter().any(|(k, _)| *k == "Page"));
+            assert!(p.handle_command(&esc, &empty, window, cx).unwrap());
+            assert!(p.recording.is_none());
+            assert_eq!(p.open_select, Some("font-ui"));
+        });
+        assert_eq!(*went_back.borrow(), 0);
+
+        // 2. Open select is dismissed next, resetting font search.
+        page.update_in(vcx, |p, window, cx| {
+            assert!(p.handle_command(&esc, &empty, window, cx).unwrap());
+            assert!(p.open_select.is_none());
+            assert_eq!(p.font_search_field.read(cx).text(), "");
+            assert_eq!(p.search_field.read(cx).text(), "sync");
+        });
+        assert_eq!(*went_back.borrow(), 0);
+
+        // 3. Non-empty active search is cleared next.
+        page.update_in(vcx, |p, window, cx| {
+            assert!(p.handle_command(&esc, &empty, window, cx).unwrap());
+            assert_eq!(p.search_field.read(cx).text(), "");
+        });
+        assert_eq!(*went_back.borrow(), 0);
+
+        // 4. Focused empty search blurs back to Settings without exiting.
+        page.update_in(vcx, |p, window, cx| {
+            p.search_field.update(cx, |f, cx| f.focus(window, cx));
+            assert!(p.search_field.read(cx).is_focused(window));
+            assert!(p.handle_command(&esc, &empty, window, cx).unwrap());
+            assert!(!p.search_field.read(cx).is_focused(window));
+        });
+        assert_eq!(*went_back.borrow(), 0);
+
+        // 5. Idle Escape emits GoBack.
+        page.update_in(vcx, |p, window, cx| {
+            assert!(p.handle_command(&esc, &empty, window, cx).unwrap());
+        });
+        assert_eq!(*went_back.borrow(), 1);
     }
 }

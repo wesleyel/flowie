@@ -431,14 +431,14 @@ mod tests {
         vcx.run_until_parked();
         assert_eq!(np.read_with(vcx, |p, _| p.query.clone()), "");
 
-        // 4. Settings search: 1st Escape clears query and stays in Settings; 2nd Escape exits Settings.
+        // 4. Settings search: 1st Escape clears query; 2nd Escape unfocuses search box; 3rd Escape exits Settings.
         shell.update_in(vcx, |s, window, cx| {
             s.page_host.update(cx, |ph, cx| ph.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx));
         });
         vcx.run_until_parked();
-        shell.update_in(vcx, |s, window, cx| {
-            CommandDispatcher::dispatch(&BindingTarget::simple("search.find"), s, window, cx).unwrap();
-        });
+        // `cmd-f` / `ctrl-f` must work directly on Settings via the `"Page"` key context.
+        let find_chord = if platform::is_mac_like() { "cmd-f" } else { "ctrl-f" };
+        vcx.simulate_keystrokes(find_chord);
         vcx.run_until_parked();
         vcx.simulate_input("theme");
         vcx.run_until_parked();
@@ -451,6 +451,11 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         let route2 = shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_route(cx));
-        assert!(matches!(route2, PageRoute::Node(_)));
+        assert!(matches!(route2, PageRoute::Settings(_)));
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        let route3 = shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_route(cx));
+        assert!(matches!(route3, PageRoute::Node(_)));
     }
 }

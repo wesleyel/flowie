@@ -1096,10 +1096,23 @@ mod tests {
         width: f32,
         height: f32,
         scale: f32,
+        with_renderer: bool,
     ) -> (HeadlessAppContext, HeadlessWindowState) {
         config.seen_version = Some(crate::pages::whats_new::running_version().to_string());
         let host_platform = platform::create_host();
-        let mut hcx = HeadlessAppContext::with_platform(headless_text_system(), Arc::new(Assets), gpui_platform::current_headless_renderer);
+        let mut hcx = if with_renderer {
+            HeadlessAppContext::with_platform(headless_text_system(), Arc::new(Assets), || {
+                if cfg!(target_os = "macos") {
+                    gpui_platform::current_headless_renderer()
+                } else {
+                    // Windows returns Ok(None) and headless CI Linux runners may lack a Vulkan adapter;
+                    // degrade gracefully so non-rasterization assertions still run there.
+                    Ok(gpui_platform::current_headless_renderer().ok().flatten())
+                }
+            })
+        } else {
+            HeadlessAppContext::with_asset_source(headless_text_system(), Arc::new(Assets))
+        };
         let cfg_for_init = config.clone();
         hcx.update(|cx| {
             platform::install_platform(host_platform.clone(), cx);
@@ -1165,7 +1178,7 @@ mod tests {
             "appearance": "dark",
             "extends": "flowie-dark"
         }));
-        let (mut hcx, state) = open_test_headless(Workspace::new(Tree::new()), config, 800.0, 600.0, 1.0);
+        let (mut hcx, state) = open_test_headless(Workspace::new(Tree::new()), config, 800.0, 600.0, 1.0, false);
 
         // Custom dark theme without dark/mocha/night substring resolves as Dark.
         let req_dark = ShotRequest { theme: Some("candlelight".into()), ..Default::default() };
@@ -1201,43 +1214,51 @@ mod tests {
         assert!(err.contains("candlelight"), "{err}");
     }
 
+    fn assert_headless_capture_resize(
+        hcx: &mut HeadlessAppContext,
+        state: &mut HeadlessWindowState,
+        logical_w: f32,
+        logical_h: f32,
+        scale: f32,
+        chrome: bool,
+        out_path: &Path,
+    ) {
+        let req = ShotRequest {
+            width: Some(logical_w),
+            height: Some(logical_h),
+            scale_factor: Some(scale),
+            chrome: Some(chrome),
+            out_path: Some(out_path.to_path_buf()),
+            ..Default::default()
+        };
+        match apply_headless_capture_request(hcx, state, &req) {
+            Ok(rep) => {
+                assert_eq!(rep.logical_width, logical_w);
+                assert_eq!(rep.logical_height, logical_h);
+                assert_eq!(rep.scale_factor, scale);
+                assert_eq!(rep.width, (logical_w * scale) as u32);
+                assert_eq!(rep.height, (logical_h * scale) as u32);
+            }
+            Err(err) if !cfg!(target_os = "macos") && err.contains("no HeadlessRenderer configured") => {
+                let (bounds, actual_scale) =
+                    hcx.update_window(state.any_win, |_, window, _| (window.bounds().size, window.scale_factor())).unwrap();
+                assert_eq!(f32::from(bounds.width), logical_w);
+                assert_eq!(f32::from(bounds.height), logical_h);
+                assert_eq!(actual_scale, scale);
+            }
+            Err(err) => panic!("headless capture failed: {err}"),
+        }
+        assert_eq!(hcx.update(|cx| state.frame.read(cx).chrome), chrome);
+    }
+
     #[test]
     fn headless_ipc_capture_resizes_window_scale_and_chrome() {
-        let (mut hcx, mut state) = open_test_headless(Workspace::new(Tree::new()), AppConfig::default(), 800.0, 600.0, 1.0);
+        let (mut hcx, mut state) = open_test_headless(Workspace::new(Tree::new()), AppConfig::default(), 800.0, 600.0, 1.0, true);
         let out1 = std::env::temp_dir().join(format!("flowie-test-resize-1-{}.png", std::process::id()));
         let out2 = std::env::temp_dir().join(format!("flowie-test-resize-2-{}.png", std::process::id()));
 
-        let req1 = ShotRequest {
-            width: Some(640.0),
-            height: Some(480.0),
-            scale_factor: Some(2.0),
-            chrome: Some(true),
-            out_path: Some(out1.clone()),
-            ..Default::default()
-        };
-        let rep1 = apply_headless_capture_request(&mut hcx, &mut state, &req1).expect("capture 1");
-        assert_eq!(rep1.logical_width, 640.0);
-        assert_eq!(rep1.logical_height, 480.0);
-        assert_eq!(rep1.scale_factor, 2.0);
-        assert_eq!(rep1.width, 1280);
-        assert_eq!(rep1.height, 960);
-        assert!(hcx.update(|cx| state.frame.read(cx).chrome));
-
-        let req2 = ShotRequest {
-            width: Some(500.0),
-            height: Some(400.0),
-            scale_factor: Some(1.0),
-            chrome: Some(false),
-            out_path: Some(out2.clone()),
-            ..Default::default()
-        };
-        let rep2 = apply_headless_capture_request(&mut hcx, &mut state, &req2).expect("capture 2");
-        assert_eq!(rep2.logical_width, 500.0);
-        assert_eq!(rep2.logical_height, 400.0);
-        assert_eq!(rep2.scale_factor, 1.0);
-        assert_eq!(rep2.width, 500);
-        assert_eq!(rep2.height, 400);
-        assert!(!hcx.update(|cx| state.frame.read(cx).chrome));
+        assert_headless_capture_resize(&mut hcx, &mut state, 640.0, 480.0, 2.0, true, &out1);
+        assert_headless_capture_resize(&mut hcx, &mut state, 500.0, 400.0, 1.0, false, &out2);
 
         let _ = fs::remove_file(&out1);
         let _ = fs::remove_file(&out2);
@@ -1254,7 +1275,7 @@ mod tests {
         assert!(!tree.contains(second));
         assert_eq!(tree.trashed().len(), 2);
 
-        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 800.0, 600.0, 1.0);
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 800.0, 600.0, 1.0, false);
         hcx.update_window(state.any_win, |_, window, cx| {
             state.shell.update(cx, |s, cx| {
                 s.page_host.update(cx, |ph, cx| ph.navigate(PageRoute::Trash, Some(window), cx));
@@ -1302,7 +1323,7 @@ mod tests {
         for i in 0..80 {
             tree.create_at(ROOT, i, &format!("Scrollable bullet row {i} with enough content to measure"));
         }
-        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 700.0, 400.0, 1.0);
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 700.0, 400.0, 1.0, false);
 
         let before = hcx.update(|cx| state.shell.read(cx).page_host.read(cx).node_page.read(cx).list.logical_scroll_top());
         assert_eq!(before.item_ix, 0);

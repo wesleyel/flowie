@@ -44,12 +44,12 @@ use crate::ui::theme::{set_active_theme, ThemeRegistry};
 enum PendingWindowOp {
     Navigate(ShellRoute),
     OpenPalette(PaletteRequest),
-    #[cfg(feature = "screenshots")]
+    #[cfg(feature = "debug-api")]
     OpenPaletteWithQuery {
         mode: PaletteMode,
         query: String,
     },
-    #[cfg(feature = "screenshots")]
+    #[cfg(feature = "debug-api")]
     InlineConfirm,
     OpenOverlay(OverlayRequest),
     OpenContextMenu {
@@ -75,7 +75,7 @@ enum PendingWindowOp {
     CalendarSearchDate(String),
     ContextMenu(ContextMenuEvent),
     OpenExportPackage(Vec<NodeId>),
-    #[cfg(feature = "screenshots")]
+    #[cfg(feature = "debug-api")]
     OpenExportPackageConfigured {
         roots: Vec<NodeId>,
         description: Option<String>,
@@ -108,7 +108,7 @@ pub struct AppShell {
     cached_zoom: NodeId,
     cached_can_back: bool,
     cached_can_forward: bool,
-    window_handle: Option<AnyWindowHandle>,
+    pub(crate) window_handle: Option<AnyWindowHandle>,
     save_status_tx: Option<UnboundedSender<Option<String>>>,
     sync_pump_task: Option<Task<()>>,
     pending_ops: Vec<PendingWindowOp>,
@@ -348,8 +348,8 @@ impl Render for AppShell {
             .when_some(self.toast.as_ref(), |this, msg| this.child(Toast::new(msg.clone())))
             .into_any_element();
 
-        // Note: let `dev/shots.rs::drew` mark frame painted for screenshot synchronization.
-        #[cfg(feature = "screenshots")]
+        // Note: let `debug_api` mark frame painted for live screenshot synchronization.
+        #[cfg(feature = "debug-api")]
         crate::ui::probe::drew();
         plat.wrap_window_frame(content, frame_style, window)
     }

@@ -20,8 +20,17 @@ path = "src/main.rs"
 test = false
 
 [features]
-# `shot.*` agent methods and a fixed window size, for scripts/screenshots/macos.py. Not for releases.
-screenshots = ["flowie-ui/screenshots"]
+default = ["debug-api"]
+# Headless & live GPUI screenshot, keystroke & frame-telemetry debug API (`flowie shot`,
+# `flowie bench-ui`, `shot.*` IPC, and `flowie_debug_*` MCP tools). Excluded cleanly under
+# `--no-default-features` for Web, GitHub Release, and Mac App Store builds.
+debug-api = [
+    "flowie-ui/debug-api",
+    "gpui/test-support",
+    "gpui_platform/test-support",
+    "dep:image",
+    "dep:anyhow",
+]
 
 [dependencies]
 gpui.workspace = true
@@ -49,6 +58,8 @@ flowie-doc = { path = "../flowie-doc", default-features = false, features = ["na
 flowie-cloudkit = { path = "../flowie-cloudkit" }
 flowie-sync = { workspace = true, features = ["http"] }
 interprocess = "2.4"
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+anyhow = { version = "1", optional = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui_web.workspace = true

@@ -33,17 +33,18 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 - `commands/`: command execution primitives (`CommandRegistry`), static user action metadata (`ActionId` / `ACTIONS`), and keymap, menu, `/` slash, and palette projections.
 - `agent/`: the MCP server (<https://flowie.org/guide/mcp/>); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
 - `overlays/`, `share/`: floating overlays and modals, `.flowie` import/export.
+- `debug_api/`: headless & live GPUI offscreen screenshot, keystroke simulation, and frame-pacing debug API (`debug-api` default feature; excluded via `--no-default-features` for Web and release builds).
 - `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations. Themes, fonts and sizes are described in [UI Framework](ui-framework.md).
 
 An edit goes through `DocumentSession` into `Workspace`, which records undo, queues the database write and marks sync state; the page then re-renders.
 
 ### Module layering
 
-A module may import only modules in its own layer or below. Cargo enforces the `flowie-ui` and `flowie-services` layers; inside `flowie-app`, the `layering.rs` test fails when an import points up (`shell` importing `dev` is the one exception).
+A module may import only modules in its own layer or below. Cargo enforces the `flowie-ui` and `flowie-services` layers; inside `flowie-app`, the `layering.rs` test fails when an import points up (`shell` and `agent` importing `debug_api` under `debug-api` is the one exception).
 
 | Layer | Modules | Crate |
 |---|---|---|
-| 8 | `dev` (screenshots feature) | `flowie-app` |
+| 8 | `debug_api` (`debug-api` feature) | `flowie-app` |
 | 7 | `shell` | `flowie-app` |
 | 6 | `share` | `flowie-app` |
 | 5 | `pages`, `overlays` | `flowie-app` |

@@ -13,7 +13,7 @@ use crate::overlays::close_dialog::CloseDialog;
 use crate::overlays::context_menu::BulletContextMenu;
 use crate::overlays::format_menu::FormatMenu;
 use crate::overlays::image_preview::ImagePreviewModal;
-#[cfg(feature = "screenshots")]
+#[cfg(feature = "debug-api")]
 use crate::overlays::palette::PaletteModal;
 use crate::platform;
 use crate::share::export::PackageExportModal;
@@ -147,7 +147,7 @@ impl AppShell {
             PendingWindowOp::OpenPalette(req) => {
                 self.open_palette(req, window, cx);
             }
-            #[cfg(feature = "screenshots")]
+            #[cfg(feature = "debug-api")]
             PendingWindowOp::OpenPaletteWithQuery { mode, query } => {
                 let modal = cx.new(|cx| PaletteModal::new(mode, self.session.clone(), window, cx));
                 if !query.is_empty() {
@@ -158,7 +158,7 @@ impl AppShell {
                 }
                 self.overlays.update(cx, |ov, cx| ov.push_palette(modal, true, cx));
             }
-            #[cfg(feature = "screenshots")]
+            #[cfg(feature = "debug-api")]
             PendingWindowOp::InlineConfirm => {
                 self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
@@ -223,7 +223,7 @@ impl AppShell {
                     self.show_toast(t!("toast.nothing_to_export").to_string(), cx);
                 }
             }
-            #[cfg(feature = "screenshots")]
+            #[cfg(feature = "debug-api")]
             PendingWindowOp::OpenExportPackageConfigured { roots, description, include_completed } => {
                 let zoom = self.page_host.read(cx).current_zoom(cx);
                 if let Some(entity) = PackageExportModal::open(roots, zoom, self.session.clone(), self.config.clone(), window, cx) {

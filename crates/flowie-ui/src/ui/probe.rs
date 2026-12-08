@@ -1,5 +1,5 @@
-//! Frame and animation counters behind the screenshot tool's `shot.idle`
-//! (cargo feature `screenshots`). Painting code reports here; `dev::shots` reads.
+//! Frame and animation counters behind the debug API's `shot.idle`
+//! (cargo feature `debug-api`). Painting code reports here; `debug_api::shots` reads.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;

@@ -13,7 +13,8 @@ const PROTOCOL: &str = "2025-06-18";
 
 fn tools() -> Value {
     let id = json!({"type": "string", "description": "Bullet id as shown by read/search (any unique prefix of 4+ hex digits works), or \"home\" / \"current\" (the page open in Flowie) / \"today\" / a YYYY-MM-DD journal day"});
-    json!([
+    #[allow(unused_mut)]
+    let mut list = json!([
         {
             "name": "current",
             "description": "Report where the user currently is in Flowie: the zoomed page, any active search filter, and the focused or selected bullet(s).",
@@ -84,7 +85,47 @@ fn tools() -> Value {
             "description": "Show a bullet (zoomed in) in the Flowie window, e.g. after making changes the user should look at.",
             "inputSchema": {"type": "object", "properties": {"id": id}, "required": ["id"]}
         }
-    ])
+    ]);
+    #[cfg(feature = "debug-api")]
+    if let Some(arr) = list.as_array_mut() {
+        arr.push(json!({
+            "name": "flowie_debug_shot",
+            "description": "Render an offscreen GPUI screenshot (PNG) of Flowie's live window or an isolated headless scene, returning image dimensions, draw/render latency, and painted quad count.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Output PNG path (defaults to temp dir)"},
+                    "live": {"type": "boolean", "description": "true to capture the running window, false for isolated headless offscreen render"},
+                    "zoom": {"type": "string", "description": "Bullet id or 'home' to zoom into"},
+                    "search": {"type": "string", "description": "Search query filter"},
+                    "theme": {"type": "string", "description": "light, dark, or theme slug"},
+                    "accent": {"type": "string", "description": "Accent palette key"},
+                    "sidebar": {"type": "boolean", "description": "Show or hide the outline sidebar"},
+                    "settings": {"type": "string", "description": "Open Settings tab (general, appearance, editor, shortcuts, sync, agent, about)"},
+                    "overlay": {"type": "string", "description": "Open overlay (jump, commands, calendar, trash)"},
+                    "keys": {"type": "string", "description": "Space-separated GPUI keystrokes to dispatch before capture"},
+                    "size": {"type": "string", "description": "Logical window size WxH (e.g. 1200x750)"},
+                    "scale_factor": {"type": "number", "description": "HiDPI scale factor (1.0..3.0, default 2.0)"},
+                    "chrome": {"type": "boolean", "description": "Include macOS window titlebar chrome in headless mode"}
+                }
+            },
+            "annotations": {"readOnlyHint": true}
+        }));
+        arr.push(json!({
+            "name": "flowie_debug_perf",
+            "description": "Measure GPUI frame draw latency (p50/p95/max/avg ms) and painted quad counts on the live Flowie window or a headless stress outline.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "frames": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
+                    "nodes": {"type": "integer", "description": "Run headless stress benchmark with N synthetic nodes"},
+                    "mode": {"type": "string", "enum": ["auto", "live", "stress"]}
+                }
+            },
+            "annotations": {"readOnlyHint": true}
+        }));
+    }
+    list
 }
 
 /// How an agent starts Flowie's MCP server: this executable with `mcp`,
@@ -97,7 +138,11 @@ pub struct Setup {
 impl Setup {
     pub fn new(db: Option<&Path>) -> Self {
         // Screenshots show where the app is installed, not the build directory.
-        let exe = if cfg!(feature = "screenshots") {
+        #[cfg(feature = "debug-api")]
+        let spoof_exe = crate::debug_api::is_shot_session();
+        #[cfg(not(feature = "debug-api"))]
+        let spoof_exe = false;
+        let exe = if spoof_exe {
             "/Applications/Flowie.app/Contents/MacOS/Flowie".to_string()
         } else {
             crate::platform::desktop::executable().map(|p| p.display().to_string()).unwrap_or_else(|_| "flowie".into())

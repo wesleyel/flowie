@@ -14,8 +14,8 @@ publish.workspace = true
 doctest = false
 
 [features]
-# Screenshot tooling hooks (`ui::probe`); forwarded from flowie-app's feature of the same name.
-screenshots = []
+# Debug/screenshot telemetry hooks (`ui::probe`); forwarded from flowie-app's `debug-api` feature.
+debug-api = []
 
 [dependencies]
 gpui.workspace = true

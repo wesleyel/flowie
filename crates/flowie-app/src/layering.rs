@@ -16,8 +16,8 @@ const LAYERS: &[&[&str]] = &[
     &["pages", "overlays"],
     &["share"],
     &["shell"],
-    // Screenshot tooling drives the whole app and is wired in by the shell.
-    &["dev"],
+    // Headless/live debug & screenshot tooling drives the whole app and is wired in by the shell.
+    &["debug_api"],
 ];
 
 fn layer(module: &str) -> Option<usize> {
@@ -85,7 +85,7 @@ fn visit(dir: &Path, top: Option<&str>, violations: &mut Vec<String>) {
             }
             for target in imports(&fs::read_to_string(&path).unwrap()) {
                 let Some(to) = layer(&target) else { continue };
-                let wired_in = module == "shell" && target == "dev";
+                let wired_in = (module == "shell" || module == "agent") && target == "debug_api";
                 if to > from && !wired_in {
                     violations.push(format!("{} imports crate::{target} ({module} is below {target})", path.display()));
                 }

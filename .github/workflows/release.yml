@@ -91,7 +91,7 @@ jobs:
           APPLE_NOTARY_API_KEY: ${{ secrets.APPLE_NOTARY_API_KEY }}
         run: |
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --locked -p flowie-app --target "$target"
+            cargo build --release --locked --no-default-features -p flowie-app --target "$target"
           done
           mkdir -p build dist
           lipo -create -output build/flowie \
@@ -175,7 +175,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           rustup target add x86_64-pc-windows-msvc
-          cargo build --release --locked -p flowie-app --target x86_64-pc-windows-msvc
+          cargo build --release --locked --no-default-features -p flowie-app --target x86_64-pc-windows-msvc
           New-Item -ItemType Directory -Force -Path build/Flowie,dist | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/flowie.exe build/Flowie/Flowie.exe
           Copy-Item LICENSE build/Flowie/LICENSE
@@ -191,7 +191,7 @@ jobs:
             https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum --check
           chmod +x "$tool"
-          cargo build --release --locked -p flowie-app
+          cargo build --release --locked --no-default-features -p flowie-app
           desktop-file-validate assets/linux/flowie.spokey.cn.desktop
           xmllint --noout assets/linux/flowie.spokey.cn.xml
           APPIMAGETOOL="$tool" FLOWIE_VERSION="$VERSION" scripts/release/bundle-linux.sh target/release/flowie dist

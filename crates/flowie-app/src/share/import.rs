@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-#[cfg(feature = "screenshots")]
+#[cfg(feature = "debug-api")]
 use flowie_core::package::UpdatePlan;
 use flowie_core::package::{package_import_state, ImportComparison, ImportOptions, Package, EXTENSION};
 use flowie_core::store::ImportState;
@@ -73,7 +73,7 @@ pub struct PackageImportModal {
 
 impl EventEmitter<PackageImportEvent> for PackageImportModal {}
 
-#[cfg(feature = "screenshots")]
+#[cfg(feature = "debug-api")]
 impl PackageImportModal {
     pub fn update_mut(&mut self) -> Option<(&UpdatePlan, &mut HashSet<NodeId>)> {
         Some((self.comparison.update.as_ref()?, &mut self.take_theirs))

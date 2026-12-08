@@ -261,7 +261,7 @@ impl PageHost {
     }
 
     /// Open a dropdown on the Settings page (screenshot mode).
-    #[cfg(feature = "screenshots")]
+    #[cfg(feature = "debug-api")]
     pub fn shot_open_settings_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
         if let Some(settings) = self.active.as_any().downcast_ref::<Entity<SettingsPage>>() {
             settings.update(cx, |s, cx| {
@@ -272,7 +272,7 @@ impl PageHost {
     }
 
     /// Restore a trashed subtree from the open Trash page (screenshot mode).
-    #[cfg(feature = "screenshots")]
+    #[cfg(feature = "debug-api")]
     pub fn shot_restore_trash(&mut self, root: Option<NodeId>, cx: &mut Context<Self>) -> Result<NodeId, String> {
         let trash =
             self.active.as_any().downcast_ref::<Entity<TrashPage>>().cloned().ok_or_else(|| "Trash page is not open".to_string())?;

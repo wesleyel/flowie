@@ -14,8 +14,8 @@ use crate::command_schema::DispatchTarget;
 use crate::commands::keymap::KeymapEngine;
 use crate::commands::{builtin::register_builtins, install_commands, CommandRegistry};
 use crate::components;
-#[cfg(feature = "screenshots")]
-use crate::dev::shots;
+#[cfg(feature = "debug-api")]
+use crate::debug_api::shots;
 use crate::i18n::{self, t};
 use crate::platform::desktop::tray::{Tray, TrayEvent, TrayLabels};
 use crate::platform::{self, desktop, Os};
@@ -57,7 +57,11 @@ impl WindowHost {
             }
             *self.window.borrow_mut() = None;
         }
-        let saved = if cfg!(feature = "screenshots") {
+        #[cfg(feature = "debug-api")]
+        let ignore_saved_bounds = crate::debug_api::is_shot_session() || std::env::var_os("FLOWIE_WINDOW_SIZE").is_some();
+        #[cfg(not(feature = "debug-api"))]
+        let ignore_saved_bounds = false;
+        let saved = if ignore_saved_bounds {
             None
         } else {
             self.shell.read(cx).window_state.place().and_then(|place| place.open_at(self.min_size, cx))
@@ -169,6 +173,24 @@ pub fn run_desktop() {
         agent::mcp::run(&data_path());
         return;
     }
+    #[cfg(feature = "debug-api")]
+    match args.get(1).map(String::as_str) {
+        Some("shot") => {
+            if let Err(e) = crate::debug_api::cmd_shot(&args[2..], &data_path()) {
+                eprintln!("flowie shot: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some("bench-ui") => {
+            if let Err(e) = crate::debug_api::cmd_bench_ui(&args[2..]) {
+                eprintln!("flowie bench-ui: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        _ => {}
+    }
     let background = args.iter().any(|a| a == "--background");
     let open_path = args.iter().skip(1).map(PathBuf::from).find(|p| is_package(p)).map(|p| std::path::absolute(&p).unwrap_or(p));
     let stress = args.iter().position(|a| a == "--stress").and_then(|i| args.get(i + 1)).and_then(|n| n.parse::<usize>().ok());
@@ -223,6 +245,12 @@ pub fn run_desktop() {
         load_error.map(|e| if e.is_too_new() { t!("outline.db_too_new").to_string() } else { t!("outline.load_error", error = e) });
     let listener = listener.filter(|_| db_path.is_some());
 
+    #[cfg(feature = "debug-api")]
+    if args.iter().any(|a| a == "--headless") || std::env::var_os("FLOWIE_HEADLESS").is_some_and(|v| v != "0" && !v.is_empty()) {
+        crate::debug_api::run_headless(ws, db_path, meta, config_path, config, load_error, save_err_tx, save_err_rx, listener);
+        return;
+    }
+
     if stress.is_some() {
         let t = Instant::now();
         let rows = flowie_core::flatten(&ws.tree, ROOT, &Default::default());
@@ -259,14 +287,14 @@ pub fn run_desktop() {
             components::prompt::install(cx);
         }
 
-        #[cfg(feature = "screenshots")]
+        #[cfg(feature = "debug-api")]
         shots::apply_appearance();
-        #[cfg(feature = "screenshots")]
+        #[cfg(feature = "debug-api")]
         let window_size = std::env::var("FLOWIE_WINDOW_SIZE")
             .ok()
             .and_then(|v| v.split_once('x').and_then(|(w, h)| Some(size(px(w.parse().ok()?), px(h.parse().ok()?)))))
-            .unwrap_or(size(px(1440.), px(900.)));
-        #[cfg(not(feature = "screenshots"))]
+            .unwrap_or(size(px(920.), px(760.)));
+        #[cfg(not(feature = "debug-api"))]
         let window_size = size(px(920.), px(760.));
         let min_size = size(px(420.), px(300.));
 

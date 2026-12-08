@@ -148,7 +148,7 @@ pub struct NodePage {
     pub rows: Vec<Row>,
     pub display: Vec<DisplayRow>,
     /// Sorted display indices of rows animating out. The other display rows correspond 1:1 to `rows`.
-    leaving_indices: Vec<usize>,
+    pub(crate) leaving_indices: Vec<usize>,
     /// Projected rows inside mirrors may share a source with an edited row.
     virtual_rows: Vec<NodeId>,
     pub(crate) display_pos: display::DisplayPos,

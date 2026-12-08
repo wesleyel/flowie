@@ -1,4 +1,4 @@
-//! Screenshot mode (cargo feature `screenshots`, used by `scripts/screenshots/macos.py`).
+//! Debug & screenshot IPC handlers (`debug-api` feature, used by `$FLOWIE_PRIVATE_DIR/scripts/macos.py` and `flowie shot`).
 
 use std::path::PathBuf;
 
@@ -495,8 +495,21 @@ impl AppShell {
     }
 }
 
+static HEADLESS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn mark_headless() {
+    HEADLESS_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_headless() -> bool {
+    HEADLESS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(target_os = "macos")]
 pub fn set_mac_appearance(dark: bool) {
+    if HEADLESS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     use std::ffi::{c_char, c_void, CStr};
     let name: &CStr = if dark { c"NSAppearanceNameDarkAqua" } else { c"NSAppearanceNameAqua" };
     #[link(name = "objc")]

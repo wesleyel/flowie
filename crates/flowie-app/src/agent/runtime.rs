@@ -22,7 +22,7 @@ pub struct Request {
     pub file: Option<Vec<u8>>,
 }
 
-type Job = (Request, std::sync::mpsc::Sender<Result<String, String>>);
+pub(crate) type Job = (Request, std::sync::mpsc::Sender<Result<String, String>>);
 
 /// The app's own requests, which work whatever the agent mode: a second
 /// launch sends `app.activate` to bring this window forward.
@@ -92,6 +92,36 @@ pub fn start(listener: Listener, handler: Handler, prepare: Prepare, cx: &mut Ap
         async {}
     })
     .detach();
+}
+
+/// Spawn socket listener threads that forward incoming IPC jobs onto a synchronous channel
+/// driven directly by the headless `HeadlessAppContext` main-thread loop.
+#[cfg(feature = "debug-api")]
+pub(crate) fn start_sync(listener: Listener) -> (std::sync::mpsc::Receiver<Job>, impl Fn() + 'static) {
+    let cleanup = listener.socket_cleanup();
+    let (sync_tx, sync_rx) = std::sync::mpsc::channel::<Job>();
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<Job>();
+    std::thread::Builder::new()
+        .name("flowie-headless-ipc-bridge".into())
+        .spawn(move || {
+            while let Some(job) = futures::executor::block_on(rx.next()) {
+                if sync_tx.send(job).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok();
+    std::thread::Builder::new()
+        .name("flowie-agent".into())
+        .spawn(move || {
+            let listener = listener;
+            for stream in listener.inner.incoming().flatten() {
+                let tx = tx.clone();
+                std::thread::spawn(move || serve(stream, tx));
+            }
+        })
+        .ok();
+    (sync_rx, cleanup)
 }
 
 fn serve(stream: LocalSocketStream, tx: futures::channel::mpsc::UnboundedSender<Job>) {

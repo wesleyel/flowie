@@ -21,7 +21,7 @@ def run(*args, **kwargs):
 
 
 def build_bench():
-    build = run('cargo', 'build', '--release', '--locked', '-p', 'flowie-app',
+    build = run('cargo', 'build', '--release', '--locked', '--no-default-features', '-p', 'flowie-app',
                 '--bench', 'super_outline', '--message-format=json-render-diagnostics',
                 cwd=ROOT, stdout=subprocess.PIPE)
     for line in build.stdout.splitlines():

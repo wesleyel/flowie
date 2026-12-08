@@ -1,5 +1,5 @@
-#[cfg(feature = "screenshots")]
-mod dev;
+#[cfg(feature = "debug-api")]
+pub mod debug_api;
 
 // The lower layers live in `flowie-ui` and `flowie-services`; re-exported so `crate::ui::…` paths keep working.
 pub use flowie_services as services;

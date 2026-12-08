@@ -1806,6 +1806,7 @@ checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 name = "flowie-app"
 version = "1.2.0"
 dependencies = [
+ "anyhow",
  "chrono",
  "flowie-bench-support",
  "flowie-cloudkit",
@@ -1820,6 +1821,7 @@ dependencies = [
  "gpui-pre-http-client",
  "gpui-pre-platform",
  "gpui-pre-web",
+ "image",
  "interprocess",
  "js-sys",
  "libc",
@@ -2679,6 +2681,7 @@ dependencies = [
  "gpui-pre-linux",
  "gpui-pre-macos",
  "gpui-pre-web",
+ "gpui-pre-wgpu",
  "gpui-pre-windows",
 ]
 
@@ -2783,6 +2786,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-collections",
  "gpui-pre-util",
+ "image",
  "itertools 0.14.0",
  "js-sys",
  "log",

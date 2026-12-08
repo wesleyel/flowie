@@ -12,7 +12,7 @@ use crate::ui::theme::{ActiveTheme, Theme};
 
 fn scrollbar_style(theme: Theme) -> ScrollbarStyle {
     let style = ScrollbarStyle::for_dark(theme.dark);
-    #[cfg(feature = "screenshots")]
+    #[cfg(feature = "debug-api")]
     let style = style.with_on_animate(crate::ui::probe::animating);
     style
 }

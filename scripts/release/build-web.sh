@@ -13,7 +13,7 @@ if [ ! -x "$tools/bin/wasm-bindgen" ]; then
 fi
 host=$(rustc -vV | sed -n 's/^host: //p')
 AR_wasm32_unknown_unknown="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-ar" \
-    cargo rustc -p flowie-app --lib --crate-type cdylib --target wasm32-unknown-unknown --release --locked
+    cargo rustc -p flowie-app --no-default-features --lib --crate-type cdylib --target wasm32-unknown-unknown --release --locked
 "$tools/bin/wasm-bindgen" --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/flowie_app.wasm
 if command -v wasm-opt >/dev/null 2>&1; then
     wasm-opt -Os \
@@ -38,7 +38,7 @@ fi
 mkdir -p web/public
 rm -f web/public/notices.txt
 if command -v cargo-about >/dev/null 2>&1; then
-    cargo about generate -c scripts/release/about.toml -m crates/flowie-app/Cargo.toml \
+    cargo about generate --no-default-features -c scripts/release/about.toml -m crates/flowie-app/Cargo.toml \
         scripts/release/about.hbs -o web/public/notices.txt 2>/dev/null || rm -f web/public/notices.txt
 fi
 if [ -f web/public/notices.txt ]; then

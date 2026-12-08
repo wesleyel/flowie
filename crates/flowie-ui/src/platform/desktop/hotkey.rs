@@ -950,21 +950,33 @@ mod imp {
     }
 
     type XErrorHandler = unsafe extern "C" fn(*mut c_void, *mut XErrorEvent) -> c_int;
+    type FnOpenDisplay = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+    type FnCloseDisplay = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type FnDefaultRootWindow = unsafe extern "C" fn(*mut c_void) -> c_ulong;
+    type FnConnectionNumber = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type FnStringToKeysym = unsafe extern "C" fn(*const c_char) -> c_ulong;
+    type FnKeysymToKeycode = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_uchar;
+    type FnGrabKey = unsafe extern "C" fn(*mut c_void, c_int, c_uint, c_ulong, c_int, c_int, c_int) -> c_int;
+    type FnUngrabKey = unsafe extern "C" fn(*mut c_void, c_int, c_uint, c_ulong) -> c_int;
+    type FnPending = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type FnNextEvent = unsafe extern "C" fn(*mut c_void, *mut XEvent) -> c_int;
+    type FnSync = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+    type FnSetErrorHandler = unsafe extern "C" fn(Option<XErrorHandler>) -> Option<XErrorHandler>;
 
     struct X11Api {
         lib: *mut c_void,
-        open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void,
-        close_display: unsafe extern "C" fn(*mut c_void) -> c_int,
-        default_root_window: unsafe extern "C" fn(*mut c_void) -> c_ulong,
-        connection_number: unsafe extern "C" fn(*mut c_void) -> c_int,
-        string_to_keysym: unsafe extern "C" fn(*const c_char) -> c_ulong,
-        keysym_to_keycode: unsafe extern "C" fn(*mut c_void, c_ulong) -> c_uchar,
-        grab_key: unsafe extern "C" fn(*mut c_void, c_int, c_uint, c_ulong, c_int, c_int, c_int) -> c_int,
-        ungrab_key: unsafe extern "C" fn(*mut c_void, c_int, c_uint, c_ulong) -> c_int,
-        pending: unsafe extern "C" fn(*mut c_void) -> c_int,
-        next_event: unsafe extern "C" fn(*mut c_void, *mut XEvent) -> c_int,
-        sync: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
-        set_error_handler: unsafe extern "C" fn(Option<XErrorHandler>) -> Option<XErrorHandler>,
+        open_display: FnOpenDisplay,
+        close_display: FnCloseDisplay,
+        default_root_window: FnDefaultRootWindow,
+        connection_number: FnConnectionNumber,
+        string_to_keysym: FnStringToKeysym,
+        keysym_to_keycode: FnKeysymToKeycode,
+        grab_key: FnGrabKey,
+        ungrab_key: FnUngrabKey,
+        pending: FnPending,
+        next_event: FnNextEvent,
+        sync: FnSync,
+        set_error_handler: FnSetErrorHandler,
     }
 
     unsafe impl Send for X11Api {}
@@ -977,7 +989,7 @@ mod imp {
                 return None;
             }
             macro_rules! sym {
-                ($name:literal) => {{
+                ($name:literal, $ty:ty) => {{
                     let c = CString::new($name).ok()?;
                     let p = unsafe { libc::dlsym(lib, c.as_ptr()) };
                     if p.is_null() {
@@ -986,23 +998,23 @@ mod imp {
                         }
                         return None;
                     }
-                    unsafe { std::mem::transmute(p) }
+                    unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
                 }};
             }
             Some(Self {
                 lib,
-                open_display: sym!("XOpenDisplay"),
-                close_display: sym!("XCloseDisplay"),
-                default_root_window: sym!("XDefaultRootWindow"),
-                connection_number: sym!("XConnectionNumber"),
-                string_to_keysym: sym!("XStringToKeysym"),
-                keysym_to_keycode: sym!("XKeysymToKeycode"),
-                grab_key: sym!("XGrabKey"),
-                ungrab_key: sym!("XUngrabKey"),
-                pending: sym!("XPending"),
-                next_event: sym!("XNextEvent"),
-                sync: sym!("XSync"),
-                set_error_handler: sym!("XSetErrorHandler"),
+                open_display: sym!("XOpenDisplay", FnOpenDisplay),
+                close_display: sym!("XCloseDisplay", FnCloseDisplay),
+                default_root_window: sym!("XDefaultRootWindow", FnDefaultRootWindow),
+                connection_number: sym!("XConnectionNumber", FnConnectionNumber),
+                string_to_keysym: sym!("XStringToKeysym", FnStringToKeysym),
+                keysym_to_keycode: sym!("XKeysymToKeycode", FnKeysymToKeycode),
+                grab_key: sym!("XGrabKey", FnGrabKey),
+                ungrab_key: sym!("XUngrabKey", FnUngrabKey),
+                pending: sym!("XPending", FnPending),
+                next_event: sym!("XNextEvent", FnNextEvent),
+                sync: sym!("XSync", FnSync),
+                set_error_handler: sym!("XSetErrorHandler", FnSetErrorHandler),
             })
         }
     }

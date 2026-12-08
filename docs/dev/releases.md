@@ -21,7 +21,8 @@ All cross-repository commands are controlled via environment variables (`FLOWIE_
 The public website and bilingual documentation live in the companion website repository (`$FLOWIE_SITE_DIR`) and deploy on Cloudflare Pages at <https://flowie.org/> (browser preview at <https://flowie.org/app/>).
 
 - `.github/workflows/pages.yml` builds `web/dist` (`scripts/release/build-web.sh`), uploads `flowie-web-dist.tar.gz` to the rolling `web-preview` GitHub prerelease on `main`, deploys legacy GitHub Pages `301` redirects, and triggers `FLOWIE_SITE_DEPLOY_HOOK` (when configured) so Cloudflare Pages rebuilds `flowie.org`.
-- `.github/workflows/release.yml` also triggers `FLOWIE_SITE_DEPLOY_HOOK` after publishing a desktop release so `/download/` and `/changelog/` refresh automatically.
+- `.github/workflows/release.yml` also triggers `FLOWIE_SITE_DEPLOY_HOOK` after publishing a desktop release so `/download/`, `/changelog/`, and `/dev/performance/` refresh automatically.
+- **Post-release benchmark snapshots**: run `just bench-record X.Y.Z` (`scripts/bench/record.py`) on the reference Apple M4 machine to execute `bench-core` (`scale=5` & `scale=20`), `bench-app` (`super_outline`), and `bench-wiki` (`hyperfine`) and upsert the versioned entry in `docs/dev/benchmarks.json` (validated via `python3 scripts/bench/record.py --check`). `$FLOWIE_SITE_DIR/scripts/sync-upstream.mjs` pulls `docs/dev/benchmarks.json` into the interactive multi-version `/dev/performance/` dashboard at build time.
 - Local website build against this checkout:
   ```bash
   FLOWIE_REPO="$PWD" npm --prefix "$FLOWIE_SITE_DIR" run build

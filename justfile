@@ -55,5 +55,9 @@ bench-wiki zh='target/bench-data/public-wiki/wiki-zh.md' en='target/bench-data/p
     @if [ "{{zh}}" = "target/bench-data/public-wiki/wiki-zh.md" ] && [ "{{en}}" = "target/bench-data/public-wiki/wiki-en.md" ]; then python3 scripts/bench/fetch.py wikipedia; fi
     python3 scripts/bench/wikipedia.py "{{zh}}" "{{en}}" {{args}}
 
+# Run the full release benchmark suite and record a versioned snapshot in docs/dev/benchmarks.json.
+bench-record version='' *args:
+    python3 scripts/bench/record.py {{ if version == "" { "" } else { "--version " + version } }} {{args}}
+
 setup-wiki:
     sh scripts/setup-wiki.sh

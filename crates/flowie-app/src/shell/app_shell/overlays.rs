@@ -442,16 +442,12 @@ mod tests {
 
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
-        assert!(
-            matches!(shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_route(cx)), PageRoute::Settings(_)),
-            "first Escape on non-empty Settings search must stay in Settings"
-        );
+        let route1 = shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_route(cx));
+        assert!(matches!(route1, PageRoute::Settings(_)));
 
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
-        assert!(
-            matches!(shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_route(cx)), PageRoute::Node(_)),
-            "second Escape on empty Settings search must exit Settings"
-        );
+        let route2 = shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_route(cx));
+        assert!(matches!(route2, PageRoute::Node(_)));
     }
 }

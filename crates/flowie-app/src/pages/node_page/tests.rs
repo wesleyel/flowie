@@ -2728,3 +2728,56 @@ fn invalid_multiline_display_math_blur_renders_without_panicking(cx: &mut TestAp
     });
     cx.run_until_parked();
 }
+
+#[gpui::test]
+fn inline_query_in_place_pagination_slices_clamps_and_updates_row_metrics_without_mutating_text(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (query_id, hit_ids) = session.update(cx, |s, cx| {
+        let q = s.ws.tree.create_at(ROOT, 0, "{{query #paged}}");
+        let mut hits = Vec::new();
+        for i in 0..45 {
+            hits.push(s.ws.tree.create_at(ROOT, i + 1, &format!("Item {i} #paged")));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (q, hits)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Page 0: items 0..20, total 45, metrics result_count == 20.
+    page.read_with(cx, |p, cx| {
+        let v0 = p.eval_inline_query_page(query_id, "#paged", cx);
+        assert_eq!((v0.page, v0.page_count, v0.start, v0.end, v0.all.len()), (0, 3, 0, 20, 45));
+        assert_eq!(v0.all[v0.start], hit_ids[0]);
+        assert_eq!(p.inline_query_metrics(query_id, cx).unwrap().result_count, 20);
+    });
+
+    // Flip to page 2 (last page): items 40..45 (5 rows), height key changes, node text untouched.
+    page.update(cx, |p, cx| p.set_inline_query_page(query_id, 2, cx));
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let v2 = p.eval_inline_query_page(query_id, "#paged", cx);
+        assert_eq!((v2.page, v2.start, v2.end), (2, 40, 45));
+        assert_eq!(v2.all[v2.start], hit_ids[40]);
+        assert_eq!(p.inline_query_metrics(query_id, cx).unwrap().result_count, 5);
+        assert_eq!(p.session.read(cx).ws.tree.node(query_id).text, "{{query #paged}}");
+    });
+
+    // Trashing 10 items shrinks total to 35 (2 pages) -> clamps page 2 down to page 1 (20..35).
+    session.update(cx, |s, cx| {
+        for &hid in &hit_ids[35..] {
+            s.ws.tree.trash(hid);
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let v_clamped = p.eval_inline_query_page(query_id, "#paged", cx);
+        assert_eq!((v_clamped.page, v_clamped.page_count, v_clamped.start, v_clamped.end), (1, 2, 20, 35));
+        assert_eq!(p.inline_query_metrics(query_id, cx).unwrap().result_count, 15);
+    });
+}

@@ -17,6 +17,7 @@ Homebrew cask follows the newest version, including candidates.
   - Double-clicking, pressing `Enter`/`F2`/`⌘⌥K` on a selected link, or right-clicking any capsule (in display or edit mode) opens an anchored **display-name editor** (with one-click reset to target title, open, and unlink actions) or a **capsule context menu** across links, `#tags`, `@mentions`, dates, and inline code.
   - Hovering an internal link capsule now shows its preview card while editing as well as in display mode.
 - **Chinese `【【` / `【【】` reference trigger**: typing `【【` (or `【【】`, `[【`, `【[`) in Chinese input methods now automatically normalizes to `[[` and consumes auto-paired closing brackets when confirming a link.
+- **In-place `{{query …}}` pagination**: embedded query blocks with more than 20 matches now show the exact match count and let you flip pages inline (`‹ Prev` / `Next ›`) alongside **Show all matches →**.
 
 ### Changed
 

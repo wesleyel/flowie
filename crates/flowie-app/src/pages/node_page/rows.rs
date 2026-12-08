@@ -69,6 +69,14 @@ pub(super) struct InlineQueryMetrics {
     pub has_more: bool,
 }
 
+pub(super) struct InlineQueryPageView {
+    pub all: Rc<Vec<NodeId>>,
+    pub page: usize,
+    pub page_count: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
 struct DragPreview {
     label: SharedString,
     theme: Theme,
@@ -204,11 +212,34 @@ impl NodePage {
         all_matches
     }
 
+    #[cfg(test)]
     pub(super) fn eval_inline_query(&self, id: NodeId, expr: &str, cx: &App) -> (Rc<[NodeId]>, bool) {
-        let all = self.eval_inline_query_all(id, expr, cx);
-        let has_more = all.len() > INLINE_QUERY_LIMIT;
-        let shown: Rc<[NodeId]> = Rc::from(&all[..all.len().min(INLINE_QUERY_LIMIT)]);
+        let view = self.eval_inline_query_page(id, expr, cx);
+        let has_more = view.all.len() > INLINE_QUERY_LIMIT;
+        let shown: Rc<[NodeId]> = Rc::from(&view.all[view.start..view.end]);
         (shown, has_more)
+    }
+
+    pub(super) fn eval_inline_query_page(&self, id: NodeId, expr: &str, cx: &App) -> InlineQueryPageView {
+        let all = self.eval_inline_query_all(id, expr, cx);
+        let total = all.len();
+        let page_count = total.div_ceil(INLINE_QUERY_LIMIT).max(1);
+        let page = self.inline_query_pages.get(&id).copied().unwrap_or(0).min(page_count - 1);
+        let start = page * INLINE_QUERY_LIMIT;
+        let end = (start + INLINE_QUERY_LIMIT).min(total);
+        InlineQueryPageView { all, page, page_count, start, end }
+    }
+
+    pub(super) fn set_inline_query_page(&mut self, id: NodeId, page: usize, cx: &mut Context<Self>) {
+        if page == 0 {
+            self.inline_query_pages.remove(&id);
+        } else {
+            self.inline_query_pages.insert(id, page);
+        }
+        let src = self.session.read(cx).ws.tree.source(id);
+        self.heights.invalidate_row(src);
+        self.heights.invalidate_row(id);
+        cx.notify();
     }
 
     pub(super) fn inline_query_metrics(&self, id: NodeId, cx: &App) -> Option<InlineQueryMetrics> {
@@ -229,8 +260,10 @@ impl NodePage {
         if editing_text || collapsed || expr.is_empty() {
             return Some(InlineQueryMetrics { expanded: false, result_count: 0, has_more: false });
         }
-        let (matches, has_more) = self.eval_inline_query(id, &expr, cx);
-        Some(InlineQueryMetrics { expanded: true, result_count: matches.len(), has_more })
+        let view = self.eval_inline_query_page(id, &expr, cx);
+        let shown_count = view.end - view.start;
+        let has_footer = view.all.len() > INLINE_QUERY_LIMIT;
+        Some(InlineQueryMetrics { expanded: true, result_count: shown_count, has_more: has_footer })
     }
 
     pub(super) fn inline_query_extra_height(m: InlineQueryMetrics, note_line_h: f32) -> f32 {
@@ -323,16 +356,12 @@ impl NodePage {
             .into_any_element()
     }
 
-    fn render_inline_query_results(
-        &self,
-        id: NodeId,
-        expr: &str,
-        matches: &[NodeId],
-        has_more: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_inline_query_results(&self, id: NodeId, expr: &str, view: &InlineQueryPageView, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let res_line_h = self.config.read(cx).config().line_spacing.scale_line_h(theme.content.note.line_height);
+        let matches = &view.all[view.start..view.end];
+        let total = view.all.len();
+        let has_footer = total > INLINE_QUERY_LIMIT;
         let rows: Vec<AnyElement> = if matches.is_empty() {
             vec![div()
                 .py(px(2.))
@@ -436,11 +465,53 @@ impl NodePage {
                 .collect()
         };
 
-        let more_btn = has_more.then(|| {
+        let more_btn = has_footer.then(|| {
             let expr_owned = expr.to_string();
-            div()
+            let cur_page = view.page;
+            let has_prev = cur_page > 0;
+            let has_next = cur_page + 1 < view.page_count;
+            let range_label = t!("outline.query_page_range", start = view.start + 1, end = view.end, total = total);
+
+            let prev_btn = div()
+                .id(("query-prev", id.as_usize()))
+                .px(px(4.))
+                .rounded_sm()
+                .text_size(theme.font_size.xs)
+                .line_height(px(res_line_h))
+                .when(has_prev, |d| {
+                    d.cursor_pointer()
+                        .text_color(theme.colors.link)
+                        .hover(|s| s.bg(theme.colors.hover))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_inline_query_page(id, cur_page.saturating_sub(1), cx);
+                        }))
+                })
+                .when(!has_prev, |d| d.text_color(theme.colors.faint))
+                .child(t!("outline.query_prev"));
+
+            let next_btn = div()
+                .id(("query-next", id.as_usize()))
+                .px(px(4.))
+                .rounded_sm()
+                .text_size(theme.font_size.xs)
+                .line_height(px(res_line_h))
+                .when(has_next, |d| {
+                    d.cursor_pointer()
+                        .text_color(theme.colors.link)
+                        .hover(|s| s.bg(theme.colors.hover))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_inline_query_page(id, cur_page + 1, cx);
+                        }))
+                })
+                .when(!has_next, |d| d.text_color(theme.colors.faint))
+                .child(t!("outline.query_next"));
+
+            let show_all_btn = div()
                 .id(("query-more", id.as_usize()))
-                .py(px(2.))
                 .px(px(4.))
                 .rounded_sm()
                 .cursor_pointer()
@@ -453,7 +524,18 @@ impl NodePage {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.search_for(&expr_owned, window, cx);
-                }))
+                }));
+
+            div()
+                .py(px(2.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(prev_btn)
+                .child(div().text_size(theme.font_size.xs).line_height(px(res_line_h)).text_color(theme.colors.muted).child(range_label))
+                .child(next_btn)
+                .child(div().text_size(theme.font_size.xs).line_height(px(res_line_h)).text_color(theme.colors.faint).child("·"))
+                .child(show_all_btn)
         });
 
         div()
@@ -676,10 +758,10 @@ impl NodePage {
         let hide_empty_caption = has_picture && inline_query.is_none() && text_len == 0 && !editing_text;
         let (text_el, query_results_el) = if let (Some(expr), false) = (inline_query.as_deref(), editing_text) {
             if !collapsed && !expr.is_empty() {
-                let (matches, has_more) = self.eval_inline_query(id, expr, cx);
-                let count = if has_more { format!("{INLINE_QUERY_LIMIT}+") } else { matches.len().to_string() };
+                let view = self.eval_inline_query_page(id, expr, cx);
+                let count = view.all.len().to_string();
                 let chip = self.render_inline_query_chip(id, expr, text_len, line_h, Some(count), cx);
-                let results = self.render_inline_query_results(id, expr, &matches, has_more, cx);
+                let results = self.render_inline_query_results(id, expr, &view, cx);
                 (Some(chip), Some(results))
             } else {
                 let chip = self.render_inline_query_chip(id, expr, text_len, line_h, None, cx);

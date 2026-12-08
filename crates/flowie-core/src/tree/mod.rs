@@ -161,6 +161,8 @@ struct Index {
     mirrors: NodeIdMap<BTreeSet<NodeId>>,
     /// Starred nodes in starred-list order: (star key, id).
     stars: BTreeSet<(String, NodeId)>,
+    /// Source nodes (`mirror == ROOT`) whose `text` parses as `{{query …}}`.
+    inline_queries: NodeIdSet,
 }
 
 impl treeloom::topology::TopologyNode<NodeId> for Node {
@@ -410,7 +412,38 @@ impl Tree {
         }
         if node.mirror != ROOT {
             edit(&mut self.index.mirrors, node.mirror);
+        } else if node.text.contains("{{") && crate::markup::parse_inline_query(&node.text).is_some() {
+            if add {
+                self.index.inline_queries.insert(node.id);
+            } else {
+                self.index.inline_queries.remove(&node.id);
+            }
         }
+    }
+
+    /// True when at least one record in the outline has `{{query …}}` text.
+    #[inline]
+    pub fn has_inline_queries(&self) -> bool {
+        !self.index.inline_queries.is_empty()
+    }
+
+    /// Reachable source node IDs whose `text` parses as `{{query …}}`.
+    pub fn inline_query_sources(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let has_hidden = !self.index.hidden.is_empty();
+        self.index.inline_queries.iter().copied().filter(move |id| !has_hidden || !self.index.hidden.contains(id))
+    }
+
+    /// Whether `id` (including mirrors or virtual rows) is an active inline query row.
+    #[inline]
+    pub fn is_inline_query(&self, id: NodeId) -> bool {
+        if self.index.inline_queries.is_empty() {
+            return false;
+        }
+        let Some(node) = self.get(id) else { return false };
+        if node.kind == BlockKind::Code {
+            return false;
+        }
+        self.index.inline_queries.contains(&self.source(id))
     }
 
     /// Re-index after `before` became `after` (skips the parse when the

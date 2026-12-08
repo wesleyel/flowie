@@ -6,18 +6,22 @@
 //! mutates `node.collapsed`, undo history, or sync state.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
-use flowie_core::{NodeId, Tree, ROOT};
-use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, ScrollHandle, SharedString, Window};
+use flowie_core::{NodeId, NodeIdSet, Tree, ROOT};
+use gpui::{
+    div, prelude::*, px, uniform_list, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, UniformListScrollHandle,
+    Window,
+};
 
-use crate::components::{NavSection, ScrollArea};
+use crate::components::ScrollArea;
 use crate::config::{clamp_sidebar_width, AppConfig, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
 use crate::i18n::t;
 use crate::pages::PageRoute;
 use crate::services::session::DocumentSession;
 use crate::shell::page_host::PageHost;
 use crate::ui::icons::icon;
-use crate::ui::styled::{h_flex, v_flex};
+use crate::ui::styled::h_flex;
 use crate::ui::theme::{ActiveTheme, Theme};
 
 const MAX_VISUAL_DEPTH: usize = 10;
@@ -30,6 +34,29 @@ pub struct SidebarRow {
     pub has_qualifying_children: bool,
     pub expanded: bool,
     pub starred: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarSection {
+    Starred,
+    Outline,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SidebarItem {
+    SectionHeader(SidebarSection),
+    Starred(NodeId),
+    Home,
+    Outline(SidebarRow),
+}
+
+struct SidebarCache {
+    tree_id: u64,
+    structure_rev: u64,
+    content_rev: u64,
+    expanded_gen: u64,
+    starred_set: NodeIdSet,
+    items: Rc<Vec<SidebarItem>>,
 }
 
 /// Whether `id` qualifies to appear in the Outline sidebar:
@@ -87,9 +114,11 @@ struct ResizeDrag {
 /// Persistent UI state for the outline sidebar owned by `PageHost`.
 pub struct OutlineSidebar {
     expanded: HashSet<NodeId>,
-    scroll: ScrollHandle,
+    expanded_gen: u64,
+    scroll: UniformListScrollHandle,
     resize_drag: Option<ResizeDrag>,
     last_revealed_zoom: NodeId,
+    cache: Option<SidebarCache>,
 }
 
 impl Default for OutlineSidebar {
@@ -100,7 +129,14 @@ impl Default for OutlineSidebar {
 
 impl OutlineSidebar {
     pub fn new() -> Self {
-        Self { expanded: HashSet::new(), scroll: ScrollHandle::new(), resize_drag: None, last_revealed_zoom: ROOT }
+        Self {
+            expanded: HashSet::new(),
+            expanded_gen: 0,
+            scroll: UniformListScrollHandle::new(),
+            resize_drag: None,
+            last_revealed_zoom: ROOT,
+            cache: None,
+        }
     }
 
     pub fn is_expanded(&self, id: NodeId) -> bool {
@@ -111,6 +147,7 @@ impl OutlineSidebar {
         if !self.expanded.remove(&id) {
             self.expanded.insert(id);
         }
+        self.expanded_gen = self.expanded_gen.wrapping_add(1);
     }
 
     /// Auto-expand ancestors of `zoom` in local state so navigating to a deep page reveals it.
@@ -119,8 +156,14 @@ impl OutlineSidebar {
         if zoom == ROOT || !tree.contains(zoom) {
             return;
         }
+        let mut changed = false;
         for anc in tree.ancestors(zoom) {
-            self.expanded.insert(anc);
+            if self.expanded.insert(anc) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.expanded_gen = self.expanded_gen.wrapping_add(1);
         }
     }
 
@@ -131,8 +174,55 @@ impl OutlineSidebar {
     }
 
     pub fn clear_expanded(&mut self) {
-        self.expanded.clear();
+        if !self.expanded.is_empty() {
+            self.expanded.clear();
+            self.expanded_gen = self.expanded_gen.wrapping_add(1);
+        }
         self.last_revealed_zoom = ROOT;
+        self.cache = None;
+    }
+
+    fn ensure_items(&mut self, tree: &Tree, zoom: NodeId) -> Rc<Vec<SidebarItem>> {
+        self.sync_revealed_zoom(tree, zoom);
+        let tree_id = tree.instance_id();
+        let structure_rev = tree.structure_rev();
+        let content_rev = tree.content_rev();
+        let expanded_gen = self.expanded_gen;
+
+        if let Some(cache) = &mut self.cache {
+            if cache.tree_id == tree_id && cache.structure_rev == structure_rev && cache.expanded_gen == expanded_gen {
+                if cache.content_rev == content_rev {
+                    return Rc::clone(&cache.items);
+                }
+                if let Some(mut changed) = tree.recent_records_since(cache.content_rev) {
+                    let stars_unchanged = changed.all(|id| {
+                        let now_starred = tree.contains(id) && tree.is_starred(id);
+                        now_starred == cache.starred_set.contains(&id)
+                    });
+                    if stars_unchanged {
+                        cache.content_rev = content_rev;
+                        return Rc::clone(&cache.items);
+                    }
+                }
+            }
+        }
+
+        let starred: Vec<NodeId> = tree.starred().collect();
+        let starred_set: NodeIdSet = starred.iter().copied().collect();
+        let outline = visible_outline_rows(tree, &self.expanded);
+
+        let mut items = Vec::with_capacity(starred.len() + outline.len() + 3);
+        if !starred.is_empty() {
+            items.push(SidebarItem::SectionHeader(SidebarSection::Starred));
+            items.extend(starred.into_iter().map(SidebarItem::Starred));
+        }
+        items.push(SidebarItem::SectionHeader(SidebarSection::Outline));
+        items.push(SidebarItem::Home);
+        items.extend(outline.into_iter().map(SidebarItem::Outline));
+
+        let rc = Rc::new(items);
+        self.cache = Some(SidebarCache { tree_id, structure_rev, content_rev, expanded_gen, starred_set, items: Rc::clone(&rc) });
+        rc
     }
 
     pub fn is_resizing(&self) -> bool {
@@ -179,48 +269,66 @@ impl OutlineSidebar {
         let k = theme.ui_scale;
         let win_w = f32::from(window.viewport_size().width);
         let width_px = self.current_width(config.read(cx).config(), k, win_w);
-        let (starred_items, outline_items) = {
-            let session = session.read(cx);
-            let tree = &session.ws.tree;
-            self.sync_revealed_zoom(tree, zoom);
-            let starred: Vec<(NodeId, String)> = tree.starred().map(|id| (id, session.node_label(id))).collect();
-            let outline: Vec<(SidebarRow, String)> =
-                visible_outline_rows(tree, &self.expanded).into_iter().map(|row| (row.clone(), session.node_label(row.id))).collect();
-            (starred, outline)
+        let items = {
+            let sess = session.read(cx);
+            self.ensure_items(&sess.ws.tree, zoom)
         };
 
-        let mut content: Vec<AnyElement> = Vec::new();
-        let has_starred = !starred_items.is_empty();
+        let item_count = items.len();
+        let session_handle = session.clone();
+        let host_entity = cx.entity();
+        let item_h = theme.control.large + px(2. * k);
 
-        if has_starred {
-            content.push(NavSection::new(t!("sidebar.starred")).pt(px(4. * k)).into_any_element());
-            for (ix, (id, label)) in starred_items.into_iter().enumerate() {
-                let active = zoom == id;
-                content.push(render_starred_row(ix, id, label, active, theme, cx));
-            }
-        }
+        let scroll_list = uniform_list("outline-sidebar-list", item_count, move |range, _window, cx| {
+            let labels: Vec<String> = {
+                let sess = session_handle.read(cx);
+                range
+                    .clone()
+                    .map(|ix| match &items[ix] {
+                        SidebarItem::Starred(id) => sess.node_label(*id),
+                        SidebarItem::Outline(row) => sess.node_label(row.id),
+                        SidebarItem::SectionHeader(_) | SidebarItem::Home => String::new(),
+                    })
+                    .collect()
+            };
+            host_entity.update(cx, |_host, cx| {
+                range
+                    .zip(labels)
+                    .map(|(ix, label)| {
+                        let inner = match &items[ix] {
+                            SidebarItem::SectionHeader(sec) => {
+                                let title = match sec {
+                                    SidebarSection::Starred => t!("sidebar.starred"),
+                                    SidebarSection::Outline => t!("sidebar.outline"),
+                                };
+                                div()
+                                    .h(theme.control.large)
+                                    .px(px(8. * k))
+                                    .pb(px(3. * k))
+                                    .flex()
+                                    .items_end()
+                                    .text_size(theme.font_size.caption)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.colors.muted)
+                                    .child(title)
+                                    .into_any_element()
+                            }
+                            SidebarItem::Starred(id) => render_starred_row(ix, *id, label, zoom == *id, theme, cx),
+                            SidebarItem::Home => render_home_row(zoom == ROOT, theme, cx),
+                            SidebarItem::Outline(row) => render_outline_row(ix, row.clone(), label, zoom == row.id, theme, cx),
+                        };
+                        div().w_full().h(item_h).py(px(1. * k)).child(inner).into_any_element()
+                    })
+                    .collect::<Vec<AnyElement>>()
+            })
+        })
+        .absolute()
+        .inset_0()
+        .px(px(8. * k))
+        .py(px(8. * k))
+        .track_scroll(&self.scroll);
 
-        let outline_header = NavSection::new(t!("sidebar.outline"));
-        let outline_header = if has_starred { outline_header } else { outline_header.pt(px(4. * k)) };
-        content.push(outline_header.into_any_element());
-
-        // Pinned Home row
-        content.push(render_home_row(zoom == ROOT, theme, cx));
-
-        for (ix, (row, label)) in outline_items.into_iter().enumerate() {
-            let active = zoom == row.id;
-            content.push(render_outline_row(ix, row, label, active, theme, cx));
-        }
-
-        let scroll_list = div()
-            .id("outline-sidebar-list")
-            .absolute()
-            .inset_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .px(px(8. * k))
-            .py(px(8. * k))
-            .child(v_flex().gap(px(2. * k)).children(content));
+        let base_scroll = self.scroll.0.borrow().base_handle.clone();
 
         div()
             .id("outline-sidebar")
@@ -236,7 +344,7 @@ impl OutlineSidebar {
             .font_family(theme.fonts.ui)
             .text_size(theme.font_size.body)
             .text_color(theme.colors.text)
-            .child(ScrollArea::new("outline-sidebar-bar", &self.scroll, scroll_list).flex_1().min_h_0())
+            .child(ScrollArea::new("outline-sidebar-bar", &base_scroll, scroll_list).flex_1().min_h_0())
             .into_any_element()
     }
 
@@ -461,5 +569,28 @@ mod tests {
         expanded.insert(mirror);
         let rows = visible_outline_rows(&tree, &expanded);
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![src, mirror, sub]);
+    }
+
+    #[test]
+    fn sidebar_cache_reuses_items_across_typing_and_invalidates_on_star_or_structure() {
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "Project A");
+        let _child = tree.create_at(a, 0, "Task 1");
+        let b = tree.create_at(ROOT, 1, "Leaf B");
+
+        let mut sidebar = OutlineSidebar::new();
+        let first = sidebar.ensure_items(&tree, ROOT);
+        assert_eq!(first.len(), 3); // Outline header + Home + Project A
+
+        // Typing into a node changes content_rev without changing star membership -> reuses Rc.
+        tree.set_text(a, "Project A renamed");
+        let second = sidebar.ensure_items(&tree, ROOT);
+        assert!(Rc::ptr_eq(&first, &second));
+
+        // Starring Leaf B changes star membership -> rebuilds cache with Starred section + Leaf B.
+        tree.set_star(b, "Leaf B".into());
+        let third = sidebar.ensure_items(&tree, ROOT);
+        assert!(!Rc::ptr_eq(&second, &third));
+        assert_eq!(third.len(), 6); // Starred header + Leaf B + Outline header + Home + Project A + Leaf B
     }
 }

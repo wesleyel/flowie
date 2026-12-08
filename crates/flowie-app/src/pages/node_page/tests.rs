@@ -2395,6 +2395,32 @@ fn inline_query_caches_across_renders_folds_and_unrelated_typing(cx: &mut TestAp
     let scans_after_edit = page.read_with(cx, |p, _| p.inline_query_cache.borrow().full_scans);
     assert_eq!(scans_after_edit, 2, "folding and unrelated typing must reuse cached queries");
 
+    // Creating a blank bullet (`Enter` / `structure_rev` bump) and deleting an unrelated leaf must ALSO reuse cached queries!
+    let temp_leaf = session.update(cx, |s, cx| {
+        let leaf = s.ws.tree.create_at(dashboard, 4, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        leaf
+    });
+    cx.run_until_parked();
+    let scans_after_create = page.read_with(cx, |p, cx| {
+        let _ = p.eval_inline_query(q_work, "#work", cx);
+        let _ = p.eval_inline_query(q_todos, "is:todo is:open", cx);
+        p.inline_query_cache.borrow().full_scans
+    });
+    assert_eq!(scans_after_create, 2, "creating an empty bullet must not trigger full inline query scans");
+
+    session.update(cx, |s, cx| {
+        s.ws.tree.trash(temp_leaf);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    let scans_after_trash = page.read_with(cx, |p, cx| {
+        let _ = p.eval_inline_query(q_work, "#work", cx);
+        let _ = p.eval_inline_query(q_todos, "is:todo is:open", cx);
+        p.inline_query_cache.borrow().full_scans
+    });
+    assert_eq!(scans_after_trash, 2, "trashing an unrelated leaf must not trigger full inline query scans");
+
     // Appending `#work` matches `q_work` without invalidating `q_todos`.
     page.update_in(cx, |p, _, cx| {
         let caret = p.edit.as_ref().unwrap().caret();

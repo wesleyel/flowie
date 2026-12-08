@@ -350,12 +350,7 @@ impl NodePage {
                 0.
             } else {
                 let check_query = fast_per_row || (has_cached && self.heights.rows.contains_key(&d.row.id));
-                let maybe_query = check_query && {
-                    let s = self.session.read(cx);
-                    s.ws.tree
-                        .get(d.row.id)
-                        .is_some_and(|n| n.kind != BlockKind::Code && s.ws.tree.node(s.ws.tree.source(d.row.id)).text.contains("{{"))
-                };
+                let maybe_query = check_query && self.session.read(cx).ws.tree.is_inline_query(d.row.id);
                 if maybe_query {
                     if let Some((key, _)) = self.row_key(d.row.id, d.row.depth, cx) {
                         if let Some(cached) = self.heights.rows.get(&d.row.id).filter(|c| c.key == key) {
@@ -734,15 +729,21 @@ impl NodePage {
             hits.extend(
                 self.virtual_rows.iter().filter(|&&id| sources.contains(&tree.source(id))).filter_map(|&id| self.display_index(id)),
             );
-            for (ix, d) in self.display.iter().enumerate() {
-                if !d.leaving
-                    && tree.get(d.row.id).is_some_and(|n| {
-                        n.kind != BlockKind::Code
-                            && tree.node(tree.source(d.row.id)).text.contains("{{")
-                            && markup::parse_inline_query(&tree.node(tree.source(d.row.id)).text).is_some()
-                    })
-                {
-                    hits.push(ix);
+            if tree.has_inline_queries() {
+                for qid in tree.inline_query_sources() {
+                    if tree.node(qid).kind != BlockKind::Code {
+                        hits.extend(self.display_index(qid));
+                    }
+                    for m in tree.mirrors_of(qid) {
+                        if tree.node(m).kind != BlockKind::Code {
+                            hits.extend(self.display_index(m));
+                        }
+                    }
+                    for &vid in &self.virtual_rows {
+                        if tree.source(vid) == qid && tree.node(vid).kind != BlockKind::Code {
+                            hits.extend(self.display_index(vid));
+                        }
+                    }
                 }
             }
         }

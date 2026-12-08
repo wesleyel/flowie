@@ -8,12 +8,7 @@ use crate::ui::anim::{self, Channel};
 use super::{BlockSel, Edit, NodePage, Target};
 
 fn is_inline_query_node(tree: &flowie_core::Tree, id: NodeId) -> bool {
-    let Some(node) = tree.get(id) else { return false };
-    if node.kind == BlockKind::Code {
-        return false;
-    }
-    let src = tree.node(tree.source(id));
-    markup::parse_inline_query(&src.text).is_some()
+    tree.is_inline_query(id)
 }
 
 impl NodePage {

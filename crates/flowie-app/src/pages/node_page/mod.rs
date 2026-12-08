@@ -434,10 +434,7 @@ impl NodePage {
         let Some(Target::Text(id)) = target else { return };
         let src = {
             let s = self.session.read(cx);
-            let Some(n) = s.ws.tree.get(id) else { return };
-            let src = s.ws.tree.source(id);
-            (n.kind != flowie_core::BlockKind::Code && flowie_core::markup::parse_inline_query(&s.ws.tree.node(src).text).is_some())
-                .then_some(src)
+            s.ws.tree.is_inline_query(id).then(|| s.ws.tree.source(id))
         };
         if let Some(src) = src {
             self.heights.invalidate_row(src);

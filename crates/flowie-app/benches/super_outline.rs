@@ -12,6 +12,7 @@
 //! 10. Virtualized outline sidebar (`PageHost` + `OutlineSidebar`) with ~19k qualifying articles
 //! 11. Deep-outline locate, zoom-in, and zoom-origin viewport restoration near row ~240k
 //! 12. Multi-line `aligned` LaTeX display math render, live preview, and tolerant repair
+//! 13. Post-bulk-expand drag-move hit-testing, drop-indicator render, and `perform_drop` near row ~247k
 //!
 //! Run in release mode:
 //! ```text
@@ -30,7 +31,7 @@ use flowie_app::commands::keymap::KeymapEngine;
 use flowie_app::commands::{builtin::register_builtins, install_commands, CommandRegistry};
 use flowie_app::config::{AppConfig, ConfigStore};
 use flowie_app::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
-use flowie_app::pages::node_page::{Edit, NodePage, Target};
+use flowie_app::pages::node_page::{Edit, NodePage, Target, HEAD};
 use flowie_app::pages::{Page, PageRoute};
 use flowie_app::services::file_service::FileService;
 use flowie_app::services::session::DocumentSession;
@@ -642,6 +643,93 @@ fn main() {
         p.set_edit_only(Some(Edit::new(Target::Text(math_node), 0)), cx);
         p.delete_node(cx);
     });
+    draw_frame(&mut cx);
+
+    // 11b. Drag-move hit-testing & drop reorder right after bulk expand near row ~247k.
+    page.update(&mut cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(wiki_id), 0)), cx);
+        p.set_fold(true, cx);
+        p.anims.clear();
+    });
+    draw_frame(&mut cx);
+    page.update(&mut cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(wiki_id), 0)), cx);
+        p.set_fold(false, cx);
+        p.anims.clear();
+        p.list.scroll_to_end();
+        cx.notify();
+    });
+    // Draw a single frame so `DisplayPos` stays unindexed with a 247k `hint_range` and off-screen
+    // row heights remain mid-refinement during drag hit-testing.
+    cx.update_window(window, |_, window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    })
+    .unwrap();
+
+    let ((over_id, over_bounds), (dragged_id, dragged_bounds)) = page.read_with(&cx, |p, _| {
+        let row_end = p.display.len() + HEAD;
+        let mut ix = p.list.logical_scroll_top().item_ix.max(HEAD);
+        let mut mounted = Vec::new();
+        while ix < row_end {
+            let Some(bounds) = p.list.bounds_for_item(ix) else { break };
+            let dr = &p.display[ix - HEAD];
+            if !dr.leaving {
+                mounted.push((dr.row.id, bounds));
+            }
+            ix += 1;
+        }
+        assert!(mounted.len() >= 2, "expected at least two mounted trailing rows");
+        (mounted[mounted.len() - 2], mounted[mounted.len() - 1])
+    });
+    let drag_parent = session.read_with(&cx, |s, _| s.ws.tree.parent(dragged_id));
+    let orig_drag_siblings = session.read_with(&cx, |s, _| s.ws.tree.children(drag_parent).to_vec());
+
+    r.step("drag-move 20 pointer events after bulk expand near row ~247k (hit-test)", || {
+        page.update(&mut cx, |p, cx| {
+            for step in 0..20usize {
+                if step == 6 {
+                    let over_footer = gpui::point(over_bounds.left() + px(64.), dragged_bounds.bottom() + px(24.));
+                    p.clear_drop_outside_rows(over_footer, cx);
+                    assert!(p.drop.is_none(), "footer hover must clear drop target");
+                } else if step == 13 {
+                    let outside = gpui::point(px(-10.), over_bounds.center().y);
+                    p.clear_drop_outside_rows(outside, cx);
+                    assert!(p.drop.is_none(), "outside-viewport pointer must clear drop target");
+                } else {
+                    let upper_half = step == 19 || step % 2 == 0;
+                    let x = over_bounds.left() + px(72.0 + (step % 4) as f32 * 22.0);
+                    let y = if upper_half { over_bounds.top() + px(3.) } else { over_bounds.bottom() - px(3.) };
+                    let pos = gpui::point(x, y);
+                    p.update_drop(over_id, over_bounds, pos, dragged_id, cx);
+                    p.clear_drop_outside_rows(pos, cx);
+                    assert!(p.drop.is_some(), "visible row hover must resolve drop target");
+                }
+            }
+        });
+    });
+    r.step("drag-move drop indicator frame render near row ~247k (mid-refinement)", || {
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        })
+        .unwrap();
+    });
+    r.step("drag perform_drop reorder near row ~247k + render", || {
+        page.update(&mut cx, |p, cx| p.perform_drop(dragged_id, cx));
+        draw_frame(&mut cx);
+    });
+    assert_ne!(
+        session.read_with(&cx, |s, _| s.ws.tree.children(drag_parent).to_vec()),
+        orig_drag_siblings,
+        "perform_drop must reorder dragged bullet above sibling"
+    );
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |p, cx| p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap());
+    })
+    .unwrap();
+    assert_eq!(session.read_with(&cx, |s, _| s.ws.tree.children(drag_parent).to_vec()), orig_drag_siblings);
+    page.update(&mut cx, |p, cx| p.scroll_to_top(cx));
     draw_frame(&mut cx);
 
     // 12. Virtualized Outline Sidebar (`PageHost` + `OutlineSidebar`) with ~19k qualifying articles.

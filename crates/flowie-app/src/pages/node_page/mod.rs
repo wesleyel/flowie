@@ -441,7 +441,6 @@ impl NodePage {
 
     /// Session queried read-only for cross-outline autocomplete (`[[`, `#`, `@`, `/templates`)
     /// and internal-link hover previews.
-    #[allow(dead_code)] // Hook for upcoming compact-capture completion and link-preview callers.
     pub(super) fn lookup_session(&self) -> &Entity<DocumentSession> {
         self.reference_session.as_ref().unwrap_or(&self.session)
     }

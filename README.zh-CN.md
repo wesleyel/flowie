@@ -34,7 +34,7 @@ Flowie 把嵌套大纲、双向链接、实时 LaTeX 公式、条件搜索和 AI
 无需账号、没有托管云服务、没有统计追踪；需要多设备同步时，只需一个 Docker 容器即可自建 `flowie-server`。
 
 <p align="center">
-  <img src="https://media.flowie.org/demo.gif" width="860" alt="Flowie 演示：多级大纲、原位 LaTeX 公式、矢量图表、悬停预览与反向链接、多条件筛选、快捷跳转及浅色/护眼/深色主题">
+  <img src="https://media.flowie.org/demo.gif" width="860" alt="Flowie 演示：大纲侧栏、多级大纲、实时 LaTeX 公式与语法错误诊断、矢量图表、悬停预览与反向链接、内嵌动态查询、多条件筛选、命令面板与快捷跳转及浅色/护眼/深色主题">
 </p>
 
 ## 为什么选择 Flowie

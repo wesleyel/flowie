@@ -34,7 +34,7 @@ Flowie brings nested outlining, bidirectional links, live LaTeX math, fast searc
 It requires no account, no hosted cloud, and no tracking — and when you want multi-device sync, you can self-host `flowie-server` with a single Docker container.
 
 <p align="center">
-  <img src="https://media.flowie.org/demo.gif" width="860" alt="Flowie showcase: infinite nested outline, live LaTeX math, SVG charts, bidirectional links with hover previews and backlinks, structured search, Quick Jump, and built-in light, eye-care, and dark themes">
+  <img src="https://media.flowie.org/demo.gif" width="860" alt="Flowie showcase: outline sidebar, infinite nested outline, live LaTeX math with inline error diagnostics, SVG charts, bidirectional links with hover previews and backlinks, embedded queries, structured search, Command Palette and Quick Jump, and built-in light, eye-care, and dark themes">
 </p>
 
 ## Why Flowie

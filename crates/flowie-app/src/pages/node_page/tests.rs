@@ -2919,3 +2919,652 @@ fn template_custom_name_abbr_slash_trigger_and_is_template_search_work(cx: &mut 
         assert!(inserted.ends_with("\n\\end{aligned}$$"));
     });
 }
+
+#[gpui::test]
+fn async_inline_link_completion_scans_incrementally_keeps_cache_and_finishes_on_confirm(cx: &mut TestAppContext) {
+    let mut tree = crate::search_work::large_test_tree();
+    let draft = tree.create_at(ROOT, 0, "");
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(draft), 0, window, cx);
+        p.replace_edit_text(0..0, "[", false, cx);
+        p.replace_edit_text(1..1, "[", false, cx);
+        assert!(p.inline.is_some());
+        assert!(p.inline_link_search.is_some(), "large outline [[ must scan asynchronously");
+    });
+    cx.run_until_parked();
+
+    let initial_entries = page.read_with(cx, |p, cx| {
+        assert!(p.inline_link_search.is_none());
+        p.inline_entries(cx)
+    });
+    assert!(!initial_entries.is_empty());
+
+    // Typing a query keeps prior cached entries visible until the new async scan completes.
+    page.update_in(cx, |p, _, cx| {
+        p.replace_edit_text(2..2, "item 4096", false, cx);
+        assert!(p.inline_link_search.is_some());
+        assert_eq!(p.inline_entries(cx).len(), initial_entries.len(), "previous entries stay visible while scanning");
+    });
+    cx.run_until_parked();
+
+    page.read_with(cx, |p, cx| {
+        let entries = p.inline_entries(cx);
+        assert!(entries.iter().any(|e| matches!(e.exec, super::inline::InlineExec::LinkNode(id) if id == NodeId(4096))));
+        let has_new_page = entries.iter().any(|e| matches!(e.exec, super::inline::InlineExec::LinkNewPage(_)));
+        assert!(!has_new_page, "exact plain-label match must suppress New Page without building FindIndex");
+    });
+
+    // Confirming while a new query scan is still in flight finishes the tail synchronously on the spot.
+    let before_roots = session.read_with(cx, |s, _| s.ws.tree.children(ROOT).len());
+    page.update_in(cx, |p, window, cx| {
+        let end = p.edit_text(cx).len();
+        p.replace_edit_text(end..end, " fresh", false, cx);
+        assert!(p.inline_link_search.is_some());
+        assert!(p.inline_confirm(None, window, cx));
+        assert!(p.inline.is_none());
+        assert!(p.inline_link_search.is_none());
+    });
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.children(ROOT).len(), before_roots + 1);
+        let new_page = *s.ws.tree.children(ROOT).last().unwrap();
+        assert_eq!(s.ws.tree.node(new_page).text, "item 4096 fresh");
+        assert_eq!(s.ws.tree.node(draft).text, format!("[item 4096 fresh](flowie:{new_page})"));
+    });
+}
+
+#[gpui::test]
+fn undo_fast_path_note_caret_virtual_id_and_none_caret_focus_preservation(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    // 1. Typing in a note -> undo uses fast path (rows_gen unchanged) and restores Target::Note caret.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.a, "initial");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    let gen_before = h.page.read_with(cx, |p, _| p.rows_gen);
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.start_edit(Target::Note(h.a), 7, window, cx);
+                p.replace_edit_text(7..7, " note", false, cx);
+            });
+        })
+        .unwrap();
+    h.command(cx, "edit.undo");
+    h.page.read_with(cx, |p, cx| {
+        assert_eq!(p.rows_gen, gen_before, "content-only undo must skip full row refresh");
+        assert_eq!(p.edit_target(), Some(Target::Note(h.a)));
+        assert_eq!(p.edit.as_ref().unwrap().caret(), 7);
+        assert_eq!(h.session.read(cx).ws.tree.node(h.a).note, "initial");
+    });
+
+    // 2. Undoing a step with `caret == None` preserves existing visible focus.
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(h.b), 3, window, cx);
+            });
+        })
+        .unwrap();
+    h.session.update(cx, |s, cx| {
+        let cap = s.ws.tree.create_at(ROOT, 1, "quick captured");
+        s.commit_structure(None, None, None, false, false, cx);
+        let _ = cap;
+    });
+    cx.run_until_parked();
+    h.command(cx, "edit.undo");
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.edit_target(), Some(Target::Text(h.b)), "None caret undo must keep visible focus");
+        assert_eq!(p.edit.as_ref().unwrap().caret(), 3);
+    });
+
+    // 3. Inside a zoomed mirror, undoing an edit recorded on the real child resolves to its virtual row ID,
+    //    and undoing an edit inside a collapsed parent clears the invisible caret instead of blind typing.
+    let (mirror, src_child, folded_parent, folded_child) = h.session.update(cx, |s, cx| {
+        let src = s.ws.tree.create_at(ROOT, 1, "Source");
+        let src_child = s.ws.tree.create_at(src, 0, "before");
+        let folded_parent = s.ws.tree.create_at(src, 1, "Folded");
+        let folded_child = s.ws.tree.create_at(folded_parent, 0, "hidden");
+        let mirror = s.ws.tree.create_mirror(src, ROOT, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (mirror, src_child, folded_parent, folded_child)
+    });
+    h.window.update(cx, |_, window, cx| h.page.update(cx, |p, cx| p.open_zoom(mirror, false, window, cx))).unwrap();
+    let v_child = h.page.read_with(cx, |p, cx| {
+        let tree = &h.session.read(cx).ws.tree;
+        p.rows.iter().find(|r| tree.resolve(r.id) == src_child).unwrap().id
+    });
+    assert!(v_child.is_virtual());
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(src_child, "after");
+        s.commit_structure(
+            Some(flowie_core::Caret::text(src_child, 6)),
+            Some(flowie_core::Caret::text(src_child, 5)),
+            None,
+            false,
+            false,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    h.command(cx, "edit.undo");
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.zoom, mirror, "must stay zoomed into the mirror");
+        assert_eq!(p.edit_target(), Some(Target::Text(v_child)), "real caret must resolve to visible virtual row");
+    });
+
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(folded_child, "hidden edit");
+        s.commit_structure(
+            Some(flowie_core::Caret::text(folded_child, 2)),
+            Some(flowie_core::Caret::text(folded_child, 11)),
+            None,
+            false,
+            false,
+            cx,
+        );
+        s.ws.tree.set_collapsed(folded_parent, true);
+        s.ws.tree.take_journal();
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    h.command(cx, "edit.undo");
+    h.page.read_with(cx, |p, _| {
+        assert!(p.edit.is_none(), "collapsed invisible caret must be cleared rather than allowing blind typing");
+    });
+}
+
+#[gpui::test]
+fn atomic_link_to_new_page_target_rename_sync_and_alias_editor_callbacks(cx: &mut TestAppContext) {
+    let cfg = AppConfig::default();
+    let host_plat = crate::platform::create_host();
+    cx.update(|cx| {
+        crate::platform::install_platform(host_plat.clone(), cx);
+        crate::commands::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+    let h = Harness::new(cx);
+    // 1. `[[FreshPage` confirm creates the page and inserts the link in ONE undo step.
+    let home_before = h.session.read_with(cx, |s, _| s.ws.tree.children(ROOT).len());
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(h.a), 0, window, cx);
+                p.replace_edit_text(0..0, "[[", false, cx);
+                p.replace_edit_text(2..2, "FreshPage", false, cx);
+                assert!(p.inline_confirm(None, window, cx));
+            });
+        })
+        .unwrap();
+    let created_page = h.session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.children(ROOT).len(), home_before + 1);
+        let p = *s.ws.tree.children(ROOT).last().unwrap();
+        assert_eq!(s.ws.tree.node(p).text, "FreshPage");
+        assert!(s.ws.tree.node(h.a).text.starts_with(&format!("[FreshPage](flowie:{p})")));
+        p
+    });
+    h.command(cx, "edit.undo");
+    h.session.read_with(cx, |s, _| {
+        assert!(!s.ws.tree.contains(created_page), "one undo must remove the newly created page");
+        assert!(s.ws.tree.node(h.a).text.starts_with("[[FreshPage"));
+    });
+    h.command(cx, "edit.redo");
+    h.session.read_with(cx, |s, _| {
+        assert!(s.ws.tree.contains(created_page));
+        assert!(s.ws.tree.node(h.a).text.starts_with(&format!("[FreshPage](flowie:{created_page})")));
+    });
+
+    // 2. Renaming a target syncs default stem/full backlinks (even across empty intermediate text)
+    //    while keeping custom aliases intact, and reverts atomically on undo.
+    let (target, b_stem, b_full, b_alias) = h.session.update(cx, |s, cx| {
+        let target = s.ws.tree.create_at(h.zoomed, 2, "Alpha: details");
+        let b_stem = s.ws.tree.create_at(h.zoomed, 3, &format!("ref [Alpha](flowie:{target})"));
+        let b_full = s.ws.tree.create_at(h.zoomed, 4, &format!("ref [Alpha: details](flowie:{target})"));
+        let b_alias = s.ws.tree.create_at(h.zoomed, 5, &format!("ref [My Custom](flowie:{target})"));
+        s.commit_structure(None, None, None, false, false, cx);
+        (target, b_stem, b_full, b_alias)
+    });
+    cx.run_until_parked();
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(target), 0, window, cx);
+                let len = p.edit_text(cx).len();
+                // Clearing to empty must NOT rewrite backlinks to Untitled.
+                p.replace_edit_text(0..len, "", false, cx);
+            });
+        })
+        .unwrap();
+    h.session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(b_stem).text, format!("ref [Alpha](flowie:{target})"));
+        assert_eq!(s.ws.tree.node(b_full).text, format!("ref [Alpha: details](flowie:{target})"));
+    });
+    h.page.update(cx, |p, cx| {
+        p.replace_edit_text(0..0, "Beta: revised", false, cx);
+    });
+    h.session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(b_stem).text, format!("ref [Beta](flowie:{target})"));
+        assert_eq!(s.ws.tree.node(b_full).text, format!("ref [Beta: revised](flowie:{target})"));
+        assert_eq!(s.ws.tree.node(b_alias).text, format!("ref [My Custom](flowie:{target})"));
+    });
+    h.command(cx, "edit.undo");
+    h.session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(target).text, "Alpha: details");
+        assert_eq!(s.ws.tree.node(b_stem).text, format!("ref [Alpha](flowie:{target})"));
+        assert_eq!(s.ws.tree.node(b_full).text, format!("ref [Alpha: details](flowie:{target})"));
+    });
+
+    // 3. Alias editor Enter submit and deferred Cmd+Enter via real keystrokes must not re-entrantly read TextField.
+    let (alias_page, vcx) =
+        cx.add_window_view(|_, cx| NodePage::new(h.session.clone(), h.page.read(cx).config.clone(), h.zoomed, Default::default(), cx));
+    vcx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    vcx.run_until_parked();
+    alias_page.update_in(vcx, |p, window, cx| {
+        let raw = format!("ref [Alpha](flowie:{target})");
+        p.start_edit(Target::Text(b_stem), 4, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 4..raw.len();
+        }
+        let cap = p.selected_capsule(cx).unwrap();
+        p.open_alias_editor(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
+        let field = p.alias_editor.as_ref().unwrap().field.clone();
+        field.update(cx, |f, cx| f.set_text("ShortAlias", false, cx));
+    });
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    alias_page.read_with(vcx, |p, cx| {
+        assert!(p.alias_editor.is_none());
+        assert_eq!(h.session.read(cx).ws.tree.node(b_stem).text, format!("ref [ShortAlias](flowie:{target})"));
+    });
+
+    // Cmd+Enter commits via deferred callback without re-entrancy panic and activates the link.
+    alias_page.update_in(vcx, |p, window, cx| {
+        let cap = p.selected_capsule(cx).unwrap();
+        p.open_alias_editor(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
+        let field = p.alias_editor.as_ref().unwrap().field.clone();
+        field.update(cx, |f, cx| f.set_text("CmdAlias", false, cx));
+    });
+    vcx.run_until_parked();
+    let sec_enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
+    vcx.simulate_keystrokes(sec_enter);
+    vcx.run_until_parked();
+    alias_page.read_with(vcx, |p, cx| {
+        assert!(p.alias_editor.is_none());
+        assert_eq!(h.session.read(cx).ws.tree.node(b_stem).text, format!("ref [CmdAlias](flowie:{target})"));
+    });
+}
+
+#[gpui::test]
+fn mirror_content_kind_block_roots_iso_date_and_image_preview_caption(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+
+    assert!(super::editor_view::is_standalone_iso_date("2026-12-08"));
+    assert!(!super::editor_view::is_standalone_iso_date("2026-99-99"));
+    assert!(!super::editor_view::is_standalone_iso_date("2026-13-01"));
+    assert!(!super::editor_view::is_standalone_iso_date("2026-00-01"));
+
+    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    let (src, child, mirror) = h.session.update(cx, |s, cx| {
+        let src = s.ws.tree.create_at(h.zoomed, 2, "let x = 1;");
+        let child = s.ws.tree.create_at(src, 0, "projected child");
+        s.ws.tree.set_kind(src, BlockKind::Code);
+        let mirror = s.ws.tree.create_mirror(src, h.zoomed, 3).unwrap();
+        // Simulate stale mirror record kind while source is Code.
+        let mut stale = s.ws.tree.node(mirror).clone();
+        stale.kind = BlockKind::Bullet;
+        s.ws.tree.put(stale);
+        s.commit_structure(None, None, None, false, false, cx);
+        (src, child, mirror)
+    });
+    cx.run_until_parked();
+
+    // Mirror resolves source kind (Code) and content; pasting multiline onto mirror does NOT delete it!
+    h.edit(cx, Target::Text(mirror), 0..0);
+    h.page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_body_kind(cx), Some(BlockKind::Code));
+        assert!(!p.edit_allows_inline_formatting(cx));
+    });
+    let clip = gpui::ClipboardItem::new_string("- one\n- two".to_string());
+    h.page.update(cx, |p, cx| p.paste_clipboard_item(&clip, cx));
+    assert!(h.session.read_with(cx, |s, _| s.ws.tree.contains(mirror)), "pasting multiline onto mirror must not delete it");
+
+    // Block selection spanning a mirror and its projected child yields only `[mirror]` as root.
+    let v_child = h.page.read_with(cx, |p, cx| {
+        let tree = &h.session.read(cx).ws.tree;
+        p.rows.iter().find(|r| r.id.is_virtual() && tree.resolve(r.id) == child).unwrap().id
+    });
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: mirror, head: v_child }), cx));
+    assert_eq!(h.page.read_with(cx, |p, cx| p.block_roots(cx)), Some(vec![mirror]));
+
+    // Toggle complete on mirror updates source completion.
+    h.command(cx, "outline.complete");
+    assert!(h.session.read_with(cx, |s, _| s.ws.tree.node(src).completed));
+
+    // ImagePreviewModal resolves caption via source(mirror).
+    let (img_src, img_mirror) = h.session.update(cx, |s, cx| {
+        let img = s.ws.tree.create_at(h.zoomed, 4, "**Caption**");
+        let mut n = s.ws.tree.node(img).clone();
+        n.kind = BlockKind::Image;
+        n.image = "fake.png".into();
+        s.ws.tree.put(n);
+        let m = s.ws.tree.create_mirror(img, h.zoomed, 5).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (img, m)
+    });
+    let src_resolved = h.session.read_with(cx, |s, _| s.ws.tree.source(img_mirror));
+    assert_eq!(src_resolved, img_src);
+    assert_eq!(h.session.read_with(cx, |s, _| flowie_core::markup::plain_text(&s.ws.tree.content(img_mirror).text)), "Caption");
+}
+
+#[gpui::test]
+fn multi_select_boundary_prechecks_prevent_partial_mutations(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (c, a1, a2) = h.session.update(cx, |s, cx| {
+        let c = s.ws.tree.create_at(h.zoomed, 2, "third");
+        let a1 = s.ws.tree.create_at(h.a, 0, "a1");
+        let a2 = s.ws.tree.create_at(h.a, 1, "a2");
+        s.commit_structure(None, None, None, false, false, cx);
+        (c, a1, a2)
+    });
+    cx.run_until_parked();
+
+    // 1. Indent `[a, b]` when `a` has no prev sibling -> complete no-op (`b` stays sibling of `a`).
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.a, head: h.b }), cx));
+    h.command(cx, "edit.indent");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.children(h.zoomed).to_vec()), vec![h.a, h.b, c]);
+
+    // 2. Outdent `[a2, b]` when `b` is at zoom floor -> complete no-op (`a2` stays under `a`).
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: a2, head: h.b }), cx));
+    h.command(cx, "edit.outdent");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.children(h.a).to_vec()), vec![a1, a2]);
+
+    // 3. Move up `[a, b]` at top of zoom -> no-op (`b` does NOT jump above `a`).
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.a, head: h.b }), cx));
+    h.command(cx, "outline.move_up");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.children(h.zoomed).to_vec()), vec![h.a, h.b, c]);
+
+    // 4. Move down `[b, c]` at bottom of zoom -> no-op (`b` does NOT jump below `c`).
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.b, head: c }), cx));
+    h.command(cx, "outline.move_down");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.children(h.zoomed).to_vec()), vec![h.a, h.b, c]);
+
+    // 5. Move down `[a1, a2]` across parent boundary into next sibling `b` moves both in order.
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: a1, head: a2 }), cx));
+    h.command(cx, "outline.move_down");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.children(h.a).to_vec()), Vec::<NodeId>::new());
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.children(h.b).to_vec()), vec![a1, a2]);
+
+    // 6. Move up `[a1, a2]` across parent boundary back into `a` moves both in order.
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: a1, head: a2 }), cx));
+    h.command(cx, "outline.move_up");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.children(h.a).to_vec()), vec![a1, a2]);
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.children(h.b).to_vec()), Vec::<NodeId>::new());
+}
+
+#[gpui::test]
+fn title_note_motion_code_guards_history_sealing_and_styled_word_edits(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+
+    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    let h = Harness::new(cx);
+
+    // 1. Title note Down & PageUp / PageDown.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.zoomed, "page note");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.edit(cx, Target::Note(h.zoomed), 5..5);
+    h.command(cx, "nav.page_up");
+    assert_eq!(h.page.read_with(cx, |p, _| p.edit.as_ref().map(|e| (e.target, e.caret()))), Some((Target::Note(h.zoomed), 0)));
+    h.command(cx, "edit.down");
+    assert_eq!(h.page.read_with(cx, |p, _| p.edit_target()), Some(Target::Text(h.a)));
+    h.edit(cx, Target::Note(h.zoomed), 2..2);
+    h.command(cx, "nav.page_down");
+    assert!(matches!(h.page.read_with(cx, |p, _| p.edit_target()), Some(Target::Text(id)) if id != h.zoomed));
+
+    // 2. Code block guards: Text formatting blocked, Note formatting allowed.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_kind(h.a, BlockKind::Code);
+        s.ws.tree.set_text(h.a, "fn main() {}");
+        s.ws.tree.set_note(h.a, "code note");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.edit(cx, Target::Text(h.a), 3..7);
+    h.page.read_with(cx, |p, cx| {
+        assert!(!p.command_state(&CommandId::new("format.wrap"), &json!({"open": "**", "close": "**"}), cx).enabled);
+        assert!(!p.command_state(&CommandId::new("format.color"), &json!({"color": "red"}), cx).enabled);
+        assert!(!p.command_state(&CommandId::new("format.color_cycle"), &json!({}), cx).enabled);
+    });
+    h.page.update(cx, |p, cx| {
+        p.wrap("**", "**", cx);
+        p.insert_markdown_link(cx);
+        p.set_color(Some(0), cx);
+        p.cycle_color(cx);
+    });
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).text.clone()), "fn main() {}");
+
+    // Block-selected Code block ignores set_color.
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.a, head: h.a }), cx));
+    h.page.update(cx, |p, cx| p.set_color(Some(0), cx));
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).text.clone()), "fn main() {}");
+
+    // Code block's Note still allows formatting!
+    h.edit(cx, Target::Note(h.a), 0..4);
+    h.page.read_with(cx, |p, cx| {
+        assert!(p.command_state(&CommandId::new("format.wrap"), &json!({"open": "**", "close": "**"}), cx).enabled);
+        assert!(p.command_state(&CommandId::new("format.color"), &json!({"color": "red"}), cx).enabled);
+    });
+    h.page.update(cx, |p, cx| p.wrap("**", "**", cx));
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).note.clone()), "**code** note");
+
+    // FormatMenu consumes FormatMenuAllowsFormatting(false) and resets the one-shot flag.
+    let cfg = h.page.read_with(cx, |p, _| p.config.clone());
+    h.window
+        .update(cx, |_, window, cx| {
+            cx.set_global(crate::overlays::format_menu::FormatMenuAllowsFormatting(false));
+            let code_menu = cx.new(|cx| {
+                crate::overlays::format_menu::FormatMenu::new(cfg.clone(), gpui::point(gpui::px(0.), gpui::px(0.)), true, window, cx)
+            });
+            assert!(!code_menu.read(cx).allow_formatting);
+            let default_menu = cx.new(|cx| {
+                crate::overlays::format_menu::FormatMenu::new(cfg.clone(), gpui::point(gpui::px(0.), gpui::px(0.)), true, window, cx)
+            });
+            assert!(default_menu.read(cx).allow_formatting);
+        })
+        .unwrap();
+
+    // 3. History sealing: typing immediately followed by wrap / cut / single-line paste never coalesces!
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.b, "");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(h.b), 0, window, cx);
+                p.replace_edit_text(0..0, "hello", false, cx);
+                if let Some(e) = p.edit.as_mut() {
+                    e.sel = 0..5;
+                }
+                p.wrap("**", "**", cx);
+            });
+        })
+        .unwrap();
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone()), "**hello**");
+    h.command(cx, "edit.undo");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone()), "hello", "wrap must be its own undo step");
+
+    // Single-line paste must also seal from prior typing.
+    h.page.update(cx, |p, cx| {
+        p.replace_edit_text(5..5, " ", false, cx);
+        p.paste_clipboard_item(&gpui::ClipboardItem::new_string("world".into()), cx);
+    });
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone()), "hello world");
+    h.command(cx, "edit.undo");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone()), "hello ");
+
+    // 4. Word motion skips `{red}` / `{/}` markers and styled delete_word_left preserves balance.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.b, "foo {red}bar{/} baz");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let bar_start = "foo {red}".len();
+    h.edit(cx, Target::Text(h.b), bar_start..bar_start);
+    h.command(cx, "edit.word_left");
+    assert_eq!(h.page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret()), 0, "word_left must skip {{red}}");
+    h.command(cx, "edit.word_right"); // end of "foo"
+    h.command(cx, "edit.word_right"); // end of "bar"
+    assert_eq!(h.page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret()), "foo {red}bar".len());
+
+    // delete_word_left at `{red}|bar{/}` at start of line -> no-op.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.b, "{red}bar{/}");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.edit(cx, Target::Text(h.b), 5..5);
+    h.command(cx, "edit.delete_word");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone()), "{red}bar{/}");
+
+    // delete_word_left at `foo {red}|bar{/}` -> deletes `foo `, keeps `{red}|bar{/}`.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.b, "foo {red}bar{/}");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.edit(cx, Target::Text(h.b), 9..9);
+    h.command(cx, "edit.delete_word");
+    h.page.read_with(cx, |p, cx| {
+        assert_eq!(h.session.read(cx).ws.tree.node(h.b).text, "{red}bar{/}");
+        assert_eq!(p.edit.as_ref().unwrap().caret(), 5);
+    });
+
+    // delete_word_left at `foo {red}bar{/}|` -> removes entire `{red}bar{/}` leaving `foo `.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.b, "foo {red}bar{/}");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let len = "foo {red}bar{/}".len();
+    h.edit(cx, Target::Text(h.b), len..len);
+    h.command(cx, "edit.delete_word");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone()), "foo ");
+
+    // delete_word_left at `foo {red}one two{/}|` -> deletes `two`, keeps `{/}` balanced.
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.b, "foo {red}one two{/}");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let len = "foo {red}one two{/}".len();
+    h.edit(cx, Target::Text(h.b), len..len);
+    h.command(cx, "edit.delete_word");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone()), "foo {red}one {/}");
+}
+
+#[gpui::test]
+fn zoom_clears_search_sticky_outdent_and_hide_completed_consistency(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (parent, child, sibling, completed_parent, completed_hit, q_row) = h.session.update(cx, |s, cx| {
+        let parent = s.ws.tree.create_at(h.zoomed, 2, "target parent");
+        let child = s.ws.tree.create_at(parent, 0, "plain child");
+        let sibling = s.ws.tree.create_at(h.zoomed, 3, "after parent");
+        let completed_parent = s.ws.tree.create_at(h.zoomed, 4, "done folder");
+        s.ws.tree.set_completed(completed_parent, true);
+        let completed_hit = s.ws.tree.create_at(completed_parent, 0, "target inside done");
+        let q_row = s.ws.tree.create_at(h.zoomed, 5, "{{query target}}");
+        s.commit_structure(None, None, None, false, false, cx);
+        (parent, child, sibling, completed_parent, completed_hit, q_row)
+    });
+    cx.run_until_parked();
+
+    // 1. Outdenting a non-matching child to depth 0 during search keeps it visible via search_sticky_nodes.
+    h.page.update(cx, |p, cx| {
+        p.set_query("target".into(), cx);
+        p.toggle_fold(parent, cx);
+    });
+    h.edit(cx, Target::Text(child), 0..0);
+    h.command(cx, "edit.outdent");
+    h.page.update(cx, |p, cx| {
+        p.set_edit_only(None, cx);
+        p.refresh(false, cx);
+    });
+    h.page.read_with(cx, |p, _| {
+        assert!(p.search_sticky_nodes.contains(&child));
+        assert!(p.rows.iter().any(|r| r.id == child && r.depth == 0), "sticky outdented child stays visible");
+    });
+
+    // 2. Switching zoom clears query, search_field, highlight_terms, search_expanded, and search_sticky_nodes.
+    h.window.update(cx, |_, window, cx| h.page.update(cx, |p, cx| p.open_zoom(parent, false, window, cx))).unwrap();
+    h.page.read_with(cx, |p, cx| {
+        assert!(p.query.is_empty());
+        assert!(p.search_field.read(cx).text().is_empty());
+        assert!(!p.search_open);
+        assert!(p.highlight_terms.is_empty());
+        assert!(p.search_expanded.is_empty());
+        assert!(p.search_sticky_nodes.is_empty());
+    });
+
+    // 3. `toggle_complete` with `hide_completed = true` handles Target::Note and skips expanded children.
+    h.window.update(cx, |_, window, cx| h.page.update(cx, |p, cx| p.open_zoom(h.zoomed, false, window, cx))).unwrap();
+    let sub_child = h.session.update(cx, |s, cx| {
+        let sc = s.ws.tree.create_at(parent, 0, "sub child");
+        s.ws.tree.set_note(parent, "parent note");
+        s.hide_completed = true;
+        s.commit_structure(None, None, None, false, false, cx);
+        sc
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    h.edit(cx, Target::Note(parent), 0..0);
+    h.command(cx, "outline.complete");
+    h.page.read_with(cx, |p, _| {
+        assert_ne!(p.editing_node(), Some(sub_child), "must skip hidden child subtree");
+        assert_eq!(p.editing_node(), Some(child), "must land on next visible sibling after subtree");
+    });
+    let _ = sibling;
+
+    // 4. Inline query respects `hide_completed` (pruning completed subtrees) and shows them for `is:done`.
+    h.page.read_with(cx, |p, cx| {
+        let (hits, _) = p.eval_inline_query(q_row, "target", cx);
+        assert!(!hits.contains(&completed_hit), "completed ancestor must hide descendant from inline query");
+        let (done_hits, _) = p.eval_inline_query(q_row, "is:done", cx);
+        assert!(done_hits.contains(&completed_parent));
+    });
+    h.session.update(cx, |s, cx| {
+        s.toggle_hide_completed(cx);
+    });
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, cx| {
+        let (hits, _) = p.eval_inline_query(q_row, "target", cx);
+        assert!(hits.contains(&completed_hit), "toggling hide_completed off reveals completed subtree in inline query");
+    });
+
+    // 5. `save_search` emits no duplicate PageEvent::Toast (SessionEvent::Toast owns it).
+    let page_toasts = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let session_toasts = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let pt = page_toasts.clone();
+    let st = session_toasts.clone();
+    let _subs = cx.update(|cx| {
+        let s1 = cx.subscribe(&h.page, move |_, ev: &crate::pages::PageEvent, _| {
+            if matches!(ev, crate::pages::PageEvent::Toast(_)) {
+                pt.set(pt.get() + 1);
+            }
+        });
+        let s2 = cx.subscribe(&h.session, move |_, ev: &crate::services::session::SessionEvent, _| {
+            if matches!(ev, crate::services::session::SessionEvent::Toast(_)) {
+                st.set(st.get() + 1);
+            }
+        });
+        (s1, s2)
+    });
+    h.page.update(cx, |p, cx| {
+        p.set_query("target".into(), cx);
+        p.save_search(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page_toasts.get(), 0, "save_search must not emit a duplicate PageEvent::Toast");
+    assert_eq!(session_toasts.get(), 1, "toggle_saved_search emits the single SessionEvent::Toast");
+}

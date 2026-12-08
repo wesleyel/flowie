@@ -1216,6 +1216,10 @@ impl Tree {
     /// undo: a record removed here takes its current star along, and one brought back has
     /// the star it had.
     pub fn revert(&mut self, changes: &[Change]) -> Vec<Change> {
+        const INCREMENTAL_REVERT_LIMIT: usize = 128;
+        let structural_count = changes.iter().filter(|c| matches!(c.field(), None | Some(Field::Position | Field::Deleted))).count();
+        let mut incremental = structural_count <= INCREMENTAL_REVERT_LIMIT && self.index.moved.is_empty() && self.index.revived.is_empty();
+        let mut need_reindex = false;
         let mut inverse = Vec::with_capacity(changes.len());
         for change in changes.iter().rev() {
             let id = change.id;
@@ -1232,6 +1236,8 @@ impl Tree {
                 continue;
             }
             let old = self.nodes.get(&id).cloned();
+            let old_parent = old.as_ref().map(|n| self.view_parent(n));
+            let was_purged = self.purged.contains_key(&id);
             let undo = match &change.edit {
                 Edit::Create { .. } => self.tombstone(id).map(|node| Edit::Remove(Box::new(node))),
                 Edit::Remove(node) if old.is_none() => {
@@ -1264,19 +1270,110 @@ impl Tree {
             self.sync_index(old.as_ref(), new.as_ref());
             self.dirty_collapsed.remove(&id);
             self.dirty.insert(id);
+
+            match &change.edit {
+                Edit::Create { .. } => {
+                    let old_node = old.as_ref().expect("tombstoned node existed");
+                    let old_parent = old_parent.expect("tombstoned node had parent");
+                    let can_inc = incremental
+                        && old_node.deleted_at.is_none()
+                        && !self.index.hidden.contains(&id)
+                        && self.index.children.get(&id).is_none_or(|c| c.is_empty());
+                    if can_inc {
+                        if let Some(list) = self.index.children.get_mut(&old_parent) {
+                            list.retain(|c| *c != id);
+                        }
+                        self.index.children.remove(&id);
+                        self.relist(old_parent);
+                        self.structure_rev += 1;
+                        self.record_recent(id);
+                    } else {
+                        incremental = false;
+                        need_reindex = true;
+                    }
+                }
+                Edit::Remove(_) => {
+                    let new_node = new.as_ref().expect("restored node inserted");
+                    let parent = new_node.parent;
+                    let can_inc = incremental
+                        && new_node.deleted_at.is_none()
+                        && !self.index.hidden.contains(&id)
+                        && parent != id
+                        && (parent == ROOT || (self.nodes.contains_key(&parent) && !self.index.hidden.contains(&parent)))
+                        && self.index.children.get(&id).is_none_or(|c| c.is_empty())
+                        && (!was_purged
+                            || !self
+                                .index
+                                .children
+                                .get(&ROOT)
+                                .is_some_and(|roots| roots.iter().any(|r| self.nodes.get(r).is_some_and(|n| n.parent == id))));
+                    if can_inc {
+                        self.insert_sorted(new_node);
+                        self.index.children.entry(id).or_default();
+                        self.relist(parent);
+                        self.structure_rev += 1;
+                        self.record_recent(id);
+                    } else {
+                        incremental = false;
+                        need_reindex = true;
+                    }
+                }
+                Edit::Set(patch) if patch.after.field() == Field::Position => {
+                    let old_node = old.as_ref().expect("positioned node existed");
+                    let new_node = new.as_ref().expect("positioned node updated");
+                    let old_parent = old_parent.expect("positioned node had parent");
+                    let new_parent = new_node.parent;
+                    let can_inc = incremental
+                        && old_node.deleted_at.is_none()
+                        && new_node.deleted_at.is_none()
+                        && !self.index.hidden.contains(&id)
+                        && (new_parent == ROOT || (self.nodes.contains_key(&new_parent) && !self.index.hidden.contains(&new_parent)))
+                        && !self.closes_cycle(new_node);
+                    if can_inc {
+                        if let Some(list) = self.index.children.get_mut(&old_parent) {
+                            list.retain(|c| *c != id);
+                        }
+                        self.insert_sorted(new_node);
+                        self.relist(new_parent);
+                        if old_parent != new_parent {
+                            self.relist(old_parent);
+                        }
+                        self.structure_rev += 1;
+                        self.record_recent(id);
+                    } else {
+                        incremental = false;
+                        need_reindex = true;
+                    }
+                }
+                Edit::Set(patch) if patch.after.field() == Field::Deleted => {
+                    let new_node = new.as_ref().expect("deleted node updated");
+                    let parent = self.view_parent(new_node);
+                    let can_inc = incremental
+                        && parent != id
+                        && (parent == ROOT || (self.nodes.contains_key(&parent) && !self.index.hidden.contains(&parent)));
+                    if can_inc {
+                        self.relist(parent);
+                        self.structure_rev += 1;
+                        self.record_recent(id);
+                        self.update_reach(id, false);
+                    } else {
+                        incremental = false;
+                        need_reindex = true;
+                    }
+                }
+                Edit::Set(patch) => {
+                    if !need_reindex && patch.after.field() != Field::Collapsed {
+                        self.record_recent(id);
+                    }
+                }
+                Edit::Fold { .. } => {}
+            }
+
             inverse.push(Change { id, edit: undo });
         }
         if !inverse.is_empty() {
-            // Content and fold patches leave children and reachability unchanged. Reverse
-            // links, mirrors and stars have already been refreshed above.
-            if inverse.iter().any(|c| matches!(c.field(), None | Some(Field::Position | Field::Deleted))) {
+            if need_reindex {
                 self.reindex();
-            } else {
-                for c in &inverse {
-                    if !matches!(c.edit, Edit::Fold { .. }) {
-                        self.record_recent(c.id);
-                    }
-                }
             }
             self.revision += 1;
         }
@@ -1693,5 +1790,148 @@ mod tests {
         assert!(t.recent_records_since(c0).is_none());
         let before_last_two = t.content_rev() - 2;
         assert_eq!(t.recent_records_since(before_last_two).unwrap().collect::<Vec<_>>(), created[258..]);
+    }
+
+    #[test]
+    fn incremental_revert_matches_full_rebuild_across_all_structural_operations() {
+        fn verify_roundtrip(t: &mut Tree, expect_incremental: bool, op: impl FnOnce(&mut Tree)) {
+            t.take_journal();
+            op(t);
+            let changes = t.take_journal();
+            assert!(!changes.is_empty());
+            assert_derived(t);
+
+            let rev_before_undo = t.content_rev();
+            let redo = t.revert(&changes);
+            assert_derived(t);
+            if expect_incremental {
+                assert!(t.recent_records_since(rev_before_undo).is_some(), "expected incremental undo without reindex");
+            }
+
+            let rev_before_redo = t.content_rev();
+            let undo_again = t.revert(&redo);
+            assert_derived(t);
+            if expect_incremental {
+                assert!(t.recent_records_since(rev_before_redo).is_some(), "expected incremental redo without reindex");
+            }
+
+            // Leave state undone for clean chaining when desired by re-undoing.
+            t.revert(&undo_again);
+            assert_derived(t);
+        }
+
+        // create_at
+        let (mut t, [_, b, _, _]) = sample();
+        verify_roundtrip(&mut t, true, |t| {
+            let e = t.create_at(b, 0, "e");
+            t.create_at(e, 0, "f");
+        });
+
+        // split
+        let (mut t, [a, ..]) = sample();
+        t.set_text(a, "hello world");
+        verify_roundtrip(&mut t, true, |t| {
+            t.split(a, 5);
+        });
+
+        // delete (hard delete of subtree)
+        let (mut t, [a, ..]) = sample();
+        verify_roundtrip(&mut t, true, |t| {
+            t.delete(a);
+        });
+        assert!(t.contains(a));
+
+        // indent & outdent
+        let (mut t, [_, _, _, d]) = sample();
+        verify_roundtrip(&mut t, true, |t| {
+            assert!(t.indent(d));
+        });
+        let (mut t, [_, b, ..]) = sample();
+        verify_roundtrip(&mut t, true, |t| {
+            assert!(t.outdent(b, ROOT));
+        });
+
+        // move_up & move_down (within parent and across parents)
+        let (mut t, [a, b, c, d]) = sample();
+        verify_roundtrip(&mut t, true, |t| {
+            assert!(t.move_up(d, ROOT));
+        });
+        verify_roundtrip(&mut t, true, |t| {
+            assert!(t.move_down(a, ROOT));
+        });
+        verify_roundtrip(&mut t, true, |t| {
+            assert!(t.move_down(b, ROOT));
+        });
+        let _ = c;
+
+        // trash with a nested already-trashed descendant + untrash
+        let (mut t, [a, b, c, _]) = sample();
+        let e = t.create_at(a, 1, "live sibling of b");
+        t.trash(c); // nested deletion under b -> a
+        assert_derived(&t);
+        t.take_journal();
+        t.trash(a);
+        let trash_changes = t.take_journal();
+        assert_derived(&t);
+        assert!(!t.contains(a) && !t.contains(b) && !t.contains(c) && !t.contains(e));
+
+        let rev_before = t.content_rev();
+        let redo_trash = t.revert(&trash_changes);
+        assert_derived(&t);
+        assert!(t.recent_records_since(rev_before).is_some(), "undo trash should be incremental");
+        assert!(t.contains(a) && t.contains(b) && t.contains(e));
+        assert!(!t.contains(c), "nested already-trashed descendant stays hidden");
+        assert_eq!(t.trashed(), [c]);
+
+        let rev_before = t.content_rev();
+        t.revert(&redo_trash);
+        assert_derived(&t);
+        assert!(t.recent_records_since(rev_before).is_some(), "redo trash should be incremental");
+        assert!(!t.contains(a) && !t.contains(b) && !t.contains(c) && !t.contains(e));
+
+        // untrash (normal live parent)
+        verify_roundtrip(&mut t, true, |t| {
+            assert!(t.untrash(a));
+        });
+        assert!(!t.contains(a));
+
+        // untrash when parent is also trashed (moves to ROOT -> undo falls back cleanly to reindex)
+        let (mut t, [a, b, ..]) = sample();
+        t.trash(b);
+        t.trash(a);
+        t.take_journal();
+        assert!(t.untrash(b));
+        let untrash_changes = t.take_journal();
+        assert_derived(&t);
+        let redo_untrash = t.revert(&untrash_changes);
+        assert_derived(&t);
+        assert!(!t.contains(b));
+        assert_eq!(t.node(b).parent, a);
+        t.revert(&redo_untrash);
+        assert_derived(&t);
+        assert!(t.contains(b) && t.parent(b) == ROOT);
+
+        // duplicate
+        let (mut t, [a, ..]) = sample();
+        verify_roundtrip(&mut t, true, |t| {
+            let copies = t.duplicate(&[a]);
+            assert_eq!(copies.len(), 1);
+        });
+
+        // Bulk structural revert (> 128) cleanly falls back to full reindex
+        let mut t = Tree::new();
+        t.take_journal();
+        for i in 0..140 {
+            t.create_at(ROOT, i, &format!("row {i}"));
+        }
+        let bulk = t.take_journal();
+        let rev_before = t.content_rev();
+        let redo_bulk = t.revert(&bulk);
+        assert_derived(&t);
+        assert!(t.is_empty());
+        assert!(t.recent_records_since(rev_before).is_none(), "bulk revert should fall back to reindex");
+        t.revert(&redo_bulk);
+        assert_derived(&t);
+        assert_eq!(t.len(), 140);
     }
 }

@@ -156,7 +156,7 @@ impl NodePage {
             }
             let target = e.target;
             self.replace_edit_text(0..text.len(), &r.text, false, cx);
-            self.inline = None;
+            self.close_inline();
             if let Target::Text(id) = target {
                 if sel.is_empty() && id != self.zoom {
                     self.session.update(cx, |s, _| s.ws.history.seal());

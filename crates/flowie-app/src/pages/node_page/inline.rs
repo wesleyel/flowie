@@ -1,10 +1,12 @@
 //! Inline autocomplete popup at the caret inside `NodePage`:
 //! `/` slash commands, `#tag` / `@mention` completion, and `[[` bullet links.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use flowie_core::{search::today, template::TemplateVars, Caret, NodeId, TemplateEntry, ROOT};
-use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
+use flowie_doc::find::QuickFind;
+use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Task, Window};
 
 use crate::command_schema::BindingTarget;
 use crate::commands::actions::{ActionId, SLASH_ACTIONS};
@@ -63,6 +65,47 @@ impl InlineCache {
     }
 }
 
+pub(super) struct InlineLinkSearch {
+    tree_id: u64,
+    revision: u64,
+    node: NodeId,
+    start: usize,
+    query: String,
+    scan: Rc<RefCell<Option<QuickFind>>>,
+    _task: Task<()>,
+}
+
+fn build_link_entries(
+    s: &crate::services::session::DocumentSession,
+    exclude_node: NodeId,
+    q_raw: &str,
+    hits: Vec<NodeId>,
+    has_exact_label: bool,
+) -> Vec<InlineEntry> {
+    let exclude_src = s.ws.tree.source(exclude_node);
+    let mut entries: Vec<InlineEntry> = hits
+        .into_iter()
+        .filter(|id| *id != exclude_node && *id != exclude_src)
+        .take(8)
+        .map(|id| InlineEntry {
+            label: s.node_label(id),
+            detail: String::new(),
+            icon: icons::INTERNAL_LINK,
+            exec: InlineExec::LinkNode(id),
+        })
+        .collect();
+    let name = q_raw.trim();
+    if !name.is_empty() && !has_exact_label {
+        entries.push(InlineEntry {
+            label: t!("palette.new_page", name = name),
+            detail: t!("palette.on_home").into(),
+            icon: icons::NEW_PAGE,
+            exec: InlineExec::LinkNewPage(name.to_string()),
+        });
+    }
+    entries
+}
+
 const SLASH_TRIGGERS: [char; 2] = ['/', '、'];
 
 pub(crate) fn slash_trigger(text: &str, caret: usize) -> Option<(char, usize)> {
@@ -112,6 +155,14 @@ fn local_template_vars() -> TemplateVars {
 }
 
 impl NodePage {
+    pub(super) fn close_inline(&mut self) {
+        let was_link = self.inline.take().is_some_and(|i| i.kind == InlineKind::Link);
+        self.inline_link_search = None;
+        if was_link {
+            self.inline_cache.borrow_mut().clear();
+        }
+    }
+
     fn inline_query(&self, cx: &App) -> Option<String> {
         let i = self.inline.as_ref()?;
         let e = self.edit.as_ref()?;
@@ -235,27 +286,20 @@ impl NodePage {
             }
             InlineKind::Link => {
                 let s = self.session.read(cx);
-                let mut entries: Vec<InlineEntry> = flowie_doc::find::quick_find(&s.ws.tree, &q_raw, 9, &[])
-                    .into_iter()
-                    .filter(|id| *id != i.node)
-                    .take(8)
-                    .map(|id| InlineEntry {
-                        label: s.node_label(id),
-                        detail: String::new(),
-                        icon: icons::INTERNAL_LINK,
-                        exec: InlineExec::LinkNode(id),
-                    })
-                    .collect();
-                let name = q_raw.trim();
-                if !name.is_empty() && !s.ws.has_page_label(name) {
-                    entries.push(InlineEntry {
-                        label: t!("palette.new_page", name = name),
-                        detail: t!("palette.on_home").into(),
-                        icon: icons::NEW_PAGE,
-                        exec: InlineExec::LinkNewPage(name.to_string()),
-                    });
+                if s.ws.tree.len() >= crate::search_work::LARGE_OUTLINE {
+                    // Keep the previous entries for this `[[` trigger visible while the async scan runs.
+                    if let Some((key, entries)) = &self.inline_cache.borrow().memo {
+                        if key.tree_id == tree_id && key.kind == InlineKind::Link && key.node == i.node && key.start == i.start {
+                            return Rc::clone(entries);
+                        }
+                    }
+                    return Rc::from([]);
                 }
-                entries
+                let name = q_raw.trim();
+                let mut scan = QuickFind::new(&s.ws.tree, &q_raw, 9, &[], !name.is_empty());
+                scan.advance(&s.ws.tree, usize::MAX);
+                let (hits, has_exact_label) = scan.finish();
+                build_link_entries(s, i.node, &q_raw, hits, has_exact_label)
             }
         };
 
@@ -269,6 +313,162 @@ impl NodePage {
 
     pub fn inline_entries(&self, cx: &App) -> Vec<InlineEntry> {
         self.cached_inline_entries(cx).to_vec()
+    }
+
+    fn ensure_inline_link_search(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.inline.as_ref().filter(|i| i.kind == InlineKind::Link).cloned() else {
+            self.inline_link_search = None;
+            return;
+        };
+        let q_raw = self.inline_query(cx).unwrap_or_default();
+        let (tree_id, revision, content_rev, tree_len) = {
+            let tree = &self.session.read(cx).ws.tree;
+            (tree.instance_id(), tree.revision(), tree.content_rev(), tree.len())
+        };
+        if tree_len < crate::search_work::LARGE_OUTLINE {
+            self.inline_link_search = None;
+            return;
+        }
+        if let Some((key, _)) = &self.inline_cache.borrow().memo {
+            if key.tree_id == tree_id
+                && key.content_rev == content_rev
+                && key.kind == InlineKind::Link
+                && key.node == i.node
+                && key.start == i.start
+                && key.query == q_raw
+            {
+                self.inline_link_search = None;
+                return;
+            }
+        }
+        if let Some(cur) = &self.inline_link_search {
+            if cur.tree_id == tree_id
+                && cur.revision == revision
+                && cur.node == i.node
+                && cur.start == i.start
+                && cur.query == q_raw
+            {
+                return;
+            }
+        }
+        self.inline_link_search = None;
+        let scan = {
+            let s = self.session.read(cx);
+            let name = q_raw.trim();
+            Rc::new(RefCell::new(Some(QuickFind::new(&s.ws.tree, &q_raw, 9, &[], !name.is_empty()))))
+        };
+        let scan_task = Rc::clone(&scan);
+        let node = i.node;
+        let start = i.start;
+        let q_owned = q_raw.clone();
+        let task = crate::search_work::schedule(cx, move |this, cx| {
+            let still_matches = this
+                .inline
+                .as_ref()
+                .is_some_and(|cur| cur.kind == InlineKind::Link && cur.node == node && cur.start == start)
+                && this.inline_query(cx).as_deref() == Some(q_owned.as_str());
+            if !still_matches {
+                this.inline_link_search = None;
+                return true;
+            }
+            let (cur_tree_id, cur_rev, cur_content_rev) = {
+                let tree = &this.session.read(cx).ws.tree;
+                (tree.instance_id(), tree.revision(), tree.content_rev())
+            };
+            if cur_tree_id != tree_id || cur_rev != revision {
+                this.inline_link_search = None;
+                this.ensure_inline_link_search(cx);
+                return true;
+            }
+            let done = {
+                let tree = &this.session.read(cx).ws.tree;
+                let mut slot = scan_task.borrow_mut();
+                let Some(qf) = slot.as_mut() else { return true };
+                crate::search_work::run_slice(|n| qf.advance(tree, n))
+            };
+            if !done {
+                return false;
+            }
+            let Some(qf) = scan_task.borrow_mut().take() else { return true };
+            let (hits, has_exact_label) = qf.finish();
+            let entries: Rc<[InlineEntry]> = {
+                let s = this.session.read(cx);
+                build_link_entries(s, node, &q_owned, hits, has_exact_label).into()
+            };
+            let key = InlineKey {
+                tree_id,
+                content_rev: cur_content_rev,
+                templates: Vec::new(),
+                kind: InlineKind::Link,
+                node,
+                start,
+                query: q_owned.clone(),
+            };
+            {
+                let mut cache = this.inline_cache.borrow_mut();
+                cache.computes += 1;
+                cache.memo = Some((key, Rc::clone(&entries)));
+            }
+            this.inline_entries_len = entries.len();
+            if let Some(cur) = this.inline.as_mut() {
+                if cur.selected >= entries.len() {
+                    cur.selected = 0;
+                }
+            }
+            this.inline_link_search = None;
+            cx.notify();
+            true
+        });
+        self.inline_link_search =
+            Some(InlineLinkSearch { tree_id, revision, node: i.node, start: i.start, query: q_raw, scan, _task: task });
+    }
+
+    fn finish_inline_link_search_now(&mut self, cx: &App) {
+        let Some(i) = self.inline.as_ref().filter(|i| i.kind == InlineKind::Link).cloned() else {
+            self.inline_link_search = None;
+            return;
+        };
+        let in_flight = self.inline_link_search.take();
+        let q_raw = self.inline_query(cx).unwrap_or_default();
+        let s = self.session.read(cx);
+        let tree = &s.ws.tree;
+        let tree_id = tree.instance_id();
+        let revision = tree.revision();
+        let content_rev = tree.content_rev();
+        if let Some((key, _)) = &self.inline_cache.borrow().memo {
+            if key.tree_id == tree_id
+                && key.content_rev == content_rev
+                && key.kind == InlineKind::Link
+                && key.node == i.node
+                && key.start == i.start
+                && key.query == q_raw
+            {
+                return;
+            }
+        }
+        let mut scan = in_flight
+            .filter(|f| f.tree_id == tree_id && f.revision == revision && f.node == i.node && f.start == i.start && f.query == q_raw)
+            .and_then(|f| f.scan.borrow_mut().take())
+            .unwrap_or_else(|| {
+                let name = q_raw.trim();
+                QuickFind::new(tree, &q_raw, 9, &[], !name.is_empty())
+            });
+        scan.advance(tree, usize::MAX);
+        let (hits, has_exact_label) = scan.finish();
+        let entries: Rc<[InlineEntry]> = build_link_entries(s, i.node, &q_raw, hits, has_exact_label).into();
+        let key = InlineKey {
+            tree_id,
+            content_rev,
+            templates: Vec::new(),
+            kind: InlineKind::Link,
+            node: i.node,
+            start: i.start,
+            query: q_raw,
+        };
+        let mut cache = self.inline_cache.borrow_mut();
+        cache.computes += 1;
+        cache.memo = Some((key, Rc::clone(&entries)));
+        self.inline_entries_len = entries.len();
     }
 
     fn rewrite_inline_buffer(
@@ -296,11 +496,16 @@ impl NodePage {
     }
 
     fn open_inline_at(&mut self, kind: InlineKind, node: NodeId, start: usize, cx: &mut Context<Self>) {
+        self.inline_link_search = None;
+        if kind == InlineKind::Link {
+            self.inline_cache.borrow_mut().clear();
+        }
         self.inline = Some(Inline { kind, node, start, selected: 0 });
         self.popup_scroll.scroll_to_item(0);
+        self.ensure_inline_link_search(cx);
         self.inline_entries_len = self.cached_inline_entries(cx).len();
         if self.inline_entries_len == 0 && kind != InlineKind::Link {
-            self.inline = None;
+            self.close_inline();
         }
     }
 
@@ -309,7 +514,7 @@ impl NodePage {
             Target::Text(node) => Some((node, e.caret())),
             _ => None,
         }) else {
-            self.inline = None;
+            self.close_inline();
             return;
         };
         let text = self.session.read(cx).ws.tree.node(node).text.clone();
@@ -336,6 +541,7 @@ impl NodePage {
                         i.selected = 0;
                     }
                     self.popup_scroll.scroll_to_item(0);
+                    self.ensure_inline_link_search(cx);
                     self.inline_entries_len = self.cached_inline_entries(cx).len();
                     return;
                 }
@@ -357,13 +563,14 @@ impl NodePage {
                     i.selected = 0;
                 }
                 self.popup_scroll.scroll_to_item(0);
+                self.ensure_inline_link_search(cx);
                 self.inline_entries_len = self.cached_inline_entries(cx).len();
                 if self.inline_entries_len == 0 && !matches!(self.inline.as_ref().map(|i| i.kind), Some(InlineKind::Link)) {
-                    self.inline = None;
+                    self.close_inline();
                 }
                 return;
             }
-            self.inline = None;
+            self.close_inline();
         }
         let inserted_chars = inserted.chars().count();
         if inserted_chars == 0 || caret == 0 || caret > text.len() {
@@ -438,14 +645,18 @@ impl NodePage {
 
     pub fn inline_confirm(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(i) = self.inline.clone() else { return false };
+        if i.kind == InlineKind::Link {
+            self.finish_inline_link_search_now(cx);
+        }
         let entries = self.cached_inline_entries(cx);
-        let Some(entry) = entries.get(ix.unwrap_or(i.selected)).cloned() else {
-            self.inline = None;
+        let chosen_ix = ix.unwrap_or_else(|| i.selected.min(entries.len().saturating_sub(1)));
+        let Some(entry) = entries.get(chosen_ix).cloned() else {
+            self.close_inline();
             cx.notify();
             return false;
         };
         let caret = self.edit.as_ref().map(|e| e.caret()).unwrap_or(i.start);
-        self.inline = None;
+        self.close_inline();
 
         if let InlineExec::InsertTemplate(template_id) = entry.exec {
             let before = self.caret();
@@ -586,6 +797,7 @@ impl NodePage {
         let _ = self.ensure_edit_map(cx);
         let layout = self.edit.as_ref()?.layout.clone()?;
         let (pos, lh) = layout.position_for_raw(i.start.min(text_len), &self.edit_map(cx))?;
+        self.ensure_inline_link_search(cx);
         let entries = self.cached_inline_entries(cx);
         if entries.is_empty() {
             return None;

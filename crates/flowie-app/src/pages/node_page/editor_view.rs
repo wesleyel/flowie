@@ -515,7 +515,7 @@ impl NodePage {
                                     e.mouse_anchor = Some(cap.raw_range.start);
                                     e.selected_atom_on_press = Some(cap.raw_range);
                                 }
-                                this.inline = None;
+                                this.close_inline();
                                 this.reveal_input_caret = true;
                                 cx.stop_propagation();
                                 cx.notify();
@@ -525,7 +525,7 @@ impl NodePage {
                                 this.popover_hover_at(None, ev.position, cx);
                                 this.capsule_menu = None;
                                 this.open_alias_editor(cap, ev.position, window, cx);
-                                this.inline = None;
+                                this.close_inline();
                                 cx.stop_propagation();
                                 cx.notify();
                                 return;
@@ -541,7 +541,7 @@ impl NodePage {
                                 }
                                 this.capsule_menu = None;
                                 this.alias_editor = None;
-                                this.inline = None;
+                                this.close_inline();
                                 this.reveal_input_caret = true;
                                 cx.stop_propagation();
                                 cx.notify();
@@ -575,7 +575,7 @@ impl NodePage {
                         }
                         this.capsule_menu = None;
                         this.alias_editor = None;
-                        this.inline = None;
+                        this.close_inline();
                         this.reveal_input_caret = true;
                     }
                     cx.stop_propagation();

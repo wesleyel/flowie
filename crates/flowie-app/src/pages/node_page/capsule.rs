@@ -257,7 +257,7 @@ impl NodePage {
 
     pub fn open_capsule_menu(&mut self, capsule: CapsuleSpan, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.popover.close();
-        self.inline = None;
+        self.close_inline();
         self.alias_editor = None;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -333,7 +333,7 @@ impl NodePage {
         }
         self.capsule_menu = None;
         self.popover.close();
-        self.inline = None;
+        self.close_inline();
         self.begin_edit(cap.target, cap.raw_range.start, false, cx);
         if let Some(e) = self.edit.as_mut() {
             e.sel = cap.raw_range.clone();

@@ -157,7 +157,7 @@ impl NodePage {
             Target::Text(id) | Target::Note(id) => Some(id),
         };
         self.block = None;
-        self.inline = None;
+        self.close_inline();
         self.capsule_menu = None;
         self.alias_editor = None;
         self.popover.close();
@@ -221,7 +221,7 @@ impl NodePage {
             e.reversed = false;
         }
         e.marked = None;
-        self.inline = None;
+        self.close_inline();
         self.reveal_input_caret = true;
         cx.notify();
     }
@@ -323,7 +323,7 @@ impl NodePage {
                     e.reversed = true;
                     e.marked = None;
                 }
-                self.inline = None;
+                self.close_inline();
                 cx.notify();
                 return;
             }
@@ -376,7 +376,7 @@ impl NodePage {
                     e.reversed = false;
                     e.marked = None;
                 }
-                self.inline = None;
+                self.close_inline();
                 cx.notify();
                 return;
             }
@@ -621,7 +621,8 @@ impl NodePage {
             cx.notify();
             return;
         }
-        if self.inline.take().is_some() {
+        if self.inline.is_some() {
+            self.close_inline();
             cx.notify();
             return;
         }

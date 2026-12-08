@@ -78,7 +78,7 @@ impl NodePage {
                 _ => len,
             };
             self.block = None;
-            self.inline = None;
+            self.close_inline();
             self.set_edit_only(Some(Edit::new(Target::Text(last), offset)), cx);
             self.commit_structure(before, false, cx);
         }

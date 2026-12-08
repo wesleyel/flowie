@@ -164,6 +164,7 @@ pub struct NodePage {
     pub drop: Option<DropTarget>,
     pub highlight_terms: Vec<String>,
     pub inline: Option<Inline>,
+    inline_link_search: Option<inline::InlineLinkSearch>,
     pub inline_entries_len: usize,
     pub popup_scroll: ScrollHandle,
     pub ghosts: NodeIdMap<Node>,
@@ -288,6 +289,7 @@ impl NodePage {
                 this.inline_query_pages.clear();
                 this.block = None;
                 this.set_edit_only(None, cx);
+                this.close_inline();
                 this.inline_cache.borrow_mut().clear();
                 this.inline_query_cache.borrow_mut().clear();
                 this.query.clear();
@@ -364,6 +366,7 @@ impl NodePage {
             drop: None,
             highlight_terms: Vec::new(),
             inline: None,
+            inline_link_search: None,
             inline_entries_len: 0,
             popup_scroll: ScrollHandle::new(),
             ghosts: NodeIdMap::default(),
@@ -421,7 +424,7 @@ impl NodePage {
         if enabled {
             self.set_edit_only(None, cx);
             self.block = None;
-            self.inline = None;
+            self.close_inline();
             self.capsule_menu = None;
             self.alias_editor = None;
             self.drop = None;
@@ -463,7 +466,7 @@ impl NodePage {
         self.block = block;
         if self.block.is_some() {
             self.edit = None;
-            self.inline = None;
+            self.close_inline();
             self.session.update(cx, |s, _| s.set_editing_node(None));
         }
     }
@@ -537,6 +540,9 @@ impl NodePage {
         );
         if out.edit_dropped {
             self.set_edit_only(None, cx);
+        }
+        if self.inline.is_none() {
+            self.inline_link_search = None;
         }
         self.reconcile_capsule_overlays(cx);
         {
@@ -624,7 +630,7 @@ impl NodePage {
             self.set_edit_only(None, cx);
         }
         self.block = None;
-        self.inline = None;
+        self.close_inline();
         if self.zoom != old_zoom {
             self.search_expanded.clear();
             self.refresh_reset(cx);
@@ -689,7 +695,7 @@ impl NodePage {
             self.popover.close();
             self.capsule_menu = None;
             self.alias_editor = None;
-            self.inline = None;
+            self.close_inline();
             window.focus(&self.focus, cx);
             cx.notify();
         }
@@ -808,7 +814,7 @@ impl Page for NodePage {
         self.popover.close();
         self.capsule_menu = None;
         self.alias_editor = None;
-        self.inline = None;
+        self.close_inline();
         self.remember_scroll();
         self.session.update(cx, |s, _| s.ws.history.seal());
     }

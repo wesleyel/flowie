@@ -261,8 +261,12 @@ pub struct KeymapEngine;
 
 impl KeymapEngine {
     pub fn install(config: &AppConfig, host_platform: &dyn platform::PlatformHost, cx: &mut App) {
+        Self::install_for_os(config, host_platform.capabilities().os, host_platform, cx);
+    }
+
+    pub(crate) fn install_for_os(config: &AppConfig, os: Os, host_platform: &dyn platform::PlatformHost, cx: &mut App) {
         cx.clear_key_bindings();
-        let entries = effective_entries(host_platform.capabilities().os, config);
+        let entries = effective_entries(os, config);
         let mut out = Vec::with_capacity(entries.len() + 8);
 
         for entry in entries {
@@ -299,6 +303,32 @@ impl KeymapEngine {
             out.extend(
                 KeyBinding::load(all_key, Box::new(DispatchTarget::new(ActionId::SelectAll.target())), sel_ctx, false, None, cx).ok(),
             );
+        }
+
+        // Quick Capture panel chords override embedded outline actions (e.g. `outline.complete`
+        // and Windows/Linux `edit.delete_word` on `ctrl-backspace`) at the panel root.
+        if let Ok(qc_pred) = KeyBindingContextPredicate::parse("QuickCapture") {
+            let qc_ctx = Some(Rc::new(qc_pred));
+            let mac_keys = match os {
+                Os::Mac => true,
+                Os::Windows | Os::Linux => false,
+                Os::Web => platform::is_mac_like(),
+            };
+            let (save_key, open_key, dest_key, clear_key) = if mac_keys {
+                ("cmd-enter", "cmd-shift-enter", "cmd-l", "cmd-backspace")
+            } else {
+                ("ctrl-enter", "ctrl-shift-enter", "ctrl-l", "ctrl-backspace")
+            };
+            for (k, cmd) in [
+                (save_key, "quick_capture.save"),
+                (open_key, "quick_capture.save_and_open"),
+                (dest_key, "quick_capture.destination"),
+                (clear_key, "quick_capture.clear"),
+            ] {
+                out.extend(
+                    KeyBinding::load(k, Box::new(DispatchTarget::new(BindingTarget::simple(cmd))), qc_ctx.clone(), false, None, cx).ok(),
+                );
+            }
         }
 
         cx.bind_keys(out);

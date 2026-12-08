@@ -611,6 +611,25 @@ impl QuickCapturePanel {
     }
 
     fn on_dispatch_action(&mut self, action: &DispatchTarget, window: &mut Window, cx: &mut Context<Self>) {
+        match action.target.simple_command_id() {
+            Some("quick_capture.save") => {
+                self.submit(false, cx);
+                return;
+            }
+            Some("quick_capture.save_and_open") => {
+                self.submit(true, cx);
+                return;
+            }
+            Some("quick_capture.destination") => {
+                self.toggle_picker(window, cx);
+                return;
+            }
+            Some("quick_capture.clear") => {
+                self.clear_draft(window, cx);
+                return;
+            }
+            _ => {}
+        }
         if self.picker_open {
             if action.target.simple_command_id() == Some("search.escape") {
                 self.picker_open = false;
@@ -1366,6 +1385,39 @@ mod tests {
         vcx.run_until_parked();
         let submit_key = if platform::is_mac_like() { "cmd-enter" } else { "ctrl-enter" };
         vcx.simulate_keystrokes(submit_key);
+        vcx.run_until_parked();
+        assert!(matches!(events.borrow().as_slice(), [QuickCaptureEvent::Saved { .. }]));
+        assert!(panel.read_with(vcx, |p, cx| !QuickCaptureDraft::has_draft_content(&p.scratch_session, cx)));
+    }
+
+    #[gpui::test]
+    fn quick_capture_windows_keymap_overrides_delete_word_and_complete(cx: &mut TestAppContext) {
+        let cfg = AppConfig::default();
+        let host_plat = crate::platform::create_host();
+        cx.update(|cx| {
+            crate::platform::install_platform(host_plat.clone(), cx);
+            KeymapEngine::install_for_os(&cfg, platform::Os::Windows, host_plat.as_ref(), cx);
+        });
+
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let draft: SharedCaptureDraft = Rc::new(RefCell::new(QuickCaptureDraft::default()));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let sess1 = session.clone();
+        let draft1 = draft.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| QuickCapturePanel::new(sess1, None, draft1, None, false, window, cx));
+        let ev_sub = events.clone();
+        let _sub = vcx.update(|_, cx| cx.subscribe(&panel, move |_, e: &QuickCaptureEvent, _| ev_sub.borrow_mut().push(e.clone())));
+        vcx.run_until_parked();
+
+        vcx.simulate_input("Two words");
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("ctrl-backspace");
+        vcx.run_until_parked();
+        assert!(panel.read_with(vcx, |p, cx| !QuickCaptureDraft::has_draft_content(&p.scratch_session, cx)));
+
+        vcx.simulate_input("Windows submit");
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("ctrl-enter");
         vcx.run_until_parked();
         assert!(matches!(events.borrow().as_slice(), [QuickCaptureEvent::Saved { .. }]));
         assert!(panel.read_with(vcx, |p, cx| !QuickCaptureDraft::has_draft_content(&p.scratch_session, cx)));

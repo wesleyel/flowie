@@ -5033,7 +5033,7 @@ checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 [[package]]
 name = "ratex-font"
 version = "0.1.16"
-source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#67b9dcdff26e67b32d070a1c6eecc04de9a05162"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#47615297837ee64322a14f3f0dfea99ace377627"
 dependencies = [
  "phf",
  "ratex-types",
@@ -5042,12 +5042,12 @@ dependencies = [
 [[package]]
 name = "ratex-katex-fonts"
 version = "0.1.16"
-source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#67b9dcdff26e67b32d070a1c6eecc04de9a05162"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#47615297837ee64322a14f3f0dfea99ace377627"
 
 [[package]]
 name = "ratex-layout"
 version = "0.1.16"
-source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#67b9dcdff26e67b32d070a1c6eecc04de9a05162"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#47615297837ee64322a14f3f0dfea99ace377627"
 dependencies = [
  "ratex-font",
  "ratex-parser",
@@ -5058,7 +5058,7 @@ dependencies = [
 [[package]]
 name = "ratex-lexer"
 version = "0.1.16"
-source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#67b9dcdff26e67b32d070a1c6eecc04de9a05162"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#47615297837ee64322a14f3f0dfea99ace377627"
 dependencies = [
  "ratex-types",
  "serde",
@@ -5068,7 +5068,7 @@ dependencies = [
 [[package]]
 name = "ratex-parser"
 version = "0.1.16"
-source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#67b9dcdff26e67b32d070a1c6eecc04de9a05162"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#47615297837ee64322a14f3f0dfea99ace377627"
 dependencies = [
  "ratex-font",
  "ratex-lexer",
@@ -5083,7 +5083,7 @@ dependencies = [
 [[package]]
 name = "ratex-types"
 version = "0.1.16"
-source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#67b9dcdff26e67b32d070a1c6eecc04de9a05162"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#47615297837ee64322a14f3f0dfea99ace377627"
 dependencies = [
  "serde",
 ]

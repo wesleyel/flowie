@@ -32,6 +32,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Virtualized outline sidebar and incremental `{{query …}}` indexing**: virtualizes the outline sidebar list for multi-thousand-page outlines and indexes `{{query …}}` bullets directly in the tree so typing, inserting blank bullets, and structural edits on 250k-node outlines avoid full-outline row scans.
 - **Incremental undo/redo and async `[[` link completion**: `⌘Z` / `⌘⇧Z` updates tree topology incrementally and skips unnecessary full-page rebuilds when completion state is unchanged, and `[[` inline link suggestions scan asynchronously via `QuickFind` so typing stays responsive on 250k-node outlines (with atomic `[[` new-page creation and alias editor re-entrancy guards).
 - **Page shortcuts on Settings, Trash, and What's New**: Page-scoped navigation shortcuts now work across Settings, Trash, and What's New, and pressing `Esc` in Settings handles active shortcut recording and modals before closing.
+- **Simplified interactive tutorial**: rewritten to stay concise, showcase live inline search (`{{query is:todo is:open}}`) and templates (`Save as Template`, `/templates`, `is:template`, and date variables), and link to `https://flowie.org/docs/` for the full documentation.
 
 ### Fixed
 

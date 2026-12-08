@@ -1,139 +1,36 @@
 - Flowie tutorial — start here {{#tutorial}} {{star}}
-  Three parts: "Getting started" takes five minutes; "Examples" are three common setups you can turn into your own; "Manual" covers everything, to look up when you need it. Bullets with an arrow are collapsed: click the arrow, or put the caret on the bullet and press {{key:expand}}. When you're done, delete this page — Help → Flowie Tutorial brings it back.
+  A quick hands-on tour. Bullets with an arrow are folded — click the arrow or press {{key:expand}}. Delete this page when you're done; Help → Flowie Tutorial brings it back anytime.
   - # Getting started
-    - [ ] Click at the end of this line and press Enter to add a bullet; Tab indents, Shift-Tab outdents
-    - [ ] Press {{key:note}} to write a note under a bullet, and Shift-Enter to start a new line inside one
-      Like this one. Notes hold longer text; {{key:note}} again goes back to the bullet, and Enter on an empty last line starts the next one.
-    - [ ] Press {{key:complete}} to tick off a to-do, like this one
-    - [ ] Click a bullet's dot to zoom into it: every bullet is a page. Press {{key:zoom-out}} or click the path at the top to go back
-    - [ ] Press {{key:collapse}} / {{key:expand}} to collapse and expand — "Examples" below keeps three pages folded away
-    - [ ] Press {{key:jump}} to jump to any page, {{key:find}} to search
-    - Everything is saved automatically, on this computer; undo anything with {{key:undo}}
-  - # Examples
-    Click a dot to open one, then make it your own.
-    - Project: website redesign {{collapsed}} {{#project}}
-      Goal: ship the new home page by the end of the month. Tasks, meetings and open questions on one page.
-      - ## Tasks
-        - [x] Pick colors and fonts #design
-        - [ ] Rebuild the home page @sam {{today}} {{#task}}
-          - [ ] Hero image and tagline
-          - [ ] Mobile layout
-        - [ ] Add analytics #dev
-      - ## Meeting notes
-        - {{today}} weekly sync
-          - Use a product screenshot as the hero, see [Rebuild the home page](flowie:@task)
-          - ==Final design by next Wednesday==
-      - ## Questions
-        - Should old links redirect? #to-discuss
-    - To-do list {{collapsed}}
-      Search `is:todo is:open` to list every open to-do on every page; that search is already saved, so you'll find it in {{key:jump}}.
-      - ## Today
-        - [ ] Reply to the client #work
-        - [ ] Pick up the parcel #home
-      - ## This week
-        - [ ] Draft the quarterly report #work {{today}}
-        - [ ] Book a checkup #home
-      - ## Someday {{collapsed}}
-        - [ ] Learn a new language
-      - [x] Finished to-dos fade; use the Command Palette ({{key:command-palette}}) or Outline → Show/Hide Completed to hide them
-    - Reading notes: Principles {{collapsed}}
-      By Ray Dalio. Notes as you read: chapters are bullets, quotes and thoughts each get a level.
-      - ## Quotes
-        - > Pain + Reflection = Progress
-        - > Distinguish your goals from your desires
-      - ## My thoughts
-        - Write a short review after every mistake #idea
-          A mirror can put it in the To-do list too; edits show up in both places.
-        - Reviews could go in the [website redesign](flowie:@project) meeting notes
-      - ## Highlights {{collapsed}}
-        - **Principles** are fundamental truths that guide how you act
-  - # Manual
-    Everything Flowie does, one lesson per heading. Tick each box as you try it.
-    - ## Writing {{collapsed}}
-      - [ ] Press Backspace at the start of a bullet to merge it into the one above
-      - [ ] Show or hide completed bullets from Outline → Show/Hide Completed (or {{key:command-palette}})
-        - ~~This bullet is already done~~
-      - [ ] Move a bullet with {{key:move-up}} / {{key:move-down}}, or drag it by its dot
-      - [ ] Press Esc to select whole bullets, then Shift-↑ / Shift-↓ to select more
-        Selected bullets can be indented, moved, copied, cut, completed or deleted together. You can also drag across rows to select them.
-      - [ ] Use {{key:home}} / {{key:end}} (and {{key:select-home}} / {{key:select-end}}) to jump or select to the line edges, and {{key:page-up}} / {{key:page-down}} ({{key:select-page-up}} / {{key:select-page-down}}) to move by a page
-      - [ ] Press {{key:redo}} to redo what you undid
-    - ## Pages and zooming {{#zoom}} {{collapsed}}
-      - [ ] Press {{key:zoom-in}} to zoom into the bullet with the caret, {{key:home-page}} to go Home
-      - [ ] Press {{key:sidebar}} (or click the sidebar button at the top left) to browse pages in the outline sidebar
-      - [ ] Use the mouse back / forward buttons or {{key:page-back}} / {{key:page-forward}} to step through pages you visited
-      - [ ] Press {{key:level-1}} – {{key:level-3}} to show 1–3 levels, {{key:expand-all}} to expand everything
-      - As you scroll down, the page title tucks into the top bar and the path shows where you are
-      - [ ] Press {{key:scroll-bottom}} to jump to the end of a long page, {{key:scroll-top}} to come back to the top
-      - A collapsed bullet — expand me {{collapsed}}
-        - Hidden until you expanded it
-          - Bullets nest as deep as you like
-    - ## Block types {{collapsed}}
-      - Type / at the start of a bullet for the command menu, or choose Format → Block Type
-      - # Heading 1
-      - ## Heading 2
-      - ### Heading 3
-      - Plain text, without a bullet dot {{text}}
-      - [ ] A to-do — click the box or press {{key:complete}}
-      1. Numbered lists
-      2. count by themselves
-      - > A quote
-      - fn main() { println!("A code block"); } {{code}}
-    - ## Text styles {{collapsed}}
-      - **Bold** {{key:bold}} · *italic* {{key:italic}} · ~~strikethrough~~ · `code` {{key:code}} · ==highlight== (`/highlight`)
-      - Colors: {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
-      - [ ] Select some text and right-click it for a style menu
-      - [ ] Click **a styled word** or right beside it: markup characters and link addresses appear only where the cursor is
-      - [ ] Press {{key:copy-plain}} to copy selected text or bullets as plain text, without markup or list prefixes
-      - Links: [label](https://en.wikipedia.org/wiki/Outliner) with {{key:link}}, or paste a bare URL like https://example.com
-      - Dates like {{today}} are clickable: they find every bullet with that date
-    - ## Math {{collapsed}}
-      - Inline math with `$…$` or {{key:math}}: $e^{i\pi}+1=0$
-      - Display math with `$$…$$`
-        - $$\int_0^1 x^2\,dx=\frac{1}{3}$$
-      - [ ] Click a formula or move the cursor onto it to edit its LaTeX with a live preview under the line; move away to render it in place
-      - Prices like $5 and $6 stay plain text
-    - ## Images {{collapsed}}
-      - Paste an image, drop one on a bullet or type /image; the bullet's text is its caption
+    - [ ] Click the end of this line and press Enter to add a bullet; Tab indents, Shift-Tab outdents
+    - [ ] Press {{key:note}} to add a note under a bullet (Shift-Enter for a new line; {{key:note}} again returns)
+      Like this note. Press Enter on an empty last line to start the next bullet.
+    - [ ] Press {{key:complete}} to check off a to-do; press {{key:collapse}} / {{key:expand}} to fold or unfold ({{key:level-1}}–{{key:level-3}} folds by depth)
+    - [ ] Click a bullet's dot (or press {{key:zoom-in}}) to zoom in — every bullet is a page; press {{key:zoom-out}} or click the top path to go back {{#zoom}}
+    - Type / at a bullet's start for headings, to-dos, math, inline search, and templates; press {{key:jump}} to jump (or create a page), {{key:find}} to search, {{key:command-palette}} for all commands
+    - Everything saves automatically on this device; undo anything with {{key:undo}} ({{key:today}} opens today's journal, {{key:sidebar}} toggles the sidebar)
+  - # Inline search & templates
+    - ## Inline search (/query)
+      - Type /query inside a bullet to embed live search results right where you write — click the card below to edit its filter, check off to-dos, jump to a match, or flip pages
+      - Press {{key:find}} to search; click Save in the search header to keep frequent queries in {{key:jump}} (`is:todo is:open` is already saved there)
+      - {{query is:todo is:open}}
+    - ## Templates (/)
+      - Right-click any bullet and choose Save as Template, then type / anywhere to insert a copy with automatic date & time expansion
+      - Type /templates (or choose Outline → Manage Templates…) to jump to source templates or set custom names and /abbreviations; search `is:template` to list all templates
+      - Sample daily template — right-click me → Save as Template {{collapsed}}
+        - {{date}} ({{weekday}}) · started {{time}} · logged {{datetime}} · next check {{tomorrow}}
+        - Focus for today
+        - Notes
+  - # More to try {{collapsed}}
+    - Links & backlinks: type `[[` (or /link) to link to any bullet, like [Getting started](flowie:@zoom); linked pages show backlinks at the bottom
+    - Mirrors (/mirror): keep one bullet in multiple places — edits sync everywhere
+      - I'm the original — edit me and watch the copy below {{#mirror}}
+      - {{mirror mirror}}
+    - Rich text & math: **bold**, *italic*, ~~strike~~, `code`, ==highlight==, {blue}colors{/}, and native LaTeX $e^{i\pi}+1=0$ (click a formula to edit with live preview)
+    - Images: paste or drop an image onto a bullet, or type /image; select an image and press Space to view full size
       - Flowie's icon {{image icon}}
-      - [ ] Select the image bullet above and press Space to see it full size
-    - ## Connecting ideas {{collapsed}}
-      - Tags #idea and mentions @alex: type # or @ for completion; click one to search for it
-      - [ ] Type `[[` (or /link) to link to any bullet, like [Pages and zooming](flowie:@zoom)
-        Open that lesson: this link shows at the bottom of its page as a backlink. Right-click any link, `#tag`, `@mention`, date or inline code capsule to copy, edit its display text, unlink or delete it; while editing, click a link capsule to select and copy it ({{key:copy}} / {{key:copy-plain}}), press Enter or double-click to edit its display name, or ⌘-click (`Ctrl`-click on Windows/Linux) to open it.
-      - Mirrors (/mirror or Outline → Mirror…) show one bullet in several places
-        - I'm the original — edit me and watch the copy below {{#mirror}}
-        - {{mirror mirror}}
-      - [ ] Press {{key:move-to}} to move bullets to another page, or to a new page on Home
-      - [ ] Press {{key:duplicate}} to duplicate a bullet, with everything under it, right below itself
-      - Right-click any bullet and choose Save as Template, then type / to insert it anywhere (supports `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, `{{weekday}}`); open /templates (or Outline → Manage Templates…) to jump to templates or give them custom names and /abbreviations
-      - [ ] Click the star icon in the top bar (or use {{key:command-palette}}) to star a page; this tutorial is starred
-    - ## Finding things {{collapsed}}
-      - [ ] Press {{key:command-palette}} (or type `>` in {{key:jump}}) to search and run any command
-      - [ ] In {{key:jump}}, type a name that doesn't exist yet to create a new page on Home
-      - [ ] While searching, press {{key:next-match}} / {{key:prev-match}} for the next / previous match, or click a result's chevron to peek at its children inline
-      - Search filters: "exact phrase", -exclude, #tag, @person, is:todo, is:open, is:done, is:heading, is:template, has:note, changed:7d, date:today, before:2026-12-01, after:today
-      - [ ] Save a search from its header; saved searches show up in {{key:jump}}
-      - Type /query inside a bullet to embed live search results right where you need them, and step through pages inline when there are many matches
-    - ## Journal and calendar {{collapsed}}
-      - [ ] Press {{key:today}} for today's journal page
-      - [ ] Press {{global-capture}} anywhere on desktop (or choose File → Quick Capture…) to jot a bullet or to-do with an optional note into Today's Journal, Home, or any starred page without leaving what you're doing (customize in Settings → Shortcuts)
-      - [ ] Open the calendar from the top bar (or {{key:command-palette}}): click a day for its journal page, {{mod:alt}}-click for bullets dated that day
-    - ## Import, export, sharing and Trash {{collapsed}}
-      - [ ] Import OPML, Markdown or text from File → Import… — Workflowy exports work
-      - Export the page or the selected bullets as Markdown, OPML or plain text from the File menu
-      - To send bullets to another Flowie user, choose Export as Package… in a bullet's menu (or type /export): you get one `.flowie` file with the bullets and everything under them
-      - Open a `.flowie` file someone sent you to import it; new arrivals show a dot until you open them (search `is:new` to find them)
-      - Deleted bullets ({{key:delete-bullet}}) stay in the Trash for 30 days: File → Trash
-    - ## Make it yours, and AI {{collapsed}}
-      - [ ] Press {{key:settings}} for Settings: light, dark, and eye-care themes, accent color, fonts and text size, content width, language
-      - [ ] In a wide window, switch the text column between narrow, medium and full width in Settings → Editor (or {{key:command-palette}})
-      - [ ] Press {{key:typewriter-mode}} to keep the line you're editing centered on screen while writing
-      - [ ] Press {{key:reading-mode}} for reading mode, locking edits while keeping links, folding and to-do checkboxes active
-      - [ ] Click any shortcut in Settings to change it; + adds another key or a mouse side button, and the search box finds one by name or key
-      - AI assistants can read your outline — and edit it if you allow it — through Flowie's MCP server: Settings → Agent
-        For Claude Code, run this in a terminal:
-        - {{mcp-command}} {{code}}
-      - On Windows and Linux, closing the window can keep Flowie running in the system tray, where AI assistants still reach it and the icon brings the window back: Settings → General
-      - Keep this outline the same on your devices in Settings → Sync: through iCloud (the App Store version) or through a Flowie server you run yourself
-      - Help → What's New lists what changed in each version; ideas or problems? Help → Send Feedback…
+    - Quick Capture & Trash: press {{global-capture}} anywhere on desktop to jot a quick note; deleted items stay in File → Trash for 30 days ({{key:settings}} opens Settings)
+  - # Full documentation
+    - [Documentation overview](https://flowie.org/docs/) — everything Flowie does
+    - [Using Flowie](https://flowie.org/guide/usage/) — markup, math, search filters, import/export (.flowie, OPML, Markdown), and local storage
+    - [Shortcuts & syntax cheat sheet](https://flowie.org/guide/cheatsheet/) — all shortcuts, / commands, and query filters
+    - [Sync & self-hosting](https://flowie.org/guide/sync/) & [AI assistants (MCP)](https://flowie.org/guide/mcp/) — iCloud, Docker sync, and connecting Claude or Cursor

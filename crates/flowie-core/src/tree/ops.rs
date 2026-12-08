@@ -188,11 +188,54 @@ impl Tree {
         Some(caret)
     }
 
-    /// Move `id` (with its subtree) to `index` among `new_parent`'s children.
-    /// Returns false if the move is impossible (into its own subtree).
+    fn can_move_record(&self, id: NodeId, dst: NodeId) -> bool {
+        if id == ROOT || !self.has_record(id) || (dst != ROOT && !self.has_record(dst)) {
+            return false;
+        }
+        if id == dst || self.is_ancestor(id, dst) {
+            return false;
+        }
+        if self.index.mirrors.is_empty() || dst == ROOT {
+            return true;
+        }
+        // Walk backwards in the expansion graph from `dst` (parents and live mirror pointers).
+        let mut visited = NodeIdSet::default();
+        let mut stack = vec![dst];
+        while let Some(u) = stack.pop() {
+            if u == ROOT || !visited.insert(u) {
+                continue;
+            }
+            if u == id {
+                return false;
+            }
+            let p = self.parent(u);
+            if p != ROOT {
+                stack.push(p);
+            }
+            if let Some(mirrors) = self.index.mirrors.get(&u) {
+                for &m in mirrors {
+                    if self.contains(m) {
+                        stack.push(m);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether live bullet `id` can move under `new_parent` (resolving mirrors to their source)
+    /// without targeting missing/trashed nodes or closing a direct or transitive mirror cycle.
+    pub fn can_move_to(&self, id: NodeId, new_parent: NodeId) -> bool {
+        let id = self.resolve(id);
+        let dst = self.source(new_parent);
+        self.contains(id) && (dst == ROOT || self.contains(dst)) && self.can_move_record(id, dst)
+    }
+
+    /// Move `id` (with its subtree) to `index` among `new_parent`'s children (into its source
+    /// when `new_parent` is a mirror). Returns false if the move is impossible.
     pub fn move_to(&mut self, id: NodeId, new_parent: NodeId, index: usize) -> bool {
-        let (id, new_parent) = (self.resolve(id), self.resolve(new_parent));
-        if id == ROOT || id == new_parent || self.is_ancestor(id, new_parent) {
+        let (id, new_parent) = (self.resolve(id), self.source(new_parent));
+        if !self.can_move_record(id, new_parent) {
             return false;
         }
         // Compute the rank without `id` among the target siblings.
@@ -214,12 +257,19 @@ impl Tree {
         true
     }
 
-    /// Tab: become the last child of the previous sibling.
+    /// Tab: become the last child of the previous sibling (or its source if it is a mirror).
     pub fn indent(&mut self, id: NodeId) -> bool {
         let Some(prev) = self.prev_sibling(id) else { return false };
-        let index = self.children(prev).len();
+        let prev_src = self.source(prev);
+        if !self.can_move_to(id, prev_src) {
+            return false;
+        }
+        let index = self.children(prev_src).len();
         self.set_collapsed(prev, false);
-        self.move_to(id, prev, index)
+        if prev_src != prev {
+            self.set_collapsed(prev_src, false);
+        }
+        self.move_to(id, prev_src, index)
     }
 
     /// Shift-Tab: become the sibling right after the parent. `floor` is the

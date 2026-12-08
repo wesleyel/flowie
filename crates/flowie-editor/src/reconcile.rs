@@ -75,9 +75,8 @@ pub fn reconcile(tree: &Tree, page: PageIds<'_>) -> Reconciled {
     if page.inline.as_ref().is_some_and(|i| !live(i.node) || editing != Some(i.node)) {
         *page.inline = None;
     }
-    if page.drop.as_ref().is_some_and(|d| !live(d.node) || !live(d.parent)) {
-        *page.drop = None;
-    }
+    // External mutations can reorder rows or shift gap indices even when named nodes stay live.
+    *page.drop = None;
     page.popover.close_if_gone(&live);
     out
 }
@@ -232,6 +231,17 @@ mod tests {
 
         assert_eq!(st.run(&tree), Reconciled::default());
         assert!(st.block.is_none());
+        assert!(st.drop.is_none());
+    }
+
+    #[test]
+    fn any_active_drop_target_is_cleared_even_when_bullets_stay_live() {
+        let (mut tree, page, a, b) = outline();
+        let mut st = State::new(page);
+        st.drop = Some(DropTarget { node: b, below: true, depth: 1, parent: page, index: 2 });
+        tree.move_to(a, page, 2);
+
+        assert_eq!(st.run(&tree), Reconciled::default());
         assert!(st.drop.is_none());
     }
 

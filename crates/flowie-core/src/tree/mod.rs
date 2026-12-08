@@ -865,8 +865,14 @@ impl Tree {
 
     pub fn index_in_parent(&self, id: NodeId) -> usize {
         let id = self.resolve(id);
-        let parent = self.parent(id);
-        self.children(parent).iter().position(|c| *c == id).unwrap_or(0)
+        let Some(node) = self.nodes.get(&id) else { return 0 };
+        let parent = self.view_parent(node);
+        let sibs = self.children(parent);
+        if sibs.len() <= 32 {
+            sibs.iter().position(|&c| c == id).unwrap_or(0)
+        } else {
+            sibs.binary_search_by(|&c| (self.node_real(c).rank.as_str(), c).cmp(&(node.rank.as_str(), id))).unwrap_or(0)
+        }
     }
 
     pub fn prev_sibling(&self, id: NodeId) -> Option<NodeId> {

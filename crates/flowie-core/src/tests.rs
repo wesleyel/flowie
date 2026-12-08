@@ -949,9 +949,13 @@ fn mirrors_show_and_edit_source() {
     // Children added under the mirror go to the source.
     let n = t.create_at(m, 0, "new");
     assert_eq!(t.parent(n), b);
-    // A mirror inside its own source does not loop.
+    // Moving a mirror inside its own expanded source is rejected locally; if a sync write puts it
+    // there anyway, flattening still breaks the cycle.
     let m2 = t.create_mirror(a, ROOT, 0).unwrap();
-    t.move_to(m2, d, 0);
+    assert!(!t.move_to(m2, d, 0));
+    let mut synced = t.node(m2).clone();
+    synced.parent = d;
+    t.put(synced);
     let rows = flatten(&t, ROOT, &ViewOptions::default());
     assert!(rows.len() < 100);
 }
@@ -1632,5 +1636,127 @@ fn mirror_kind_follows_source_across_queries_io_and_package_export() {
         use crate::package::{ExportMeta, ExportOptions, Package};
         let pkg = Package::export(&t, &[mirror], ExportOptions::default(), ExportMeta::default(), None);
         assert_eq!(pkg.outline.nodes[0].kind, BlockKind::Todo);
+    }
+}
+
+#[test]
+fn move_to_and_indent_into_mirror_land_in_source_and_unfold_both() {
+    let mut t = Tree::new();
+    let s = t.create_at(ROOT, 0, "source");
+    let s_child = t.create_at(s, 0, "s_child");
+    let m = t.create_mirror(s, ROOT, 1).unwrap();
+    let item = t.create_at(ROOT, 2, "item");
+    let other = t.create_at(ROOT, 3, "other");
+    t.set_collapsed(s, true);
+    t.set_collapsed(m, true);
+    t.take_journal();
+
+    // Indenting right after a collapsed mirror unfolds both the mirror and its source,
+    // landing at the end of the source's children.
+    assert!(t.indent(item));
+    assert_eq!(t.parent(item), s);
+    assert_eq!(t.children(s), &[s_child, item]);
+    assert!(!t.node(m).collapsed);
+    assert!(!t.node(s).collapsed);
+
+    // Direct move_to into a mirror also resolves to the source.
+    assert!(t.move_to(other, m, 0));
+    assert_eq!(t.parent(other), s);
+    assert_eq!(t.children(s), &[other, s_child, item]);
+}
+
+#[test]
+fn can_move_to_and_move_to_reject_mirror_cycles_and_dead_or_trashed_nodes() {
+    let mut t = Tree::new();
+    let s = t.create_at(ROOT, 0, "s");
+    let s_child = t.create_at(s, 0, "s_child");
+    let holder = t.create_at(ROOT, 1, "holder");
+    let m = t.create_mirror(s, holder, 0).unwrap();
+
+    // Direct mirror <-> source cycles.
+    assert!(!t.can_move_to(m, s));
+    assert!(!t.move_to(m, s, 0));
+    assert!(!t.can_move_to(m, s_child));
+    assert!(!t.move_to(m, s_child, 0));
+    assert!(!t.can_move_to(holder, s));
+    assert!(!t.can_move_to(holder, s_child));
+    assert!(!t.can_move_to(s, m));
+    assert!(!t.move_to(s, m, 0));
+
+    // Indent into a mirror or source that would create a cycle is rejected without unfolding.
+    let mut t_indent = Tree::new();
+    let src = t_indent.create_at(ROOT, 0, "src");
+    let mir = t_indent.create_mirror(src, ROOT, 1).unwrap();
+    t_indent.set_collapsed(src, true);
+    t_indent.take_journal();
+    assert!(!t_indent.indent(mir));
+    assert!(t_indent.node(src).collapsed);
+    assert!(t_indent.journal_is_empty());
+
+    // Chained mirrors: a1 -> m2 (mirrors a2) -> m3 (mirrors a3).
+    let a1 = t.create_at(ROOT, 2, "a1");
+    let a1_wrap = t.create_at(ROOT, 3, "a1_wrap");
+    t.move_to(a1, a1_wrap, 0);
+    let a2 = t.create_at(ROOT, 3, "a2");
+    let a3 = t.create_at(ROOT, 4, "a3");
+    let a3_child = t.create_at(a3, 0, "a3_child");
+    let _m2 = t.create_mirror(a2, a1, 0).unwrap();
+    let m3 = t.create_mirror(a3, a2, 0).unwrap();
+    assert!(!t.can_move_to(a1, a3));
+    assert!(!t.can_move_to(a1, a3_child));
+    assert!(!t.can_move_to(a1, m3));
+    assert!(!t.can_move_to(a1_wrap, a3_child));
+    assert!(!t.move_to(a1_wrap, m3, 0));
+    // Unrelated move remains allowed.
+    let unrelated = t.create_at(ROOT, 5, "unrelated");
+    assert!(t.can_move_to(unrelated, m3));
+    assert!(t.can_move_to(m3, unrelated));
+
+    // Root, trashed, and missing/purged nodes are rejected without panicking.
+    assert!(!t.can_move_to(ROOT, a3));
+    assert!(!t.move_to(ROOT, a3, 0));
+    let dead = NodeId::random();
+    assert!(!t.can_move_to(dead, ROOT));
+    assert!(!t.move_to(dead, ROOT, 0));
+    assert!(!t.can_move_to(unrelated, dead));
+    assert!(!t.move_to(unrelated, dead, 0));
+
+    t.trash(unrelated);
+    assert!(!t.can_move_to(unrelated, ROOT));
+    assert!(!t.can_move_to(a3_child, unrelated));
+    t.purge(unrelated);
+    assert!(!t.move_to(unrelated, ROOT, 0));
+    assert!(!t.move_to(a3_child, unrelated, 0));
+}
+
+#[test]
+fn index_in_parent_binary_search_matches_positions_for_many_siblings() {
+    let mut t = Tree::new();
+    let parent = t.create_at(ROOT, 0, "parent");
+    let mut ids = Vec::new();
+    for i in 0..120 {
+        // Alternate front/middle/end inserts so ranks span varied lengths.
+        let at = match i % 3 {
+            0 => 0,
+            1 => ids.len() / 2,
+            _ => ids.len(),
+        };
+        let id = t.create_at(parent, at, &format!("n{i}"));
+        ids.push(id);
+    }
+    let children = t.children(parent).to_vec();
+    assert_eq!(children.len(), 120);
+    for (expected, &cid) in children.iter().enumerate() {
+        assert_eq!(t.index_in_parent(cid), expected);
+    }
+
+    // Also verify tied-rank tiebreaking by NodeId above the >32 binary-search threshold.
+    let key = rank::between(None, None);
+    let tied: Vec<Node> = (0..50).map(|_| Node::new(NodeId::random(), ROOT, key.clone())).collect();
+    let tied_tree = Tree::from_nodes(tied);
+    let roots = tied_tree.children(ROOT);
+    assert_eq!(roots.len(), 50);
+    for (expected, &cid) in roots.iter().enumerate() {
+        assert_eq!(tied_tree.index_in_parent(cid), expected);
     }
 }

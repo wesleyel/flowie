@@ -65,6 +65,9 @@ fn root_certs() -> RootCertStore {
 pub(super) fn connector() -> Arc<dyn ureq::TlsConnector> {
     static CONNECTOR: OnceLock<Arc<dyn ureq::TlsConnector>> = OnceLock::new();
     Arc::clone(CONNECTOR.get_or_init(|| {
+        // `rustls` 0.23.48 deprecated `ring::default_provider()` for lacking post-quantum key
+        // exchange; keep `ring` so Linux builds avoid `aws-lc-sys` CMake/NASM build requirements.
+        #[allow(deprecated)]
         let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
             .expect("ring provider supports TLS 1.2 and 1.3")

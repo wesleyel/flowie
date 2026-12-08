@@ -2852,3 +2852,68 @@ fn multiline_paste_preserves_quotes_paragraphs_and_display_math_while_lists_stil
         assert_eq!(s.ws.tree.children(ROOT).len(), 6);
     });
 }
+
+#[gpui::test]
+fn template_custom_name_abbr_slash_trigger_and_is_template_search_work(cx: &mut TestAppContext) {
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (eq_tpl, plain_row, query_row, draft_row) = session.update(cx, |s, cx| {
+        let eq = s.ws.tree.create_at(ROOT, 0, "$$\\begin{aligned}\nx &= {{date}}\n\\end{aligned}$$");
+        let plain = s.ws.tree.create_at(ROOT, 1, "Regular note");
+        let q = s.ws.tree.create_at(ROOT, 2, "{{query is:template}}");
+        let draft = s.ws.tree.create_at(ROOT, 3, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        s.set_template_meta(eq, "Aligned Math Block", "/align", cx);
+        (eq, plain, q, draft)
+    });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.run_until_parked();
+
+    // 1. `{{query is:template}}` matches `eq_tpl` and updates reactively when `plain_row` is toggled.
+    page.read_with(cx, |p, cx| {
+        let (hits, _) = p.eval_inline_query(query_row, "is:template", cx);
+        assert_eq!(&*hits, &[eq_tpl]);
+    });
+    session.update(cx, |s, cx| {
+        s.toggle_template(plain_row, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let (hits, _) = p.eval_inline_query(query_row, "is:template", cx);
+        assert_eq!(hits.len(), 2);
+    });
+    session.update(cx, |s, cx| {
+        s.toggle_template(plain_row, cx);
+    });
+
+    // 2. Page search `is:template` and `-is:template` filter rows accurately.
+    page.update(cx, |p, cx| p.set_query("is:template".into(), cx));
+    page.read_with(cx, |p, _| {
+        let ids: Vec<NodeId> = p.rows.iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![eq_tpl]);
+    });
+    page.update(cx, |p, cx| p.set_query("-is:template".into(), cx));
+    page.read_with(cx, |p, _| {
+        assert!(!p.rows.iter().any(|r| r.id == eq_tpl));
+        assert!(p.rows.iter().any(|r| r.id == plain_row));
+    });
+    page.update(cx, |p, cx| p.set_query(String::new(), cx));
+
+    // 3. Typing `/align` in `draft_row` puts the custom-named template at rank 0 and inserts the multi-line formula.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(draft_row), 0, window, cx);
+        p.replace_edit_text(0..0, "/", false, cx);
+        p.replace_edit_text(1..1, "align", false, cx);
+        let entries = p.inline_entries(cx);
+        assert!(!entries.is_empty());
+        assert_eq!(entries[0].label, "Aligned Math Block");
+        assert!(entries[0].detail.starts_with("/align"));
+        assert!(p.inline_confirm(None, window, cx));
+    });
+    session.read_with(cx, |s, _| {
+        let inserted = &s.ws.tree.node(draft_row).text;
+        assert!(inserted.starts_with("$$\\begin{aligned}\nx &= 20"));
+        assert!(inserted.ends_with("\n\\end{aligned}$$"));
+    });
+}

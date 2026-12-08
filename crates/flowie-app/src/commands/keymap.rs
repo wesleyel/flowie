@@ -518,6 +518,7 @@ pub(crate) fn app_menus_for(os: Os) -> Vec<AppMenu> {
                 Item(MoveTo),
                 Item(Mirror),
                 Item(ToggleTemplate),
+                Item(ManageTemplates),
                 Sep,
                 Item(Collapse),
                 Item(Expand),

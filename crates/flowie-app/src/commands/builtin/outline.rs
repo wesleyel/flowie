@@ -1,7 +1,7 @@
 //! Outline structure commands: indent, move, fold, complete, mirror and similar.
 
 use crate::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
-use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState, PaletteRequest};
+use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState, OverlayRequest, PaletteRequest};
 
 use super::eval_node_only;
 
@@ -19,6 +19,17 @@ pub(super) fn register(reg: &mut CommandRegistry) {
     page_cmd!(reg, "outline.delete", edit_cap, CommandUndoPolicy::SingleAction);
     page_cmd!(reg, "outline.duplicate", edit_cap, CommandUndoPolicy::SingleAction);
     page_cmd!(reg, "outline.toggle_template", edit_cap, CommandUndoPolicy::None);
+
+    reg.register(CommandSpec {
+        id: CommandId::new("outline.manage_templates"),
+        capability: ui_cap,
+        undo: CommandUndoPolicy::None,
+        evaluate: |_, _, _| CommandState::default(),
+        run: |host, _, window, cx| {
+            host.open_overlay(OverlayRequest::Templates(None), window, cx);
+            Ok(CommandOutput::Void)
+        },
+    });
 
     reg.register(CommandSpec {
         id: CommandId::new("outline.move_to"),

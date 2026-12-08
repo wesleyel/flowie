@@ -12,6 +12,7 @@ use crate::config::ConfigStore;
 use crate::i18n::t;
 use crate::overlays::calendar::CalendarOverlay;
 use crate::overlays::palette::{PaletteModal, PaletteMode};
+use crate::overlays::templates::TemplatesModal;
 use crate::pages::PageRoute;
 use crate::platform::{self, OpenSpec};
 use crate::services::file_service::{FileEvent, FileService};
@@ -135,6 +136,11 @@ impl CommandHost for AppShell {
             }
             OverlayRequest::ExportPackage => {
                 self.trigger_export_package(window, cx);
+            }
+            OverlayRequest::Templates(initial_edit) => {
+                let sess = self.session.clone();
+                let modal = cx.new(|cx| TemplatesModal::new(sess, initial_edit, window, cx));
+                self.overlays.update(cx, |ov, cx| ov.push_templates(modal, cx));
             }
         }
     }

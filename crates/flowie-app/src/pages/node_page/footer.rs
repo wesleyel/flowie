@@ -3,8 +3,9 @@
 use flowie_core::{NodeId, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, Window};
 
+use crate::commands::OverlayRequest;
 use crate::i18n::t;
-use crate::pages::PAD_X;
+use crate::pages::{PageEvent, PAD_X};
 use crate::ui::theme::ActiveTheme;
 
 use super::backlinks::BacklinkListOpts;
@@ -12,13 +13,18 @@ use super::popover::PopoverKind;
 use super::NodePage;
 
 impl NodePage {
-    pub(super) fn render_template_badge(&self, id: NodeId, cx: &gpui::App) -> Option<AnyElement> {
-        if !self.session.read(cx).is_template(id) {
-            return None;
-        }
+    pub(super) fn render_template_badge(&self, id: NodeId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let entry = self.session.read(cx).template_entry(id)?.clone();
         let theme = cx.theme();
+        let label = if entry.abbr.is_empty() {
+            t!("outline.template_badge").to_string()
+        } else {
+            format!("{} · /{}", t!("outline.template_badge"), entry.abbr)
+        };
+        let target_id = entry.id;
         Some(
             div()
+                .id(("template-badge", id.as_usize()))
                 .flex_none()
                 .ml_2()
                 .px(px(6.))
@@ -28,7 +34,14 @@ impl NodePage {
                 .text_color(theme.colors.muted)
                 .text_size(theme.font_size.xs)
                 .line_height(px(16.))
-                .child(t!("outline.template_badge"))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
+                .child(label)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PageEvent::OpenOverlay(OverlayRequest::Templates(Some(target_id))));
+                }))
                 .into_any_element(),
         )
     }

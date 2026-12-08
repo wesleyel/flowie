@@ -18,6 +18,7 @@ Homebrew cask follows the newest version, including candidates.
   - Hovering an internal link capsule now shows its preview card while editing as well as in display mode.
 - **Chinese `【【` / `【【】` reference trigger**: typing `【【` (or `【【】`, `[【`, `【[`) in Chinese input methods now automatically normalizes to `[[` and consumes auto-paired closing brackets when confirming a link.
 - **In-place `{{query …}}` pagination**: embedded query blocks with more than 20 matches now show the exact match count and let you flip pages inline (`‹ Prev` / `Next ›`) alongside **Show all matches →**.
+- **Template names, `/` abbreviations, `is:template` search, and template manager**: give any single-line or multi-line template a custom display name and `/` trigger abbreviation (for example `/align`), filter templates with `is:template` / `-is:template` in search and `{{query …}}`, and open **Outline → Manage Templates…** (or `/templates`, or click a row's `Template` badge) to jump to template bullets, rename them, or remove template status without deleting the bullet.
 
 ### Changed
 

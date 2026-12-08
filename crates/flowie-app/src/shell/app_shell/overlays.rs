@@ -5,7 +5,7 @@ use gpui::{prelude::*, ClipboardItem, Context, Window};
 
 use super::{AppShell, PendingWindowOp};
 use crate::commands::keymap;
-use crate::commands::{CommandHost, ExportKind, ShellRoute};
+use crate::commands::{CommandHost, ExportKind, OverlayRequest, ShellRoute};
 use crate::i18n::t;
 use crate::overlays::context_menu::ContextMenuEvent;
 use crate::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
@@ -157,6 +157,9 @@ impl AppShell {
                 sess.update(cx, |s, cx| {
                     s.toggle_template(id, cx);
                 });
+            }
+            ContextMenuEvent::EditTemplate(id) => {
+                self.open_overlay(OverlayRequest::Templates(Some(id)), window, cx);
             }
             ContextMenuEvent::MarkSeen(ids) => {
                 sess.update(cx, |s, cx| {

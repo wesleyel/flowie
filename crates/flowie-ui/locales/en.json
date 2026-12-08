@@ -562,7 +562,8 @@
       "reading_mode": "Reading Mode",
       "sidebar": "Show Sidebar",
       "scroll_top": "Scroll to Top",
-      "scroll_bottom": "Scroll to Bottom"
+      "scroll_bottom": "Scroll to Bottom",
+      "manage_templates": "Manage Templates…"
     }
   },
   "shortcut": {
@@ -703,7 +704,8 @@
     "complete": "Complete",
     "note": "Add note",
     "image": "Image",
-    "whats_new": "What's New"
+    "whats_new": "What's New",
+    "templates": "Manage templates"
   },
   "group": {
     "editing": "Editing",
@@ -727,6 +729,7 @@
     "star": "Star",
     "unstar": "Unstar",
     "save_template": "Save as Template",
+    "edit_template": "Edit Template…",
     "remove_template": "Remove Template",
     "kind": "Type",
     "kind_current": "Type · {kind}",
@@ -860,5 +863,16 @@
     "unlink": "Unlink",
     "delete": "Delete",
     "copied": "Copied"
+  },
+  "templates": {
+    "title": "Templates",
+    "placeholder": "Filter templates by name, /abbreviation, or text…",
+    "empty": "No templates yet. Right-click any bullet and choose Save as Template.",
+    "no_matches": "No matching templates",
+    "name_placeholder": "Custom display name (optional)",
+    "abbr_placeholder": "abbr (e.g. daily)",
+    "save": "Save",
+    "cancel": "Cancel",
+    "hint": "Enter to jump · Edit to set custom name & /abbr"
   }
 }

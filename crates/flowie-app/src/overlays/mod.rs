@@ -4,3 +4,4 @@ pub mod context_menu;
 pub mod format_menu;
 pub mod image_preview;
 pub mod palette;
+pub mod templates;

@@ -73,6 +73,7 @@ enum PendingWindowOp {
     },
     CalendarOpenDay(String),
     CalendarSearchDate(String),
+    JumpToTemplate(NodeId),
     ContextMenu(ContextMenuEvent),
     OpenExportPackage(Vec<NodeId>),
     #[cfg(feature = "debug-api")]

@@ -2,7 +2,7 @@
 //! Terms: plain words (substring, case-insensitive, in text or note),
 //! `"quoted phrases"`, `#tag` / `@mention` (whole-token), `-term` (exclude),
 //! `is:done` / `is:open`, `is:todo` / `is:heading` / `is:quote` / `is:code`,
-//! `has:note`, `has:image`, `is:new` (imported roots not looked at yet), `changed:7d` (also `h`, `m`, `w`), and date filters over the
+//! `has:note`, `has:image`, `is:template`, `is:new` (imported roots not looked at yet), `changed:7d` (also `h`, `m`, `w`), and date filters over the
 //! dates written in bullets: `date:2026-11`, `date:today`, `before:2026-12-01`,
 //! `after:today`.
 
@@ -281,6 +281,8 @@ enum Term {
     Kinds(Vec<BlockKind>),
     HasNote,
     HasImage,
+    /// Saved as a template (see `Query::set_templates`).
+    Template,
     /// An imported root not seen yet (see `Query::set_new`).
     New,
     /// Modified within this many milliseconds.
@@ -324,6 +326,8 @@ pub struct Query {
     raw: String,
     /// What `is:new` matches: the tree doesn't know which roots are unread.
     new: NodeIdSet,
+    /// What `is:template` matches: template IDs live in workspace preferences.
+    templates: NodeIdSet,
 }
 
 impl Query {
@@ -371,6 +375,7 @@ impl Query {
                 "is:paragraph" => Term::Kinds(vec![BlockKind::Paragraph]),
                 "has:note" => Term::HasNote,
                 "has:image" | "is:image" => Term::HasImage,
+                "is:template" => Term::Template,
                 "is:new" => Term::New,
                 _ if lower.starts_with("changed:") && parse_span(&lower[8..]).is_some() => Term::Changed(parse_span(&lower[8..]).unwrap()),
                 _ if lower.starts_with("date:") && lower.len() > 5 => Term::DatePrefix(resolve_date(&lower[5..])),
@@ -383,12 +388,27 @@ impl Query {
             };
             terms.push((neg, term));
         }
-        Query { terms, raw: input.to_string(), new: Default::default() }
+        Query { terms, raw: input.to_string(), new: Default::default(), templates: Default::default() }
+    }
+
+    /// Whether any positive or negated term tests `is:new`.
+    pub fn needs_new(&self) -> bool {
+        self.terms.iter().any(|(_, t)| matches!(t, Term::New))
     }
 
     /// The bullets `is:new` matches.
     pub fn set_new(&mut self, ids: std::collections::HashSet<crate::tree::NodeId>) {
         self.new = ids.into_iter().collect();
+    }
+
+    /// Whether any positive or negated term tests `is:template`.
+    pub fn needs_templates(&self) -> bool {
+        self.terms.iter().any(|(_, t)| matches!(t, Term::Template))
+    }
+
+    /// The source bullets `is:template` matches.
+    pub fn set_templates<I: IntoIterator<Item = crate::tree::NodeId>>(&mut self, ids: I) {
+        self.templates = ids.into_iter().collect();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -448,6 +468,10 @@ impl Query {
                 Term::Kinds(k) => k.contains(&node.kind),
                 Term::HasNote => !node.note.trim().is_empty(),
                 Term::HasImage => !node.image.is_empty(),
+                Term::Template => {
+                    let id = if node.mirror != crate::tree::ROOT { node.mirror } else { node.id };
+                    self.templates.contains(&id)
+                }
                 Term::New => self.new.contains(&node.id),
                 Term::Changed(ms) => now - node.modified <= *ms,
                 Term::DatePrefix(p) => {
@@ -624,5 +648,26 @@ mod tests {
         }
         assert!(h2_tags.len() >= 64, "top 7 H2 bits must vary for sequential NodeIds: {}", h2_tags.len());
         assert!(low_buckets.len() >= 128, "low bucket bits must vary for sequential NodeIds: {}", low_buckets.len());
+    }
+
+    #[test]
+    fn is_template_matches_positive_negated_and_mirrors() {
+        let mut tree = crate::tree::Tree::new();
+        let tpl = tree.create_at(crate::tree::ROOT, 0, "Equation template");
+        let plain = tree.create_at(crate::tree::ROOT, 1, "Ordinary bullet");
+        let mirror = tree.create_mirror(tpl, crate::tree::ROOT, 2).unwrap();
+
+        let mut q = Query::parse("is:template");
+        assert!(q.needs_templates());
+        q.set_templates([tpl]);
+        assert!(q.matches(tree.node(tpl)));
+        assert!(q.matches(tree.node(mirror)));
+        assert!(!q.matches(tree.node(plain)));
+
+        let mut neg = Query::parse("-is:template");
+        assert!(neg.needs_templates());
+        neg.set_templates([tpl]);
+        assert!(!neg.matches(tree.node(tpl)));
+        assert!(neg.matches(tree.node(plain)));
     }
 }

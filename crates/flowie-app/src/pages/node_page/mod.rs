@@ -297,6 +297,20 @@ impl NodePage {
                 cx.notify();
             }
             SessionEvent::TemplatesChanged => {
+                if !this.query.is_empty() && this.parse_query(&this.query, cx).needs_templates() {
+                    this.filter_rows(cx);
+                }
+                let query_sources: Vec<NodeId> = {
+                    let tree = &this.session.read(cx).ws.tree;
+                    if tree.has_inline_queries() {
+                        tree.inline_query_sources().collect()
+                    } else {
+                        Vec::new()
+                    }
+                };
+                for qid in query_sources {
+                    this.heights.invalidate_row(qid);
+                }
                 cx.notify();
             }
             _ => {}

@@ -153,6 +153,7 @@ pub enum ShellRoute {
 pub enum OverlayRequest {
     Calendar,
     ExportPackage,
+    Templates(Option<NodeId>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -6,6 +6,80 @@ use crate::history::Caret;
 use crate::io::Item;
 use crate::tree::{BlockKind, NodeId, Tree, ROOT};
 
+/// Saved template entry stored in the synced `"templates"` preference (`<id>` or `<id>\t<name>\t<abbr>`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TemplateEntry {
+    pub id: NodeId,
+    /// Custom display name shown in `/` and the template manager; empty falls back to the bullet's label.
+    pub name: String,
+    /// Optional `/` trigger abbreviation without leading `/` (e.g. `"align"` for `/align`).
+    pub abbr: String,
+}
+
+impl TemplateEntry {
+    pub fn new(id: NodeId) -> Self {
+        Self { id, name: String::new(), abbr: String::new() }
+    }
+
+    pub fn with_meta(id: NodeId, name: &str, abbr: &str) -> Self {
+        Self { id, name: sanitize_template_name(name), abbr: sanitize_template_abbr(abbr) }
+    }
+}
+
+/// Strip tabs/newlines/carriage-returns and outer whitespace from a template's custom name.
+pub fn sanitize_template_name(raw: &str) -> String {
+    let cleaned: String = raw.chars().map(|c| if matches!(c, '\t' | '\r' | '\n') || c.is_control() { ' ' } else { c }).collect();
+    cleaned.trim().to_string()
+}
+
+/// Normalize a `/` template abbreviation: strip leading `/` or `、` and remove whitespace/control characters.
+pub fn sanitize_template_abbr(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches(['/', '、']);
+    trimmed.chars().filter(|c| !c.is_whitespace() && !c.is_control() && *c != '/' && *c != '、').collect()
+}
+
+/// Parse the synced `"templates"` preference (`<id>` or `<id>\t<name>\t<abbr>` per line),
+/// skipping `ROOT`, malformed IDs, and duplicate `NodeId`s.
+pub fn parse_templates(pref: &str) -> Vec<TemplateEntry> {
+    let mut out: Vec<TemplateEntry> = Vec::new();
+    for line in pref.split('\n') {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, '\t');
+        let Ok(id) = parts.next().unwrap_or("").trim().parse::<NodeId>() else { continue };
+        if id == ROOT || out.iter().any(|e| e.id == id) {
+            continue;
+        }
+        let name = sanitize_template_name(parts.next().unwrap_or(""));
+        let abbr = sanitize_template_abbr(parts.next().unwrap_or(""));
+        out.push(TemplateEntry { id, name, abbr });
+    }
+    out
+}
+
+/// Format template entries for the synced `"templates"` preference.
+/// Emits bare `<id>` lines when both `name` and `abbr` are empty for 100% legacy compatibility.
+pub fn format_templates(entries: &[TemplateEntry]) -> String {
+    let mut lines = Vec::with_capacity(entries.len());
+    let mut seen = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if entry.id == ROOT || seen.contains(&entry.id) {
+            continue;
+        }
+        seen.push(entry.id);
+        let name = sanitize_template_name(&entry.name);
+        let abbr = sanitize_template_abbr(&entry.abbr);
+        if name.is_empty() && abbr.is_empty() {
+            lines.push(entry.id.to_string());
+        } else {
+            lines.push(format!("{}\t{name}\t{abbr}", entry.id));
+        }
+    }
+    lines.join("\n")
+}
+
 /// The 5 local date/time variables expanded when inserting a template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateVars {
@@ -306,5 +380,38 @@ mod tests {
         assert_eq!(kids.len(), 1);
         assert_eq!(tree.node(kids[0]).text, "Item 2026-12-07");
         assert_eq!(caret.node, kids[0]);
+    }
+
+    #[test]
+    fn template_prefs_round_trip_legacy_ids_and_tab_metadata() {
+        let a = NodeId(0x1111);
+        let b = NodeId(0x2222);
+        let c = NodeId(0x3333);
+
+        // Bare legacy UUIDs round-trip byte-for-byte with zero trailing tabs.
+        let legacy = format!("{a}\n{b}");
+        let parsed_legacy = parse_templates(&legacy);
+        assert_eq!(parsed_legacy, vec![TemplateEntry::new(a), TemplateEntry::new(b)]);
+        assert_eq!(format_templates(&parsed_legacy), legacy);
+
+        // Custom names & abbreviations sanitize tabs/newlines/slashes and deduplicate ROOT & repeats.
+        let entries = vec![
+            TemplateEntry::with_meta(a, "  Aligned\tEquation\nBlock ", " /align "),
+            TemplateEntry::new(b),
+            TemplateEntry::with_meta(c, "", "、daily review"),
+            TemplateEntry::with_meta(a, "Duplicate ignored", "dup"),
+            TemplateEntry::new(ROOT),
+        ];
+        let encoded = format_templates(&entries);
+        assert_eq!(encoded, format!("{a}\tAligned Equation Block\talign\n{b}\n{c}\t\tdailyreview"));
+        let decoded = parse_templates(&encoded);
+        assert_eq!(
+            decoded,
+            vec![
+                TemplateEntry { id: a, name: "Aligned Equation Block".into(), abbr: "align".into() },
+                TemplateEntry { id: b, name: String::new(), abbr: String::new() },
+                TemplateEntry { id: c, name: String::new(), abbr: "dailyreview".into() },
+            ]
+        );
     }
 }

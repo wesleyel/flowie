@@ -41,6 +41,7 @@ struct InlineQueryMemo {
     content_rev: u64,
     time_bucket: i64,
     unread: Vec<NodeId>,
+    templates: Vec<NodeId>,
     all_matches: Rc<Vec<NodeId>>,
     match_set: NodeIdSet,
 }
@@ -118,19 +119,20 @@ impl NodePage {
         let lower = trimmed.to_ascii_lowercase();
         let uses_time = lower.contains("changed:") || lower.contains("today");
         let time_bucket = if uses_time { now / 15_000 } else { 0 };
-        let unread = if lower.contains("is:new") {
+        let unread = if query.needs_new() {
             let mut ids: Vec<NodeId> = s.unread_roots().into_iter().collect();
             ids.sort_by_key(|n| n.0);
             ids
         } else {
             Vec::new()
         };
+        let templates = if query.needs_templates() { s.active_templates() } else { Vec::new() };
 
         let key = (id, trimmed.to_string());
         {
             let mut cache = self.inline_query_cache.borrow_mut();
             if let Some(memo) = cache.entries.get_mut(&key) {
-                if memo.tree_id == tree_id && memo.time_bucket == time_bucket && memo.unread == unread {
+                if memo.tree_id == tree_id && memo.time_bucket == time_bucket && memo.unread == unread && memo.templates == templates {
                     if memo.structure_rev == structure_rev && memo.content_rev == content_rev {
                         return Rc::clone(&memo.all_matches);
                     }
@@ -207,7 +209,16 @@ impl NodePage {
         }
         cache.entries.insert(
             key,
-            InlineQueryMemo { tree_id, structure_rev, content_rev, time_bucket, unread, all_matches: Rc::clone(&all_matches), match_set },
+            InlineQueryMemo {
+                tree_id,
+                structure_rev,
+                content_rev,
+                time_bucket,
+                unread,
+                templates,
+                all_matches: Rc::clone(&all_matches),
+                match_set,
+            },
         );
         all_matches
     }

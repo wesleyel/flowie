@@ -652,11 +652,7 @@ impl NodePage {
     }
 
     pub fn parse_query(&self, text: &str, cx: &App) -> Query {
-        let mut q = Query::parse(text);
-        if text.contains("is:new") {
-            q.set_new(self.session.read(cx).unread_roots());
-        }
-        q
+        self.session.read(cx).parse_query(text)
     }
 
     pub fn view_options(&self, cx: &App) -> ViewOptions {

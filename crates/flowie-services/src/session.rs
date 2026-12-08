@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use flowie_core::images::{self, BlobInfo};
 use flowie_core::store::{ImportRecord, ImportState};
-use flowie_core::{journal, markup, Caret, NodeId, Query, ShortIds, ViewOptions, ROOT};
+use flowie_core::{journal, markup, template, Caret, NodeId, Query, ShortIds, TemplateEntry, ViewOptions, ROOT};
 use flowie_doc::{ManualTx, Outcome, Workspace};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{Context, EntityId, EventEmitter, ImageSource};
@@ -55,7 +55,7 @@ pub struct DocumentSession {
     pub db_path: Option<PathBuf>,
     pub device_id: String,
     pub saved_searches: Vec<String>,
-    pub templates: Vec<NodeId>,
+    pub templates: Vec<TemplateEntry>,
     pub hide_completed: bool,
     pub short_ids: RefCell<ShortIds>,
     pub sync: SyncRuntime,
@@ -119,30 +119,40 @@ impl DocumentSession {
         cx.emit(SessionEvent::SavedSearchesChanged);
     }
 
-    pub fn templates_in(ws: &Workspace) -> Vec<NodeId> {
-        let mut out = Vec::new();
-        for line in ws.pref("templates").unwrap_or_default().split('\n') {
-            if let Ok(id) = line.trim().parse::<NodeId>() {
-                if id != ROOT && !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-        }
-        out
+    pub fn templates_in(ws: &Workspace) -> Vec<TemplateEntry> {
+        template::parse_templates(ws.pref("templates").unwrap_or_default())
     }
 
     pub fn save_templates_raw(&mut self) {
-        let value = self.templates.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        let value = template::format_templates(&self.templates);
         self.ws.set_pref("templates", &value);
     }
 
     pub fn active_templates(&self) -> Vec<NodeId> {
-        self.templates.iter().copied().filter(|&id| id != ROOT && self.ws.tree.contains(id)).collect()
+        self.templates.iter().map(|e| e.id).filter(|&id| id != ROOT && self.ws.tree.contains(id)).collect()
+    }
+
+    pub fn active_template_entries(&self) -> Vec<TemplateEntry> {
+        self.templates.iter().filter(|e| e.id != ROOT && self.ws.tree.contains(e.id)).cloned().collect()
+    }
+
+    pub fn template_entry(&self, id: NodeId) -> Option<&TemplateEntry> {
+        let src = self.ws.tree.source(id);
+        (src != ROOT && self.ws.tree.contains(src)).then(|| self.templates.iter().find(|e| e.id == src)).flatten()
+    }
+
+    pub fn template_display_name(&self, id: NodeId) -> String {
+        let src = self.ws.tree.source(id);
+        if let Some(entry) = self.template_entry(src) {
+            if !entry.name.is_empty() {
+                return entry.name.clone();
+            }
+        }
+        self.node_label(src)
     }
 
     pub fn is_template(&self, id: NodeId) -> bool {
-        let src = self.ws.tree.source(id);
-        src != ROOT && self.ws.tree.contains(src) && self.templates.contains(&src)
+        self.template_entry(id).is_some()
     }
 
     pub fn toggle_template(&mut self, id: NodeId, cx: &mut Context<Self>) -> bool {
@@ -150,13 +160,13 @@ impl DocumentSession {
         if src == ROOT || !self.ws.tree.contains(src) {
             return false;
         }
-        let name = self.node_label(src);
-        let added = if let Some(pos) = self.templates.iter().position(|&t| t == src) {
+        let name = self.template_display_name(src);
+        let added = if let Some(pos) = self.templates.iter().position(|t| t.id == src) {
             self.templates.remove(pos);
             cx.emit(SessionEvent::Toast(t!("toast.template_removed", name = name)));
             false
         } else {
-            self.templates.push(src);
+            self.templates.push(TemplateEntry::new(src));
             cx.emit(SessionEvent::Toast(t!("toast.template_saved", name = name)));
             true
         };
@@ -165,6 +175,27 @@ impl DocumentSession {
         self.pump_sync(cx);
         cx.notify();
         added
+    }
+
+    pub fn set_template_meta(&mut self, id: NodeId, name: &str, abbr: &str, cx: &mut Context<Self>) -> bool {
+        let src = self.ws.tree.source(id);
+        if src == ROOT || !self.ws.tree.contains(src) {
+            return false;
+        }
+        let next = TemplateEntry::with_meta(src, name, abbr);
+        if let Some(existing) = self.templates.iter_mut().find(|e| e.id == src) {
+            if *existing == next {
+                return false;
+            }
+            *existing = next;
+        } else {
+            self.templates.push(next);
+        }
+        self.save_templates_raw();
+        cx.emit(SessionEvent::TemplatesChanged);
+        self.pump_sync(cx);
+        cx.notify();
+        true
     }
 
     pub fn compare_package(&self, package: &flowie_core::package::Package) -> Result<flowie_core::package::ImportComparison, String> {
@@ -376,8 +407,11 @@ impl DocumentSession {
 
     pub fn parse_query(&self, text: &str) -> Query {
         let mut q = Query::parse(text);
-        if text.contains("is:new") {
+        if q.needs_new() {
             q.set_new(self.unread_roots());
+        }
+        if q.needs_templates() {
+            q.set_templates(self.active_templates());
         }
         q
     }

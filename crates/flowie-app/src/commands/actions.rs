@@ -230,6 +230,7 @@ pub enum ActionId {
     DeleteBullet,
     Duplicate,
     ToggleTemplate,
+    ManageTemplates,
     ToggleCompleted,
     ContentWidth,
     ReadingMode,
@@ -1429,6 +1430,20 @@ pub static ACTIONS: &[ActionSpec] = &[
         slash: None,
     },
     ActionSpec {
+        id: ActionId::ManageTemplates,
+        group: ActionGroup::Outline,
+        icon: svg("layout-template"),
+        target: || BindingTarget::simple("outline.manage_templates"),
+        label_key: "menu.outline.manage_templates",
+        menu_label_key: Some("menu.outline.manage_templates"),
+        shortcut_id: None,
+        default_when: None,
+        chords: &[],
+        in_text_field: false,
+        in_palette: true,
+        slash: slash!("templates", "manage template abbr 模板"),
+    },
+    ActionSpec {
         id: ActionId::ToggleCompleted,
         group: ActionGroup::Outline,
         icon: svg("list-checks"),
@@ -2014,6 +2029,7 @@ pub static SLASH_ACTIONS: &[ActionId] = &[
     ActionId::WhatsNew,
     ActionId::InsertImage,
     ActionId::ExportPackage,
+    ActionId::ManageTemplates,
 ];
 
 /// Block types in `/` and bullet context-menu order.

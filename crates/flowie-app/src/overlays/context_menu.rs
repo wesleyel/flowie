@@ -24,6 +24,7 @@ pub enum ContextMenuEvent {
     ToggleComplete(Vec<NodeId>),
     ToggleStar(NodeId),
     ToggleTemplate(NodeId),
+    EditTemplate(NodeId),
     MarkSeen(Vec<NodeId>),
     SetKind { ids: Vec<NodeId>, kind: BlockKind },
     Copy(Vec<NodeId>),
@@ -150,6 +151,16 @@ impl Render for BulletContextMenu {
             c = c.child(mk_act(4, ActionId::Star, star_label.into(), false, ContextMenuEvent::ToggleStar(first)));
             let tpl_label = if is_template { t!("bullet_menu.remove_template") } else { t!("bullet_menu.save_template") };
             c = c.child(mk_act(5, ActionId::ToggleTemplate, tpl_label.into(), false, ContextMenuEvent::ToggleTemplate(first)));
+            if is_template {
+                c = c.child(mk_row(
+                    16,
+                    icons::settings_tab_svg(crate::commands::SettingsTabId::Editor).into(),
+                    t!("bullet_menu.edit_template").into(),
+                    None,
+                    false,
+                    ContextMenuEvent::EditTemplate(first),
+                ));
+            }
             if has_unread {
                 c = c.child(mk_row(
                     6,

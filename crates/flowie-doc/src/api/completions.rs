@@ -69,29 +69,25 @@ impl Outline {
         }))
     }
 
-    fn template_ids(&self) -> Vec<NodeId> {
-        let mut out = Vec::new();
-        for line in self.ws.pref("templates").unwrap_or_default().split('\n') {
-            if let Ok(id) = line.trim().parse::<NodeId>() {
-                if id != ROOT && !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-        }
-        out
+    pub(super) fn template_entries(&self) -> Vec<template::TemplateEntry> {
+        template::parse_templates(self.ws.pref("templates").unwrap_or_default())
+    }
+
+    pub(super) fn active_template_ids(&self) -> Vec<NodeId> {
+        self.template_entries().into_iter().map(|e| e.id).filter(|&id| id != ROOT && self.ws.tree.contains(id)).collect()
     }
 
     /// Active template bullets, in the order saved in the synced `"templates"` preference.
     pub fn templates(&self) -> Vec<BulletView> {
         let tree = &self.ws.tree;
-        self.template_ids().into_iter().filter(|&id| tree.contains(id)).map(|id| rows::bullet_view(tree, id)).collect()
+        self.active_template_ids().into_iter().map(|id| rows::bullet_view(tree, id)).collect()
     }
 
     /// Whether `id` (or its mirror source) is saved as a template.
     pub fn is_template(&self, id: &str) -> bool {
         let Ok(node) = parse(id) else { return false };
         let src = self.ws.tree.source(node);
-        src != ROOT && self.ws.tree.contains(src) && self.template_ids().contains(&src)
+        src != ROOT && self.ws.tree.contains(src) && self.template_entries().iter().any(|e| e.id == src)
     }
 
     /// Mark or unmark `id` (its mirror source) as a template in the synced `"templates"`
@@ -102,22 +98,22 @@ impl Outline {
         if src == ROOT || !self.ws.tree.contains(src) {
             return Err(Error::NoSuchBullet { id: id.to_string() });
         }
-        let mut ids = self.template_ids();
+        let mut entries = self.template_entries();
         let changed = if enabled {
-            if !ids.contains(&src) {
-                ids.push(src);
+            if !entries.iter().any(|e| e.id == src) {
+                entries.push(template::TemplateEntry::new(src));
                 true
             } else {
                 false
             }
-        } else if let Some(pos) = ids.iter().position(|&t| t == src) {
-            ids.remove(pos);
+        } else if let Some(pos) = entries.iter().position(|e| e.id == src) {
+            entries.remove(pos);
             true
         } else {
             false
         };
         if changed {
-            let value = ids.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+            let value = template::format_templates(&entries);
             self.ws.set_pref("templates", &value);
         }
         Ok(())

@@ -106,13 +106,13 @@
         - {{mirror mirror}}
       - [ ] 按 {{key:move-to}} 把条目移动到其他页面，或移到主页下的新页面
       - [ ] 按 {{key:duplicate}} 在条目下方创建一个副本，连同它下面的全部内容
-      - 右键任意条目选择「保存为模板」，之后在任意位置输入 / 即可插入（支持 `{{date}}`、`{{time}}`、`{{datetime}}`、`{{tomorrow}}`、`{{weekday}}`）
+      - 右键任意条目选择「保存为模板」，之后在任意位置输入 / 即可插入（支持 `{{date}}`、`{{time}}`、`{{datetime}}`、`{{tomorrow}}`、`{{weekday}}`）；输入 /templates（或「大纲 → 管理模板…」）可快速跳转源节点，或为模板设置自定义名称与 /缩写
       - [ ] 点击顶栏星标按钮（或通过 {{key:command-palette}}）收藏页面；这份教程已经收藏
     - ## 查找 {{collapsed}}
       - [ ] 按 {{key:command-palette}}（或在 {{key:jump}} 中输入 `>`）搜索并执行任意命令
       - [ ] 在 {{key:jump}} 里输入一个还不存在的名字，即可在主页下新建页面
       - [ ] 搜索时按 {{key:next-match}} / {{key:prev-match}} 跳到下一个 / 上一个结果，也可以点击结果左侧的箭头原地展开查看子项
-      - 搜索条件："精确短语"、-排除、#标签、@人名、is:todo、is:open、is:done、is:heading、has:note、changed:7d、date:today、before:2026-12-01、after:today
+      - 搜索条件："精确短语"、-排除、#标签、@人名、is:todo、is:open、is:done、is:heading、is:template、has:note、changed:7d、date:today、before:2026-12-01、after:today
       - [ ] 在搜索栏顶部保存搜索，保存的搜索会出现在 {{key:jump}} 里
       - 在条目内输入 /query，即可原地嵌入实时更新的搜索结果，结果较多时还可在卡片底部直接翻页浏览
     - ## 日记与日历 {{collapsed}}

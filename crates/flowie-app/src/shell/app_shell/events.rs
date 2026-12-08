@@ -223,6 +223,10 @@ impl AppShell {
                 self.pending_ops.push(PendingWindowOp::CalendarSearchDate(date.clone()));
                 cx.notify();
             }
+            OverlayAction::TemplateJump(id) => {
+                self.pending_ops.push(PendingWindowOp::JumpToTemplate(*id));
+                cx.notify();
+            }
             OverlayAction::ContextMenu(ev) => {
                 self.pending_ops.push(PendingWindowOp::ContextMenu(ev.clone()));
                 cx.notify();

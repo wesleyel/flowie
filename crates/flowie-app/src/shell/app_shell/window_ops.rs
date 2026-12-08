@@ -211,6 +211,23 @@ impl AppShell {
                     ph.node_page.update(cx, |np, cx| np.search_for(&format!("date:{date}"), window, cx));
                 });
             }
+            PendingWindowOp::JumpToTemplate(id) => {
+                let target = {
+                    let s = self.session.read(cx);
+                    let src = s.ws.tree.source(id);
+                    s.ws.tree.contains(src).then(|| (src, s.ws.tree.has_children(src), s.ws.tree.parent(src)))
+                };
+                if let Some((src, has_kids, parent)) = target {
+                    if has_kids {
+                        self.navigate(ShellRoute::Node(src), window, cx);
+                    } else {
+                        self.page_host.update(cx, |ph, cx| {
+                            ph.focus_restore_and_open(parent, src, Some(window), cx);
+                        });
+                        self.sync_cached_page_state(cx);
+                    }
+                }
+            }
             PendingWindowOp::ContextMenu(ev) => {
                 self.apply_context_menu_event(ev, window, cx);
             }

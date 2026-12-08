@@ -120,11 +120,23 @@ impl Outline {
         self.page_matching(root, None)
     }
 
+    fn parse_query(&self, raw: &str) -> Query {
+        let mut q = Query::parse(raw);
+        if q.needs_new() {
+            let unread = self.ws.imports.values().filter(|r| r.seen_at.is_none()).map(|r| r.root).collect();
+            q.set_new(unread);
+        }
+        if q.needs_templates() {
+            q.set_templates(self.active_template_ids());
+        }
+        q
+    }
+
     /// [`page`](Self::page), with a search `query` (the desktop's syntax: words, "phrases",
     /// #tags, is:todo…): the rows that match and the bullets above them. A blank query is none.
     pub fn page_matching(&mut self, root: Option<&str>, query: Option<&str>) -> Result<Vec<RowView>, Error> {
         let root = self.page_root(root)?;
-        let query = query.filter(|q| !q.trim().is_empty()).map(Query::parse);
+        let query = query.filter(|q| !q.trim().is_empty()).map(|q| self.parse_query(q));
         let hide_completed = self.hide_completed;
         Ok(self.page_rows(root, query).into_iter().filter_map(|row| rows::row_view(&self.ws, row.id, row.depth, hide_completed)).collect())
     }
@@ -553,7 +565,7 @@ impl Outline {
     /// words, `"phrases"`, `#tags`, `-exclude`, `is:done`, `has:note`, `date:`, `changed:7d`,
     /// …), the most recently changed first; at most `limit`. Nothing for an empty query.
     pub fn search(&self, query: &str, limit: u32) -> Vec<BulletView> {
-        let query = Query::parse(query);
+        let query = self.parse_query(query);
         if query.is_empty() {
             return Vec::new();
         }

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use chrono::Datelike as _;
-use flowie_core::{search::today, template::TemplateVars, Caret, NodeId, ROOT};
+use flowie_core::{search::today, template::TemplateVars, Caret, NodeId, TemplateEntry, ROOT};
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
 use crate::command_schema::BindingTarget;
@@ -45,7 +45,7 @@ pub struct InlineEntry {
 struct InlineKey {
     tree_id: u64,
     content_rev: u64,
-    templates: Vec<NodeId>,
+    templates: Vec<TemplateEntry>,
     kind: InlineKind,
     node: NodeId,
     start: usize,
@@ -138,7 +138,7 @@ impl NodePage {
         let q_raw = self.inline_query(cx).unwrap_or_default();
         let (tree_id, content_rev, templates) = {
             let s = self.session.read(cx);
-            let tpl = if matches!(i.kind, InlineKind::Slash(_)) { s.active_templates() } else { Vec::new() };
+            let tpl = if matches!(i.kind, InlineKind::Slash(_)) { s.active_template_entries() } else { Vec::new() };
             (s.ws.tree.instance_id(), s.ws.tree.content_rev(), tpl)
         };
         if let Some((key, entries)) = &self.inline_cache.borrow().memo {
@@ -180,38 +180,50 @@ impl NodePage {
                     InlineEntry { label: act.slash_label().into(), detail: String::new(), icon: act.icon(), exec }
                 };
                 let s = self.session.read(cx);
+                let make_tpl_detail = |entry: &TemplateEntry| -> String {
+                    if entry.abbr.is_empty() {
+                        tpl_badge.to_string()
+                    } else {
+                        format!("/{} · {}", entry.abbr, tpl_badge)
+                    }
+                };
                 if q.is_empty() {
                     let mut entries: Vec<InlineEntry> = SLASH_ACTIONS.iter().map(make_slash).collect();
-                    for &tid in &templates {
+                    for entry in &templates {
+                        let label = if entry.name.is_empty() { s.node_label(entry.id) } else { entry.name.clone() };
                         entries.push(InlineEntry {
-                            label: s.node_label(tid),
-                            detail: tpl_badge.into(),
+                            label,
+                            detail: make_tpl_detail(entry),
                             icon: icons::TEMPLATE,
-                            exec: InlineExec::InsertTemplate(tid),
+                            exec: InlineExec::InsertTemplate(entry.id),
                         });
                     }
                     entries
                 } else {
-                    let mut ranked: Vec<(u8, InlineEntry)> = Vec::new();
+                    let mut ranked: Vec<((u8, u8), InlineEntry)> = Vec::new();
                     for &act in SLASH_ACTIONS {
                         let spec = act.spec();
                         let slash_id = spec.slash.map_or("", |sm| sm.id);
                         let label_lower = act.slash_label().to_lowercase();
                         if let Some(rank) = slash_match_rank(&label_lower, slash_id, spec.aliases(), &q) {
-                            ranked.push((rank, make_slash(&act)));
+                            ranked.push(((rank, 1), make_slash(&act)));
                         }
                     }
-                    for &tid in &templates {
-                        let label = s.node_label(tid);
+                    for entry in &templates {
+                        let fallback = s.node_label(entry.id);
+                        let label = if entry.name.is_empty() { fallback.clone() } else { entry.name.clone() };
                         let label_lower = label.to_lowercase();
-                        if let Some(rank) = slash_match_rank(&label_lower, "", &tpl_aliases, &q) {
+                        let abbr_lower = entry.abbr.to_lowercase();
+                        let full_aliases = format!("{} {tpl_aliases}", fallback.to_lowercase());
+                        if let Some(rank) = slash_match_rank(&label_lower, &abbr_lower, &full_aliases, &q) {
+                            let sub = u8::from(!(!abbr_lower.is_empty() && abbr_lower == q));
                             ranked.push((
-                                rank,
+                                (rank, sub),
                                 InlineEntry {
                                     label,
-                                    detail: tpl_badge.into(),
+                                    detail: make_tpl_detail(entry),
                                     icon: icons::TEMPLATE,
-                                    exec: InlineExec::InsertTemplate(tid),
+                                    exec: InlineExec::InsertTemplate(entry.id),
                                 },
                             ));
                         }
@@ -517,6 +529,7 @@ impl NodePage {
                         "nav.whats_new" => cx.emit(PageEvent::Navigate(crate::pages::PageRoute::WhatsNew)),
                         "file.insert_image" => self.pick_and_insert_images(None, cx),
                         "file.export_package" => cx.emit(PageEvent::OpenOverlay(OverlayRequest::ExportPackage)),
+                        "outline.manage_templates" => cx.emit(PageEvent::OpenOverlay(OverlayRequest::Templates(None))),
                         "format.wrap" => {
                             let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");
                             let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");

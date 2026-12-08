@@ -1595,7 +1595,7 @@ mod imp {
                     let _ = reply.send(());
                 }
                 WaylandLoopEvent::Cmd(Some(WaylandCmd::Quit)) | WaylandLoopEvent::Cmd(None) => {
-                    pending_bind = None;
+                    drop(pending_bind.take());
                     if let Some(prev) = current_session.take() {
                         let _ = prev.close().await;
                     }

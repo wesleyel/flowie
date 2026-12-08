@@ -360,7 +360,7 @@ impl NodePage {
             TextField::new(cx)
                 .with_id("capsule-alias-field")
                 .with_text(initial_label)
-                .with_placeholder(t!("capsule.alias_placeholder"))
+                .with_placeholder_fn(|| t!("capsule.alias_placeholder").into())
                 .with_width(280.)
                 .on_submit(move |_, window, cx| {
                     let _ = entity_submit.update(cx, |this, cx| {

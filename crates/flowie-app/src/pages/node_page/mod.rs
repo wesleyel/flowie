@@ -219,7 +219,7 @@ impl NodePage {
             cx.new(move |cx| {
                 let _ = find_shortcut;
                 TextField::new(cx)
-                    .with_placeholder(t!("common.search"))
+                    .with_placeholder_fn(|| t!("common.search").into())
                     .with_leading_icon("search")
                     .with_clear_button(true)
                     .with_width(240.)
@@ -579,12 +579,15 @@ impl NodePage {
                         self.search_expanded.clear();
                     }
                 }
-                let off = {
+                let (target, off) = {
                     let s = self.session.read(cx);
-                    let text = &s.ws.tree.node(s.ws.tree.source(focus.node)).text;
-                    text.floor_char_boundary(focus.offset.min(text.len()))
+                    let content = s.ws.tree.content(focus.node);
+                    let text = if focus.in_note { &content.note } else { &content.text };
+                    let off = text.floor_char_boundary(focus.offset.min(text.len()));
+                    let target = if focus.in_note { Target::Note(focus.node) } else { Target::Text(focus.node) };
+                    (target, off)
                 };
-                self.set_edit_only(Some(Edit::new(Target::Text(focus.node), off)), cx);
+                self.set_edit_only(Some(Edit::new(target, off)), cx);
                 self.anims.start(focus.node, crate::ui::anim::Channel::Flash, crate::ui::anim::FLASH);
             }
         }
@@ -600,43 +603,96 @@ impl NodePage {
         cx.notify();
     }
 
-    fn on_history_applied(&mut self, caret: Option<Caret>, _outcome: &flowie_doc::Outcome, cx: &mut Context<Self>) {
+    fn on_history_applied(&mut self, caret: Option<Caret>, outcome: &flowie_doc::Outcome, cx: &mut Context<Self>) {
         let old_zoom = self.zoom;
-        self.reconcile_with_tree(cx);
-        if let Some(c) = caret {
-            if self.session.read(cx).ws.tree.contains(c.node) {
-                let zoom = self.zoom;
-                let needs_zoom = {
-                    let s = self.session.read(cx);
-                    let zoom_src = if zoom == ROOT { ROOT } else { s.ws.tree.source(zoom) };
-                    c.node != zoom && s.ws.tree.resolve(c.node) != zoom_src && !s.ws.tree.is_ancestor(zoom_src, c.node)
-                };
-                if needs_zoom {
-                    let parent = self.session.read(cx).ws.tree.parent(c.node);
-                    self.zoom = parent;
-                }
-                let (target_node, off) = {
-                    let s = self.session.read(cx);
-                    let target_node = if needs_zoom && c.node.is_virtual() { s.ws.tree.resolve(c.node) } else { c.node };
-                    let text = &s.ws.tree.node(s.ws.tree.source(target_node)).text;
-                    let off = text.floor_char_boundary(c.offset.min(text.len()));
-                    (target_node, off)
-                };
-                self.set_edit_only(Some(Edit::new(Target::Text(target_node), off)), cx);
-            } else {
-                self.set_edit_only(None, cx);
-            }
-        } else {
-            self.set_edit_only(None, cx);
-        }
+        let zoom_gone = self.reconcile_with_tree(cx);
         self.block = None;
         self.close_inline();
-        if self.zoom != old_zoom {
+
+        if let Some(c) = caret {
+            let zoom_target = {
+                let s = self.session.read(cx);
+                if s.ws.tree.contains(c.node) {
+                    let zoom_src = if self.zoom == ROOT { ROOT } else { s.ws.tree.source(self.zoom) };
+                    let needs_zoom =
+                        c.node != self.zoom && s.ws.tree.source(c.node) != zoom_src && !s.ws.tree.is_ancestor(zoom_src, c.node);
+                    needs_zoom.then(|| s.ws.tree.parent(c.node))
+                } else {
+                    None
+                }
+            };
+            if let Some(parent) = zoom_target {
+                self.zoom = parent;
+            }
+        }
+
+        let hide_completed = self.session.read(cx).hide_completed;
+        let fast_path = !zoom_gone
+            && self.zoom == old_zoom
+            && self.query.is_empty()
+            && !outcome.structure_changed
+            && !(hide_completed && outcome.completed_changed);
+
+        if self.zoom != old_zoom || zoom_gone {
             self.search_expanded.clear();
             self.refresh_reset(cx);
+        } else if fast_path {
+            let (rev, query_sources) = {
+                let s = self.session.read(cx);
+                let q = if s.ws.tree.has_inline_queries() { s.ws.tree.inline_query_sources().collect::<Vec<_>>() } else { Vec::new() };
+                (s.ws.tree.revision(), q)
+            };
+            for &id in &outcome.changed_ids {
+                self.heights.invalidate_row(id);
+            }
+            for qid in query_sources {
+                self.heights.invalidate_row(qid);
+            }
+            self.heights.sync_revision(rev);
+        } else if !self.query.is_empty() {
+            self.filter_rows(cx);
         } else {
             self.refresh(true, cx);
         }
+
+        match caret {
+            Some(c) => {
+                let resolved = {
+                    let s = self.session.read(cx);
+                    let tree = &s.ws.tree;
+                    if tree.contains(c.node) {
+                        let zoom_src = if self.zoom == ROOT { ROOT } else { tree.source(self.zoom) };
+                        let target_node = if self.zoom != ROOT && tree.source(c.node) == zoom_src {
+                            Some(self.zoom)
+                        } else if self.row_index(c.node).is_some() {
+                            Some(c.node)
+                        } else {
+                            let real = tree.resolve(c.node);
+                            self.rows.iter().find(|r| tree.resolve(r.id) == real).map(|r| r.id)
+                        };
+                        target_node.map(|target_node| {
+                            let content = tree.content(target_node);
+                            let body = if c.in_note { &content.note } else { &content.text };
+                            let off = body.floor_char_boundary(c.offset.min(body.len()));
+                            let target = if c.in_note { Target::Note(target_node) } else { Target::Text(target_node) };
+                            Edit::new(target, off)
+                        })
+                    } else {
+                        None
+                    }
+                };
+                self.set_edit_only(resolved, cx);
+            }
+            None => {
+                let still_visible = self
+                    .editing_node()
+                    .is_some_and(|id| (self.zoom != ROOT && id == self.zoom) || self.row_index(id).is_some());
+                if !still_visible {
+                    self.set_edit_only(None, cx);
+                }
+            }
+        }
+
         self.follow_edit();
         cx.notify();
     }

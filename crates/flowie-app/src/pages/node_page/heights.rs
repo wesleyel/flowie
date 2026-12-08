@@ -163,6 +163,10 @@ impl Heights {
         }
     }
 
+    pub(super) fn sync_revision(&mut self, revision: u64) {
+        self.revision = revision;
+    }
+
     fn sync_zoom(&mut self, zoom: NodeId, empty_hint: bool) -> bool {
         if self.zoom == Some((zoom, empty_hint)) {
             return false;

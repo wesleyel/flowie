@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use flowie_core::{BlockKind, Caret, NodeId, ROOT};
-use gpui::{point, px, Context};
+use flowie_core::{markup, BlockKind, Caret, NodeId, ROOT};
+use gpui::{point, px, Context, SharedString};
 use serde_json::{json, Value};
 
 use crate::command_schema::{BindingTarget, CommandId};
@@ -13,6 +13,7 @@ use crate::pages::node_page::popover::PopoverKind;
 use crate::pages::node_page::{BlockSel, Target, HEAD};
 use crate::pages::PageRoute;
 use crate::shell::app_shell::AppShell;
+use crate::text::rich;
 use crate::ui::probe::idle;
 
 fn s<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
@@ -52,7 +53,15 @@ impl AppShell {
             "idle" => Ok(if idle() { "idle" } else { "busy" }.into()),
             "wipe" => {
                 self.shot_clear_overlays_and_toasts(cx);
+                self.config.update(cx, |store, cx| {
+                    store.update_mut(cx, |c| {
+                        c.sidebar_open = false;
+                        c.sidebar_width = 0;
+                    });
+                });
                 self.page_host.update(cx, |ph, cx| {
+                    ph.sidebar.clear_expanded();
+                    ph.node_page.update(cx, |np, _| np.search_expanded.clear());
                     ph.navigate(PageRoute::Node(ROOT), None, cx);
                 });
                 self.session.update(cx, |sess, cx| {
@@ -63,8 +72,10 @@ impl AppShell {
                         sess.ws.purge(root);
                     }
                     sess.saved_searches.clear();
+                    sess.templates.clear();
                     sess.hide_completed = false;
                     sess.save_searches(cx);
+                    sess.save_templates_raw();
                     sess.set_meta("hide_completed", "0");
                     sess.commit_structure(None, None, None, false, false, cx);
                     sess.ws.history.seal();
@@ -74,9 +85,16 @@ impl AppShell {
             }
             "reset" => {
                 self.shot_clear_overlays_and_toasts(cx);
+                self.config.update(cx, |store, cx| {
+                    store.update_mut(cx, |c| {
+                        c.sidebar_open = false;
+                    });
+                });
                 self.page_host.update(cx, |ph, cx| {
+                    ph.sidebar.clear_expanded();
                     ph.node_page.update(cx, |np, cx| {
                         np.query.clear();
+                        np.search_expanded.clear();
                         np.refresh_reset(cx);
                         np.edit = None;
                         np.block = None;
@@ -85,6 +103,60 @@ impl AppShell {
                     });
                 });
                 Ok("reset".into())
+            }
+            "sidebar" => {
+                let open = p.get("open").and_then(Value::as_bool).unwrap_or(true);
+                let width = p.get("width").and_then(Value::as_u64).map(|w| w as u16);
+                let mut expand_ids = Vec::new();
+                if let Some(arr) = p.get("expand").and_then(Value::as_array) {
+                    for v in arr {
+                        if let Some(raw) = v.as_str() {
+                            let param = json!({ "id": raw });
+                            expand_ids.push(self.agent_node(&param, "id", cx)?);
+                        }
+                    }
+                }
+                self.config.update(cx, |store, cx| {
+                    store.update_mut(cx, |c| {
+                        c.sidebar_open = open;
+                        if let Some(w) = width {
+                            c.sidebar_width = w;
+                        }
+                    });
+                });
+                self.page_host.update(cx, |ph, cx| {
+                    let tree = &self.session.read(cx).ws.tree;
+                    for id in expand_ids {
+                        ph.sidebar.reveal_ancestors(tree, id);
+                        if !ph.sidebar.is_expanded(id) {
+                            ph.sidebar.toggle_expanded(id);
+                        }
+                    }
+                    cx.notify();
+                });
+                cx.refresh_windows();
+                Ok("sidebar".into())
+            }
+            "template" => {
+                let id = self.agent_node(p, "id", cx)?;
+                let name = s(p, "name").unwrap_or("");
+                let abbr = s(p, "abbr").unwrap_or("");
+                self.session.update(cx, |sess, cx| {
+                    sess.set_template_meta(id, name, abbr, cx);
+                });
+                Ok("template".into())
+            }
+            "search_expand" => {
+                let id = self.agent_node(p, "id", cx)?;
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        if np.search_expanded.insert(id) {
+                            np.refresh(true, cx);
+                            cx.notify();
+                        }
+                    });
+                });
+                Ok("search_expanded".into())
             }
             "star" => {
                 let id = self.agent_node(p, "id", cx)?;
@@ -245,6 +317,59 @@ impl AppShell {
                     });
                 });
                 Ok("hovered".into())
+            }
+            "math_error" => {
+                let id = self.agent_node(p, "id", cx)?;
+                let x = f(p, "x")?;
+                let y = f(p, "y")?;
+                let note = p.get("note").and_then(Value::as_bool).unwrap_or(false);
+                let raw = {
+                    let sess = self.session.read(cx);
+                    let node = sess.ws.tree.node(sess.ws.tree.source(id));
+                    if note {
+                        node.note.clone()
+                    } else {
+                        node.text.clone()
+                    }
+                };
+                let parsed = markup::parse_markup(&raw);
+                let mut found: Option<PopoverKind> = None;
+                for span in &parsed.spans {
+                    if let markup::SpanKind::Math { source, display } = span.kind.clone() {
+                        let math_src = &raw[source];
+                        match rich::layout_math_tolerant(math_src, display) {
+                            Ok(tol) if !tol.diagnostics.is_empty() => {
+                                found = Some(PopoverKind::MathError {
+                                    anchor_node: Some(id),
+                                    source: SharedString::from(math_src.to_string()),
+                                    display,
+                                    diagnostics: tol.diagnostics,
+                                    hard_error: None,
+                                });
+                                break;
+                            }
+                            Err(err) => {
+                                found = Some(PopoverKind::MathError {
+                                    anchor_node: Some(id),
+                                    source: SharedString::from(math_src.to_string()),
+                                    display,
+                                    diagnostics: std::sync::Arc::from([]),
+                                    hard_error: Some(SharedString::from(err)),
+                                });
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let kind = found.ok_or("no math diagnostics on that bullet")?;
+                self.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.popover.shot_open(kind, point(px(x), px(y)));
+                        cx.notify();
+                    });
+                });
+                Ok("math_error".into())
             }
             "wheel" => {
                 let dy = f(p, "dy")?;

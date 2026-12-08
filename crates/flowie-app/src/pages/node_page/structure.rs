@@ -68,6 +68,10 @@ impl NodePage {
                     if parent != ROOT && parent != zoom {
                         self.search_expanded.insert(parent);
                     }
+                    self.search_sticky_nodes.insert(caret.node);
+                    if id != zoom {
+                        self.search_sticky_nodes.insert(id);
+                    }
                 }
                 self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
                 self.commit_structure(before, false, cx);
@@ -85,6 +89,7 @@ impl NodePage {
                             if parent != ROOT && parent != zoom {
                                 self.search_expanded.insert(parent);
                             }
+                            self.search_sticky_nodes.insert(caret.node);
                         }
                         self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
                         self.commit_structure(before, false, cx);
@@ -116,14 +121,10 @@ impl NodePage {
         }
         let reuse = {
             let s = self.session.read(cx);
-            s.ws.tree
-                .children(self.zoom)
-                .last()
-                .copied()
-                .filter(|&last| {
-                    let n = s.ws.tree.node(last);
-                    n.mirror == ROOT && n.text.is_empty() && !s.ws.tree.has_children(last)
-                })
+            s.ws.tree.children(self.zoom).last().copied().filter(|&last| {
+                let n = s.ws.tree.node(last);
+                n.mirror == ROOT && n.text.is_empty() && !s.ws.tree.has_children(last)
+            })
         };
         if let Some(last) = reuse {
             self.start_edit(Target::Text(last), 0, window, cx);
@@ -169,6 +170,9 @@ impl NodePage {
                             self.search_expanded.insert(parent);
                         }
                     }
+                    for &id in &ids {
+                        self.search_sticky_nodes.insert(id);
+                    }
                 }
                 self.commit_structure(before, false, cx);
             }
@@ -181,6 +185,7 @@ impl NodePage {
                     if parent != ROOT && parent != self.zoom {
                         self.search_expanded.insert(parent);
                     }
+                    self.search_sticky_nodes.insert(id);
                 }
                 self.commit_structure(before, false, cx);
             }
@@ -211,6 +216,11 @@ impl NodePage {
                 true
             });
             if ok {
+                if !self.query.is_empty() {
+                    for &id in &ids {
+                        self.search_sticky_nodes.insert(id);
+                    }
+                }
                 self.commit_structure(before, false, cx);
             }
             return;
@@ -222,6 +232,9 @@ impl NodePage {
                     s.ws.tree.outdent(id, zoom_src)
                 })
             {
+                if !self.query.is_empty() {
+                    self.search_sticky_nodes.insert(id);
+                }
                 self.commit_structure(before, false, cx);
             }
         }
@@ -393,6 +406,9 @@ impl NodePage {
         });
         if hidden > 0 {
             cx.emit(PageEvent::Toast(t!("toast.deleted_hidden", count = hidden)));
+        }
+        for id in &ids {
+            self.search_sticky_nodes.remove(id);
         }
         self.block = None;
         self.set_edit_only(fallback_edit, cx);

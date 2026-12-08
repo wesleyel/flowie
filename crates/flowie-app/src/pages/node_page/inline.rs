@@ -345,12 +345,7 @@ impl NodePage {
             }
         }
         if let Some(cur) = &self.inline_link_search {
-            if cur.tree_id == tree_id
-                && cur.revision == revision
-                && cur.node == i.node
-                && cur.start == i.start
-                && cur.query == q_raw
-            {
+            if cur.tree_id == tree_id && cur.revision == revision && cur.node == i.node && cur.start == i.start && cur.query == q_raw {
                 return;
             }
         }
@@ -365,11 +360,9 @@ impl NodePage {
         let start = i.start;
         let q_owned = q_raw.clone();
         let task = crate::search_work::schedule(cx, move |this, cx| {
-            let still_matches = this
-                .inline
-                .as_ref()
-                .is_some_and(|cur| cur.kind == InlineKind::Link && cur.node == node && cur.start == start)
-                && this.inline_query(cx).as_deref() == Some(q_owned.as_str());
+            let still_matches =
+                this.inline.as_ref().is_some_and(|cur| cur.kind == InlineKind::Link && cur.node == node && cur.start == start)
+                    && this.inline_query(cx).as_deref() == Some(q_owned.as_str());
             if !still_matches {
                 this.inline_link_search = None;
                 return true;
@@ -459,15 +452,8 @@ impl NodePage {
         scan.advance(tree, usize::MAX);
         let (hits, has_exact_label) = scan.finish();
         let entries: Rc<[InlineEntry]> = build_link_entries(s, i.node, &q_raw, hits, has_exact_label).into();
-        let key = InlineKey {
-            tree_id,
-            content_rev,
-            templates: Vec::new(),
-            kind: InlineKind::Link,
-            node: i.node,
-            start: i.start,
-            query: q_raw,
-        };
+        let key =
+            InlineKey { tree_id, content_rev, templates: Vec::new(), kind: InlineKind::Link, node: i.node, start: i.start, query: q_raw };
         let mut cache = self.inline_cache.borrow_mut();
         cache.computes += 1;
         cache.memo = Some((key, Rc::clone(&entries)));

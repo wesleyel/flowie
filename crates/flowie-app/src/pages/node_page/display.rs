@@ -195,12 +195,17 @@ fn collect_filtered_subtree(
     sticky: &NodeIdSet,
     scratch: &mut SearchScratch,
 ) -> Vec<Row> {
+    let hide = hide_completed && !query.wants_completed();
     let mut out = Vec::new();
     let root_node = tree.node(root_id);
-    let root_vis = !hide_completed || !root_node.completed;
-    let root_match = root_vis && query.matches_with(root_node, now, scratch);
+    let root_content = tree.content(root_id);
+    let root_sticky = sticky.contains(&root_id);
+    if hide && root_content.completed && !root_sticky {
+        return out;
+    }
+    let root_vis = !hide || !root_content.completed;
+    let root_match = root_vis && query.matches_with(root_content, now, scratch);
     let root_via_exp = root_vis && parent_expanded;
-    let root_sticky = root_vis && sticky.contains(&root_id);
     let root_role = if root_match {
         SearchRole::Match
     } else if root_via_exp {
@@ -223,6 +228,12 @@ fn collect_filtered_subtree(
     let mut cursor = OutlineCursor::below(root_id);
     while let Some((desc_id, rel_d)) = cursor.next(tree) {
         let d_node = tree.node(desc_id);
+        let d_content = tree.content(desc_id);
+        let d_sticky = sticky.contains(&desc_id);
+        if hide && d_content.completed && !d_sticky {
+            cursor.skip_children();
+            continue;
+        }
         if d_node.mirror != ROOT {
             cursor.skip_children();
         }
@@ -230,10 +241,9 @@ fn collect_filtered_subtree(
         exp_chain.truncate(rel_d + 1);
         emitted = emitted.min(rel_d + 1);
         let p_exp = *exp_chain.last().unwrap_or(&false);
-        let d_vis = !hide_completed || !d_node.completed;
-        let d_match = d_vis && query.matches_with(d_node, now, scratch);
+        let d_vis = !hide || !d_content.completed;
+        let d_match = d_vis && query.matches_with(d_content, now, scratch);
         let d_via_exp = d_vis && p_exp;
-        let d_sticky = d_vis && sticky.contains(&desc_id);
         let row_depth = (root_depth as usize + 1 + rel_d).min(u16::MAX as usize) as u16;
         path.push(Row { id: desc_id, depth: row_depth, role: SearchRole::Ancestor });
         exp_chain.push(search_expanded.contains(&desc_id) || search_expanded.contains(&tree.source(desc_id)));
@@ -270,12 +280,27 @@ impl NodePage {
         if zoom_missing {
             self.zoom = ROOT;
             self.search_expanded.clear();
+            self.search_sticky_nodes.clear();
             reset_list = true;
         }
         let opts = self.view_options(cx);
         self.highlight_terms = opts.query.as_ref().map(|q| q.highlight_terms()).unwrap_or_default();
+        let sticky: std::sync::Arc<std::collections::HashSet<NodeId>> = if opts.query.is_some() && !self.search_sticky_nodes.is_empty() {
+            std::sync::Arc::new(self.search_sticky_nodes.iter().copied().collect())
+        } else {
+            std::sync::Arc::default()
+        };
         let new_rows = self.session.update(cx, |s, _| {
-            let (rows, virtuals) = flowie_core::flatten_mapped(&s.ws.tree, self.zoom, &opts);
+            let (rows, virtuals) = match &opts.query {
+                Some(q) if !q.is_empty() => {
+                    let mut scan = flowie_core::flatten::FilterRows::new(&s.ws.tree, self.zoom, q.clone(), opts.hide_completed)
+                        .with_expansion(opts.search_expanded.clone(), opts.keep_visible)
+                        .with_sticky(sticky);
+                    scan.advance(&s.ws.tree, usize::MAX);
+                    scan.finish()
+                }
+                _ => flowie_core::flatten_mapped(&s.ws.tree, self.zoom, &opts),
+            };
             s.ws.tree.add_virtuals(virtuals);
             rows
         });
@@ -290,6 +315,7 @@ impl NodePage {
         let opts = self.view_options(cx);
         let Some(query) = opts.query else { return false };
         let hide_completed = opts.hide_completed;
+        let hide = hide_completed && !query.wants_completed();
         let new_rows_opt = {
             let s = self.session.read(cx);
             let tree = &s.ws.tree;
@@ -301,7 +327,7 @@ impl NodePage {
             }
             let mut affected: Vec<NodeId> = Vec::new();
             let mut created_in_tx: NodeIdSet = NodeIdSet::default();
-            let mut sticky: NodeIdSet = NodeIdSet::default();
+            let mut sticky: NodeIdSet = self.search_sticky_nodes.clone();
             for c in changes {
                 if c.id.is_virtual() {
                     return false;
@@ -414,6 +440,9 @@ impl NodePage {
             let mut scratch = SearchScratch::default();
             for (chain, root_id) in live_roots {
                 let k = chain.len() - 1;
+                if hide && chain[..k].iter().any(|&anc| tree.content(anc).completed && !sticky.contains(&anc)) {
+                    continue;
+                }
                 let parent_expanded = k > 0 && {
                     let pid = chain[k - 1];
                     self.search_expanded.contains(&pid) || self.search_expanded.contains(&tree.source(pid))
@@ -475,9 +504,9 @@ impl NodePage {
                 let d = new_rows[anc_ix].depth;
                 let has_visible_child = new_rows.get(anc_ix + 1).is_some_and(|next| next.depth > d);
                 if !has_visible_child {
-                    let anc_node = tree.node(anc);
-                    let self_matches = (!hide_completed || !anc_node.completed)
-                        && (sticky.contains(&anc) || query.matches_with(anc_node, now, &mut scratch));
+                    let anc_content = tree.content(anc);
+                    let self_matches =
+                        sticky.contains(&anc) || ((!hide || !anc_content.completed) && query.matches_with(anc_content, now, &mut scratch));
                     if !self_matches {
                         new_rows.remove(anc_ix);
                     }

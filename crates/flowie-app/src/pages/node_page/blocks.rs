@@ -220,11 +220,16 @@ impl NodePage {
     }
 
     pub fn toggle_checkbox(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        self.session.update(cx, |s, _| {
+        let (done, src) = self.session.update(cx, |s, _| {
             let src = s.ws.tree.source(id);
             let done = !s.ws.tree.node(src).completed;
             s.ws.tree.set_completed(src, done);
+            (done, src)
         });
+        if done {
+            self.search_sticky_nodes.remove(&id);
+            self.search_sticky_nodes.remove(&src);
+        }
         self.anims.start(id, Channel::Complete, anim::FLAG);
         self.commit_structure(None, false, cx);
     }
@@ -236,21 +241,77 @@ impl NodePage {
         if ids.is_empty() {
             return;
         }
-        let (done, hide_completed) = self.session.update(cx, |s, _| {
+        let (done, hide_completed, completed_sources) = self.session.update(cx, |s, _| {
             let done = !ids.iter().all(|id| s.ws.tree.content(*id).completed);
+            let mut completed_sources = NodeIdSet::default();
             for id in &ids {
                 let src = s.ws.tree.source(*id);
                 s.ws.tree.set_completed(src, done);
+                completed_sources.insert(src);
             }
-            (done, s.hide_completed)
+            (done, s.hide_completed, completed_sources)
         });
+        if done {
+            for id in &ids {
+                self.search_sticky_nodes.remove(id);
+            }
+            for src in &completed_sources {
+                self.search_sticky_nodes.remove(src);
+            }
+        }
         for id in &ids {
             self.anims.start(*id, Channel::Complete, anim::FLAG);
         }
-        if done && hide_completed {
-            if let Some(Target::Text(id)) = self.edit_target() {
-                let next = self.neighbor(id, 1).or_else(|| self.neighbor(id, -1));
-                self.set_edit_only(next.map(|n| Edit::new(Target::Text(n), 0)), cx);
+        let hiding = hide_completed && (self.query.is_empty() || !self.parse_query(&self.query, cx).wants_completed());
+        if done && hiding {
+            if let Some(Target::Text(id) | Target::Note(id)) = self.edit_target() {
+                if id != self.zoom {
+                    let next = {
+                        let s = self.session.read(cx);
+                        let tree = &s.ws.tree;
+                        let after = self.row_index(id).and_then(|ix| {
+                            let base_depth = self.rows[ix].depth;
+                            let mut j = ix + 1;
+                            while j < self.rows.len() {
+                                let row = self.rows[j];
+                                if row.depth > base_depth {
+                                    j += 1;
+                                    continue;
+                                }
+                                if completed_sources.contains(&tree.source(row.id)) {
+                                    let skip_depth = row.depth;
+                                    j += 1;
+                                    while j < self.rows.len() && self.rows[j].depth > skip_depth {
+                                        j += 1;
+                                    }
+                                    continue;
+                                }
+                                return Some(row.id);
+                            }
+                            None
+                        });
+                        after.or_else(|| {
+                            let mut prev = self.neighbor(id, -1);
+                            while let Some(p) = prev {
+                                let mut cur = tree.resolve(p);
+                                let mut hidden = false;
+                                while cur != flowie_core::ROOT {
+                                    if completed_sources.contains(&tree.source(cur)) {
+                                        hidden = true;
+                                        break;
+                                    }
+                                    cur = tree.parent(cur);
+                                }
+                                if !hidden {
+                                    break;
+                                }
+                                prev = self.neighbor(p, -1);
+                            }
+                            prev
+                        })
+                    };
+                    self.set_edit_only(next.map(|n| Edit::new(Target::Text(n), 0)), cx);
+                }
             }
             self.block = None;
         }

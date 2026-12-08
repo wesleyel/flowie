@@ -41,7 +41,7 @@ impl EventEmitter<FormatMenuEvent> for FormatMenu {}
 
 impl FormatMenu {
     pub fn new(config: Entity<ConfigStore>, at: Point<Pixels>, has_selection: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let allow_formatting = cx.try_global::<FormatMenuAllowsFormatting>().map_or(true, |g| g.0);
+        let allow_formatting = cx.try_global::<FormatMenuAllowsFormatting>().is_none_or(|g| g.0);
         cx.set_global(FormatMenuAllowsFormatting(true));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);

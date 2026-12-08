@@ -527,7 +527,19 @@ impl NodePage {
         if id != from {
             self.expanded_backlinks.clear();
             self.expanded_backlink_texts.clear();
+            self.query.clear();
+            self.search_field.update(cx, |f, cx| {
+                if !f.text().is_empty() {
+                    f.set_text("", false, cx);
+                }
+            });
+            self.search_open = false;
+            self.search_tween = None;
+            self.search_task = None;
+            self.submit_search_when_ready = false;
+            self.highlight_terms.clear();
             self.search_expanded.clear();
+            self.search_sticky_nodes.clear();
         }
         self.set_edit_only(None, cx);
         self.block = None;
@@ -688,6 +700,7 @@ impl NodePage {
         }
         self.set_block_only(None, cx);
         self.query = q.clone();
+        self.search_sticky_nodes.clear();
         if self.query.is_empty() {
             self.search_expanded.clear();
         }
@@ -708,9 +721,15 @@ impl NodePage {
         if let Some(query) = opts.query.filter(|_| tree.len() >= search_work::LARGE_OUTLINE && tree.contains(self.zoom)) {
             let revision = tree.revision();
             let highlights = query.highlight_terms();
+            let sticky: std::sync::Arc<std::collections::HashSet<NodeId>> = if !self.search_sticky_nodes.is_empty() {
+                std::sync::Arc::new(self.search_sticky_nodes.iter().copied().collect())
+            } else {
+                std::sync::Arc::default()
+            };
             let mut scan = Some(
                 flowie_core::flatten::FilterRows::new(tree, self.zoom, query, opts.hide_completed)
-                    .with_expansion(opts.search_expanded.clone(), opts.keep_visible),
+                    .with_expansion(opts.search_expanded.clone(), opts.keep_visible)
+                    .with_sticky(sticky),
             );
             self.search_task = Some(search_work::schedule(cx, move |this, cx| {
                 let tree = &this.session.read(cx).ws.tree;
@@ -768,14 +787,12 @@ impl NodePage {
         if q.is_empty() {
             return;
         }
-        let shortcut = crate::commands::keymap::hint("jump", self.config.read(cx).config());
-        let was_saved = self.session.read(cx).saved_searches.contains(&q);
+        let shortcut = crate::commands::keymap::keys_for("jump", self.config.read(cx).config())
+            .into_iter()
+            .next()
+            .map(|k| crate::platform::key_text(&k))
+            .unwrap_or_default();
         self.session.update(cx, |s, cx| s.toggle_saved_search(&q, &shortcut, cx));
-        if !was_saved {
-            cx.emit(PageEvent::Toast(t!("toast.search_saved", query = q, shortcut = shortcut)));
-        } else {
-            cx.emit(PageEvent::Toast(t!("toast.search_removed", query = q)));
-        }
         cx.notify();
     }
 

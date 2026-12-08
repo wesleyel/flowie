@@ -24,7 +24,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use flowie_core::{io, BlockKind, Caret, DisplayRow, Node, NodeId, NodeIdMap, Row, ROOT};
+use flowie_core::{io, BlockKind, Caret, DisplayRow, Node, NodeId, NodeIdMap, NodeIdSet, Row, ROOT};
 use gpui::{
     canvas, div, list, prelude::*, px, AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, HitboxBehavior,
     KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, Window,
@@ -140,6 +140,7 @@ pub struct NodePage {
     title_settle_suppressed: std::rc::Rc<std::cell::Cell<bool>>,
     pub query: String,
     pub search_expanded: HashSet<NodeId>,
+    pub search_sticky_nodes: NodeIdSet,
     pub search_field: Entity<TextField>,
     search_task: Option<gpui::Task<()>>,
     submit_search_when_ready: bool,
@@ -272,6 +273,17 @@ impl NodePage {
                         }
                     }
                 }
+                let query_sources: Vec<NodeId> = {
+                    let tree = &this.session.read(cx).ws.tree;
+                    if tree.has_inline_queries() {
+                        tree.inline_query_sources().collect()
+                    } else {
+                        Vec::new()
+                    }
+                };
+                for qid in query_sources {
+                    this.heights.invalidate_row(qid);
+                }
                 this.refresh(true, cx);
                 cx.notify();
             }
@@ -299,6 +311,7 @@ impl NodePage {
                 this.inline_query_cache.borrow_mut().clear();
                 this.query.clear();
                 this.search_expanded.clear();
+                this.search_sticky_nodes.clear();
                 this.search_field.update(cx, |f, cx| f.set_text("", false, cx));
                 this.refresh_reset(cx);
                 cx.notify();
@@ -349,6 +362,7 @@ impl NodePage {
             title_settle_suppressed: std::rc::Rc::new(std::cell::Cell::new(false)),
             query: String::new(),
             search_expanded: HashSet::new(),
+            search_sticky_nodes: NodeIdSet::default(),
             search_field,
             search_task: None,
             submit_search_when_ready: false,
@@ -583,6 +597,7 @@ impl NodePage {
             self.expanded_backlinks.retain(|&id| tree.contains(id) && tree.has_children(tree.source(id)));
             self.expanded_backlink_texts.retain(|&id| tree.contains(id));
             self.inline_query_pages.retain(|&id, _| tree.contains(id));
+            self.search_sticky_nodes.retain(|&id| tree.contains(id));
         }
         out.zoom_gone
     }
@@ -610,6 +625,7 @@ impl NodePage {
                     if z != self.zoom {
                         self.zoom = z;
                         self.search_expanded.clear();
+                        self.search_sticky_nodes.clear();
                     }
                 }
                 let (target, off) = {
@@ -626,6 +642,7 @@ impl NodePage {
         }
         if zoom_gone {
             self.search_expanded.clear();
+            self.search_sticky_nodes.clear();
             self.refresh_reset(cx);
         } else {
             self.refresh(animate, cx);
@@ -670,6 +687,7 @@ impl NodePage {
 
         if self.zoom != old_zoom || zoom_gone {
             self.search_expanded.clear();
+            self.search_sticky_nodes.clear();
             self.refresh_reset(cx);
         } else if fast_path {
             let (rev, query_sources) = {
@@ -719,9 +737,8 @@ impl NodePage {
                 self.set_edit_only(resolved, cx);
             }
             None => {
-                let still_visible = self
-                    .editing_node()
-                    .is_some_and(|id| (self.zoom != ROOT && id == self.zoom) || self.row_index(id).is_some());
+                let still_visible =
+                    self.editing_node().is_some_and(|id| (self.zoom != ROOT && id == self.zoom) || self.row_index(id).is_some());
                 if !still_visible {
                     self.set_edit_only(None, cx);
                 }
@@ -928,16 +945,8 @@ impl Page for NodePage {
         }
         let s = self.session.read(cx);
         match id.as_str() {
-            "format.wrap" => CommandState {
-                enabled: self.edit_allows_inline_formatting(cx),
-                checked: false,
-                label_override: None,
-            },
-            "format.color_cycle" => CommandState {
-                enabled: self.can_recolor(cx),
-                checked: false,
-                label_override: None,
-            },
+            "format.wrap" => CommandState { enabled: self.edit_allows_inline_formatting(cx), checked: false, label_override: None },
+            "format.color_cycle" => CommandState { enabled: self.can_recolor(cx), checked: false, label_override: None },
             "format.color" => {
                 let target_color = args.get("color").and_then(|v| v.as_str());
                 let want = target_color.and_then(|name| {

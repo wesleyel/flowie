@@ -39,6 +39,7 @@ struct InlineQueryMemo {
     tree_id: u64,
     structure_rev: u64,
     content_rev: u64,
+    hide_completed: bool,
     time_bucket: i64,
     unread: Vec<NodeId>,
     templates: Vec<NodeId>,
@@ -46,7 +47,7 @@ struct InlineQueryMemo {
     match_set: NodeIdSet,
 }
 
-fn is_inline_query_candidate(tree: &flowie_core::Tree, query_row: NodeId, self_src: NodeId, nid: NodeId) -> bool {
+fn is_inline_query_candidate(tree: &flowie_core::Tree, query_row: NodeId, self_src: NodeId, nid: NodeId, hide_completed: bool) -> bool {
     if nid == ROOT || !tree.contains(nid) {
         return false;
     }
@@ -56,6 +57,9 @@ fn is_inline_query_candidate(tree: &flowie_core::Tree, query_row: NodeId, self_s
     let mut cur = nid;
     while cur != ROOT {
         if cur == query_row || cur == self_src || tree.node(cur).mirror != ROOT {
+            return false;
+        }
+        if hide_completed && tree.content(cur).completed {
             return false;
         }
         cur = tree.parent(cur);
@@ -114,6 +118,7 @@ impl NodePage {
         let tree_id = tree.instance_id();
         let structure_rev = tree.structure_rev();
         let content_rev = tree.content_rev();
+        let hide_completed = s.hide_completed && !query.wants_completed();
         let self_src = tree.source(id);
         let now = flowie_core::tree::now_millis();
         let lower = trimmed.to_ascii_lowercase();
@@ -132,7 +137,12 @@ impl NodePage {
         {
             let mut cache = self.inline_query_cache.borrow_mut();
             if let Some(memo) = cache.entries.get_mut(&key) {
-                if memo.tree_id == tree_id && memo.time_bucket == time_bucket && memo.unread == unread && memo.templates == templates {
+                if memo.tree_id == tree_id
+                    && memo.hide_completed == hide_completed
+                    && memo.time_bucket == time_bucket
+                    && memo.unread == unread
+                    && memo.templates == templates
+                {
                     if memo.structure_rev == structure_rev && memo.content_rev == content_rev {
                         return Rc::clone(&memo.all_matches);
                     }
@@ -153,12 +163,12 @@ impl NodePage {
                                 }
                                 continue;
                             }
-                            if structure_changed && tree.has_children(nid) {
+                            if (structure_changed || hide_completed) && tree.has_children(nid) {
                                 invariant = false;
                                 break;
                             }
-                            let matches_now =
-                                is_inline_query_candidate(tree, id, self_src, nid) && query.matches_with(tree.node(nid), now, &mut scratch);
+                            let matches_now = is_inline_query_candidate(tree, id, self_src, nid, hide_completed)
+                                && query.matches_with(tree.node(nid), now, &mut scratch);
                             if structure_changed {
                                 if was_in || matches_now {
                                     invariant = false;
@@ -192,6 +202,10 @@ impl NodePage {
                 cursor.skip_children();
                 continue;
             }
+            if hide_completed && node.completed {
+                cursor.skip_children();
+                continue;
+            }
             if tree.is_inline_query(nid) {
                 continue;
             }
@@ -213,6 +227,7 @@ impl NodePage {
                 tree_id,
                 structure_rev,
                 content_rev,
+                hide_completed,
                 time_bucket,
                 unread,
                 templates,
@@ -731,8 +746,7 @@ impl NodePage {
                 let has_kids = s.ws.tree.has_children(src_id);
                 let src = s.ws.tree.node(src_id);
                 let kind = src.kind;
-                let inline_query =
-                    (kind != BlockKind::Code).then(|| markup::parse_inline_query(&src.text).map(str::to_string)).flatten();
+                let inline_query = (kind != BlockKind::Code).then(|| markup::parse_inline_query(&src.text).map(str::to_string)).flatten();
                 (src_id, kind, node.collapsed, has_kids, src.completed, !src.note.is_empty(), src.text.len(), inline_query)
             })
         }) else {

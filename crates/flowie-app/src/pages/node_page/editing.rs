@@ -195,9 +195,7 @@ impl NodePage {
                     let src = s.ws.tree.source(id);
                     s.ws.tree.set_text(src, &text);
                     let synced = match &rename_base {
-                        Some((old_stem, old_full)) => {
-                            s.ws.tree.sync_default_link_labels(src, old_stem, old_full, &new_stem, &new_full)
-                        }
+                        Some((old_stem, old_full)) => s.ws.tree.sync_default_link_labels(src, old_stem, old_full, &new_stem, &new_full),
                         None => Vec::new(),
                     };
                     (src, synced)
@@ -351,10 +349,7 @@ impl NodePage {
         let edit_map = self.edit_map(cx);
         let markers = Self::word_skip_markers(&text, code, &edit_map);
         let skip_left = |mut i: usize| {
-            loop {
-                let Some(next) = markers.iter().filter(|m| m.start < i && i <= m.end).map(|m| m.start).min() else {
-                    break;
-                };
+            while let Some(next) = markers.iter().filter(|m| m.start < i && i <= m.end).map(|m| m.start).min() {
                 i = next;
             }
             i
@@ -396,10 +391,7 @@ impl NodePage {
         let edit_map = self.edit_map(cx);
         let markers = Self::word_skip_markers(&text, code, &edit_map);
         let skip_right = |mut i: usize| {
-            loop {
-                let Some(next) = markers.iter().filter(|m| m.start <= i && i < m.end).map(|m| m.end).max() else {
-                    break;
-                };
+            while let Some(next) = markers.iter().filter(|m| m.start <= i && i < m.end).map(|m| m.end).max() {
                 i = next;
             }
             i
@@ -575,11 +567,7 @@ impl NodePage {
         let parsed = flowie_core::markup::parse_markup(&text);
         let caret = caret.min(text.len());
         let mut end = caret;
-        while let Some(span) = parsed
-            .spans
-            .iter()
-            .find(|s| matches!(s.kind, flowie_core::markup::SpanKind::Style) && s.open.end == end)
-        {
+        while let Some(span) = parsed.spans.iter().find(|s| matches!(s.kind, flowie_core::markup::SpanKind::Style) && s.open.end == end) {
             end = span.open.start;
         }
         let caret_shift = caret - end;

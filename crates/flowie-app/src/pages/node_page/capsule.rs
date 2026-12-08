@@ -400,13 +400,7 @@ impl NodePage {
         cx.notify();
     }
 
-    pub fn commit_alias_editor(
-        &mut self,
-        entered_override: Option<String>,
-        open_after: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn commit_alias_editor(&mut self, entered_override: Option<String>, open_after: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ed) = self.alias_editor.take() else { return };
         let entered = entered_override.unwrap_or_else(|| ed.field.read(cx).text().to_string());
         let fallback_title = match &ed.capsule.kind {

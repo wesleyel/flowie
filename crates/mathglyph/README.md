@@ -10,7 +10,7 @@ Vector KaTeX-compatible LaTeX math layout and optional native GPUI rendering, bu
 - **Headless by default (`default = []`)** — works on native, `wasm32-unknown-unknown`, and mobile FFI targets with zero GPU or windowing dependencies. Exposes cached `MathLayout` display lists, embedded KaTeX TTF bytes, and `ttf-parser` glyph outlines.
 - **Optional GPUI renderer (`features = ["gpui"]`)** — targets `gpui-pre = "0.3.14"` and provides `load_fonts`, `math(...)` (`MathElement`), and low-level `paint(...)`.
 - **Automatic outline fallback for `'m'`-less math fonts** — GPUI's text system skips fonts without an `'m'` glyph (such as `KaTeX_AMS` and `KaTeX_Size1`–`KaTeX_Size4`); `mathglyph` automatically extracts and caches their vector contours via `ttf-parser` so blackboard bold (`\mathbb{R}`), large operators, and stretchy delimiters render reliably.
-- **Bounded global caching** — formula layouts and extracted glyph outlines are cached behind bounded maps with zero-allocation hits.
+- **Bounded two-generation & live-editing caching** — committed formula layouts and glyph outlines use a two-generation cache without full-wipe eviction cliffs, while `layout_tolerant` renders incomplete live-typing LaTeX prefixes through RaTeX's single-pass `throwOnError: false` parser mode, with colored error fragments, byte-spanned `RepairDiagnostic` codes (`E-REC-01`..`E-REC-12`), and an isolated ring cache.
 
 ## Installation
 

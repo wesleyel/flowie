@@ -1,0 +1,1588 @@
+# Public MIT-licensed LaTeX math stress-test corpus (dataset<TAB>escaped_tex)
+# Sources:
+#   - katex_ss          : KaTeX/KaTeX test/screenshotter/ss_data.yaml (MIT License)
+#   - katex_spec_valid  : KaTeX/KaTeX test/katex-spec.ts positive specs (MIT License)
+#   - katex_spec_invalid: KaTeX/KaTeX test/katex-spec.ts negative/error specs (MIT License)
+#   - ratex_golden      : erweixin/RaTeX tests/golden/test_cases*.txt (MIT License)
+katex_ss	\\vec{A}\\vec{x}\\vec x^2\\vec{x}_2^2\\vec{A}^2\\vec{xA}^2\\; \\underbar{X}
+katex_ss	\\begin{array}{lccccc}\n\\text{\\'\\i} & \\text{\\.\\i} & \\text{\\`\\i} & \\text{\\"\\i} & \\text{\\H\\i} & \\text{\\r\\i} \\\\\n\\text{\\'\\j} & \\text{\\.\\j} & \\text{\\`\\j} & \\text{\\"\\j} & \\text{\\H\\j} & \\text{\\r\\j} \\\\\n\\text{\\'a} & \\text{\\.a} & \\text{\\`a} & \\text{\\"a} & \\text{\\H{a}} & \\text{\\r{a}} \\\\\n\\text{\\'A} & \\text{\\.A} & \\text{\\`A} & \\text{\\"A} & \\text{\\H{A}} & \\text{\\r{A}} \\\\\n\\text{\\.I İ} & \\text{\\H e e̋} & \\text{\\i ı}\n\\end{array}
+katex_ss	\\begin{align}\na &= 1 & b &= 2 \\\\\n3a &= 3 & 17b &= 34 \\\\\n\\tag{$\\ast$} a &\\neq b \\\\\n\\nonumber a &={}? & b &={}? \\\\\n\\end{align}
+katex_ss	\\begin{aligned}\na &= 1 & b &= 2 \\\\\n3a &= 3 & 17b &= 34\n\\end{aligned}
+katex_ss	\\begin{alignedat}{3}\na &= 1 & b &= 2 &\\quad c &= 3\\\\\n3a &= 3 & 17b &= 34 &\\quad 400c &= 1200\n\\end{alignedat}
+katex_ss	\\left(\\begin{array}{|rl:c||}\n1&2&3\\\\ \\hline\n1+1&2+1&3+1\\cr1\\over2&\\scriptstyle 1/2&\\frac12\\\\[1ex] \\hline \\hdashline\n\\begin{pmatrix}x\\\\y\\end{pmatrix}&0&\\begin{vmatrix}a&b\\\\c&d\\end{vmatrix}\n\\end{array}\\right] \\\\\n\\begin{smallmatrix} a & b \\\\ c & d \\end{smallmatrix} \\;\\;\n\\begin{subarray}{c}a \\\\ b\\end{subarray}
+katex_ss	\\begin{matrix}\n\\frac{\\partial^2 f}{\\partial x_1^2} & \\frac{\\partial^2 f}{\\partial x_1\\,\\partial x_2} & \\cdots & \\frac{\\partial^2 f}{\\partial x_1\\,\\partial x_n} \\\\\n\\frac{\\partial^2 f}{\\partial x_2\\,\\partial x_1} & \\frac{\\partial^2 f}{\\partial x_2^2} & \\cdots & \\frac{\\partial^2 f}{\\partial x_2\\,\\partial x_n} \\\\\n\\vdots & \\vdots & \\ddots & \\vdots \\\\\n\\frac{\\partial^2 f}{\\partial x_n\\,\\partial x_1} & \\frac{\\partial^2 f}{\\partial x_n\\,\\partial x_2} & \\cdots & \\frac{\\partial^2 f}{\\partial x_n^2}\n\\end{matrix}
+katex_ss	1\\begin{array}{c}2\\\\3\\end{array}4
+katex_ss	\\begin{pmatrix}\n1 \\\\\n2 \\\\\n\\end{pmatrix}
+katex_ss	a+b-c\\cdot d/e
+katex_ss	a
+katex_ss	\\begin{array}{cccc}\n+1 & 1+ & 1+1 & (,) \\\\\n1++1 & 3\\times) & 1+, & \\left(,\\right)\n\\end{array}
+katex_ss	\\dbinom{a}{b}\\tbinom{a}{b}^{\\binom{a}{b}+17}{\\scriptscriptstyle \\binom a b}
+katex_ss	\\mathbf{A}^2+\\mathbf{B}_3*\\mathscr{C}'
+katex_ss	\\sum_{\\boldsymbol{\\alpha}}^{\\boldsymbol{\\beta}} \\boldsymbol{\\omega}+ \\boldsymbol{\\int_\\alpha^\\beta} \\boldsymbol{\\Omega + {}} \\\\\n\\boldsymbol{\\lim_{x \\to \\infty} \\log Ax2k\\omega\\Omega\\imath+} \\\\\nx \\boldsymbol{+} y \\boldsymbol{=} z
+katex_ss	\\begin{array}{l}\n\\boxed{F=ma} \\quad \\boxed{ac}\\color{magenta}{\\boxed{F}}\\boxed{F=mg} \\\\[2em]\nA_{\\angl n} + B_{\\angl g} + C_\\angln\n\\end{array}
+katex_ss	f(a,b)=\\begin{cases}\na+1&\\text{if }b\\text{ is odd} \\\\\na&\\text{if }b=0 \\\\\na-1&\\text{otherwise}\n\\end{cases} \\\\\n\\begin{rcases}\na &\\text{if } b \\\\\nc &\\text{if } d\n\\end{rcases}⇒…
+katex_ss	\\begin{CD} A @<a<< B @>>b> C \\\\ @| @AcAA @VVdV \\\\ D @= E @>>> F \\end{CD}
+katex_ss	\\blue{a}\\textcolor{#0f0}{b}\\textcolor{red}{c}
+katex_ss	\\textcolor{red}{\\displaystyle \\int x} + 1
+katex_ss	a \\colorbox{teal} B \\fcolorbox{blue}{red}{C} e+\\colorbox{teal}x
+katex_ss	\\begin{array}{l}\n\\text{``a'' b---c -- d----`e'-{-}-f} -- \\\\\n\\text{\\it ``a'' b---c -- d----`e'-{-}-f} ``x'' \\\\\n\\text{\\tt ``a''---} \\texttt{``a''---} \\mathtt{--} \\\\\n\\end{array}
+katex_ss	a^{\\big| x^{\\big(}}_{\\Big\\uparrow} +\ni^{i^{\\Huge x}_y}_{\\Huge z} +\n\\dfrac{\\Huge x}{y}
+katex_ss	\\bigl\\uparrow\\Bigl\\downarrow\\biggl\\updownarrow\n\\Biggl\\Uparrow\\Biggr\\Downarrow\\biggr\\langle\\Bigr\\}\\bigr\\rfloor\\; \\Set{ x | x<\\frac 1 2 } \\\\\n\\begin{pmatrix}\na & b & c\\\\\na & b & c\\\\\na & b & c\\\\\n\\end{pmatrix}\\; \\begin{bmatrix}\na & b & c\\\\\na & b & c\\\\\na & b & c\\\\\n\\end{bmatrix} \\\\\n\\Braket{ ϕ | \\frac{∂^2}{∂ t^2} | ψ } \\\\
+katex_ss	\\sum_{i=0}^\\infty \\frac{1}{i}
+katex_ss	{\\displaystyle\\sqrt{x}}{\\sqrt{x}}\n{\\displaystyle \\frac12}{\\frac12}{\\displaystyle x^1_2}{x^1_2}
+katex_ss	\\begin{array}{l}\n\\cdots;\\dots+\\dots\\int\\dots,\\dots \\\\\n\\cdots{};\\ldots+\\ldots\\int\\ldots,\\ldots\n\\end{array}
+katex_ss	\\begin{equation}\\begin{split}a& =b+c-d \\\\ & \\quad +e-f \\\\ & =g+h \\\\ & =i \\end{split}\\end{equation}
+katex_ss	a^{a^a_a}_{a^a_a}
+katex_ss	\\begin{array}{l}\n\\xrightarrow[ab]{ABC} + \\xRightarrow{ABC} \\\\\n\\xrightleftharpoons[ab]{ABC} + \\xhookrightarrow[ab]{ABC} \\\\\n\\xtwoheadrightarrow{ABC} + \\frac{\\xrightarrow[ab]{ABC}}{\\xrightarrow[ab]{ABC}} + \\left\\lvert\\xrightarrow[ab]{ABC}\\right\\rvert\n\\end{array}
+katex_ss	\\begin{array}{l}\n\\dfrac{a}{b}\\frac{a}{b}\\tfrac{a}{b}\\;-\\dfrac12\\;1\\tfrac12\\;{1 \\atop 2}\n\\; {a \\brace b} \\; {a \\brack b} \\\\[1em]\n\\genfrac \\{ ]{0.8pt}{0}{a}{b} \\; {a \\above1.0pt b} \\; \\cfrac{1}{1+\\cfrac{1}{x}}\n\\xrightarrow[\\dfrac g h]{\\displaystyle\\frac g h} \\; \\xrightarrow [2.\\, \\dfrac c d] {1.\\, \\displaystyle\\frac c d}\n\\end{array}
+katex_ss	\\sin\\cos\\tan\\ln\\log
+katex_ss	\\begin{gather} a=\\frac 1 2 \\\\ e=b+c \\end{gather}
+katex_ss	\\begin{gathered}\nx = \\frac{1}{2} \\\\\ny = \\sum_{i=1}^n i\n\\end{gathered} \\approx\n\\begin{array}{c}\nx = \\frac{1}{2} \\\\\ny = \\sum_{i=1}^n i\n\\end{array}
+katex_ss	\\alpha\\beta\\gamma\\omega
+katex_ss	\\frac{αβγδεϵζηθϑικλμνξοπϖρϱςστυφϕχψω}{ΓΔΘΞΠΣΦΨΩϝ\\mathbf{Ω}\\mathbf{\\Omega}}
+katex_ss	\\startExp a+b\\endExp
+katex_ss	\\overbrace{\\displaystyle{\\oint_S{\\vec E\\cdot\\hat n\\,\\mathrm d a}}}^\\text{emf} = \\underbrace{\\frac{q_{\\text{enc}}}{\\varepsilon_0}}_{\\text{charge}}
+katex_ss	\\overbracket{\\displaystyle{a+b+c}}^{\\text{note}} = \\underbracket{x+y+z}_{\\text{label}}
+katex_ss	\\htmlId{a}{a+}b\\htmlStyle{color:red;}{+c}
+katex_ss	\\def\\logo{\\includegraphics[height=0.8em, totalheight=0.9em, width=0.9em, alt=KA logo]{../../website/static/img/khan-academy.png}}\n\\def\\logoB{\\includegraphics[height=0.4em, totalheight=0.9em, width=0.9em, alt=KA logo]{../../website/static/img/khan-academy.png}}\n\\begin{array}{l}\n\\underline{A\\logo} + \\sqrt{\\logo} + \\tfrac{A\\logo}{\\logo}\\\\[1em]\n\\underline{A\\logoB} + \\sqrt{x\\logoB} + \\tfrac{A\\logoB}{\\logoB}\n\\end{array}
+katex_ss	\\begin{array}{l}\n\\displaystyle \\int + \\oint + \\iint + \\oiint_i^n \\\\[0.6em]\n\\displaystyle \\iiint + \\oiiint + \\textstyle \\int + \\oint_i^n \\\\[0.6em]\n\\iint + \\oiint + \\iiint + \\oiiint \\\\[0.6em]\n\\int\\limits^x_{y + 4 - a} \\int\\limits^x_{y + 4 - a}\n\\end{array}
+katex_ss	\\KaTeX, \\large \\KaTeX
+katex_ss	\\frac{a\\kern{1em}b}{c}a\\kern{1em}b\\kern{1ex}c\\kern{-0.25em}d
+katex_ss	\\begin{array}{l}\nab\\mathllap{f}cd\\mathrlap{g}hij\\mathclap{k}lm \\; ab\\llap{f}cd\\rlap{g}hij\\clap{k}lm \\\\\n\\mathrlap{\\frac a b} \\frac a b \\\\\n\\mathrlap{\\overbrace{\\phantom{a_0+a_1+a_2}}^m}a_0+a_1+a_2\n\\end{array}
+katex_ss	\\frac{\\textcolor{blue}{\\rule{1em}{2em}}}{x}
+katex_ss	\\text{\\LaTeX}, \\text{\\TeX}, \\large \\text{\\LaTeX}, \\text{\\TeX}
+katex_ss	\\left( x^2 \\right) \\left\\{ x^{x^{x^{x^x}}} \\right.
+katex_ss	a+\\left(x+y\\right)-x
+katex_ss	\\left( x^2 \\middle/ \\right) \\left\\{ x^{x^{x^{x^x}}} \\middle/ y \\right.\\left(x\\middle|y\\,\\middle|\\,z\\right)
+katex_ss	+\\left\\{\\rule{0.1em}{1em}\\right.\nx^{+\\left\\{\\rule{0.1em}{1em}\\right.\nx^{+\\left\\{\\rule{0.1em}{1em}\\right.}}
+katex_ss	\\displaystyle\\int\\limits_2^3 3x^2\\,dx + \\sum\\nolimits^n_{i=1}i +\n\\textstyle\\int\\limits_x^y z
+katex_ss	\\frac{x^2}{y^2} + z^2 =\nz^2 + \\frac{x^2}{y^2} =\n\\frac{x^2}{y^2} +\\nobreak z^2 =\nz^2 + \\frac{x^2}{y^2} =\n\\frac{x^2}{y^2} + ~ z^2 =\nz^2 + \\frac{x^2}{y^2} =\n\\frac{x^2}{y^2} + \\hspace{1em} z^2 =\nz^2 + \\frac{x^2}{y^2} =\n\\frac{x^2}{y^2} + z^2 = \\hspace*{1em}\nz^2 + \\frac{x^2}{y^2} =\n\\frac{x^2}{y^2} + z^2 =\nhi \\allowbreak there =\nhi \\allowbreak there
+katex_ss	\\begin{matrix}\n\\underleftarrow{AB} \\quad \\underrightarrow{AB} \\quad \\underleftrightarrow{AB} \\quad \\undergroup{AB} \\\\\n\\underlinesegment{AB} \\quad \\utilde{AB}  \\quad \\color{green}{\\underrightarrow{AB}} \\\\\n\\underrightarrow{F} + \\underrightarrow{AB} + \\underrightarrow{AB}^2 + \\underrightarrow{AB}_2 \\\\\n\\frac{\\underrightarrow{AB}}{\\underrightarrow{AB}} + \\sqrt{\\underrightarrow{AB}} + \\left\\lvert\\underrightarrow{AB}\\right\\rvert \\\\\n\\text{\\underline{text}}\n\\end{matrix}
+katex_ss	\\begin{gathered}\na \\mapsfrom b \\quad c ↤ d \\quad \\mapsfrom -x \\\\\nx_{a \\mapsfrom b} \\quad x_{y_{a \\mapsfrom b}}\n\\end{gathered}
+katex_ss	a\\mathrel{\\mathop{=}\\limits^{\\blue ?}}b
+katex_ss	\\mathop{\\overline{\\mathrm{lim}}}\\limits_{x\\to\\infty}f(x)
+katex_ss	{\\displaystyle\\mathchoice{D}{T}{S}{SS}} {\\textstyle\\mathchoice{D}{T}{S}{SS}} {\\scriptstyle \\mathchoice{D}{T}{S}{SS}} {\\scriptscriptstyle\\mathchoice{D}{T}{S}{SS}} \\displaystyle X_{\\mathchoice{D}{T}{S}{SS}_{\\mathchoice{D}{T}{S}{SS}}}
+katex_ss	Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX
+katex_ss	\\mathbb{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\mathbf{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\mathcal{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\mathfrak{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\mathit{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\mathnormal{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	a\\mathop+b\\mathop:c\\mathop{\\delta}e\\mathop{\\textrm{and}}f\\mathrel{\\mathop{:}}=g\\sin h
+katex_ss	\\mathrm{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\mathsf{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\mathsfit{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\mathscr{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\begin{matrix*}[l] a & -1 \\\\ -1 & d \\end{matrix*} \\; \\begin{pmatrix*}[r] a & -1 \\\\ -1 & d \\end{pmatrix*}
+katex_ss	\\mathtt{Ax2k\\breve{a}\\omega\\Omega\\imath+\\KaTeX}
+katex_ss	\\begin{array}{cc}\na \\bmod 2 & b \\pod 3 \\\\\nc \\pmod{4} & d \\mod{56} \\\\\n\\displaystyle a\\bmod 2 & \\displaystyle b \\pod 3 \\\\\n\\displaystyle c\\pmod{4} & \\displaystyle d \\mod{56}\n\\end{array}
+katex_ss	\\begin{array}{cc}\n\\scriptstyle a\\bmod 2 & \\scriptstyle b \\pod 3 \\\\\n\\scriptstyle c\\pmod{4} & \\scriptstyle d \\mod{56}\n\\end{array}
+katex_ss	\\begin{array}{l}\n(a \\cdot b) \\bmod 257 \\\\\n(a \\cdot b) \\mkern1mu\\mathbin{\\mathrm{mod}}\\mkern1mu 257 \\\\\n(a \\cdot b) \\mathbin{\\mathrm{mod}} 257\n\\end{array}
+katex_ss	A =\\!= B
+katex_ss	\\boxed{\\$1,\\!000,\\!000}\\KaTeX
+katex_ss	\\dfrac{\\frac{a}{b}}{\\frac{c}{d}}\\dfrac{\\dfrac{a}{b}}\n{\\dfrac{c}{d}}\\frac{\\frac{a}{b}}{\\frac{c}{d}}
+katex_ss	\\frac{a^2+b^2}{c^2} \\newline\n\\frac{a^2+b^2}{c^2} \\\\[1ex]\n\\begin{pmatrix}\na & b \\\\\nc & d \\cr\n\\end{pmatrix} \\\\\na+b+c+{d+\\\\e}+f+g
+katex_ss	\\begin{array}{l}\n\\not=\\not>\\not\\geq\\not\\in\\not<\\not\\leq\\not{abc} \\\\\n\\not xy + ab \\not xy \\\\\na \\neq b \\notin c\n\\end{array}
+katex_ss	a \\bigl. + 2 \\quad \\left. + a \\right)
+katex_ss	\\begin{matrix}\n\\rm rm & it & \\it it & \\bf bf & \\sf sf & \\tt tt \\\\\n\\text{\\rm rm} & \\text{rm} & \\text{\\it it} & \\text{\\bf bf} & \\text{\\sf sf} & \\text{\\tt tt} \\\\\ni\\rm r\\it i & \\text{r\\it i\\rm r}\n\\end{matrix}
+katex_ss	\\begin{matrix}\n\\operatorname g (z) + 5\\operatorname{g}z + \\operatorname{Gam-ma}(z) \\\\\n\\operatorname{Gam ma}(z) + \\operatorname{\\Gamma}(z) + \\operatorname{}x \\\\\n\\operatorname*{asin} x + \\operatorname*{asin}_y x + \\operatorname*{asin}\\limits_y x \\\\[0.3em]\n{\\displaystyle \\operatorname*{asin}_y x}\n\\end{matrix}
+katex_ss	\\begin{matrix}\n{\\sin_2^2 \\lim_2^2 \\int_2^2 \\sum_2^2}\n{\\displaystyle \\lim_2^2 \\int_2^2 \\intop_2^2 \\sum_2^2} \\\\\n\\limsup_{x \\rightarrow \\infty} x \\stackrel{?}= \\liminf_{x \\rightarrow \\infty} x \\\\\n{\\displaystyle \\limsup_{x \\rightarrow \\infty} x\\:\\: \\sum_{\\substack{0<i<m\\\\0<j<n}}}\n\\end{matrix}
+katex_ss	x\\underline{x}\\underline{\\underline{x}}\\underline{x_{x_{x_x}}}\\underline{x^{x^{x^x}}}\\overline{x}\\overline{x}\\overline{x^{x^{x^x}}} \\blue{\\overline{\\underline{x}}\\underline{\\overline{x}}}
+katex_ss	\\begin{array}{l}\nx\\overset?=1 \\quad \\underset{*}{x}^2 \\quad \\overset{a}{b}b\\underset{a}{b}b \\\\\n{\\displaystyle\\lim_{t\\underset{>0}\\to0}}\\\\\na+b+c+d\\overset{b+c=0}\\longrightarrow a+d\\\\\n\\overset { x = y } { \\sqrt { a b } }\n\\end{array}
+katex_ss	\\begin{array}{l}
+katex_ss	120\\text{V}\\phase{-78.2^\\circ}\\;\\Large\\phase{78.2^\\circ}
+katex_ss	\\mu\\pmb{\\mu}\\pmb{=}\\mu\\pmb{+}\\mu
+katex_ss	f'+f_2'+f^{f'}
+katex_ss	x'^2+x'''^2+x'^2_3+x_3'^2
+katex_ss	\\begin{matrix}\nA \\xrightleftarrows{} B \\xrightequilibrium{} C \\xleftequilibrium{} D \\\\\nA \\xrightleftarrows{over} B \\xrightequilibrium{over} C \\xleftequilibrium{over} D\n\\end{matrix}
+katex_ss	\\begin{gathered}\na + \\reflectbox{abc} = b \\\\\n\\reflectbox{$x^2 + \\frac{a}{b}$}\n\\quad \\mathreflectbox{x^2 + \\frac{a}{b}} \\\\\nx_{\\mathreflectbox{\\frac{a}{b}}} \\quad x_{\\frac{a}{b}}\n\\end{gathered}
+katex_ss	\\begin{array}{ll}\na\\kern1emb^{a\\kern1emb^{a\\kern1emb}} &\n{\\footnotesize a\\kern1emb^{a\\kern1emb^{a\\kern1emb}}} \\\\\na\\mkern18mub^{a\\mkern18mub^{a\\mkern18mub}} &\n{\\footnotesize a\\mkern18mub^{a\\mkern18mub^{a\\mkern18mub}}} \\\\\n\\rule{1em}{1em}^{\\rule{1em}{1em}}\\rule{18mu}{18mu}^{\\rule{18mu}{18mu}} &\n{\\footnotesize\\rule{1em}{1em}^{\\rule{1em}{1em}}\\rule{18mu}{18mu}^{\\rule{18mu}{18mu}}}\n\\end{array}
+katex_ss	\\frac{\\mathrlap{x}}{2}
+katex_ss	\\rule{1em}{0.5em}\\rule{1ex}{2ex}\\rule{1em}{1ex}\\rule{1em}{0.431ex}
+katex_ss	{\\tiny a+b}a+b{\\Huge a+b}
+katex_ss	{\\Huge x}{\\LARGE y}{\\normalsize z}{\\scriptsize w}\\sqrt[\\small 3]{x+1}
+katex_ss	\\left( X^{\\smash 2} \\right) \\sqrt{\\smash[b]{y=}}
+katex_ss	\\begin{matrix}\n^3+[-1][1-1]1=1(=1)\\lvert a\\rvert~b \\\\\n\\scriptstyle{^3+[-1][1-1]1=1(=1)\\lvert a\\rvert~b} \\\\\n\\scriptscriptstyle{^3+[-1][1-1]1=1(=1)\\lvert a\\rvert~b} \\\\\na : a \\colon a \\\\\n\\end{matrix}
+katex_ss	\\sqrt{\\sqrt{\\sqrt{x}}}_{\\sqrt{\\sqrt{x}}}^{\\sqrt{\\sqrt{\\sqrt{x}}}\n^{\\sqrt{\\sqrt{\\sqrt{x}}}}} \\\\\n\\sqrt{\\frac{\\frac{A}{B}}{\\frac{A}{B}}} \\;\n\\sqrt{\\frac{\\frac{\\frac{A}{B}}{\\frac{A}{B}}}{\\frac{\\frac{A}{B}}{\\frac{A}{B}}}}
+katex_ss	\\begin{array}{l}\n1+\\sqrt[3]{2}+\\sqrt[1923^234]{2^{2^{2^{2^{2^{2^{2^{2^{2^{2^{2^2}}}}}}}}}}} \\\\\n\\Huge \\sqrt[3]{M} + x^{\\sqrt[3] a}\n\\end{array}
+katex_ss	a \\stackrel{?}{=} b \\stackrel{\\text{def}}{=} c
+katex_ss	\\begin{array}{l}\n\\overrightarrow{AB} \\quad \\overleftarrow{AB} \\quad \\Overrightarrow{AB} \\quad \\overleftrightarrow{AB} \\quad \\overgroup{AB} \\\\\n\\overlinesegment{AB} \\quad \\overleftharpoon{AB} \\quad \\overrightharpoon{AB} \\quad \\left(\\underleftarrow{\\frac{value}{j}}\\right)  \\\\\n\\widecheck{AB} \\quad \\widehat{ABC} \\quad \\widetilde{AB} \\quad \\widetilde{ABC} \\\\\n\\overrightarrow{F} + \\overrightarrow{AB} + \\overrightarrow{F}^2 + \\overrightarrow{F}_2 + \\overrightarrow{F}_1^2 \\\\\n\\overrightarrow{AB}^2+\\frac{\\overrightarrow{AB}}{\\overrightarrow{AB}} + \\sqrt{\\overrightarrow{AB}} + \\left\\lvert\\overrightarrow{AB}\\right\\rvert\n\\end{array}
+katex_ss	\\red{\\overrightarrow{AB}} \\quad \\color{blue}{\\overleftarrow{AB}} \\quad \\color{blue}{\\green{\\Overrightarrow{AB}}} \\quad \\widehat{\\theta} \\widetilde{A}
+katex_ss	\\begin{array}{l}\n\\cancel x \\quad \\cancel{2B} + \\bcancel 5 +\\bcancel{5ay} \\\\\n\\text{\\sout{5ab}} + \\text{\\sout{5ABC}} + \\xcancel{\\oint_S{\\vec E\\cdot\\hat n\\,\\mathrm d a}} \\\\[0.3em]\n\\frac{x+\\cancel B}{x+\\cancel x} + \\frac{x+\\cancel y}{x} + \\cancel{B}_1^2 + \\cancel{B^2} \\\\[0.2em]\n\\left\\lvert\\cancel{ac}\\right\\rvert\n\\end{array}
+katex_ss	\\begin{array}{l}\n\\red{\\cancel x \\quad \\cancel{2B} + \\bcancel 5 +\\bcancel{5ay}} \\\\\n\\color{green}{\\text{\\sout{5ab}} + \\text{\\sout{5ABC}} + \\xcancel{\\oint_S{\\vec E\\cdot\\hat n\\,\\mathrm d a}}}\n\\end{array}
+katex_ss	\\scriptstyle ab\\;cd
+katex_ss	a\\cdot b\\scriptstyle a\\cdot ba\\textstyle\\cdot ba\\scriptstyle\\cdot b
+katex_ss	a_2f_2{f}_2{aa}_2{af}_2\\mathbf{y}_Ay_A
+katex_ss	x^{x^{x}}\\Big|x_{x_{x_{x_{x}}}}\\bigg|x^{x^{x_{x_{x_{x_{x}}}}}}\\bigg|
+katex_ss	\\omega^8_{888} \\quad \\frac{1}{\\hat{\\omega}^{8}_{888}} \\quad \\displaystyle\\sum_{\\omega^{8}_{888}}
+katex_ss	\\displaystyle \\int_{2+3}x f^{2+3}+3\\lim_{2+3+4+5}f
+katex_ss	\\begin{array}{l}\n𝐀𝐚𝟎𝐴𝑎𝑨𝒂𝔅𝔞𝔸𝒜 \\\\\n𝖠𝖺𝟢𝗔𝗮𝟬𝘈𝘢𝙰𝚊𝟶 \\\\\n\\text{𝐀𝐚𝟎𝐴𝑎𝑨𝒂𝔅𝔞𝔸𝒜} \\\\\n\\text{𝖠𝖺𝟢𝗔𝗮𝟬𝘈𝘢𝙰𝚊𝟶} \\\\\n\\mathrm{𝐀𝐚𝑨𝒂𝔅𝔞𝔸𝒜} \\\\\n\\end{array}
+katex_ss	\\underbrace{\\sqrt{\\vec{x}} + \\sqrt{\\vec{\\color{#f00}y}}}
+katex_ss	\\maltese\\degree\\pounds\\$\\minuso\n\\text{\\maltese\\degree\\pounds\\textdollar}
+katex_ss	\\tag{$+$hi} \\frac{x^2}{y}+x^{2^y}
+katex_ss	\\frac{a}{b}\\text{c~ {ab} \\ e}+fg
+katex_ss	\\begin{matrix}\\text{ÀàÇçÉéÏïÖöÛû} \\\\ \\text{БГДЖЗЙЛФЦШЫЮЯ} \\\\ \\text{여보세요} \\\\ \\text{私はバナナです} \\end{matrix}
+katex_ss	\\begin{array}{ll}\n\\mathrm H\\kern 1em\\mathrm H \\text{\\tiny (1em)}\n& \\mathrm H\\kern 1ex\\mathrm H \\text{\\tiny (1ex)} \\\\\n\\mathrm H{\\scriptstyle \\kern 1em}\\mathrm H \\text{\\tiny (ss 1em)}\n& \\mathrm H{\\scriptstyle \\kern 1ex}\\mathrm H \\text{\\tiny (ss 1ex)} \\\\\n\\mathrm H{\\small \\kern 1em}\\mathrm H \\text{\\tiny (sm 1em)}\n& \\mathrm H{\\small \\kern 1ex}\\mathrm H \\text{\\tiny (sm 1ex)} \\\\\n\\mathrm H\\mkern 18mu\\mathrm H \\text{\\tiny (18mu)}\n& \\mathrm H\\kern 1cm\\mathrm H \\text{\\tiny (1cm)} \\\\\n\\mathrm H{\\scriptstyle \\mkern 18mu}\\mathrm H \\text{\\tiny (ss 18mu)}\n& \\mathrm H{\\scriptstyle \\kern 1cm}\\mathrm H \\text{\\tiny (ss 1cm)} \\\\\n\\mathrm H{\\small \\mkern 18mu}\\mathrm H \\text{\\tiny (sm 18mu)}\n& \\mathrm H{\\small \\kern 1cm}\\mathrm H \\text{\\tiny (sm 1cm)}\n\\end{array}
+katex_ss	\\err\\,\\frac\\fracerr3\\,2^\\superr_\\suberr\\,\\sqrt\\sqrterr
+katex_ss	\\begin{array}{ll}\n\\verb \\verb ,   & \\verb|\\verb  |, \\\\\n\\verb* \\verb* , & \\verb*|\\verb* |, \\\\\n\\verb!<x> & </y>! & \\scriptstyle\\verb|ss verb| \\\\\n\\verb*!<x> & </y>! & \\small\\verb|sm verb| \\\\\n\\verb|``---''~|\n\\end{array}
+katex_ss	x^{\\Huge y}z
+katex_spec_valid	\\mathinner{\\langle{\\psi}\\rangle}
+katex_spec_valid	\\frac 1 {\\mathinner{\\langle{\\psi}\\rangle}}
+katex_spec_valid	\\KaTeX
+katex_spec_valid	x^2
+katex_spec_valid	x_3
+katex_spec_valid	x^2_3
+katex_spec_valid	x_2^3
+katex_spec_valid	^3
+katex_spec_valid	^3+
+katex_spec_valid	_2
+katex_spec_valid	^3_2
+katex_spec_valid	_2^3
+katex_spec_invalid	x^x^x
+katex_spec_invalid	x_x_x
+katex_spec_invalid	x_x^x_x
+katex_spec_invalid	x_x^x^x
+katex_spec_invalid	x^x_x_x
+katex_spec_invalid	x^x_x^x
+katex_spec_valid	x^{2+3}
+katex_spec_valid	x_{3-2}
+katex_spec_valid	x^{2+3}_3
+katex_spec_valid	x^2_{3-2}
+katex_spec_valid	x^{2+3}_{3-2}
+katex_spec_valid	x_{3-2}^{2+3}
+katex_spec_valid	x_3^{2+3}
+katex_spec_valid	x_{3-2}^2
+katex_spec_valid	x^{x^x}
+katex_spec_valid	x^{x_x}
+katex_spec_valid	x_{x^x}
+katex_spec_valid	x_{x_x}
+katex_spec_invalid	3\\nolimits_2^2
+katex_spec_invalid	\\sqrt\\limits_2^2
+katex_spec_invalid	45 +\\nolimits 45
+katex_spec_valid	\\int\\limits_2^2 3
+katex_spec_valid	\\sum\\nolimits_3^4 4
+katex_spec_valid	\\int_2^2\\limits
+katex_spec_valid	\\int^2\\nolimits_2
+katex_spec_valid	\\int_2\\limits^2
+katex_spec_valid	\\int_2\\nolimits^2\\limits 3
+katex_spec_valid	\\int\\nolimits\\limits_2^2
+katex_spec_valid	\\int\\limits\\limits\\limits_2^2
+katex_spec_valid	{xy}
+katex_spec_valid	\\begingroup xy \\endgroup
+katex_spec_invalid	\\begingroup xy
+katex_spec_invalid	\\begingroup xy }
+katex_spec_valid	\\Large x
+katex_spec_valid	abc {abc \\Large xyz} abc
+katex_spec_valid	\\div
+katex_spec_valid	\\blue x
+katex_spec_valid	\\frac 1 2
+katex_spec_invalid	\\blue
+katex_spec_invalid	\\frac
+katex_spec_invalid	\\frac 1
+katex_spec_invalid	\\redx
+katex_spec_valid	\\frac12
+katex_spec_valid	\\;x
+katex_spec_valid	\\frac{x}{y}
+katex_spec_valid	\\dfrac{x}{y}
+katex_spec_valid	\\tfrac{x}{y}
+katex_spec_valid	\\cfrac{x}{y}
+katex_spec_valid	\\genfrac ( ] {0.06em}{0}{a}{b+c}
+katex_spec_valid	\\genfrac ( ] {0.8pt}{}{a}{b+c}
+katex_spec_valid	\\genfrac {} {} {0.8pt}{}{a}{b+c}
+katex_spec_valid	\\genfrac [ {} {0.8pt}{}{a}{b+c}
+katex_spec_valid	a \\over b
+katex_spec_valid	a \\atop b
+katex_spec_valid	a \\choose b
+katex_spec_valid	a \\brace b
+katex_spec_valid	a \\brack b
+katex_spec_invalid	\\(
+katex_spec_invalid	\\text{$\\(x\\)$}
+katex_spec_invalid	$x$
+katex_spec_invalid	\\text{\\($x$\\)}
+katex_spec_invalid	\\)
+katex_spec_invalid	\\text{\\)}
+katex_spec_invalid	$
+katex_spec_invalid	\\text{$}
+katex_spec_invalid	\\text{$x\\)}
+katex_spec_invalid	\\text{\\(x$}
+katex_spec_valid	a b\\, \\; \\! \\: \\> ~ \\thinspace \\medspace \\quad \\
+katex_spec_valid	\\enspace \\thickspace \\qquad \\space \\nobreakspace
+katex_spec_valid	\\text{a \\vdots b ⋮ d}
+katex_spec_valid	\\lang\\N\\darr\\R\\dArr\\Z\\Darr\\alef\\rang
+katex_spec_valid	\\alefsym\\uarr\\Alpha\\uArr\\Beta\\Uarr\\Chi
+katex_spec_valid	\\clubs\\diamonds\\hearts\\spades\\cnums\\Complex
+katex_spec_valid	\\Dagger\\empty\\harr\\Epsilon\\hArr\\Eta\\Harr\\exist
+katex_spec_valid	\\image\\larr\\infin\\lArr\\Iota\\Larr\\isin\\Kappa
+katex_spec_valid	\\Mu\\lrarr\\natnums\\lrArr\\Nu\\Lrarr\\Omicron
+katex_spec_valid	\\real\\rarr\\plusmn\\rArr\\reals\\Rarr\\Reals\\Rho
+katex_spec_valid	\\text{\\sect}\\sdot\\sub\\sube\\supe
+katex_spec_valid	\\Tau\\thetasym\\weierp\\Zeta
+katex_spec_valid	\\rlap{\\,/}{=}
+katex_spec_valid	\\mathrlap{\\,/}{=}
+katex_spec_valid	{=}\\llap{/\\,}
+katex_spec_valid	{=}\\mathllap{/\\,}
+katex_spec_valid	\\sum_{\\clap{ABCDEFG}}
+katex_spec_valid	\\sum_{\\mathclap{ABCDEFG}}
+katex_spec_valid	\\mathrlap{\\frac{a}{b}}{=}
+katex_spec_valid	{=}\\mathllap{\\frac{a}{b}}
+katex_spec_valid	\\sum_{\\mathclap{\\frac{a}{b}}}
+katex_spec_invalid	\\rlap{\\frac{a}{b}}{=}
+katex_spec_invalid	{=}\\llap{\\frac{a}{b}}
+katex_spec_invalid	\\sum_{\\clap{\\frac{a}{b}}}
+katex_spec_valid	\\begin{matrix}a&b\\\\c&d\\end{matrix}
+katex_spec_valid	\\begin{array}{cc}a&b\\\\c&d\\end{array}
+katex_spec_valid	\\begin{aligned}\\end{aligned}
+katex_spec_valid	\\begin{matrix}\\end{matrix}
+katex_spec_valid	\\begin{matrix}\\hline a&b\\\\ \\hline c&d\\end{matrix}
+katex_spec_valid	\\begin{matrix}\\hline a&b\\cr \\hline c&d\\end{matrix}
+katex_spec_valid	\\begin{matrix}\\hdashline a&b\\\\ \\hdashline c&d\\end{matrix}
+katex_spec_invalid	\\hline
+katex_spec_invalid	\\begin{matrix}a&b\\\\c&d\\end{pmatrix}
+katex_spec_invalid	\\begin{matrix}a&b\\\\c&d\\right{pmatrix}
+katex_spec_invalid	\\begin{matrix}a&b\\\\c&d
+katex_spec_invalid	{\\begin{matrix}a&b\\\\c&d}\\end{matrix}
+katex_spec_valid	\\begin{matrix}0&1\\over2&3\\\\4&5&6\\end{matrix}
+katex_spec_valid	\\begin{matrix}a&b\\cr c&d\\end{matrix}
+katex_spec_valid	\\begin{matrix}a&b\\cr[c]&d\\end{matrix}
+katex_spec_valid	\\begin{matrix}a&b\\\\ [c]&d\\end{matrix}
+katex_spec_valid	a\\\\ [b]
+katex_spec_valid	\\begin{matrix*}[r] a & -1 \\\\ -1 & d \\end{matrix*}
+katex_spec_valid	\\begin{pmatrix*}[r] a & -1 \\\\ -1 & d \\end{pmatrix*}
+katex_spec_valid	\\begin{bmatrix*}[r] a & -1 \\\\ -1 & d \\end{bmatrix*}
+katex_spec_valid	\\begin{Bmatrix*}[r] a & -1 \\\\ -1 & d \\end{Bmatrix*}
+katex_spec_valid	\\begin{vmatrix*}[r] a & -1 \\\\ -1 & d \\end{vmatrix*}
+katex_spec_valid	\\begin{Vmatrix*}[r] a & -1 \\\\ -1 & d \\end{Vmatrix*}
+katex_spec_valid	\\begin{matrix*} a & -1 \\\\ -1 & d \\end{matrix*}
+katex_spec_invalid	\\begin{matrix*}[] a & -1 \\\\ -1 & d \\end{matrix*}
+katex_spec_valid	\\Large\\sqrt[3]{x}
+katex_spec_valid	\\frac 2 3
+katex_spec_invalid	x^
+katex_spec_invalid	x_
+katex_spec_valid	x''''
+katex_spec_valid	x_2''
+katex_spec_valid	x''_2
+katex_spec_invalid	\\sqrt^23
+katex_spec_invalid	\\frac^234
+katex_spec_invalid	\\frac2^34
+katex_spec_valid	\\sqrt2^3
+katex_spec_valid	\\frac23^4
+katex_spec_valid	\\sqrt \\frac x y
+katex_spec_valid	\\sqrt \\text x
+katex_spec_valid	x^\\frac x y
+katex_spec_valid	x_\\text x
+katex_spec_valid	\\int_i^n
+katex_spec_valid	\\iint_i^n
+katex_spec_valid	\\iiint_i^n
+katex_spec_valid	\\int\\nolimits_i^n
+katex_spec_valid	\\iint\\nolimits_i^n
+katex_spec_valid	\\iiint\\nolimits_i^n
+katex_spec_valid	\\oint_i^n
+katex_spec_valid	\\oiint_i^n
+katex_spec_valid	\\oiiint_i^n
+katex_spec_valid	\\oint\\nolimits_i^n
+katex_spec_valid	\\oiint\\nolimits_i^n
+katex_spec_valid	\\oiiint\\nolimits_i^n
+katex_spec_valid	\\mathop{\\int}
+katex_spec_valid	\\mathop \\int
+katex_spec_valid	\\displaystyle x
+katex_spec_valid	\\textstyle x
+katex_spec_valid	\\scriptstyle x
+katex_spec_valid	\\scriptscriptstyle x
+katex_spec_valid	\\mathrm x
+katex_spec_valid	\\mathbb x
+katex_spec_valid	\\mathit x
+katex_spec_valid	\\mathnormal x
+katex_spec_valid	\\mathrm {x + 1}
+katex_spec_valid	\\mathbb {x + 1}
+katex_spec_valid	\\mathit {x + 1}
+katex_spec_valid	\\mathnormal {x + 1}
+katex_spec_valid	\\mathcal{ABC123}
+katex_spec_valid	\\mathfrak{abcABC123}
+katex_spec_invalid	\\mathbb \\mathrm R
+katex_spec_valid	e^\\mathbf{x}
+katex_spec_valid	\\pmb{\\mu}
+katex_spec_valid	\\pmb{=}
+katex_spec_valid	\\pmb{+}
+katex_spec_valid	\\pmb{\\frac{x^2}{x_1}}
+katex_spec_valid	\\pmb{}
+katex_spec_valid	\\vec{x}
+katex_spec_valid	\\vec{x^2}
+katex_spec_valid	\\vec{x}^2
+katex_spec_valid	\\vec x
+katex_spec_valid	\\underbar{X}
+katex_spec_valid	\\widehat{x}
+katex_spec_valid	\\widecheck{x}
+katex_spec_valid	\\overrightarrow{x}
+katex_spec_valid	\\vec{x}_2
+katex_spec_valid	\\vec{x}_2^2
+katex_spec_valid	\\widehat{AB}
+katex_spec_valid	\\widecheck{AB}
+katex_spec_valid	\\widehat{AB}^2
+katex_spec_valid	\\widehat{AB}_2
+katex_spec_valid	\\widehat{AB}_2^2
+katex_spec_valid	\\overrightarrow{AB}
+katex_spec_valid	\\overrightarrow{AB}^2
+katex_spec_valid	\\overrightarrow{AB}_2
+katex_spec_valid	\\overrightarrow{AB}_2^2
+katex_spec_valid	\\underrightarrow{x}
+katex_spec_valid	\\underrightarrow{x^2}
+katex_spec_valid	\\underrightarrow{x}^2
+katex_spec_valid	\\underrightarrow x
+katex_spec_valid	\\underrightarrow{x}_2
+katex_spec_valid	\\underrightarrow{x}_2^2
+katex_spec_valid	\\xrightarrow{x}
+katex_spec_valid	\\xrightarrow{x^2}
+katex_spec_valid	\\xrightarrow{x}^2
+katex_spec_valid	\\xrightarrow x
+katex_spec_valid	\\xrightarrow[under]{over}
+katex_spec_valid	\\xrightarrow{x}_2
+katex_spec_valid	\\xrightarrow{x}_2^2
+katex_spec_valid	\\overbrace{x}
+katex_spec_valid	\\overbrace{x^2}
+katex_spec_valid	\\overbrace{x}^2
+katex_spec_valid	\\overbrace x
+katex_spec_valid	\\underbrace{x}_2
+katex_spec_valid	\\underbrace{x}_2^2
+katex_spec_valid	\\overbracket{x}
+katex_spec_valid	\\underbracket{x}_2
+katex_spec_valid	\\boxed{x}
+katex_spec_valid	\\boxed{x^2}
+katex_spec_valid	\\boxed{x}^2
+katex_spec_valid	\\boxed x
+katex_spec_valid	\\boxed{x}_2
+katex_spec_valid	\\boxed{x}_2^2
+katex_spec_invalid	\\fbox{\\frac a b}
+katex_spec_valid	\\colorbox{red}{a b}
+katex_spec_valid	\\colorbox{red}{x}^2
+katex_spec_valid	\\colorbox{red} x
+katex_spec_invalid	\\colorbox{red}{\\alpha}
+katex_spec_invalid	\\colorbox{red}{\\frac{a}{b}}
+katex_spec_valid	\\colorbox{#197}{a b}
+katex_spec_valid	\\colorbox{#1a9b7c}{a b}
+katex_spec_valid	\\colorbox{red}{a b}^2
+katex_spec_valid	\\fcolorbox{blue}{yellow}{a b}
+katex_spec_valid	\\fcolorbox{blue}{yellow}{x}^2
+katex_spec_valid	\\fcolorbox{blue}{yellow} x
+katex_spec_invalid	\\fcolorbox{blue}{yellow}{\\alpha}
+katex_spec_invalid	\\fcolorbox{blue}{yellow}{\\frac{a}{b}}
+katex_spec_valid	\\fcolorbox{blue}{#197}{a b}
+katex_spec_valid	\\fcolorbox{blue}{#1a9b7c}{a b}
+katex_spec_valid	\\fcolorbox{blue}{yellow}{a b}^2
+katex_spec_valid	\\cancel{x}
+katex_spec_valid	\\cancel{x^2}
+katex_spec_valid	\\cancel{x}^2
+katex_spec_valid	\\cancel x
+katex_spec_valid	\\cancel{x}_2
+katex_spec_valid	\\cancel{x}_2^2
+katex_spec_valid	\\text{\\sout{abc}}
+katex_spec_valid	a_{\\angl{n}}
+katex_spec_invalid	\\text{a_{\\angl{n}}}
+katex_spec_valid	a_{\\angl{n}i}
+katex_spec_valid	a_{\\angl n}
+katex_spec_valid	a_\\angln
+katex_spec_invalid	\\text{\\phase{-78.2^\\circ}}
+katex_spec_valid	\\phase{-78.2^\\circ}
+katex_spec_valid	\\phantom{x}
+katex_spec_valid	\\phantom{x^2}
+katex_spec_valid	\\phantom{x}^2
+katex_spec_valid	\\phantom x
+katex_spec_valid	\\hphantom{x}
+katex_spec_valid	\\hphantom{x^2}
+katex_spec_valid	\\hphantom{x}^2
+katex_spec_valid	\\hphantom x
+katex_spec_valid	\\smash{x}
+katex_spec_valid	\\smash{x^2}
+katex_spec_valid	\\smash{x}^2
+katex_spec_valid	\\smash x
+katex_spec_valid	\\smash[b]{x}
+katex_spec_valid	\\smash[b]{x^2}
+katex_spec_valid	\\smash[b]{x}^2
+katex_spec_valid	\\smash[b] x
+katex_spec_valid	\\smash[]{x}
+katex_spec_valid	\\smash[]{x^2}
+katex_spec_valid	\\smash[]{x}^2
+katex_spec_valid	\\smash[] x
+katex_spec_valid	\\frac[1]{2}{3}
+katex_spec_valid	\\rule[0.2em]{1em}{1em}
+katex_spec_valid	\\sqrt[3]{2}
+katex_spec_valid	\\sqrt{2}
+katex_spec_valid	\\rule{1em}{2em}
+katex_spec_invalid	\\rule[1]{2em}{3em}
+katex_spec_invalid	\\sqrt[
+katex_spec_invalid	\\begin{subarray}{cc}a \\\\ b\\end{subarray}
+katex_spec_invalid	\\begin{subarray}{c}a & b \\\\ c & d\\end{subarray}
+katex_spec_valid	\\begin{subarray}{c}a \\\\ b\\end{subarray}
+katex_spec_valid	\\sum_{\\substack{ 0<i<m \\\\ 0<j<n }}  P(i,j)
+katex_spec_valid	\\sum_{\\substack{ 0<i<\\varPi \\\\ 0<j<\\pi }}  P(i,j)
+katex_spec_valid	\\sum_{\\substack{}}  P(i,j)
+katex_spec_valid	\\begin{smallmatrix} a & b \\\\ c & d \\end{smallmatrix}
+katex_spec_valid	\\begin{aligned}a&=b&c&=d\\\\e&=f\\end{aligned}
+katex_spec_valid	\\begin{aligned}[a]&[b]\\\\ [c]&[d]\\end{aligned}
+katex_spec_invalid	\\begin{aligned}[a]&[b]\\\\[c]&[d]\\end{aligned}
+katex_spec_valid	\\operatorname{x*Π∑\\Pi\\sum\\frac a b}
+katex_spec_valid	\\operatorname*{x*Π∑\\Pi\\sum\\frac a b}
+katex_spec_valid	\\operatorname*{x*Π∑\\Pi\\sum\\frac a b}_y x
+katex_spec_valid	\\operatorname*{x*Π∑\\Pi\\sum\\frac a b}\\limits_y x
+katex_spec_valid	\\operatorname{sn}\\limits_{b>c}(b+c)
+katex_spec_invalid	\\href{http://example.com/{a}{bar}
+katex_spec_invalid	\\href{http://example.com/}a}{bar}
+katex_spec_invalid	\\url{http://example.com/{a}
+katex_spec_invalid	\\url{http://example.com/}a}
+katex_spec_valid	\\includegraphics{https://cdn.kastatic.org/images/apple-touch-icon-57x57-precomposed.new.png}
+katex_spec_valid	\\text{\\' }
+katex_spec_valid	\\foo\\bar
+katex_spec_valid	\\foo{e^{x_{12}+3}}
+katex_spec_invalid	\\expandafter\\foo\\def\\foo{x}
+katex_spec_valid	\\text{\\foo\\bar}
+katex_spec_valid	\\overset{f}{\\rightarrow} Y
+katex_spec_valid	\\underset{f}{\\rightarrow} Y
+katex_spec_valid	X \\iff Y
+katex_spec_valid	X \\implies Y
+katex_spec_valid	X \\impliedby Y
+katex_spec_invalid	\\char
+katex_spec_invalid	\\char'
+katex_spec_invalid	\\char"
+katex_spec_invalid	\\char'a
+katex_spec_invalid	\\char"g
+katex_spec_invalid	\\text{\\@char{6 5}}
+katex_spec_valid	\\gvertneqq\\lvertneqq\\ngeqq\\ngeqslant\\nleqq
+katex_spec_valid	\\nleqslant\\nshortmid\\nshortparallel\\varsubsetneq
+katex_spec_valid	\\varsubsetneqq\\varsupsetneq\\varsupsetneqq
+katex_spec_invalid	\\gdef\\foo#2{}
+katex_spec_invalid	\\gdef\\foo#a{}
+katex_spec_invalid	\\gdef\\foo#1#3{}
+katex_spec_valid	\\gdef\\foo#1#2#3#4#5#6#7#8#9{}
+katex_spec_invalid	\\gdef\\foo#1#2#3#4#5#6#7#8#9#10{}
+katex_spec_invalid	\\gdef\\foo1
+katex_spec_invalid	\\gdef{\\foo}{}
+katex_spec_invalid	\\gdef\\foo\\bar
+katex_spec_invalid	\\gdef{\\foo\\bar}{}
+katex_spec_invalid	\\gdef{}{}
+katex_spec_invalid	\\gdef\\foo|{}\\foo
+katex_spec_invalid	\\gdef\\foo#1|{#1}\\foo1
+katex_spec_invalid	\\gdef\\foo#1|{#1}\\foo1}|
+katex_spec_invalid	\\xdef\\bar{\\foo}
+katex_spec_invalid	2^\\def\\foo{1}2
+katex_spec_invalid	\\global\\foo
+katex_spec_invalid	\\global\\bar x
+katex_spec_invalid	\\long\\foo
+katex_spec_invalid	\\newcommand\\bar{x^2}\\bar+\\bar
+katex_spec_invalid	\\newcommand{\\bar}{x^2}\\bar+\\bar
+katex_spec_invalid	\\newcommand\\lambda{x^2}\\lambda
+katex_spec_invalid	\\newcommand\\textdollar{x^2}\\textdollar
+katex_spec_invalid	\\newcommand{\\foo}{1}\\foo\\newcommand{\\foo}{2}\\foo
+katex_spec_invalid	\\newcommand\\limits{}
+katex_spec_invalid	\\renewcommand\\foo{x^2}\\foo+\\foo
+katex_spec_invalid	\\renewcommand{\\foo}{x^2}\\foo+\\foo
+katex_spec_invalid	\\newcommand\\foo[x]{}
+katex_spec_invalid	\\newcommand\\foo[1.5]{}
+katex_spec_invalid	\\tag{hi}x+y
+katex_spec_valid	⊶⊷
+katex_spec_valid	┌x┐ └x┘
+katex_spec_valid	\\gdef\\foo{1}\\foo
+katex_spec_valid	hello \\newline[w]orld
+katex_spec_invalid	hello \\cr world
+katex_spec_valid	\\text{é試}
+katex_spec_valid	۹۹^{۱۱}
+katex_spec_valid	\\message{Hello, world}
+katex_spec_valid	\\errmessage{Hello, world}
+katex_spec_invalid	\\kern2\\relax em
+katex_spec_valid	\\reflectbox{abc}
+katex_spec_valid	\\reflectbox{$x^2$}
+katex_spec_invalid	\\reflectbox{x^2}
+katex_spec_valid	\\mathreflectbox{x^2}
+katex_spec_valid	\\text{\\reflectbox{abc}}
+ratex_golden	n!
+ratex_golden	a\\!b
+ratex_golden	\\def\\sqr#1{#1^2} \\sqr{y}
+ratex_golden	\\#
+ratex_golden	\\%
+ratex_golden	\\begin{matrix} a & b \\\\ c & d \\end{matrix}
+ratex_golden	\\text{\\'{a}}
+ratex_golden	\\text{\\(\\frac a b\\)}
+ratex_golden	a\\ b
+ratex_golden	\\text{\\"{a}}
+ratex_golden	a\\,\\,{b}
+ratex_golden	\\text{\\.{a}}
+ratex_golden	a\\:\\:{b}
+ratex_golden	\\;\\;{b}
+ratex_golden	x_i
+ratex_golden	\\text{\\={a}}
+ratex_golden	a\\>\\>{b}
+ratex_golden	{a}
+ratex_golden	\\text{no~no~no~breaks}
+ratex_golden	\\text{\\~{a}}
+ratex_golden	x^i
+ratex_golden	\\text{\\^{a}}
+ratex_golden	\\text{\\textdollar}
+ratex_golden	\\text{\\`{a}}
+ratex_golden	\\text{\\AA}
+ratex_golden	\\text{\\aa}
+ratex_golden	{a \\above{2pt} b+1}
+ratex_golden	\\acute e
+ratex_golden	\\text{\\AE}
+ratex_golden	\\text{\\ae}
+ratex_golden	\\alef
+ratex_golden	\\alefsym
+ratex_golden	\\aleph
+ratex_golden	\\begin{align*} a&=b+c \\\\ d+e&=f \\end{align*}
+ratex_golden	\\begin{aligned} a&=b+c \\\\ d+e&=f \\end{aligned}
+ratex_golden	\\begin{alignat*}{2} 10&x+ &3&y = 2 \\\\ 3&x+&13&y = 4 \\end{alignat*}
+ratex_golden	\\begin{alignedat}{2} 10&x+ &3&y = 2 \\\\ 3&x+&13&y = 4 \\end{alignedat}
+ratex_golden	\\Alpha
+ratex_golden	\\alpha
+ratex_golden	\\amalg
+ratex_golden	\\And
+ratex_golden	\\angln
+ratex_golden	\\allowbreak
+ratex_golden	\\angle
+ratex_golden	\\approx
+ratex_golden	\\approxeq
+ratex_golden	\\approxcolon
+ratex_golden	\\approxcoloncolon
+ratex_golden	\\arccos
+ratex_golden	\\arcctg
+ratex_golden	\\arcsin
+ratex_golden	\\arctan
+ratex_golden	\\arctg
+ratex_golden	\\arg
+ratex_golden	\\argmax
+ratex_golden	\\argmin
+ratex_golden	\\begin{array}{cc} a & b \\\\ c & d \\end{array}
+ratex_golden	\\def\\arraystretch{1.5} \\begin{array}{cc} a & b \\\\ c & d \\end{array}
+ratex_golden	\\ast
+ratex_golden	\\asymp
+ratex_golden	{a \\atop b}
+ratex_golden	\\backepsilon
+ratex_golden	\\backprime
+ratex_golden	\\backsim
+ratex_golden	\\backsimeq
+ratex_golden	\\backslash
+ratex_golden	\\bar{y}
+ratex_golden	\\barwedge
+ratex_golden	\\Bbb{ABC}
+ratex_golden	\\Bbbk
+ratex_golden	\\bcancel{5}
+ratex_golden	\\because
+ratex_golden	\\Beta
+ratex_golden	\\beta
+ratex_golden	\\beth
+ratex_golden	\\between
+ratex_golden	\\begingroup a \\endgroup
+ratex_golden	\\bf AaBb12
+ratex_golden	\\big(\\big)
+ratex_golden	\\Big(\\Big)
+ratex_golden	\\bigcap
+ratex_golden	\\bigcirc
+ratex_golden	\\bigcup
+ratex_golden	\\bigg(\\bigg)
+ratex_golden	\\Bigg(\\Bigg)
+ratex_golden	\\biggl(
+ratex_golden	\\Biggl(
+ratex_golden	\\biggm\\vert
+ratex_golden	\\Biggm\\vert
+ratex_golden	\\biggr)
+ratex_golden	\\Biggr)
+ratex_golden	\\bigl(
+ratex_golden	\\Bigl(
+ratex_golden	\\bigm\\vert
+ratex_golden	\\Bigm\\vert
+ratex_golden	\\bigodot
+ratex_golden	\\bigoplus
+ratex_golden	\\bigotimes
+ratex_golden	\\bigr)
+ratex_golden	\\Bigr)
+ratex_golden	\\bigsqcup
+ratex_golden	\\bigstar
+ratex_golden	\\bigtriangledown
+ratex_golden	\\bigtriangleup
+ratex_golden	\\biguplus
+ratex_golden	\\bigvee
+ratex_golden	\\bigwedge
+ratex_golden	\\binom n k
+ratex_golden	\\blacklozenge
+ratex_golden	\\blacksquare
+ratex_golden	\\blacktriangle
+ratex_golden	\\blacktriangledown
+ratex_golden	\\blacktriangleleft
+ratex_golden	\\blacktriangleright
+ratex_golden	\\bm{AaBb}
+ratex_golden	\\begin{Bmatrix} a & b \\\\ c & d \\end{Bmatrix}
+ratex_golden	\\begin{Bmatrix*}[r] 0 & -1 \\\\ -1 & 0 \\end{Bmatrix*}
+ratex_golden	\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}
+ratex_golden	\\begin{bmatrix*}[r] 0 & -1 \\\\ -1 & 0 \\end{bmatrix*}
+ratex_golden	a \\bmod b
+ratex_golden	\\bold{AaBb123}
+ratex_golden	\\boldsymbol{AaBb}
+ratex_golden	\\bot
+ratex_golden	\\bowtie
+ratex_golden	\\Box
+ratex_golden	\\boxdot
+ratex_golden	\\boxed{ab}
+ratex_golden	\\boxminus
+ratex_golden	\\boxplus
+ratex_golden	\\boxtimes
+ratex_golden	\\Bra{\\psi}
+ratex_golden	\\bra{\\psi}
+ratex_golden	\\braket{\\phi|\\psi}
+ratex_golden	\\Braket{a|\\frac{\\partial^2}{\\partial t^2}|b}
+ratex_golden	{n\\brace k}
+ratex_golden	{n\\brack k}
+ratex_golden	\\breve{eu}
+ratex_golden	\\bull
+ratex_golden	\\bullet
+ratex_golden	\\Bumpeq
+ratex_golden	\\bumpeq
+ratex_golden	\\cal AaBb123
+ratex_golden	\\cancel{5}
+ratex_golden	\\Cap
+ratex_golden	\\cap
+ratex_golden	\\begin{cases} a &\\text{if } b \\\\ c &\\text{if } d \\end{cases}
+ratex_golden	\\begin{CD} A @>a>> B \\\\ @VbVV @AAcA \\\\ C @= D \\end{CD}
+ratex_golden	\\cdot
+ratex_golden	\\cdotp
+ratex_golden	\\cdots
+ratex_golden	\\ce{C6H5-CHO}
+ratex_golden	a\\centerdot b
+ratex_golden	\\cfrac{2}{1+\\cfrac{2}{1+\\cfrac{2}{1}}}
+ratex_golden	\\char"263a
+ratex_golden	\\check{oe}
+ratex_golden	\\ch
+ratex_golden	\\checkmark
+ratex_golden	\\Chi
+ratex_golden	\\chi
+ratex_golden	{n+1 \\choose k+2}
+ratex_golden	\\circ
+ratex_golden	\\circeq
+ratex_golden	\\circlearrowleft
+ratex_golden	\\circlearrowright
+ratex_golden	\\circledast
+ratex_golden	\\circledcirc
+ratex_golden	\\circleddash
+ratex_golden	\\circledR
+ratex_golden	\\circledS
+ratex_golden	\\clubs
+ratex_golden	\\clubsuit
+ratex_golden	\\cnums
+ratex_golden	\\colon
+ratex_golden	\\Colonapprox
+ratex_golden	\\colonapprox
+ratex_golden	\\coloncolon
+ratex_golden	\\coloncolonapprox
+ratex_golden	\\coloncolonequals
+ratex_golden	\\coloncolonminus
+ratex_golden	\\coloncolonsim
+ratex_golden	\\Coloneq
+ratex_golden	\\coloneq
+ratex_golden	\\colonequals
+ratex_golden	\\Coloneqq
+ratex_golden	\\coloneqq
+ratex_golden	\\colonminus
+ratex_golden	\\Colonsim
+ratex_golden	\\colonsim
+ratex_golden	\\color{#0000FF} AaBb123
+ratex_golden	\\colorbox{red}{Black on red}
+ratex_golden	\\complement
+ratex_golden	\\Complex
+ratex_golden	\\cong
+ratex_golden	\\coprod
+ratex_golden	\\copyright
+ratex_golden	\\cos
+ratex_golden	\\cosec
+ratex_golden	\\cosh
+ratex_golden	\\cot
+ratex_golden	\\cotg
+ratex_golden	\\coth
+ratex_golden	\\begin{matrix} a & b \\cr c & d \\end{matrix}
+ratex_golden	\\csc
+ratex_golden	\\ctg
+ratex_golden	\\cth
+ratex_golden	\\Cup
+ratex_golden	\\cup
+ratex_golden	\\curlyeqprec
+ratex_golden	\\curlyeqsucc
+ratex_golden	\\curlyvee
+ratex_golden	\\curlywedge
+ratex_golden	\\curvearrowleft
+ratex_golden	\\curvearrowright
+ratex_golden	\\dag
+ratex_golden	\\Dagger
+ratex_golden	\\dagger
+ratex_golden	\\daleth
+ratex_golden	\\Darr
+ratex_golden	\\dArr
+ratex_golden	\\darr
+ratex_golden	\\begin{darray}{cc} a & b \\\\ c & d \\end{darray}
+ratex_golden	\\dashleftarrow
+ratex_golden	\\dashrightarrow
+ratex_golden	\\dashv
+ratex_golden	\\dbinom n k
+ratex_golden	\\dblcolon
+ratex_golden	\\begin{dcases} a &\\text{if } b \\\\ c &\\text{if } d \\end{dcases}
+ratex_golden	\\ddag
+ratex_golden	\\ddagger
+ratex_golden	\\ddddot x
+ratex_golden	\\dddot x
+ratex_golden	\\ddot x
+ratex_golden	\\ddots
+ratex_golden	\\def\\foo{x^2} \\foo + \\foo
+ratex_golden	\\deg
+ratex_golden	\\degree
+ratex_golden	\\delta
+ratex_golden	\\Delta
+ratex_golden	\\det
+ratex_golden	\\digamma
+ratex_golden	\\dfrac{a-1}{b-1}
+ratex_golden	\\diagdown
+ratex_golden	\\diagup
+ratex_golden	\\Diamond
+ratex_golden	\\diamond
+ratex_golden	\\diamonds
+ratex_golden	\\diamondsuit
+ratex_golden	\\dim
+ratex_golden	\\displaystyle\\sum_0^n
+ratex_golden	\\divideontimes
+ratex_golden	\\dot x
+ratex_golden	\\Doteq
+ratex_golden	\\doteq
+ratex_golden	\\doteqdot
+ratex_golden	\\dotplus
+ratex_golden	x_1 + \\dots + x_n
+ratex_golden	x_1 +\\dotsb + x_n
+ratex_golden	x,\\dotsc,y
+ratex_golden	\\int_{A_1}\\int_{A_2}\\dotsi
+ratex_golden	x_1 x_2 \\dotsm x_n
+ratex_golden	\\dotso
+ratex_golden	\\doublebarwedge
+ratex_golden	\\doublecap
+ratex_golden	\\doublecup
+ratex_golden	\\Downarrow
+ratex_golden	\\downarrow
+ratex_golden	\\downdownarrows
+ratex_golden	\\downharpoonleft
+ratex_golden	\\downharpoonright
+ratex_golden	\\begin{drcases} a &\\text{if } b \\\\ c &\\text{if } d \\end{drcases}
+ratex_golden	\\def\\foo{a}\\edef\\fcopy{\\foo}\\def\\foo{}\\fcopy
+ratex_golden	\\ell
+ratex_golden	\\emph{nested \\emph{emphasis}}
+ratex_golden	\\empty
+ratex_golden	\\emptyset
+ratex_golden	a\\enspace b
+ratex_golden	\\Epsilon
+ratex_golden	\\epsilon
+ratex_golden	\\eqcirc
+ratex_golden	\\Eqcolon
+ratex_golden	\\eqcolon
+ratex_golden	\\begin{equation*} a = b + c \\end{equation*}
+ratex_golden	\\Eqqcolon
+ratex_golden	\\eqqcolon
+ratex_golden	\\eqsim
+ratex_golden	\\eqslantgtr
+ratex_golden	\\eqslantless
+ratex_golden	\\equalscolon
+ratex_golden	\\equalscoloncolon
+ratex_golden	\\equiv
+ratex_golden	\\Eta
+ratex_golden	\\eta
+ratex_golden	\\eth
+ratex_golden	\\exist
+ratex_golden	\\exists
+ratex_golden	\\exp
+ratex_golden	\\fallingdotseq
+ratex_golden	\\fbox{Hi there!}
+ratex_golden	\\fcolorbox{red}{aqua}{A}
+ratex_golden	\\Finv
+ratex_golden	\\flat
+ratex_golden	\\footnotesize footnotesize
+ratex_golden	\\forall
+ratex_golden	\\frac a b
+ratex_golden	\\frak{AaBb}
+ratex_golden	\\frown
+ratex_golden	\\Game
+ratex_golden	\\Gamma
+ratex_golden	\\gamma
+ratex_golden	\\begin{gather*} a=b \\\\ e=b+c \\end{gather*}
+ratex_golden	\\begin{gathered} a=b \\\\ e=b+c \\end{gathered}
+ratex_golden	\\gcd
+ratex_golden	\\gdef\\sqr#1{#1^2} \\sqr{y} + \\sqr{y}
+ratex_golden	\\gdef\\VERT{|} \\braket{\\phi\\VERT\\psi}
+ratex_golden	\\ge
+ratex_golden	\\genfrac ( ] {2pt}{0}a{a+1}
+ratex_golden	\\geq
+ratex_golden	\\geqq
+ratex_golden	\\geqslant
+ratex_golden	\\gets
+ratex_golden	\\gg
+ratex_golden	\\ggg
+ratex_golden	\\gggtr
+ratex_golden	\\gimel
+ratex_golden	\\global\\def\\add#1#2{#1+#2} \\add 2 3
+ratex_golden	\\gnapprox
+ratex_golden	\\gneq
+ratex_golden	\\gneqq
+ratex_golden	\\gnsim
+ratex_golden	\\grave{eu}
+ratex_golden	a \\gt b
+ratex_golden	\\gtrdot
+ratex_golden	\\gtrapprox
+ratex_golden	\\gtreqless
+ratex_golden	\\gtreqqless
+ratex_golden	\\gtrless
+ratex_golden	\\gtrsim
+ratex_golden	\\gvertneqq
+ratex_golden	\\text{\\H{a}}
+ratex_golden	\\Harr
+ratex_golden	\\hArr
+ratex_golden	\\harr
+ratex_golden	\\hat{\\theta}
+ratex_golden	\\hbar
+ratex_golden	\\hbox{$x^2$}
+ratex_golden	\\begin{matrix} a & b \\\\ \\hdashline c & d \\end{matrix}
+ratex_golden	\\hearts
+ratex_golden	\\heartsuit
+ratex_golden	\\begin{matrix} a & b \\\\ \\hline c & d \\end{matrix}
+ratex_golden	\\hom
+ratex_golden	\\hookleftarrow
+ratex_golden	\\hookrightarrow
+ratex_golden	a\\hphantom{bc}d
+ratex_golden	\\href{https://katex.org/}{\\KaTeX}
+ratex_golden	w\\hskip1em i\\hskip2em d
+ratex_golden	\\hslash
+ratex_golden	s\\hspace{7ex} k
+ratex_golden	\\htmlClass{foo}{x}
+ratex_golden	\\htmlData{foo=a, bar=b}{x}
+ratex_golden	\\htmlId{bar}{x}
+ratex_golden	\\htmlStyle{color: red;}{x}
+ratex_golden	\\huge huge
+ratex_golden	\\Huge Huge
+ratex_golden	\\text{\\i}
+ratex_golden	A\\iff B
+ratex_golden	\\iiint
+ratex_golden	\\iint
+ratex_golden	\\Im
+ratex_golden	\\image
+ratex_golden	\\imageof
+ratex_golden	\\imath
+ratex_golden	P\\impliedby Q
+ratex_golden	P\\implies Q
+ratex_golden	\\in
+ratex_golden	\\includegraphics[height=0.8em, totalheight=0.9em, width=0.9em, alt=KA logo]{https://cdn.kastatic.org/images/apple-touch-icon-57x57-precomposed.new.png}
+ratex_golden	\\inf
+ratex_golden	\\infin
+ratex_golden	\\infty
+ratex_golden	\\injlim
+ratex_golden	\\int
+ratex_golden	\\intercal
+ratex_golden	\\intop
+ratex_golden	\\Iota
+ratex_golden	\\iota
+ratex_golden	\\isin
+ratex_golden	{\\it AaBb}
+ratex_golden	\\text{\\j}
+ratex_golden	\\jmath
+ratex_golden	\\Join
+ratex_golden	\\Kappa
+ratex_golden	\\kappa
+ratex_golden	\\ker
+ratex_golden	I\\kern-2.5pt R
+ratex_golden	\\Ket{\\psi}
+ratex_golden	\\ket{\\psi}
+ratex_golden	\\Lambda
+ratex_golden	\\lambda
+ratex_golden	\\land
+ratex_golden	\\lang A\\rangle
+ratex_golden	\\langle A\\rangle
+ratex_golden	\\Larr
+ratex_golden	\\lArr
+ratex_golden	\\larr
+ratex_golden	\\large large
+ratex_golden	\\Large Large
+ratex_golden	\\LARGE LARGE
+ratex_golden	\\LaTeX
+ratex_golden	\\lBrace
+ratex_golden	\\lbrace
+ratex_golden	\\lbrack
+ratex_golden	\\lceil
+ratex_golden	\\ldotp
+ratex_golden	\\ldots
+ratex_golden	\\le
+ratex_golden	\\leadsto
+ratex_golden	\\left\\lbrace \\dfrac ab \\right.
+ratex_golden	\\leftarrow
+ratex_golden	\\Leftarrow
+ratex_golden	\\leftarrowtail
+ratex_golden	\\leftharpoondown
+ratex_golden	\\leftharpoonup
+ratex_golden	\\leftleftarrows
+ratex_golden	\\Leftrightarrow
+ratex_golden	\\leftrightarrow
+ratex_golden	\\leftrightarrows
+ratex_golden	\\leftrightharpoons
+ratex_golden	\\leftrightsquigarrow
+ratex_golden	\\leftthreetimes
+ratex_golden	\\leq
+ratex_golden	\\leqq
+ratex_golden	\\leqslant
+ratex_golden	\\lessapprox
+ratex_golden	\\lessdot
+ratex_golden	\\lesseqgtr
+ratex_golden	\\lesseqqgtr
+ratex_golden	\\lessgtr
+ratex_golden	\\lesssim
+ratex_golden	\\lfloor
+ratex_golden	\\lg
+ratex_golden	\\lgroup
+ratex_golden	\\lhd
+ratex_golden	\\lim
+ratex_golden	\\liminf
+ratex_golden	\\lim\\limits_x
+ratex_golden	\\limsup
+ratex_golden	\\ll
+ratex_golden	\\llbracket
+ratex_golden	\\llcorner
+ratex_golden	\\Lleftarrow
+ratex_golden	\\lll
+ratex_golden	\\llless
+ratex_golden	\\lmoustache
+ratex_golden	\\ln
+ratex_golden	\\lnapprox
+ratex_golden	\\lneq
+ratex_golden	\\lneqq
+ratex_golden	\\lnot
+ratex_golden	\\lnsim
+ratex_golden	\\log
+ratex_golden	\\Longleftarrow
+ratex_golden	\\longleftarrow
+ratex_golden	\\Longleftrightarrow
+ratex_golden	\\longleftrightarrow
+ratex_golden	\\longmapsto
+ratex_golden	\\Longrightarrow
+ratex_golden	\\longrightarrow
+ratex_golden	\\looparrowleft
+ratex_golden	\\looparrowright
+ratex_golden	\\lor
+ratex_golden	\\lozenge
+ratex_golden	\\lparen
+ratex_golden	\\Lrarr
+ratex_golden	\\lrArr
+ratex_golden	\\lrarr
+ratex_golden	\\lrcorner
+ratex_golden	\\lq
+ratex_golden	\\Lsh
+ratex_golden	\\lt
+ratex_golden	\\ltimes
+ratex_golden	\\lVert
+ratex_golden	\\lvert
+ratex_golden	\\lvertneqq
+ratex_golden	\\maltese
+ratex_golden	\\mapsto
+ratex_golden	\\mathbb{AB}
+ratex_golden	\\mathbf{AaBb123}
+ratex_golden	a\\mathbin{!}b
+ratex_golden	\\mathcal{AaBb123}
+ratex_golden	a\\mathchoice{\\,}{\\,\\,}{\\,\\,\\,}{\\,\\,\\,\\,}b
+ratex_golden	\\sum_{\\mathclap{1\\le i\\le n}} x_{i}
+ratex_golden	a + (b\\mathclose\\gt + c
+ratex_golden	\\mathellipsis
+ratex_golden	\\mathfrak{AaBb}
+ratex_golden	ab\\mathinner{\\text{inside}}cd
+ratex_golden	\\mathit{AaBb}
+ratex_golden	\\mathnormal{AaBb}
+ratex_golden	\\mathop{\\star}_a^b
+ratex_golden	\\{x∈ℝ\\mid x>0\\}
+ratex_golden	P\\left(A\\middle\\vert B\\right)
+ratex_golden	\\min
+ratex_golden	\\minuscolon
+ratex_golden	\\minuscoloncolon
+ratex_golden	\\minuso
+ratex_golden	a\\mkern18mu b
+ratex_golden	3\\equiv 5 \\mod 2
+ratex_golden	\\models
+ratex_golden	\\mp
+ratex_golden	a\\mskip{10mu}b
+ratex_golden	\\Mu
+ratex_golden	\\mu
+ratex_golden	\\multimap
+ratex_golden	\\N
+ratex_golden	\\nabla
+ratex_golden	\\natnums
+ratex_golden	\\natural
+ratex_golden	a\\negmedspace b
+ratex_golden	\\ncong
+ratex_golden	\\ne
+ratex_golden	\\nearrow
+ratex_golden	\\neg
+ratex_golden	a\\negthickspace b
+ratex_golden	a\\negthinspace b
+ratex_golden	\\neq
+ratex_golden	\\newcommand\\chk{\\checkmark} \\chk
+ratex_golden	a\\newline b
+ratex_golden	\\nexists
+ratex_golden	\\ngeq
+ratex_golden	\\ngeqq
+ratex_golden	\\ngeqslant
+ratex_golden	\\ngtr
+ratex_golden	\\ni
+ratex_golden	\\nleftarrow
+ratex_golden	\\nLeftarrow
+ratex_golden	\\nLeftrightarrow
+ratex_golden	\\nleftrightarrow
+ratex_golden	\\nleq
+ratex_golden	\\nleqq
+ratex_golden	\\nleqslant
+ratex_golden	\\nless
+ratex_golden	\\nmid
+ratex_golden	a\\nobreakspace b
+ratex_golden	\\lim\\nolimits_x
+ratex_golden	\\normalsize normalsize
+ratex_golden	\\not =
+ratex_golden	\\notin
+ratex_golden	\\notni
+ratex_golden	\\nparallel
+ratex_golden	\\nprec
+ratex_golden	\\npreceq
+ratex_golden	\\nRightarrow
+ratex_golden	\\nrightarrow
+ratex_golden	\\nshortmid
+ratex_golden	\\nshortparallel
+ratex_golden	\\nsim
+ratex_golden	\\nsubseteq
+ratex_golden	\\nsubseteqq
+ratex_golden	\\nsucc
+ratex_golden	\\nsucceq
+ratex_golden	\\nsupseteq
+ratex_golden	\\nsupseteqq
+ratex_golden	\\ntriangleleft
+ratex_golden	\\ntrianglelefteq
+ratex_golden	\\ntriangleright
+ratex_golden	\\ntrianglerighteq
+ratex_golden	\\Nu
+ratex_golden	\\nu
+ratex_golden	\\nVDash
+ratex_golden	\\nVdash
+ratex_golden	\\nvDash
+ratex_golden	\\nvdash
+ratex_golden	\\nwarrow
+ratex_golden	\\text{\\O}
+ratex_golden	\\text{\\o}
+ratex_golden	\\odot
+ratex_golden	\\text{\\OE}
+ratex_golden	\\text{\\oe}
+ratex_golden	\\oiiint
+ratex_golden	\\oiint
+ratex_golden	\\oint
+ratex_golden	\\omega
+ratex_golden	\\Omega
+ratex_golden	\\Omicron
+ratex_golden	\\omicron
+ratex_golden	\\ominus
+ratex_golden	\\operatorname{asin} x
+ratex_golden	\\operatorname*{asin}\\limits_y x
+ratex_golden	\\operatornamewithlimits{asin}\\limits_y x
+ratex_golden	\\oplus
+ratex_golden	\\origof
+ratex_golden	\\oslash
+ratex_golden	\\otimes
+ratex_golden	{a+1 \\over b+2}+c
+ratex_golden	\\overbrace{x+⋯+x}^{n\\text{ times}}
+ratex_golden	\\overgroup{AB}
+ratex_golden	\\overleftarrow{AB}
+ratex_golden	\\overleftharpoon{AB}
+ratex_golden	\\overleftrightarrow{AB}
+ratex_golden	\\overline{\\text{a long argument}}
+ratex_golden	\\overlinesegment{AB}
+ratex_golden	\\Overrightarrow{AB}
+ratex_golden	\\overrightharpoon{ac}
+ratex_golden	\\overset{!}{=}
+ratex_golden	\\owns
+ratex_golden	\\text{\\P}
+ratex_golden	\\parallel
+ratex_golden	\\partial
+ratex_golden	\\perp
+ratex_golden	\\Gamma^{\\phantom{i}j}_{i\\phantom{j}k}
+ratex_golden	\\phase{-78^\\circ}
+ratex_golden	\\Phi
+ratex_golden	\\phi
+ratex_golden	\\Pi
+ratex_golden	\\pi
+ratex_golden	\\pitchfork
+ratex_golden	\\plim
+ratex_golden	\\plusmn
+ratex_golden	\\pm
+ratex_golden	\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}
+ratex_golden	\\begin{pmatrix*}[r] 0 & -1 \\\\ -1 & 0 \\end{pmatrix*}
+ratex_golden	x\\pmod a
+ratex_golden	x \\pod a
+ratex_golden	\\pounds
+ratex_golden	\\Pr
+ratex_golden	\\prec
+ratex_golden	\\precapprox
+ratex_golden	\\preccurlyeq
+ratex_golden	\\preceq
+ratex_golden	\\precnapprox
+ratex_golden	\\precneqq
+ratex_golden	\\precnsim
+ratex_golden	\\precsim
+ratex_golden	\\prime
+ratex_golden	\\prod
+ratex_golden	\\projlim
+ratex_golden	\\propto
+ratex_golden	\\providecommand\\greet{\\text{Hello}} \\greet
+ratex_golden	\\psi
+ratex_golden	\\Psi
+ratex_golden	\\pu{123 kJ//mol}
+ratex_golden	a\\qquad\\qquad{b}
+ratex_golden	a\\quad\\quad{b}
+ratex_golden	\\R
+ratex_golden	\\text{\\r{a}}
+ratex_golden	h\\raisebox{2pt}{ighe}r
+ratex_golden	\\langle A\\rang
+ratex_golden	\\Rarr
+ratex_golden	\\rArr
+ratex_golden	\\rarr
+ratex_golden	\\ratio
+ratex_golden	\\rBrace
+ratex_golden	\\rbrace
+ratex_golden	\\rbrack
+ratex_golden	\\begin{rcases} a &\\text{if } b \\\\ c &\\text{if } d \\end{rcases}
+ratex_golden	\\rceil
+ratex_golden	\\Re
+ratex_golden	\\real
+ratex_golden	\\Reals
+ratex_golden	\\reals
+ratex_golden	\\def\\hail{Hi!} \\renewcommand\\hail{\\text{Ahoy!}} \\hail
+ratex_golden	\\restriction
+ratex_golden	\\rfloor
+ratex_golden	\\rgroup
+ratex_golden	\\rhd
+ratex_golden	\\Rho
+ratex_golden	\\rho
+ratex_golden	\\left.\\dfrac a b\\right)
+ratex_golden	\\Rightarrow
+ratex_golden	\\rightarrow
+ratex_golden	\\rightarrowtail
+ratex_golden	\\rightharpoondown
+ratex_golden	\\rightharpoonup
+ratex_golden	\\rightleftarrows
+ratex_golden	\\rightleftharpoons
+ratex_golden	\\rightrightarrows
+ratex_golden	\\rightsquigarrow
+ratex_golden	\\rightthreetimes
+ratex_golden	\\risingdotseq
+ratex_golden	\\rm AaBb12
+ratex_golden	\\rmoustache
+ratex_golden	\\rparen
+ratex_golden	\\rq
+ratex_golden	\\rrbracket
+ratex_golden	\\Rrightarrow
+ratex_golden	\\Rsh
+ratex_golden	\\rtimes
+ratex_golden	x\\rule[6pt]{2ex}{1ex}x
+ratex_golden	\\rVert
+ratex_golden	\\rvert
+ratex_golden	\\text{\\S}
+ratex_golden	\\scriptscriptstyle \\frac cd
+ratex_golden	\\scriptsize scriptsize
+ratex_golden	\\frac ab + {\\scriptstyle \\frac cd}
+ratex_golden	\\sdot
+ratex_golden	\\searrow
+ratex_golden	\\sec
+ratex_golden	\\text{\\sect}
+ratex_golden	\\set{x|x<5}
+ratex_golden	\\Set{ x | x<\\frac 1 2 }
+ratex_golden	\\setminus
+ratex_golden	\\sf AaBb123
+ratex_golden	\\sharp
+ratex_golden	\\shortmid
+ratex_golden	\\shortparallel
+ratex_golden	\\Sigma
+ratex_golden	\\sigma
+ratex_golden	\\sim
+ratex_golden	\\simcolon
+ratex_golden	\\simcoloncolon
+ratex_golden	\\simeq
+ratex_golden	\\sin
+ratex_golden	\\sinh
+ratex_golden	\\sixptsize sixptsize
+ratex_golden	\\sh
+ratex_golden	\\small small
+ratex_golden	\\smallfrown
+ratex_golden	\\smallint
+ratex_golden	\\smallsetminus
+ratex_golden	\\smallsmile
+ratex_golden	\\left(x^{\\smash{2}}\\right)
+ratex_golden	\\smile
+ratex_golden	\\sout{abc}
+ratex_golden	a\\space b
+ratex_golden	\\spades
+ratex_golden	\\spadesuit
+ratex_golden	\\sphericalangle
+ratex_golden	\\begin{equation*} \\begin{split} a &=b+c\\\\ &=e+f \\end{split} \\end{equation*}
+ratex_golden	\\sqcap
+ratex_golden	\\sqcup
+ratex_golden	\\square
+ratex_golden	\\sqrt[3]{x}
+ratex_golden	\\sqsubset
+ratex_golden	\\sqsubseteq
+ratex_golden	\\sqsupset
+ratex_golden	\\sqsupseteq
+ratex_golden	\\text{\\ss}
+ratex_golden	\\stackrel{!}{=}
+ratex_golden	\\star
+ratex_golden	\\sub
+ratex_golden	\\sube
+ratex_golden	\\Subset
+ratex_golden	\\subset
+ratex_golden	\\subseteq
+ratex_golden	\\subseteqq
+ratex_golden	\\subsetneq
+ratex_golden	\\subsetneqq
+ratex_golden	\\sum_{\\substack{0\\le i\\le n \\\\ i\\text{ even}}} x_i
+ratex_golden	\\text{\\textgreater}
+ratex_golden	\\textit{AaBb}
+ratex_golden	\\text{\\textless}
+ratex_golden	\\textmd{AaBb123}
+ratex_golden	\\textnormal{AB}
+ratex_golden	\\text{\\textquotedblleft}
+ratex_golden	\\text{\\textquotedblright}
+ratex_golden	\\text{\\textquoteleft}
+ratex_golden	\\text{\\textquoteright}
+ratex_golden	\\text{\\textregistered}
+ratex_golden	\\textrm{AaBb123}
+ratex_golden	\\textsf{AaBb123}
+ratex_golden	\\text{\\textsterling}
+ratex_golden	\\textstyle\\sum_0^n
+ratex_golden	\\texttt{AaBb123}
+ratex_golden	\\text{\\textunderscore}
+ratex_golden	\\textup{AaBb123}
+ratex_golden	\\tfrac ab
+ratex_golden	\\tg
+ratex_golden	\\th
+ratex_golden	\\therefore
+ratex_golden	\\Theta
+ratex_golden	\\theta
+ratex_golden	\\thetasym
+ratex_golden	\\thickapprox
+ratex_golden	\\thicksim
+ratex_golden	a\\thickspace b
+ratex_golden	a\\thinspace b
+ratex_golden	\\tilde M
+ratex_golden	\\times
+ratex_golden	\\tiny tiny
+ratex_golden	\\to
+ratex_golden	\\top
+ratex_golden	\\triangle
+ratex_golden	\\triangledown
+ratex_golden	\\triangleleft
+ratex_golden	\\trianglelefteq
+ratex_golden	\\triangleq
+ratex_golden	\\triangleright
+ratex_golden	\\trianglerighteq
+ratex_golden	{\\tt AaBb123}
+ratex_golden	\\twoheadleftarrow
+ratex_golden	\\twoheadrightarrow
+ratex_golden	\\text{\\u{a}}
+ratex_golden	\\Uarr
+ratex_golden	\\uArr
+ratex_golden	\\uarr
+ratex_golden	\\ulcorner
+ratex_golden	\\underbrace{x+⋯+x}_{n\\text{ times}}
+ratex_golden	\\undergroup{AB}
+ratex_golden	\\underleftarrow{AB}
+ratex_golden	\\underleftrightarrow{AB}
+ratex_golden	\\underrightarrow{AB}
+ratex_golden	\\underline{\\text{a long argument}}
+ratex_golden	\\underlinesegment{AB}
+ratex_golden	\\underset{!}{=}
+ratex_golden	\\unlhd
+ratex_golden	\\unrhd
+ratex_golden	\\Uparrow
+ratex_golden	\\uparrow
+ratex_golden	\\Updownarrow
+ratex_golden	\\updownarrow
+ratex_golden	\\upharpoonleft
+ratex_golden	\\upharpoonright
+ratex_golden	\\uplus
+ratex_golden	\\Upsilon
+ratex_golden	\\upsilon
+ratex_golden	\\upuparrows
+ratex_golden	\\urcorner
+ratex_golden	\\url{https://katex.org/}
+ratex_golden	\\utilde{AB}
+ratex_golden	\\text{\\v{a}}
+ratex_golden	\\varDelta
+ratex_golden	\\varepsilon
+ratex_golden	\\varGamma
+ratex_golden	\\varinjlim
+ratex_golden	\\varkappa
+ratex_golden	\\varLambda
+ratex_golden	\\varliminf
+ratex_golden	\\varlimsup
+ratex_golden	\\varnothing
+ratex_golden	\\varOmega
+ratex_golden	\\varPhi
+ratex_golden	\\varphi
+ratex_golden	\\varPi
+ratex_golden	\\varpi
+ratex_golden	\\varprojlim
+ratex_golden	\\varpropto
+ratex_golden	\\varPsi
+ratex_golden	\\varrho
+ratex_golden	\\varSigma
+ratex_golden	\\varsigma
+ratex_golden	\\varsubsetneq
+ratex_golden	\\varsubsetneqq
+ratex_golden	\\varsupsetneq
+ratex_golden	\\varsupsetneqq
+ratex_golden	\\varTheta
+ratex_golden	\\vartheta
+ratex_golden	\\vartriangle
+ratex_golden	\\vartriangleleft
+ratex_golden	\\vartriangleright
+ratex_golden	\\varUpsilon
+ratex_golden	\\varXi
+ratex_golden	\\mathrel{\\vcentcolon =}
+ratex_golden	a+\\left(\\vcenter{\\frac{\\frac a b}c}\\right)
+ratex_golden	\\Vdash
+ratex_golden	\\vDash
+ratex_golden	\\vdash
+ratex_golden	\\vdots
+ratex_golden	\\vec{F}
+ratex_golden	\\vee
+ratex_golden	\\veebar
+ratex_golden	\\verb!\\frac a b!
+ratex_golden	\\Vert
+ratex_golden	\\vert
+ratex_golden	\\begin{Vmatrix} a & b \\\\ c & d \\end{Vmatrix}
+ratex_golden	\\begin{Vmatrix*}[r] 0 & -1 \\\\ -1 & 0 \\end{Vmatrix*}
+ratex_golden	\\begin{vmatrix} a & b \\\\ c & d \\end{vmatrix}
+ratex_golden	\\begin{vmatrix*}[r] 0 & -1 \\\\ -1 & 0 \\end{vmatrix*}
+ratex_golden	\\overline{\\vphantom{M}a}
+ratex_golden	\\Vvdash
+ratex_golden	\\wedge
+ratex_golden	\\weierp
+ratex_golden	\\widetilde{AB}
+ratex_golden	\\wp
+ratex_golden	\\wr
+ratex_golden	\\xcancel{ABC}
+ratex_golden	\\def\\foo{a}\\xdef\\fcopy{\\foo}\\def\\foo{}\\fcopy
+ratex_golden	\\Xi
+ratex_golden	\\xi
+ratex_golden	\\xhookleftarrow{abc}
+ratex_golden	\\xhookrightarrow{abc}
+ratex_golden	\\xLeftarrow{abc}
+ratex_golden	\\xleftarrow{abc}
+ratex_golden	\\xleftharpoondown{abc}
+ratex_golden	\\xleftharpoonup{abc}
+ratex_golden	\\xLeftrightarrow{abc}
+ratex_golden	\\xleftrightarrow{abc}
+ratex_golden	\\xleftrightharpoons{abc}
+ratex_golden	\\xlongequal{abc}
+ratex_golden	\\xmapsto{abc}
+ratex_golden	\\xRightarrow{abc}
+ratex_golden	\\xrightarrow{abc}
+ratex_golden	\\xrightharpoondown{abc}
+ratex_golden	\\xrightharpoonup{abc}
+ratex_golden	\\xrightleftharpoons{abc}
+ratex_golden	\\xtofrom{abc}
+ratex_golden	\\xtwoheadleftarrow{abc}
+ratex_golden	\\xtwoheadrightarrow{abc}
+ratex_golden	\\yen
+ratex_golden	\\Z
+ratex_golden	\\Zeta
+ratex_golden	\\zeta
+ratex_golden	\\hat{M}
+ratex_golden	\\hat{b}
+ratex_golden	\\hat{\\aa}
+ratex_golden	\\hat{o}
+ratex_golden	\\tilde{M}
+ratex_golden	\\left\\{\\begin{array}{l} \\nabla\\cdot\\vec{D} = \\rho \\\\ \\nabla\\cdot\\vec{B} = 0 \\\\ \\nabla\\times\\vec{E} = -\\frac{\\partial\\vec{B}}{\\partial t} \\\\ \\nabla\\times\\vec{H} = \\vec{J}_f + \\frac{\\partial\\vec{D}}{\\partial t} \\end{array}\\right.
+ratex_golden	酸 + 碱 \\rightarrow 盐 + 水
+ratex_golden	\\sqrt{}
+ratex_golden	\\begin{pmatrix} a_{11} & a_{12} & a_{13} \\\\ a_{21} & a_{22} & a_{23} \\\\ a_{31} & a_{32} & a_{33} \\end{pmatrix}
+ratex_golden	\\begin{vmatrix} 1 & 2 & 3 \\\\ 4 & 5 & 6 \\\\ 7 & 8 & 9 \\end{vmatrix}
+ratex_golden	\\begin{bmatrix} 1 & 0 & 0 \\\\ 0 & 1 & 0 \\\\ 0 & 0 & 1 \\end{bmatrix}
+ratex_golden	\\begin{pmatrix} \\cos\\theta & -\\sin\\theta & 0 \\\\ \\sin\\theta & \\cos\\theta & 0 \\\\ 0 & 0 & 1 \\end{pmatrix}
+ratex_golden	\\begin{pmatrix} 1 & 0 & \\cdots & 0 \\\\ 0 & 1 & \\cdots & 0 \\\\ \\vdots & \\vdots & \\ddots & \\vdots \\\\ 0 & 0 & \\cdots & 1 \\end{pmatrix}
+ratex_golden	\\begin{bmatrix} A & B \\\\ C & D \\end{bmatrix}\\begin{bmatrix} x \\\\ y \\end{bmatrix} = \\begin{bmatrix} 0 \\\\ 0 \\end{bmatrix}
+ratex_golden	\\begin{Bmatrix} a & b & c \\\\ d & e & f \\\\ g & h & i \\end{Bmatrix}
+ratex_golden	\\mathring{A}
+ratex_golden	\\hat{\\hat{x}}
+ratex_golden	\\dot{\\vec{p}} = -\\nabla V
+ratex_golden	\\widehat{XY + Z}
+ratex_golden	\\widetilde{f \\circ g}
+ratex_golden	\\ddot{\\vec{r}}
+ratex_golden	R^{\\mu}{}_{{\\nu\\rho\\sigma}}
+ratex_golden	T^{\\mu\\nu}{}_{\\rho} = g^{\\mu\\alpha}g^{\\nu\\beta}T_{\\alpha\\beta\\rho}
+ratex_golden	\\Gamma^{\\mu}_{\\nu\\rho} = \\tfrac{1}{2}g^{\\mu\\sigma}\\!\\left(\\partial_\\nu g_{\\rho\\sigma}+\\partial_\\rho g_{\\nu\\sigma}-\\partial_\\sigma g_{\\nu\\rho}\\right)
+ratex_golden	\\nabla_\\mu T^{\\mu\\nu} = 0
+ratex_golden	\\exp\\Bigl(\\tfrac{x+y}{1+x^2}\\Bigr)
+ratex_golden	f^{(n)}(x) = \\dfrac{\\mathrm{d}^n f}{\\mathrm{d}x^n}
+ratex_golden	\\frac{\\partial^2 u}{\\partial x \\partial y}
+ratex_golden	\\begin{matrix} \\hline a & b \\\\ c & d \\end{matrix}
+ratex_golden	\\displaystyle\\binom{k}{p}\\binom{n-k}{r-p}
+ratex_golden	\\bigl\\{\\begin{smallmatrix} 1&2\\\\3&4 \\end{smallmatrix}\\bigr\\}
+ratex_golden	\\operatorname{supp} f \\cap \\operatorname{supp} g
+ratex_golden	\\mathring{U} \\subseteq \\overline{V}
+ratex_golden	\\acute{\\mathbb{A}}
+ratex_golden	\\check{\\mathscr{D}}
+ratex_golden	\\tilde{\\mathrm{e}}^{\\mathrm{i}\\pi}+1=0
+ratex_golden	\\utilde{EF} + \\widehat{GH}
+ratex_golden	\\begin{array}{|c|c|} \\hline 1 & 2 \\\\ \\hline 3 & 4 \\\\ \\hline \\end{array}
+ratex_golden	\\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}
+ratex_golden	\\begin{CD} A @>f>> B \\\\ @VVV @VVV \\\\ C @>g>> D \\end{CD}
+ratex_golden	\\begin{CD} A @= B \\\\ @| @| \\\\ C @= D \\end{CD}
+ratex_golden	\\begin{CD} A @<f<< B \\\\ @AAA @AAA \\\\ C @<g<< D \\end{CD}
+ratex_golden	\\begin{CD} A @>f>> B @>g>> C \\\\ @VVV @. @VVV \\\\ D @>h>> E @>k>> F \\end{CD}
+ratex_golden	\\begin{CD} 0 @>>> 1 @>>> 2 \\\\ @VVV @VVV @VVV \\\\ 3 @>>> 4 @>>> 5 \\\\ @VVV @VVV @VVV \\\\ 6 @>>> 7 @>>> 8 \\end{CD}
+ratex_golden	\\begin{CD} A @>p>q>> B \\\\ @VVV @VVV \\\\ C @>r>s>> D \\end{CD}
+ratex_golden	\\begin{CD} X @>{\\alpha}>{}>> Y \\\\ @V{\\beta}V{}V @A{}A{\\gamma}A \\\\ Z @= W \\end{CD}
+ratex_golden	\\begin{CD} X\\times Y @>>> Z \\\\ @VVV @VVV \\\\ A @>>> B \\end{CD}
+ratex_golden	\\begin{CD} \\mathbb{Z} @>>> \\mathbb{Q} \\\\ @VVV @VVV \\\\ 0 @= 0 \\end{CD}
+ratex_golden	\\begin{CD} E @<a<b<< F \\\\ @AAA @AAA \\\\ G @<c<d<< H \\end{CD}
+ratex_golden	\\begin{CD} P @VpVqVV Q \\\\ @VVV @VVV \\\\ R @= S \\end{CD}
+ratex_golden	\\begin{CD} P @>>> Q \\\\ @VVV @. @VVV \\\\ R @>>> S \\\\ @VVV @VVV \\\\ T @>>> U \\end{CD}
+ratex_golden	\\begin{CD} W @>>> X \\\\ @| @| \\\\ Y @>>> Z \\end{CD}
+ratex_golden	\\begin{CD} \\operatorname{Hom}(A,B) @>>> \\mathrm{End}(V) \\\\ @VVV @VVV \\\\ 0 @>>> 1 \\end{CD}
+ratex_golden	\\underbracket{a+b+c}_{\\text{note}}
+ratex_golden	\\overbracket{a+b+c}^{\\text{note}}
+ratex_golden	\\overbracket{AB}
+ratex_golden	\\underbracket{AB}
+ratex_golden	\\def\\arraystretch{1.5}\\begin{array}{c:c:c} a & b & c \\\\ \\hline d & e & f \\\\ \\hdashline g & h & i \\end{array}
+ratex_golden	\\text{𝐀-𝐙 𝐚-𝐳 𝟎-𝟗}
+ratex_golden	\\text{𝔸-}ℤ\\ 𝕜
+ratex_golden	\\text{𝑨-𝒁 𝒂-𝒛}
+ratex_golden	\\text{𝗔-𝗭 𝗮-𝘇 𝟬-𝟵}
+ratex_golden	\\text{𝒜-𝒵}
+ratex_golden	\\text{$𝔄$-$ℨ$}\\text{ $𝔞$-$𝔷$}
+ratex_golden	\\text{𝙰-𝚉 𝚊-𝚣 𝟶-𝟿}
+ratex_golden	\\text{𝕬-𝖅 𝖆-𝖟}
+ratex_golden	\\displaystyle\\sum_{\\mathclap{1\\le i\\le j\\le n}} x_{ij}
+ratex_golden	\\colorbox{aqua}{$F=ma$}
+ratex_golden	\\fcolorbox{red}{aqua}{$F=ma$}
+ratex_golden	\\displaystyle {1 +  \\frac{q^2}{(1-q)}+\\frac{q^6}{(1-q)(1-q^2)}+\\cdots }= \\prod_{j=0}^{\\infty}\\frac{1}{(1-q^{5j+2})(1-q^{5j+3})}, \\quad\\quad \\text{for }\\lvert q\\rvert<1.
+ratex_golden	\\tilde{\\tilde{x}}
+ratex_golden	\\text{你好世界}
+ratex_golden	\\text{😊🎉✅⭐}
+ratex_golden	\\begin{equation*} E=mc^2 \\end{equation*}
+ratex_golden	\\begin{equation} E=mc^2 \\end{equation}
+ratex_golden	\\begin{align} x &= 1 \\\\ y &= 2 \\end{align}
+ratex_golden	\\begin{gather} a=b \\\\ c=d \\end{gather}
+ratex_golden	\\begin{align} x &= 1 \\nonumber \\\\ y &= 2 \\end{align}
+ratex_golden	\\begin{align} x &= 1 \\tag{custom} \\\\ y &= 2 \\end{align}
+ratex_golden	\\displaystyle \\iiint_{-\\infty}^{infty}
+ratex_golden	\\textstyle\\sum_{n=1}^{\\infty}
+ratex_golden	\\textstyle\\sum\\limits_{n=1}^{\\infty}
+ratex_golden	\\left( \\htmlStyle{color: red;}{x \\middle| y} \\right)
+ratex_golden	\\htmlStyle{color: red;}{x}^2
+ratex_golden	a \\htmlStyle{color: red;}{+} b
+ratex_golden	⟦ x ⟧
+ratex_golden	⦃ y ⦄
+ratex_golden	⦵
+ratex_golden	⩴
+ratex_golden	\\int_a^b f\\,dx \\quad ∫ f
+ratex_golden	∬ f
+ratex_golden	∭ g
+ratex_golden	∮ \\mathbf{F}\\cdot d\\mathbf{r}
+ratex_golden	∯ h
+ratex_golden	∰ k
+ratex_golden	⟂
+ratex_golden	‼
+ratex_golden	©
+ratex_golden	®
+ratex_golden	⌜ x ⌝
+ratex_golden	⌞ x ⌟
+ratex_golden	∷
+ratex_golden	∹
+ratex_golden	≔
+ratex_golden	≕
+ratex_golden	≘
+ratex_golden	≙
+ratex_golden	≚
+ratex_golden	≛
+ratex_golden	≝
+ratex_golden	≞
+ratex_golden	≟
+ratex_golden	\\textcopyright
+ratex_golden	\\tmspace+{3mu}{.1667em}a
+ratex_golden	a · b
+ratex_golden	\\text{·}
+ratex_golden	\\sout{x^2}
+ratex_golden	\\begin{CD} A @>a>> B \\\\ @VbVV @VcVV \\\\ C @>d>> D \\end{CD}
+ratex_golden	∏_{k=1}^{n} k
+ratex_golden	∐_i S_i
+ratex_golden	∑_{m=1}^{M} m
+ratex_golden	⋀_{i=1}^n \\varphi_i
+ratex_golden	⋁_{j} \\psi_j
+ratex_golden	⋂_{n} U_n
+ratex_golden	⋃_{\\alpha} V_{\\alpha}
+ratex_golden	⨀_{i=1}^r G_i
+ratex_golden	⨁_{j} H_j
+ratex_golden	⨂_{k} L_k
+ratex_golden	⨄_{m} P_m
+ratex_golden	⨆_{n} Q_n
+ratex_golden	\\textcolor{#ff000050}{x}
+ratex_golden	○\\div□=5\\quad□\\div○=5
+ratex_golden	{\\text{\\textit{Inflation}}} = 100 * \\left({\\text{\\textit{CPI}}_{t} - \\text{\\textit{CPI}}_{t-1} \\over \\text{\\textit{CPI}}_{t-1}}\\right)
+ratex_golden	\\dots,\\quad \\dots+\\quad \\dots\\int\\quad \\dots)
+ratex_golden	\\cdots,\\quad \\dotsc,\\quad \\dotso;
+ratex_golden	\\dddot{x}\\quad\\ddddot{x}
+ratex_golden	\\prod_{k=1}^{n} k
+ratex_golden	\\coprod_i S_i
+ratex_golden	\\sum_{m=1}^{M} m
+ratex_golden	\\bigwedge_{i=1}^n \\varphi_i
+ratex_golden	\\bigvee_{j} \\psi_j
+ratex_golden	\\bigcap_{n} U_n
+ratex_golden	\\bigcup_{\\alpha} V_{\\alpha}
+ratex_golden	\\bigodot_{i=1}^r G_i
+ratex_golden	\\bigoplus_{j} H_j
+ratex_golden	\\bigotimes_{k} L_k
+ratex_golden	\\biguplus_{m} P_m
+ratex_golden	\\bigsqcup_{n} Q_n
+ratex_golden	\\displaystyle\\sum_{n=1}^{\\infty}
+ratex_golden	\\scriptstyle\\sum_{n=1}^{\\infty}
+ratex_golden	\\scriptscriptstyle\\sum_{n=1}^{\\infty}
+ratex_golden	\\displaystyle\\sum\\nolimits_{n=1}^{\\infty} x_n
+ratex_golden	\\displaystyle\\lim_{x\\to0} f(x)
+ratex_golden	\\textstyle\\lim\\limits_{x\\to0} f(x)
+ratex_golden	\\scriptstyle\\dddot{x}\\quad\\scriptscriptstyle\\ddddot{x}
+ratex_golden	x_{\\dddot{y}}\\quad x_{\\ddddot{y}}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AXC{P}\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\UIC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\AxiomC{Q}\\BinaryInfC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\AxiomC{Q}\\BIC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\AxiomC{Q}\\AxiomC{R}\\TrinaryInfC{S}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\AxiomC{Q}\\AxiomC{R}\\TIC{S}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\AxiomC{Q}\\AxiomC{R}\\AxiomC{S}\\QuaternaryInfC{T}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\AxiomC{Q}\\AxiomC{R}\\AxiomC{S}\\AxiomC{T}\\QuinaryInfC{U}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\LeftLabel{L}\\RightLabel{R}\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\LL{L}\\RL{R}\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\solidLine\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\singleLine\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\dashedLine\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\noLine\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysDashedLine\\AxiomC{P}\\UnaryInfC{Q}\\UnaryInfC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysNoLine\\AxiomC{P}\\UnaryInfC{Q}\\solidLine\\UnaryInfC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysSingleLine\\AxiomC{P}\\UnaryInfC{Q}\\dashedLine\\UnaryInfC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysSolidLine\\AxiomC{P}\\UnaryInfC{Q}\\noLine\\UnaryInfC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\rootAtTop\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\rootAtTop\\UnaryInfC{Q}\\rootAtBottom\\UnaryInfC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysRootAtTop\\AxiomC{P}\\UnaryInfC{Q}\\UnaryInfC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysRootAtBottom\\AxiomC{P}\\rootAtTop\\UnaryInfC{Q}\\UnaryInfC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{A\\fCenter{}B}\\UnaryInfC{C}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\AxiomC{Q}\\RightLabel{r1}\\BIC{R}\\AxiomC{S}\\LeftLabel{l}\\BinaryInfC{T}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysDashedLine\\AxiomC{A}\\AxiomC{B}\\BIC{AandB}\\AxiomC{AimpliesC}\\singleLine\\BinaryInfC{C}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{A}\\AxiomC{B}\\AxiomC{C}\\TIC{D}\\AxiomC{E}\\dashedLine\\BinaryInfC{F}\\rootAtTop\\UnaryInfC{G}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysRootAtTop\\AxiomC{P}\\UnaryInfC{Q}\\AxiomC{R}\\BinaryInfC{S}\\rootAtBottom\\UnaryInfC{T}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P1}\\AxiomC{P2}\\AxiomC{P3}\\AxiomC{P4}\\AxiomC{P5}\\QuinaryInfC{C1}\\UnaryInfC{C2}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{A\\fCenter{}B}\\LeftLabel{cut}\\RightLabel{alpha}\\UnaryInfC{C\\fCenter{}D}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{A}\\UnaryInfC{A1}\\UnaryInfC{A2}\\AxiomC{B}\\BinaryInfC{C}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\LeftLabel{very-long-left-label}\\RightLabel{very-long-right-label}\\UnaryInfC{Q}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\RightLabel{r1}\\UnaryInfC{Q}\\LeftLabel{l2}\\RightLabel{r2}\\UnaryInfC{R}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{P}\\noLine\\UnaryInfC{Q}\\rootAtTop\\dashedLine\\UnaryInfC{R}\\rootAtBottom\\solidLine\\UnaryInfC{S}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{Gamma\\fCenter{}Delta}\\AxiomC{Sigma\\fCenter{}Pi}\\BinaryInfC{Theta\\fCenter{}Omega}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\AxiomC{A}\\AxiomC{B}\\AxiomC{C}\\TIC{D}\\AxiomC{E}\\AxiomC{F}\\BIC{G}\\BinaryInfC{H}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysRootAtTop\\AxiomC{P}\\UnaryInfC{Q}\\rootAtBottom\\UnaryInfC{R}\\rootAtTop\\UnaryInfC{S}\\end{prooftree}
+ratex_golden	\\begin{prooftree}\\alwaysNoLine\\AxiomC{P}\\AxiomC{Q}\\BIC{R}\\dashedLine\\UnaryInfC{S}\\singleLine\\UnaryInfC{T}\\end{prooftree}

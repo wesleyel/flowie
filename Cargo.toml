@@ -56,3 +56,12 @@ opt-level = 2
 [patch.crates-io]
 gpui-pre-macos = { path = "third_party/gpui-pre-macos" }
 gpui-pre-web = { path = "third_party/gpui-pre-web" }
+
+# RaTeX fork carrying `throwOnError: false` (ParseOptions / parse_tolerant). Switch back to the
+# crates.io release once it lands in erweixin/RaTeX.
+ratex-types = { git = "https://github.com/wesleyel/RaTeX.git", branch = "feat/throw-on-error" }
+ratex-font = { git = "https://github.com/wesleyel/RaTeX.git", branch = "feat/throw-on-error" }
+ratex-lexer = { git = "https://github.com/wesleyel/RaTeX.git", branch = "feat/throw-on-error" }
+ratex-parser = { git = "https://github.com/wesleyel/RaTeX.git", branch = "feat/throw-on-error" }
+ratex-layout = { git = "https://github.com/wesleyel/RaTeX.git", branch = "feat/throw-on-error" }
+ratex-katex-fonts = { git = "https://github.com/wesleyel/RaTeX.git", branch = "feat/throw-on-error" }

@@ -5033,8 +5033,7 @@ checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
 [[package]]
 name = "ratex-font"
 version = "0.1.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c3599bafdf0e0637d1bb9cf97c01528eaa46fab0c6810c3959c2da5f66b2242"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#2ac7f765a943b75d5b1d032610a225eeceaac7a4"
 dependencies = [
  "phf",
  "ratex-types",
@@ -5043,14 +5042,12 @@ dependencies = [
 [[package]]
 name = "ratex-katex-fonts"
 version = "0.1.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "575eb89e2ab455fe9618b5f06d1838dff40064642d8ec454fedf14852d2ed0a3"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#2ac7f765a943b75d5b1d032610a225eeceaac7a4"
 
 [[package]]
 name = "ratex-layout"
 version = "0.1.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "667f0b07c558d07d77c53208d90a5bd1918cbe5f76c1c36f3547bf08bc3d625a"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#2ac7f765a943b75d5b1d032610a225eeceaac7a4"
 dependencies = [
  "ratex-font",
  "ratex-parser",
@@ -5061,8 +5058,7 @@ dependencies = [
 [[package]]
 name = "ratex-lexer"
 version = "0.1.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d0fb77ea76a6f650f382f9660949cddc8afd695901f1c9293f92175a3d9e62f"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#2ac7f765a943b75d5b1d032610a225eeceaac7a4"
 dependencies = [
  "ratex-types",
  "serde",
@@ -5072,8 +5068,7 @@ dependencies = [
 [[package]]
 name = "ratex-parser"
 version = "0.1.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1dbc57077b89566bde9fc17f468b83d6b17df90930874f8a3d0e7ef988f1ae9c"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#2ac7f765a943b75d5b1d032610a225eeceaac7a4"
 dependencies = [
  "ratex-font",
  "ratex-lexer",
@@ -5088,8 +5083,7 @@ dependencies = [
 [[package]]
 name = "ratex-types"
 version = "0.1.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74b856c4a2c1d4b9669a10f03b207f97e16a53119bf607501732b97b5c87007f"
+source = "git+https://github.com/wesleyel/RaTeX.git?branch=feat%2Fthrow-on-error#2ac7f765a943b75d5b1d032610a225eeceaac7a4"
 dependencies = [
  "serde",
 ]

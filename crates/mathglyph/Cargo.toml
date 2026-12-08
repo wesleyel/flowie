@@ -18,10 +18,10 @@ gpui = ["dep:gpui"]
 
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, optional = true }
-ratex-parser = { version = "0.1.16", default-features = false }
-ratex-layout = { version = "0.1.16", default-features = false }
-ratex-types = "0.1.16"
 ratex-katex-fonts = "0.1.16"
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-parser = { version = "0.1.16", default-features = false }
+ratex-types = "0.1.16"
 ttf-parser = "0.25"
 
 [[example]]

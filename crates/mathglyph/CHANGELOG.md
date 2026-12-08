@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Fault-tolerant live-editing layout (`layout_tolerant`, `TolerantLayout`, `ToleranceStatus`, `RecoveryCode`, `RepairDiagnostic`) built on RaTeX's single-pass `throwOnError: false` parser mode (`ratex_parser::parse_tolerant`): broken fragments become colored literal nodes with byte-spanned diagnostics while the rest of the formula keeps its normal typesetting, plus an isolated ring cache for transient typing prefixes.
+- Public-corpus regression suite (`tests/tolerant_corpus.rs`, KaTeX and RaTeX test formulas): exact parity with strict layout on valid formulas, recovery of invalid ones, every typing prefix, mid-formula mutations and multi-threaded cache isolation.
+
+### Changed
+
+- Depend on the `wesleyel/RaTeX` fork (`feat/throw-on-error`) until `throwOnError: false` lands upstream; `ratex-lexer` is no longer a direct dependency.
+- Replace full-wipe primary layout and glyph-outline caches with two-generation (`TwoGenCache`) rotation so capacity turnover never triggers an eviction cliff across active formulas.
+
 ### Fixed
 
+- Skip control characters when resolving glyphs instead of handing them to GPUI's text shaper, which asserts on newlines.
 - Render invalid multi-line LaTeX formulas line-by-line in `MathElement` instead of passing embedded newlines to GPUI's `shape_line`.
 
 ## [0.1.0] - 2026-12-07

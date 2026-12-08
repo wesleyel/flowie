@@ -7,6 +7,10 @@
 //!
 //! - [`layout`] parses and lays out LaTeX formulas into cached [`MathLayout`] display lists in `em`
 //!   units.
+//! - [`layout_tolerant`] renders incomplete or partially typed live-editing LaTeX formulas through
+//!   RaTeX's `throwOnError: false` parser mode, coloring broken fragments and returning
+//!   byte-spanned [`RepairDiagnostic`] records while isolating transient typing prefixes from the
+//!   primary formula cache.
 //! - [`FONT_FILES`] and [`font_bytes`] expose the embedded KaTeX TrueType fonts.
 //! - [`katex_glyph_outline`] extracts and caches vector glyph contours via `ttf-parser`.
 //! - [`katex_has_m_glyph`] checks whether an embedded KaTeX face contains an `'m'` glyph.
@@ -89,15 +93,76 @@ impl MathLayout {
     }
 }
 
-const MAX_CACHE_ENTRIES: usize = 4096;
+const CACHE_GENERATION_ENTRIES: usize = 2048;
 
-#[derive(PartialEq, Eq)]
-struct LayoutKey {
-    source: Box<str>,
-    display: bool,
+pub(crate) struct TwoGenCache<K, V> {
+    active: HashMap<K, V>,
+    warm: HashMap<K, V>,
+    gen_cap: usize,
 }
 
-trait LayoutLookup {
+impl<K, V> Default for TwoGenCache<K, V>
+where
+    K: Eq + std::hash::Hash,
+{
+    fn default() -> Self {
+        Self::new(CACHE_GENERATION_ENTRIES)
+    }
+}
+
+impl<K, V> TwoGenCache<K, V>
+where
+    K: Eq + std::hash::Hash,
+{
+    pub(crate) fn new(gen_cap: usize) -> Self {
+        Self { active: HashMap::new(), warm: HashMap::new(), gen_cap: gen_cap.max(1) }
+    }
+
+    pub(crate) fn get_cloned<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Eq + std::hash::Hash + ?Sized,
+        V: Clone,
+    {
+        if let Some(val) = self.active.get(key) {
+            return Some(val.clone());
+        }
+        if let Some((owned_key, val)) = self.warm.remove_entry(key) {
+            if self.active.len() >= self.gen_cap {
+                self.warm = std::mem::take(&mut self.active);
+            }
+            let out = val.clone();
+            self.active.insert(owned_key, val);
+            return Some(out);
+        }
+        None
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) {
+        if let Some(slot) = self.active.get_mut(&key) {
+            *slot = value;
+            return;
+        }
+        self.warm.remove(&key);
+        if self.active.len() >= self.gen_cap {
+            self.warm = std::mem::take(&mut self.active);
+        }
+        self.active.insert(key, value);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.active.len() + self.warm.len()
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct LayoutKey {
+    pub(crate) source: Box<str>,
+    pub(crate) display: bool,
+}
+
+pub(crate) trait LayoutLookup {
     fn as_key(&self) -> (&str, bool);
 }
 
@@ -139,9 +204,9 @@ impl<'a> std::borrow::Borrow<dyn LayoutLookup + 'a> for LayoutKey {
     }
 }
 
-type LayoutCache = Mutex<HashMap<LayoutKey, Result<Arc<MathLayout>, String>>>;
+pub(crate) type LayoutCache = Mutex<TwoGenCache<LayoutKey, Result<Arc<MathLayout>, String>>>;
 
-fn layout_cache() -> &'static LayoutCache {
+pub(crate) fn layout_cache() -> &'static LayoutCache {
     static CACHE: OnceLock<LayoutCache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
@@ -150,17 +215,11 @@ pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, 
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn insert_bounded<K: Eq + std::hash::Hash, V>(cache: &mut HashMap<K, V>, key: K, value: V) {
-    if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(&key) {
-        cache.clear();
-    }
-    cache.insert(key, value);
-}
-
 /// Parse and lay out LaTeX `source` (without `$` delimiters).
 ///
-/// Results are cached in a bounded global cache with zero-allocation lookups on cache hits.
-/// Pass `display = true` for display-style math (`$$...$$`) or `false` for inline math (`$...$`).
+/// Results are cached in a bounded two-generation global cache with zero-allocation lookups on
+/// cache hits. Pass `display = true` for display-style math (`$$...$$`) or `false` for inline
+/// math (`$...$`).
 ///
 /// # Examples
 ///
@@ -171,28 +230,32 @@ pub(crate) fn insert_bounded<K: Eq + std::hash::Hash, V>(cache: &mut HashMap<K, 
 /// ```
 pub fn layout(source: &str, display: bool) -> Result<Arc<MathLayout>, String> {
     let lookup = (source, display);
-    if let Some(hit) = lock_unpoisoned(layout_cache()).get(&lookup as &dyn LayoutLookup) {
-        return hit.clone();
+    if let Some(hit) = lock_unpoisoned(layout_cache()).get_cloned(&lookup as &dyn LayoutLookup) {
+        return hit;
     }
     // Laid out without the lock held; another thread may have cached it meanwhile, and
     // the first copy stays the one everybody gets.
     let result = layout_uncached(source, display);
     let mut cache = lock_unpoisoned(layout_cache());
-    if let Some(hit) = cache.get(&lookup as &dyn LayoutLookup) {
-        return hit.clone();
+    if let Some(hit) = cache.get_cloned(&lookup as &dyn LayoutLookup) {
+        return hit;
     }
     let key = LayoutKey { source: source.into(), display };
-    insert_bounded(&mut cache, key, result.clone());
+    cache.insert(key, result.clone());
     result
 }
 
-fn layout_uncached(source: &str, display: bool) -> Result<Arc<MathLayout>, String> {
-    let nodes = ratex_parser::parse(source).map_err(|e| e.to_string())?;
+pub(crate) fn layout_nodes(nodes: &[ratex_parser::ParseNode], display: bool) -> Result<Arc<MathLayout>, String> {
     let options = ratex_layout::LayoutOptions { style: if display { MathStyle::Display } else { MathStyle::Text }, ..Default::default() };
-    let root = ratex_layout::layout(&nodes, &options);
+    let root = ratex_layout::layout(nodes, &options);
     ratex_layout::validate_layout(&root)?;
     let list = ratex_layout::to_display_list(&root);
     Ok(Arc::new(MathLayout { width: list.width as f32, height: list.height as f32, depth: list.depth as f32, items: list.items }))
+}
+
+pub(crate) fn layout_uncached(source: &str, display: bool) -> Result<Arc<MathLayout>, String> {
+    let nodes = ratex_parser::parse(source).map_err(|e| e.to_string())?;
+    layout_nodes(&nodes, display)
 }
 
 #[derive(PartialEq, Eq)]
@@ -243,7 +306,7 @@ impl<'a> std::borrow::Borrow<dyn GlyphLookup + 'a> for GlyphKey {
     }
 }
 
-type OutlineCache = Mutex<HashMap<GlyphKey, Option<Arc<Vec<PathCommand>>>>>;
+type OutlineCache = Mutex<TwoGenCache<GlyphKey, Option<Arc<Vec<PathCommand>>>>>;
 
 fn outline_cache() -> &'static OutlineCache {
     static CACHE: OnceLock<OutlineCache> = OnceLock::new();
@@ -316,15 +379,15 @@ pub fn katex_has_m_glyph(font: &str) -> bool {
 /// ```
 pub fn katex_glyph_outline(font: &str, char_code: u32) -> Option<Arc<Vec<PathCommand>>> {
     let lookup = (font, char_code);
-    if let Some(hit) = lock_unpoisoned(outline_cache()).get(&lookup as &dyn GlyphLookup) {
-        return hit.clone();
+    if let Some(hit) = lock_unpoisoned(outline_cache()).get_cloned(&lookup as &dyn GlyphLookup) {
+        return hit;
     }
     let outline = katex_glyph_outline_uncached(font, char_code);
     let mut cache = lock_unpoisoned(outline_cache());
-    if let Some(hit) = cache.get(&lookup as &dyn GlyphLookup) {
-        return hit.clone();
+    if let Some(hit) = cache.get_cloned(&lookup as &dyn GlyphLookup) {
+        return hit;
     }
-    insert_bounded(&mut cache, GlyphKey { font: font.into(), char_code }, outline.clone());
+    cache.insert(GlyphKey { font: font.into(), char_code }, outline.clone());
     outline
 }
 
@@ -336,6 +399,9 @@ fn katex_glyph_outline_uncached(font: &str, char_code: u32) -> Option<Arc<Vec<Pa
     face.outline_glyph(gid, &mut sink)?;
     Some(Arc::new(sink.0))
 }
+
+mod tolerant;
+pub use tolerant::{layout_tolerant, RecoveryCode, RepairDiagnostic, ToleranceStatus, TolerantLayout};
 
 #[cfg(feature = "gpui")]
 mod element;
@@ -469,22 +535,31 @@ mod tests {
     }
 
     #[test]
-    fn insert_bounded_enforces_upper_bound() {
-        let mut map = HashMap::new();
-        for i in 0..MAX_CACHE_ENTRIES {
-            insert_bounded(&mut map, i, i);
+    fn two_gen_cache_rotates_without_full_eviction_cliff() {
+        let mut cache = TwoGenCache::new(4);
+        for i in 0..4 {
+            cache.insert(i, i * 10);
         }
-        assert_eq!(map.len(), MAX_CACHE_ENTRIES);
+        assert_eq!(cache.len(), 4);
 
-        // Updating an existing entry at capacity should not clear the cache.
-        insert_bounded(&mut map, 0, 999);
-        assert_eq!(map.len(), MAX_CACHE_ENTRIES);
-        assert_eq!(map.get(&0), Some(&999));
+        // Updating an existing entry in active does not rotate.
+        cache.insert(0, 999);
+        assert_eq!(cache.len(), 4);
+        assert_eq!(cache.get_cloned(&0), Some(999));
 
-        // Inserting a new entry beyond capacity resets the cache before inserting.
-        insert_bounded(&mut map, MAX_CACHE_ENTRIES, 42);
-        assert_eq!(map.len(), 1);
-        assert_eq!(map.get(&MAX_CACHE_ENTRIES), Some(&42));
+        // 5th distinct entry rotates active -> warm instead of wiping all 4 entries.
+        cache.insert(4, 40);
+        assert_eq!(cache.len(), 5);
+        // Promoting entry 0 from warm moves it back into active.
+        assert_eq!(cache.get_cloned(&0), Some(999));
+
+        // Fill active and rotate again: hot entry 0 survives while cold warm entries drop.
+        cache.insert(5, 50);
+        cache.insert(6, 60);
+        cache.insert(7, 70);
+        assert!(cache.len() <= 8);
+        assert_eq!(cache.get_cloned(&0), Some(999));
+        assert_eq!(cache.get_cloned(&1), None);
     }
 
     #[test]

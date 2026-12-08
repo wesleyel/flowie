@@ -1,11 +1,10 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{point, px, App, Bounds, FontStyle, FontWeight, GlyphId, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, Window};
 
 use crate::{
-    font_bytes, insert_bounded, katex_glyph_outline, katex_has_m_glyph, lock_unpoisoned, Color, DisplayItem, GlyphKey, GlyphLookup,
-    MathLayout, PathCommand, FONT_FILES,
+    font_bytes, katex_glyph_outline, katex_has_m_glyph, lock_unpoisoned, Color, DisplayItem, GlyphKey, GlyphLookup, MathLayout,
+    PathCommand, TwoGenCache, FONT_FILES,
 };
 
 /// Register the embedded KaTeX fonts with GPUI. Call once at startup.
@@ -43,7 +42,7 @@ enum GlyphSource {
     Outline(Arc<Vec<PathCommand>>),
 }
 
-type GlyphCache = Mutex<HashMap<GlyphKey, Option<GlyphSource>>>;
+type GlyphCache = Mutex<TwoGenCache<GlyphKey, Option<GlyphSource>>>;
 
 fn glyph_cache() -> &'static GlyphCache {
     static CACHE: OnceLock<GlyphCache> = OnceLock::new();
@@ -52,10 +51,12 @@ fn glyph_cache() -> &'static GlyphCache {
 
 fn resolve_glyph(font: &str, char_code: u32, window: &Window) -> Option<GlyphSource> {
     let lookup = (font, char_code);
-    if let Some(hit) = lock_unpoisoned(glyph_cache()).get(&lookup as &dyn GlyphLookup) {
-        return hit.clone();
+    if let Some(hit) = lock_unpoisoned(glyph_cache()).get_cloned(&lookup as &dyn GlyphLookup) {
+        return hit;
     }
-    let ch = char::from_u32(char_code);
+    // GPUI asserts on control characters (newlines in a recovered multi-line fragment, `\char10`), so
+    // they have no glyph.
+    let ch = char::from_u32(char_code).filter(|c| !c.is_control());
     let resolved = ch.and_then(|ch| {
         if font_bytes(&format!("KaTeX_{font}.ttf")).is_some() && !katex_has_m_glyph(font) {
             return katex_glyph_outline(font, char_code).map(GlyphSource::Outline);
@@ -75,10 +76,10 @@ fn resolve_glyph(font: &str, char_code: u32, window: &Window) -> Option<GlyphSou
         Some(GlyphSource::Atlas(run.font_id, glyph.id))
     });
     let mut cache = lock_unpoisoned(glyph_cache());
-    if let Some(hit) = cache.get(&lookup as &dyn GlyphLookup) {
-        return hit.clone();
+    if let Some(hit) = cache.get_cloned(&lookup as &dyn GlyphLookup) {
+        return hit;
     }
-    insert_bounded(&mut cache, GlyphKey { font: font.into(), char_code }, resolved.clone());
+    cache.insert(GlyphKey { font: font.into(), char_code }, resolved.clone());
     resolved
 }
 

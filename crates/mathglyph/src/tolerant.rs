@@ -77,6 +77,8 @@ impl RecoveryCode {
 pub struct RepairDiagnostic {
     /// Category of structural or parser-guided recovery performed.
     pub code: RecoveryCode,
+    /// Human-readable parser diagnostic message (`ParseError` description) for this repair.
+    pub message: String,
     /// UTF-8 byte offset range (`start..end`) in the original `source` passed to [`layout_tolerant`].
     pub span: Range<usize>,
 }
@@ -207,6 +209,7 @@ fn sanitize_error_color(raw: &str) -> &str {
 /// assert_eq!(partial.status, mathglyph::ToleranceStatus::Repaired);
 /// assert!(partial.has_repairs());
 /// assert!(!partial.diagnostics.is_empty());
+/// assert!(!partial.diagnostics[0].message.is_empty());
 /// assert!(partial.layout.width > 0.0);
 /// ```
 pub fn layout_tolerant(source: &str, display: bool, error_color_hex: &str) -> Result<TolerantLayout, String> {
@@ -251,7 +254,7 @@ fn compute_tolerant_uncached(source: &str, display: bool, color: &str) -> Result
         return Ok(TolerantLayout { layout, status: ToleranceStatus::Exact, diagnostics: empty_diagnostics() });
     }
     let diagnostics: Arc<[RepairDiagnostic]> =
-        out.diagnostics.into_iter().map(|d| RepairDiagnostic { code: map_kind(d.kind), span: d.span }).collect();
+        out.diagnostics.into_iter().map(|d| RepairDiagnostic { code: map_kind(d.kind), message: d.message, span: d.span }).collect();
     Ok(TolerantLayout { layout, status: ToleranceStatus::Repaired, diagnostics })
 }
 
@@ -300,6 +303,7 @@ mod tests {
             assert!(res.diagnostics.iter().any(|d| d.code == code), "`{src}`: {:?}", res.diagnostics);
             for d in res.diagnostics.iter() {
                 assert!(src.is_char_boundary(d.span.start) && src.is_char_boundary(d.span.end) && d.span.end <= src.len());
+                assert!(!d.message.trim().is_empty(), "`{src}`: empty message on {d:?}");
             }
         }
     }
@@ -323,5 +327,21 @@ mod tests {
             assert!(laid.width.is_finite() && laid.width >= 0.0, "`{prefix}`");
         }
         assert!(Arc::ptr_eq(&before, &crate::layout(sentinel_src, true).unwrap()));
+    }
+
+    #[test]
+    fn repaired_formulas_without_visible_red_tokens_still_capture_parse_error_messages() {
+        for broken in [r"\frac{a}{b", r"\frac{a}", r"\frac a}{b}", r"\left( x + 1", r"\begin{aligned} a &= 1"] {
+            let res = layout_tolerant(broken, true, "#dc2626").unwrap_or_else(|e| panic!("`{broken}`: {e}"));
+            assert_eq!(res.status, ToleranceStatus::Repaired, "`{broken}`");
+            assert!(!res.diagnostics.is_empty(), "`{broken}` should emit diagnostics");
+            assert!(res.diagnostics.iter().all(|d| !d.message.trim().is_empty()), "`{broken}`: {:?}", res.diagnostics);
+        }
+
+        for valid in [r"\frac12", r"\frac{a}{b}"] {
+            let res = layout_tolerant(valid, true, "#dc2626").unwrap_or_else(|e| panic!("`{valid}`: {e}"));
+            assert_eq!(res.status, ToleranceStatus::Exact, "`{valid}`");
+            assert!(res.diagnostics.is_empty(), "`{valid}`: {:?}", res.diagnostics);
+        }
     }
 }

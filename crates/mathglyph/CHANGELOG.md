@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Fault-tolerant live-editing layout (`layout_tolerant`, `TolerantLayout`, `ToleranceStatus`, `RecoveryCode`, `RepairDiagnostic`) built on RaTeX's single-pass `throwOnError: false` parser mode (`ratex_parser::parse_tolerant`): broken fragments become colored literal nodes with byte-spanned diagnostics while the rest of the formula keeps its normal typesetting, plus an isolated ring cache for transient typing prefixes.
+- Fault-tolerant live-editing layout (`layout_tolerant`, `TolerantLayout`, `ToleranceStatus`, `RecoveryCode`, `RepairDiagnostic`) built on RaTeX's single-pass `throwOnError: false` parser mode (`ratex_parser::parse_tolerant`): broken fragments become colored literal nodes with byte-spanned diagnostics (preserving each parser `ParseError` `message` alongside `code` and `span`) while the rest of the formula keeps its normal typesetting, plus an isolated ring cache for transient typing prefixes.
 - Public-corpus regression suite (`tests/tolerant_corpus.rs`, KaTeX and RaTeX test formulas): exact parity with strict layout on valid formulas, recovery of invalid ones, every typing prefix, mid-formula mutations and multi-threaded cache isolation.
 
 ### Changed

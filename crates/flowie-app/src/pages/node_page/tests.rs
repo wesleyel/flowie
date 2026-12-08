@@ -444,7 +444,7 @@ fn pasting_multiline_code_into_code_block_stays_in_one_node(cx: &mut TestAppCont
             assert_eq!(tree.children(h.a), &[child]);
             assert_eq!(tree.node(h.a).note, "existing note");
             assert_eq!(tree.node(h.a).text, text);
-            assert_eq!(p.caret(), Some(flowie_core::Caret { node: h.a, offset }));
+            assert_eq!(p.caret(), Some(flowie_core::Caret::text(h.a, offset)));
         });
     };
     check(cx, expected, caret);
@@ -2241,7 +2241,7 @@ fn inline_query_height_cache_invalidates_on_distant_edits_and_fold_and_slash_wra
     });
     page.update_in(cx, |p, window, cx| assert!(p.inline_confirm(Some(0), window, cx)));
     session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(blank).text, "{{query }}"));
-    assert_eq!(page.read_with(cx, |p, _| p.caret()), Some(flowie_core::Caret { node: blank, offset: "{{query ".len() }));
+    assert_eq!(page.read_with(cx, |p, _| p.caret()), Some(flowie_core::Caret::text(blank, "{{query ".len())));
 
     let _ = (t2, t3);
 }

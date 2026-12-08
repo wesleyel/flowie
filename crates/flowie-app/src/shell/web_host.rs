@@ -122,7 +122,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                                     }
                                     sess.commit_structure(
                                         None,
-                                        top.first().copied().map(|node| Caret { node, offset: 0 }),
+                                        top.first().copied().map(|node| Caret::text(node, 0)),
                                         None,
                                         true,
                                         true,

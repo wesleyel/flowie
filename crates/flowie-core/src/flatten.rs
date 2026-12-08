@@ -150,6 +150,7 @@ pub struct FilterRows {
     hide_completed: bool,
     search_expanded: Arc<HashSet<NodeId>>,
     keep_visible: Option<NodeId>,
+    sticky: Arc<HashSet<NodeId>>,
     now: i64,
     scratch: SearchScratch,
     path: Vec<PathFrame>,
@@ -167,6 +168,7 @@ impl FilterRows {
             hide_completed,
             search_expanded: Arc::default(),
             keep_visible: None,
+            sticky: Arc::default(),
             now: now_millis(),
             scratch: SearchScratch::default(),
             path: Vec::new(),
@@ -179,6 +181,11 @@ impl FilterRows {
     pub fn with_expansion(mut self, search_expanded: Arc<HashSet<NodeId>>, keep_visible: Option<NodeId>) -> Self {
         self.search_expanded = search_expanded;
         self.keep_visible = keep_visible;
+        self
+    }
+
+    pub fn with_sticky(mut self, sticky: Arc<HashSet<NodeId>>) -> Self {
+        self.sticky = sticky;
         self
     }
 
@@ -247,7 +254,8 @@ impl FilterRows {
                     || self.search_expanded.contains(&tree.source(id)));
 
             let is_match = visible_by_completed && self.query.matches_with(node, self.now, &mut self.scratch);
-            let is_kept = self.keep_visible.is_some_and(|kv| kv == key || kv == id);
+            let is_kept = self.keep_visible.is_some_and(|kv| kv == key || kv == id)
+                || (!self.sticky.is_empty() && (self.sticky.contains(&key) || self.sticky.contains(&id)));
 
             self.path.push(PathFrame {
                 row: Row { id: key, depth: depth.min(u16::MAX as usize) as u16, role: SearchRole::Ancestor },

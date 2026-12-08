@@ -17,6 +17,19 @@ use crate::tree::{Change, Edit, Field, NodeId, NodeIdSet, Tree, Value};
 pub struct Caret {
     pub node: NodeId,
     pub offset: usize,
+    pub in_note: bool,
+}
+
+impl Caret {
+    #[inline]
+    pub const fn text(node: NodeId, offset: usize) -> Self {
+        Self { node, offset, in_note: false }
+    }
+
+    #[inline]
+    pub const fn note(node: NodeId, offset: usize) -> Self {
+        Self { node, offset, in_note: true }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

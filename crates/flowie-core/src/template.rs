@@ -194,7 +194,7 @@ pub fn insert_template(
     if snap.children.is_empty() {
         if is_empty {
             adopt_leaf(tree, target_id, target_src, &snap);
-            return Some(Caret { node: target_id, offset: snap.text.len() });
+            return Some(Caret::text(target_id, snap.text.len()));
         }
         let pos = current_text.floor_char_boundary(caret_offset.min(current_text.len()));
         let mut next_text = String::with_capacity(current_text.len() + snap.text.len());
@@ -202,7 +202,7 @@ pub fn insert_template(
         next_text.push_str(&snap.text);
         next_text.push_str(&current_text[pos..]);
         tree.set_text(target_src, &next_text);
-        return Some(Caret { node: target_id, offset: pos + snap.text.len() });
+        return Some(Caret::text(target_id, pos + snap.text.len()));
     }
 
     let inserted_roots = if is_empty && target_id != zoom {
@@ -230,10 +230,10 @@ pub fn insert_template(
     let first_root = *inserted_roots.first()?;
     if let Some(empty_id) = first_empty_in_subtrees(tree, &inserted_roots) {
         unfold_ancestors(tree, empty_id, zoom);
-        Some(Caret { node: empty_id, offset: 0 })
+        Some(Caret::text(empty_id, 0))
     } else {
         let len = tree.node(tree.source(first_root)).text.len();
-        Some(Caret { node: first_root, offset: len })
+        Some(Caret::text(first_root, len))
     }
 }
 
@@ -324,7 +324,7 @@ mod tests {
 
         let new_todo = tree.children(target)[0];
         assert_eq!(tree.node(new_todo).kind, BlockKind::Todo);
-        assert_eq!(caret, Caret { node: new_todo, offset: 0 });
+        assert_eq!(caret, Caret::text(new_todo, 0));
     }
 
     #[test]
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(kids[0], existing);
         assert_eq!(tree.node(kids[1]).text, "Yesterday 2026-12-07");
         assert_eq!(tree.node(kids[2]).text, "Today 09:30");
-        assert_eq!(caret, Caret { node: kids[1], offset: "Yesterday 2026-12-07".len() });
+        assert_eq!(caret, Caret::text(kids[1], "Yesterday 2026-12-07".len()));
     }
 
     #[test]
@@ -361,13 +361,13 @@ mod tests {
         assert_eq!(tree.node(empty).text, "[2026-12-07 09:30]");
         assert_eq!(tree.node(empty).kind, BlockKind::Todo);
         assert_eq!(tree.node(empty).note, "Note on 2026-12-07");
-        assert_eq!(c1, Caret { node: empty, offset: "[2026-12-07 09:30]".len() });
+        assert_eq!(c1, Caret::text(empty, "[2026-12-07 09:30]".len()));
 
         let inline = tree.create_at(ROOT, 2, "Hello  world");
         let c2 = insert_template(&mut tree, snippet, inline, 6, ROOT, &sample_vars()).unwrap();
         assert_eq!(tree.node(inline).text, "Hello [2026-12-07 09:30] world");
         assert_eq!(tree.node(inline).kind, BlockKind::Bullet);
-        assert_eq!(c2, Caret { node: inline, offset: 6 + "[2026-12-07 09:30]".len() });
+        assert_eq!(c2, Caret::text(inline, 6 + "[2026-12-07 09:30]".len()));
     }
 
     #[test]

@@ -79,7 +79,7 @@ impl AppShell {
                                 inserted.extend(s.ws.tree.insert_items(parent, index + inserted.len(), doc));
                             }
                             first_inserted = inserted.first().copied();
-                            s.commit_structure(None, first_inserted.map(|node| Caret { node, offset: 0 }), None, true, true, cx);
+                            s.commit_structure(None, first_inserted.map(|node| Caret::text(node, 0)), None, true, true, cx);
                         });
                     });
                 });

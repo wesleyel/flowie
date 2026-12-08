@@ -51,7 +51,7 @@ impl Outline {
             let old = ws.tree.node(src).text.clone();
             let (a, b) = (utf16::from_utf16(&old, replace_start as usize), utf16::from_utf16(&old, replace_end as usize));
             let (lo, hi) = (a.min(b), a.max(b));
-            let before = Some(Caret { node: id, offset: hi });
+            let before = Some(Caret::text(id, hi));
 
             let n = ws.tree.children(ROOT).len();
             let page_id = ws.tree.create_at(ROOT, n, &clean_title);
@@ -63,7 +63,7 @@ impl Outline {
 
             let next_text = format!("{}{link}{}", &old[..lo], &old[hi..]);
             ws.tree.set_text(src, &next_text);
-            let after = Some(Caret { node: id, offset: lo + link.len() });
+            let after = Some(Caret::text(id, lo + link.len()));
             ws.commit_with_imports(before, after, None);
             after
         }))
@@ -144,13 +144,12 @@ impl Outline {
             let old = ws.tree.node(src).text.clone();
             let (a, b) = (utf16::from_utf16(&old, replace_start as usize), utf16::from_utf16(&old, replace_end as usize));
             let (lo, hi) = (a.min(b), a.max(b));
-            let before = Some(Caret { node: target, offset: hi });
+            let before = Some(Caret::text(target, hi));
             if lo < hi {
                 let stripped = format!("{}{}", &old[..lo], &old[hi..]);
                 ws.tree.set_text(src, &stripped);
             }
-            let after =
-                template::insert_template(&mut ws.tree, tpl_src, target, lo, zoom, &vars).or(Some(Caret { node: target, offset: lo }));
+            let after = template::insert_template(&mut ws.tree, tpl_src, target, lo, zoom, &vars).or(Some(Caret::text(target, lo)));
             if ws.tree.journal_mark() != mark {
                 ws.commit_with_imports(before, after, None);
             }
@@ -178,7 +177,7 @@ impl Outline {
             }
             if last.is_some() {
                 ws.tree.set_collapsed(parent, false);
-                let after = last.map(|node| Caret { node, offset: ws.tree.node(ws.tree.source(node)).text.len() });
+                let after = last.map(|node| Caret::text(node, ws.tree.node(ws.tree.source(node)).text.len()));
                 ws.commit_with_imports(None, after, None);
                 after
             } else {
@@ -204,7 +203,7 @@ impl Outline {
             let old = ws.tree.node(at_src).text.clone();
             let (a, b) = (utf16::from_utf16(&old, replace_start as usize), utf16::from_utf16(&old, replace_end as usize));
             let (lo, hi) = (a.min(b), a.max(b));
-            let before = Some(Caret { node: at_node, offset: hi });
+            let before = Some(Caret::text(at_node, hi));
             if lo < hi {
                 let stripped = format!("{}{}", &old[..lo], &old[hi..]);
                 ws.tree.set_text(at_src, &stripped);
@@ -228,7 +227,7 @@ impl Outline {
             if replace_empty {
                 ws.tree.delete(at_real);
             }
-            let after = Some(Caret { node: mirror, offset: ws.tree.node(src).text.len() });
+            let after = Some(Caret::text(mirror, ws.tree.node(src).text.len()));
             ws.commit_with_imports(before, after, None);
             after
         }))

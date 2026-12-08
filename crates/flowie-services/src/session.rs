@@ -276,19 +276,8 @@ impl DocumentSession {
             self.ws.history.seal();
         }
         let keep = self.editing_node.map(|id| self.ws.tree.resolve(id));
-        let after_caret = std::cell::Cell::new(None);
-        let outcome = self.transact(
-            None,
-            |_| after_caret.get(),
-            true,
-            false,
-            cx,
-            |ws| {
-                let res = capture::append_items_into(&mut ws.tree, target, &items, keep)?;
-                after_caret.set(res.map(|o| o.caret));
-                Ok(res)
-            },
-        )?;
+        let outcome =
+            self.transact(None, |_| None, true, false, cx, |ws| capture::append_items_into(&mut ws.tree, target, &items, keep))?;
         Ok(outcome)
     }
 
@@ -382,30 +371,30 @@ impl DocumentSession {
         self.history_seq
     }
 
-    pub fn undo(&mut self, cx: &mut Context<Self>) -> Option<Option<Caret>> {
+    pub fn undo(&mut self, cx: &mut Context<Self>) -> Option<(Option<Caret>, Outcome)> {
         let mut out = None;
         let (_, outcome) = self.ws.tracked(|ws| {
             out = ws.undo();
         });
         let caret = out?;
         self.history_seq += 1;
-        cx.emit(SessionEvent::HistoryApplied { caret, outcome, seq: self.history_seq });
+        cx.emit(SessionEvent::HistoryApplied { caret, outcome: outcome.clone(), seq: self.history_seq });
         self.pump_sync(cx);
         cx.notify();
-        Some(caret)
+        Some((caret, outcome))
     }
 
-    pub fn redo(&mut self, cx: &mut Context<Self>) -> Option<Option<Caret>> {
+    pub fn redo(&mut self, cx: &mut Context<Self>) -> Option<(Option<Caret>, Outcome)> {
         let mut out = None;
         let (_, outcome) = self.ws.tracked(|ws| {
             out = ws.redo();
         });
         let caret = out?;
         self.history_seq += 1;
-        cx.emit(SessionEvent::HistoryApplied { caret, outcome, seq: self.history_seq });
+        cx.emit(SessionEvent::HistoryApplied { caret, outcome: outcome.clone(), seq: self.history_seq });
         self.pump_sync(cx);
         cx.notify();
-        Some(caret)
+        Some((caret, outcome))
     }
 
     pub fn set_starred(&mut self, id: NodeId, starred: bool, jump_shortcut: &str, cx: &mut Context<Self>) {

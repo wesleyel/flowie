@@ -109,7 +109,7 @@ pub fn append_items_into_at(
                 tree.delete(id);
             }
             let parent = journal::find_day(tree, today_date).unwrap_or_else(|| tree.parent(first));
-            let caret = Caret { node: last, offset: tree.node(last).text.len() };
+            let caret = Caret::text(last, tree.node(last).text.len());
             Ok(Some(CaptureOutcome { parent, first, last, caret }))
         }
         CaptureTarget::Parent(raw_parent) => {
@@ -134,7 +134,7 @@ pub fn append_items_into_at(
                 return Ok(None);
             };
             let last = *inserted.last().unwrap_or(&first);
-            let caret = Caret { node: last, offset: tree.node(last).text.len() };
+            let caret = Caret::text(last, tree.node(last).text.len());
             Ok(Some(CaptureOutcome { parent, first, last, caret }))
         }
     }
@@ -165,7 +165,7 @@ fn append_items(tree: &mut Tree, date: &str, items: Vec<Item>, keep: Option<Node
     if let Some(id) = trailing.filter(|&id| tree.contains(id)) {
         tree.delete(id);
     }
-    Some(Caret { node: last, offset: tree.node(last).text.len() })
+    Some(Caret::text(last, tree.node(last).text.len()))
 }
 
 /// The bullets a share makes (the share extension): one per line
@@ -242,7 +242,7 @@ pub fn capture_row(tree: &mut Tree, date: &str) -> Caret {
         let index = tree.children(day).len();
         tree.create_at(day, index, "")
     });
-    Caret { node, offset: 0 }
+    Caret::text(node, 0)
 }
 
 impl Workspace {
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(ws.tree.children(ROOT), &[journal_root_id()]);
         assert_eq!(ws.tree.children(journal_root_id()), &[day_id(DAY)]);
         assert_eq!(texts(&ws, day_id(DAY)), ["- 日😀 **two**"], "taken literally, trimmed");
-        assert_eq!(caret, Caret { node: ws.tree.children(day_id(DAY))[0], offset: "- 日😀 **two**".len() });
+        assert_eq!(caret, Caret::text(ws.tree.children(day_id(DAY))[0], "- 日😀 **two**".len()));
 
         ws.journal_append(DAY, "second\n\n  third \r\n").unwrap();
         assert_eq!(texts(&ws, day_id(DAY)), ["- 日😀 **two**", "second", "third"], "one bullet a line");
@@ -352,7 +352,7 @@ mod tests {
         let mut b = ws();
         let on_a = a.journal_capture(DAY);
         let on_b = b.journal_capture(DAY);
-        assert_eq!(on_a, Caret { node: day_blank_id(DAY), offset: 0 }, "a new day's first line, as on the desktop");
+        assert_eq!(on_a, Caret::text(day_blank_id(DAY), 0), "a new day's first line, as on the desktop");
         assert_eq!(on_a, on_b, "two devices capturing into a new day make the same rows");
 
         // Opening it again doesn't pile up empty rows, nor make an undo step.

@@ -965,4 +965,22 @@ impl NodePage {
         let pane = self.pane_width(window, cx);
         self.config.read(cx).config().content_width.max_px().map_or(pane, |max| pane.min(max))
     }
+
+    #[cfg(feature = "debug-api")]
+    pub(crate) fn step_wheel_headless(&mut self, dt: f32, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.wheel.running() {
+            return false;
+        }
+        let mut wheel = std::mem::take(&mut self.wheel);
+        let mut moved = false;
+        wheel.step_dt_with(dt, |step| {
+            moved = true;
+            self.scroll_by_pixels(step, window, cx)
+        });
+        self.wheel = wheel;
+        if moved {
+            self.on_user_scroll();
+        }
+        self.wheel.running()
+    }
 }

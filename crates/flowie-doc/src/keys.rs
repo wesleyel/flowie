@@ -46,11 +46,11 @@ pub fn enter_with(tree: &mut Tree, id: NodeId, sel: Range<usize>, zoom: NodeId, 
         if let Some(kind) = first {
             tree.set_kind(child, kind.list_kind());
         }
-        return Caret { node: child, offset: 0 };
+        return Caret::text(child, 0);
     }
     if tree.node(id).mirror != ROOT {
         let n = tree.create_after(id, "");
-        return Caret { node: n, offset: 0 };
+        return Caret::text(n, 0);
     }
     let kind = tree.node(id).kind;
     let text = tree.node(tree.source(id)).text.clone();
@@ -59,26 +59,26 @@ pub fn enter_with(tree: &mut Tree, id: NodeId, sel: Range<usize>, zoom: NodeId, 
     if kind == flowie_core::BlockKind::Paragraph && paragraph_enter == ParagraphEnter::Newline {
         if start != end {
             tree.set_text(id, &format!("{}\n{}", &text[..start], &text[end..]));
-            return Caret { node: id, offset: start + 1 };
+            return Caret::text(id, start + 1);
         }
         if text.is_empty() {
             let (node, offset) = tree.split(id, 0);
-            return Caret { node, offset };
+            return Caret::text(node, offset);
         }
         if let Some(head) = text[..start].strip_suffix('\n') {
             let split_at = head.len();
             tree.set_text(id, &format!("{head}{}", &text[start..]));
             let (node, offset) = tree.split(id, split_at);
-            return Caret { node, offset };
+            return Caret::text(node, offset);
         }
         tree.set_text(id, &format!("{}\n{}", &text[..start], &text[start..]));
-        return Caret { node: id, offset: start + 1 };
+        return Caret::text(id, start + 1);
     }
     if start != end {
         tree.set_text(id, &format!("{}{}", &text[..start], &text[end..]));
     }
     let (node, offset) = tree.split(id, start);
-    Caret { node, offset }
+    Caret::text(node, offset)
 }
 
 /// Return in row `id`'s note with the caret at byte `at` (nothing selected), on the page at
@@ -113,7 +113,7 @@ pub fn note_enter(tree: &mut Tree, id: NodeId, at: usize, zoom: NodeId) -> Optio
         tree.set_kind(sibling, kind.list_kind());
         sibling
     };
-    Some(Caret { node: new, offset: 0 })
+    Some(Caret::text(new, 0))
 }
 
 /// Backspace with the caret at the very start of row `id`'s text (nothing selected), on the
@@ -139,19 +139,19 @@ pub fn backspace_at_start(tree: &mut Tree, id: NodeId, prev: Option<NodeId>, zoo
         updated.kind = flowie_core::BlockKind::Bullet;
         updated.image.clear();
         tree.put(updated);
-        return Some(Caret { node: id, offset: 0 });
+        return Some(Caret::text(id, 0));
     }
     let prev = prev?;
     if node.mirror == ROOT && node.text.is_empty() && node.note.is_empty() && node.image.is_empty() && !tree.has_children(real) {
         tree.delete(real);
         let offset = tree.node(tree.source(prev)).text.len();
-        return Some(Caret { node: prev, offset });
+        return Some(Caret::text(prev, offset));
     }
     if tree.has_children(id) && (prev == tree.parent(id) || tree.has_children(prev)) {
         return None;
     }
     let offset = tree.merge_into(id, prev)?;
-    Some(Caret { node: prev, offset })
+    Some(Caret::text(prev, offset))
 }
 
 /// Move the text at and after `at` in row `id` into the start of its note (when pressing
@@ -199,7 +199,7 @@ impl Workspace {
 
     /// [`enter_with`], as one undo step.
     pub fn enter_with(&mut self, id: NodeId, sel: Range<usize>, zoom: NodeId, paragraph_enter: ParagraphEnter) -> Caret {
-        let before = Caret { node: id, offset: sel.start };
+        let before = Caret::text(id, sel.start);
         let after = enter_with(&mut self.tree, id, sel, zoom, paragraph_enter);
         self.commit_with_imports(Some(before), Some(after), None);
         after
@@ -208,14 +208,14 @@ impl Workspace {
     /// [`note_enter`], as one undo step when something changed.
     pub fn note_enter(&mut self, id: NodeId, at: usize, zoom: NodeId) -> Option<Caret> {
         let after = note_enter(&mut self.tree, id, at, zoom)?;
-        self.commit_with_imports(None, Some(after), None);
+        self.commit_with_imports(Some(Caret::note(id, at)), Some(after), None);
         Some(after)
     }
 
     /// [`backspace_at_start`], as one undo step when something changed.
     pub fn backspace_at_start(&mut self, id: NodeId, prev: Option<NodeId>, zoom: NodeId) -> Option<Caret> {
         let after = backspace_at_start(&mut self.tree, id, prev, zoom)?;
-        self.commit_with_imports(Some(Caret { node: id, offset: 0 }), Some(after), None);
+        self.commit_with_imports(Some(Caret::text(id, 0)), Some(after), None);
         Some(after)
     }
 }
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(caret.offset, 0);
         assert_eq!(ws.tree.node(caret.node).text, " world");
         assert_eq!(ws.tree.node(a).note, "note", "the note stays with the first half");
-        assert_eq!(ws.undo(), Some(Some(Caret { node: a, offset: 5 })));
+        assert_eq!(ws.undo(), Some(Some(Caret::text(a, 5))));
         assert_eq!(page(&ws.tree, ROOT), "hello world");
         assert!(ws.redo().is_some());
         assert_eq!(page(&ws.tree, ROOT), "hello\n world");
@@ -328,7 +328,7 @@ mod tests {
         let c = ws.tree.create_at(b, 0, "c");
         ws.commit_with_imports(None, None, None);
         // At the start: an empty bullet above, the caret stays.
-        assert_eq!(ws.enter(a, 0..0, ROOT), Caret { node: a, offset: 0 });
+        assert_eq!(ws.enter(a, 0..0, ROOT), Caret::text(a, 0));
         assert_eq!(page(&ws.tree, ROOT), "\na\nb\n  c");
         // At the end of a leaf: an empty bullet below.
         let below = ws.enter(a, 1..1, ROOT);
@@ -355,7 +355,7 @@ mod tests {
         assert_ne!(next.node, a);
         assert_eq!(ws.tree.children(ROOT), &[a, next.node, t]);
         // An empty to-do turns into a bullet first.
-        assert_eq!(ws.enter(t, 0..0, ROOT), Caret { node: t, offset: 0 });
+        assert_eq!(ws.enter(t, 0..0, ROOT), Caret::text(t, 0));
         assert_eq!(ws.tree.node(t).kind, BlockKind::Bullet);
         assert_eq!(ws.tree.children(ROOT).len(), 3);
     }
@@ -399,11 +399,11 @@ mod tests {
         ws.tree.set_completed(b, true);
         ws.commit_with_imports(None, None, None);
         let caret = ws.backspace_at_start(b, above(&ws.tree, ROOT, b), ROOT).unwrap();
-        assert_eq!(caret, Caret { node: a, offset: 6 });
+        assert_eq!(caret, Caret::text(a, 6));
         assert_eq!(page(&ws.tree, ROOT), "hello world");
         assert_eq!(ws.tree.node(a).note, "a's note\nb's note");
         assert!(!ws.tree.node(a).completed, "the row above keeps its own state");
-        assert_eq!(ws.undo(), Some(Some(Caret { node: b, offset: 0 })));
+        assert_eq!(ws.undo(), Some(Some(Caret::text(b, 0))));
         assert_eq!(page(&ws.tree, ROOT), "hello \nworld");
         assert!(ws.tree.node(b).completed);
     }
@@ -416,7 +416,7 @@ mod tests {
         let c = ws.tree.create_at(b, 0, "c");
         ws.commit_with_imports(None, None, None);
         let caret = ws.backspace_at_start(b, Some(a), ROOT).unwrap();
-        assert_eq!(caret, Caret { node: a, offset: 1 });
+        assert_eq!(caret, Caret::text(a, 1));
         assert_eq!(page(&ws.tree, ROOT), "ab\n  c");
         assert_eq!(ws.tree.children(a), &[c]);
         assert!(ws.undo().is_some());
@@ -429,14 +429,14 @@ mod tests {
         let a = ws.tree.create_at(ROOT, 0, "a");
         let empty = ws.tree.create_at(ROOT, 1, "");
         ws.commit_with_imports(None, None, None);
-        assert_eq!(ws.backspace_at_start(empty, Some(a), ROOT), Some(Caret { node: a, offset: 1 }));
+        assert_eq!(ws.backspace_at_start(empty, Some(a), ROOT), Some(Caret::text(a, 1)));
         assert!(!ws.tree.contains(empty));
         assert!(ws.undo().is_some());
         assert!(ws.tree.contains(empty));
         // An empty row with a note merges instead, so the note is kept.
         ws.tree.set_note(empty, "keep");
         ws.commit_with_imports(None, None, None);
-        assert_eq!(ws.backspace_at_start(empty, Some(a), ROOT), Some(Caret { node: a, offset: 1 }));
+        assert_eq!(ws.backspace_at_start(empty, Some(a), ROOT), Some(Caret::text(a, 1)));
         assert_eq!(ws.tree.node(a).note, "keep");
     }
 
@@ -474,7 +474,7 @@ mod tests {
 
         // Even as the first row (`prev == None`), Backspace removes the image and converts to a bullet.
         let caret = ws.backspace_at_start(img, None, ROOT).unwrap();
-        assert_eq!(caret, Caret { node: img, offset: 0 });
+        assert_eq!(caret, Caret::text(img, 0));
         let after = ws.tree.node(img);
         assert_eq!(after.kind, BlockKind::Bullet);
         assert!(after.image.is_empty());
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(ws.tree.children(img), &[child]);
 
         // Undo brings back the image and its kind.
-        assert_eq!(ws.undo(), Some(Some(Caret { node: img, offset: 0 })));
+        assert_eq!(ws.undo(), Some(Some(Caret::text(img, 0))));
         let restored = ws.tree.node(img);
         assert_eq!(restored.kind, BlockKind::Image);
         assert_eq!(restored.image, image_name);
@@ -493,7 +493,7 @@ mod tests {
         ws.tree.set_text(img, "");
         ws.commit_with_imports(None, None, None);
         let caret = ws.backspace_at_start(img, None, ROOT).unwrap();
-        assert_eq!(caret, Caret { node: img, offset: 0 });
+        assert_eq!(caret, Caret::text(img, 0));
         assert!(ws.tree.contains(img));
         assert_eq!(ws.tree.node(img).kind, BlockKind::Bullet);
         assert!(ws.tree.node(img).image.is_empty());
@@ -529,7 +529,7 @@ mod tests {
         assert_eq!(ws.backspace_at_start(mirror, Some(src), ROOT), None);
         assert!(ws.tree.contains(mirror));
         // A row below a mirror joins the mirrored bullet's text.
-        assert_eq!(ws.backspace_at_start(below, Some(mirror), ROOT), Some(Caret { node: mirror, offset: 6 }));
+        assert_eq!(ws.backspace_at_start(below, Some(mirror), ROOT), Some(Caret::text(mirror, 6)));
         assert_eq!(ws.tree.node(src).text, "source more");
         assert!(!ws.tree.contains(below));
         assert!(ws.undo().is_some());
@@ -546,7 +546,7 @@ mod tests {
 
         // First Enter inserts a newline inside the paragraph.
         let caret = ws.enter_with(a, 5..5, ROOT, ParagraphEnter::Newline);
-        assert_eq!(caret, Caret { node: a, offset: 6 });
+        assert_eq!(caret, Caret::text(a, 6));
         assert_eq!(ws.tree.node(a).text, "hello\n");
         assert_eq!(ws.tree.children(ROOT), &[a]);
 
@@ -562,15 +562,15 @@ mod tests {
         // Enter on the empty paragraph turns it back into a bullet.
         let empty = caret.node;
         let caret = ws.enter_with(empty, 0..0, ROOT, ParagraphEnter::Newline);
-        assert_eq!(caret, Caret { node: empty, offset: 0 });
+        assert_eq!(caret, Caret::text(empty, 0));
         assert_eq!(ws.tree.node(empty).kind, BlockKind::Bullet);
 
         // Undo steps cleanly walk back: bullet -> empty paragraph -> "hello\n" -> "hello".
         assert!(ws.undo().is_some());
         assert_eq!(ws.tree.node(empty).kind, BlockKind::Paragraph);
-        assert_eq!(ws.undo(), Some(Some(Caret { node: a, offset: 6 })));
+        assert_eq!(ws.undo(), Some(Some(Caret::text(a, 6))));
         assert_eq!(ws.tree.node(a).text, "hello\n");
-        assert_eq!(ws.undo(), Some(Some(Caret { node: a, offset: 5 })));
+        assert_eq!(ws.undo(), Some(Some(Caret::text(a, 5))));
         assert_eq!(ws.tree.node(a).text, "hello");
     }
 
@@ -583,7 +583,7 @@ mod tests {
 
         // Selection replacement inserts a newline inside the paragraph.
         let caret = ws.enter_with(a, 5..6, ROOT, ParagraphEnter::Newline);
-        assert_eq!(caret, Caret { node: a, offset: 6 });
+        assert_eq!(caret, Caret::text(a, 6));
         assert_eq!(ws.tree.node(a).text, "hello\nworld");
 
         // Second Enter right after that newline splits into two paragraphs.

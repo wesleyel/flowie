@@ -125,12 +125,16 @@ impl NodePage {
                 ids.push(id);
             }
         }
+        self.set_kind_of_ids(&ids, kind, cx);
+    }
+
+    pub fn set_kind_of_ids(&mut self, ids: &[NodeId], kind: BlockKind, cx: &mut Context<Self>) {
         if ids.is_empty() {
             return;
         }
         self.session.update(cx, |s, _| {
             let kind = if ids.iter().all(|id| s.ws.tree.node(*id).kind == kind) { BlockKind::Bullet } else { kind };
-            for id in ids {
+            for &id in ids {
                 s.ws.tree.set_kind(id, kind);
             }
         });

@@ -432,6 +432,11 @@ impl Query {
             .collect()
     }
 
+    /// Whether the query explicitly asks for completed items (`is:done` / `is:completed` / `-is:open`).
+    pub fn wants_completed(&self) -> bool {
+        self.terms.iter().any(|(neg, t)| matches!((neg, t), (false, Term::Done(true)) | (true, Term::Done(false))))
+    }
+
     pub fn matches(&self, node: &Node) -> bool {
         if self.terms.is_empty() {
             return true;

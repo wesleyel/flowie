@@ -101,7 +101,7 @@ impl Outline {
         let hiding = self.hide_completed;
         let ((copies, focus), outcome) = self.ws.tracked(|ws| {
             let copies = ws.tree.duplicate(&roots);
-            let focus = copies.last().map(|&last| Caret { node: last, offset: ws.tree.node(ws.tree.source(last)).text.len() });
+            let focus = copies.last().map(|&last| Caret::text(last, ws.tree.node(ws.tree.source(last)).text.len()));
             if !copies.is_empty() {
                 ws.commit_with_imports(None, focus, None);
             }

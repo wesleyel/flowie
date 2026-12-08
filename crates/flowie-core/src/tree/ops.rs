@@ -312,9 +312,25 @@ impl Tree {
         }
     }
 
+    /// The content record `id` displays (`self.node(self.source(id))`).
+    #[inline]
+    pub fn content(&self, id: NodeId) -> &Node {
+        self.node(self.source(id))
+    }
+
+    /// The block kind `id` displays (always owned by `self.source(id)`).
+    #[inline]
+    pub fn kind(&self, id: NodeId) -> BlockKind {
+        self.content(id).kind
+    }
+
     pub fn set_kind(&mut self, id: NodeId, kind: BlockKind) {
-        if self.node(id).kind != kind {
-            let mut node = self.node(id).clone();
+        let src = self.source(id);
+        if src == ROOT || !self.contains(src) {
+            return;
+        }
+        if self.node(src).kind != kind {
+            let mut node = self.node(src).clone();
             node.kind = kind;
             self.put(node);
         }
@@ -411,5 +427,65 @@ impl Tree {
     /// Nodes whose text links to `id` (`[label](flowie:ID)`).
     pub fn backlinks(&self, id: NodeId) -> Vec<NodeId> {
         self.links_to(id).collect()
+    }
+
+    /// Update unaliased `[label](flowie:target)` links across all backlinkers of `target`
+    /// (`text` and `note`) whose current `label` matches `old_stem` (or `old_full` when distinct),
+    /// leaving custom aliases untouched. Skips `target` itself so active typing offsets stay valid.
+    pub fn sync_default_link_labels(
+        &mut self,
+        target: NodeId,
+        old_stem: &str,
+        old_full: &str,
+        new_stem: &str,
+        new_full: &str,
+    ) -> Vec<NodeId> {
+        let target = self.source(target);
+        if target == ROOT
+            || !self.contains(target)
+            || new_stem.is_empty()
+            || (old_stem.is_empty() && old_full.is_empty())
+            || (old_stem == new_stem && old_full == new_full)
+        {
+            return Vec::new();
+        }
+        let referrers = self.backlinks(target);
+        if referrers.is_empty() {
+            return Vec::new();
+        }
+        let url = format!("flowie:{target}");
+        let match_full = !old_full.is_empty() && old_full != old_stem && !new_full.is_empty();
+        let map_label = |label: &str| -> Option<String> {
+            if !old_stem.is_empty() && label == old_stem {
+                Some(new_stem.to_string())
+            } else if match_full && label == old_full {
+                Some(new_full.to_string())
+            } else {
+                None
+            }
+        };
+        let mut updated = Vec::new();
+        for linker in referrers {
+            if linker == target || !self.contains(linker) {
+                continue;
+            }
+            let (next_text, next_note) = {
+                let n = self.node(linker);
+                (
+                    crate::markup::rewrite_link_labels(&n.text, &url, &map_label),
+                    (!n.note.is_empty()).then(|| crate::markup::rewrite_link_labels(&n.note, &url, &map_label)).flatten(),
+                )
+            };
+            if next_text.is_some() || next_note.is_some() {
+                if let Some(t) = next_text {
+                    self.set_text(linker, &t);
+                }
+                if let Some(note) = next_note {
+                    self.set_note(linker, &note);
+                }
+                updated.push(linker);
+            }
+        }
+        updated
     }
 }

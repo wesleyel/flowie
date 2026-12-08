@@ -598,6 +598,10 @@ impl EditMap {
             None => raw,
         }
     }
+
+    pub fn tokens(&self) -> &[Range<usize>] {
+        &self.tokens
+    }
 }
 
 /// Build the pieces for `raw`. In `edit` mode the result is a single text

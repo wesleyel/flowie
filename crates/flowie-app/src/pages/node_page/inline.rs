@@ -535,7 +535,7 @@ impl NodePage {
                             if let Some(kind) =
                                 args.get("kind").and_then(|v| v.as_str()).and_then(crate::commands::builtin::parse_block_kind)
                             {
-                                let before = Some(Caret { node: i.node, offset: self.caret().map_or(0, |c| c.offset) });
+                                let before = Some(Caret::text(i.node, self.caret().map_or(0, |c| c.offset)));
                                 self.session.update(cx, |s, _| s.ws.tree.set_kind(i.node, kind));
                                 self.commit_structure(before, false, cx);
                             }

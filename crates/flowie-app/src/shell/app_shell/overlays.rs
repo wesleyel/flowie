@@ -38,7 +38,7 @@ impl AppShell {
                     let id = self.session.update(cx, |s, cx| {
                         let idx = s.ws.tree.children(ROOT).len();
                         let id = s.ws.tree.create_at(ROOT, idx, &title);
-                        s.commit_structure(None, Some(Caret { node: id, offset: 0 }), None, true, true, cx);
+                        s.commit_structure(None, Some(Caret::text(id, 0)), None, true, true, cx);
                         id
                     });
                     self.navigate(ShellRoute::Node(id), window, cx);
@@ -80,7 +80,7 @@ impl AppShell {
                         s.ws.tree.rollback_to(mark);
                         return None;
                     }
-                    s.commit_structure(before, ids.first().copied().map(|node| Caret { node, offset: 0 }), None, false, true, cx);
+                    s.commit_structure(before, ids.first().copied().map(|node| Caret::text(node, 0)), None, false, true, cx);
                     Some((count, s.node_label(target)))
                 });
                 if let Some((count, target_label)) = done {
@@ -113,7 +113,7 @@ impl AppShell {
                     PaletteChoice::NewPage(title) => self.session.update(cx, |s, cx| {
                         let idx = s.ws.tree.children(ROOT).len();
                         let id = s.ws.tree.create_at(ROOT, idx, &title);
-                        s.commit_structure(None, Some(Caret { node: id, offset: 0 }), None, true, true, cx);
+                        s.commit_structure(None, Some(Caret::text(id, 0)), None, true, true, cx);
                         id
                     }),
                     PaletteChoice::Search(_) | PaletteChoice::Command(_) => return,
@@ -204,7 +204,7 @@ impl AppShell {
                 let count = sess.update(cx, |s, cx| {
                     let copies = crate::pages::node_page::structure::duplicate_in(&mut s.ws.tree, &ids);
                     let last = copies.last().copied();
-                    s.commit_structure(None, last.map(|node| Caret { node, offset: 0 }), None, false, true, cx);
+                    s.commit_structure(None, last.map(|node| Caret::text(node, 0)), None, false, true, cx);
                     copies.len()
                 });
                 if count > 0 {

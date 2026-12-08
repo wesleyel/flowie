@@ -743,6 +743,71 @@ pub fn rewrite_links(s: &str, mut f: impl FnMut(&str) -> LinkEdit) -> String {
     out
 }
 
+/// Rewrite the display label of any `[label](target_url)` link in `s` for which `f(label)`
+/// returns `Some(new_label)`. Returns `None` when nothing in `s` changed.
+pub fn rewrite_link_labels(s: &str, target_url: &str, mut f: impl FnMut(&str) -> Option<String>) -> Option<String> {
+    if !s.contains(target_url) {
+        return None;
+    }
+    let runs = parse(s);
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    for (k, run) in runs.iter().enumerate() {
+        let Kind::Link { url } = &run.kind else { continue };
+        if url != target_url {
+            continue;
+        }
+        let open = run.range.start.checked_sub(1).filter(|&o| k > 0 && runs[k - 1].range == (o..run.range.start));
+        let close =
+            runs.get(k + 1).filter(|r| r.kind == Kind::Marker && r.range.start == run.range.end && s[r.range.clone()].starts_with("]("));
+        let (Some(open), Some(close)) = (open, close) else { continue };
+        let label = &s[run.range.clone()];
+        let Some(new_label) = f(label) else { continue };
+        if new_label == label {
+            continue;
+        }
+        let buf = out.get_or_insert_with(|| String::with_capacity(s.len() + 16));
+        buf.push_str(&s[copied..open]);
+        buf.push('[');
+        buf.push_str(&new_label);
+        buf.push_str(&s[close.range.clone()]);
+        copied = close.range.end;
+    }
+    if let Some(mut buf) = out {
+        buf.push_str(&s[copied..]);
+        Some(buf)
+    } else {
+        None
+    }
+}
+
+/// Return both `(concept_stem_label, full_first_line_label)` derived from raw bullet markup text.
+pub fn default_link_labels_for_text(raw: &str) -> (String, String) {
+    let plain = plain_text(raw);
+    let stem = default_link_label(&plain);
+    let first_line = plain.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let mut full = String::with_capacity(first_line.len());
+    let mut prev_space = true;
+    for c in first_line.chars() {
+        if c == '[' || c == ']' {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !prev_space {
+                full.push(' ');
+                prev_space = true;
+            }
+        } else {
+            full.push(c);
+            prev_space = false;
+        }
+    }
+    while full.ends_with(' ') {
+        full.pop();
+    }
+    (stem, full)
+}
+
 const MAX_DEFAULT_LINK_LABEL_CHARS: usize = 36;
 const CONCEPT_STEM_SEPARATORS: [&str; 5] = ["：", ": ", " — ", "——", " - "];
 

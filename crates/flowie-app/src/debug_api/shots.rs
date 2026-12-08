@@ -84,7 +84,7 @@ impl AppShell {
                 let m = self.session.update(cx, |sess, cx| {
                     let index = sess.ws.tree.children(parent).len();
                     let m = sess.ws.tree.create_mirror(source, parent, index).ok_or("can't mirror into itself")?;
-                    sess.commit_structure(None, Some(Caret { node: m, offset: 0 }), None, false, false, cx);
+                    sess.commit_structure(None, Some(Caret::text(m, 0)), None, false, false, cx);
                     sess.ws.history.seal();
                     Ok::<_, String>(m)
                 })?;
@@ -95,7 +95,7 @@ impl AppShell {
                 let kind = BlockKind::from_name(s(p, "kind").unwrap_or("")).ok_or("unknown kind")?;
                 self.session.update(cx, |sess, cx| {
                     sess.ws.tree.set_kind(id, kind);
-                    sess.commit_structure(None, Some(Caret { node: id, offset: 0 }), None, false, false, cx);
+                    sess.commit_structure(None, Some(Caret::text(id, 0)), None, false, false, cx);
                     sess.ws.history.seal();
                 });
                 Ok("kind".into())

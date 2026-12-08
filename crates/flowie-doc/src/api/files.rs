@@ -76,7 +76,7 @@ impl Outline {
             }
             let last_id = last?;
             ws.tree.set_collapsed(parent, false);
-            let after = Some(Caret { node: last_id, offset: ws.tree.node(last_id).text.len() });
+            let after = Some(Caret::text(last_id, ws.tree.node(last_id).text.len()));
             ws.commit_with_imports(None, after, None);
             after
         }))
@@ -120,7 +120,7 @@ impl Outline {
             let index = ws.tree.children(target).len();
             let roots = ws.tree.insert_items(target, index, &items);
             ws.tree.set_collapsed(parent, false);
-            let after = roots.last().map(|&id| Caret { node: id, offset: ws.tree.node(ws.tree.source(id)).text.len() });
+            let after = roots.last().map(|&id| Caret::text(id, ws.tree.node(ws.tree.source(id)).text.len()));
             ws.commit_with_imports(None, after, None);
             after
         });
@@ -267,7 +267,7 @@ impl Outline {
             ws.tree.set_collapsed(parent, false);
             let before = if already { ImportState { roots: roots.clone(), ..Default::default() } } else { before_comp };
             let after_state = package_import_state(&package, &id_map, flowie_core::tree::now_millis());
-            let focus = roots.first().map(|&id| Caret { node: id, offset: ws.tree.node(ws.tree.source(id)).text.len() });
+            let focus = roots.first().map(|&id| Caret::text(id, ws.tree.node(ws.tree.source(id)).text.len()));
             ws.commit_with_imports(None, focus, Some((before, after_state)));
             focus
         });

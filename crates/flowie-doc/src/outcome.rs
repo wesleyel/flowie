@@ -21,6 +21,8 @@ pub struct Outcome {
     /// again. Also set when a changed bullet shows inside a mirror, where its row has a
     /// virtual id.
     pub structure_changed: bool,
+    /// Whether any `Field::Completed` changed (affecting row visibility when completed rows are hidden).
+    pub completed_changed: bool,
     /// Where the caret goes (a byte offset in the bullet's text), when the edit moves it.
     pub focus: Option<Caret>,
 }
@@ -37,13 +39,18 @@ impl Outcome {
 pub(crate) struct Tracker {
     content: HashSet<NodeId>,
     structure: bool,
+    completed: bool,
 }
 
 impl Tracker {
     pub(crate) fn note(&mut self, changes: &[Change]) {
         for change in changes {
             match change.field() {
-                Some(Field::Text | Field::Note | Field::Completed | Field::Kind | Field::Image) => {
+                Some(Field::Completed) => {
+                    self.content.insert(change.id);
+                    self.completed = true;
+                }
+                Some(Field::Text | Field::Note | Field::Kind | Field::Image) => {
                     self.content.insert(change.id);
                 }
                 Some(Field::Modified) => {}
@@ -69,7 +76,7 @@ impl Tracker {
                 structure = true;
             }
         }
-        Outcome { changed_ids, structure_changed: structure, focus: None }
+        Outcome { changed_ids, structure_changed: structure, completed_changed: self.completed, focus: None }
     }
 }
 
@@ -114,7 +121,7 @@ mod tests {
             ws.tree.set_text(a, "a, typed");
             ws.commit_typing(a, None, None);
         });
-        assert_eq!(out, Outcome { changed_ids: vec![a], structure_changed: false, focus: None });
+        assert_eq!(out, Outcome { changed_ids: vec![a], structure_changed: false, completed_changed: false, focus: None });
         // Undoing it changes the same row back.
         let (_, out) = ws.tracked(|ws| ws.undo());
         assert_eq!((out.changed_ids, out.structure_changed), (vec![a], false));

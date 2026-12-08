@@ -49,6 +49,8 @@ impl EventEmitter<TextFieldEvent> for TextField {}
 pub type TextCallback = Box<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 pub type VoidCallback = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 pub type KeyIntercept = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static>;
+pub type VerticalEdgeCallback = Box<dyn Fn(bool, &mut Window, &mut App) -> bool + 'static>;
+pub type PlaceholderCallback = Box<dyn Fn() -> SharedString + 'static>;
 
 pub struct TextField {
     focus: FocusHandle,
@@ -64,6 +66,7 @@ pub struct TextField {
 
     pub id: SharedString,
     pub placeholder: SharedString,
+    placeholder_fn: Option<PlaceholderCallback>,
     pub secret: bool,
     pub wrap: bool,
     pub width_px: Option<f32>,
@@ -81,6 +84,7 @@ pub struct TextField {
     on_blur: Option<TextCallback>,
     on_tab: Option<Box<dyn Fn(bool, &mut Window, &mut App) + 'static>>,
     on_key: Option<KeyIntercept>,
+    on_vertical_edge: Option<VerticalEdgeCallback>,
 }
 
 impl TextField {
@@ -98,6 +102,7 @@ impl TextField {
             kill_buffer: String::new(),
             id: SharedString::from("text-field"),
             placeholder: SharedString::default(),
+            placeholder_fn: None,
             secret: false,
             wrap: false,
             width_px: None,
@@ -114,6 +119,7 @@ impl TextField {
             on_blur: None,
             on_tab: None,
             on_key: None,
+            on_vertical_edge: None,
         }
     }
 
@@ -124,6 +130,10 @@ impl TextField {
 
     pub fn set_on_tab(&mut self, cb: impl Fn(bool, &mut Window, &mut App) + 'static) {
         self.on_tab = Some(Box::new(cb));
+    }
+
+    pub fn set_on_vertical_edge(&mut self, cb: impl Fn(bool, &mut Window, &mut App) -> bool + 'static) {
+        self.on_vertical_edge = Some(Box::new(cb));
     }
 
     pub fn with_text(mut self, text: impl Into<String>) -> Self {
@@ -137,6 +147,18 @@ impl TextField {
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
+    }
+
+    pub fn with_placeholder_fn(mut self, f: impl Fn() -> SharedString + 'static) -> Self {
+        self.placeholder_fn = Some(Box::new(f));
+        self
+    }
+
+    fn resolved_placeholder(&self) -> SharedString {
+        match &self.placeholder_fn {
+            Some(f) => f(),
+            None => self.placeholder.clone(),
+        }
     }
 
     pub fn with_secret(mut self, secret: bool) -> Self {
@@ -296,7 +318,7 @@ impl TextField {
         // Headless / pre-paint fallback over `\n`-delimited logical lines.
         let line_start = logical_line_edge(&self.text, caret, false);
         let line_end = logical_line_edge(&self.text, caret, true);
-        let col_chars = self.text[line_start..caret].chars().count();
+        let col_graphemes = self.text[line_start..caret].graphemes(true).count();
         let (target_start, target_end) = if down {
             if line_end >= self.text.len() {
                 return false;
@@ -311,7 +333,7 @@ impl TextField {
             (logical_line_edge(&self.text, prev_end, false), prev_end)
         };
         let target_line = &self.text[target_start..target_end];
-        let byte_col = target_line.char_indices().nth(col_chars).map_or(target_line.len(), |(i, _)| i);
+        let byte_col = target_line.grapheme_indices(true).nth(col_graphemes).map_or(target_line.len(), |(i, _)| i);
         self.move_caret(target_start + byte_col, select, cx);
         true
     }
@@ -619,7 +641,7 @@ impl TextField {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(self.placeholder.clone())
+                .child(self.resolved_placeholder())
                 .into_any_element();
         }
         if !focused && self.secret {
@@ -697,14 +719,15 @@ impl TextField {
         let caret_color: Hsla = theme.colors.caret;
         let sel_color: Hsla = theme.colors.selection;
 
-        let show_focused_placeholder =
-            self.placeholder_when_focused && self.text.is_empty() && self.marked.is_none() && !self.placeholder.is_empty();
+        let focused_placeholder = (self.placeholder_when_focused && self.text.is_empty() && self.marked.is_none())
+            .then(|| self.resolved_placeholder())
+            .filter(|p| !p.is_empty());
 
         div()
             .relative()
             .w_full()
-            .when(show_focused_placeholder, |d| {
-                let ph = div().absolute().top_0().left_0().right_0().text_color(theme.colors.faint).child(self.placeholder.clone());
+            .when_some(focused_placeholder, |d, ph_text| {
+                let ph = div().absolute().top_0().left_0().right_0().text_color(theme.colors.faint).child(ph_text);
                 d.child(if self.wrap { ph } else { ph.overflow_hidden().whitespace_nowrap().text_ellipsis() })
             })
             .child(styled)
@@ -950,10 +973,20 @@ impl Render for TextField {
                     && !ks.modifiers.platform
                     && !ks.modifiers.control
                     && !ks.modifiers.alt
-                    && this.move_vertical(ks.key == "down", ks.modifiers.shift, cx)
                 {
-                    cx.stop_propagation();
-                    return;
+                    let down = ks.key == "down";
+                    if this.move_vertical(down, ks.modifiers.shift, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if !ks.modifiers.shift {
+                        if let Some(cb) = &this.on_vertical_edge {
+                            if cb(down, window, cx) {
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
+                    }
                 }
                 if ks.key == "tab" && !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
                     if let Some(cb) = &this.on_tab {

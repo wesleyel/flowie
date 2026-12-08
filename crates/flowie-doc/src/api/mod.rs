@@ -68,7 +68,9 @@ fn day(date: &str) -> Result<&str, Error> {
 /// may have completed or reopened some, so rows changing count as rows coming and going.
 fn edit_outcome(tree: &Tree, outcome: Outcome, hiding: bool) -> EditOutcome {
     let focus = outcome.focus.filter(|caret| tree.contains(caret.node)).map(|caret| {
-        let offset = utf16::to_utf16(&tree.node(tree.source(caret.node)).text, caret.offset) as u32;
+        let src = tree.node(tree.source(caret.node));
+        let body = if caret.in_note { &src.note } else { &src.text };
+        let offset = utf16::to_utf16(body, caret.offset) as u32;
         FocusView { id: caret.node.to_string(), start: offset, end: offset }
     });
     EditOutcome {
@@ -199,7 +201,7 @@ impl Outline {
             ws.commit_with_imports(None, None, None);
             id
         });
-        outcome.focus = Some(Caret { node: id, offset: text.len() });
+        outcome.focus = Some(Caret::text(id, text.len()));
         Ok(edit_outcome(&self.ws.tree, outcome, false))
     }
 
@@ -216,7 +218,7 @@ impl Outline {
             ws.commit_with_imports(None, None, None);
             id
         });
-        outcome.focus = Some(Caret { node: id, offset: text.len() });
+        outcome.focus = Some(Caret::text(id, text.len()));
         Ok(edit_outcome(&self.ws.tree, outcome, false))
     }
 
@@ -618,7 +620,7 @@ impl Outline {
                 return None;
             }
             ws.commit_with_imports(None, None, None);
-            Some(Caret { node, offset: ws.tree.node(node).text.len() })
+            Some(Caret::text(node, ws.tree.node(node).text.len()))
         });
         if outcome.focus.is_none() {
             return Err(Error::NoSuchBullet { id: id.to_string() });
@@ -654,7 +656,7 @@ impl Outline {
             }
             let (rows, _) = flatten_mapped(&ws.tree, page, &view);
             let first = rows.first()?.id;
-            Some(Caret { node: first, offset: ws.tree.node(ws.tree.source(first)).text.len() })
+            Some(Caret::text(first, ws.tree.node(ws.tree.source(first)).text.len()))
         }))
     }
 
@@ -758,7 +760,7 @@ impl Outline {
                 (tree.create_at(parent, at, &text), text.len())
             };
             ws.commit_with_imports(None, None, None);
-            Some(Caret { node: id, offset })
+            Some(Caret::text(id, offset))
         });
         self.ws.dismiss_lost(index as usize);
         outcome

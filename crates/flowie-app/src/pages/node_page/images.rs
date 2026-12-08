@@ -74,7 +74,7 @@ impl NodePage {
         if let Some(&last) = made.last() {
             let len = self.session.read(cx).ws.tree.node(last).text.len();
             let offset = match before {
-                Some(Caret { node, offset }) if was_editing_text && node == last => offset.min(len),
+                Some(Caret { node, offset, .. }) if was_editing_text && node == last => offset.min(len),
                 _ => len,
             };
             self.block = None;

@@ -252,10 +252,10 @@ impl NodePage {
                 }
                 this.on_external_tree_change(outcome, *animate, *follow, cx);
             }
-            SessionEvent::HistoryApplied { caret, seq, .. } => {
+            SessionEvent::HistoryApplied { caret, outcome, seq } => {
                 if *seq > this.history_seen {
                     this.history_seen = *seq;
-                    this.on_history_applied(*caret, cx);
+                    this.on_history_applied(*caret, outcome, cx);
                 }
             }
             SessionEvent::DisplayPrefChanged => {
@@ -404,7 +404,7 @@ impl NodePage {
     }
 
     pub fn caret(&self) -> Option<Caret> {
-        self.edit.as_ref().map(|e| Caret { node: e.target.node(), offset: e.caret() })
+        self.edit.as_ref().map(|e| Caret { node: e.target.node(), offset: e.caret(), in_note: matches!(e.target, Target::Note(_)) })
     }
 
     pub fn request_caret_reveal(&mut self) {
@@ -550,9 +550,9 @@ impl NodePage {
 
     /// Apply an undo/redo step this page ran itself right away, so menus and the window title
     /// synced before the session's event arrives already see it; the event is then skipped.
-    fn apply_own_history(&mut self, caret: Option<Caret>, cx: &mut Context<Self>) {
+    fn apply_own_history(&mut self, caret: Option<Caret>, outcome: &flowie_doc::Outcome, cx: &mut Context<Self>) {
         self.history_seen = self.session.read(cx).history_seq();
-        self.on_history_applied(caret, cx);
+        self.on_history_applied(caret, outcome, cx);
     }
 
     fn on_external_tree_change(&mut self, outcome: &flowie_doc::Outcome, animate: bool, _follow: bool, cx: &mut Context<Self>) {
@@ -594,7 +594,7 @@ impl NodePage {
         cx.notify();
     }
 
-    fn on_history_applied(&mut self, caret: Option<Caret>, cx: &mut Context<Self>) {
+    fn on_history_applied(&mut self, caret: Option<Caret>, _outcome: &flowie_doc::Outcome, cx: &mut Context<Self>) {
         let old_zoom = self.zoom;
         self.reconcile_with_tree(cx);
         if let Some(c) = caret {
@@ -912,13 +912,13 @@ impl Page for NodePage {
             "edit.cut" => self.cut(cx),
             "edit.paste" => self.paste(cx),
             "edit.undo" => {
-                if let Some(caret) = self.session.update(cx, |s, cx| s.undo(cx)) {
-                    self.apply_own_history(caret, cx);
+                if let Some((caret, outcome)) = self.session.update(cx, |s, cx| s.undo(cx)) {
+                    self.apply_own_history(caret, &outcome, cx);
                 }
             }
             "edit.redo" => {
-                if let Some(caret) = self.session.update(cx, |s, cx| s.redo(cx)) {
-                    self.apply_own_history(caret, cx);
+                if let Some((caret, outcome)) = self.session.update(cx, |s, cx| s.redo(cx)) {
+                    self.apply_own_history(caret, &outcome, cx);
                 }
             }
             "format.wrap" => {

@@ -50,7 +50,7 @@ Flowie 把嵌套大纲、双向链接、实时 LaTeX 公式、条件搜索和 AI
 
 ## 快速安装与运行
 
-- **Mac、iPhone 与 iPad（[App Store](https://apps.apple.com/app/id6835913837)）**：一次买断（无订阅，三端通用），包含 iCloud 同步与自动更新。
+- **Mac、iPhone 与 iPad（[App Store](https://apps.apple.com/cn/app/id6835913837)）**：一次买断（无订阅，三端通用），包含 iCloud 同步与自动更新。
 - **macOS（Homebrew 开源版）**：
 
 ```bash

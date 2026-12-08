@@ -540,7 +540,7 @@ Flowie 的重要变更记录于此。
 
 ## [1.0.0-rc.1] - 2026-11-18
 
-Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式版也将在 [Mac App Store](https://apps.apple.com/app/id6835913837) 发布。
+Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式版也将在 [Mac App Store](https://apps.apple.com/cn/app/id6835913837) 发布。
 
 ### 新增
 

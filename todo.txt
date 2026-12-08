@@ -226,5 +226,5 @@ x RaTeX 容错解析：分组内的错误应在 & \\ \end 处就地恢复，不�
   2026-12-08 \begin{aligned} 中某一行含未闭合的 { 时（如 \frac{a 之后还有 \\ 和 \end{aligned}），throw_on_error: false 的单遍恢复会让未闭合分组吞掉后续行，错误冒到最外层后整段输入变成单个红色字面量；而这正是边写边改多行 aligned 公式的主要场景。旧的多遍方案在 & \\ } \end 设有同步点，错误只影响当前行。需在 fork 的 parser 分组解析处补同步点恢复，并让 mathglyph 的语料测试增加整段退化的质量断言（当前只检查有输出），同时更新上游 PR erweixin/RaTeX#200 说明。
 x 容错解析：\sqrt{ 等分组内的未闭合花括号仍会吞掉后续表格行 +editor @later @added(2026-12-08) @done(2026-12-08)
   2026-12-08 在 aligned 的某一行写 \sqrt{2 而不闭合时，分组路径（非参数扫描）不会在 \\ 处截断，后面的行并入根号内；\text{ 里嵌套 \sout{ 未闭合时整体变红（语料删括号变异 8/927）。\frac 这类参数路径已在同步点截断，需把同样的就地闭合补到分组解析。
-- 为容错渲染的语法错误公式捕获 ParseError 并增加 icon 悬停展开提示 +editor @now @added(2026-12-08)
+x 为容错渲染的语法错误公式捕获 ParseError 并增加 icon 悬停展开提示 +editor @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 漏花括号、缺参数或未闭合环境等公式在容错模式下可正常排版且未必变红，需保留底层 ParseDiagnostic.message 并在公式旁展示警告图标，hover 展开查看具体 ParseError 与出错位置

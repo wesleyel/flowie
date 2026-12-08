@@ -4,6 +4,9 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+const CHUNK_TARGET: usize = 256;
+const CHUNK_MAX: usize = 512;
+
 /// Prefix sums over item heights with `O(log n)` point updates and pixel-offset lookup.
 ///
 /// Stores heights in `f64` so documents with hundreds of thousands of rows retain sub-pixel
@@ -25,64 +28,127 @@ use std::ops::Range;
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct Fenwick {
-    tree: Vec<f64>,
-    values: Vec<f64>,
+    chunks: Vec<Vec<f64>>,
+    chunk_starts: Vec<usize>,
+    chunk_sums: Vec<f64>,
+    block_tree: Vec<f64>,
+    len: usize,
 }
 
 impl Fenwick {
     /// Build a Fenwick tree from initial item heights in $O(n)$ time.
     pub fn new(values: Vec<f64>) -> Fenwick {
-        let mut tree = values.clone();
+        if values.is_empty() {
+            return Fenwick::default();
+        }
+        let len = values.len();
+        let num_chunks = len.div_ceil(CHUNK_TARGET);
+        let mut chunks = Vec::with_capacity(num_chunks);
+        let mut chunk_starts = Vec::with_capacity(num_chunks + 1);
+        let mut chunk_sums = Vec::with_capacity(num_chunks);
+        let mut start = 0usize;
+        chunk_starts.push(0);
+        for slice in values.chunks(CHUNK_TARGET) {
+            let sum: f64 = slice.iter().copied().sum();
+            chunks.push(slice.to_vec());
+            chunk_sums.push(sum);
+            start += slice.len();
+            chunk_starts.push(start);
+        }
+        let block_tree = Self::build_block_tree(&chunk_sums);
+        Fenwick { chunks, chunk_starts, chunk_sums, block_tree, len }
+    }
+
+    fn build_block_tree(chunk_sums: &[f64]) -> Vec<f64> {
+        let mut tree = chunk_sums.to_vec();
         for i in 0..tree.len() {
             let j = i | (i + 1);
             if j < tree.len() {
                 tree[j] += tree[i];
             }
         }
-        Fenwick { tree, values }
+        tree
     }
 
-    /// Number of items in the tree.
-    pub fn len(&self) -> usize {
-        self.values.len()
+    #[inline]
+    fn ord_for(&self, i: usize) -> usize {
+        self.chunk_starts.partition_point(|&s| s <= i) - 1
     }
 
-    /// Returns `true` if there are no items.
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
+    #[inline]
+    fn block_prefix(&self, ord: usize) -> f64 {
+        let mut sum = 0.;
+        let mut j = ord.min(self.block_tree.len());
+        while j > 0 {
+            sum += self.block_tree[j - 1];
+            j &= j - 1;
+        }
+        sum
     }
 
-    /// Height of item `i`, or `0.0` if out of bounds.
-    pub fn get(&self, i: usize) -> f64 {
-        self.values.get(i).copied().unwrap_or(0.)
-    }
-
-    /// Update item `i` to `value` in $O(\log n)$ time. Out-of-bounds indices are ignored.
-    pub fn set(&mut self, i: usize, value: f64) {
-        let Some(old) = self.values.get_mut(i) else { return };
-        let delta = value - *old;
-        *old = value;
-        let mut j = i;
-        while j < self.tree.len() {
-            self.tree[j] += delta;
+    #[inline]
+    fn add_block_delta(&mut self, ord: usize, delta: f64) {
+        let mut j = ord;
+        while j < self.block_tree.len() {
+            self.block_tree[j] += delta;
             j |= j + 1;
         }
     }
 
+    /// Number of items in the tree.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Returns `true` if there are no items.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Height of item `i`, or `0.0` if out of bounds.
+    pub fn get(&self, i: usize) -> f64 {
+        if i >= self.len {
+            return 0.;
+        }
+        let ord = self.ord_for(i);
+        self.chunks[ord][i - self.chunk_starts[ord]]
+    }
+
+    /// Update item `i` to `value` in $O(\log n)$ time. Out-of-bounds indices are ignored.
+    pub fn set(&mut self, i: usize, value: f64) {
+        if i >= self.len {
+            return;
+        }
+        let ord = self.ord_for(i);
+        let off = i - self.chunk_starts[ord];
+        let old = self.chunks[ord][off];
+        let delta = value - old;
+        self.chunks[ord][off] = value;
+        self.chunk_sums[ord] += delta;
+        self.add_block_delta(ord, delta);
+    }
+
     /// Sum of heights of items `0..i` (clamped to `self.len()`).
     pub fn prefix(&self, i: usize) -> f64 {
-        let mut sum = 0.;
-        let mut j = i.min(self.tree.len());
-        while j > 0 {
-            sum += self.tree[j - 1];
-            j &= j - 1;
+        let i = i.min(self.len);
+        if i == 0 {
+            return 0.;
+        }
+        if i == self.len {
+            return self.block_prefix(self.block_tree.len());
+        }
+        let ord = self.ord_for(i);
+        let off = i - self.chunk_starts[ord];
+        let mut sum = self.block_prefix(ord);
+        for &v in &self.chunks[ord][..off] {
+            sum += v;
         }
         sum
     }
 
     /// Sum of all item heights.
     pub fn total(&self) -> f64 {
-        self.prefix(self.len())
+        self.block_prefix(self.block_tree.len())
     }
 
     /// Find the item containing pixel offset `y` and the remaining offset within that item.
@@ -90,24 +156,126 @@ impl Fenwick {
     /// Negative offsets clamp to `(0, 0.0)`. Offsets at or past [`total`](Self::total) return
     /// `(len - 1, get(len - 1))`, or `(0, 0.0)` when empty.
     pub fn find(&self, y: f64) -> (usize, f64) {
-        if self.is_empty() {
+        if self.len == 0 {
             return (0, 0.);
         }
-        let (mut i, mut rest) = (0usize, y.max(0.));
-        let mut step = self.len().next_power_of_two();
+        let mut rest = y.max(0.);
+        let m = self.block_tree.len();
+        let mut ord = 0usize;
+        let mut step = m.next_power_of_two();
         while step > 0 {
-            let next = i + step;
-            if next <= self.len() && self.tree[next - 1] <= rest {
-                i = next;
-                rest -= self.tree[next - 1];
+            let next = ord + step;
+            if next <= m && self.block_tree[next - 1] <= rest {
+                ord = next;
+                rest -= self.block_tree[next - 1];
             }
             step /= 2;
         }
-        if i >= self.len() {
-            (self.len() - 1, self.get(self.len() - 1))
-        } else {
-            (i, rest)
+        if ord >= m {
+            return (self.len - 1, self.get(self.len - 1));
         }
+        while ord < m {
+            let base = self.chunk_starts[ord];
+            for (off, &v) in self.chunks[ord].iter().enumerate() {
+                if v <= rest {
+                    rest -= v;
+                } else {
+                    return (base + off, rest);
+                }
+            }
+            ord += 1;
+        }
+        (self.len - 1, self.get(self.len - 1))
+    }
+
+    pub(crate) fn splice(&mut self, range: Range<usize>, replacement: Vec<f64>) {
+        assert!(range.start <= range.end && range.end <= self.len, "Fenwick::splice range out of bounds");
+        if range.is_empty() && replacement.is_empty() {
+            return;
+        }
+        if self.len == 0 || (range.start == 0 && range.end == self.len) {
+            *self = Fenwick::new(replacement);
+            return;
+        }
+        if range.len() == replacement.len() && range.len() <= CHUNK_TARGET {
+            for (i, value) in range.zip(replacement) {
+                self.set(i, value);
+            }
+            return;
+        }
+        let (ord_lo, ord_hi) = if range.start == self.len {
+            let last = self.chunks.len() - 1;
+            (last, last)
+        } else if range.is_empty() {
+            let ord = self.ord_for(range.start);
+            (ord, ord)
+        } else {
+            (self.ord_for(range.start), self.ord_for(range.end - 1))
+        };
+        let span_start = self.chunk_starts[ord_lo];
+        let span_end = self.chunk_starts[ord_hi + 1];
+        let prefix_len = range.start - span_start;
+        let suffix_start_in_hi = range.end - self.chunk_starts[ord_hi];
+        let suffix_len = span_end - range.end;
+        let combined_len = prefix_len + replacement.len() + suffix_len;
+
+        if ord_lo == ord_hi && combined_len > 0 && combined_len <= CHUNK_MAX {
+            let local_start = range.start - span_start;
+            let local_end = range.end - span_start;
+            let len_delta = replacement.len() as isize - range.len() as isize;
+            self.chunks[ord_lo].splice(local_start..local_end, replacement);
+            let new_sum: f64 = self.chunks[ord_lo].iter().copied().sum();
+            let sum_delta = new_sum - self.chunk_sums[ord_lo];
+            self.chunk_sums[ord_lo] = new_sum;
+            self.add_block_delta(ord_lo, sum_delta);
+            if len_delta != 0 {
+                for s in &mut self.chunk_starts[ord_lo + 1..] {
+                    *s = s.checked_add_signed(len_delta).expect("Fenwick length overflow");
+                }
+                self.len = self.len.checked_add_signed(len_delta).expect("Fenwick length overflow");
+            }
+            return;
+        }
+
+        let prefix = self.chunks[ord_lo][..prefix_len].to_vec();
+        let suffix = self.chunks[ord_hi][suffix_start_in_hi..].to_vec();
+        let mut new_chunks = Vec::with_capacity(combined_len.div_ceil(CHUNK_TARGET));
+        let mut new_sums = Vec::with_capacity(combined_len.div_ceil(CHUNK_TARGET));
+        let mut remaining = combined_len;
+        let mut iter = prefix.into_iter().chain(replacement).chain(suffix);
+        while remaining > 0 {
+            let take = if remaining > CHUNK_TARGET && remaining < CHUNK_TARGET + CHUNK_TARGET / 2 {
+                remaining
+            } else {
+                remaining.min(CHUNK_TARGET)
+            };
+            let mut chunk = Vec::with_capacity(take);
+            let mut sum = 0.;
+            for v in iter.by_ref().take(take) {
+                sum += v;
+                chunk.push(v);
+            }
+            new_chunks.push(chunk);
+            new_sums.push(sum);
+            remaining -= take;
+        }
+
+        self.chunks.splice(ord_lo..=ord_hi, new_chunks);
+        self.chunk_sums.splice(ord_lo..=ord_hi, new_sums);
+        if self.chunks.is_empty() {
+            self.chunk_starts.clear();
+            self.block_tree.clear();
+            self.len = 0;
+            return;
+        }
+        self.chunk_starts.truncate(ord_lo + 1);
+        let mut start = self.chunk_starts[ord_lo];
+        for chunk in &self.chunks[ord_lo..] {
+            start += chunk.len();
+            self.chunk_starts.push(start);
+        }
+        self.len = start;
+        self.block_tree = Self::build_block_tree(&self.chunk_sums);
     }
 }
 
@@ -192,9 +360,7 @@ impl HeightMap {
                 })
                 .collect();
         }
-        let mut values = std::mem::take(&mut self.sums.values);
-        values.splice(range, replacement);
-        self.sums = Fenwick::new(values);
+        self.sums.splice(range, replacement);
     }
 
     /// Record a height for item `i`.
@@ -384,14 +550,135 @@ mod tests {
         for i in 0..m.sums.len() {
             m.set(i, m.sums.get(i) + 1.);
         }
+        let values = |m: &HeightMap| (0..m.sums.len()).map(|i| m.sums.get(i)).collect::<Vec<_>>();
         m.splice(1..3, vec![80.]);
-        assert_eq!(m.sums.values, [10., 80., 40., 50.]);
+        assert_eq!(values(&m), [10., 80., 40., 50.]);
         m.splice(1..1, vec![21., 31.]);
         m.splice(4..5, vec![60.]);
-        assert_eq!(m.sums.values, [10., 21., 31., 80., 40., 50.]);
+        assert_eq!(values(&m), [10., 21., 31., 80., 40., 50.]);
         m.freeze(false);
-        assert_eq!(m.sums.values, [11., 21., 31., 80., 60., 51.]);
+        assert_eq!(values(&m), [11., 21., 31., 80., 60., 51.]);
         assert_eq!(m.sums.total(), 254.);
+    }
+
+    #[test]
+    fn chunked_fenwick_splice_matches_naive_oracle_across_random_ops() {
+        let mut seed = 0x5EED_CAFE_1234_5678u64;
+        let mut next_u64 = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        let mut oracle: Vec<f64> = (0..1200).map(|i| ((i % 13) as f64) * 2.5 + 10.0).collect();
+        let mut fenwick = Fenwick::new(oracle.clone());
+
+        let verify = |f: &Fenwick, o: &[f64]| {
+            assert_eq!(f.len(), o.len());
+            assert_eq!(f.is_empty(), o.is_empty());
+            let total: f64 = o.iter().copied().sum();
+            assert!((f.total() - total).abs() < 1e-6, "total mismatch: {} vs {}", f.total(), total);
+            if o.is_empty() {
+                assert_eq!(f.find(0.), (0, 0.));
+                assert_eq!(f.find(10.), (0, 0.));
+                return;
+            }
+            for idx in [0, 1, 17, 255, 256, 257, o.len() / 2, o.len() - 1, o.len()] {
+                let idx = idx.min(o.len());
+                let expected: f64 = o[..idx].iter().copied().sum();
+                assert!((f.prefix(idx) - expected).abs() < 1e-6, "prefix({idx}) mismatch");
+                if idx < o.len() {
+                    assert_eq!(f.get(idx), o[idx]);
+                }
+            }
+            // Verify `find` against naive prefix scan at boundary and interior offsets.
+            let mut running = 0.0;
+            let step = (o.len() / 16).max(1);
+            for (i, &h) in o.iter().enumerate() {
+                if i % step == 0 && h > 0.0 {
+                    let probe = running + h * 0.5;
+                    let (found_i, found_into) = f.find(probe);
+                    assert_eq!(found_i, i, "find({probe}) index mismatch");
+                    assert!((found_into - h * 0.5).abs() < 1e-6, "find({probe}) offset mismatch");
+                }
+                running += h;
+            }
+            let first_pos = o.iter().position(|&h| h > 0.0).unwrap_or(o.len() - 1);
+            assert_eq!(f.find(-5.0), (first_pos, 0.0));
+            let (end_i, end_into) = f.find(total + 100.0);
+            assert_eq!((end_i, end_into), (o.len() - 1, o[o.len() - 1]));
+        };
+
+        verify(&fenwick, &oracle);
+
+        for op in 0..160 {
+            match op % 5 {
+                0 => {
+                    // Small uneven insert/replace (including head, middle, chunk boundary, tail).
+                    let start = (next_u64() as usize) % (oracle.len() + 1);
+                    let rem = ((next_u64() as usize) % 20).min(oracle.len() - start);
+                    let ins_len = (next_u64() as usize) % 30;
+                    let ins: Vec<f64> = (0..ins_len).map(|_| ((next_u64() % 40) as f64) * 1.5).collect();
+                    oracle.splice(start..start + rem, ins.clone());
+                    fenwick.splice(start..start + rem, ins);
+                }
+                1 => {
+                    // Large multi-chunk splice (> CHUNK_MAX).
+                    let start = (next_u64() as usize) % (oracle.len() + 1);
+                    let rem = ((next_u64() as usize) % 600).min(oracle.len() - start);
+                    let ins_len = (next_u64() as usize) % 700;
+                    let ins: Vec<f64> = (0..ins_len).map(|_| ((next_u64() % 25) as f64) + 12.0).collect();
+                    oracle.splice(start..start + rem, ins.clone());
+                    fenwick.splice(start..start + rem, ins);
+                }
+                2 => {
+                    // Point updates via `set`.
+                    for _ in 0..8 {
+                        if !oracle.is_empty() {
+                            let i = (next_u64() as usize) % oracle.len();
+                            let v = ((next_u64() % 100) as f64) * 0.5;
+                            oracle[i] = v;
+                            fenwick.set(i, v);
+                        }
+                    }
+                }
+                3 => {
+                    // Repeated 1-item inserts to force CHUNK_MAX splits.
+                    let pos = if oracle.is_empty() { 0 } else { (next_u64() as usize) % oracle.len() };
+                    let batch: Vec<f64> = (0..40).map(|k| (k as f64) + 1.0).collect();
+                    for v in batch {
+                        oracle.insert(pos, v);
+                        fenwick.splice(pos..pos, vec![v]);
+                    }
+                }
+                _ => {
+                    // Pure deletion (including deleting whole chunks or emptying completely).
+                    if !oracle.is_empty() {
+                        let start = (next_u64() as usize) % oracle.len();
+                        let rem = ((next_u64() as usize) % 320).min(oracle.len() - start);
+                        oracle.splice(start..start + rem, std::iter::empty());
+                        fenwick.splice(start..start + rem, Vec::new());
+                    }
+                }
+            }
+            if op % 8 == 0 {
+                verify(&fenwick, &oracle);
+            }
+        }
+        verify(&fenwick, &oracle);
+
+        // Drain to empty and refill from empty.
+        let n = oracle.len();
+        oracle.clear();
+        fenwick.splice(0..n, Vec::new());
+        verify(&fenwick, &oracle);
+        let refill = vec![0.0, 24.0, 0.0, 36.0];
+        oracle.extend_from_slice(&refill);
+        fenwick.splice(0..0, refill);
+        verify(&fenwick, &oracle);
+        assert_eq!(fenwick.find(0.0), (1, 0.0));
+        assert_eq!(fenwick.find(24.0), (3, 0.0));
     }
 
     #[test]

@@ -210,6 +210,17 @@ pub(crate) fn should_zoom_internal_link(tree: &flowie_core::Tree, id: NodeId) ->
     tree.has_children(tree.source(id)) || tree.parent(id) == ROOT
 }
 
+#[derive(Clone)]
+pub(super) struct CompletedSearch {
+    pub rows_gen: u64,
+    pub zoom: NodeId,
+    pub tree_id: u64,
+    pub content_rev: u64,
+    pub hide_completed: bool,
+    pub keep_visible: Option<NodeId>,
+    pub query: flowie_core::search::Query,
+}
+
 impl NodePage {
     pub fn zoom_to(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         if self.compact_capture {
@@ -456,6 +467,7 @@ impl NodePage {
         self.title_settle_suppressed.set(true);
         self.heights.note_layout_reset();
         self.list.scroll_to(top);
+        self.sync_scroll_top_row();
         if top.offset_in_item > px(0.) {
             // Clamp a saved offset against this row's *actual* height on its next layout.
             self.list.remeasure_items(top.item_ix..top.item_ix + 1);
@@ -473,17 +485,17 @@ impl NodePage {
     }
 
     fn visible_return_target(&self, candidate: NodeId, cx: &App) -> Option<NodeId> {
-        if self.display_index(candidate).is_some() {
+        let tree = &self.session.read(cx).ws.tree;
+        if self.resolve_display_index_in(candidate, tree).is_some() {
             return Some(candidate);
         }
-        let tree = &self.session.read(cx).ws.tree;
         let mut cur = tree.resolve(candidate);
         while cur != ROOT && cur != self.zoom && tree.contains(cur) {
             cur = tree.parent(cur);
             if cur == self.zoom {
                 break;
             }
-            if self.display_index(cur).is_some() {
+            if self.resolve_display_index_in(cur, tree).is_some() {
                 return Some(cur);
             }
             if self.zoom.is_virtual() || tree.node(self.zoom).mirror != ROOT {
@@ -618,7 +630,12 @@ impl NodePage {
     /// The regular list pass that follows can then replace every height hint without drift.
     pub(super) fn place_returned_child(&mut self, viewport: gpui::Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(place) = self.child_placement.take() else { return };
-        let Some(child) = self.list_item(place.child) else { return };
+        let Some(child) = ({
+            let tree = &self.session.read(cx).ws.tree;
+            self.list_item_in(place.child, tree)
+        }) else {
+            return;
+        };
         let start = self.list.logical_scroll_top();
         if start != place.start || viewport.height <= px(0.) {
             return;
@@ -749,12 +766,62 @@ impl NodePage {
         let tree = &self.session.read(cx).ws.tree;
         if let Some(query) = opts.query.filter(|_| tree.len() >= search_work::LARGE_OUTLINE && tree.contains(self.zoom)) {
             let revision = tree.revision();
+            let tree_id = tree.instance_id();
+            let content_rev = tree.content_rev();
+            let zoom = self.zoom;
+            let hide_completed = opts.hide_completed;
+            let keep_visible = opts.keep_visible;
+            let clean_search = opts.search_expanded.is_empty() && self.search_sticky_nodes.is_empty();
             let highlights = query.highlight_terms();
+
+            if clean_search {
+                if let Some(prev) = self.last_completed_search.as_ref().filter(|prev| {
+                    prev.rows_gen == self.rows_gen
+                        && prev.zoom == zoom
+                        && prev.tree_id == tree_id
+                        && prev.content_rev == content_rev
+                        && prev.hide_completed == hide_completed
+                        && (keep_visible.is_none() || keep_visible == prev.keep_visible)
+                        && query.is_refinement_of(&prev.query, hide_completed)
+                }) {
+                    let prev_query = prev.query.clone();
+                    let base_rows_gen = self.rows_gen;
+                    let completed_query = query.clone();
+                    self.search_task = Some(search_work::schedule(cx, move |this, cx| {
+                        let tree = &this.session.read(cx).ws.tree;
+                        if tree.revision() != revision || this.rows_gen != base_rows_gen {
+                            this.filter_rows(cx);
+                            return true;
+                        }
+                        let rows = flowie_core::flatten::refine_filtered_rows(tree, &this.rows, &query, &prev_query, keep_visible);
+                        this.highlight_terms = highlights.clone();
+                        this.apply_rows(rows, false, true, cx);
+                        this.last_completed_search = Some(CompletedSearch {
+                            rows_gen: this.rows_gen,
+                            zoom,
+                            tree_id,
+                            content_rev,
+                            hide_completed,
+                            keep_visible,
+                            query: completed_query.clone(),
+                        });
+                        this.search_task = None;
+                        if std::mem::take(&mut this.submit_search_when_ready) {
+                            this.submit_search(cx);
+                        }
+                        cx.notify();
+                        true
+                    }));
+                    return;
+                }
+            }
+
             let sticky: std::sync::Arc<std::collections::HashSet<NodeId>> = if !self.search_sticky_nodes.is_empty() {
                 std::sync::Arc::new(self.search_sticky_nodes.iter().copied().collect())
             } else {
                 std::sync::Arc::default()
             };
+            let completed_query = query.clone();
             let mut scan = Some(
                 flowie_core::flatten::FilterRows::new(tree, self.zoom, query, opts.hide_completed)
                     .with_expansion(opts.search_expanded.clone(), opts.keep_visible)
@@ -773,6 +840,15 @@ impl NodePage {
                 this.session.update(cx, |s, _| s.ws.tree.add_virtuals(virtuals));
                 this.highlight_terms = highlights.clone();
                 this.apply_rows(rows, false, true, cx);
+                this.last_completed_search = clean_search.then(|| CompletedSearch {
+                    rows_gen: this.rows_gen,
+                    zoom,
+                    tree_id,
+                    content_rev,
+                    hide_completed,
+                    keep_visible,
+                    query: completed_query.clone(),
+                });
                 this.search_task = None;
                 if std::mem::take(&mut this.submit_search_when_ready) {
                     this.submit_search(cx);
@@ -781,6 +857,7 @@ impl NodePage {
                 true
             }));
         } else {
+            self.last_completed_search = None;
             self.refresh_reset(cx);
             self.restore_scroll();
         }
@@ -903,6 +980,7 @@ impl NodePage {
         self.follow_edit = 0;
         self.on_user_scroll();
         self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        self.sync_scroll_top_row();
         cx.notify();
     }
 
@@ -911,6 +989,7 @@ impl NodePage {
         self.follow_edit = 0;
         self.on_user_scroll();
         self.list.scroll_to_end();
+        self.sync_scroll_top_row();
         cx.notify();
     }
 

@@ -147,13 +147,25 @@ impl Heights {
         let removed_done = self.refined.get(removed.clone()).map_or(0, |slice| slice.iter().filter(|&&b| b).count());
         self.refined_count = self.refined_count.saturating_sub(removed_done);
         if removed.end <= self.refined.len() {
-            self.refined.splice(removed, std::iter::repeat_n(false, inserted_len));
+            let delta = inserted_len as isize - removed.len() as isize;
+            self.refined.splice(removed.clone(), std::iter::repeat_n(false, inserted_len));
+            let new_len = self.refined.len();
+            if self.refine_cursor > removed.end {
+                self.refine_cursor = self.refine_cursor.saturating_add_signed(delta).min(new_len);
+            } else if self.refine_cursor > removed.start {
+                self.refine_cursor = removed.start.min(new_len);
+            }
+            if !self.inserted.is_empty() {
+                self.refine_cursor = self.refine_cursor.min(self.inserted.start).min(new_len);
+            }
+            if inserted_len > EAGER_ROWS {
+                self.refine_dist = 0;
+                self.refine_cursor = self.refine_cursor.min(removed.start).min(new_len);
+            }
         } else {
             let len = self.map.borrow().sums.len().saturating_sub(HEAD + 1);
             self.reset_refinement(len);
         }
-        self.refine_dist = 0;
-        self.refine_cursor = 0;
     }
 
     /// Mark one source node's content as changed (typing). Display rows showing it are
@@ -418,14 +430,17 @@ impl NodePage {
         }
         // Bounds available during render come from the previous paint. Only attribute them to
         // current row content once the list has had a chance to draw the new rows.
-        let stale = std::mem::take(&mut self.heights.bounds_stale) || !self.heights.dirty_sources.is_empty();
+        let had_dirty_sources = !self.heights.dirty_sources.is_empty();
+        let stale = std::mem::take(&mut self.heights.bounds_stale) || had_dirty_sources;
         if !stale {
             self.measure_drawn_items(cx);
         }
-        if !self.heights.dirty_sources.is_empty() {
+        if had_dirty_sources {
             self.refresh_dirty_rows(line_spacing, window, cx);
         }
-        self.refine_estimates(line_spacing, window, cx);
+        if !had_dirty_sources || self.display.len() <= EAGER_ROWS {
+            self.refine_estimates(line_spacing, window, cx);
+        }
         stale
     }
 
@@ -945,25 +960,28 @@ impl NodePage {
         {
             let tree = &self.session.read(cx).ws.tree;
             for &src in &sources {
-                hits.extend(self.display_index(src));
-                hits.extend(tree.mirrors_of(src).into_iter().filter_map(|id| self.display_index(id)));
+                hits.extend(self.resolve_display_index_in(src, tree));
+                hits.extend(tree.mirrors_of(src).into_iter().filter_map(|id| self.resolve_display_index_in(id, tree)));
             }
             hits.extend(
-                self.virtual_rows.iter().filter(|&&id| sources.contains(&tree.source(id))).filter_map(|&id| self.display_index(id)),
+                self.virtual_rows
+                    .iter()
+                    .filter(|&&id| sources.contains(&tree.source(id)))
+                    .filter_map(|&id| self.resolve_display_index_in(id, tree)),
             );
             if tree.has_inline_queries() {
                 for qid in tree.inline_query_sources() {
                     if tree.kind(qid) != BlockKind::Code {
-                        hits.extend(self.display_index(qid));
+                        hits.extend(self.resolve_display_index_in(qid, tree));
                     }
                     for m in tree.mirrors_of(qid) {
                         if tree.kind(m) != BlockKind::Code {
-                            hits.extend(self.display_index(m));
+                            hits.extend(self.resolve_display_index_in(m, tree));
                         }
                     }
                     for &vid in &self.virtual_rows {
                         if tree.source(vid) == qid && tree.kind(vid) != BlockKind::Code {
-                            hits.extend(self.display_index(vid));
+                            hits.extend(self.resolve_display_index_in(vid, tree));
                         }
                     }
                 }
@@ -1013,7 +1031,7 @@ impl NodePage {
     }
 
     pub(super) fn row_key(&self, id: NodeId, depth: u16, cx: &App) -> Option<(RowKey, Option<(f32, f32)>)> {
-        let (mut key, image_box, empty_img_editing, empty_note_editing) = {
+        let (mut key, image_box, empty_img_editing, empty_note_editing, maybe_query) = {
             let s = self.session.read(cx);
             let tree = &s.ws.tree;
             let _ = tree.get(id)?;
@@ -1028,9 +1046,10 @@ impl NodePage {
             let empty_img_editing =
                 image_box.is_some() && src.text.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
             let empty_note_editing = src.note.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
-            (key, image_box, empty_img_editing, empty_note_editing)
+            let maybe_query = kind != BlockKind::Code && tree.has_inline_queries() && src.text.contains("{{");
+            (key, image_box, empty_img_editing, empty_note_editing, maybe_query)
         };
-        let inline_q = self.inline_query_metrics(id, cx);
+        let inline_q = maybe_query.then(|| self.inline_query_metrics(id, cx)).flatten();
         if inline_q.is_some() || empty_img_editing || empty_note_editing {
             use std::hash::{Hash as _, Hasher as _};
             let mut h = std::collections::hash_map::DefaultHasher::new();

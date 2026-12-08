@@ -143,6 +143,7 @@ pub struct NodePage {
     pub search_sticky_nodes: NodeIdSet,
     pub search_field: Entity<TextField>,
     search_task: Option<gpui::Task<()>>,
+    last_completed_search: Option<navigation::CompletedSearch>,
     submit_search_when_ready: bool,
     pub search_open: bool,
     pub search_tween: Option<(Tween, f32)>,
@@ -197,6 +198,9 @@ pub struct NodePage {
     history_seen: u64,
     /// Bumped whenever `rows` is rebuilt (`refresh`), for caches derived from it.
     rows_gen: u64,
+    /// True when `rows` was built while `tree.journal()` still held uncommitted entries,
+    /// so the next commit's journal contains edits already reflected in `rows`.
+    rows_had_uncommitted_journal: bool,
     /// Bumped whenever `display` is spliced (`install_splice`), for display-range caches.
     display_gen: u64,
     /// `targets()` for one state of the tree, rows and selection (`selection::TargetsKey`).
@@ -263,7 +267,7 @@ impl NodePage {
             SessionEvent::HistoryApplied { caret, outcome, seq } => {
                 if *seq > this.history_seen {
                     this.history_seen = *seq;
-                    this.on_history_applied(*caret, outcome, cx);
+                    this.on_history_applied(*caret, outcome, None, cx);
                 }
             }
             SessionEvent::DisplayPrefChanged => {
@@ -370,6 +374,7 @@ impl NodePage {
             search_sticky_nodes: NodeIdSet::default(),
             search_field,
             search_task: None,
+            last_completed_search: None,
             submit_search_when_ready: false,
             search_open: false,
             search_tween: None,
@@ -416,6 +421,7 @@ impl NodePage {
             sidebar_inset_override: None,
             history_seen: 0,
             rows_gen: 0,
+            rows_had_uncommitted_journal: false,
             display_gen: 0,
             targets_cache: Default::default(),
             block_range_cache: Default::default(),
@@ -572,11 +578,10 @@ impl NodePage {
     }
 
     pub fn commit_structure(&mut self, before: Option<Caret>, keep_caret: bool, cx: &mut Context<Self>) {
-        let (removed, search_changes) = self.session.update(cx, |s, _| {
+        let (removed, local_changes) = self.session.update(cx, |s, _| {
             let removed = s.ws.tree.journal_removed();
-            let search_changes = (!self.query.is_empty() && self.search_task.is_none() && s.ws.tree.journal().len() <= 32)
-                .then(|| s.ws.tree.journal().to_vec());
-            (removed, search_changes)
+            let local_changes = (self.search_task.is_none() && s.ws.tree.journal().len() <= 32).then(|| s.ws.tree.journal().to_vec());
+            (removed, local_changes)
         });
         for n in removed {
             self.ghosts.insert(n.id, n);
@@ -587,12 +592,20 @@ impl NodePage {
         self.session.update(cx, |s, cx| {
             s.commit_edit(Some(origin), true, follow, cx, |ws| ws.commit_with_imports(before, after, None));
         });
-        if let Some(changes) = search_changes {
-            if !self.try_incremental_search_refresh(&changes, cx) {
+        if !self.query.is_empty() {
+            if let Some(changes) = local_changes {
+                if !self.try_incremental_search_refresh(&changes, cx) {
+                    self.refresh(true, cx);
+                }
+            } else if self.search_task.is_some() {
+                self.filter_rows(cx);
+            } else {
                 self.refresh(true, cx);
             }
-        } else if !self.query.is_empty() && self.search_task.is_some() {
-            self.filter_rows(cx);
+        } else if let Some(changes) = local_changes {
+            if !self.try_incremental_outline_refresh(&changes, true, cx) {
+                self.refresh(true, cx);
+            }
         } else {
             self.refresh(true, cx);
         }
@@ -616,10 +629,19 @@ impl NodePage {
         };
         self.heights.sync_revision(rev, content_rev);
         self.reveal_input_caret = self.edit.is_some();
-        if let Some(id) = self.editing_node().filter(|&id| !self.row_on_screen(id)) {
-            // Start layout at the unmounted row, independent of its estimated height.
-            if let Some(item_ix) = self.list_item(id) {
-                self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: px(0.) });
+        if let Some(id) = self.editing_node() {
+            let item_ix = {
+                let tree = &self.session.read(cx).ws.tree;
+                self.list_item_in(id, tree)
+            };
+            if let Some(item_ix) = item_ix {
+                let view = self.list.viewport_bounds();
+                let on_screen = self.list.bounds_for_item(item_ix).is_some_and(|b| b.top() < view.bottom() && b.bottom() > view.top());
+                if !on_screen {
+                    // Start layout at the unmounted row, independent of its estimated height.
+                    self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item: px(0.) });
+                    self.display_pos.set_scroll_top_row(item_ix.saturating_sub(HEAD));
+                }
             }
         }
         cx.notify();
@@ -672,9 +694,15 @@ impl NodePage {
 
     /// Apply an undo/redo step this page ran itself right away, so menus and the window title
     /// synced before the session's event arrives already see it; the event is then skipped.
-    fn apply_own_history(&mut self, caret: Option<Caret>, outcome: &flowie_doc::Outcome, cx: &mut Context<Self>) {
+    fn apply_own_history(
+        &mut self,
+        caret: Option<Caret>,
+        outcome: &flowie_doc::Outcome,
+        applied_changes: Option<&[flowie_core::tree::Change]>,
+        cx: &mut Context<Self>,
+    ) {
         self.history_seen = self.session.read(cx).history_seq();
-        self.on_history_applied(caret, outcome, cx);
+        self.on_history_applied(caret, outcome, applied_changes, cx);
     }
 
     fn on_external_tree_change(&mut self, outcome: &flowie_doc::Outcome, animate: bool, _follow: bool, cx: &mut Context<Self>) {
@@ -748,7 +776,13 @@ impl NodePage {
         cx.notify();
     }
 
-    fn on_history_applied(&mut self, caret: Option<Caret>, outcome: &flowie_doc::Outcome, cx: &mut Context<Self>) {
+    fn on_history_applied(
+        &mut self,
+        caret: Option<Caret>,
+        outcome: &flowie_doc::Outcome,
+        applied_changes: Option<&[flowie_core::tree::Change]>,
+        cx: &mut Context<Self>,
+    ) {
         let old_zoom = self.zoom;
         let zoom_gone = self.reconcile_with_tree(cx);
         self.block = None;
@@ -799,6 +833,10 @@ impl NodePage {
             self.heights.sync_revision(rev, content_rev);
         } else if !self.query.is_empty() {
             self.filter_rows(cx);
+        } else if let Some(changes) = applied_changes {
+            if !self.try_incremental_outline_refresh(changes, true, cx) {
+                self.refresh(true, cx);
+            }
         } else {
             self.refresh(true, cx);
         }
@@ -1135,12 +1173,22 @@ impl Page for NodePage {
             "edit.paste" => self.paste(cx),
             "edit.undo" => {
                 if let Some((caret, outcome)) = self.session.update(cx, |s, cx| s.undo(cx)) {
-                    self.apply_own_history(caret, &outcome, cx);
+                    let applied = {
+                        let s = self.session.read(cx);
+                        let ch = s.ws.history.redo_changes();
+                        (ch.len() <= 32).then(|| ch.to_vec())
+                    };
+                    self.apply_own_history(caret, &outcome, applied.as_deref(), cx);
                 }
             }
             "edit.redo" => {
                 if let Some((caret, outcome)) = self.session.update(cx, |s, cx| s.redo(cx)) {
-                    self.apply_own_history(caret, &outcome, cx);
+                    let applied = {
+                        let s = self.session.read(cx);
+                        let ch = s.ws.history.undo_changes();
+                        (ch.len() <= 32).then(|| ch.to_vec())
+                    };
+                    self.apply_own_history(caret, &outcome, applied.as_deref(), cx);
                 }
             }
             "format.wrap" => {
@@ -1382,7 +1430,7 @@ impl Render for NodePage {
                 this.update_drop_for_drag(&drag, ev.event.position, cx);
             }))
             .on_drop(cx.listener(|this, dragged: &structure::DragNode, _, cx| {
-                this.perform_drop_nodes(Some(dragged.session), &dragged.ids, cx);
+                this.perform_drop_drag(dragged, cx);
             }))
             .child(placement)
             .child(wheel_catcher)

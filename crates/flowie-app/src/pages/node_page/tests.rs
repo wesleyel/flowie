@@ -4155,12 +4155,12 @@ fn drag_multi_row_block_sel_and_unselected_drag_preserve_invariants(cx: &mut Tes
         p.set_block_only(Some(BlockSel { anchor: b1, head: b3 }), cx);
         let drag = p.make_drag_node(b2, "b2".into(), cx);
         assert_eq!(drag.session, p.session.entity_id());
-        assert_eq!(drag.ids, vec![b1, b2, b3]);
-        assert_eq!(drag.count, 3);
+        assert_eq!(drag.ids(), &[b1, b2, b3]);
+        assert_eq!(drag.count(), 3);
 
         let top_of_a = point(px(220.), a_bounds.top() + px(2.));
         p.update_drop_for_drag(&drag, top_of_a, cx);
-        p.perform_drop_nodes(Some(drag.session), &drag.ids, cx);
+        p.perform_drop_drag(&drag, cx);
     });
     cx.run_until_parked();
 
@@ -4182,12 +4182,12 @@ fn drag_multi_row_block_sel_and_unselected_drag_preserve_invariants(cx: &mut Tes
     page.update(cx, |p, cx| {
         p.set_block_only(Some(BlockSel { anchor: b1, head: b3 }), cx);
         let drag = p.make_drag_node(c, "c".into(), cx);
-        assert_eq!(drag.ids, vec![c]);
-        assert_eq!(drag.count, 1);
+        assert_eq!(drag.ids(), &[c]);
+        assert_eq!(drag.count(), 1);
 
         let top_of_a = point(px(220.), a_bounds.top() + px(2.));
         p.update_drop_for_drag(&drag, top_of_a, cx);
-        p.perform_drop_nodes(Some(drag.session), &drag.ids, cx);
+        p.perform_drop_drag(&drag, cx);
     });
     cx.run_until_parked();
 
@@ -4270,7 +4270,7 @@ fn drag_guards_reject_search_foreign_session_and_heal_stale_drop(cx: &mut TestAp
     page.update(cx, |p, cx| {
         p.update_drop_at_point(a_center, &[b], cx);
         assert!(p.drop.is_some());
-        let foreign_drag = DragNode { session: foreign_id, id: b, ids: vec![b], label: "b".into(), count: 1 };
+        let foreign_drag = DragNode::eager(foreign_id, b, vec![b], "b");
         p.update_drop_for_drag(&foreign_drag, a_center, cx);
         assert!(p.drop.is_none(), "foreign drag session must clear drop target");
 
@@ -4352,5 +4352,209 @@ fn external_typing_takes_content_fast_path_and_structural_edit_refreshes(cx: &mu
         assert!(p.rows_gen > rows_gen_before, "structural edit must refresh rows on peer NodePage");
         assert!(p.row_index(c).is_some(), "newly created sibling must appear in peer NodePage");
         assert!(p.heights.refined_count >= 2, "local structural splice must keep existing rows refined");
+    });
+}
+
+#[gpui::test]
+fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants(cx: &mut TestAppContext) {
+    use flowie_core::{flatten_mapped, ViewOptions};
+
+    let mut tree = Tree::new();
+    let mut articles = Vec::new();
+    for i in 0..8 {
+        let a = tree.create_at(ROOT, i, &format!("Article {i}"));
+        let c1 = tree.create_at(a, 0, &format!("Child {i}.1"));
+        let _gc1 = tree.create_at(c1, 0, &format!("Grandchild {i}.1.1"));
+        let _c2 = tree.create_at(a, 1, &format!("Child {i}.2"));
+        articles.push(a);
+    }
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    cx.run_until_parked();
+
+    let assert_invariants = |cx: &mut gpui::VisualTestContext, label: &str| {
+        page.read_with(cx, |p, cx| {
+            let s = p.session.read(cx);
+            let opts = ViewOptions { hide_completed: s.hide_completed, ..Default::default() };
+            let (expected, _) = flatten_mapped(&s.ws.tree, p.zoom, &opts);
+            assert_eq!(p.rows, expected, "{label}: rows diverged from fresh flatten_mapped");
+
+            let live_display: Vec<_> = p.display.iter().filter(|d| !d.leaving).map(|d| d.row).collect();
+            assert_eq!(live_display, p.rows, "{label}: live display rows diverged from rows");
+
+            let actual_leaving: Vec<usize> = p.display.iter().enumerate().filter(|(_, d)| d.leaving).map(|(i, _)| i).collect();
+            assert_eq!(p.leaving_indices, actual_leaving, "{label}: leaving_indices out of sync");
+            assert_eq!(p.list.item_count(), p.display.len() + super::HEAD + 1, "{label}: ListState count mismatch");
+        });
+    };
+
+    assert_invariants(cx, "initial");
+
+    // 1. Create after a mid child.
+    let mid = articles[4];
+    let mid_c1 = session.read_with(cx, |s, _| s.ws.tree.children(mid)[0]);
+    let created = page.update(cx, |p, cx| {
+        let id = p.session.update(cx, |s, _| s.ws.tree.create_after(mid_c1, "created"));
+        p.set_edit_only(Some(Edit::new(Target::Text(id), 0)), cx);
+        p.commit_structure(None, false, cx);
+        id
+    });
+    assert_invariants(cx, "create_after");
+
+    // 2. Move down & move up.
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(created), 0)), cx);
+        p.move_down(cx);
+    });
+    assert_invariants(cx, "move_down");
+    page.update(cx, |p, cx| {
+        p.move_up(cx);
+    });
+    assert_invariants(cx, "move_up");
+
+    // 3. Indent & outdent.
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.indent(window, cx));
+    });
+    assert_invariants(cx, "indent");
+    page.update(cx, |p, cx| p.outdent(cx));
+    assert_invariants(cx, "outdent");
+
+    // 4. Rapid collapse -> expand while leaving animations are still active (no duplicate rows).
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(mid), 0)), cx);
+        p.set_fold(true, cx);
+    });
+    assert_invariants(cx, "collapse mid");
+    assert!(page.read_with(cx, |p, _| !p.leaving_indices.is_empty()), "collapse should start leave animations");
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(mid), 0)), cx);
+        p.set_fold(false, cx);
+    });
+    assert_invariants(cx, "rapid expand mid while leaving");
+    assert!(page.read_with(cx, |p, _| p.leaving_indices.is_empty()), "rapid expand must absorb leaving rows without duplicates");
+
+    // 5. Consecutive deletes in distant regions while earlier leaving rows are still active.
+    let first_del = articles[6];
+    let second_del = articles[1];
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(first_del), 0)), cx);
+        p.delete_node(cx);
+    });
+    assert_invariants(cx, "first distant delete");
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(second_del), 0)), cx);
+        p.delete_node(cx);
+    });
+    assert_invariants(cx, "second distant delete");
+    assert_eq!(page.read_with(cx, |p, _| p.leaving_indices.len()), 2, "both distant leave animations must remain tracked");
+
+    // Also collapse two distant surviving articles to create multi-row leaving runs across a wide gap.
+    let far_collapse_a = articles[5];
+    let far_collapse_b = articles[0];
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(far_collapse_a), 0)), cx);
+        p.set_fold(true, cx);
+        p.set_edit_only(Some(Edit::new(Target::Text(far_collapse_b), 0)), cx);
+        p.set_fold(true, cx);
+    });
+    assert_invariants(cx, "two distant multi-row collapses while delete leaves active");
+    assert_eq!(page.read_with(cx, |p, _| p.leaving_indices.len()), 8, "all distant leaving rows must stay tracked across splices");
+
+    // Expire leaving animations via tick and verify clean removal across distant runs.
+    page.update(cx, |p, cx| {
+        p.anims.clear();
+        p.tick(cx);
+    });
+    assert_invariants(cx, "post-tick cleanup");
+    assert!(page.read_with(cx, |p, _| p.leaving_indices.is_empty()));
+
+    // Restore collapsed articles before testing undo/redo of the deletes.
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(far_collapse_b), 0)), cx);
+        p.set_fold(false, cx);
+        p.set_edit_only(Some(Edit::new(Target::Text(far_collapse_a), 0)), cx);
+        p.set_fold(false, cx);
+    });
+    assert_invariants(cx, "expand restored articles");
+
+    // 6. Structural undo & redo.
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.handle_command(&CommandId::new("edit.undo"), &serde_json::json!({}), window, cx).unwrap());
+    });
+    assert_invariants(cx, "undo delete");
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| p.handle_command(&CommandId::new("edit.redo"), &serde_json::json!({}), window, cx).unwrap());
+    });
+    assert_invariants(cx, "redo delete");
+
+    // 7. Distant perform_drop (move article 7 before article 0).
+    let src_art = articles[7];
+    let dst_art = articles[0];
+    page.update(cx, |p, cx| {
+        p.drop = Some(super::structure::DropTarget { node: dst_art, below: false, depth: 0, parent: ROOT, index: 0 });
+        p.perform_drop(src_art, cx);
+    });
+    assert_invariants(cx, "distant perform_drop");
+
+    // 8. Lazy DragNode stays unresolved across Cmd+A render and resolves on demand.
+    page.update(cx, |p, cx| {
+        p.select_all(cx);
+        if p.block.is_none() {
+            p.select_all(cx);
+        }
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    page.read_with(cx, |p, cx| {
+        assert!(p.block.is_some(), "Cmd+A must enter BlockSel");
+        assert!(p.targets_cache.borrow().is_none(), "rendering selected rows must not eagerly scan block_roots");
+        let lazy = p.make_lazy_drag_node(articles[0], true);
+        assert!(lazy.ids().is_empty(), "lazy DragNode must start unresolved");
+        let resolved = lazy.resolve_ids_in(p, cx);
+        assert!(!resolved.is_empty());
+        assert_eq!(lazy.count(), resolved.len());
+    });
+}
+
+#[gpui::test]
+fn offscreen_jump_and_typing_does_not_build_pos_index(cx: &mut TestAppContext) {
+    let mut tree = Tree::new();
+    let mut ids = Vec::with_capacity(5000);
+    for i in 0..5000 {
+        ids.push(tree.create_at(ROOT, i, &format!("Row {i}")));
+    }
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    cx.run_until_parked();
+
+    // Scroll far down (row 4000), then start editing and type on row 1 without triggering PosIndex build.
+    page.update(cx, |p, _| {
+        p.list.scroll_to(gpui::ListOffset { item_ix: 4000 + super::HEAD, offset_in_item: gpui::px(0.) });
+        p.sync_scroll_top_row();
+    });
+    cx.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.start_edit(Target::Text(ids[1]), 0, window, cx);
+            p.replace_edit_text(0..0, "x", false, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    page.read_with(cx, |p, _| {
+        assert!(!p.display_pos.is_ready(), "single off-screen edit must not allocate full 250k PosIndex");
     });
 }

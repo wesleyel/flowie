@@ -280,7 +280,7 @@ impl NodePage {
         self.session.update(cx, |s, _| s.set_editing_node(id));
         if reveal {
             if let Some(id) = id {
-                self.reveal(id);
+                self.reveal_in(id, cx);
             }
         }
         cx.notify();

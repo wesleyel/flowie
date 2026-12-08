@@ -36,9 +36,60 @@ impl MoveTarget {
 pub struct DragNode {
     pub session: gpui::EntityId,
     pub id: NodeId,
-    pub ids: Vec<NodeId>,
-    pub label: String,
-    pub count: usize,
+    pub selected: bool,
+    ids: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<[NodeId]>>>,
+    label: std::sync::Arc<std::sync::OnceLock<gpui::SharedString>>,
+}
+
+impl DragNode {
+    /// Construct a lightweight O(1) drag payload whose `ids` and preview `label` are resolved
+    /// lazily when a drag actually starts (or on first drag-move/drop).
+    pub fn lazy(session: gpui::EntityId, id: NodeId, selected: bool) -> Self {
+        Self {
+            session,
+            id,
+            selected,
+            ids: std::sync::Arc::new(std::sync::OnceLock::new()),
+            label: std::sync::Arc::new(std::sync::OnceLock::new()),
+        }
+    }
+
+    /// Construct a pre-resolved drag payload (used by direct callers and tests).
+    pub fn eager(session: gpui::EntityId, id: NodeId, ids: Vec<NodeId>, label: impl Into<gpui::SharedString>) -> Self {
+        let ids_cell = std::sync::OnceLock::new();
+        let _ = ids_cell.set(std::sync::Arc::from(ids));
+        let label_cell = std::sync::OnceLock::new();
+        let _ = label_cell.set(label.into());
+        Self { session, id, selected: false, ids: std::sync::Arc::new(ids_cell), label: std::sync::Arc::new(label_cell) }
+    }
+
+    pub fn ids(&self) -> &[NodeId] {
+        self.ids.get().map_or(&[], |ids| ids.as_ref())
+    }
+
+    pub fn count(&self) -> usize {
+        self.ids().len()
+    }
+
+    pub fn resolve_ids_in(&self, page: &NodePage, cx: &gpui::App) -> std::sync::Arc<[NodeId]> {
+        std::sync::Arc::clone(self.ids.get_or_init(|| {
+            if self.selected {
+                page.block_roots_arc(cx).filter(|r| !r.is_empty()).unwrap_or_else(|| std::sync::Arc::from([self.id]))
+            } else {
+                std::sync::Arc::from([self.id])
+            }
+        }))
+    }
+
+    pub fn resolve_label_in(&self, page: &NodePage, cx: &gpui::App) -> gpui::SharedString {
+        self.label
+            .get_or_init(|| {
+                let s = page.session.read(cx);
+                let text = s.ws.tree.get(self.id).map(|_| s.ws.tree.content(self.id).text.as_str()).unwrap_or("");
+                flowie_core::markup::plain_text(text).chars().take(60).collect::<String>().into()
+            })
+            .clone()
+    }
 }
 
 const EDGE_SCROLL_ZONE: f32 = 40.0;
@@ -50,7 +101,7 @@ const EDGE_DROP_SNAP_BAND: f32 = 20.0;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveDragState {
-    pub(crate) dragged: Vec<NodeId>,
+    pub(crate) dragged: std::sync::Arc<[NodeId]>,
     pub(crate) last_pos: gpui::Point<Pixels>,
     pub(crate) last_key: Option<(NodeId, u64, usize, bool, u16)>,
     pub(crate) last_scroll_tick: Option<std::time::Instant>,
@@ -458,6 +509,10 @@ impl NodePage {
         cx.emit(PageEvent::Toast(t!("toast.duplicated", count = copies.len())));
     }
 
+    pub(super) fn make_lazy_drag_node(&self, id: NodeId, selected: bool) -> DragNode {
+        DragNode::lazy(self.session.entity_id(), id, selected)
+    }
+
     pub fn make_drag_node(&self, id: NodeId, label: String, cx: &gpui::App) -> DragNode {
         self.make_drag_node_with_selected(id, self.is_block_selected(id), label, cx)
     }
@@ -474,8 +529,7 @@ impl NodePage {
         } else {
             vec![id]
         };
-        let count = ids.len();
-        DragNode { session, id, ids, label, count }
+        DragNode::eager(session, id, ids, label)
     }
 
     pub(crate) fn clear_active_drag_state(&mut self, cx: &mut Context<Self>) {
@@ -556,7 +610,17 @@ impl NodePage {
             self.clear_active_drag_state(cx);
             return;
         }
-        self.update_drop_at_point(pos, &drag.ids, cx);
+        let ids = drag.resolve_ids_in(self, cx);
+        self.update_drop_at_point(pos, &ids, cx);
+    }
+
+    pub fn perform_drop_drag(&mut self, drag: &DragNode, cx: &mut Context<Self>) {
+        if drag.session != self.session.entity_id() {
+            self.clear_active_drag_state(cx);
+            return;
+        }
+        let ids = drag.resolve_ids_in(self, cx);
+        self.perform_drop_nodes(Some(drag.session), &ids, cx);
     }
 
     pub fn update_drop_at_point(&mut self, pos: gpui::Point<Pixels>, dragged: &[NodeId], cx: &mut Context<Self>) {
@@ -576,7 +640,7 @@ impl NodePage {
         let view = self.list.viewport_bounds();
         let active_drag = cx.has_active_drag();
         let state = self.drag_state.get_or_insert_with(|| ActiveDragState {
-            dragged: dragged.to_vec(),
+            dragged: std::sync::Arc::from(dragged),
             last_pos: pos,
             last_key: None,
             last_scroll_tick: None,
@@ -584,8 +648,8 @@ impl NodePage {
             saw_active_drag: active_drag,
         });
         state.saw_active_drag |= active_drag;
-        if state.dragged != dragged {
-            state.dragged = dragged.to_vec();
+        if &*state.dragged != dragged {
+            state.dragged = std::sync::Arc::from(dragged);
             state.last_key = None;
             state.scroll_blocked = false;
         }

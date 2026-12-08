@@ -4,7 +4,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 
 use flowie_core::search::{OutlineCursor, Query, SearchScratch};
-use flowie_core::tree::{now_millis, Change, Edit as TreeEdit, Field, Tree};
+use flowie_core::tree::{now_millis, Change, Edit as TreeEdit, Field, Tree, Value};
 use flowie_core::{merge_leaving, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Row, SearchRole, ROOT};
 use gpui::{px, App};
 
@@ -420,6 +420,223 @@ pub(super) fn find_live_row_in_search(rows: &[Row], tree: &Tree, zoom: NodeId, i
     None
 }
 
+#[inline]
+fn old_parent_of(tree: &Tree, id: NodeId, old_positions: &NodeIdMap<(NodeId, String)>) -> Option<NodeId> {
+    if let Some(&(p, _)) = old_positions.get(&id) {
+        return Some(p);
+    }
+    tree.record(id).map(|n| n.parent)
+}
+
+#[inline]
+fn old_rank_of<'a>(tree: &'a Tree, id: NodeId, old_positions: &'a NodeIdMap<(NodeId, String)>) -> Option<&'a str> {
+    if let Some((_, r)) = old_positions.get(&id) {
+        return Some(r.as_str());
+    }
+    tree.record(id).map(|n| n.rank.as_str())
+}
+
+#[inline]
+fn old_child_at_depth(tree: &Tree, row: Row, target_depth: usize, old_positions: &NodeIdMap<(NodeId, String)>) -> Option<NodeId> {
+    let mut cur = row.id;
+    for _ in target_depth..(row.depth as usize) {
+        if cur == ROOT || cur.is_virtual() {
+            return None;
+        }
+        cur = old_parent_of(tree, cur, old_positions)?;
+    }
+    Some(cur)
+}
+
+fn old_ancestor_chain_below(
+    tree: &Tree,
+    zoom: NodeId,
+    id: NodeId,
+    old_positions: &NodeIdMap<(NodeId, String)>,
+) -> Result<Option<Vec<NodeId>>, ()> {
+    if id.is_virtual() || zoom.is_virtual() || id == zoom {
+        return Ok(None);
+    }
+    let mut chain = Vec::new();
+    let mut cur = id;
+    while cur != zoom {
+        if cur == ROOT || cur.is_virtual() {
+            return Ok(None);
+        }
+        if chain.len() > 128 {
+            return Err(());
+        }
+        chain.push(cur);
+        let Some(p) = old_parent_of(tree, cur, old_positions) else {
+            return Err(());
+        };
+        cur = p;
+    }
+    chain.reverse();
+    Ok(Some(chain))
+}
+
+fn find_live_row_by_old_pos(
+    rows: &[Row],
+    tree: &Tree,
+    zoom: NodeId,
+    id: NodeId,
+    old_positions: &NodeIdMap<(NodeId, String)>,
+) -> Result<Option<usize>, ()> {
+    let Some(chain) = old_ancestor_chain_below(tree, zoom, id, old_positions)? else {
+        return Ok(None);
+    };
+    let mut range = 0..rows.len();
+    for (lvl, &curr) in chain.iter().enumerate() {
+        let Some(curr_rank) = old_rank_of(tree, curr, old_positions) else {
+            return Err(());
+        };
+        let key = (curr_rank, curr);
+        let mut bail = false;
+        let pos = range.start
+            + rows[range.clone()].partition_point(|&r| {
+                let Some(c) = old_child_at_depth(tree, r, lvl, old_positions) else {
+                    bail = true;
+                    return false;
+                };
+                let Some(rk) = old_rank_of(tree, c, old_positions) else {
+                    bail = true;
+                    return false;
+                };
+                (rk, c) < key
+            });
+        if bail {
+            return Err(());
+        }
+        if pos >= range.end || rows[pos].id != curr {
+            return Ok(None);
+        }
+        if lvl + 1 == chain.len() {
+            return Ok(Some(pos));
+        }
+        let end = pos
+            + 1
+            + rows[pos + 1..range.end].partition_point(|&r| {
+                let Some(c) = old_child_at_depth(tree, r, lvl, old_positions) else {
+                    bail = true;
+                    return false;
+                };
+                c == curr
+            });
+        if bail {
+            return Err(());
+        }
+        range = (pos + 1)..end;
+    }
+    Ok(None)
+}
+
+fn visible_chain_under_zoom(tree: &Tree, zoom: NodeId, id: NodeId, hide_completed: bool) -> Option<Vec<NodeId>> {
+    if id == zoom || id.is_virtual() || zoom.is_virtual() || !tree.contains(id) {
+        return None;
+    }
+    let node = tree.node(id);
+    if node.mirror != ROOT || (hide_completed && node.completed) {
+        return None;
+    }
+    let mut chain = vec![id];
+    let mut cur = node.parent;
+    while cur != zoom {
+        if cur == ROOT || cur.is_virtual() || !tree.contains(cur) {
+            return None;
+        }
+        let anc = tree.node(cur);
+        if anc.mirror != ROOT || anc.collapsed || (hide_completed && anc.completed) {
+            return None;
+        }
+        chain.push(cur);
+        cur = anc.parent;
+    }
+    chain.reverse();
+    Some(chain)
+}
+
+fn collect_visible_children_capped(tree: &Tree, parent: NodeId, start_depth: u16, hide_completed: bool, limit: usize) -> Option<Vec<Row>> {
+    let kids = tree.children(parent);
+    if kids.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::with_capacity(kids.len().min(limit));
+    let mut stack: Vec<(NodeId, u16)> = Vec::with_capacity(kids.len() + 16);
+    for &c in kids.iter().rev() {
+        stack.push((c, start_depth));
+    }
+    while let Some((nid, depth)) = stack.pop() {
+        let node = tree.node(nid);
+        if node.mirror != ROOT {
+            return None;
+        }
+        if hide_completed && node.completed {
+            continue;
+        }
+        if out.len() >= limit {
+            return None;
+        }
+        out.push(Row { id: nid, depth, role: SearchRole::None });
+        if node.collapsed {
+            continue;
+        }
+        let child_list = tree.children(nid);
+        if !child_list.is_empty() {
+            let next_d = depth.checked_add(1)?;
+            for &c in child_list.iter().rev() {
+                stack.push((c, next_d));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Binary-search insertion point for `chain` inside `rows` while conceptually ignoring `excluded`.
+fn find_insert_pos_excluding(rows: &[Row], excluded: &Range<usize>, tree: &Tree, chain: &[NodeId]) -> Option<usize> {
+    let virt_len = rows.len() - excluded.len();
+    let phys = |v: usize| if v < excluded.start { v } else { v + excluded.len() };
+    let mut lo = 0usize;
+    let mut hi = virt_len;
+    let last = chain.len().checked_sub(1)?;
+    for (lvl, &curr) in chain.iter().enumerate() {
+        let key = (tree.node(curr).rank.as_str(), curr);
+        let mut l = lo;
+        let mut r = hi;
+        while l < r {
+            let mid = l + (r - l) / 2;
+            let row = rows[phys(mid)];
+            let c = child_at_depth(tree, row, lvl);
+            if (tree.node(c).rank.as_str(), c) < key {
+                l = mid + 1;
+            } else {
+                r = mid;
+            }
+        }
+        let pos = l;
+        if lvl < last {
+            if pos >= hi || rows[phys(pos)].id != curr {
+                return None;
+            }
+            let mut el = pos + 1;
+            let mut er = hi;
+            while el < er {
+                let mid = el + (er - el) / 2;
+                if child_at_depth(tree, rows[phys(mid)], lvl) == curr {
+                    el = mid + 1;
+                } else {
+                    er = mid;
+                }
+            }
+            lo = pos + 1;
+            hi = el;
+        } else {
+            return Some(pos);
+        }
+    }
+    None
+}
+
 fn build_row_index_map(rows: &[Row]) -> NodeIdMap<usize> {
     let mut map = NodeIdMap::with_capacity_and_hasher(rows.len(), Default::default());
     for (ix, r) in rows.iter().enumerate() {
@@ -794,6 +1011,371 @@ impl NodePage {
         true
     }
 
+    /// Incrementally splice `self.rows` and `self.display` for local structural or fold edits in
+    /// unfiltered, mirror-free outlines, avoiding O(N) `flatten_mapped` + `changed_ranges`.
+    pub(super) fn try_incremental_outline_refresh(&mut self, changes: &[Change], animate: bool, cx: &mut App) -> bool {
+        if !self.query.is_empty()
+            || self.search_task.is_some()
+            || !self.virtual_rows.is_empty()
+            || self.zoom.is_virtual()
+            || self.rows_had_uncommitted_journal
+        {
+            return false;
+        }
+        if changes.is_empty() {
+            return true;
+        }
+        if changes.len() > 32 {
+            return false;
+        }
+
+        enum Plan {
+            NoOp,
+            LocalSplice { row_removed: Range<usize>, new_rows: Vec<Row> },
+            MultiStage { remove_spans: Vec<Range<usize>>, insertions: Vec<(Vec<NodeId>, Vec<Row>)> },
+        }
+
+        let plan_opt: Option<(Plan, Vec<flowie_core::Node>)> = {
+            let s = self.session.read(cx);
+            let tree = &s.ws.tree;
+            let hide_completed = s.hide_completed;
+            if !tree.contains(self.zoom) || tree.node(self.zoom).mirror != ROOT || tree.has_mirrors() {
+                return false;
+            }
+
+            let mut old_positions: NodeIdMap<(NodeId, String)> = NodeIdMap::default();
+            let mut created_in_tx: NodeIdSet = NodeIdSet::default();
+            let mut fold_ids: Vec<NodeId> = Vec::new();
+            let mut structural_ids: Vec<NodeId> = Vec::new();
+            let mut removed_ghosts: Vec<flowie_core::Node> = Vec::new();
+
+            for c in changes {
+                if c.id.is_virtual() || c.id == self.zoom {
+                    return false;
+                }
+                match &c.edit {
+                    TreeEdit::Fold { .. } => {
+                        if tree.record(c.id).is_some_and(|n| n.mirror != ROOT) {
+                            return false;
+                        }
+                        if !fold_ids.contains(&c.id) {
+                            fold_ids.push(c.id);
+                        }
+                    }
+                    TreeEdit::Create { .. } => {
+                        if tree.record(c.id).is_some_and(|n| n.mirror != ROOT) {
+                            return false;
+                        }
+                        created_in_tx.insert(c.id);
+                        if !structural_ids.contains(&c.id) {
+                            structural_ids.push(c.id);
+                        }
+                    }
+                    TreeEdit::Remove(old_node) => {
+                        if old_node.mirror != ROOT {
+                            return false;
+                        }
+                        if !created_in_tx.contains(&c.id) {
+                            old_positions.entry(c.id).or_insert_with(|| (old_node.parent, old_node.rank.clone()));
+                        }
+                        if animate && !tree.contains(c.id) {
+                            removed_ghosts.push((**old_node).clone());
+                        }
+                        if !structural_ids.contains(&c.id) {
+                            structural_ids.push(c.id);
+                        }
+                    }
+                    TreeEdit::Set(patch) => {
+                        let field = patch.after.field();
+                        if matches!(field, Field::Mirror) || tree.record(c.id).is_some_and(|n| n.mirror != ROOT) {
+                            return false;
+                        }
+                        match field {
+                            Field::Position => {
+                                if !created_in_tx.contains(&c.id) {
+                                    if let Value::Position { parent, rank } = &patch.before {
+                                        old_positions.entry(c.id).or_insert_with(|| (*parent, rank.clone()));
+                                    } else {
+                                        return false;
+                                    }
+                                }
+                                if !structural_ids.contains(&c.id) {
+                                    structural_ids.push(c.id);
+                                }
+                            }
+                            Field::Deleted => {
+                                if !structural_ids.contains(&c.id) {
+                                    structural_ids.push(c.id);
+                                }
+                            }
+                            Field::Completed if hide_completed => {
+                                if !structural_ids.contains(&c.id) {
+                                    structural_ids.push(c.id);
+                                }
+                            }
+                            Field::Collapsed => {
+                                if !fold_ids.contains(&c.id) {
+                                    fold_ids.push(c.id);
+                                }
+                            }
+                            Field::Text | Field::Note | Field::Kind | Field::Image | Field::Modified | Field::Completed => {}
+                            Field::Mirror => return false,
+                        }
+                    }
+                }
+            }
+
+            // Pure content-only transaction (kind/color/checkbox when !hide_completed): zero row topology changes.
+            if structural_ids.is_empty() && fold_ids.is_empty() {
+                Some((Plan::NoOp, removed_ghosts))
+            } else if structural_ids.is_empty() && fold_ids.len() == 1 {
+                // Single-branch fold / unfold fast path.
+                let id = fold_ids[0];
+                if let Some(row_ix) = self.resolve_row_index_in(id, tree) {
+                    if !tree.contains(id) {
+                        return false;
+                    }
+                    let collapsed = tree.node(id).collapsed;
+                    let base_depth = self.rows[row_ix].depth;
+                    if collapsed {
+                        let row_end = row_ix + 1 + self.rows[row_ix + 1..].iter().take_while(|r| r.depth > base_depth).count();
+                        let count = row_end - (row_ix + 1);
+                        if count == 0 {
+                            Some((Plan::NoOp, removed_ghosts))
+                        } else if count > LAZY_DISPLAY_POS_THRESHOLD {
+                            None
+                        } else {
+                            Some((Plan::LocalSplice { row_removed: (row_ix + 1)..row_end, new_rows: Vec::new() }, removed_ghosts))
+                        }
+                    } else {
+                        if self.rows.get(row_ix + 1).is_some_and(|r| r.depth > base_depth) {
+                            return false;
+                        }
+                        let Some(next_d) = base_depth.checked_add(1) else {
+                            return false;
+                        };
+                        let Some(sub_rows) = collect_visible_children_capped(tree, id, next_d, hide_completed, LAZY_DISPLAY_POS_THRESHOLD)
+                        else {
+                            return false;
+                        };
+                        if sub_rows.is_empty() {
+                            Some((Plan::NoOp, removed_ghosts))
+                        } else {
+                            Some((Plan::LocalSplice { row_removed: (row_ix + 1)..(row_ix + 1), new_rows: sub_rows }, removed_ghosts))
+                        }
+                    }
+                } else {
+                    // Folded node is not visible in the current zoom/collapsed view.
+                    Some((Plan::NoOp, removed_ghosts))
+                }
+            } else {
+                // General local structural edit (create, delete/trash, move_up/down, indent/outdent, drop, structural undo).
+                let mut affected = structural_ids;
+                for id in fold_ids {
+                    if !affected.contains(&id) {
+                        affected.push(id);
+                    }
+                }
+
+                // Phase 1: locate pre-transaction row spans to remove without mutating `self.rows`.
+                let mut remove_spans: Vec<Range<usize>> = Vec::new();
+                for &id in &affected {
+                    if created_in_tx.contains(&id) {
+                        // A truly new node cannot already exist in `self.rows`; bail if the journal
+                        // included pre-existing entries already reflected in `self.rows`.
+                        if self.resolve_row_index_in(id, tree).is_some() {
+                            return false;
+                        }
+                        continue;
+                    }
+                    let old_ix = if let Some(d_ix) = self.display_pos.fast_window_lookup(&self.display, id) {
+                        Some(d_ix - self.leaving_indices.partition_point(|&l| l < d_ix))
+                    } else if self.display_pos.is_ready() {
+                        None
+                    } else {
+                        match find_live_row_by_old_pos(&self.rows, tree, self.zoom, id, &old_positions) {
+                            Ok(ix) => ix,
+                            Err(()) => return false,
+                        }
+                    };
+                    let Some(ix) = old_ix else { continue };
+                    let base_depth = self.rows[ix].depth;
+                    let end = ix + 1 + self.rows[ix + 1..].iter().take_while(|r| r.depth > base_depth).count();
+                    if end - ix > LAZY_DISPLAY_POS_THRESHOLD {
+                        return false;
+                    }
+                    remove_spans.push(ix..end);
+                }
+                remove_spans.sort_unstable_by_key(|r| (r.start, r.end));
+                let mut merged_removes: Vec<Range<usize>> = Vec::with_capacity(remove_spans.len());
+                let mut total_removed = 0usize;
+                for r in remove_spans {
+                    if let Some(last) = merged_removes.last_mut() {
+                        if r.start <= last.end {
+                            if r.end > last.end {
+                                total_removed += r.end - last.end;
+                                last.end = r.end;
+                            }
+                            continue;
+                        }
+                    }
+                    total_removed += r.len();
+                    merged_removes.push(r);
+                }
+                if total_removed > LAZY_DISPLAY_POS_THRESHOLD {
+                    return false;
+                }
+
+                // Phase 2: collect post-transaction visible subtrees to insert.
+                let mut live_candidates: Vec<(Vec<NodeId>, NodeId)> = Vec::new();
+                for &id in &affected {
+                    if let Some(chain) = visible_chain_under_zoom(tree, self.zoom, id, hide_completed) {
+                        live_candidates.push((chain, id));
+                    }
+                }
+                // Drop descendants whose strict ancestor is also in `live_candidates`.
+                let live_set: NodeIdSet = live_candidates.iter().map(|(_, id)| *id).collect();
+                live_candidates.retain(|(chain, _)| !chain[..chain.len() - 1].iter().any(|anc| live_set.contains(anc)));
+                live_candidates.sort_by(|(ca, _), (cb, _)| {
+                    for (&a, &b) in ca.iter().zip(cb.iter()) {
+                        if a != b {
+                            return (tree.node(a).rank.as_str(), a).cmp(&(tree.node(b).rank.as_str(), b));
+                        }
+                    }
+                    ca.len().cmp(&cb.len())
+                });
+
+                let mut insertions: Vec<(Vec<NodeId>, Vec<Row>)> = Vec::with_capacity(live_candidates.len());
+                let mut total_inserted = 0usize;
+                for (chain, root_id) in live_candidates {
+                    let Ok(depth) = u16::try_from(chain.len() - 1) else {
+                        return false;
+                    };
+                    let mut sub_rows = vec![Row { id: root_id, depth, role: SearchRole::None }];
+                    if !tree.node(root_id).collapsed {
+                        let Some(next_d) = depth.checked_add(1) else {
+                            return false;
+                        };
+                        let budget = LAZY_DISPLAY_POS_THRESHOLD.saturating_sub(total_inserted + 1);
+                        let Some(kids) = collect_visible_children_capped(tree, root_id, next_d, hide_completed, budget) else {
+                            return false;
+                        };
+                        sub_rows.extend(kids);
+                    }
+                    total_inserted += sub_rows.len();
+                    if total_inserted > LAZY_DISPLAY_POS_THRESHOLD {
+                        return false;
+                    }
+                    insertions.push((chain, sub_rows));
+                }
+
+                // Phase 3: build splice plan.
+                if merged_removes.is_empty() && insertions.is_empty() {
+                    Some((Plan::NoOp, removed_ghosts))
+                } else if merged_removes.len() == 1 && insertions.is_empty() {
+                    Some((Plan::LocalSplice { row_removed: merged_removes.pop().unwrap(), new_rows: Vec::new() }, removed_ghosts))
+                } else if merged_removes.is_empty() && insertions.len() == 1 {
+                    let (chain, sub_rows) = insertions.pop().unwrap();
+                    let Some(pos) = find_insert_pos_excluding(&self.rows, &(0..0), tree, &chain) else {
+                        return false;
+                    };
+                    Some((Plan::LocalSplice { row_removed: pos..pos, new_rows: sub_rows }, removed_ghosts))
+                } else if merged_removes.len() == 1 && insertions.len() == 1 {
+                    let rem_r = merged_removes.pop().unwrap();
+                    let (chain, sub_rows) = insertions.pop().unwrap();
+                    let Some(ins_v) = find_insert_pos_excluding(&self.rows, &rem_r, tree, &chain) else {
+                        return false;
+                    };
+                    let orig_ins = if ins_v <= rem_r.start { ins_v } else { ins_v + rem_r.len() };
+                    let env_lo = rem_r.start.min(orig_ins);
+                    let env_hi = rem_r.end.max(orig_ins);
+                    if env_hi - env_lo <= 256 {
+                        let kept_len = (env_hi - env_lo) - rem_r.len();
+                        let mut env_rows = Vec::with_capacity(kept_len + sub_rows.len());
+                        let split_v = ins_v - env_lo;
+                        let mut emitted = 0usize;
+                        for (ix, &row) in self.rows[env_lo..env_hi].iter().enumerate() {
+                            let phys_ix = env_lo + ix;
+                            if phys_ix >= rem_r.start && phys_ix < rem_r.end {
+                                continue;
+                            }
+                            if emitted == split_v {
+                                env_rows.extend_from_slice(&sub_rows);
+                            }
+                            env_rows.push(row);
+                            emitted += 1;
+                        }
+                        if emitted == split_v {
+                            env_rows.extend_from_slice(&sub_rows);
+                        }
+                        Some((Plan::LocalSplice { row_removed: env_lo..env_hi, new_rows: env_rows }, removed_ghosts))
+                    } else {
+                        Some((Plan::MultiStage { remove_spans: vec![rem_r], insertions: vec![(chain, sub_rows)] }, removed_ghosts))
+                    }
+                } else {
+                    Some((Plan::MultiStage { remove_spans: merged_removes, insertions }, removed_ghosts))
+                }
+            }
+        };
+
+        let Some((plan, removed_ghosts)) = plan_opt else {
+            return false;
+        };
+        for ghost in removed_ghosts {
+            self.ghosts.insert(ghost.id, ghost);
+        }
+
+        match plan {
+            Plan::NoOp => {
+                let display = std::mem::take(&mut self.display);
+                self.splice_height_estimates(&display, 0..0, 0..0, cx);
+                self.display = display;
+            }
+            Plan::LocalSplice { row_removed, new_rows } => {
+                self.apply_local_row_splice(row_removed, new_rows, animate, cx);
+            }
+            Plan::MultiStage { remove_spans, insertions } => {
+                let rem_animate = animate && insertions.is_empty();
+                for span in remove_spans.into_iter().rev() {
+                    self.apply_local_row_splice(span, Vec::new(), rem_animate, cx);
+                }
+                for (chain, sub_rows) in insertions {
+                    let pos = {
+                        let tree = &self.session.read(cx).ws.tree;
+                        find_insert_pos_excluding(&self.rows, &(0..0), tree, &chain)
+                    };
+                    let Some(pos) = pos else {
+                        self.refresh(animate, cx);
+                        return true;
+                    };
+                    self.apply_local_row_splice(pos..pos, sub_rows, animate, cx);
+                }
+            }
+        }
+        true
+    }
+
+    fn apply_local_row_splice(&mut self, row_removed: Range<usize>, new_rows: Vec<Row>, animate: bool, cx: &App) {
+        let old_display = std::mem::take(&mut self.display);
+        let d_start = if row_removed.start == 0 { 0 } else { self.row_to_display_index(row_removed.start - 1) + 1 };
+        let d_end = if row_removed.end < self.rows.len() { self.row_to_display_index(row_removed.end) } else { old_display.len() };
+        let removed = d_start..d_end;
+        let replacement = if animate && removed.len().max(new_rows.len()) <= MAX_ANIMATED_ROWS {
+            self.animate_splice(&old_display[removed.clone()], &new_rows, cx)
+        } else {
+            new_rows.iter().map(|&row| DisplayRow { row, leaving: false }).collect()
+        };
+        self.rows.splice(row_removed, new_rows);
+        self.rows_gen = self.rows_gen.wrapping_add(1);
+        self.install_splice(old_display, removed, replacement, false, cx);
+        if let Some(b) = self.block {
+            let tree = &self.session.read(cx).ws.tree;
+            if self.resolve_row_index_in(b.anchor, tree).is_none() || self.resolve_row_index_in(b.head, tree).is_none() {
+                self.block = None;
+            }
+        }
+    }
+
     pub(super) fn apply_rows(&mut self, new_rows: Vec<Row>, animate: bool, reset_list: bool, cx: &App) {
         // Unchanged rows on either side need no animation or hash table updates.
         let old_display = std::mem::take(&mut self.display);
@@ -806,6 +1388,7 @@ impl NodePage {
         };
         self.rows = new_rows;
         self.rows_gen = self.rows_gen.wrapping_add(1);
+        self.rows_had_uncommitted_journal = !self.session.read(cx).ws.tree.journal().is_empty();
         self.install_splice(old_display, removed, replacement, reset_list, cx);
         if let Some(b) = self.block {
             let tree = &self.session.read(cx).ws.tree;
@@ -852,11 +1435,37 @@ impl NodePage {
         // ID and each projected child is keyed by its occurrence. Only track exceptional rows.
         // Drop leave tweens for rows a reset or a bulk edit removes before their animation ends.
         let has_leaving_in_replacement = replacement.iter().any(|d| d.leaving);
-        for &ix in &self.leaving_indices {
-            let id = display[ix].row.id;
-            if !has_leaving_in_replacement || !replacement.iter().any(|d| d.leaving && d.row.id == id) {
-                self.anims.clear_leave(id);
+        let delta = replacement.len() as isize - removed.len() as isize;
+        let mut next_leaving =
+            Vec::with_capacity(self.leaving_indices.len() + if has_leaving_in_replacement { replacement.len() } else { 0 });
+        let mut repl_inserted = false;
+        let push_repl = |out: &mut Vec<usize>| {
+            if has_leaving_in_replacement {
+                for (d, i) in replacement.iter().zip(inserted.clone()) {
+                    if d.leaving {
+                        out.push(i);
+                    }
+                }
             }
+        };
+        for &ix in &self.leaving_indices {
+            if ix < removed.start {
+                next_leaving.push(ix);
+            } else if ix < removed.end {
+                let id = display[ix].row.id;
+                if !has_leaving_in_replacement || !replacement.iter().any(|d| d.leaving && d.row.id == id) {
+                    self.anims.clear_leave(id);
+                }
+            } else {
+                if !repl_inserted {
+                    push_repl(&mut next_leaving);
+                    repl_inserted = true;
+                }
+                next_leaving.push(ix.checked_add_signed(delta).expect("leaving index underflow"));
+            }
+        }
+        if !repl_inserted {
+            push_repl(&mut next_leaving);
         }
         if !self.virtual_rows.is_empty() {
             if removed.len() == display.len() {
@@ -869,22 +1478,19 @@ impl NodePage {
             }
         }
         self.virtual_rows.extend(replacement.iter().filter(|d| !d.leaving && d.row.id.is_virtual()).map(|d| d.row.id));
-        // changed_ranges only retains live rows in the prefix and suffix. tick can remove
-        // several finished leave animations while retaining unfinished ones inside its splice.
-        self.leaving_indices = if has_leaving_in_replacement {
-            replacement.iter().zip(inserted.clone()).filter(|(d, _)| d.leaving).map(|(_, i)| i).collect()
-        } else {
-            Vec::new()
-        };
+        self.leaving_indices = next_leaving;
         let changed = !removed.is_empty() || !inserted.is_empty();
         let anchor = if changed && !reset_list { self.splice_anchor(&display, &removed, &replacement, new_len) } else { None };
         let old_len = display.len();
         if removed == (0..old_len) {
             display = replacement;
-        } else {
+        } else if changed {
             display.splice(removed.clone(), replacement);
         }
-        if reset_list || self.list.item_count() != old_len + HEAD + 1 || inserted.len() > BULK_ROWS {
+        let skip_reset = reset_list && !changed && self.list.item_count() == old_len + HEAD + 1;
+        if skip_reset {
+            self.list.scroll_to(gpui::ListOffset::default());
+        } else if reset_list || self.list.item_count() != old_len + HEAD + 1 || inserted.len() > BULK_ROWS {
             self.list.reset_with_uniform_height(new_len + HEAD + 1, self.row_height_hint(&display, cx));
         } else if changed {
             self.list.splice(removed.start + HEAD..removed.end + HEAD, inserted.len());
@@ -892,7 +1498,7 @@ impl NodePage {
         if let Some(anchor) = anchor {
             self.list.scroll_to(anchor);
         }
-        if reset_list {
+        if reset_list && !skip_reset {
             self.heights.invalidate();
         } else {
             self.splice_height_estimates(&display, removed, inserted, cx);
@@ -998,25 +1604,58 @@ impl NodePage {
 
     pub fn tick(&mut self, cx: &App) {
         if self.leaving_indices.iter().any(|&ix| self.anims.is_leaving_done(self.display[ix].row.id)) {
-            let display = std::mem::take(&mut self.display);
-            let range = self.leaving_indices[0]..self.leaving_indices.last().copied().unwrap() + 1;
-            let tree = &self.session.read(cx).ws.tree;
-            let new = display[range.clone()]
-                .iter()
-                .copied()
-                .filter(|d| {
-                    if !d.leaving || !self.anims.is_leaving_done(d.row.id) {
-                        return true;
+            let first = self.leaving_indices[0];
+            let last = self.leaving_indices.last().copied().unwrap();
+            if last - first <= 256 {
+                let display = std::mem::take(&mut self.display);
+                let range = first..last + 1;
+                let tree = &self.session.read(cx).ws.tree;
+                let new = display[range.clone()]
+                    .iter()
+                    .copied()
+                    .filter(|d| {
+                        if !d.leaving || !self.anims.is_leaving_done(d.row.id) {
+                            return true;
+                        }
+                        self.anims.clear_leave(d.row.id);
+                        let real = tree.resolve(d.row.id);
+                        if !tree.contains(real) {
+                            self.ghosts.remove(&real);
+                        }
+                        false
+                    })
+                    .collect();
+                self.install_splice(display, range, new, false, cx);
+            } else {
+                // Distant leaving rows (e.g. consecutive deletes in different regions): remove
+                // finished runs from right to left so each splice stays O(1) without spanning the gap.
+                let mut finished_runs: Vec<Range<usize>> = Vec::new();
+                for &ix in &self.leaving_indices {
+                    if self.anims.is_leaving_done(self.display[ix].row.id) {
+                        if let Some(last_run) = finished_runs.last_mut() {
+                            if ix == last_run.end {
+                                last_run.end = ix + 1;
+                                continue;
+                            }
+                        }
+                        finished_runs.push(ix..ix + 1);
                     }
-                    self.anims.clear_leave(d.row.id);
-                    let real = tree.resolve(d.row.id);
-                    if !tree.contains(real) {
-                        self.ghosts.remove(&real);
+                }
+                for run in finished_runs.into_iter().rev() {
+                    let display = std::mem::take(&mut self.display);
+                    {
+                        let tree = &self.session.read(cx).ws.tree;
+                        for d in &display[run.clone()] {
+                            self.anims.clear_leave(d.row.id);
+                            let real = tree.resolve(d.row.id);
+                            if !tree.contains(real) {
+                                self.ghosts.remove(&real);
+                            }
+                        }
                     }
-                    false
-                })
-                .collect();
-            self.install_splice(display, range, new, false, cx);
+                    self.install_splice(display, run, Vec::new(), false, cx);
+                }
+            }
         }
         self.anims.gc();
         if !self.ghosts.is_empty() && self.leaving_indices.is_empty() {
@@ -1065,16 +1704,31 @@ impl NodePage {
         self.list.bounds_for_item(ix).is_some_and(|b| b.top() < view.bottom() && b.bottom() > view.top())
     }
 
+    fn reveal_list_item(&self, ix: usize) {
+        let before = self.list.logical_scroll_top();
+        self.list.scroll_to_reveal_item(ix);
+        if ix > before.item_ix {
+            let after = self.list.logical_scroll_top();
+            if after.item_ix < before.item_ix || (after.item_ix == before.item_ix && after.offset_in_item < before.offset_in_item) {
+                self.list.scroll_to(before);
+            }
+        }
+        self.sync_scroll_top_row();
+    }
+
     pub(crate) fn reveal(&self, id: NodeId) {
         if let Some(ix) = self.list_item(id) {
-            let before = self.list.logical_scroll_top();
-            self.list.scroll_to_reveal_item(ix);
-            if ix > before.item_ix {
-                let after = self.list.logical_scroll_top();
-                if after.item_ix < before.item_ix || (after.item_ix == before.item_ix && after.offset_in_item < before.offset_in_item) {
-                    self.list.scroll_to(before);
-                }
-            }
+            self.reveal_list_item(ix);
+        }
+    }
+
+    pub(crate) fn reveal_in(&self, id: NodeId, cx: &App) {
+        let ix = {
+            let tree = &self.session.read(cx).ws.tree;
+            self.list_item_in(id, tree)
+        };
+        if let Some(ix) = ix {
+            self.reveal_list_item(ix);
         }
     }
 

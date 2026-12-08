@@ -36,7 +36,7 @@ pub(crate) struct TargetsKey {
 /// `NodePage::targets` for one [`TargetsKey`], plus a summary computed on first use.
 pub(crate) struct TargetsMemo {
     key: TargetsKey,
-    ids: Vec<NodeId>,
+    ids: std::sync::Arc<[NodeId]>,
     summary: std::cell::OnceCell<TargetSummary>,
 }
 
@@ -328,6 +328,31 @@ impl NodePage {
         cx.notify();
     }
 
+    pub(super) fn resolve_display_index_in(&self, id: NodeId, tree: &Tree) -> Option<usize> {
+        if let Some(d_ix) = self.display_pos.fast_window_lookup(&self.display, id) {
+            return Some(d_ix);
+        }
+        if self.display_pos.is_ready() {
+            return None;
+        }
+        let exact_tree_order = self.query.is_empty()
+            && self.virtual_rows.is_empty()
+            && !self.zoom.is_virtual()
+            && !id.is_virtual()
+            && tree.get(self.zoom).is_none_or(|n| n.mirror == ROOT);
+        if exact_tree_order {
+            return super::display::find_live_row_in_search(&self.rows, tree, self.zoom, id).map(|r_ix| self.row_to_display_index(r_ix));
+        }
+        self.display_index(id)
+    }
+
+    pub(super) fn list_item_in(&self, id: NodeId, tree: &Tree) -> Option<usize> {
+        if id == self.zoom && id != ROOT {
+            return Some(0);
+        }
+        self.resolve_display_index_in(id, tree).map(|ix| ix + super::HEAD)
+    }
+
     pub(super) fn resolve_row_index_in(&self, id: NodeId, tree: &Tree) -> Option<usize> {
         if let Some(d_ix) = self.display_pos.fast_window_lookup(&self.display, id) {
             return Some(d_ix - self.leaving_indices.partition_point(|&leaving| leaving < d_ix));
@@ -457,9 +482,13 @@ impl NodePage {
     }
 
     pub fn block_roots(&self, cx: &App) -> Option<Vec<NodeId>> {
+        self.block_roots_arc(cx).map(|ids| ids.to_vec())
+    }
+
+    pub(crate) fn block_roots_arc(&self, cx: &App) -> Option<std::sync::Arc<[NodeId]>> {
         self.block?;
         let s = self.session.read(cx);
-        Some(self.block_roots_in_tree(&s.ws.tree))
+        Some(std::sync::Arc::clone(&self.targets_memo(&s.ws.tree).ids))
     }
 
     fn block_roots_in_tree(&self, tree: &Tree) -> Vec<NodeId> {
@@ -496,7 +525,7 @@ impl NodePage {
     /// The bullets a command acts on: the selected subtree roots, else the edited bullet.
     /// Cached per state, since menus ask once per item on every sync.
     pub(crate) fn targets(&self, cx: &App) -> Vec<NodeId> {
-        self.targets_memo(&self.session.read(cx).ws.tree).ids.clone()
+        self.targets_memo(&self.session.read(cx).ws.tree).ids.to_vec()
     }
 
     /// What the color and block-type menu checks need, worked out once per state of the targets.
@@ -515,7 +544,7 @@ impl NodePage {
             editing: self.editing_node(),
         };
         if !self.targets_cache.borrow().as_ref().is_some_and(|m| m.key == key) {
-            let ids = self.targets_in_tree(tree);
+            let ids = std::sync::Arc::from(self.targets_in_tree(tree));
             *self.targets_cache.borrow_mut() = Some(TargetsMemo { key, ids, summary: Default::default() });
         }
         std::cell::Ref::map(self.targets_cache.borrow(), |m| m.as_ref().expect("filled above"))

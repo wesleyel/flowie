@@ -103,7 +103,7 @@ x 修复大型大纲 zoom-in/zoom-out 后在滚动条下方用滚轮滚动距离
 x 修复大型大纲 zoom-in 后 zoom-out 回父页面时节点概率性掉出视窗下方的问题 +nav @now @added(2026-12-06) @done(2026-12-06)
   2026-12-06 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)：当前记录首行加行内偏移，在滚入或刚越过 header 时被丢弃且 scroll_to_reveal_item 按均匀估算行高重算会把目标节点挤到视窗下方（或缩小首行偏移）；改为记录 zoom-in 节点及其距视窗顶部偏移并在 zoom-out 后恢复原位。
   2026-12-06 已确认产品规则，详见 docs/dev/outline-navigation.md。历史后退恢复每次离开时的阅读视口，光标独立保存；缩小一级要求刚退出的节点可见，尽量保持进入前的屏幕高度。
-- 超大型大纲（十万级节点）性能优化 +nav @now @added(2026-12-06)
+x 超大型大纲（十万级节点）性能优化 +nav @now @added(2026-12-06) @done(2026-12-08)
   2026-12-06 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34)。同机 Apple M4 release 基准使用 247,001 个合成中英节点，其中一个父节点有 19,000 个直属子节点。以下耗时为单次观测，后续按操作到首帧和完整结果分别追踪。
   x 让大型大纲的 Ctrl+F 和快速跳转分批搜索，输入新查询即取消旧查询 @added(2026-12-06) @done(2026-12-06)
     2026-12-06 Ctrl+F 输入处理从 193.7–246.7 ms 降至 2.7–2.9 ms，Ctrl+P 输入处理为 0.2–0.3 ms。已有输入法提交、快速改词和结果排序回归。
@@ -125,6 +125,8 @@ x 修复大型大纲 zoom-in 后 zoom-out 回父页面时节点概率性掉出�
     2026-12-08 Discussion #34 扩展基准实测：18,996 项虚拟化侧栏稳态渲染已降至 6.1 ms，但任意叶子节点打字会触发全局 content_rev 导致侧栏缓存失效并重扫 24.7 万节点。
   x 稠密化 Tree NodeStore 与稀疏化 Index::live，移除 QuickCorpus LabelTable 并跨局部结构编辑复用索引、补充搜索单调细化 @now @added(2026-12-08) @done(2026-12-08)
     2026-12-08 性能迭代 Round 2A：常驻堆减 ~100 MB、冷/热 [[ 补全与 Ctrl+P 消除 LabelTable 重建、FilterRows 批内父切片缓存
+  x 惰性化 DragNode 消除全选拖拽挂载全扫、修复打字帧 PosIndex 误建与行高精算抢占，实现局部结构编辑增量 splice 与分块 Fenwick @now @added(2026-12-08) @done(2026-12-08)
+    2026-12-08 性能迭代 Round 2B：Cmd+A 247k 行恢复亚 3ms、侧栏打字消除 21MB 建表抖动、scrollmap 分块 splice 与 NodePage 局部增量更新
 x 使用 hyperfine 对比中英文维基真实大纲的性能 +nav @now @added(2026-12-06) @done(2026-12-07)
   2026-12-06 使用 Discussion #34 的两份实际 Markdown，记录重复测量的样本与数据来源。
   2026-12-06 已先用可复现的 20231101.zh/en 公共语料（各约 100 MiB，10,661 / 12,404 篇，740,141 / 643,088 节点；非 Discussion #34 OneDrive 原件，原件链接直接获取被拒）跑完 hyperfine 20 次实测（2 次预热）：全流程中位数 zh 2.686 s / en 2.129 s；打开到首帧中位数（P95）zh 2210.41 (5179.86) ms、en 1726.53 (2301.79) ms；整页折叠 zh 94.32 (259.70) ms、en 90.13 (109.76) ms；整页展开 zh 271.08 (644.66) ms、en 229.69 (272.93) ms。此项保留待获取 OneDrive 原件后复测。

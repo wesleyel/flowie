@@ -622,7 +622,7 @@ impl NodePage {
         let searching = !self.query.is_empty();
         let can_drag = !self.reading_mode && self.query.is_empty() && self.search_task.is_none() && !leaving;
         let ancestor = role == SearchRole::Ancestor;
-        let (kind, is_mirror, completed, has_kids, collapsed, label, number, unread) = {
+        let (kind, is_mirror, completed, has_kids, collapsed, number, unread) = {
             let s = self.session.read(cx);
             let node = s.ws.tree.node(id);
             let src_id = s.ws.tree.source(id);
@@ -648,16 +648,7 @@ impl NodePage {
             } else {
                 None
             };
-            (
-                kind,
-                node.mirror != ROOT,
-                src.completed,
-                s.ws.tree.has_children(src_id),
-                node.collapsed,
-                markup::plain_text(&src.text).chars().take(60).collect::<String>(),
-                number,
-                s.unread(id).is_some(),
-            )
+            (kind, node.mirror != ROOT, src.completed, s.ws.tree.has_children(src_id), node.collapsed, number, s.unread(id).is_some())
         };
         let base = div()
             .id(("bullet", id.as_usize()))
@@ -686,8 +677,16 @@ impl NodePage {
             return if !can_drag {
                 todo.into_any_element()
             } else {
-                todo.on_drag(self.make_drag_node_with_selected(id, selected, label, cx), move |drag, _, _, cx| {
-                    cx.new(|_| DragPreview { label: drag.label.clone().into(), count: drag.count, theme })
+                let page = cx.weak_entity();
+                todo.on_drag(self.make_lazy_drag_node(id, selected), move |drag, _, _, cx| {
+                    let (label, count) = page
+                        .read_with(cx, |p, cx| {
+                            let ids = drag.resolve_ids_in(p, cx);
+                            let label = drag.resolve_label_in(p, cx);
+                            (label, ids.len())
+                        })
+                        .unwrap_or_else(|_| (SharedString::default(), 1));
+                    cx.new(|_| DragPreview { label, count, theme })
                 })
                 .into_any_element()
             };
@@ -753,8 +752,16 @@ impl NodePage {
         if !can_drag {
             dot.into_any_element()
         } else {
-            dot.on_drag(self.make_drag_node_with_selected(id, selected, label, cx), move |drag, _, _, cx| {
-                cx.new(|_| DragPreview { label: drag.label.clone().into(), count: drag.count, theme })
+            let page = cx.weak_entity();
+            dot.on_drag(self.make_lazy_drag_node(id, selected), move |drag, _, _, cx| {
+                let (label, count) = page
+                    .read_with(cx, |p, cx| {
+                        let ids = drag.resolve_ids_in(p, cx);
+                        let label = drag.resolve_label_in(p, cx);
+                        (label, ids.len())
+                    })
+                    .unwrap_or_else(|_| (SharedString::default(), 1));
+                cx.new(|_| DragPreview { label, count, theme })
             })
             .into_any_element()
         }

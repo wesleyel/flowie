@@ -75,6 +75,17 @@ fn walk(tree: &Tree, parent: NodeId, hide_completed: bool, rows: &mut Vec<Row>, 
     }
     if parent == ROOT && kids.iter().any(|&c| !tree.node_real(c).collapsed && tree.has_children_unchecked(c)) {
         rows.reserve(tree.len());
+    } else if kids.len() >= 1024 {
+        let step = (kids.len() / 64).max(1);
+        let expanded_sample =
+            kids.iter().step_by(step).take(64).filter(|&&c| !tree.node_real(c).collapsed && tree.has_children_unchecked(c)).count();
+        if expanded_sample >= 16 {
+            rows.reserve(tree.len());
+        } else if expanded_sample > 0 {
+            rows.reserve(kids.len().saturating_mul(4).min(tree.len()));
+        } else {
+            rows.reserve(kids.len());
+        }
     } else {
         rows.reserve(kids.len());
     }
@@ -171,9 +182,9 @@ impl FilterRows {
             sticky: Arc::default(),
             now: now_millis(),
             scratch: SearchScratch::default(),
-            path: Vec::new(),
+            path: Vec::with_capacity(16),
             emitted: 0,
-            rows: Vec::new(),
+            rows: Vec::with_capacity(tree.len().min(256)),
             virtuals: Vec::new(),
         }
     }
@@ -239,12 +250,14 @@ impl FilterRows {
                 self.pop_to(0);
                 return true;
             };
-            let node = tree.node(id);
-            let content = tree.content(id);
+            let node = tree.node_real(id);
             // Search ignores collapse. Mirror contents appear at their source.
-            if node.mirror != ROOT {
+            let content = if node.mirror == ROOT {
+                node
+            } else {
                 self.cursor.skip_children();
-            }
+                tree.content(id)
+            };
             self.pop_to(depth);
             let key = self.virtual_root.map_or(id, |root| virtual_id(self.path.last().map_or(root, |f| f.row.id), id));
             let is_kept = self.keep_visible.is_some_and(|kv| kv == key || kv == id)
@@ -259,7 +272,7 @@ impl FilterRows {
             let is_expanded = !self.search_expanded.is_empty()
                 && (self.search_expanded.contains(&key)
                     || self.search_expanded.contains(&id)
-                    || self.search_expanded.contains(&tree.source(id)));
+                    || (content.id != id && self.search_expanded.contains(&content.id)));
 
             let is_match = visible_by_completed && self.query.matches_with(node, self.now, &mut self.scratch);
 

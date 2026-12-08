@@ -6,9 +6,9 @@
 //! invalidate or touch this index.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use flowie_core::search::{fold_into, TextMatcher};
+use flowie_core::search::{contains_any_byte2, fold_into, is_caseless_char, TextMatcher};
 use flowie_core::{markup, Node, NodeId, NodeIdMap, NodeIdSet, Tree, ROOT};
 
 #[derive(Debug)]
@@ -144,7 +144,7 @@ impl FindIndex {
     fn insert_node_entry(&mut self, node: &Node) -> Option<NodeFindEntry> {
         let mut local_tokens: Vec<(Arc<str>, u32)> = Vec::new();
         let bytes = node.text.as_bytes();
-        if bytes.contains(&b'#') || bytes.contains(&b'@') {
+        if contains_any_byte2(bytes, b'#', b'@') {
             for run in markup::parse(&node.text) {
                 let is_mention = match run.kind {
                     markup::Kind::Tag => false,
@@ -226,6 +226,352 @@ impl FindIndex {
         fold_into(trimmed, &mut self.scratch);
         self.labels.contains_key(self.scratch.as_str())
     }
+}
+
+/// Minimum reachable node count before [`QuickFind`] builds and caches a flat sorted corpus.
+pub(super) const FLAT_CORPUS_THRESHOLD: usize = 2048;
+
+const MAX_OVERLAY_IDS: usize = 64;
+const MAX_CACHED_CORPORA: usize = 2;
+const LABEL_EMPTY: u32 = u32::MAX;
+
+/// Compact 32-byte search entry for one reachable non-mirror, non-empty bullet.
+#[derive(Clone, Copy)]
+pub(super) struct QuickEntry {
+    pub(super) base_score: i32,
+    pub(super) prefix: [u8; 4],
+    text_start: u32,
+    pub(super) text_len: u32,
+    pub(super) id: NodeId,
+}
+
+impl QuickEntry {
+    #[inline]
+    pub(super) fn text<'a>(&self, arena: &'a str) -> &'a str {
+        let start = self.text_start as usize;
+        &arena[start..start + self.text_len as usize]
+    }
+}
+
+#[inline]
+fn make_prefix(bytes: &[u8]) -> [u8; 4] {
+    let mut p = [0u8; 4];
+    let k = bytes.len().min(4);
+    p[..k].copy_from_slice(&bytes[..k]);
+    p
+}
+
+#[inline]
+pub(super) fn compute_base_score(node: &Node, depth: i64) -> i64 {
+    let mut score = node.text.len() as i64 + depth * 8 - (node.modified / 3_600_000) % 1000;
+    if !node.star.is_empty() {
+        score -= 1_000_000;
+    }
+    score
+}
+
+#[inline]
+fn fnv1a_finish(mut h: u64) -> u64 {
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    h
+}
+
+#[inline]
+fn hash_folded_bytes(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    fnv1a_finish(h)
+}
+
+#[inline]
+fn hash_plain_label(text: &str, scratch: &mut String) -> Option<u64> {
+    let plain = markup::plain_text_cow(text);
+    let trimmed = plain.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.is_ascii() {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in trimmed.as_bytes() {
+            h ^= b.to_ascii_lowercase() as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        return Some(fnv1a_finish(h));
+    }
+    if trimmed.chars().all(|c| c.is_ascii() || is_caseless_char(c)) {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in trimmed.as_bytes() {
+            let lb = if b.is_ascii_uppercase() { b + 32 } else { b };
+            h ^= lb as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        return Some(fnv1a_finish(h));
+    }
+    fold_into(trimmed, scratch);
+    Some(hash_folded_bytes(scratch.as_bytes()))
+}
+
+struct LabelTable {
+    slots: Box<[(u32, u32)]>,
+    mask: usize,
+}
+
+impl LabelTable {
+    fn build(entries: &[QuickEntry], text_arena: &str) -> Self {
+        let cap = entries.len().saturating_mul(2).max(16).next_power_of_two();
+        let mask = cap - 1;
+        let mut slots = vec![(0u32, LABEL_EMPTY); cap].into_boxed_slice();
+        let mut scratch = String::new();
+        for (idx, e) in entries.iter().enumerate() {
+            let Some(h) = hash_plain_label(e.text(text_arena), &mut scratch) else {
+                continue;
+            };
+            let tag = (h >> 32) as u32;
+            let mut slot = (h as usize) & mask;
+            while slots[slot].1 != LABEL_EMPTY {
+                slot = (slot + 1) & mask;
+            }
+            slots[slot] = (tag, idx as u32);
+        }
+        Self { slots, mask }
+    }
+}
+
+pub(super) struct BaseQuickCorpus {
+    tree_id: u64,
+    structure_rev: u64,
+    pub(super) entries: Vec<QuickEntry>,
+    pub(super) text_arena: String,
+    label_table: OnceLock<LabelTable>,
+}
+
+/// Cached flat sorted corpus for [`QuickFind`], with a tiny delta overlay for O(1) content edits.
+#[derive(Clone)]
+pub(super) struct QuickCorpus {
+    pub(super) base: Arc<BaseQuickCorpus>,
+    content_rev: u64,
+    pub(super) overridden_ids: NodeIdSet,
+    pub(super) overlay_entries: Vec<QuickEntry>,
+    pub(super) overlay_arena: String,
+}
+
+impl QuickCorpus {
+    pub(super) fn build(tree: &Tree) -> Option<Self> {
+        let mut entries = Vec::with_capacity(tree.len());
+        let mut text_arena = String::with_capacity(tree.len().saturating_mul(64));
+        let mut stack: Vec<(&[NodeId], usize)> = Vec::with_capacity(64);
+        stack.push((tree.children(ROOT), 0));
+        while let Some((kids, idx)) = stack.last_mut() {
+            if *idx >= kids.len() {
+                stack.pop();
+                continue;
+            }
+            let id = kids[*idx];
+            *idx += 1;
+            let depth = (stack.len() - 1) as i64;
+            let n = tree.node(id);
+            if n.mirror == ROOT && !n.text.is_empty() {
+                let start = text_arena.len();
+                let len = n.text.len();
+                if start.checked_add(len).is_none_or(|end| end > u32::MAX as usize) {
+                    return None;
+                }
+                let Ok(base_score) = i32::try_from(compute_base_score(n, depth)) else {
+                    return None;
+                };
+                text_arena.push_str(&n.text);
+                entries.push(QuickEntry {
+                    base_score,
+                    prefix: make_prefix(n.text.as_bytes()),
+                    text_start: start as u32,
+                    text_len: len as u32,
+                    id,
+                });
+            }
+            let child_kids = tree.children(id);
+            if !child_kids.is_empty() {
+                stack.push((child_kids, 0));
+            }
+        }
+        if entries.len() >= LABEL_EMPTY as usize {
+            return None;
+        }
+        entries.sort_unstable_by_key(|e| (e.base_score, e.id));
+        let base = Arc::new(BaseQuickCorpus {
+            tree_id: tree.instance_id(),
+            structure_rev: tree.structure_rev(),
+            entries,
+            text_arena,
+            label_table: OnceLock::new(),
+        });
+        Some(Self {
+            base,
+            content_rev: tree.content_rev(),
+            overridden_ids: NodeIdSet::default(),
+            overlay_entries: Vec::new(),
+            overlay_arena: String::new(),
+        })
+    }
+
+    fn apply_patch(&mut self, tree: &Tree, changed_ids: &[NodeId]) -> Option<bool> {
+        let mut seen = NodeIdSet::with_capacity_and_hasher(changed_ids.len(), Default::default());
+        for &id in changed_ids {
+            if id == ROOT || !seen.insert(id) {
+                continue;
+            }
+            self.overridden_ids.insert(id);
+            if self.overridden_ids.len() > MAX_OVERLAY_IDS {
+                return Some(false);
+            }
+            if let Some(pos) = self.overlay_entries.iter().position(|e| e.id == id) {
+                self.overlay_entries.swap_remove(pos);
+            }
+            if let Some(n) = tree.get(id) {
+                if n.mirror == ROOT && !n.text.is_empty() {
+                    let depth = node_depth(tree, id) as i64;
+                    let Ok(base_score) = i32::try_from(compute_base_score(n, depth)) else {
+                        return None;
+                    };
+                    if self.overlay_arena.len() > 256 * 1024 {
+                        self.compact_overlay_arena();
+                    }
+                    let start = self.overlay_arena.len();
+                    let len = n.text.len();
+                    if start.checked_add(len).is_none_or(|end| end > u32::MAX as usize) {
+                        return None;
+                    }
+                    self.overlay_arena.push_str(&n.text);
+                    self.overlay_entries.push(QuickEntry {
+                        base_score,
+                        prefix: make_prefix(n.text.as_bytes()),
+                        text_start: start as u32,
+                        text_len: len as u32,
+                        id,
+                    });
+                }
+            }
+        }
+        self.content_rev = tree.content_rev();
+        Some(true)
+    }
+
+    fn compact_overlay_arena(&mut self) {
+        let mut fresh = String::with_capacity(self.overlay_entries.iter().map(|e| e.text_len as usize).sum());
+        for e in &mut self.overlay_entries {
+            let start = fresh.len() as u32;
+            fresh.push_str(e.text(&self.overlay_arena));
+            e.text_start = start;
+        }
+        self.overlay_arena = fresh;
+    }
+
+    /// O(1) exact plain-text label check across all reachable non-mirror bullets.
+    pub(super) fn has_plain_label(&self, exact: &TextMatcher, scratch: &mut String) -> bool {
+        for e in &self.overlay_entries {
+            if exact.matches_plain_label(e.text(&self.overlay_arena), scratch) {
+                return true;
+            }
+        }
+        let table = self.base.label_table.get_or_init(|| LabelTable::build(&self.base.entries, &self.base.text_arena));
+        let h = hash_folded_bytes(exact.as_str().as_bytes());
+        let tag = (h >> 32) as u32;
+        let mut slot = (h as usize) & table.mask;
+        let has_overridden = !self.overridden_ids.is_empty();
+        loop {
+            let (slot_tag, idx) = table.slots[slot];
+            if idx == LABEL_EMPTY {
+                return false;
+            }
+            if slot_tag == tag {
+                let e = &self.base.entries[idx as usize];
+                if (!has_overridden || !self.overridden_ids.contains(&e.id))
+                    && exact.matches_plain_label(e.text(&self.base.text_arena), scratch)
+                {
+                    return true;
+                }
+            }
+            slot = (slot + 1) & table.mask;
+        }
+    }
+}
+
+#[inline]
+fn node_depth(tree: &Tree, mut id: NodeId) -> usize {
+    let mut depth = 0;
+    loop {
+        let p = tree.parent(id);
+        if p == ROOT {
+            return depth;
+        }
+        depth += 1;
+        id = p;
+    }
+}
+
+static QUICK_CORPUS_CACHE: Mutex<Vec<Arc<QuickCorpus>>> = Mutex::new(Vec::new());
+
+/// Fetch, incrementally patch, or build the cached flat corpus for `tree`.
+pub(super) fn get_quick_corpus(tree: &Tree) -> Option<Arc<QuickCorpus>> {
+    let tree_id = tree.instance_id();
+    let structure_rev = tree.structure_rev();
+    let content_rev = tree.content_rev();
+
+    let patch_base: Option<(QuickCorpus, Vec<NodeId>)> = {
+        let mut cache = QUICK_CORPUS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = cache.iter().position(|c| c.base.tree_id == tree_id) {
+            if cache[pos].base.structure_rev == structure_rev {
+                if cache[pos].content_rev == content_rev {
+                    let hit = cache.remove(pos);
+                    cache.push(Arc::clone(&hit));
+                    return Some(hit);
+                }
+                if let Some(changed) = tree.recent_records_since(cache[pos].content_rev) {
+                    let ids: Vec<NodeId> = changed.collect();
+                    Some(((*cache[pos]).clone(), ids))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some((mut patched, ids)) = patch_base {
+        if patched.apply_patch(tree, &ids)? {
+            let arc = Arc::new(patched);
+            store_quick_corpus(Arc::clone(&arc));
+            return Some(arc);
+        }
+    }
+
+    let built = Arc::new(QuickCorpus::build(tree)?);
+    store_quick_corpus(Arc::clone(&built));
+    Some(built)
+}
+
+fn store_quick_corpus(corpus: Arc<QuickCorpus>) {
+    let mut cache = QUICK_CORPUS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let tree_id = corpus.base.tree_id;
+    if let Some(pos) = cache.iter().position(|c| c.base.tree_id == tree_id) {
+        if cache[pos].base.structure_rev == corpus.base.structure_rev && cache[pos].content_rev >= corpus.content_rev {
+            return;
+        }
+        cache.remove(pos);
+    }
+    if cache.len() >= MAX_CACHED_CORPORA {
+        cache.remove(0);
+    }
+    cache.push(corpus);
 }
 
 #[cfg(test)]

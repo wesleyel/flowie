@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Changed
 
 - **Large-outline startup, import, purge, and SQLite write throughput**: opening large outlines now builds topology and reverse indexes in a single zero-clone pass without allocating empty leaf child lists, wide-parent imports and permanent Trash purges update sibling lists in batch instead of `O(K²)` relisting, and SQLite saves sort clustered `WITHOUT ROWID` writes by `NodeId` into multi-row column-preserving upserts.
+- **SIMD search and branch-and-bound Quick Jump / `[[` completion**: substring matching now uses `memchr` SIMD scanning, `Ctrl+F` filtering avoids redundant mirror content lookups, and `⌘K` / `[[` completion prunes long candidates via an exact length-lower-bound flat corpus with incremental delta overlays.
 
 ### Fixed
 

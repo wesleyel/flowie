@@ -21,8 +21,9 @@ enum MatchMode {
     Unicode,
 }
 
+/// Whether `c` is caseless and no other Unicode scalar lowercases into it.
 #[inline]
-fn is_caseless_char(c: char) -> bool {
+pub fn is_caseless_char(c: char) -> bool {
     (c.is_ascii() && !c.is_ascii_alphabetic())
         || ('\u{3040}'..='\u{30FF}').contains(&c)
         || ('\u{3400}'..='\u{4DBF}').contains(&c)
@@ -31,29 +32,90 @@ fn is_caseless_char(c: char) -> bool {
         || ('\u{20000}'..='\u{2FA1F}').contains(&c)
 }
 
+/// SIMD check for whether `haystack` contains either `b1` or `b2`.
+#[inline]
+pub fn contains_any_byte2(haystack: &[u8], b1: u8, b2: u8) -> bool {
+    memchr::memchr2(b1, b2, haystack).is_some()
+}
+
+/// Approximate relative frequency rank for lowercase ASCII bytes (lower = rarer),
+/// used to pick the best SIMD prefilter byte in [`contains_ascii_ci`].
+#[inline]
+const fn ascii_byte_rank(b: u8) -> u8 {
+    match b {
+        b' ' => 255,
+        b'e' => 240,
+        b't' => 220,
+        b'a' => 215,
+        b'o' => 210,
+        b'i' => 205,
+        b'n' => 200,
+        b's' => 195,
+        b'r' => 190,
+        b'h' => 180,
+        b'l' => 170,
+        b'd' => 165,
+        b'c' => 160,
+        b'u' => 155,
+        b'm' => 150,
+        b'f' => 140,
+        b'p' => 135,
+        b'g' => 130,
+        b'w' => 125,
+        b'y' => 120,
+        b'b' => 115,
+        b'v' => 100,
+        b'k' => 90,
+        b'0'..=b'9' => 80,
+        b'x' => 70,
+        b'j' => 65,
+        b'q' => 60,
+        b'z' => 55,
+        b'.' | b',' | b'-' | b'/' | b':' => 50,
+        _ => 30,
+    }
+}
+
+#[inline]
+fn pick_rarest_ascii_idx(needle_lower: &[u8]) -> usize {
+    let mut best_idx = 0;
+    let mut best_rank = u8::MAX;
+    for (i, &b) in needle_lower.iter().enumerate() {
+        let rank = ascii_byte_rank(b);
+        if rank < best_rank {
+            best_rank = rank;
+            best_idx = i;
+        }
+    }
+    best_idx
+}
+
 #[inline]
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    let m = needle.len();
-    if m == 0 {
-        return true;
-    }
-    if haystack.len() < m {
-        return false;
-    }
-    if m == 1 {
-        return haystack.contains(&needle[0]);
-    }
-    let last = m - 1;
-    let b0 = needle[0];
-    let blast = needle[last];
-    let mid = &needle[1..last];
+    memchr::memmem::find(haystack, needle).is_some()
+}
+
+/// SIMD check for U+0130 (`İ`, UTF-8 `[0xC4, 0xB0]`).
+#[inline]
+fn contains_dotted_i(hay: &[u8]) -> bool {
     let mut offset = 0;
-    while offset + m <= haystack.len() {
-        let Some(rel) = haystack[offset + last..].iter().position(|&b| b == blast) else {
-            return false;
-        };
+    while let Some(rel) = memchr::memchr(0xC4, &hay[offset..]) {
         let pos = offset + rel;
-        if haystack[pos] == b0 && &haystack[pos + 1..pos + last] == mid {
+        if hay.get(pos + 1) == Some(&0xB0) {
+            return true;
+        }
+        offset = pos + 1;
+    }
+    false
+}
+
+/// SIMD check for U+212A (`K`, UTF-8 `[0xE2, 0x84, 0xAA]`).
+#[inline]
+fn contains_kelvin(hay: &[u8]) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = memchr::memchr(0xAA, &hay[offset..]) {
+        let pos = offset + rel;
+        if pos >= 2 && hay[pos - 2] == 0xE2 && hay[pos - 1] == 0x84 {
             return true;
         }
         offset = pos + 1;
@@ -62,7 +124,7 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[inline]
-fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8], rare_idx: usize) -> bool {
     let m = needle_lower.len();
     if m == 0 {
         return true;
@@ -70,34 +132,40 @@ fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
     if haystack.len() < m {
         return false;
     }
-    let blast = needle_lower[m - 1];
-    let last_alpha = blast.is_ascii_lowercase();
+    let rb = needle_lower[rare_idx];
+    let rb_alpha = rb.is_ascii_lowercase();
     if m == 1 {
-        return if last_alpha { haystack.iter().any(|&b| (b | 0x20) == blast) } else { haystack.contains(&blast) };
+        return if rb_alpha {
+            memchr::memchr2(rb, rb.to_ascii_uppercase(), haystack).is_some()
+        } else {
+            memchr::memchr(rb, haystack).is_some()
+        };
     }
-    let last = m - 1;
-    let b0 = needle_lower[0];
-    let m0 = if b0.is_ascii_lowercase() { 0x20 } else { 0 };
-    let mid = &needle_lower[1..last];
+    let tail = m - 1 - rare_idx;
+    let check_idx = if rare_idx == 0 { m - 1 } else { 0 };
+    let cb = needle_lower[check_idx];
+    let cb_mask = if cb.is_ascii_lowercase() { 0x20 } else { 0 };
+    let end_limit = haystack.len() - tail;
     let mut offset = 0;
-    if last_alpha {
+    if rb_alpha {
+        let rb_upper = rb.to_ascii_uppercase();
         while offset + m <= haystack.len() {
-            let Some(rel) = haystack[offset + last..].iter().position(|&b| (b | 0x20) == blast) else {
+            let Some(rel) = memchr::memchr2(rb, rb_upper, &haystack[offset + rare_idx..end_limit]) else {
                 return false;
             };
             let pos = offset + rel;
-            if (haystack[pos] | m0) == b0 && haystack[pos + 1..pos + last].eq_ignore_ascii_case(mid) {
+            if (haystack[pos + check_idx] | cb_mask) == cb && (m == 2 || haystack[pos..pos + m].eq_ignore_ascii_case(needle_lower)) {
                 return true;
             }
             offset = pos + 1;
         }
     } else {
         while offset + m <= haystack.len() {
-            let Some(rel) = haystack[offset + last..].iter().position(|&b| b == blast) else {
+            let Some(rel) = memchr::memchr(rb, &haystack[offset + rare_idx..end_limit]) else {
                 return false;
             };
             let pos = offset + rel;
-            if (haystack[pos] | m0) == b0 && haystack[pos + 1..pos + last].eq_ignore_ascii_case(mid) {
+            if (haystack[pos + check_idx] | cb_mask) == cb && (m == 2 || haystack[pos..pos + m].eq_ignore_ascii_case(needle_lower)) {
                 return true;
             }
             offset = pos + 1;
@@ -107,11 +175,21 @@ fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
 }
 
 /// Pre-classified case-insensitive needle that avoids per-node `String` allocations.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct TextMatcher {
     needle: String,
     mode: MatchMode,
+    finder: Option<memchr::memmem::Finder<'static>>,
+    rare_idx: usize,
 }
+
+impl PartialEq for TextMatcher {
+    fn eq(&self, other: &Self) -> bool {
+        self.needle == other.needle
+    }
+}
+
+impl Eq for TextMatcher {}
 
 impl TextMatcher {
     pub fn new(raw: &str) -> Self {
@@ -127,7 +205,15 @@ impl TextMatcher {
         } else {
             MatchMode::Unicode
         };
-        Self { needle, mode }
+        let finder = match mode {
+            MatchMode::Caseless | MatchMode::Unicode => Some(memchr::memmem::Finder::new(needle.as_bytes()).into_owned()),
+            MatchMode::Ascii { .. } => None,
+        };
+        let rare_idx = match mode {
+            MatchMode::Ascii { .. } => pick_rarest_ascii_idx(needle.as_bytes()),
+            _ => 0,
+        };
+        Self { needle, mode, finder, rare_idx }
     }
 
     #[inline]
@@ -135,22 +221,89 @@ impl TextMatcher {
         &self.needle
     }
 
+    #[inline]
+    fn find_exact_bytes(&self, haystack: &[u8]) -> bool {
+        match &self.finder {
+            Some(f) => f.find(haystack).is_some(),
+            None => contains_bytes(haystack, self.needle.as_bytes()),
+        }
+    }
+
+    /// Sound O(1) prefix prefilter using only the first 4 bytes and byte length of `haystack`.
+    /// Returning `false` guarantees [`Self::starts_with_in`] would also return `false`.
+    #[inline]
+    pub fn may_start_with_prefix(&self, prefix: [u8; 4], text_len: usize) -> bool {
+        let n = self.needle.as_bytes();
+        if n.is_empty() {
+            return true;
+        }
+        match self.mode {
+            MatchMode::Caseless => {
+                if text_len < n.len() {
+                    return false;
+                }
+                let k = n.len().min(4);
+                prefix[..k] == n[..k]
+            }
+            MatchMode::Ascii { has_i, has_k } => {
+                if text_len < n.len() {
+                    return false;
+                }
+                let b0 = prefix[0];
+                let nb0 = n[0];
+                if b0 < 0x80 {
+                    let m0 = if nb0.is_ascii_lowercase() { 0x20 } else { 0 };
+                    if (b0 | m0) != nb0 {
+                        return false;
+                    }
+                    let k = n.len().min(4);
+                    for i in 1..k {
+                        let bi = prefix[i];
+                        if bi >= 0x80 {
+                            return true;
+                        }
+                        let nbi = n[i];
+                        let mi = if nbi.is_ascii_lowercase() { 0x20 } else { 0 };
+                        if (bi | mi) != nbi {
+                            return false;
+                        }
+                    }
+                    true
+                } else {
+                    (has_i && nb0 == b'i' && b0 == 0xC4 && prefix[1] == 0xB0)
+                        || (has_k && nb0 == b'k' && b0 == 0xE2 && prefix[1] == 0x84 && prefix[2] == 0xAA)
+                }
+            }
+            MatchMode::Unicode => {
+                if text_len.saturating_mul(3) < n.len() {
+                    return false;
+                }
+                !(n[0] >= 0x80 && prefix[0] < 0x80)
+            }
+        }
+    }
+
     /// Whether `fold(haystack)` contains `self.needle`, reusing `scratch` at most once per `haystack`.
     #[inline]
     pub fn contains_in(&self, haystack: &str, scratch: &mut String, folded: &mut bool) -> bool {
         if *folded {
-            return contains_bytes(scratch.as_bytes(), self.needle.as_bytes());
+            return self.find_exact_bytes(scratch.as_bytes());
         }
         match self.mode {
-            MatchMode::Caseless => contains_bytes(haystack.as_bytes(), self.needle.as_bytes()),
+            MatchMode::Caseless => self.find_exact_bytes(haystack.as_bytes()),
             MatchMode::Ascii { has_i, has_k } => {
-                if contains_ascii_ci(haystack.as_bytes(), self.needle.as_bytes()) {
+                let hay = haystack.as_bytes();
+                let n = self.needle.as_bytes();
+                if hay.len() < n.len() {
+                    return false;
+                }
+                if contains_ascii_ci(hay, n, self.rare_idx) {
                     return true;
                 }
-                if !haystack.is_ascii() && ((has_i && haystack.contains('\u{0130}')) || (has_k && haystack.contains('\u{212A}'))) {
+                if (has_i || has_k) && !haystack.is_ascii() && ((has_i && contains_dotted_i(hay)) || (has_k && contains_kelvin(hay))) {
                     fold_into(haystack, scratch);
                     *folded = true;
-                    return contains_bytes(scratch.as_bytes(), self.needle.as_bytes());
+                    return contains_bytes(scratch.as_bytes(), n);
                 }
                 false
             }
@@ -160,7 +313,7 @@ impl TextMatcher {
                 }
                 fold_into(haystack, scratch);
                 *folded = true;
-                contains_bytes(scratch.as_bytes(), self.needle.as_bytes())
+                self.find_exact_bytes(scratch.as_bytes())
             }
         }
     }
@@ -175,10 +328,14 @@ impl TextMatcher {
         match self.mode {
             MatchMode::Caseless => haystack.starts_with(&self.needle),
             MatchMode::Ascii { has_i, has_k } => {
-                if haystack.len() >= n.len() && haystack.as_bytes()[..n.len()].eq_ignore_ascii_case(n) {
+                let hay = haystack.as_bytes();
+                if hay.len() < n.len() {
+                    return false;
+                }
+                if hay[..n.len()].eq_ignore_ascii_case(n) {
                     return true;
                 }
-                if !haystack.is_ascii() && ((has_i && haystack.contains('\u{0130}')) || (has_k && haystack.contains('\u{212A}'))) {
+                if (has_i || has_k) && !haystack.is_ascii() && ((has_i && contains_dotted_i(hay)) || (has_k && contains_kelvin(hay))) {
                     fold_into(haystack, scratch);
                     *folded = true;
                     return scratch.starts_with(&self.needle);
@@ -206,7 +363,8 @@ impl TextMatcher {
                 if haystack.is_ascii() {
                     return haystack.len() == n.len() && haystack.as_bytes().eq_ignore_ascii_case(n);
                 }
-                if !has_k || haystack.len() > n.len().saturating_mul(3) || !haystack.contains('\u{212A}') {
+                if !has_k || haystack.len() < n.len() || haystack.len() > n.len().saturating_mul(3) || !contains_kelvin(haystack.as_bytes())
+                {
                     return false;
                 }
                 fold_into(haystack, scratch);
@@ -231,6 +389,9 @@ impl TextMatcher {
             return crate::markup::plain_text_cow(text).trim().is_empty();
         }
         if raw.is_empty() {
+            return false;
+        }
+        if matches!(self.mode, MatchMode::Caseless | MatchMode::Ascii { .. }) && raw.len() < self.needle.len() {
             return false;
         }
         let b0 = raw.as_bytes()[0];
@@ -530,7 +691,7 @@ pub fn fold_into(s: &str, out: &mut String) {
 fn has_tag_in(haystack: &str, m: &TextMatcher, scratch: &mut String, folded: &mut bool) -> bool {
     let tag = m.as_str();
     let Some(&sigil) = tag.as_bytes().first() else { return false };
-    if !haystack.as_bytes().contains(&sigil) {
+    if memchr::memchr(sigil, haystack.as_bytes()).is_none() {
         return false;
     }
     if !*folded {
@@ -621,16 +782,45 @@ mod tests {
     fn text_matcher_agrees_with_std_lowercase_across_edge_cases() {
         let haystacks = [
             "",
+            "a",
             "Whale Ocean",
             "另外维基百科大纲",
             "İstanbul city",
             "300 \u{212A}elvin",
+            "\u{212A}elvin",
             "ΟΔΥΣΣΕΥΣ sigma",
             "**Été** en ville",
             "  **É**té  ",
             "[Whale](https://example.com/very/long/path/that/strips/away)",
+            "foo_bar",
+            "FOO_BAR",
+            "foo\x7fbar",
+            "@home [tag] 09",
+            "`home {tag} 09",
         ];
-        let needles = ["", "w", "wh", "whale", "另", "另外", "i", "is", "istanbul", "k", "kelvin", "ς", "οδυσσευς", "été"];
+        let needles = [
+            "",
+            "w",
+            "wh",
+            "whale",
+            "另",
+            "另外",
+            "i",
+            "is",
+            "istanbul",
+            "k",
+            "kelvin",
+            "ς",
+            "οδυσσευς",
+            "été",
+            "foo_bar",
+            "_b",
+            "@h",
+            "[t",
+            "09",
+            "a",
+            "a_b",
+        ];
         let mut scratch = String::new();
         for raw_needle in needles {
             let m = TextMatcher::new(raw_needle);
@@ -639,7 +829,14 @@ mod tests {
                 let h_low = fold(h);
                 let mut folded = false;
                 assert_eq!(m.contains_in(h, &mut scratch, &mut folded), h_low.contains(&want), "contains({h:?}, {raw_needle:?})");
-                assert_eq!(m.starts_with_in(h, &mut scratch, &mut folded), h_low.starts_with(&want), "starts_with({h:?}, {raw_needle:?})");
+                let starts = m.starts_with_in(h, &mut scratch, &mut folded);
+                assert_eq!(starts, h_low.starts_with(&want), "starts_with({h:?}, {raw_needle:?})");
+                let mut prefix = [0u8; 4];
+                let k = h.len().min(4);
+                prefix[..k].copy_from_slice(&h.as_bytes()[..k]);
+                if starts {
+                    assert!(m.may_start_with_prefix(prefix, h.len()), "may_start_with_prefix false negative on ({h:?}, {raw_needle:?})");
+                }
                 let plain = fold(crate::markup::plain_text_cow(h).trim());
                 assert_eq!(m.matches_plain_label(h, &mut scratch), plain == want, "label({h:?}, {raw_needle:?})");
             }

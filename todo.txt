@@ -115,7 +115,7 @@ x 修复大型大纲 zoom-in 后 zoom-out 回父页面时节点概率性掉出�
     2026-12-06 分批搜索后 Ctrl+P 可继续输入，完整结果仍需约 159–182 ms。相同词条的同步 quick_find 从约 80–97 ms 增至 113–122 ms；优先定位扫描和排序开销，验证前 40 项及同分顺序一致。
   - 补齐 NodePage 跨视图内容变更 O(1) 快路径、修复行高精算重置与滚轮帧抢占，消除内联查询与菜单状态冗余克隆 @now @added(2026-12-08)
     2026-12-08 性能迭代 Round 1C：侧栏/多视图打字延迟、平滑滚轮帧预算、{{query}} 惰性集合与 TargetSummary 零克隆
-  - 实现 QuickFind 长度下界精确剪枝、memchr SIMD 匹配、FilterRows 查表去重与 Row/DisplayRow 内存紧缩 @now @added(2026-12-08)
+  x 实现 QuickFind 长度下界精确剪枝、memchr SIMD 匹配、FilterRows 查表去重与宽页面展平预分配 @now @added(2026-12-08) @done(2026-12-08)
     2026-12-08 性能迭代 Round 1B：⌘K / [[ 补全、Ctrl+F 搜索过滤与树展平结构紧缩
   x 消除 Tree::insert_items 宽父节点 O(K^2) 重排、Workspace::open 双重重索引与深拷贝，并按主键顺序批量加速 SQLite 写入与 purge @now @added(2026-12-08) @done(2026-12-08)
     2026-12-08 性能迭代 Round 1A：冷启动、大纲批量导入、SQLite 聚簇表顺序写入与回收站永久清理提速

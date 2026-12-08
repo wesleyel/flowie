@@ -1860,6 +1860,7 @@ dependencies = [
  "flate2",
  "flowie-bench-support",
  "imagesize",
+ "memchr",
  "midrank",
  "outlinemd",
  "proptest",

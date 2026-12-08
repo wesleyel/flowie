@@ -28,6 +28,7 @@ uuid = { version = "1", features = ["v4", "v5"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 flate2 = { version = "1", optional = true }
 crc32fast = { version = "1", optional = true }
+memchr = "2"
 sha2 = "0.10"
 
 # In the browser: its clock (std's panics there), its time zone, and crypto.getRandomValues.

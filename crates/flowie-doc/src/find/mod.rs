@@ -5,11 +5,14 @@
 mod index;
 
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use flowie_core::search::{OutlineCursor, Query, SearchScratch, TextMatcher};
 use flowie_core::{markup, NodeId, NodeIdSet, Tree, ROOT};
 
 pub use index::FindIndex;
+
+use index::{compute_base_score, get_quick_corpus, QuickCorpus, FLAT_CORPUS_THRESHOLD};
 
 /// Bullets whose text has every word of `query` (any case), best first: starred ones, then
 /// ones starting with the first word, then short, shallow and recently changed ones. Mirrors,
@@ -21,18 +24,35 @@ pub fn quick_find(tree: &Tree, query: &str, limit: usize, exclude: &[NodeId]) ->
     scan.finish().0
 }
 
+enum ScanState {
+    Init,
+    Direct { cursor: OutlineCursor, excluded_depth: Option<usize> },
+    Corpus { corpus: Arc<QuickCorpus>, overlay_done: bool, idx: usize },
+    Done,
+}
+
+#[inline]
+fn is_excluded_ancestor(tree: &Tree, mut id: NodeId, exclude: &NodeIdSet) -> bool {
+    while id != ROOT {
+        if exclude.contains(&id) {
+            return true;
+        }
+        id = tree.parent(id);
+    }
+    false
+}
+
 /// A resumable palette query. The heap retains only the requested number of results. The
 /// optional exact label check shares the traversal but includes excluded destinations, since
 /// an existing page anywhere in the outline suppresses “New Page”.
 pub struct QuickFind {
-    cursor: OutlineCursor,
+    state: ScanState,
     words: Vec<TextMatcher>,
     limit: usize,
     best: BinaryHeap<(i64, NodeId)>,
     exclude: NodeIdSet,
     has_exclude: bool,
     exclude_root: bool,
-    excluded_depth: Option<usize>,
     exact: Option<TextMatcher>,
     label_exists: bool,
     scratch: String,
@@ -45,77 +65,246 @@ impl QuickFind {
         let exclude_root = has_exclude && exclude_set.contains(&ROOT);
         let exact = (check_label && !query.trim().is_empty()).then(|| TextMatcher::new(query.trim()));
         Self {
-            cursor: OutlineCursor::below(ROOT),
+            state: ScanState::Init,
             words: query.split_whitespace().map(TextMatcher::new).collect(),
             limit,
             best: BinaryHeap::with_capacity(limit.min(64)),
             exclude: exclude_set,
             has_exclude,
             exclude_root,
-            excluded_depth: None,
             exact,
             label_exists: false,
             scratch: String::new(),
         }
     }
 
+    #[cfg(test)]
+    fn new_direct(tree: &Tree, query: &str, limit: usize, exclude: &[NodeId], check_label: bool) -> Self {
+        let mut qf = Self::new(tree, query, limit, exclude, check_label);
+        qf.state = ScanState::Direct { cursor: OutlineCursor::below(ROOT), excluded_depth: None };
+        qf
+    }
+
+    #[cfg(test)]
+    fn new_with_corpus(tree: &Tree, query: &str, limit: usize, exclude: &[NodeId], check_label: bool) -> Self {
+        let mut qf = Self::new(tree, query, limit, exclude, check_label);
+        if let Some(corpus) = get_quick_corpus(tree) {
+            qf.state = ScanState::Corpus { corpus, overlay_done: false, idx: 0 };
+        }
+        qf
+    }
+
     /// Process at most `budget` nodes. Restart if the tree changes between batches.
     pub fn advance(&mut self, tree: &Tree, budget: usize) -> bool {
-        if (self.exclude_root || self.limit == 0) && (self.exact.is_none() || self.label_exists) {
+        if matches!(self.state, ScanState::Done) {
             return true;
         }
-        for _ in 0..budget {
-            let Some((id, depth)) = self.cursor.next(tree) else { return true };
-            if self.has_exclude {
-                if self.excluded_depth.is_some_and(|d| depth <= d) {
-                    self.excluded_depth = None;
+        if (self.exclude_root || self.limit == 0) && (self.exact.is_none() || self.label_exists) {
+            self.state = ScanState::Done;
+            return true;
+        }
+        if matches!(self.state, ScanState::Init) {
+            self.state = if tree.len() >= FLAT_CORPUS_THRESHOLD {
+                match get_quick_corpus(tree) {
+                    Some(corpus) => ScanState::Corpus { corpus, overlay_done: false, idx: 0 },
+                    None => ScanState::Direct { cursor: OutlineCursor::below(ROOT), excluded_depth: None },
                 }
-                if self.excluded_depth.is_none() && (self.exclude_root || self.exclude.contains(&id)) {
-                    self.excluded_depth = Some(depth);
-                }
-                if self.excluded_depth.is_some() && (self.exact.is_none() || self.label_exists) {
-                    self.cursor.skip_children();
-                    continue;
-                }
-            }
-            let n = tree.node(id);
-            if n.mirror != ROOT || n.text.is_empty() {
-                continue;
-            }
-            if !self.label_exists {
-                if let Some(exact) = &self.exact {
-                    if exact.matches_plain_label(&n.text, &mut self.scratch) {
-                        self.label_exists = true;
-                        if self.exclude_root || self.limit == 0 {
-                            return true;
+            } else {
+                ScanState::Direct { cursor: OutlineCursor::below(ROOT), excluded_depth: None }
+            };
+        }
+
+        let done = match &mut self.state {
+            ScanState::Direct { cursor, excluded_depth } => {
+                let mut finished = false;
+                for _ in 0..budget {
+                    let Some((id, depth)) = cursor.next(tree) else {
+                        finished = true;
+                        break;
+                    };
+                    if self.has_exclude {
+                        if excluded_depth.is_some_and(|d| depth <= d) {
+                            *excluded_depth = None;
+                        }
+                        if excluded_depth.is_none() && (self.exclude_root || self.exclude.contains(&id)) {
+                            *excluded_depth = Some(depth);
+                        }
+                        if excluded_depth.is_some() && (self.exact.is_none() || self.label_exists) {
+                            cursor.skip_children();
+                            continue;
+                        }
+                    }
+                    let n = tree.node(id);
+                    if n.mirror != ROOT || n.text.is_empty() {
+                        continue;
+                    }
+                    if !self.label_exists {
+                        if let Some(exact) = &self.exact {
+                            if exact.matches_plain_label(&n.text, &mut self.scratch) {
+                                self.label_exists = true;
+                                if self.exclude_root || self.limit == 0 {
+                                    finished = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if excluded_depth.is_some() || self.limit == 0 {
+                        continue;
+                    }
+                    let mut folded = false;
+                    if !self.words.iter().all(|w| w.contains_in(&n.text, &mut self.scratch, &mut folded)) {
+                        continue;
+                    }
+                    let mut score = compute_base_score(n, depth as i64);
+                    if self.words.first().is_some_and(|w| w.starts_with_in(&n.text, &mut self.scratch, &mut folded)) {
+                        score -= 10_000;
+                    }
+                    let candidate = (score, id);
+                    if self.best.len() < self.limit {
+                        self.best.push(candidate);
+                    } else if let Some(mut worst) = self.best.peek_mut() {
+                        if candidate < *worst {
+                            *worst = candidate;
                         }
                     }
                 }
+                finished
             }
-            if self.excluded_depth.is_some() || self.limit == 0 {
-                continue;
-            }
-            let mut folded = false;
-            if !self.words.iter().all(|w| w.contains_in(&n.text, &mut self.scratch, &mut folded)) {
-                continue;
-            }
-            let mut score = n.text.len() as i64 + depth as i64 * 8 - (n.modified / 3_600_000) % 1000;
-            if !n.star.is_empty() {
-                score -= 1_000_000;
-            }
-            if self.words.first().is_some_and(|w| w.starts_with_in(&n.text, &mut self.scratch, &mut folded)) {
-                score -= 10_000;
-            }
-            let candidate = (score, id);
-            if self.best.len() < self.limit {
-                self.best.push(candidate);
-            } else if let Some(mut worst) = self.best.peek_mut() {
-                if candidate < *worst {
-                    *worst = candidate;
+            ScanState::Corpus { corpus, overlay_done, idx } => {
+                if !*overlay_done {
+                    if !self.label_exists {
+                        if let Some(exact) = &self.exact {
+                            if corpus.has_plain_label(exact, &mut self.scratch) {
+                                self.label_exists = true;
+                            }
+                        }
+                    }
+                    if self.exclude_root || self.limit == 0 {
+                        self.state = ScanState::Done;
+                        return true;
+                    }
+                    for e in &corpus.overlay_entries {
+                        let text = e.text(&corpus.overlay_arena);
+                        let base_score = e.base_score as i64;
+                        let mut folded = false;
+                        if !self.words.iter().all(|w| w.contains_in(text, &mut self.scratch, &mut folded)) {
+                            continue;
+                        }
+                        let starts = self.words.first().is_some_and(|w| {
+                            w.may_start_with_prefix(e.prefix, e.text_len as usize) && w.starts_with_in(text, &mut self.scratch, &mut folded)
+                        });
+                        let score = if starts { base_score - 10_000 } else { base_score };
+                        let candidate = (score, e.id);
+                        if self.best.len() == self.limit && candidate >= *self.best.peek().unwrap() {
+                            continue;
+                        }
+                        if self.has_exclude && is_excluded_ancestor(tree, e.id, &self.exclude) {
+                            continue;
+                        }
+                        if self.best.len() < self.limit {
+                            self.best.push(candidate);
+                        } else if let Some(mut worst) = self.best.peek_mut() {
+                            if candidate < *worst {
+                                *worst = candidate;
+                            }
+                        }
+                    }
+                    *overlay_done = true;
                 }
+
+                let entries = &corpus.base.entries;
+                let arena = &corpus.base.text_arena;
+                let has_overridden = !corpus.overridden_ids.is_empty();
+                let max_bonus: i64 = if self.words.is_empty() { 0 } else { 10_000 };
+                let end = (*idx).saturating_add(budget).min(entries.len());
+                let mut finished = false;
+
+                for e in &entries[*idx..end] {
+                    let base_score = e.base_score as i64;
+                    let need_starts_with = if self.best.len() == self.limit {
+                        let worst = *self.best.peek().unwrap();
+                        if (base_score - max_bonus, e.id) >= worst {
+                            finished = true;
+                            break;
+                        }
+                        (base_score, e.id) >= worst
+                    } else {
+                        false
+                    };
+                    if has_overridden && corpus.overridden_ids.contains(&e.id) {
+                        continue;
+                    }
+                    if need_starts_with {
+                        let w0 = &self.words[0];
+                        if !w0.may_start_with_prefix(e.prefix, e.text_len as usize) {
+                            continue;
+                        }
+                        let text = e.text(arena);
+                        let mut folded = false;
+                        if !w0.starts_with_in(text, &mut self.scratch, &mut folded) {
+                            continue;
+                        }
+                        if self.words.len() > 1 && !self.words[1..].iter().all(|w| w.contains_in(text, &mut self.scratch, &mut folded)) {
+                            continue;
+                        }
+                        if self.has_exclude && is_excluded_ancestor(tree, e.id, &self.exclude) {
+                            continue;
+                        }
+                        let candidate = (base_score - 10_000, e.id);
+                        if let Some(mut worst) = self.best.peek_mut() {
+                            if candidate < *worst {
+                                *worst = candidate;
+                            }
+                        }
+                    } else if self.words.is_empty() {
+                        if self.has_exclude && is_excluded_ancestor(tree, e.id, &self.exclude) {
+                            continue;
+                        }
+                        let candidate = (base_score, e.id);
+                        if self.best.len() < self.limit {
+                            self.best.push(candidate);
+                        } else if let Some(mut worst) = self.best.peek_mut() {
+                            if candidate < *worst {
+                                *worst = candidate;
+                            }
+                        }
+                    } else {
+                        let text = e.text(arena);
+                        let mut folded = false;
+                        if !self.words.iter().all(|w| w.contains_in(text, &mut self.scratch, &mut folded)) {
+                            continue;
+                        }
+                        let w0 = &self.words[0];
+                        let starts = w0.may_start_with_prefix(e.prefix, e.text_len as usize)
+                            && w0.starts_with_in(text, &mut self.scratch, &mut folded);
+                        let score = if starts { base_score - 10_000 } else { base_score };
+                        let candidate = (score, e.id);
+                        if self.best.len() == self.limit && candidate >= *self.best.peek().unwrap() {
+                            continue;
+                        }
+                        if self.has_exclude && is_excluded_ancestor(tree, e.id, &self.exclude) {
+                            continue;
+                        }
+                        if self.best.len() < self.limit {
+                            self.best.push(candidate);
+                        } else if let Some(mut worst) = self.best.peek_mut() {
+                            if candidate < *worst {
+                                *worst = candidate;
+                            }
+                        }
+                    }
+                }
+                *idx = end;
+                finished || *idx >= entries.len()
             }
+            ScanState::Init | ScanState::Done => true,
+        };
+
+        if done {
+            self.state = ScanState::Done;
         }
-        false
+        done
     }
 
     pub fn finish(self) -> (Vec<NodeId>, bool) {
@@ -213,5 +402,105 @@ mod tests {
         assert_eq!(link(&t, empty, "Untitled"), format!("[Untitled](flowie:{empty})"));
         let m = t.create_mirror(a, ROOT, 2).unwrap();
         assert_eq!(link(&t, m, "Untitled"), format!("[Plan draft](flowie:{a})"));
+    }
+
+    #[test]
+    fn quick_find_corpus_matches_direct_across_pruning_unicode_and_incremental_edits() {
+        let mut t = Tree::new();
+        let excluded_root = t.create_at(ROOT, 0, "Excluded whale branch");
+        let excluded_leaf = t.create_at(excluded_root, 0, "  **Été**  ");
+        t.create_at(excluded_root, 1, "whale inside excluded");
+
+        let starred = t.create_at(ROOT, 1, "Starred whale note");
+        t.star_at(starred, 0);
+        let edited = t.create_at(ROOT, 2, "Editable whale target");
+        let emptied = t.create_at(ROOT, 3, "SoonEmptyLabel");
+        let was_empty = t.create_at(ROOT, 4, "");
+        let _mirror = t.create_mirror(starred, ROOT, 5).unwrap();
+        t.create_at(ROOT, 6, "İstanbul city guide");
+        t.create_at(ROOT, 7, "\u{212A}elvin scale");
+        t.create_at(ROOT, 8, "ΟΔΥΣΣΕΥΣ");
+        t.create_at(ROOT, 9, "[LongLinkLabel](https://example.com/very/long/url/that/strips/away/completely)");
+
+        // Exceed FLAT_CORPUS_THRESHOLD (2048) with a mix of short titles, medium bullets,
+        // CJK items, and very long paragraphs (> 10_500 bytes) to exercise both
+        // `need_starts_with` and exact branch-and-bound early stop.
+        let container = t.create_at(ROOT, 10, "Wikipedia");
+        let filler_200 = "x".repeat(220);
+        let filler_11k = "y".repeat(11_000);
+        for i in 0..2_200 {
+            let text = match i % 20 {
+                0 => format!("Whale article {i}"),
+                1 => format!("About whale ocean {i} {filler_200}"),
+                2 => format!("另外维基百科条目 {i}"),
+                3 => format!("条目说明包含另外 {i} {filler_200}"),
+                4 if i < 200 => format!("Whale mega {i} {filler_11k}"),
+                5 if i < 200 => format!("Mega body whale {i} {filler_11k}"),
+                6 => format!("Été en ville {i}"),
+                _ => format!("Ordinary bullet {i} {filler_200}"),
+            };
+            t.create_at(container, i, &text);
+        }
+
+        let assert_agrees = |tree: &Tree, query: &str, limit: usize, exclude: &[NodeId], check_label: bool| {
+            let mut direct = QuickFind::new_direct(tree, query, limit, exclude, check_label);
+            direct.advance(tree, usize::MAX);
+            let want = direct.finish();
+
+            for budget in [1, 7, 250, usize::MAX] {
+                let mut corpus = QuickFind::new_with_corpus(tree, query, limit, exclude, check_label);
+                while !corpus.advance(tree, budget) {}
+                assert_eq!(corpus.finish(), want, "corpus mismatch for q={query:?} limit={limit} budget={budget}");
+            }
+            if !check_label {
+                assert_eq!(quick_find(tree, query, limit, exclude), want.0, "quick_find mismatch for q={query:?}");
+            }
+        };
+
+        for q in [
+            "",
+            "wh",
+            "whale",
+            "whale ocean",
+            "另",
+            "另外",
+            "另外 条目",
+            "été",
+            "istanbul",
+            "kelvin",
+            "οδυσσευς",
+            "longlinklabel",
+            "SoonEmptyLabel",
+            "nonexistent-xyz",
+        ] {
+            assert_agrees(&t, q, 40, &[], true);
+            assert_agrees(&t, q, 40, &[excluded_root], true);
+            assert_agrees(&t, q, 9, &[], false);
+        }
+        assert_agrees(&t, "été", 40, &[ROOT], true);
+        assert_agrees(&t, "été", 0, &[], true);
+        assert_agrees(&t, "", 1, &[], false);
+        assert_agrees(&t, "", 0, &[], false);
+
+        // Incremental content edits (delta overlay path: structure_rev stays constant).
+        t.set_text(edited, "Whale renamed uniquely");
+        t.star_at(edited, 0);
+        t.unstar(starred);
+        t.set_text(emptied, "");
+        t.set_text(was_empty, "NewlyPopulatedLabel");
+        t.set_text(excluded_leaf, "RenamedExcluded");
+
+        for q in ["whale", "renamed", "SoonEmptyLabel", "NewlyPopulatedLabel", "été", "RenamedExcluded", ""] {
+            assert_agrees(&t, q, 40, &[], true);
+            assert_agrees(&t, q, 40, &[excluded_root], true);
+        }
+
+        // Structural edit invalidates and rebuilds cleanly.
+        let added = t.create_at(ROOT, 11, "BrandNewStructuralWhale");
+        assert_agrees(&t, "BrandNewStructuralWhale", 10, &[], true);
+        t.trash(added);
+        assert_agrees(&t, "BrandNewStructuralWhale", 10, &[], true);
+        t.untrash(added);
+        assert_agrees(&t, "BrandNewStructuralWhale", 10, &[], true);
     }
 }

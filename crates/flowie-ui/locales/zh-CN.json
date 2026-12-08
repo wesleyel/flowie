@@ -840,11 +840,11 @@
     "home": "主页",
     "starred_section": "收藏",
     "todo": "待办",
-    "clear": "清空草稿",
     "save": "保存",
     "save_and_open": "保存并打开",
     "open_flowie": "打开 Flowie",
-    "hint": "{save} 保存 · {open} 保存并打开 · Esc 保留草稿",
+    "hint": "{save} 保存 · {open} 打开 · Esc 关闭",
+    "hint_draft": "{save} 保存 · {open} 打开 · {clear} 清空",
     "target_missing": "目标节点已删除，已改存至今日日记"
   }
 }

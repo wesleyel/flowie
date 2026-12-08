@@ -87,9 +87,10 @@ impl PackageExportModal {
         let nodes = all_pkg.outline.nodes.len();
         let bytes = all_pkg.to_bytes().len();
 
-        let title_field =
-            cx.new(|cx| TextField::new(cx).with_text(default_title.clone()).with_placeholder(t!("package.export.title_placeholder")));
-        let desc_field = cx.new(|cx| TextField::new(cx).with_placeholder(t!("package.export.description_placeholder")));
+        let title_field = cx.new(|cx| {
+            TextField::new(cx).with_text(default_title.clone()).with_placeholder_fn(|| t!("package.export.title_placeholder").into())
+        });
+        let desc_field = cx.new(|cx| TextField::new(cx).with_placeholder_fn(|| t!("package.export.description_placeholder").into()));
 
         let desc_clone = desc_field.clone();
         let title_clone = title_field.clone();

@@ -69,14 +69,7 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> Self {
         let initial = config.read(cx).config().clone();
-        let initial_author_placeholder = {
-            let os_name = platform::host(cx).full_user_name();
-            if os_name.is_empty() {
-                t!("settings.general.author_name.label").to_string()
-            } else {
-                os_name
-            }
-        };
+        let os_user_name = platform::host(cx).full_user_name();
 
         let focus = cx.focus_handle();
 
@@ -85,7 +78,13 @@ impl SettingsPage {
             cx.new(move |cx| {
                 TextField::new(cx)
                     .with_text(initial.author.name.clone())
-                    .with_placeholder(initial_author_placeholder)
+                    .with_placeholder_fn(move || {
+                        if os_user_name.is_empty() {
+                            t!("settings.general.author_name.label").into()
+                        } else {
+                            os_user_name.clone().into()
+                        }
+                    })
                     .on_escape(move |w, cx| w.focus(&page_focus, cx))
             })
         };
@@ -103,7 +102,7 @@ impl SettingsPage {
             cx.new(move |cx| {
                 TextField::new(cx)
                     .with_text(initial.sync.token.clone())
-                    .with_placeholder(t!("settings.sync.token.placeholder"))
+                    .with_placeholder_fn(|| t!("settings.sync.token.placeholder").into())
                     .with_secret(true)
                     .with_wrap(true)
                     .on_escape(move |w, cx| w.focus(&page_focus, cx))
@@ -111,7 +110,7 @@ impl SettingsPage {
         };
         let shortcut_search_field = cx.new(|cx| {
             TextField::new(cx)
-                .with_placeholder(t!("settings.shortcuts.search"))
+                .with_placeholder_fn(|| t!("settings.shortcuts.search").into())
                 .with_leading_icon("search")
                 .with_clear_button(true)
                 .with_width(210.0)
@@ -120,7 +119,7 @@ impl SettingsPage {
 
         let search_field = cx.new(|cx| {
             TextField::new(cx)
-                .with_placeholder(t!("settings.search.placeholder"))
+                .with_placeholder_fn(|| t!("settings.search.placeholder").into())
                 .with_leading_icon("search")
                 .with_clear_button(true)
                 .with_escape_policy(EscapePolicy::ClearThenPropagate)
@@ -150,7 +149,7 @@ impl SettingsPage {
             let page_focus = focus.clone();
             cx.new(move |cx| {
                 TextField::new(cx)
-                    .with_placeholder(t!("settings.appearance.font.search"))
+                    .with_placeholder_fn(|| t!("settings.appearance.font.search").into())
                     .with_leading_icon("search")
                     .with_clear_button(true)
                     .on_escape(move |w, cx| w.focus(&page_focus, cx))

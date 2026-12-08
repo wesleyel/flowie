@@ -121,7 +121,7 @@ impl QuickCapturePanel {
             let mut field = TextField::new(cx)
                 .with_id("qc-bullet")
                 .with_text(initial.body.clone())
-                .with_placeholder(t!("quick_capture.placeholder"))
+                .with_placeholder_fn(|| t!("quick_capture.placeholder").into())
                 .with_placeholder_when_focused(true)
                 .with_embedded(true)
                 .with_wrap(true)
@@ -158,7 +158,7 @@ impl QuickCapturePanel {
             let mut field = TextField::new(cx)
                 .with_id("qc-note")
                 .with_text(initial.note.clone())
-                .with_placeholder(t!("quick_capture.note_placeholder"))
+                .with_placeholder_fn(|| t!("quick_capture.note_placeholder").into())
                 .with_placeholder_when_focused(true)
                 .with_embedded(true)
                 .with_allow_newlines(true)
@@ -232,7 +232,8 @@ impl QuickCapturePanel {
             _ => {}
         }));
         if let Some(cfg_entity) = &config {
-            subs.push(cx.subscribe(cfg_entity, |_, _, _: &ConfigEvent, cx| {
+            subs.push(cx.subscribe(cfg_entity, |this, _, _: &ConfigEvent, cx| {
+                this.refresh_destinations(cx);
                 cx.notify();
             }));
         }
@@ -897,12 +898,13 @@ impl QuickCapturePanel {
             );
 
         let open_stroke = if platform::is_mac_like() { "cmd-shift-enter" } else { "ctrl-shift-enter" };
+        let clear_stroke = if platform::is_mac_like() { "cmd-backspace" } else { "ctrl-backspace" };
         let hint_text = if has_draft {
-            format!(
-                "{} · {} {}",
-                t!("quick_capture.hint", save = platform::key_text("enter"), open = platform::key_text(open_stroke)),
-                platform::key_text(if platform::is_mac_like() { "cmd-backspace" } else { "ctrl-backspace" }),
-                t!("quick_capture.clear")
+            t!(
+                "quick_capture.hint_draft",
+                save = platform::key_text("enter"),
+                open = platform::key_text(open_stroke),
+                clear = platform::key_text(clear_stroke)
             )
         } else {
             t!("quick_capture.hint", save = platform::key_text("enter"), open = platform::key_text(open_stroke))

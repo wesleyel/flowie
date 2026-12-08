@@ -1,10 +1,15 @@
 //! Dedicated modal for viewing, filtering, jumping to, renaming, setting `/` abbreviations on,
 //! and removing saved outline templates.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use flowie_core::{markup, template::sanitize_template_abbr, NodeId};
-use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton, Render, ScrollHandle, Window};
+use gpui::{
+    div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton, Render, ScrollHandle, SharedString,
+    Window,
+};
 
 use crate::commands::icons;
 use crate::components::{
@@ -50,6 +55,7 @@ pub struct TemplatesModal {
     pub query_field: Entity<TextField>,
     pub name_field: Entity<TextField>,
     pub abbr_field: Entity<TextField>,
+    name_fallback_placeholder: Rc<RefCell<Option<String>>>,
     pub selected: usize,
     pub items: Vec<TemplateRowItem>,
     pub total_count: usize,
@@ -83,7 +89,7 @@ impl TemplatesModal {
         let query_field = cx.new(|cx| {
             let entity_for_key = entity.clone();
             TextField::new(cx)
-                .with_placeholder(t!("templates.placeholder"))
+                .with_placeholder_fn(|| t!("templates.placeholder").into())
                 .with_embedded(true)
                 .with_escape_policy(EscapePolicy::ClearThenPropagate)
                 .on_key_intercept(move |ev, window, cx| {
@@ -121,12 +127,21 @@ impl TemplatesModal {
                 })
         });
 
+        let name_fallback_placeholder: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let fallback_for_name = name_fallback_placeholder.clone();
         let qf_focus = query_field.read(cx).focus_handle().clone();
         let qf_focus_sub_1 = qf_focus.clone();
         let qf_focus_esc_1 = qf_focus.clone();
         let name_field = cx.new(|cx| {
             TextField::new(cx)
-                .with_placeholder(t!("templates.name_placeholder"))
+                .with_placeholder_fn(move || {
+                    fallback_for_name
+                        .borrow()
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| SharedString::from(s.to_string()))
+                        .unwrap_or_else(|| t!("templates.name_placeholder").into())
+                })
                 .on_submit(move |_, window, cx| window.focus(&qf_focus_sub_1, cx))
                 .on_escape(move |window, cx| window.focus(&qf_focus_esc_1, cx))
         });
@@ -135,7 +150,7 @@ impl TemplatesModal {
         let qf_focus_esc_2 = qf_focus;
         let abbr_field = cx.new(|cx| {
             TextField::new(cx)
-                .with_placeholder(t!("templates.abbr_placeholder"))
+                .with_placeholder_fn(|| t!("templates.abbr_placeholder").into())
                 .with_width(150.)
                 .on_submit(move |_, window, cx| window.focus(&qf_focus_sub_2, cx))
                 .on_escape(move |window, cx| window.focus(&qf_focus_esc_2, cx))
@@ -204,6 +219,7 @@ impl TemplatesModal {
             query_field,
             name_field,
             abbr_field,
+            name_fallback_placeholder,
             selected: 0,
             items: Vec::new(),
             total_count: 0,
@@ -313,8 +329,8 @@ impl TemplatesModal {
         if let Some(pos) = self.items.iter().position(|it| it.id == entry.id) {
             self.selected = pos;
         }
+        *self.name_fallback_placeholder.borrow_mut() = Some(fallback_label);
         self.name_field.update(cx, |f, cx| {
-            f.placeholder = fallback_label.into();
             f.set_text(entry.name, false, cx);
             if let Some(w) = window {
                 f.focus(w, cx);
@@ -329,6 +345,7 @@ impl TemplatesModal {
 
     pub fn save_inline_edit(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.editing_id.take() else { return };
+        *self.name_fallback_placeholder.borrow_mut() = None;
         let name = self.name_field.read(cx).text().to_string();
         let abbr = self.abbr_field.read(cx).text().to_string();
         self.session.update(cx, |s, cx| {
@@ -340,6 +357,7 @@ impl TemplatesModal {
 
     pub fn cancel_inline_edit(&mut self, cx: &mut Context<Self>) {
         if self.editing_id.take().is_some() {
+            *self.name_fallback_placeholder.borrow_mut() = None;
             cx.notify();
         }
     }

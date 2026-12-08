@@ -97,11 +97,19 @@ impl PaletteModal {
     pub fn new(mode: PaletteMode, session: Entity<DocumentSession>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let entity = cx.weak_entity();
-        let placeholder =
-            if matches!(mode, PaletteMode::Commands) { t!("palette.placeholder_commands") } else { t!("palette.placeholder") };
+        let commands_only = matches!(mode, PaletteMode::Commands);
         let query_field = cx.new(|cx| {
             let entity_for_key = entity.clone();
-            TextField::new(cx).with_placeholder(placeholder).with_embedded(true).on_key_intercept(move |ev, _window, cx| {
+            TextField::new(cx)
+                .with_placeholder_fn(move || {
+                    if commands_only {
+                        t!("palette.placeholder_commands").into()
+                    } else {
+                        t!("palette.placeholder").into()
+                    }
+                })
+                .with_embedded(true)
+                .on_key_intercept(move |ev, _window, cx| {
                 let ks = &ev.keystroke;
                 if !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
                     match ks.key.as_str() {

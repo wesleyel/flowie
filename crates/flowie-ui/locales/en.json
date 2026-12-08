@@ -753,8 +753,8 @@
     "duplicate": "Duplicate",
     "mirror_to": "Mirror to…",
     "delete_with_children": {
-      "one": "Delete (with {count} bullet below)",
-      "other": "Delete (with {count} bullets below)"
+      "one": "Delete (+{count} child)",
+      "other": "Delete (+{count} children)"
     },
     "delete_count": {
       "one": "Delete {count} bullet",
@@ -900,11 +900,11 @@
     "home": "Home",
     "starred_section": "Starred",
     "todo": "To-do",
-    "clear": "Clear draft",
     "save": "Save",
     "save_and_open": "Save & Open",
     "open_flowie": "Open Flowie",
-    "hint": "{save} save · {open} open · Esc keep draft",
+    "hint": "{save} save · {open} open · Esc close",
+    "hint_draft": "{save} save · {open} open · {clear} clear",
     "target_missing": "Destination was deleted; saved to Today’s Journal"
   }
 }

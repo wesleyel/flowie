@@ -3984,3 +3984,99 @@ fn drag_move_after_bulk_expand_on_large_outline_stays_viewport_bounded(cx: &mut 
     });
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(journal).to_vec()), vec![dragged, first, second]);
 }
+
+#[gpui::test]
+fn note_shift_vertical_selection_reaches_note_boundaries_without_block_escalation(cx: &mut TestAppContext) {
+    use crate::ui::theme::ThemeRegistry;
+    use gpui::{point, px, size, MouseButton};
+
+    cx.update(|cx| {
+        crate::platform::install_platform(crate::platform::create_host(), cx);
+        ThemeRegistry::with_custom(&[]).install(cx);
+    });
+
+    let note_text = "first note line\nsecond note line";
+    let mut tree = Tree::new();
+    let a = tree.create_at(ROOT, 0, "first bullet");
+    tree.set_note(a, note_text);
+    let b = tree.create_at(ROOT, 1, "second bullet");
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // 1. From line 2 of the note, Shift+Up moves to line 1, a second Shift+Up extends to offset 0,
+    //    and a third Shift+Up stays inside the note instead of escalating to BlockSel.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Note(a), 20, window, cx));
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| p.select_up(cx));
+    page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().expect("still editing note");
+        assert_eq!(e.target, Target::Note(a));
+        assert!(e.layout.is_some(), "real note layout must be active");
+        assert!(e.sel.start > 0 && e.sel.start < 15, "first Shift+Up lands on line 1 column: {:?}", e.sel);
+        assert_eq!(e.sel.end, 20);
+        assert!(e.reversed);
+        assert!(p.block.is_none());
+    });
+
+    page.update(cx, |p, cx| p.select_up(cx));
+    page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().expect("still editing note");
+        assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Note(a), 0..20, true));
+        assert!(p.block.is_none());
+    });
+
+    page.update(cx, |p, cx| p.select_up(cx));
+    page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().expect("third Shift+Up stays in note");
+        assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Note(a), 0..20, true));
+        assert!(p.block.is_none());
+    });
+
+    // 2. Symmetrically from line 1, Shift+Down moves to line 2, a second Shift+Down extends to
+    //    `note_text.len()`, and a third Shift+Down stays bounded inside the note.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Note(a), 4, window, cx));
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| p.select_down(cx));
+    page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().expect("still editing note");
+        assert_eq!(e.sel.start, 4);
+        assert!(e.sel.end > 16 && e.sel.end < note_text.len(), "first Shift+Down lands on line 2 column: {:?}", e.sel);
+        assert!(!e.reversed);
+        assert!(p.block.is_none());
+    });
+
+    page.update(cx, |p, cx| p.select_down(cx));
+    page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().expect("still editing note");
+        assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Note(a), 4..note_text.len(), false));
+        assert!(p.block.is_none());
+    });
+
+    page.update(cx, |p, cx| p.select_down(cx));
+    page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().expect("third Shift+Down stays in note");
+        assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Note(a), 4..note_text.len(), false));
+        assert!(p.block.is_none());
+    });
+
+    // 3. Mouse-dragging from inside a note across onto a neighbor bullet stays isolated inside the note.
+    let (note_start, b_center) = page.read_with(cx, |p, _| {
+        let nb = p.edit.as_ref().and_then(|e| e.bounds).expect("note editor bounds");
+        let b_ix = p.list_item(b).expect("row b mounted");
+        let bb = p.list.bounds_for_item(b_ix).expect("row b bounds");
+        (point(nb.left() + px(12.), nb.top() + px(4.)), bb.center())
+    });
+    cx.simulate_mouse_down(note_start, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(b_center, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(b_center, MouseButton::Left, Default::default());
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.edit_target(), Some(Target::Note(a)));
+        assert!(p.block.is_none(), "mouse drag originating in a note must not escalate to multi-row BlockSel");
+    });
+}

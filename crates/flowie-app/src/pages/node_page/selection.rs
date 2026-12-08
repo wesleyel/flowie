@@ -302,7 +302,7 @@ impl NodePage {
             return;
         }
         let Some(e) = self.edit.as_ref() else { return };
-        let Target::Text(id) = e.target else { return };
+        let target = e.target;
         let len = self.edit_text(cx).len();
         let at_edge = if dir < 0 { e.sel.start == 0 && e.sel.end == e.caret() && e.caret() == 0 } else { e.caret() == len };
         if !at_edge && (dir >= 0 || e.caret() != 0) {
@@ -310,6 +310,7 @@ impl NodePage {
             self.move_caret(to, true, cx);
             return;
         }
+        let Target::Text(id) = target else { return };
         if id == self.zoom {
             return;
         }

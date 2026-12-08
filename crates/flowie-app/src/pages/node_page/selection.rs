@@ -166,7 +166,8 @@ impl NodePage {
                 }
             }
             Some(Target::Note(id)) => {
-                if let Some(next) = self.neighbor(id, 1) {
+                let next = if id == self.zoom { self.rows.first().map(|r| r.id) } else { self.neighbor(id, 1) };
+                if let Some(next) = next {
                     self.start_edit(Target::Text(next), 0, window, cx);
                 }
             }
@@ -217,6 +218,18 @@ impl NodePage {
         };
         match target {
             Target::Note(id) => {
+                if id == self.zoom {
+                    if select || dir < 0 {
+                        let to = if dir < 0 { 0 } else { self.edit_text(cx).len() };
+                        self.move_caret(to, select, cx);
+                        return;
+                    }
+                    let Some(first) = self.rows.first().map(|r| r.id) else { return };
+                    let target = self.page_target_row(first, dir).unwrap_or(first);
+                    self.scroll_page_to_row(dir, target);
+                    self.begin_edit(Target::Text(target), 0, false, cx);
+                    return;
+                }
                 if select {
                     let to = if dir < 0 { 0 } else { self.edit_text(cx).len() };
                     self.move_caret(to, true, cx);

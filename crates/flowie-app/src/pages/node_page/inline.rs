@@ -707,6 +707,10 @@ impl NodePage {
                 self.replace_edit_text_sealed(replace_range, &t_str, None, false, cx);
             }
             InlineExec::ColorTyping(name) => {
+                if !self.edit_allows_inline_formatting(cx) {
+                    cx.notify();
+                    return false;
+                }
                 let open = format!("{{{name}}}");
                 let pos = replace_range.start + open.len();
                 self.replace_edit_text_sealed(replace_range, &format!("{open}{{/}}"), Some(pos..pos), false, cx);
@@ -718,6 +722,10 @@ impl NodePage {
                             self.replace_edit_text_sealed(replace_range, &format!("{} ", today()), None, false, cx);
                         }
                         "format.wrap" => {
+                            if !self.edit_allows_inline_formatting(cx) {
+                                cx.notify();
+                                return false;
+                            }
                             let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");
                             let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");
                             let pos = replace_range.start + open.len();

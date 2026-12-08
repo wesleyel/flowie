@@ -24,7 +24,7 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use flowie_core::{io, Caret, DisplayRow, Node, NodeId, NodeIdMap, Row, ROOT};
+use flowie_core::{io, BlockKind, Caret, DisplayRow, Node, NodeId, NodeIdMap, Row, ROOT};
 use gpui::{
     canvas, div, list, prelude::*, px, AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, HitboxBehavior,
     KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, Window,
@@ -733,6 +733,14 @@ impl NodePage {
         cx.notify();
     }
 
+    fn can_recolor(&self, cx: &App) -> bool {
+        if self.edit.is_some() {
+            return self.edit_allows_inline_formatting(cx);
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        self.targets(cx).into_iter().any(|id| tree.contains(id) && tree.kind(id) != BlockKind::Code)
+    }
+
     pub fn template_target(&self) -> Option<NodeId> {
         self.block
             .map(|b| b.head)
@@ -920,6 +928,16 @@ impl Page for NodePage {
         }
         let s = self.session.read(cx);
         match id.as_str() {
+            "format.wrap" => CommandState {
+                enabled: self.edit_allows_inline_formatting(cx),
+                checked: false,
+                label_override: None,
+            },
+            "format.color_cycle" => CommandState {
+                enabled: self.can_recolor(cx),
+                checked: false,
+                label_override: None,
+            },
             "format.color" => {
                 let target_color = args.get("color").and_then(|v| v.as_str());
                 let want = target_color.and_then(|name| {
@@ -929,8 +947,9 @@ impl Page for NodePage {
                         flowie_core::markup::COLORS.iter().position(|c| *c == name).map(|i| i as u8)
                     }
                 });
-                let checked = self.target_summary(cx).color == Some(want);
-                CommandState { enabled: true, checked, label_override: None }
+                let enabled = self.can_recolor(cx);
+                let checked = enabled && self.target_summary(cx).color == Some(want);
+                CommandState { enabled, checked, label_override: None }
             }
             "format.block_kind" => {
                 let kind = args.get("kind").and_then(|v| v.as_str()).and_then(parse_block_kind);

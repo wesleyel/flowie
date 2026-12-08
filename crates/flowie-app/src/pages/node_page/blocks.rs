@@ -1,6 +1,6 @@
 //! Block kinds, completion checkboxes, fold animations, and text colors.
 
-use flowie_core::{markup, BlockKind, NodeId};
+use flowie_core::{markup, BlockKind, NodeId, NodeIdSet};
 use gpui::{Context, Window};
 
 use crate::ui::anim::{self, Channel};
@@ -143,6 +143,9 @@ impl NodePage {
 
     fn recolor_targets(&mut self, pick: impl Fn(&[Option<u8>]) -> Option<u8>, cx: &mut Context<Self>) {
         if let Some(e) = self.edit.as_ref() {
+            if !self.edit_allows_inline_formatting(cx) {
+                return;
+            }
             let text = self.edit_text(cx);
             let sel = e.sel.clone();
             let range = if sel.is_empty() { 0..text.len() } else { sel.clone() };
@@ -155,30 +158,33 @@ impl NodePage {
                 return;
             }
             let target = e.target;
-            self.replace_edit_text(0..text.len(), &r.text, false, cx);
+            let final_sel = if sel.is_empty() {
+                let c = r.map(sel.start);
+                c..c
+            } else {
+                r.range.clone()
+            };
+            self.replace_edit_text_sealed(0..text.len(), &r.text, Some(final_sel), false, cx);
             self.close_inline();
             if let Target::Text(id) = target {
                 if sel.is_empty() && id != self.zoom {
-                    self.session.update(cx, |s, _| s.ws.history.seal());
                     self.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
                     cx.notify();
                     return;
                 }
-            }
-            if let Some(e) = self.edit.as_mut() {
-                e.sel = if sel.is_empty() {
-                    let c = r.map(sel.start);
-                    c..c
-                } else {
-                    r.range.clone()
-                };
             }
             cx.notify();
             return;
         }
 
         let changed = self.session.update(cx, |s, _| {
-            let ids: Vec<NodeId> = self.targets_in_tree(&s.ws.tree).into_iter().map(|id| s.ws.tree.source(id)).collect();
+            let mut seen = NodeIdSet::default();
+            let ids: Vec<NodeId> = self
+                .targets_in_tree(&s.ws.tree)
+                .into_iter()
+                .map(|id| s.ws.tree.source(id))
+                .filter(|&id| s.ws.tree.kind(id) != BlockKind::Code && seen.insert(id))
+                .collect();
             let colors: Vec<Option<u8>> = ids
                 .iter()
                 .flat_map(|id| {

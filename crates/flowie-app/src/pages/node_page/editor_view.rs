@@ -604,6 +604,8 @@ impl NodePage {
                         if sel.is_empty() {
                             this.open_bullet_menu(id, ev.position, cx);
                         } else {
+                            let allow_formatting = this.edit_allows_inline_formatting(cx);
+                            cx.set_global(crate::overlays::format_menu::FormatMenuAllowsFormatting(allow_formatting));
                             cx.emit(PageEvent::OpenFormatMenu { anchor: ev.position, node: id, sel });
                         }
                     }

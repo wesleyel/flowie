@@ -33,6 +33,22 @@ impl NodePage {
         tree.contains(id).then(|| tree.kind(id))
     }
 
+    /// Whether the active editor is plain-text code (`BlockKind::Code` text; notes still allow rich markup).
+    pub(super) fn edit_is_code(&self, cx: &App) -> bool {
+        match self.edit_target() {
+            Some(Target::Text(id)) => {
+                let s = self.session.read(cx);
+                s.ws.tree.contains(id) && s.ws.tree.kind(id) == BlockKind::Code
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the active editor accepts inline markup/color formatting.
+    pub(super) fn edit_allows_inline_formatting(&self, cx: &App) -> bool {
+        self.edit.is_some() && !self.edit_is_code(cx)
+    }
+
     fn edit_state<'a>(&self, s: &'a crate::services::session::DocumentSession, target: Target) -> (u64, bool, &'a str) {
         let code = match target {
             Target::Text(id) => s.ws.tree.contains(id) && s.ws.tree.kind(id) == BlockKind::Code,
@@ -316,40 +332,107 @@ impl NodePage {
         self.edit_map(cx).snap(to, true)
     }
 
+    fn word_skip_markers(text: &str, code: bool, edit_map: &EditMap) -> Vec<Range<usize>> {
+        if code {
+            return Vec::new();
+        }
+        let mut markers = edit_map.tokens().to_vec();
+        for run in flowie_core::markup::parse(text) {
+            if run.kind == flowie_core::markup::Kind::Marker {
+                markers.push(run.range);
+            }
+        }
+        markers
+    }
+
     fn prev_word(&self, offset: usize, cx: &App) -> usize {
         let text = self.edit_text(cx);
+        let code = self.edit_is_code(cx);
+        let edit_map = self.edit_map(cx);
+        let markers = Self::word_skip_markers(&text, code, &edit_map);
+        let skip_left = |mut i: usize| {
+            loop {
+                let Some(next) = markers.iter().filter(|m| m.start < i && i <= m.end).map(|m| m.start).min() else {
+                    break;
+                };
+                i = next;
+            }
+            i
+        };
+        let is_word = |g: &str| g.chars().any(char::is_alphanumeric);
         let mut i = offset.min(text.len());
-        while let Some(c) = text[..i].chars().next_back() {
-            if c.is_alphanumeric() {
+        loop {
+            let skipped = skip_left(i);
+            if skipped != i {
+                i = skipped;
+                continue;
+            }
+            let Some((idx, g)) = text[..i].grapheme_indices(true).next_back() else {
+                break;
+            };
+            if is_word(g) {
                 break;
             }
-            i -= c.len_utf8();
+            i = idx;
         }
-        while let Some(c) = text[..i].chars().next_back() {
-            if !c.is_alphanumeric() {
+        while i > 0 {
+            if markers.iter().any(|m| m.start < i && i <= m.end) {
                 break;
             }
-            i -= c.len_utf8();
+            let Some((idx, g)) = text[..i].grapheme_indices(true).next_back() else {
+                break;
+            };
+            if !is_word(g) {
+                break;
+            }
+            i = idx;
         }
-        self.edit_map(cx).snap_word(i, false)
+        edit_map.snap_word(i, false)
     }
 
     fn next_word(&self, offset: usize, cx: &App) -> usize {
         let text = self.edit_text(cx);
+        let code = self.edit_is_code(cx);
+        let edit_map = self.edit_map(cx);
+        let markers = Self::word_skip_markers(&text, code, &edit_map);
+        let skip_right = |mut i: usize| {
+            loop {
+                let Some(next) = markers.iter().filter(|m| m.start <= i && i < m.end).map(|m| m.end).max() else {
+                    break;
+                };
+                i = next;
+            }
+            i
+        };
+        let is_word = |g: &str| g.chars().any(char::is_alphanumeric);
         let mut i = offset.min(text.len());
-        while let Some(c) = text[i..].chars().next() {
-            if c.is_alphanumeric() {
+        loop {
+            let skipped = skip_right(i);
+            if skipped != i {
+                i = skipped;
+                continue;
+            }
+            let Some((_, g)) = text[i..].grapheme_indices(true).next() else {
+                break;
+            };
+            if is_word(g) {
                 break;
             }
-            i += c.len_utf8();
+            i += g.len();
         }
-        while let Some(c) = text[i..].chars().next() {
-            if !c.is_alphanumeric() {
+        while i < text.len() {
+            if markers.iter().any(|m| m.start <= i && i < m.end) {
                 break;
             }
-            i += c.len_utf8();
+            let Some((_, g)) = text[i..].grapheme_indices(true).next() else {
+                break;
+            };
+            if !is_word(g) {
+                break;
+            }
+            i += g.len();
         }
-        self.edit_map(cx).snap_word(i, true)
+        edit_map.snap_word(i, true)
     }
 
     pub fn toggle_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -478,14 +561,74 @@ impl NodePage {
 
     pub fn delete_word_left(&mut self, cx: &mut Context<Self>) {
         let Some((caret, sel)) = self.edit.as_ref().map(|e| (e.caret(), e.sel.clone())) else { return };
-        let start = if sel.is_empty() {
-            let _ = self.ensure_edit_map(cx);
-            self.prev_word(caret, cx)
-        } else {
-            sel.start
-        };
-        let end = if sel.is_empty() { caret } else { sel.end };
-        self.replace_edit_text(start..end, "", false, cx);
+        if !sel.is_empty() {
+            self.replace_edit_text(sel, "", false, cx);
+            return;
+        }
+        let _ = self.ensure_edit_map(cx);
+        if self.edit_is_code(cx) {
+            let start = self.prev_word(caret, cx);
+            self.replace_edit_text(start..caret, "", false, cx);
+            return;
+        }
+        let text = self.edit_text(cx);
+        let parsed = flowie_core::markup::parse_markup(&text);
+        let caret = caret.min(text.len());
+        let mut end = caret;
+        while let Some(span) = parsed
+            .spans
+            .iter()
+            .find(|s| matches!(s.kind, flowie_core::markup::SpanKind::Style) && s.open.end == end)
+        {
+            end = span.open.start;
+        }
+        let caret_shift = caret - end;
+        if end == 0 {
+            return;
+        }
+        let mut start = self.prev_word(end, cx);
+        if start >= end {
+            return;
+        }
+        loop {
+            let mut expanded = false;
+            for span in &parsed.spans {
+                if !matches!(span.kind, flowie_core::markup::SpanKind::Style) {
+                    continue;
+                }
+                let Some(close) = &span.close else { continue };
+                if span.open.start < start && start <= span.open.end && start < close.end && close.start < end {
+                    start = span.open.start;
+                    expanded = true;
+                }
+            }
+            if !expanded {
+                break;
+            }
+        }
+        let mut kept_closes: Vec<Range<usize>> = parsed
+            .spans
+            .iter()
+            .filter_map(|span| {
+                if !matches!(span.kind, flowie_core::markup::SpanKind::Style) {
+                    return None;
+                }
+                let close = span.close.as_ref()?;
+                (span.open.start < start && start < close.end && close.start < end).then(|| close.clone())
+            })
+            .collect();
+        kept_closes.sort_unstable_by_key(|r| r.start);
+        let mut replacement = String::new();
+        let mut last_end = start;
+        for close in kept_closes {
+            if close.start >= last_end && close.end <= end {
+                replacement.push_str(&text[close.clone()]);
+                last_end = close.end;
+            }
+        }
+        let new_caret = start + replacement.len() + caret_shift;
+        let final_sel = (caret_shift > 0).then_some(new_caret..new_caret);
+        self.replace_edit_text_opts(start..end, &replacement, false, false, false, final_sel, cx);
     }
 
     pub fn kill_line(&mut self, cx: &mut Context<Self>) {
@@ -659,24 +802,24 @@ impl NodePage {
     }
 
     pub fn wrap(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
+        if !self.edit_allows_inline_formatting(cx) {
+            return;
+        }
         let Some(e) = self.edit.as_ref() else { return };
         let text = self.edit_text(cx);
         let edit = flowie_core::markup::toggle_wrap(&text, e.sel.clone(), open, close);
-        self.replace_edit_text(edit.range.clone(), &edit.insert, false, cx);
-        if let Some(e) = self.edit.as_mut() {
-            e.sel = edit.sel;
-        }
+        self.replace_edit_text_sealed(edit.range.clone(), &edit.insert, Some(edit.sel), false, cx);
         cx.notify();
     }
 
     pub fn insert_markdown_link(&mut self, cx: &mut Context<Self>) {
+        if !self.edit_allows_inline_formatting(cx) {
+            return;
+        }
         let Some(e) = self.edit.as_ref() else { return };
         let text = self.edit_text(cx);
         let edit = flowie_core::markup::insert_link(&text, e.sel.clone());
-        self.replace_edit_text(edit.range.clone(), &edit.insert, false, cx);
-        if let Some(e) = self.edit.as_mut() {
-            e.sel = edit.sel;
-        }
+        self.replace_edit_text_sealed(edit.range.clone(), &edit.insert, Some(edit.sel), false, cx);
         cx.notify();
     }
 

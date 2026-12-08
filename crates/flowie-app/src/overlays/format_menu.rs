@@ -4,7 +4,7 @@ use flowie_core::markup::COLORS;
 use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels, Point, Render, ScrollHandle, Window};
 
 use crate::command_schema::BindingTarget;
-use crate::commands::builtin::{color_target, wrap_target};
+use crate::commands::builtin::color_target;
 use crate::commands::{icons, keymap, ActionId};
 use crate::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
 use crate::components::VisualIconSlot;
@@ -24,10 +24,15 @@ const CLIPBOARD: &[ActionId] = &[ActionId::Cut, ActionId::Copy, ActionId::CopyPl
 const STYLES: &[ActionId] =
     &[ActionId::Bold, ActionId::Italic, ActionId::Strikethrough, ActionId::Highlight, ActionId::InlineCode, ActionId::Math, ActionId::Link];
 
+pub(crate) struct FormatMenuAllowsFormatting(pub bool);
+
+impl gpui::Global for FormatMenuAllowsFormatting {}
+
 pub struct FormatMenu {
     config: Entity<ConfigStore>,
     pub at: Point<Pixels>,
     pub has_selection: bool,
+    pub allow_formatting: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
 }
@@ -36,9 +41,16 @@ impl EventEmitter<FormatMenuEvent> for FormatMenu {}
 
 impl FormatMenu {
     pub fn new(config: Entity<ConfigStore>, at: Point<Pixels>, has_selection: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let allow_formatting = cx.try_global::<FormatMenuAllowsFormatting>().map_or(true, |g| g.0);
+        cx.set_global(FormatMenuAllowsFormatting(true));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { config, at, has_selection, scroll: ScrollHandle::new(), focus }
+        Self { config, at, has_selection, allow_formatting, scroll: ScrollHandle::new(), focus }
+    }
+
+    pub fn with_allow_formatting(mut self, allow: bool) -> Self {
+        self.allow_formatting = allow;
+        self
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
@@ -75,7 +87,7 @@ impl Render for FormatMenu {
             }))
             .children(clipboard);
 
-        if self.has_selection {
+        if self.has_selection && self.allow_formatting {
             let styles = STYLES.iter().copied().enumerate().map(|(i, act)| {
                 let bt = act.target();
                 MenuItem::new(("format-item", i), act.icon(), act.label())
@@ -83,9 +95,8 @@ impl Render for FormatMenu {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(bt.clone()))))
             });
             let swatches = COLORS.iter().enumerate().map(|(i, &name)| {
-                let open = format!("{{{name}}}");
                 ColorSwatch::new(("format-color", i), theme.colors.palette()[i]).on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(FormatMenuEvent::Run(wrap_target(&open, "{/}")));
+                    cx.emit(FormatMenuEvent::Run(color_target(name)));
                 }))
             });
             let clear_color = MenuCell::new("format-color-none", false)

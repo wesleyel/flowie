@@ -125,7 +125,7 @@ impl NodePage {
             if !e.sel.is_empty() {
                 let r = e.sel.clone();
                 self.copy(cx);
-                self.replace_edit_text(r, "", false, cx);
+                self.replace_edit_text_sealed(r, "", None, false, cx);
             }
         }
     }
@@ -174,9 +174,7 @@ impl NodePage {
                         text.strip_suffix("\r\n").or_else(|| text.strip_suffix(['\n', '\r'])).unwrap_or(&text)
                     };
                     // Undo should isolate the paste from typing on either side.
-                    self.session.update(cx, |s, _| s.ws.history.seal());
-                    self.replace_edit_text_with(sel.clone(), snippet, false, true, cx);
-                    self.session.update(cx, |s, _| s.ws.history.seal());
+                    self.replace_edit_text_sealed(sel.clone(), snippet, None, true, cx);
                     return;
                 }
             }
@@ -223,7 +221,7 @@ impl NodePage {
                 }
                 self.commit_structure(before, false, cx);
             }
-            Some((_, sel)) => self.replace_edit_text(sel, &text, false, cx),
+            Some((_, sel)) => self.replace_edit_text_sealed(sel, &text, None, false, cx),
             None => {
                 if let Some(b) = self.block {
                     let before = self.caret();

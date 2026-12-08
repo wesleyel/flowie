@@ -9,6 +9,7 @@ use flowie_core::markup::{self, Kind};
 use flowie_core::search::find_highlights;
 use gpui::{Font, FontStyle, FontWeight, Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle};
 use mathglyph::MathLayout;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ui::theme::Theme;
 
@@ -406,7 +407,13 @@ impl EditMap {
             .iter()
             .map(|&(start, source, length)| {
                 let take = display.saturating_sub(start).min(length);
-                raw[source..raw.floor_char_boundary(source + take)].chars().count()
+                if take == 0 {
+                    0
+                } else if take == length {
+                    raw[source..source + length].graphemes(true).count()
+                } else {
+                    raw[source..source + length].grapheme_indices(true).take_while(|&(i, g)| i + g.len() <= take).count()
+                }
             })
             .sum();
         let math_cols = self.folded_math.iter().filter(|m| m.end <= offset).count();
@@ -427,17 +434,21 @@ impl EditMap {
                 }
             }
             let segment = &raw[source..source + length];
-            if let Some((offset, _)) = segment.char_indices().nth(column) {
-                let disp = start + offset;
-                if disp == 0 && math_ix == 0 {
-                    return 0;
+            let mut count = 0;
+            for (offset, _) in segment.grapheme_indices(true) {
+                if count == column {
+                    let disp = start + offset;
+                    if disp == 0 && math_ix == 0 {
+                        return 0;
+                    }
+                    if let Some((link, label)) = self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end) {
+                        return if disp - label.start <= label.end - disp { link.start } else { link.end };
+                    }
+                    return source + offset;
                 }
-                if let Some((link, label)) = self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end) {
-                    return if disp - label.start <= label.end - disp { link.start } else { link.end };
-                }
-                return source + offset;
+                count += 1;
             }
-            column -= segment.chars().count();
+            column -= count;
         }
         while let Some(m) = self.folded_math.get(math_ix) {
             if column == 0 {
@@ -1461,5 +1472,53 @@ mod tests {
         assert_eq!(selected.map.atom_ending_at(link.end), Some(link.clone()));
         assert_eq!(selected.map.atom_starting_at(link.start), Some(link.clone()));
         assert_eq!(selected.map.raw_inside_at_display("前".len()), Some(link.start + 1));
+    }
+
+    #[test]
+    fn columns_count_extended_graphemes_and_never_split_clusters() {
+        let raw = "e\u{0301}👨‍👩‍👧‍👦x";
+        let map = EditMap::new(raw, false);
+        let family_start = "e\u{0301}".len();
+        let x_start = "e\u{0301}👨‍👩‍👧‍👦".len();
+
+        // Combining sequence `e\u{0301}` and ZWJ emoji each count as 1 column.
+        assert_eq!(map.column(raw, 0), 0);
+        assert_eq!(map.column(raw, family_start), 1);
+        assert_eq!(map.column(raw, x_start), 2);
+        assert_eq!(map.column(raw, raw.len()), 3);
+
+        // Mid-grapheme offsets floor to their enclosing grapheme's column without panicking.
+        for mid in 1..family_start {
+            assert_eq!(map.column(raw, mid), 0, "mid-combining offset {mid}");
+        }
+        for mid in (family_start + 1)..x_start {
+            assert_eq!(map.column(raw, mid), 1, "mid-zwj offset {mid}");
+        }
+
+        // `offset_for_column` lands strictly on grapheme cluster boundaries.
+        assert_eq!(map.offset_for_column(raw, 0), 0);
+        assert_eq!(map.offset_for_column(raw, 1), family_start);
+        assert_eq!(map.offset_for_column(raw, 2), x_start);
+        assert_eq!(map.offset_for_column(raw, 3), raw.len());
+        assert_eq!(map.offset_for_column(raw, 10), raw.len());
+
+        // Works across folded markup and folded math too.
+        let folded_raw = "**e\u{0301}**$x^2$👨‍👩‍👧‍👦!";
+        let folded_map = EditMap::folded(folded_raw, false);
+        let math_start = "**e\u{0301}**".len();
+        let emoji_start = "**e\u{0301}**$x^2$".len();
+        let bang_start = "**e\u{0301}**$x^2$👨‍👩‍👧‍👦".len();
+        assert_eq!(folded_map.column(folded_raw, 0), 0);
+        assert_eq!(folded_map.column(folded_raw, 3), 0); // between `e` and `\u{0301}`
+        assert_eq!(folded_map.column(folded_raw, math_start), 1);
+        assert_eq!(folded_map.column(folded_raw, emoji_start), 2);
+        assert_eq!(folded_map.column(folded_raw, emoji_start + 4), 2); // mid-ZWJ
+        assert_eq!(folded_map.column(folded_raw, bang_start), 3);
+        assert_eq!(folded_map.column(folded_raw, folded_raw.len()), 4);
+        assert_eq!(folded_map.offset_for_column(folded_raw, 0), 0);
+        assert_eq!(folded_map.offset_for_column(folded_raw, 1), math_start);
+        assert_eq!(folded_map.offset_for_column(folded_raw, 2), emoji_start);
+        assert_eq!(folded_map.offset_for_column(folded_raw, 3), bang_start);
+        assert_eq!(folded_map.offset_for_column(folded_raw, 4), folded_raw.len());
     }
 }

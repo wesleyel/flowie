@@ -81,12 +81,26 @@ pub fn primary_key_for_target(target: &BindingTarget, config: &AppConfig) -> Opt
     None
 }
 
+/// A binding's first non-mouse keyboard stroke formatted as prose ("⌘K", "Ctrl+K") on `os`,
+/// or `None` when unbound.
+pub fn shortcut_text_on(os: Os, shortcut_id: &str, config: &AppConfig) -> Option<String> {
+    let display_os = if os == Os::Web { platform::key_os() } else { os };
+    keys_on(os, shortcut_id, config)
+        .into_iter()
+        .find(|k| !k.starts_with("mouse-"))
+        .map(|k| platform::key_text_on(display_os, &k))
+}
+
+/// A binding's first non-mouse keyboard stroke formatted as prose on the current platform,
+/// or `None` when unbound.
+pub fn shortcut_text(shortcut_id: &str, config: &AppConfig) -> Option<String> {
+    shortcut_text_on(platform::OS, shortcut_id, config)
+}
+
 /// A binding's first key as prose ("⌘K", "Ctrl+K") for hints/toasts, else its localized label.
 pub fn hint(shortcut_id: &str, config: &AppConfig) -> String {
-    match keys_for(shortcut_id, config).into_iter().find(|k| !k.starts_with("mouse-")) {
-        Some(k) => platform::key_text(&k),
-        None => actions::by_shortcut_id(shortcut_id).map(|a| a.label().to_string()).unwrap_or_default(),
-    }
+    shortcut_text(shortcut_id, config)
+        .unwrap_or_else(|| actions::by_shortcut_id(shortcut_id).map(|a| a.label().to_string()).unwrap_or_default())
 }
 
 #[derive(Clone, Debug)]
@@ -741,9 +755,15 @@ mod tests {
     #[test]
     fn explicit_unbind_removes_default_shortcut() {
         let mut cfg = AppConfig::default();
+        assert_eq!(shortcut_text_on(Os::Mac, "jump", &cfg).as_deref(), Some("⌘K"));
+        assert_eq!(shortcut_text_on(Os::Windows, "jump", &cfg).as_deref(), Some("Ctrl+K"));
+        assert_eq!(shortcut_text_on(Os::Mac, "content-width", &cfg), None);
         cfg.set_shortcut_override("jump", Vec::new());
         assert!(keys_on(Os::Mac, "jump", &cfg).is_empty());
         assert!(keys_on(Os::Linux, "jump", &cfg).is_empty());
+        assert_eq!(shortcut_text_on(Os::Mac, "jump", &cfg), None);
+        assert_eq!(shortcut_text_on(Os::Linux, "jump", &cfg), None);
+        assert!(!hint("jump", &cfg).is_empty());
     }
 
     #[test]

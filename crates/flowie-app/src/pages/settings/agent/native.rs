@@ -48,7 +48,10 @@ impl SettingsPage {
         let desc = match mode {
             AgentMode::Off => t!("settings.agent.desc.off").to_string(),
             AgentMode::ReadOnly => t!("settings.agent.desc.read_only").to_string(),
-            AgentMode::ReadWrite => t!("settings.agent.desc.read_write", undo = keymap::hint("undo", &cfg)),
+            AgentMode::ReadWrite => match keymap::shortcut_text("undo", &cfg) {
+                Some(undo) => t!("settings.agent.desc.read_write", undo = undo),
+                None => t!("settings.agent.desc.read_write_plain").to_string(),
+            },
         };
 
         let follow = cfg.agent_follow_edits;

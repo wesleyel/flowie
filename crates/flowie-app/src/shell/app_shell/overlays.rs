@@ -150,7 +150,7 @@ impl AppShell {
             }
             ContextMenuEvent::ToggleStar(id) => {
                 let starred = !sess.read(cx).ws.tree.is_starred(id);
-                let shortcut = keymap::hint("jump", self.config.read(cx).config());
+                let shortcut = keymap::shortcut_text("jump", self.config.read(cx).config()).unwrap_or_default();
                 sess.update(cx, |s, cx| s.set_starred(id, starred, &shortcut, cx));
             }
             ContextMenuEvent::ToggleTemplate(id) => {

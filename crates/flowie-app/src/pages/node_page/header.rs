@@ -255,7 +255,7 @@ impl NodePage {
                 d.child(tool("star", "star", if starred { theme.colors.star } else { theme.colors.muted }).on_click(cx.listener(
                     |this, _, _, cx| {
                         let z = this.zoom;
-                        let shortcut = crate::commands::keymap::hint("jump", this.config.read(cx).config());
+                        let shortcut = crate::commands::keymap::shortcut_text("jump", this.config.read(cx).config()).unwrap_or_default();
                         this.session.update(cx, |s, cx| {
                             let next = !s.ws.tree.is_starred(z);
                             s.set_starred(z, next, &shortcut, cx);

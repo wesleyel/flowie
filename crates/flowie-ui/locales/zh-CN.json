@@ -59,6 +59,7 @@
     "deleted_hidden": "搜索隐藏的 {count} 个条目也一并移到了废纸篓",
     "moved": "已将 {count} 个条目移动到「{target}」",
     "starred": "已收藏「{name}」，按 {shortcut} 跳转",
+    "starred_plain": "已收藏「{name}」",
     "unstarred": "已取消收藏「{name}」",
     "template_saved": "已将「{name}」保存为模板，输入 / 即可插入",
     "template_removed": "已取消模板「{name}」",
@@ -69,6 +70,7 @@
     "file_dialog_failed_linux": "无法打开文件对话框。请安装 xdg-desktop-portal 和一个后端，例如 xdg-desktop-portal-gtk。",
     "restored": "已恢复「{name}」",
     "search_saved": "已保存搜索「{query}」，按 {shortcut} 运行",
+    "search_saved_plain": "已保存搜索「{query}」",
     "search_removed": "已移除保存的搜索「{query}」",
     "match": "第 {index} 个，共 {total} 个匹配",
     "copied": "已拷贝 {count} 个条目",
@@ -179,6 +181,7 @@
       "width": {
         "label": "内容宽度",
         "hint": "宽窗口里大纲文字最多能有多宽。按 {shortcut} 在三档之间切换。",
+        "hint_plain": "宽窗口里大纲文字最多能有多宽。",
         "narrow": "窄",
         "medium": "适中",
         "full": "全宽"
@@ -198,7 +201,8 @@
       },
       "typewriter_mode": {
         "label": "打字机模式",
-        "hint": "打字时让当前编辑的行保持在屏幕中央附近。按 {shortcut} 开关。"
+        "hint": "打字时让当前编辑的行保持在屏幕中央附近。按 {shortcut} 开关。",
+        "hint_plain": "打字时让当前编辑的行保持在屏幕中央附近。"
       }
     },
     "general": {
@@ -222,6 +226,7 @@
       "close_action": {
         "label": "关闭窗口时",
         "hint": "选择点击关闭按钮时的行为。按 {shortcut} 或「文件 → 退出」始终会彻底退出。",
+        "hint_plain": "选择点击关闭按钮时的行为。「文件 → 退出」始终会彻底退出。",
         "ask": "每次询问",
         "tray": "隐藏到托盘",
         "quit": "直接退出",
@@ -321,7 +326,8 @@
       "desc": {
         "off": "Agent 无法连接。",
         "read_only": "Agent 可以读取和搜索大纲，但不能修改。",
-        "read_write": "Agent 还可以新增、编辑、移动、完成和删除条目。每次修改是一个 {undo} 撤销步骤，被修改的条目会短暂高亮，删除的条目进入废纸篓。"
+        "read_write": "Agent 还可以新增、编辑、移动、完成和删除条目。每次修改是一个 {undo} 撤销步骤，被修改的条目会短暂高亮，删除的条目进入废纸篓。",
+        "read_write_plain": "Agent 还可以新增、编辑、移动、完成和删除条目。每次修改是一个撤销步骤，被修改的条目会短暂高亮，删除的条目进入废纸篓。"
       },
       "follow_edits": {
         "toggle": "自动聚焦到修改位置",

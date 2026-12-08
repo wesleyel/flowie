@@ -75,13 +75,18 @@ impl SettingsPage {
             });
         }));
 
+        let width_hint: SharedString = match keymap::shortcut_text("content-width", &cfg) {
+            Some(shortcut) => t!("settings.editor.width.hint", shortcut = shortcut).into(),
+            None => t!("settings.editor.width.hint_plain").into(),
+        };
+        let typewriter_hint: SharedString = match keymap::shortcut_text("typewriter-mode", &cfg) {
+            Some(shortcut) => t!("settings.editor.typewriter_mode.hint", shortcut = shortcut).into(),
+            None => t!("settings.editor.typewriter_mode.hint_plain").into(),
+        };
+
         let group = SettingsGroup::new()
             .child(SettingRow::new(t!("settings.editor.paragraph_enter.label")).description(desc).control(paragraph))
-            .child(
-                SettingRow::new(t!("settings.editor.width.label"))
-                    .description(t!("settings.editor.width.hint", shortcut = keymap::hint("content-width", &cfg)))
-                    .control(widths),
-            )
+            .child(SettingRow::new(t!("settings.editor.width.label")).description(width_hint).control(widths))
             .child(
                 SettingRow::new(t!("settings.editor.line_spacing.label"))
                     .description(t!("settings.editor.line_spacing.hint"))
@@ -92,11 +97,7 @@ impl SettingsPage {
                     .description(t!("settings.editor.math_align.hint"))
                     .control(math_aligns),
             )
-            .child(
-                SettingRow::new(t!("settings.editor.typewriter_mode.label"))
-                    .description(t!("settings.editor.typewriter_mode.hint", shortcut = keymap::hint("typewriter-mode", &cfg)))
-                    .control(typewriter),
-            );
+            .child(SettingRow::new(t!("settings.editor.typewriter_mode.label")).description(typewriter_hint).control(typewriter));
         self.tab_body("editor", cx, [group.into_any_element()])
     }
 }

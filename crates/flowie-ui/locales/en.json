@@ -65,6 +65,7 @@
       "other": "Moved {count} bullets to “{target}”"
     },
     "starred": "Starred “{name}” — {shortcut} to jump to it",
+    "starred_plain": "Starred “{name}”",
     "unstarred": "Unstarred “{name}”",
     "template_saved": "Saved “{name}” as a template — type / to insert it",
     "template_removed": "Removed template “{name}”",
@@ -78,6 +79,7 @@
     "file_dialog_failed_linux": "Couldn't open the file dialog. Install xdg-desktop-portal and a backend such as xdg-desktop-portal-gtk.",
     "restored": "Restored “{name}”",
     "search_saved": "Saved search “{query}” — {shortcut} to run it",
+    "search_saved_plain": "Saved search “{query}”",
     "search_removed": "Removed saved search “{query}”",
     "match": "Match {index} of {total}",
     "copied": {
@@ -212,6 +214,7 @@
       "width": {
         "label": "Content width",
         "hint": "How wide the outline's text can grow in a wide window. {shortcut} switches between them.",
+        "hint_plain": "How wide the outline's text can grow in a wide window.",
         "narrow": "Narrow",
         "medium": "Medium",
         "full": "Full"
@@ -231,7 +234,8 @@
       },
       "typewriter_mode": {
         "label": "Typewriter mode",
-        "hint": "Keep the line you're editing centered on screen as you type. {shortcut} toggles it."
+        "hint": "Keep the line you're editing centered on screen as you type. {shortcut} toggles it.",
+        "hint_plain": "Keep the line you're editing centered on screen as you type."
       }
     },
     "general": {
@@ -255,6 +259,7 @@
       "close_action": {
         "label": "When closing the window",
         "hint": "Choose what the close button does. {shortcut} and File → Quit always quit Flowie.",
+        "hint_plain": "Choose what the close button does. File → Quit always quits Flowie.",
         "ask": "Ask",
         "tray": "Hide to tray",
         "quit": "Quit",
@@ -354,7 +359,8 @@
       "desc": {
         "off": "Agents can't connect.",
         "read_only": "Agents can read and search your outline but not change it.",
-        "read_write": "Agents can also add, edit, move, complete and delete bullets. Each change is one {undo} undo step, changed bullets briefly light up, and deletions go to the Trash."
+        "read_write": "Agents can also add, edit, move, complete and delete bullets. Each change is one {undo} undo step, changed bullets briefly light up, and deletions go to the Trash.",
+        "read_write_plain": "Agents can also add, edit, move, complete and delete bullets. Each change is one undo step, changed bullets briefly light up, and deletions go to the Trash."
       },
       "follow_edits": {
         "toggle": "Focus edited bullets",

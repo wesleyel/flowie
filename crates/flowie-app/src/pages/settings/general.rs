@@ -58,21 +58,17 @@ impl SettingsPage {
                 )
             }));
             let tray_available = self.tray_available;
-            let quit_shortcut = keymap::keys_for("quit", &cfg)
-                .into_iter()
-                .next()
-                .map(|k| platform::key_text(&k))
-                .unwrap_or_else(|| platform::key_text("ctrl-q"));
-            let row = SettingRow::new(t!("settings.general.close_action.label"))
-                .description(t!("settings.general.close_action.hint", shortcut = quit_shortcut))
-                .control(segmented);
-            if tray_available {
-                row
+            let close_desc: SharedString = if tray_available {
+                match keymap::shortcut_text("quit", &cfg) {
+                    Some(shortcut) => t!("settings.general.close_action.hint", shortcut = shortcut).into(),
+                    None => t!("settings.general.close_action.hint_plain").into(),
+                }
             } else if caps.os == Os::Linux {
-                row.description(t!("settings.general.close_action.tray_unavailable_linux"))
+                t!("settings.general.close_action.tray_unavailable_linux").into()
             } else {
-                row.description(t!("settings.general.close_action.tray_unavailable"))
-            }
+                t!("settings.general.close_action.tray_unavailable").into()
+            };
+            SettingRow::new(t!("settings.general.close_action.label")).description(close_desc).control(segmented)
         });
 
         let group = SettingsGroup::new()

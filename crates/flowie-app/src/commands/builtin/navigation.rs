@@ -72,7 +72,7 @@ pub(super) fn register(reg: &mut CommandRegistry) {
             if host.route_kind() != ActiveRouteKind::Node || zoom == ROOT {
                 return Ok(CommandOutput::Bool(false));
             }
-            let shortcut = crate::commands::keymap::hint("jump", host.config().read(cx).config());
+            let shortcut = crate::commands::keymap::shortcut_text("jump", host.config().read(cx).config()).unwrap_or_default();
             host.session().update(cx, |session, cx| {
                 let next = !session.ws.tree.is_starred(zoom);
                 session.set_starred(zoom, next, &shortcut, cx);

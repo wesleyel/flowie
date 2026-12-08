@@ -400,7 +400,15 @@ impl DocumentSession {
     pub fn set_starred(&mut self, id: NodeId, starred: bool, jump_shortcut: &str, cx: &mut Context<Self>) {
         self.ws.set_starred(id, starred);
         let name = self.node_label(id);
-        let msg = if starred { t!("toast.starred", name = name, shortcut = jump_shortcut) } else { t!("toast.unstarred", name = name) };
+        let msg = if starred {
+            if jump_shortcut.trim().is_empty() {
+                t!("toast.starred_plain", name = name)
+            } else {
+                t!("toast.starred", name = name, shortcut = jump_shortcut)
+            }
+        } else {
+            t!("toast.unstarred", name = name)
+        };
         cx.emit(SessionEvent::Toast(msg));
         self.pump_sync(cx);
         cx.notify();
@@ -424,7 +432,12 @@ impl DocumentSession {
             cx.emit(SessionEvent::Toast(t!("toast.search_removed", query = q)));
         } else {
             self.saved_searches.push(q.clone());
-            cx.emit(SessionEvent::Toast(t!("toast.search_saved", query = q, shortcut = jump_shortcut)));
+            let msg = if jump_shortcut.trim().is_empty() {
+                t!("toast.search_saved_plain", query = q)
+            } else {
+                t!("toast.search_saved", query = q, shortcut = jump_shortcut)
+            };
+            cx.emit(SessionEvent::Toast(msg));
         }
         self.save_searches(cx);
         cx.notify();

@@ -25,7 +25,6 @@ serde_json = "1"
 futures = "0.3"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", features = ["font-kit", "wayland", "x11", "windows-manifest"] }
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
 flowie-doc = { path = "../flowie-doc", default-features = false, features = ["native"] }
 # iCloud sync on macOS (a no-op elsewhere: it builds without its Swift bridge).
@@ -41,7 +40,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "wasm
 
 # `#[gpui::test]` / `TestAppContext` for session tests (no window server needed).
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

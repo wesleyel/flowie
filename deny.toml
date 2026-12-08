@@ -48,3 +48,5 @@ ignore = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# RaTeX fork carrying `throwOnError: false` until it lands upstream in erweixin/RaTeX.
+allow-git = ["https://github.com/wesleyel/RaTeX.git"]

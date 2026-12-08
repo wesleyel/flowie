@@ -246,3 +246,5 @@ x Linux 全局快捷键改用纯 Rust x11rb 并通过 ashpd 接入 Wayland Globa
   2026-12-08 用工作区 Cargo.lock 已有的安全纯 Rust x11rb + xkeysym 替换 Linux X11 手写 dlopen/dlsym，并通过 ashpd 接入 XDG Desktop Portal GlobalShortcuts 支持 KDE/GNOME 48+/Hyprland 原生 Wayland 全局呼出，保留无门户环境下的 flowie --capture 回退提示
 x 拆分并抽取独立通用大纲导入导出库 outlinemd（Markdown / 缩进纯文本 / OPML） +platform @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 Why: 将大纲 Markdown、缩进纯文本与 OPML 2.0 双向解析/序列化沉淀为零业务耦合的独立开源 crate（MIT OR Apache-2.0），统一左对齐跨行独立公式围栏规则并接入 crates.io 发布流水线。
+x 升级官网性能基准页为支持多版本对比的交互式图表，并打通发版自动采集同步脚本 +docs @now @added(2026-12-08) @done(2026-12-08)
+  2026-12-08 Why: 静态 Markdown 表格难以直观展示 1.4 ms 按键到数百毫秒冷启动的跨量级耗时及跨版本演进。在主仓维护结构化 docs/dev/benchmarks.json 与 just bench-record <version> 一键采集脚本，由 flowie-site 构建期自动同步并渲染支持版本选择、基线对比、对数/线性切换与演进趋势图的交互式看板。

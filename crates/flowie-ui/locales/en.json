@@ -32,7 +32,28 @@
     "quit_unsaved": "Some changes could not be saved",
     "quit_unsaved_detail": "Keep Flowie open to continue retrying. If you quit now, unsaved changes may be lost.\n\n{error}",
     "keep_open": "Keep Open",
-    "quit_without_saving": "Quit Without Saving"
+    "quit_without_saving": "Quit Without Saving",
+    "math_warning_title": {
+      "one": "{count} formula syntax warning",
+      "other": "{count} formula syntax warnings"
+    },
+    "math_error_title": "Formula parse error",
+    "math_jump_to_source": "Click to locate in LaTeX",
+    "math_pos": "Line {line}, col {col}",
+    "math_recovery": {
+      "unclosed_brace": "Unclosed opening brace",
+      "unmatched_close_brace": "Unmatched closing brace",
+      "missing_arg": "Missing command argument",
+      "unknown_command": "Unknown or incomplete command",
+      "mode_incompatible": "Invalid in current math or text mode",
+      "invalid_script": "Incomplete or duplicate script",
+      "unclosed_left_delim": "Unclosed \\left delimiter",
+      "unmatched_right_delim": "Unmatched \\right or \\middle delimiter",
+      "unclosed_env": "Unclosed \\begin environment",
+      "table_structure": "Table column or environment mismatch",
+      "misplaced_modifier": "Misplaced modifier or operator",
+      "fallback": "Recovered LaTeX syntax error"
+    }
   },
   "tray": {
     "show": "Open Flowie",

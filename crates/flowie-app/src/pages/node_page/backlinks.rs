@@ -287,14 +287,17 @@ impl NodePage {
     #[allow(clippy::too_many_arguments)]
     fn render_footer_backlink_body(
         &self,
+        src_id: NodeId,
         raw: &str,
         code: bool,
         completed: bool,
         target: Option<NodeId>,
         avail_w: f32,
         text_expanded: bool,
+        popovers: bool,
         theme: Theme,
         window: &Window,
+        cx: &mut Context<Self>,
     ) -> (AnyElement, bool) {
         if raw.trim().is_empty() {
             return (div().w_full().min_w_0().text_color(theme.colors.muted).child(t!("common.untitled")).into_any_element(), false);
@@ -363,11 +366,34 @@ impl NodePage {
                                 .push(div().h(px(BACKLINK_LINE_H)).child(PilledText::new(s, r, p, theme.radius.sm)).into_any_element());
                         }
                     }
-                    Piece::Math { source, display, .. } => {
-                        let laid = rich::layout_math(&source, display);
+                    Piece::Math { source, display, raw_range, layout, diagnostics } => {
+                        let (laid, diagnostics) = match layout {
+                            Some(l) => (Ok(l), diagnostics),
+                            None => match rich::layout_math_tolerant(&source, display) {
+                                Ok(tol) => (Ok(tol.layout), tol.diagnostics),
+                                Err(e) => (Err(e), std::sync::Arc::from([])),
+                            },
+                        };
+                        let hard_error = laid.as_ref().err().map(|e| gpui::SharedString::from(e.clone()));
+                        let warn_badge = self.render_math_warning_badge(
+                            ("backlink-math-warn", src_id.as_usize() ^ raw_range.start),
+                            Some(src_id),
+                            None,
+                            source.clone(),
+                            display,
+                            diagnostics,
+                            hard_error,
+                            popovers,
+                            cx,
+                        );
                         let m = math(source, display).font_size(px(mfs)).color(color).with_layout(laid);
                         if display {
-                            inline_children.push(div().w_full().flex().py_1().child(m).into_any_element());
+                            inline_children.push(
+                                div().w_full().flex().items_center().gap(px(6.)).py_1().child(m).children(warn_badge).into_any_element(),
+                            );
+                        } else if let Some(badge) = warn_badge {
+                            inline_children
+                                .push(div().px(px(1.)).flex().items_center().gap(px(1.)).child(m).child(badge).into_any_element());
                         } else {
                             inline_children.push(div().px(px(1.)).child(m).into_any_element());
                         }
@@ -499,7 +525,19 @@ impl NodePage {
             (render_snippet_text(snippet, theme, window), false)
         } else {
             let avail_w = (opts.content_width - 2. * crate::pages::PAD_X - 52. - depth as f32 * 36.).max(120.);
-            self.render_footer_backlink_body(&source_raw, is_code, completed, opts.target, avail_w, is_text_expanded, theme, window)
+            self.render_footer_backlink_body(
+                src_id,
+                &source_raw,
+                is_code,
+                completed,
+                opts.target,
+                avail_w,
+                is_text_expanded,
+                opts.popovers,
+                theme,
+                window,
+                cx,
+            )
         };
         let mut text_btn = div()
             .id((text_key, id_salt))

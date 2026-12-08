@@ -25,7 +25,7 @@
     - Mirrors (/mirror): keep one bullet in multiple places — edits sync everywhere
       - I'm the original — edit me and watch the copy below {{#mirror}}
       - {{mirror mirror}}
-    - Rich text & math: **bold**, *italic*, ~~strike~~, `code`, ==highlight==, {blue}colors{/}, and native LaTeX $e^{i\pi}+1=0$ (click a formula to edit with live preview)
+    - Rich text & math: **bold**, *italic*, ~~strike~~, `code`, ==highlight==, {blue}colors{/}, and native LaTeX $e^{i\pi}+1=0$ (click a formula to edit with live preview; hover the warning icon on repaired formulas for `ParseError` details)
     - Images: paste or drop an image onto a bullet, or type /image; select an image and press Space to view full size
       - Flowie's icon {{image icon}}
     - Quick Capture & Trash: press {{global-capture}} anywhere on desktop to jot a quick note; deleted items stay in File → Trash for 30 days ({{key:settings}} opens Settings)

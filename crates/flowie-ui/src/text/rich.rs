@@ -18,11 +18,16 @@ pub const MATH_SCALE: f32 = 1.1;
 /// Color of the error fragments [`layout_math`] renders inside malformed formulas.
 pub const MATH_ERROR_COLOR: &str = "#dc2626";
 
+/// Lay out `src` for display while returning full repair status and parser diagnostics.
+pub fn layout_math_tolerant(src: &str, display: bool) -> Result<mathglyph::TolerantLayout, String> {
+    mathglyph::layout_tolerant(src, display, MATH_ERROR_COLOR)
+}
+
 /// Lay out `src` for display. Malformed LaTeX is rendered in place with its broken fragments
 /// colored [`MATH_ERROR_COLOR`] instead of failing, so half-typed or invalid formulas keep their
 /// shape; only hard resource limits (e.g. absurd nesting) return `Err`.
 pub fn layout_math(src: &str, display: bool) -> Result<Arc<MathLayout>, String> {
-    mathglyph::layout_tolerant(src, display, MATH_ERROR_COLOR).map(|t| t.layout)
+    layout_math_tolerant(src, display).map(|t| t.layout)
 }
 /// Visual character cap for internal `flowie:` link pills in non-editing display mode.
 pub const DISPLAY_LINK_MAX_CHARS: usize = 28;
@@ -64,6 +69,7 @@ pub enum Piece {
         display: bool,
         raw_range: Range<usize>,
         layout: Option<Arc<MathLayout>>,
+        diagnostics: Arc<[mathglyph::RepairDiagnostic]>,
     },
 }
 
@@ -293,12 +299,14 @@ struct Folding {
     folded_links: Vec<Range<usize>>,
     /// Folded math formulas (raw ranges), counted as one column by vertical motion.
     folded_math: Vec<Range<usize>>,
-    /// Pre-queried layouts for folded math formulas, keyed by raw start offset.
-    math_layouts: Vec<(usize, Arc<MathLayout>)>,
+    /// Pre-queried tolerant layouts (and diagnostics) for folded math formulas, keyed by raw start offset.
+    math_layouts: Vec<(usize, mathglyph::TolerantLayout)>,
     /// Style markers longer than one character (`**`, `{red}`, `{/}`).
     tokens: Vec<Range<usize>>,
     /// Formulas the caret or selection touches (source, display), for the live preview strip.
     active_math: Vec<(String, bool)>,
+    /// Raw byte start offset (past `$`/`$$`) of each active math formula.
+    active_math_offsets: Vec<usize>,
 }
 
 impl Folding {
@@ -311,6 +319,7 @@ impl Folding {
             math_layouts: Vec::new(),
             tokens: Vec::new(),
             active_math: Vec::new(),
+            active_math_offsets: Vec::new(),
         };
         for span in spans {
             if span.kind == markup::SpanKind::Style {
@@ -332,15 +341,16 @@ impl Folding {
                 if active {
                     if !src.trim().is_empty() {
                         f.active_math.push((src.to_string(), *display));
+                        f.active_math_offsets.push(source.start);
                     }
                     continue;
                 }
                 if src.trim().is_empty() {
                     continue;
                 }
-                match (mode, layout_math(src, *display)) {
-                    (_, Ok(laid)) => {
-                        f.math_layouts.push((span.range.start, laid));
+                match (mode, layout_math_tolerant(src, *display)) {
+                    (_, Ok(tol)) => {
+                        f.math_layouts.push((span.range.start, tol));
                         f.hidden.push(span.range.clone());
                         f.folded_links.push(span.range.clone());
                         f.folded_math.push(span.range.clone());
@@ -644,6 +654,8 @@ pub struct EditView {
     /// Source and display mode of each formula the caret or selection touches, shown as a live
     /// preview under the row.
     pub preview: Vec<(String, bool)>,
+    /// Raw byte start offset (after `$` / `$$`) for each entry in `preview`.
+    pub preview_offsets: Vec<usize>,
 }
 
 /// Build the edit-mode view of `raw`, expanding only the markup (and formulas) the caret
@@ -653,6 +665,7 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
     let folding = Folding::new(raw, &parsed.spans, FoldMode::AtSelection(sel));
     let pieces = build_runs(raw, true, false, Some(sel), parsed.runs, &folding.hidden, &folding.math_layouts, style);
     let preview = folding.active_math.clone();
+    let preview_offsets = folding.active_math_offsets.clone();
     let map = if style.code { EditMap::new(raw, true) } else { EditMap::from_folding(raw, folding) };
     let shown_text_len: usize = pieces
         .iter()
@@ -662,7 +675,7 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
         })
         .sum();
     debug_assert_eq!(shown_text_len, map.display_len(), "edit text and its map disagree for {raw:?}");
-    EditView { pieces, map, preview }
+    EditView { pieces, map, preview, preview_offsets }
 }
 
 fn build_with(raw: &str, edit: bool, mode: FoldMode<'_>, style: &Style) -> Vec<Piece> {
@@ -680,7 +693,7 @@ fn build_runs(
     active_sel: Option<&Range<usize>>,
     runs: Vec<markup::Run>,
     hidden: &[Range<usize>],
-    math_layouts: &[(usize, Arc<MathLayout>)],
+    math_layouts: &[(usize, mathglyph::TolerantLayout)],
     style: &Style,
 ) -> Vec<Piece> {
     let theme = style.theme;
@@ -736,12 +749,13 @@ fn build_runs(
             Kind::Math { source, display } => {
                 if hides(hidden, &run.range) {
                     b.flush_text();
-                    let layout = math_layouts.binary_search_by_key(&run.range.start, |(s, _)| *s).ok().map(|ix| math_layouts[ix].1.clone());
+                    let tol = math_layouts.binary_search_by_key(&run.range.start, |(s, _)| *s).ok().map(|ix| &math_layouts[ix].1);
                     b.pieces.push(Piece::Math {
                         source: raw[source.clone()].to_string().into(),
                         display: *display,
                         raw_range: run.range,
-                        layout,
+                        layout: tol.map(|t| t.layout.clone()),
+                        diagnostics: tol.map_or_else(|| Arc::from([]), |t| t.diagnostics.clone()),
                     });
                 } else {
                     if edit {
@@ -1387,6 +1401,48 @@ mod tests {
         };
         let (disp_pieces, _) = build_display("bad $\\frac{1$ end", &style);
         assert!(disp_pieces.iter().any(|p| matches!(p, Piece::Math { .. })));
+    }
+
+    #[test]
+    fn math_pieces_carry_repair_diagnostics_and_edit_preview_offsets() {
+        let theme = Theme::light();
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+
+        let (broken_pieces, _) = build_display(r"x $\frac{a}{b$ y", &style);
+        let broken_diag = broken_pieces
+            .iter()
+            .find_map(|p| match p {
+                Piece::Math { diagnostics, .. } => Some(diagnostics.clone()),
+                Piece::Text { .. } => None,
+            })
+            .expect("broken math piece");
+        assert!(!broken_diag.is_empty());
+        assert!(broken_diag.iter().all(|d| !d.message.trim().is_empty()));
+
+        let (valid_pieces, _) = build_display(r"x $\frac{a}{b}$ y", &style);
+        let valid_diag = valid_pieces
+            .iter()
+            .find_map(|p| match p {
+                Piece::Math { diagnostics, .. } => Some(diagnostics.clone()),
+                Piece::Text { .. } => None,
+            })
+            .expect("valid math piece");
+        assert!(valid_diag.is_empty());
+
+        let raw = r"a $x^2$ b $$\frac{a}{b$$";
+        let view = build_edit(raw, &(4..15), &style);
+        assert_eq!(view.preview.len(), 2);
+        assert_eq!(view.preview_offsets, vec![3, 12]);
+        assert!(raw[view.preview_offsets[0]..].starts_with("x^2"));
+        assert!(raw[view.preview_offsets[1]..].starts_with(r"\frac{a}{b"));
     }
 
     #[test]

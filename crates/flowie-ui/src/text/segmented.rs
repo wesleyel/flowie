@@ -168,7 +168,7 @@ fn build_pre_items(pieces: &[Piece], edit_map: &EditMap, font_size: Pixels, line
                 }
                 global_disp += text.len();
             }
-            Piece::Math { source, display, raw_range, layout } => {
+            Piece::Math { source, display, raw_range, layout, .. } => {
                 let laid = layout.clone().or_else(|| rich::layout_math(source, *display).ok());
                 let Some(laid) = laid else { continue };
                 if *display {

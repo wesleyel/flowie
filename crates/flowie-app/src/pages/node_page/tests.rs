@@ -3568,3 +3568,80 @@ fn zoom_clears_search_sticky_outdent_and_hide_completed_consistency(cx: &mut Tes
     assert_eq!(page_toasts.get(), 0, "save_search must not emit a duplicate PageEvent::Toast");
     assert_eq!(session_toasts.get(), 1, "toggle_saved_search emits the single SessionEvent::Toast");
 }
+
+#[gpui::test]
+fn repaired_math_warning_popover_renders_jumps_to_source_and_closes_on_delete(cx: &mut TestAppContext) {
+    use super::popover::{MathErrorTarget, PopoverKind};
+    use crate::text::rich::{self, Piece, Style};
+    use gpui::{px, size};
+
+    let raw = r"prefix $\frac{a}{b$ suffix".to_string();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let bullet = session.update(cx, |s, cx| {
+        let id = s.ws.tree.create_at(ROOT, 0, &raw);
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(900.), px(720.)));
+    cx.run_until_parked();
+
+    let (source, raw_range, diagnostics) = {
+        let theme = crate::ui::theme::Theme::light();
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        let (pieces, _) = rich::build_display(&raw, &style);
+        pieces
+            .into_iter()
+            .find_map(|p| match p {
+                Piece::Math { source, raw_range, diagnostics, .. } => Some((source, raw_range, diagnostics)),
+                Piece::Text { .. } => None,
+            })
+            .expect("repaired math piece")
+    };
+    assert!(!diagnostics.is_empty());
+    assert!(diagnostics.iter().all(|d| !d.message.trim().is_empty()));
+
+    let source_offset = raw_range.start + 1;
+    let first_span = diagnostics[0].span.clone();
+    let jump = MathErrorTarget { node: bullet, note: false, source_offset };
+    let kind =
+        PopoverKind::MathError { anchor_node: Some(bullet), edit_jump: Some(jump), source, display: false, diagnostics, hard_error: None };
+
+    page.update_in(cx, |p, window, cx| {
+        p.popover.shot_open(kind.clone(), gpui::point(px(120.), px(120.)));
+        assert!(p.popover.is_open(&kind));
+        assert!(p.render_popover(window, cx).is_some());
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        p.jump_to_math_diagnostic(jump, &first_span, window, cx);
+        assert!(!p.popover.any_open());
+        assert_eq!(p.editing_node(), Some(bullet));
+        let sel = p.edit.as_ref().expect("edit active").sel.clone();
+        assert!(sel.start >= source_offset && sel.end <= raw_range.end);
+    });
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        p.popover.shot_open(kind.clone(), gpui::point(px(120.), px(120.)));
+        assert!(p.popover.any_open());
+        cx.notify();
+    });
+    session.update(cx, |s, cx| {
+        s.ws.tree.trash(bullet);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(!p.popover.any_open()));
+}

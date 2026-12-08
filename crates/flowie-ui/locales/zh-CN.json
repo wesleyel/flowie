@@ -32,7 +32,25 @@
     "quit_unsaved": "部分修改未能保存",
     "quit_unsaved_detail": "保持 Flowie 打开可继续重试。现在退出可能会丢失未保存的修改。\n\n{error}",
     "keep_open": "继续使用",
-    "quit_without_saving": "不保存并退出"
+    "quit_without_saving": "不保存并退出",
+    "math_warning_title": "公式语法提示（{count} 处）",
+    "math_error_title": "公式解析错误",
+    "math_jump_to_source": "点击定位到源码",
+    "math_pos": "第 {line} 行，第 {col} 列",
+    "math_recovery": {
+      "unclosed_brace": "未闭合左花括号",
+      "unmatched_close_brace": "多余的右花括号",
+      "missing_arg": "缺少命令参数",
+      "unknown_command": "未知或未写完的命令",
+      "mode_incompatible": "当前数学或文本模式不支持",
+      "invalid_script": "上标或下标缺失或重复",
+      "unclosed_left_delim": "未闭合的 \\left 定界符",
+      "unmatched_right_delim": "未匹配的 \\right 或 \\middle 定界符",
+      "unclosed_env": "未闭合的 \\begin 环境",
+      "table_structure": "表格列对齐或环境不匹配",
+      "misplaced_modifier": "修饰符或中缀算符位置错误",
+      "fallback": "已容错处理的语法错误"
+    }
   },
   "tray": {
     "show": "打开 Flowie",

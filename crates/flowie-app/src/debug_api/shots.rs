@@ -23,6 +23,29 @@ fn f(p: &Value, k: &str) -> Result<f32, String> {
     p.get(k).and_then(Value::as_f64).map(|v| v as f32).ok_or_else(|| format!("missing `{k}`"))
 }
 
+fn resolve_trashed_id(trashed: &[NodeId], raw: &str) -> Result<NodeId, String> {
+    let trimmed = raw.trim().trim_start_matches("id:");
+    if let Ok(full) = trimmed.parse::<NodeId>() {
+        if trashed.contains(&full) {
+            return Ok(full);
+        }
+        return Err(format!("no trashed bullet with id {trimmed}"));
+    }
+    let hex: String = trimmed.chars().filter(|c| *c != '-').collect::<String>().to_ascii_lowercase();
+    if hex.is_empty() || hex.len() > 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("invalid trashed bullet id `{raw}`"));
+    }
+    let matches: Vec<NodeId> = trashed.iter().copied().filter(|id| id.to_string().starts_with(&hex)).collect();
+    match matches.as_slice() {
+        [] => Err(format!("no trashed bullet with id {trimmed}")),
+        [one] => Ok(*one),
+        many => {
+            let list: Vec<String> = many.iter().take(5).map(ToString::to_string).collect();
+            Err(format!("trashed bullet id {trimmed} is ambiguous; it could be {}", list.join(", ")))
+        }
+    }
+}
+
 impl AppShell {
     pub fn handle_shot(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
         match method {
@@ -259,7 +282,14 @@ impl AppShell {
                 Ok("calendar_day".into())
             }
             "trash_restore" => {
-                let id = if p.get("id").is_some() { Some(self.agent_node(p, "id", cx)?) } else { None };
+                let id = match p.get("id").filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        let raw = v.as_str().ok_or("`id` must be a string")?;
+                        let trashed = self.session.read(cx).ws.tree.trashed();
+                        Some(resolve_trashed_id(&trashed, raw)?)
+                    }
+                    None => None,
+                };
                 let restored = self.page_host.update(cx, |ph, cx| ph.shot_restore_trash(id, cx))?;
                 Ok(restored.to_string())
             }
@@ -544,3 +574,38 @@ fn set_mac_appearance(_dark: bool) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn apply_appearance() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: NodeId = NodeId(0x3f9a1c00_0000_4000_8000_000000000001);
+    const B: NodeId = NodeId(0x3f9a1c70_0000_4000_8000_000000000002);
+    const C: NodeId = NodeId(0xb70e4200_0000_4000_8000_000000000003);
+
+    #[test]
+    fn resolve_trashed_id_matches_full_uuid_and_unique_prefix() {
+        let trashed = [A, B, C];
+        assert_eq!(resolve_trashed_id(&trashed, &A.to_string()), Ok(A));
+        assert_eq!(resolve_trashed_id(&trashed, "3f9a1c00-0000-4000-8000-000000000001"), Ok(A));
+        assert_eq!(resolve_trashed_id(&trashed, "id:b70e42"), Ok(C));
+        assert_eq!(resolve_trashed_id(&trashed, "B70E"), Ok(C));
+        assert_eq!(resolve_trashed_id(&trashed, "3f9a1c7"), Ok(B));
+    }
+
+    #[test]
+    fn resolve_trashed_id_reports_missing_ambiguous_and_invalid() {
+        let trashed = [A, B, C];
+        let err_missing = resolve_trashed_id(&trashed, "deadbeef").unwrap_err();
+        assert!(err_missing.contains("no trashed bullet"), "{err_missing}");
+
+        let err_full_missing = resolve_trashed_id(&trashed, "00000000000000000000000000000099").unwrap_err();
+        assert!(err_full_missing.contains("no trashed bullet"), "{err_full_missing}");
+
+        let err_ambig = resolve_trashed_id(&trashed, "3f9a1c").unwrap_err();
+        assert!(err_ambig.contains("ambiguous"), "{err_ambig}");
+
+        let err_invalid = resolve_trashed_id(&trashed, "not-hex!").unwrap_err();
+        assert!(err_invalid.contains("invalid"), "{err_invalid}");
+    }
+}

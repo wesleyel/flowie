@@ -29,7 +29,7 @@ use crate::services::file_service::FileService;
 use crate::shell::agent_tools::image_read;
 use crate::shell::app_shell::AppShell;
 use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::ActiveTheme;
+use crate::ui::theme::{ActiveTheme, ThemeRegistry};
 use crate::Assets;
 
 /// True when running an automated screenshot session (`FLOWIE_SHOT_SOCKET` or `--headless`).
@@ -58,6 +58,25 @@ pub struct ShotRequest {
 }
 
 impl ShotRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(w) = self.width {
+            if !w.is_finite() || w <= 0.0 {
+                return Err(format!("invalid width `{w}`: must be positive and finite"));
+            }
+        }
+        if let Some(h) = self.height {
+            if !h.is_finite() || h <= 0.0 {
+                return Err(format!("invalid height `{h}`: must be positive and finite"));
+            }
+        }
+        if let Some(s) = self.scale_factor {
+            if !s.is_finite() || s <= 0.0 {
+                return Err(format!("invalid scale_factor `{s}`: must be positive and finite"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn from_json(args: &Value) -> Result<Self, String> {
         let mut req: Self = serde_json::from_value(args.clone()).map_err(|e| format!("invalid shot request arguments: {e}"))?;
         if let Some(size_str) = args.get("size").and_then(Value::as_str) {
@@ -68,6 +87,7 @@ impl ShotRequest {
         if let Some(p) = args.get("path").and_then(Value::as_str).filter(|_| req.out_path.is_none()) {
             req.out_path = Some(PathBuf::from(p));
         }
+        req.validate()?;
         Ok(req)
     }
 }
@@ -215,21 +235,36 @@ fn write_png(path: &Path, img: &RgbaImage) -> Result<(), String> {
     img.save(path).map_err(|e| format!("failed to write PNG `{}`: {e}", path.display()))
 }
 
+fn resolve_shot_theme(theme_str: &str, cx: &App) -> Result<(ThemeMode, Option<(String, bool)>), String> {
+    match theme_str {
+        "light" => Ok((ThemeMode::Light, None)),
+        "dark" => Ok((ThemeMode::Dark, None)),
+        "system" => Ok((ThemeMode::System, None)),
+        other => {
+            let reg = ThemeRegistry::global(cx);
+            if let Some(entry) = reg.find(other) {
+                let mode = if entry.dark { ThemeMode::Dark } else { ThemeMode::Light };
+                Ok((mode, Some((entry.id.to_string(), entry.dark))))
+            } else {
+                let available: Vec<&str> = ["light", "dark", "system"].into_iter().chain(reg.themes().iter().map(|t| t.id)).collect();
+                Err(format!("unknown theme `{other}`; available: {}", available.join(", ")))
+            }
+        }
+    }
+}
+
 fn apply_shot_request(shell: &Entity<AppShell>, req: &ShotRequest, window: &mut Window, cx: &mut App) -> Result<(), String> {
     if let Some(theme_str) = &req.theme {
+        let (mode, named) = resolve_shot_theme(theme_str, cx)?;
         shell.update(cx, |s, cx| {
             s.config.update(cx, |store, cx| {
-                store.update_mut(cx, |c| match theme_str.as_str() {
-                    "light" => c.theme = ThemeMode::Light,
-                    "dark" => c.theme = ThemeMode::Dark,
-                    "system" => c.theme = ThemeMode::System,
-                    other => {
-                        if other.contains("dark") || other.contains("mocha") || other.contains("night") {
-                            c.theme = ThemeMode::Dark;
-                            c.dark_theme = other.to_string();
+                store.update_mut(cx, |c| {
+                    c.theme = mode;
+                    if let Some((id, dark)) = &named {
+                        if *dark {
+                            c.dark_theme = id.clone();
                         } else {
-                            c.theme = ThemeMode::Light;
-                            c.light_theme = other.to_string();
+                            c.light_theme = id.clone();
                         }
                     }
                 });
@@ -314,6 +349,25 @@ fn settle_window(hcx: &mut HeadlessAppContext, any_win: AnyWindowHandle, shell: 
 
     hcx.advance_clock(Duration::from_millis(250));
     hcx.run_until_parked();
+
+    for _ in 0..60 {
+        let running = hcx
+            .update_window(any_win, |_, window, cx| {
+                if !shell.read(cx).page_host.read(cx).node_page.read(cx).wheel.running() {
+                    return false;
+                }
+                let still_running = shell.update(cx, |s, cx| {
+                    s.page_host.update(cx, |ph, cx| ph.node_page.update(cx, |np, cx| np.step_wheel_headless(1.0 / 30.0, window, cx)))
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+                still_running
+            })
+            .unwrap_or(false);
+        if !running {
+            break;
+        }
+    }
 
     hcx.update(|cx| {
         shell.update(cx, |s, cx| {
@@ -443,15 +497,11 @@ fn simulate_input(hcx: &mut HeadlessAppContext, any_win: AnyWindowHandle, text: 
 
 /// Captures a single scene via GPUI `HeadlessAppContext` + offscreen `MetalHeadlessRenderer` / `WgpuHeadlessRenderer`.
 pub fn capture_headless_scene(ws: Workspace, db_path: Option<PathBuf>, req: &ShotRequest) -> Result<ShotReport, String> {
+    req.validate()?;
     let host_platform = platform::create_host();
     let config_path = host_platform.config_path(db_path.as_deref());
     let mut config = FileService::load_config_sync(&config_path);
     config.seen_version = Some(crate::pages::whats_new::running_version().to_string());
-    if req.theme.as_deref() == Some("dark") {
-        config.theme = ThemeMode::Dark;
-    } else if req.theme.as_deref() == Some("light") {
-        config.theme = ThemeMode::Light;
-    }
 
     let (def_w, def_h) = parse_window_size();
     let win_w = req.width.unwrap_or(def_w).max(420.0);
@@ -763,6 +813,7 @@ pub fn cmd_shot(args: &[String], db_path: &Path) -> Result<(), String> {
     if req.out_path.is_none() {
         req.out_path = Some(PathBuf::from("flowie-shot.png"));
     }
+    req.validate()?;
 
     if req.live == Some(true) {
         use interprocess::local_socket::prelude::*;
@@ -837,7 +888,63 @@ fn parse_size_arg(raw: &str) -> Result<(f32, f32), String> {
     let (w_s, h_s) = clean.split_once('x').ok_or_else(|| format!("invalid size `{raw}` (expected WxH, e.g. 1200x750)"))?;
     let w: f32 = w_s.trim().parse().map_err(|_| format!("invalid width in `{raw}`"))?;
     let h: f32 = h_s.trim().parse().map_err(|_| format!("invalid height in `{raw}`"))?;
+    if !w.is_finite() || w <= 0.0 {
+        return Err(format!("invalid width in `{raw}`: must be positive and finite"));
+    }
+    if !h.is_finite() || h <= 0.0 {
+        return Err(format!("invalid height in `{raw}`: must be positive and finite"));
+    }
     Ok((w, h))
+}
+
+struct HeadlessWindowState {
+    any_win: AnyWindowHandle,
+    frame: Entity<HeadlessFrame>,
+    shell: Entity<AppShell>,
+    width: f32,
+    height: f32,
+    scale_factor: f32,
+}
+
+fn apply_headless_capture_request(
+    hcx: &mut HeadlessAppContext,
+    state: &mut HeadlessWindowState,
+    sreq: &ShotRequest,
+) -> Result<ShotReport, String> {
+    sreq.validate()?;
+    if let Some(theme_str) = &sreq.theme {
+        hcx.update(|cx| resolve_shot_theme(theme_str, cx))?;
+    }
+    if let Some(chrome) = sreq.chrome {
+        hcx.update(|cx| {
+            state.frame.update(cx, |f, cx| {
+                if f.chrome != chrome {
+                    f.chrome = chrome;
+                    cx.notify();
+                }
+            });
+        });
+    }
+    let new_w = sreq.width.map(|w| w.max(420.0)).unwrap_or(state.width);
+    let new_h = sreq.height.map(|h| h.max(300.0)).unwrap_or(state.height);
+    let new_scale = sreq.scale_factor.map(|s| s.clamp(1.0, 3.0)).unwrap_or(state.scale_factor);
+    if (new_w - state.width).abs() > f32::EPSILON
+        || (new_h - state.height).abs() > f32::EPSILON
+        || (new_scale - state.scale_factor).abs() > f32::EPSILON
+    {
+        hcx.update_window(state.any_win, |_, window, _| {
+            window.resize(size(px(new_w), px(new_h)));
+        })
+        .map_err(|e| format!("headless window resize failed: {e}"))?;
+        hcx.simulate_window_scale_factor_change(state.any_win, new_scale);
+        state.width = new_w;
+        state.height = new_h;
+        state.scale_factor = new_scale;
+    }
+    hcx.update_window(state.any_win, |_, window, cx| apply_shot_request(&state.shell, sreq, window, cx))
+        .map_err(|e| format!("headless update_window failed: {e}"))??;
+    let out = sreq.out_path.clone().unwrap_or_else(|| std::env::temp_dir().join("flowie-headless-shot.png"));
+    capture_headless_window_png(hcx, state.any_win, &state.shell, &out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -866,7 +973,9 @@ pub fn run_headless(
         }
     }
 
-    let (win_w, win_h) = parse_window_size();
+    let (raw_w, raw_h) = parse_window_size();
+    let win_w = raw_w.max(420.0);
+    let win_h = raw_h.max(300.0);
     let scale = parse_scale_factor();
     let chrome = use_macos_chrome(None);
     let host_platform = platform::create_host();
@@ -884,6 +993,7 @@ pub fn run_headless(
     });
 
     let mut shell_slot: Option<Entity<AppShell>> = None;
+    let mut frame_slot: Option<Entity<HeadlessFrame>> = None;
     let win = hcx
         .open_window(size(px(win_w), px(win_h)), |window, cx| {
             let shell = cx.new(|cx| {
@@ -892,14 +1002,19 @@ pub fn run_headless(
                 s
             });
             shell_slot = Some(shell.clone());
-            cx.new(|_| HeadlessFrame { shell, chrome })
+            let frame = cx.new(|_| HeadlessFrame { shell, chrome });
+            frame_slot = Some(frame.clone());
+            frame
         })
         .expect("open headless GPUI window");
 
     let shell = shell_slot.expect("shell initialized");
+    let frame = frame_slot.expect("frame initialized");
     let any_win: AnyWindowHandle = win.into();
     hcx.simulate_window_scale_factor_change(any_win, scale);
     let _ = settle_window(&mut hcx, any_win, &shell);
+
+    let mut win_state = HeadlessWindowState { any_win, frame, shell: shell.clone(), width: win_w, height: win_h, scale_factor: scale };
 
     let (rx, cleanup) = agent::start_sync(listener);
     while let Ok((mut req, reply)) = rx.recv() {
@@ -910,10 +1025,7 @@ pub fn run_headless(
         }
         if req.method == "shot.capture" || req.method == "flowie_debug_shot" {
             let res = ShotRequest::from_json(&req.params).and_then(|sreq| {
-                hcx.update_window(any_win, |_, window, cx| apply_shot_request(&shell, &sreq, window, cx))
-                    .map_err(|e| format!("headless update_window failed: {e}"))??;
-                let out = sreq.out_path.unwrap_or_else(|| std::env::temp_dir().join("flowie-headless-shot.png"));
-                let rep = capture_headless_window_png(&mut hcx, any_win, &shell, &out)?;
+                let rep = apply_headless_capture_request(&mut hcx, &mut win_state, &sreq)?;
                 serde_json::to_string(&rep).map_err(|e| e.to_string())
             });
             let _ = reply.send(res);
@@ -972,4 +1084,237 @@ pub fn run_headless(
     }
 
     cleanup();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_test_headless(
+        ws: Workspace,
+        mut config: AppConfig,
+        width: f32,
+        height: f32,
+        scale: f32,
+    ) -> (HeadlessAppContext, HeadlessWindowState) {
+        config.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+        let host_platform = platform::create_host();
+        let mut hcx = HeadlessAppContext::with_platform(headless_text_system(), Arc::new(Assets), gpui_platform::current_headless_renderer);
+        let cfg_for_init = config.clone();
+        hcx.update(|cx| {
+            platform::install_platform(host_platform.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+            mathglyph::load_fonts(cx);
+            KeymapEngine::install(&cfg_for_init, host_platform.as_ref(), cx);
+        });
+        let (save_err_tx, save_err_rx) = futures::channel::mpsc::unbounded();
+        let mut shell_slot = None;
+        let mut frame_slot = None;
+        let config_path = std::env::temp_dir().join(format!("flowie-headless-test-{}.json", std::process::id()));
+        let win = hcx
+            .open_window(size(px(width), px(height)), |window, cx| {
+                let shell = cx.new(|cx| {
+                    let mut s = AppShell::new(ws, None, Vec::new(), config_path, config, None, Some(save_err_tx), save_err_rx, false, cx);
+                    s.attach_window(window, cx);
+                    s
+                });
+                shell_slot = Some(shell.clone());
+                let frame = cx.new(|_| HeadlessFrame { shell, chrome: false });
+                frame_slot = Some(frame.clone());
+                frame
+            })
+            .expect("open headless window");
+        let shell = shell_slot.expect("shell initialized");
+        let frame = frame_slot.expect("frame initialized");
+        let any_win: AnyWindowHandle = win.into();
+        hcx.simulate_window_scale_factor_change(any_win, scale);
+        let _ = settle_window(&mut hcx, any_win, &shell);
+        let state = HeadlessWindowState { any_win, frame, shell, width, height, scale_factor: scale };
+        (hcx, state)
+    }
+
+    #[test]
+    fn shot_request_rejects_non_positive_or_non_finite_geometry() {
+        assert!(ShotRequest::from_json(&json!({ "width": 0.0 })).is_err());
+        assert!(ShotRequest::from_json(&json!({ "width": -100.0 })).is_err());
+        assert!(ShotRequest::from_json(&json!({ "height": 0.0 })).is_err());
+        assert!(ShotRequest::from_json(&json!({ "scale_factor": 0.0 })).is_err());
+        assert!(ShotRequest::from_json(&json!({ "scale_factor": -2.0 })).is_err());
+        assert!(ShotRequest::from_json(&json!({ "size": "0x600" })).is_err());
+        assert!(ShotRequest::from_json(&json!({ "size": "800x-10" })).is_err());
+
+        let nan_req = ShotRequest { width: Some(f32::NAN), ..Default::default() };
+        assert!(nan_req.validate().is_err());
+        let inf_req = ShotRequest { scale_factor: Some(f32::INFINITY), ..Default::default() };
+        assert!(inf_req.validate().is_err());
+
+        let ok_req = ShotRequest::from_json(&json!({ "width": 800.0, "height": 600.0, "scale_factor": 2.0 })).unwrap();
+        assert_eq!(ok_req.width, Some(800.0));
+        assert_eq!(ok_req.height, Some(600.0));
+        assert_eq!(ok_req.scale_factor, Some(2.0));
+    }
+
+    #[test]
+    fn headless_theme_resolution_handles_custom_dark_theme_and_rejects_unknown() {
+        let mut config = AppConfig::default();
+        config.themes.push(json!({
+            "id": "candlelight",
+            "name": "Candlelight",
+            "appearance": "dark",
+            "extends": "flowie-dark"
+        }));
+        let (mut hcx, state) = open_test_headless(Workspace::new(Tree::new()), config, 800.0, 600.0, 1.0);
+
+        // Custom dark theme without dark/mocha/night substring resolves as Dark.
+        let req_dark = ShotRequest { theme: Some("candlelight".into()), ..Default::default() };
+        hcx.update_window(state.any_win, |_, window, cx| apply_shot_request(&state.shell, &req_dark, window, cx)).unwrap().unwrap();
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+        hcx.update(|cx| {
+            let cfg = state.shell.read(cx).config.read(cx).config().clone();
+            assert_eq!(cfg.theme, ThemeMode::Dark);
+            assert_eq!(cfg.dark_theme, "candlelight");
+            assert!(cx.theme().dark);
+            assert_eq!(cx.theme().id, "candlelight");
+        });
+
+        // Built-in light theme resolves as Light.
+        let req_light = ShotRequest { theme: Some("daylight".into()), ..Default::default() };
+        hcx.update_window(state.any_win, |_, window, cx| apply_shot_request(&state.shell, &req_light, window, cx)).unwrap().unwrap();
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+        hcx.update(|cx| {
+            let cfg = state.shell.read(cx).config.read(cx).config().clone();
+            assert_eq!(cfg.theme, ThemeMode::Light);
+            assert_eq!(cfg.light_theme, "daylight");
+            assert!(!cx.theme().dark);
+        });
+
+        // Unknown theme returns a descriptive error listing available themes.
+        let req_unknown = ShotRequest { theme: Some("no-such-theme".into()), ..Default::default() };
+        let err = hcx
+            .update_window(state.any_win, |_, window, cx| apply_shot_request(&state.shell, &req_unknown, window, cx))
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("unknown theme `no-such-theme`"), "{err}");
+        assert!(err.contains("available:"), "{err}");
+        assert!(err.contains("candlelight"), "{err}");
+    }
+
+    #[test]
+    fn headless_ipc_capture_resizes_window_scale_and_chrome() {
+        let (mut hcx, mut state) = open_test_headless(Workspace::new(Tree::new()), AppConfig::default(), 800.0, 600.0, 1.0);
+        let out1 = std::env::temp_dir().join(format!("flowie-test-resize-1-{}.png", std::process::id()));
+        let out2 = std::env::temp_dir().join(format!("flowie-test-resize-2-{}.png", std::process::id()));
+
+        let req1 = ShotRequest {
+            width: Some(640.0),
+            height: Some(480.0),
+            scale_factor: Some(2.0),
+            chrome: Some(true),
+            out_path: Some(out1.clone()),
+            ..Default::default()
+        };
+        let rep1 = apply_headless_capture_request(&mut hcx, &mut state, &req1).expect("capture 1");
+        assert_eq!(rep1.logical_width, 640.0);
+        assert_eq!(rep1.logical_height, 480.0);
+        assert_eq!(rep1.scale_factor, 2.0);
+        assert_eq!(rep1.width, 1280);
+        assert_eq!(rep1.height, 960);
+        assert!(hcx.update(|cx| state.frame.read(cx).chrome));
+
+        let req2 = ShotRequest {
+            width: Some(500.0),
+            height: Some(400.0),
+            scale_factor: Some(1.0),
+            chrome: Some(false),
+            out_path: Some(out2.clone()),
+            ..Default::default()
+        };
+        let rep2 = apply_headless_capture_request(&mut hcx, &mut state, &req2).expect("capture 2");
+        assert_eq!(rep2.logical_width, 500.0);
+        assert_eq!(rep2.logical_height, 400.0);
+        assert_eq!(rep2.scale_factor, 1.0);
+        assert_eq!(rep2.width, 500);
+        assert_eq!(rep2.height, 400);
+        assert!(!hcx.update(|cx| state.frame.read(cx).chrome));
+
+        let _ = fs::remove_file(&out1);
+        let _ = fs::remove_file(&out2);
+    }
+
+    #[test]
+    fn headless_shot_trash_restore_by_id_and_prefix() {
+        let mut tree = Tree::new();
+        let first = tree.create_at(ROOT, 0, "First trashed bullet");
+        let second = tree.create_at(ROOT, 1, "Second trashed bullet");
+        tree.trash(first);
+        tree.trash(second);
+        assert!(!tree.contains(first));
+        assert!(!tree.contains(second));
+        assert_eq!(tree.trashed().len(), 2);
+
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 800.0, 600.0, 1.0);
+        hcx.update_window(state.any_win, |_, window, cx| {
+            state.shell.update(cx, |s, cx| {
+                s.page_host.update(cx, |ph, cx| ph.navigate(PageRoute::Trash, Some(window), cx));
+            });
+        })
+        .unwrap();
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        // Restore first by full UUID.
+        let r1 = hcx
+            .update(|cx| state.shell.update(cx, |s, cx| s.handle_shot("trash_restore", &json!({ "id": first.to_string() }), cx)))
+            .unwrap();
+        assert_eq!(r1, first.to_string());
+
+        // Re-open Trash page (restore may navigate to the restored bullet) and restore second by short hex prefix.
+        hcx.update_window(state.any_win, |_, window, cx| {
+            state.shell.update(cx, |s, cx| {
+                s.page_host.update(cx, |ph, cx| ph.navigate(PageRoute::Trash, Some(window), cx));
+            });
+        })
+        .unwrap();
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let prefix: String = second.to_string().chars().take(8).collect();
+        let r2 = hcx.update(|cx| state.shell.update(cx, |s, cx| s.handle_shot("trash_restore", &json!({ "id": prefix }), cx))).unwrap();
+        assert_eq!(r2, second.to_string());
+
+        // Verify both are restored and no longer trashed.
+        hcx.update(|cx| {
+            let sess = state.shell.read(cx).session.read(cx);
+            assert!(sess.ws.tree.contains(first));
+            assert!(sess.ws.tree.contains(second));
+            assert!(sess.ws.tree.trashed().is_empty());
+        });
+
+        // Unknown ID returns an error.
+        let err =
+            hcx.update(|cx| state.shell.update(cx, |s, cx| s.handle_shot("trash_restore", &json!({ "id": "deadbeef" }), cx))).unwrap_err();
+        assert!(err.contains("no trashed bullet"), "{err}");
+    }
+
+    #[test]
+    fn headless_settle_window_drains_smooth_wheel_scroll() {
+        let mut tree = Tree::new();
+        for i in 0..80 {
+            tree.create_at(ROOT, i, &format!("Scrollable bullet row {i} with enough content to measure"));
+        }
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 700.0, 400.0, 1.0);
+
+        let before = hcx.update(|cx| state.shell.read(cx).page_host.read(cx).node_page.read(cx).list.logical_scroll_top());
+        assert_eq!(before.item_ix, 0);
+
+        hcx.update(|cx| state.shell.update(cx, |s, cx| s.handle_shot("wheel", &json!({ "dy": 600.0 }), cx))).unwrap();
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let (after, still_running) = hcx.update(|cx| {
+            let np = state.shell.read(cx).page_host.read(cx).node_page.read(cx);
+            (np.list.logical_scroll_top(), np.wheel.running())
+        });
+        assert!(!still_running, "smooth wheel should be fully drained after settle_window");
+        assert!(after.item_ix > 0, "expected wheel scroll to advance list top, got {after:?}");
+    }
 }

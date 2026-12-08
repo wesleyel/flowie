@@ -13,6 +13,16 @@ use mathglyph::MathLayout;
 use crate::ui::theme::Theme;
 
 pub const MATH_SCALE: f32 = 1.1;
+
+/// Color of the error fragments [`layout_math`] renders inside malformed formulas.
+pub const MATH_ERROR_COLOR: &str = "#dc2626";
+
+/// Lay out `src` for display. Malformed LaTeX is rendered in place with its broken fragments
+/// colored [`MATH_ERROR_COLOR`] instead of failing, so half-typed or invalid formulas keep their
+/// shape; only hard resource limits (e.g. absurd nesting) return `Err`.
+pub fn layout_math(src: &str, display: bool) -> Result<Arc<MathLayout>, String> {
+    mathglyph::layout_tolerant(src, display, MATH_ERROR_COLOR).map(|t| t.layout)
+}
 /// Visual character cap for internal `flowie:` link pills in non-editing display mode.
 pub const DISPLAY_LINK_MAX_CHARS: usize = 28;
 
@@ -321,15 +331,16 @@ impl Folding {
                 if src.trim().is_empty() {
                     continue;
                 }
-                match (mode, mathglyph::layout(src, *display)) {
+                match (mode, layout_math(src, *display)) {
                     (_, Ok(laid)) => {
                         f.math_layouts.push((span.range.start, laid));
                         f.hidden.push(span.range.clone());
                         f.folded_links.push(span.range.clone());
                         f.folded_math.push(span.range.clone());
                     }
-                    // Display mode still emits Piece::Math so MathElement shows the error in red;
-                    // edit mode leaves invalid LaTeX expanded so the user can edit the raw source.
+                    // Only hard resource limits land here. Display mode still emits Piece::Math so
+                    // MathElement shows the error in red; edit mode leaves such LaTeX expanded so the
+                    // user can edit the raw source.
                     (FoldMode::FoldAll, Err(_)) => {
                         f.hidden.push(span.range.clone());
                         f.folded_links.push(span.range.clone());
@@ -908,6 +919,17 @@ mod tests {
     const ID: &str = "c239e043175d4aa28788a118eaf4eb92";
 
     #[test]
+    fn layout_math_renders_malformed_formulas_in_place() {
+        for src in [r"\frac{a}{", r"x + \fr", r"\left( x", "x^"] {
+            let laid = layout_math(src, false).unwrap_or_else(|e| panic!("`{src}`: {e}"));
+            assert!(laid.width > 0.0, "`{src}`");
+        }
+        // A committed formula already in the primary cache is handed out as is.
+        let committed = mathglyph::layout(r"\frac{a}{b}", false).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&committed, &layout_math(r"\frac{a}{b}", false).unwrap()));
+    }
+
+    #[test]
     fn vertical_columns_ignore_hidden_link_syntax() {
         let raw = format!("前[中文](flowie:{:032x})后", 1);
         let map = EditMap::new(&raw, false);
@@ -1272,7 +1294,7 @@ mod tests {
     }
 
     #[test]
-    fn math_folds_outside_selection_and_expands_on_outer_edges_or_invalid_latex() {
+    fn math_folds_outside_selection_and_expands_on_outer_edges_or_unrenderable_latex() {
         let raw = "前😀$x^2$中$$\\frac{1}{2}$$后";
         // "前" = 0..3, "😀" = 3..7, "$x^2$" = 7..12, "中" = 12..15, "$$\\frac{1}{2}$$" = 15..30, "后" = 30..33
         assert_eq!(edit_shown(raw, 0..0), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
@@ -1291,11 +1313,15 @@ mod tests {
         assert_eq!(edit_shown(raw, 0..raw.len()), raw);
         assert_eq!(edit_shown(raw, 7..15), raw);
 
-        // Empty `$$` / `$$$$`, whitespace-only `$$   $$`, and invalid LaTeX stay expanded in edit mode,
-        // and escaped `\$y$` folds only the `\` escape marker (never folding as math).
-        for stay_raw in ["x $$ y", "x $$$$ y", "x $$   $$ y", "x $\\frac{1$ y"] {
+        // Empty `$$` / `$$$$`, whitespace-only `$$   $$`, and LaTeX that cannot be laid out at all
+        // (nesting beyond the hard limit) stay expanded in edit mode, and escaped `\$y$` folds only
+        // the `\` escape marker (never folding as math).
+        let too_deep = format!("x ${}y{}$ z", "{".repeat(40), "}".repeat(40));
+        for stay_raw in ["x $$ y", "x $$$$ y", "x $$   $$ y", too_deep.as_str()] {
             assert_eq!(edit_shown(stay_raw, 0..0), stay_raw, "{stay_raw:?}");
         }
+        // Malformed but recoverable LaTeX folds like any other formula and renders with red fragments.
+        assert_eq!(edit_shown("x $\\frac{1$ y", 0..0), "x [math:$\\frac{1$] y");
         assert_eq!(edit_shown("x \\$y$ z", 0..0), "x $y$ z");
 
         // Display mode still emits Piece::Math for invalid LaTeX so MathElement can show the error in red.

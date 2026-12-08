@@ -930,7 +930,7 @@ impl NodePage {
                 markup::Kind::Math { source, display: true } => {
                     let src = &raw[source];
                     if !src.trim().is_empty() {
-                        if let Ok(laid) = mathglyph::layout(src, true) {
+                        if let Ok(laid) = crate::text::rich::layout_math(src, true) {
                             let s = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
                             if !s.is_empty() {
                                 let seg = s.strip_suffix('\n').unwrap_or(s);

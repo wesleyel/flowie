@@ -1443,8 +1443,10 @@ fn math_editing_unfolds_on_arrow_edges_selection_click_utf16_and_backspace(cx: &
     assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 0..15);
     assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
 
-    // 6. Empty `$$`, `$$$$`, whitespace `$$   $$`, escaped `\$`, and invalid LaTeX `$\frac{1$` stay expanded (`Plain`).
-    for stay_text in ["x $$ y", "x $$$$ y", "x $$   $$ y", "x \\$y$ z", "x $\\frac{1$ end"] {
+    // 6. Empty `$$`, `$$$$`, whitespace `$$   $$`, escaped `\$`, and LaTeX nested beyond the hard limit
+    // stay expanded (`Plain`). Merely malformed LaTeX like `$\frac{1$` folds and renders with red fragments.
+    let too_deep = format!("x ${}y{}$ z", "{".repeat(40), "}".repeat(40));
+    for stay_text in ["x $$ y", "x $$$$ y", "x $$   $$ y", "x \\$y$ z", too_deep.as_str()] {
         session.update(cx, |s, cx| {
             s.ws.tree.set_text(stay_row, stay_text);
             s.commit_structure(None, None, None, false, false, cx);

@@ -364,7 +364,8 @@ impl NodePage {
                         }
                     }
                     Piece::Math { source, display, .. } => {
-                        let m = math(source, display).font_size(px(mfs)).color(color);
+                        let laid = rich::layout_math(&source, display);
+                        let m = math(source, display).font_size(px(mfs)).color(color).with_layout(laid);
                         if display {
                             inline_children.push(div().w_full().flex().py_1().child(m).into_any_element());
                         } else {

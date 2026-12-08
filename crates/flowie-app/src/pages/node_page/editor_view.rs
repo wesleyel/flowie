@@ -247,7 +247,7 @@ impl NodePage {
                 Piece::Math { source, display, raw_range, layout } => {
                     let laid = match layout {
                         Some(l) => Ok(l),
-                        None => mathglyph::layout(&source, display),
+                        None => rich::layout_math(&source, display),
                     };
                     ResolvedPiece::Math { source, display, raw_range, laid }
                 }

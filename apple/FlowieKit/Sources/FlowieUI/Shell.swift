@@ -1954,6 +1954,18 @@ struct SettingsView: View {
         return "\(short) (\(build))"
     }
 
+    /// Optional distribution-specific registration notice injected at build time via Info.plist.
+    private var filingNotice: (text: String, url: URL)? {
+        guard let info = Bundle.main.infoDictionary,
+              let rawText = info["FlowieFilingNumber"] as? String,
+              let rawURL = info["FlowieFilingURL"] as? String
+        else { return nil }
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let urlString = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let url = URL(string: urlString), url.scheme != nil else { return nil }
+        return (text, url)
+    }
+
     private var iCloudStatus: String {
         switch store.iCloud {
         case .off: return NSLocalizedString("Off", comment: "iCloud sync status")
@@ -2070,7 +2082,7 @@ struct SettingsView: View {
                     .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
                     .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
-                Section(NSLocalizedString("About", comment: "Settings section")) {
+                Section {
                     LabeledContent(NSLocalizedString("Version", comment: "Settings row"), value: version)
                         .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     Link(NSLocalizedString("Website", comment: "Settings row"), destination: URL(string: "https://flowie.org/")!)
@@ -2085,6 +2097,14 @@ struct SettingsView: View {
                         ThirdPartyNoticesView()
                     }
                     .listRowBackground(Color(uiColor: FlowieTheme.surface))
+                } header: {
+                    Text(NSLocalizedString("About", comment: "Settings section"))
+                } footer: {
+                    if let filingNotice {
+                        Link(filingNotice.text, destination: filingNotice.url)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .scrollContentBackground(.hidden)

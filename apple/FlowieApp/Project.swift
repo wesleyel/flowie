@@ -13,6 +13,8 @@ let project = Project(
             // what Simulator builds show.
             "MARKETING_VERSION": "1.2.0",
             "CURRENT_PROJECT_VERSION": "1",
+            "FLOWIE_FILING_NUMBER": "",
+            "FLOWIE_FILING_URL": "",
             "DEVELOPMENT_TEAM": "5D26F33GNM",
             "CODE_SIGN_STYLE": "Automatic",
             // The Rust core is built for Apple-silicon Simulators only (scripts/apple/build-ios-ffi.sh),
@@ -50,6 +52,8 @@ let project = Project(
                 "CFBundleDisplayName": "Flowie",
                 "CFBundleShortVersionString": "$(MARKETING_VERSION)",
                 "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+                "FlowieFilingNumber": "$(FLOWIE_FILING_NUMBER)",
+                "FlowieFilingURL": "$(FLOWIE_FILING_URL)",
                 "UILaunchScreen": [:],
                 // So the system (Siri, Shortcuts, intent dialogs) knows the app speaks both.
                 "CFBundleLocalizations": ["en", "zh-Hans"],

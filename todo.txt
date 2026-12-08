@@ -160,3 +160,19 @@ x 迁移 App Store 发布素材与脚本至独立私有仓库，外部仓库命�
   Why: 剥离公开仓内的商店元数据、截图框脚本与送审配置，杜绝跨仓库硬编码相对路径。Keypoint: 将 appstore/ 及打包/加框/预检脚本整体迁至 FLOWIE_PRIVATE_DIR，保留开源许可证模板与 PrivacyInfo.xcprivacy 于主仓；所有跨仓库脚本与说明统一改由 FLOWIE_REPO / FLOWIE_SITE_DIR / FLOWIE_PRIVATE_DIR / FLOWIE_TAP_REPO / FLOWIE_WIKI_URL 环境变量控制。
 x 重构行内胶囊交互、多行可展开反链与中文【【】引用触发 +editor @now @added(2026-12-07) @done(2026-12-07)
   2026-12-07 解决长标题引用胶囊截断、无法选中复制与改别名、反链单行截断无悬浮预览及中文输入法【【】触发引用的问题。
+- 替换桌面端截图栈为基于 gpui/test-support 的无头 IPC 离屏渲染与自动化 +platform @now @added(2026-12-08)
+  2026-12-08 现有 screenshots 栈依赖真实可见窗口、osascript 查询 CGWindowID 与 screencapture -l，受物理 2x Retina 显示器、屏幕录制权限、窗口遮挡与鼠标意外悬停影响；改为 HeadlessAppContext + Metal/Wgpu 离屏渲染器（render_to_image）配合 IPC 确定性时钟与按键仿真，并同步迁移 $FLOWIE_PRIVATE_DIR/scripts/macos.py。
+- 修复大型大纲 ListState 重入借用闪退、搜索块选残留与多行报错公式失焦闪退 +editor @now @added(2026-12-08)
+  2026-12-08 >4096 行大纲在 DisplayPos 未建索引时于 List::prepaint -> render_row -> is_block_selected 内重入访问 ListState::logical_scroll_top 触发 RefCell 崩溃（全选、编辑任意行后按 Esc 单行块选、块选后搜索等均触发）；此外 mathglyph::MathElement 报错分支对含换行符的多行公式直接调用 shape_line 会触发 GPUI 断言闪退。
+- 收敛 TextField 回车与 Esc 冒泡语义，修复命令面板、快速跳转与设置搜索串扰 +ui @now @added(2026-12-08)
+  2026-12-08 TextField 在仅通过 cx.subscribe 监听而未显式设置 on_submit/on_escape 闭包时仍向上冒泡 edit.newline 与 search.escape，导致命令面板（77/81 个命令）与快速跳转按回车确认前先切裂当前编辑节点，设置页搜索框按 Esc 清空时穿透关闭整个设置页。
+- 虚拟化大纲侧边栏并消除打字与结构编辑时的内联查询全表扫描 +nav @now @added(2026-12-08)
+  2026-12-08 24.8 万节点 goodwiki_all.md（6,000 顶层词条）下侧边栏未虚拟化且无缓存，打开暴涨 156 MB 内存并将每帧绘制拖至 ~60 ms；heights.rs::refresh_dirty_rows 每次打字都对 24.8 万行全文扫 {{（空耗 ~50 ms），且内联查询在回车新建节点等 structure_rev 变动时同步全表重扫。
+- 支持内联查询原地翻页 +nav @now @added(2026-12-08)
+  2026-12-08 内联查询结果超过单页条数上限（20 条）时支持在节点下方直接按页切换浏览，同时保留跳转全局搜索入口，页码采用瞬态视图状态而不污染节点纯文本。
+- 统一引用、正文与公式的多行粘贴策略，并修复多行节点 Markdown 往返错入备注 +editor @now @added(2026-12-08)
+  2026-12-08 向 Quote、Paragraph 及公式标记内粘贴多行文本（如多行 aligned 公式）时应保留在当前节点内而非按行拆成普通列表节点；同时修复 io::text 导出再导入多行正文时续行被误归入 note 字段导致多行公式断裂的问题。
+- 恢复编辑态公式下方实时预览并支持输入期词法级容错标红渲染 +editor @now @added(2026-12-08)
+  2026-12-08 行内公式仅对光标正在编辑的单个公式展开源码并在下方展示实时预览（同行其余公式保持原地渲染），独立公式编辑时继续下方预览；引入词法栈自动补齐与未写完命令/缺失参数标红占位，消除编写复杂多行公式时的频繁空白闪烁。
+- 支持模板自定义名称、斜杠缩写触发与模板管理面板（含 is:template 搜索） +editor @now @added(2026-12-08)
+  2026-12-08 支持为单行或多行模板设置独立显示名与 / 缩写触发词，补充 is:template 搜索谓词与模板管理面板以支持快速定位跳转源节点、改名设缩写与移除模板。

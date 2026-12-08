@@ -44,12 +44,209 @@ pub const TRASH_DAYS: i64 = 30;
 const RECENT_RECORDS_CAP: usize = 256;
 static NEXT_TREE_ID: AtomicU64 = AtomicU64::new(1);
 
+#[inline]
+fn hash_node_id(id: NodeId) -> u64 {
+    let mixed = (id.0 as u64) ^ ((id.0 >> 64) as u64);
+    mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+#[inline]
+fn h2_tag(hash: u64) -> u8 {
+    ((hash >> 57) as u8) | 0x80
+}
+
+/// Dense node storage (`Vec<Node>`) indexed by a compact 5-byte-per-bucket open-addressed
+/// `u32` table (1-byte H2 tag + 4-byte slot index, backward-shift deletion, zero tombstones).
+#[derive(Debug, Clone, Default)]
+struct NodeStore {
+    slots: Vec<Node>,
+    /// 0 = empty, non-zero = 7-bit H2 tag | 0x80. Length is 0 or a power of two.
+    tags: Vec<u8>,
+    /// Parallel slot index into `slots` (valid where `tags[b] != 0`).
+    indices: Vec<u32>,
+}
+
+impl NodeStore {
+    #[inline]
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        self.slots.reserve(additional);
+        self.ensure_table_for(self.slots.len().saturating_add(additional));
+    }
+
+    fn ensure_table_for(&mut self, target_len: usize) {
+        let cap = self.tags.len();
+        if cap == 0 || target_len.saturating_mul(10) > cap.saturating_mul(7) {
+            let min_cap = ((target_len.saturating_mul(10) / 7) + 1).max(16).next_power_of_two();
+            if min_cap > cap {
+                self.rehash(min_cap);
+            }
+        }
+    }
+
+    fn rehash(&mut self, new_cap: usize) {
+        let mut tags = vec![0u8; new_cap];
+        let mut indices = vec![0u32; new_cap];
+        let mask = new_cap - 1;
+        for (idx, node) in self.slots.iter().enumerate() {
+            let h = hash_node_id(node.id);
+            let tag = h2_tag(h);
+            let mut bucket = (h as usize) & mask;
+            while tags[bucket] != 0 {
+                bucket = (bucket + 1) & mask;
+            }
+            tags[bucket] = tag;
+            indices[bucket] = idx as u32;
+        }
+        self.tags = tags;
+        self.indices = indices;
+    }
+
+    #[inline]
+    fn find_bucket(&self, id: NodeId) -> Option<(usize, u32)> {
+        let cap = self.tags.len();
+        if cap == 0 {
+            return None;
+        }
+        let mask = cap - 1;
+        let h = hash_node_id(id);
+        let tag = h2_tag(h);
+        let mut bucket = (h as usize) & mask;
+        loop {
+            let t = self.tags[bucket];
+            if t == 0 {
+                return None;
+            }
+            if t == tag {
+                let idx = self.indices[bucket];
+                if self.slots[idx as usize].id == id {
+                    return Some((bucket, idx));
+                }
+            }
+            bucket = (bucket + 1) & mask;
+        }
+    }
+
+    #[inline]
+    fn get(&self, id: &NodeId) -> Option<&Node> {
+        let (_, idx) = self.find_bucket(*id)?;
+        Some(&self.slots[idx as usize])
+    }
+
+    #[inline]
+    fn get_mut(&mut self, id: &NodeId) -> Option<&mut Node> {
+        let (_, idx) = self.find_bucket(*id)?;
+        Some(&mut self.slots[idx as usize])
+    }
+
+    #[inline]
+    fn contains_key(&self, id: &NodeId) -> bool {
+        self.find_bucket(*id).is_some()
+    }
+
+    #[inline]
+    fn values(&self) -> std::slice::Iter<'_, Node> {
+        self.slots.iter()
+    }
+
+    fn insert(&mut self, id: NodeId, node: Node) -> Option<Node> {
+        debug_assert_eq!(id, node.id);
+        if let Some((_, idx)) = self.find_bucket(id) {
+            return Some(std::mem::replace(&mut self.slots[idx as usize], node));
+        }
+        self.ensure_table_for(self.slots.len() + 1);
+        let idx = u32::try_from(self.slots.len()).expect("tree node count exceeds u32::MAX");
+        self.slots.push(node);
+        let mask = self.tags.len() - 1;
+        let h = hash_node_id(id);
+        let tag = h2_tag(h);
+        let mut bucket = (h as usize) & mask;
+        while self.tags[bucket] != 0 {
+            bucket = (bucket + 1) & mask;
+        }
+        self.tags[bucket] = tag;
+        self.indices[bucket] = idx;
+        None
+    }
+
+    fn remove(&mut self, id: &NodeId) -> Option<Node> {
+        let (mut hole, idx) = self.find_bucket(*id)?;
+        let mask = self.tags.len() - 1;
+        let mut cur = (hole + 1) & mask;
+        while self.tags[cur] != 0 {
+            let c_idx = self.indices[cur];
+            let home = (hash_node_id(self.slots[c_idx as usize].id) as usize) & mask;
+            if hole.wrapping_sub(home) & mask < cur.wrapping_sub(home) & mask {
+                self.tags[hole] = self.tags[cur];
+                self.indices[hole] = c_idx;
+                hole = cur;
+            }
+            cur = (cur + 1) & mask;
+        }
+        self.tags[hole] = 0;
+
+        let last_idx = (self.slots.len() - 1) as u32;
+        let moved_bucket = if idx != last_idx {
+            let moved_id = self.slots[last_idx as usize].id;
+            Some(self.find_bucket(moved_id).expect("moved slot must exist in index").0)
+        } else {
+            None
+        };
+        let removed = self.slots.swap_remove(idx as usize);
+        if let Some(bucket) = moved_bucket {
+            self.indices[bucket] = idx;
+        }
+        Some(removed)
+    }
+}
+
+impl std::ops::Index<&NodeId> for NodeStore {
+    type Output = Node;
+
+    #[inline]
+    fn index(&self, id: &NodeId) -> &Node {
+        self.get(id).expect("node id not found in tree")
+    }
+}
+
+impl treeloom::topology::RecordMap<NodeId> for NodeStore {
+    type Record = Node;
+
+    #[inline]
+    fn get_record(&self, id: &NodeId) -> Option<&Node> {
+        self.get(id)
+    }
+
+    #[inline]
+    fn contains_record(&self, id: &NodeId) -> bool {
+        self.contains_key(id)
+    }
+
+    #[inline]
+    fn record_count(&self) -> usize {
+        self.len()
+    }
+
+    fn push_ids_excluding(&self, root: NodeId, out: &mut Vec<NodeId>) {
+        out.extend(self.slots.iter().map(|n| n.id).filter(|&id| id != root));
+    }
+
+    fn for_each_record(&self, mut f: impl FnMut(NodeId, &Node)) {
+        for n in &self.slots {
+            f(n.id, n);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Tree {
     /// Unique identifier for this `Tree` instance so external caches detect replacements.
     instance_id: u64,
     /// The records layer: every node, reachable or not.
-    nodes: NodeIdMap<Node>,
+    nodes: NodeStore,
     /// The derived layer.
     index: Index,
     /// Changes since the last `take_journal` (undo grouping).
@@ -68,8 +265,8 @@ pub struct Tree {
     structure_rev: u64,
     /// Bumped on any non-fold content or structural mutation (untouched by `set_collapsed`).
     content_rev: u64,
-    /// Bounded log `(content_rev, NodeId)` of recently modified/flipped records (capped at 256).
-    recent_records: VecDeque<(u64, NodeId)>,
+    /// Bounded log `(content_rev, NodeId, reparented_subtree)` of recently modified/flipped records (capped at 256).
+    recent_records: VecDeque<(u64, NodeId, bool)>,
     /// Minimum `content_rev` baseline for which `recent_records` is still complete.
     recent_floor_rev: u64,
     /// Virtual row id -> real node id (rows inside mirrors).
@@ -88,7 +285,7 @@ impl Default for Tree {
     fn default() -> Self {
         Self {
             instance_id: NEXT_TREE_ID.fetch_add(1, Ordering::Relaxed),
-            nodes: NodeIdMap::default(),
+            nodes: NodeStore::default(),
             index: Index::default(),
             journal: Vec::new(),
             journal_has_removals: false,
@@ -143,8 +340,9 @@ impl Dirty {
 struct Index {
     /// Parent -> every record under it, in the Trash or not, in sibling order (rank, then id).
     children: NodeIdMap<Vec<NodeId>>,
-    /// Parent -> the records under it that are not deleted, in the same order: what
-    /// `Tree::children` returns.
+    /// Parent -> sparse live-children override, only populated for parents whose live children
+    /// differ from `children` (at least one standing-deleted direct child). Absent parents
+    /// inherit `children[parent]` directly.
     live: NodeIdMap<Vec<NodeId>>,
     /// Records the root cannot reach: deleted subtree roots, everything below them, and
     /// records whose parent chain hits a missing record.
@@ -217,6 +415,16 @@ fn link_targets(node: &Node) -> NodeIdSet {
 }
 
 impl Index {
+    #[inline]
+    pub(super) fn live_children(&self, parent: NodeId) -> &[NodeId] {
+        if !self.live.is_empty() {
+            if let Some(list) = self.live.get(&parent) {
+                return list.as_slice();
+            }
+        }
+        self.children.get(&parent).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     /// Add (`add`) or remove a node's entries in the reverse indexes.
     fn apply(&mut self, node: &Node, add: bool) {
         if node.id == ROOT {
@@ -334,7 +542,9 @@ impl BatchInserter<'_> {
             if let Some(list) = self.tree.index.children.get_mut(&parent) {
                 treeloom::topology::sort_siblings(&self.tree.nodes, list);
                 if all_live {
-                    self.tree.index.live.insert(parent, list.clone());
+                    if !self.tree.index.live.is_empty() {
+                        self.tree.index.live.remove(&parent);
+                    }
                     continue;
                 }
             }
@@ -551,10 +761,16 @@ impl Tree {
         self.index.apply(node, add);
     }
 
-    /// True when at least one record in the outline has `{{query …}}` text.
+    /// True when at least one reachable record in the outline has `{{query …}}` text.
     #[inline]
     pub fn has_inline_queries(&self) -> bool {
-        !self.index.inline_queries.is_empty()
+        self.inline_query_sources().next().is_some()
+    }
+
+    /// True when at least one record in the outline is a mirror (`mirror != ROOT`).
+    #[inline]
+    pub fn has_mirrors(&self) -> bool {
+        !self.index.mirrors.is_empty()
     }
 
     /// Reachable source node IDs whose `text` parses as `{{query …}}`.
@@ -673,21 +889,18 @@ impl Tree {
         id != ROOT && (self.is_deleted(node) || !self.nodes.contains_key(&parent) || self.index.hidden.contains(&parent))
     }
 
-    /// Re-derive `parent`'s live children from its records.
+    /// Re-derive `parent`'s sparse live-children override from its records.
     fn relist(&mut self, parent: NodeId) {
-        let live: Vec<NodeId> = self
-            .index
-            .children
-            .get(&parent)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|c| self.nodes.get(c).is_some_and(|n| !self.is_deleted(n)))
-            .collect();
-        if live.is_empty() {
+        let Some(kids) = self.index.children.get(&parent) else {
             self.index.live.remove(&parent);
-        } else {
+            return;
+        };
+        let is_live = |c: &NodeId| self.nodes.get(c).is_some_and(|n| !self.is_deleted(n));
+        if kids.iter().any(|c| !is_live(c)) {
+            let live: Vec<NodeId> = kids.iter().copied().filter(is_live).collect();
             self.index.live.insert(parent, live);
+        } else {
+            self.index.live.remove(&parent);
         }
     }
 
@@ -716,18 +929,23 @@ impl Tree {
     }
 
     fn record_recent(&mut self, id: NodeId) {
+        self.record_recent_with_flag(id, false);
+    }
+
+    fn record_recent_with_flag(&mut self, id: NodeId, reparented_subtree: bool) {
         self.content_rev += 1;
         let rev = self.content_rev;
-        if let Some(last) = self.recent_records.back_mut().filter(|&&mut (_, last_id)| last_id == id) {
+        if let Some(last) = self.recent_records.back_mut().filter(|&&mut (_, last_id, _)| last_id == id) {
             last.0 = rev;
+            last.2 |= reparented_subtree;
             return;
         }
         if self.recent_records.len() == RECENT_RECORDS_CAP {
-            if let Some((evicted_rev, _)) = self.recent_records.pop_front() {
+            if let Some((evicted_rev, _, _)) = self.recent_records.pop_front() {
                 self.recent_floor_rev = evicted_rev;
             }
         }
-        self.recent_records.push_back((rev, id));
+        self.recent_records.push_back((rev, id, reparented_subtree));
     }
 
     fn reset_recent_records(&mut self) {
@@ -769,9 +987,18 @@ impl Tree {
     /// replay is still complete. Returns `None` if `recent_records` overflowed or a full
     /// reindex invalidated the window.
     pub fn recent_records_since(&self, since_content_rev: u64) -> Option<impl ExactSizeIterator<Item = NodeId> + '_> {
+        self.recent_records_with_subtree_flag_since(since_content_rev).map(|it| it.map(|(id, _)| id))
+    }
+
+    /// Like [`Self::recent_records_since`], also yielding `true` when the record is a non-leaf
+    /// node moved to a different parent (so its descendants' depths changed).
+    pub fn recent_records_with_subtree_flag_since(
+        &self,
+        since_content_rev: u64,
+    ) -> Option<impl ExactSizeIterator<Item = (NodeId, bool)> + '_> {
         (since_content_rev >= self.recent_floor_rev && since_content_rev <= self.content_rev).then(|| {
-            let start = self.recent_records.partition_point(|&(rev, _)| rev <= since_content_rev);
-            self.recent_records.range(start..).map(|&(_, id)| id)
+            let start = self.recent_records.partition_point(|&(rev, _, _)| rev <= since_content_rev);
+            self.recent_records.range(start..).map(|&(_, id, reparented)| (id, reparented))
         })
     }
 
@@ -863,7 +1090,7 @@ impl Tree {
         if self.is_hidden(id) {
             return &[];
         }
-        self.index.live.get(&id).map(Vec::as_slice).unwrap_or(&[])
+        self.index.live_children(id)
     }
 
     /// The record of a known-real `id`, without virtual resolution.
@@ -875,13 +1102,13 @@ impl Tree {
     /// Live children of a known-reachable real `id`.
     #[inline]
     pub(crate) fn children_unchecked(&self, real: NodeId) -> &[NodeId] {
-        self.index.live.get(&real).map(Vec::as_slice).unwrap_or(&[])
+        self.index.live_children(real)
     }
 
     /// Fast live-children check for a known-reachable real node (`OutlineCursor`).
     #[inline]
     pub(crate) fn has_children_unchecked(&self, id: NodeId) -> bool {
-        self.index.live.get(&id).is_some_and(|v| !v.is_empty())
+        !self.index.live_children(id).is_empty()
     }
 
     /// Move `id` and its subtree to the Trash. Only `id`'s record changes (`deleted_at`);
@@ -979,7 +1206,8 @@ impl Tree {
                     self.index.children.remove(&root_parent);
                 }
             }
-            debug_assert!(!self.index.live.get(&root_parent).is_some_and(|live| live.contains(&id)));
+            debug_assert!(!self.index.live_children(root_parent).contains(&id));
+            self.relist(root_parent);
         }
         let now = now_millis();
         self.purged.reserve(ids.len());
@@ -1181,7 +1409,8 @@ impl Tree {
             if old_parent.is_none() {
                 self.relist(id); // A new record may adopt children waiting for it.
             }
-            self.record_recent(id);
+            let reparented_subtree = old_parent.is_some_and(|p| p != parent) && self.has_children_unchecked(id);
+            self.record_recent_with_flag(id, reparented_subtree);
             self.update_reach(id, old_parent.is_none());
         } else {
             self.record_recent(id);
@@ -1517,7 +1746,8 @@ impl Tree {
                             self.relist(old_parent);
                         }
                         self.structure_rev += 1;
-                        self.record_recent(id);
+                        let reparented_subtree = old_parent != new_parent && self.has_children_unchecked(id);
+                        self.record_recent_with_flag(id, reparented_subtree);
                     } else {
                         incremental = false;
                         need_reindex = true;
@@ -1591,13 +1821,17 @@ mod tests {
         assert_eq!(t.index.hidden, fresh.index.hidden);
         assert_eq!(t.index.moved, fresh.index.moved);
         assert_eq!(t.index.revived, fresh.index.revived);
-        let order = |m: &NodeIdMap<Vec<NodeId>>| m.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (*k, v.clone())).collect::<Vec<_>>();
-        for (mine, theirs) in [(&t.index.children, &fresh.index.children), (&t.index.live, &fresh.index.live)] {
-            let (mut a, mut b) = (order(mine), order(theirs));
-            a.sort();
-            b.sort();
-            assert_eq!(a, b);
-        }
+        let order_children =
+            |m: &NodeIdMap<Vec<NodeId>>| m.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (*k, v.clone())).collect::<Vec<_>>();
+        let (mut ca, mut cb) = (order_children(&t.index.children), order_children(&fresh.index.children));
+        ca.sort();
+        cb.sort();
+        assert_eq!(ca, cb);
+        let order_live = |m: &NodeIdMap<Vec<NodeId>>| m.iter().map(|(k, v)| (*k, v.clone())).collect::<Vec<_>>();
+        let (mut la, mut lb) = (order_live(&t.index.live), order_live(&fresh.index.live));
+        la.sort();
+        lb.sort();
+        assert_eq!(la, lb);
     }
 
     #[test]
@@ -2136,5 +2370,53 @@ mod tests {
         assert_eq!(purged.len(), 3);
         assert!(!t.has_record(target) && !t.has_record(sub_a));
         assert_derived(&t);
+    }
+
+    #[test]
+    fn node_store_dense_churn_and_subtree_reparent_flag() {
+        let mut store = NodeStore::default();
+        let mut expected = std::collections::HashMap::new();
+        for i in 1..=200u128 {
+            let id = NodeId(i);
+            let mut n = Node::new(id, ROOT, format!("r{i:04}"));
+            n.text = format!("node {i}");
+            assert!(store.insert(id, n.clone()).is_none());
+            expected.insert(id, n);
+        }
+        // Overwrite existing entries
+        for i in (1..=200u128).step_by(3) {
+            let id = NodeId(i);
+            let mut n = expected[&id].clone();
+            n.text = format!("updated {i}");
+            let old = store.insert(id, n.clone()).unwrap();
+            assert_eq!(old.text, format!("node {i}"));
+            expected.insert(id, n);
+        }
+        // Delete in varied order (head, middle, tail) to exercise backward-shift + swap_remove
+        for i in [1u128, 200, 100, 50, 51, 52, 199, 2, 150, 75] {
+            let id = NodeId(i);
+            assert_eq!(store.remove(&id).map(|n| n.id), Some(id));
+            expected.remove(&id);
+            assert!(!store.contains_key(&id));
+        }
+        assert_eq!(store.len(), expected.len());
+        for (id, node) in &expected {
+            assert_eq!(store.get(id), Some(node));
+        }
+
+        // Subtree reparent flag: leaf move => false; non-leaf reparent => true (survives coalesced text edit).
+        let (mut t, [a, b, c, d]) = sample();
+        assert!(t.index.live.is_empty(), "live overrides must stay empty without deletions");
+        let rev0 = t.content_rev();
+        assert!(t.indent(d)); // `d` is a leaf
+        assert_eq!(t.recent_records_with_subtree_flag_since(rev0).unwrap().collect::<Vec<_>>(), [(d, false)]);
+
+        let rev1 = t.content_rev();
+        assert!(t.move_to(b, d, 0)); // `b` has child `c` -> reparented_subtree = true
+        t.set_text(b, "b renamed"); // coalesces into same recent entry, must keep flag = true
+        assert_eq!(t.recent_records_with_subtree_flag_since(rev1).unwrap().collect::<Vec<_>>(), [(b, true)]);
+        assert_eq!(t.parent(c), b);
+        assert_derived(&t);
+        let _ = a;
     }
 }

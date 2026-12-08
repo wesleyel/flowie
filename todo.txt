@@ -123,6 +123,8 @@ x 修复大型大纲 zoom-in 后 zoom-out 回父页面时节点概率性掉出�
     2026-12-08 hyperfine 20 轮复测 Discussion #34 原件：折叠与展开 P95 均优于或持平官网基线，但 open_ms 在维基语料.md（677.7 -> 747.6 ms）与 goodwiki_all.md（520.9 -> 635.4 ms）上增加约 10%–22%。
   x 1.9 万项侧栏展开状态下普通叶子节点打字单键耗时约 31.8 ms（关闭侧栏 4.0 ms） @now @added(2026-12-08) @done(2026-12-08)
     2026-12-08 Discussion #34 扩展基准实测：18,996 项虚拟化侧栏稳态渲染已降至 6.1 ms，但任意叶子节点打字会触发全局 content_rev 导致侧栏缓存失效并重扫 24.7 万节点。
+  x 稠密化 Tree NodeStore 与稀疏化 Index::live，移除 QuickCorpus LabelTable 并跨局部结构编辑复用索引、补充搜索单调细化 @now @added(2026-12-08) @done(2026-12-08)
+    2026-12-08 性能迭代 Round 2A：常驻堆减 ~100 MB、冷/热 [[ 补全与 Ctrl+P 消除 LabelTable 重建、FilterRows 批内父切片缓存
 x 使用 hyperfine 对比中英文维基真实大纲的性能 +nav @now @added(2026-12-06) @done(2026-12-07)
   2026-12-06 使用 Discussion #34 的两份实际 Markdown，记录重复测量的样本与数据来源。
   2026-12-06 已先用可复现的 20231101.zh/en 公共语料（各约 100 MiB，10,661 / 12,404 篇，740,141 / 643,088 节点；非 Discussion #34 OneDrive 原件，原件链接直接获取被拒）跑完 hyperfine 20 次实测（2 次预热）：全流程中位数 zh 2.686 s / en 2.129 s；打开到首帧中位数（P95）zh 2210.41 (5179.86) ms、en 1726.53 (2301.79) ms；整页折叠 zh 94.32 (259.70) ms、en 90.13 (109.76) ms；整页展开 zh 271.08 (644.66) ms、en 229.69 (272.93) ms。此项保留待获取 OneDrive 原件后复测。

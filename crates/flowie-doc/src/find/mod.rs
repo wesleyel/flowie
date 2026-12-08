@@ -184,7 +184,11 @@ impl QuickFind {
                         self.state = ScanState::Done;
                         return true;
                     }
+                    let any_non_ascii_word = self.words.iter().any(TextMatcher::requires_non_ascii);
                     for e in &corpus.overlay_entries {
+                        if any_non_ascii_word && !e.has_non_ascii() {
+                            continue;
+                        }
                         let text = e.text(&corpus.overlay_arena);
                         let base_score = e.base_score as i64;
                         let mut folded = false;
@@ -192,7 +196,7 @@ impl QuickFind {
                             continue;
                         }
                         let starts = self.words.first().is_some_and(|w| {
-                            w.may_start_with_prefix(e.prefix, e.text_len as usize) && w.starts_with_in(text, &mut self.scratch, &mut folded)
+                            w.may_start_with_prefix(e.prefix, e.text_len()) && w.starts_with_in(text, &mut self.scratch, &mut folded)
                         });
                         let score = if starts { base_score - 10_000 } else { base_score };
                         let candidate = (score, e.id);
@@ -216,6 +220,7 @@ impl QuickFind {
                 let entries = &corpus.base.entries;
                 let arena = &corpus.base.text_arena;
                 let has_overridden = !corpus.overridden_ids.is_empty();
+                let any_non_ascii_word = self.words.iter().any(TextMatcher::requires_non_ascii);
                 let max_bonus: i64 = if self.words.is_empty() { 0 } else { 10_000 };
                 let end = (*idx).saturating_add(budget).min(entries.len());
                 let mut finished = false;
@@ -224,20 +229,23 @@ impl QuickFind {
                     let base_score = e.base_score as i64;
                     let need_starts_with = if self.best.len() == self.limit {
                         let worst = *self.best.peek().unwrap();
-                        if (base_score - max_bonus, e.id) >= worst {
+                        if base_score - max_bonus > worst.0 {
                             finished = true;
                             break;
                         }
-                        (base_score, e.id) >= worst
+                        base_score > worst.0
                     } else {
                         false
                     };
                     if has_overridden && corpus.overridden_ids.contains(&e.id) {
                         continue;
                     }
+                    if any_non_ascii_word && !e.has_non_ascii() {
+                        continue;
+                    }
                     if need_starts_with {
                         let w0 = &self.words[0];
-                        if !w0.may_start_with_prefix(e.prefix, e.text_len as usize) {
+                        if !w0.may_start_with_prefix(e.prefix, e.text_len()) {
                             continue;
                         }
                         let text = e.text(arena);
@@ -276,8 +284,8 @@ impl QuickFind {
                             continue;
                         }
                         let w0 = &self.words[0];
-                        let starts = w0.may_start_with_prefix(e.prefix, e.text_len as usize)
-                            && w0.starts_with_in(text, &mut self.scratch, &mut folded);
+                        let starts =
+                            w0.may_start_with_prefix(e.prefix, e.text_len()) && w0.starts_with_in(text, &mut self.scratch, &mut folded);
                         let score = if starts { base_score - 10_000 } else { base_score };
                         let candidate = (score, e.id);
                         if self.best.len() == self.limit && candidate >= *self.best.peek().unwrap() {
@@ -495,12 +503,48 @@ mod tests {
             assert_agrees(&t, q, 40, &[excluded_root], true);
         }
 
-        // Structural edit invalidates and rebuilds cleanly.
-        let added = t.create_at(ROOT, 11, "BrandNewStructuralWhale");
+        // Structural edits (`create_after`, `trash`, `untrash`, `indent`, `move_to`) survive
+        // incrementally on the same `BaseQuickCorpus` without triggering a full rebuild!
+        let base_before = Arc::as_ptr(&get_quick_corpus(&t).unwrap().base);
+        let added = t.create_after(was_empty, "BrandNewStructuralWhale");
+        let after_create = get_quick_corpus(&t).unwrap();
+        assert_eq!(Arc::as_ptr(&after_create.base), base_before, "create_after must reuse BaseQuickCorpus");
         assert_agrees(&t, "BrandNewStructuralWhale", 10, &[], true);
+
+        let child_of_added = t.create_at(added, 0, "ChildUnderMovedWhale");
+        let after_child = get_quick_corpus(&t).unwrap();
+        assert_eq!(Arc::as_ptr(&after_child.base), base_before, "create_at must reuse BaseQuickCorpus");
+        assert_agrees(&t, "ChildUnderMovedWhale", 10, &[], true);
+
+        // Reparenting a non-leaf node updates both the parent and its child's depth/base_score.
+        assert!(t.indent(added));
+        let after_indent = get_quick_corpus(&t).unwrap();
+        assert_eq!(Arc::as_ptr(&after_indent.base), base_before, "small subtree indent must reuse BaseQuickCorpus");
+        assert_agrees(&t, "ChildUnderMovedWhale", 10, &[], true);
+        assert_agrees(&t, "BrandNewStructuralWhale", 10, &[], true);
+
+        assert!(t.move_to(added, ROOT, 0));
+        let after_move = get_quick_corpus(&t).unwrap();
+        assert_eq!(Arc::as_ptr(&after_move.base), base_before, "small subtree move_to must reuse BaseQuickCorpus");
+        assert_agrees(&t, "ChildUnderMovedWhale", 10, &[], true);
+
         t.trash(added);
+        let after_trash = get_quick_corpus(&t).unwrap();
+        assert_eq!(Arc::as_ptr(&after_trash.base), base_before, "small subtree trash must reuse BaseQuickCorpus");
         assert_agrees(&t, "BrandNewStructuralWhale", 10, &[], true);
+        assert_agrees(&t, "ChildUnderMovedWhale", 10, &[], true);
+
         t.untrash(added);
         assert_agrees(&t, "BrandNewStructuralWhale", 10, &[], true);
+        assert_agrees(&t, "ChildUnderMovedWhale", 10, &[], true);
+
+        // Equal `base_score` tie-breaking across `id` must match direct scan exactly.
+        let tie_parent = t.create_at(ROOT, 0, "TieGroup");
+        for _ in 0..80 {
+            t.create_at(tie_parent, 0, "ExactTieWhale");
+        }
+        assert_agrees(&t, "ExactTieWhale", 15, &[], true);
+        assert_agrees(&t, "ExactTieWhale", 40, &[], false);
+        let _ = child_of_added;
     }
 }

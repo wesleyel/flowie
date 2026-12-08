@@ -15,8 +15,9 @@ pub use cursor::OutlineCursor;
 enum MatchMode {
     /// Exact UTF-8 bytes: every scalar is caseless and no other Unicode scalar lowercases to it.
     Caseless,
-    /// Lowercase ASCII needle; `has_i` / `has_k` guard U+0130 (`İ`) and U+212A (`K`) on non-ASCII haystacks.
-    Ascii { has_i: bool, has_k: bool },
+    /// Lowercase ASCII needle; `has_trailing_i` guards U+0130 (`İ`, which folds to `"i\u{0307}"`
+    /// and can only match an ASCII needle when `'i'` is the final byte) and `has_k` guards U+212A (`K`).
+    Ascii { has_trailing_i: bool, has_k: bool },
     /// General lowercased Unicode needle.
     Unicode,
 }
@@ -123,23 +124,31 @@ fn contains_kelvin(hay: &[u8]) -> bool {
     false
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AsciiCiOutcome {
+    Matched,
+    NoRareByte,
+    Missed,
+}
+
 #[inline]
-fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8], rare_idx: usize) -> bool {
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8], rare_idx: usize) -> AsciiCiOutcome {
     let m = needle_lower.len();
     if m == 0 {
-        return true;
+        return AsciiCiOutcome::Matched;
     }
     if haystack.len() < m {
-        return false;
+        return AsciiCiOutcome::NoRareByte;
     }
     let rb = needle_lower[rare_idx];
     let rb_alpha = rb.is_ascii_lowercase();
     if m == 1 {
-        return if rb_alpha {
+        let found = if rb_alpha {
             memchr::memchr2(rb, rb.to_ascii_uppercase(), haystack).is_some()
         } else {
             memchr::memchr(rb, haystack).is_some()
         };
+        return if found { AsciiCiOutcome::Matched } else { AsciiCiOutcome::NoRareByte };
     }
     let tail = m - 1 - rare_idx;
     let check_idx = if rare_idx == 0 { m - 1 } else { 0 };
@@ -147,31 +156,38 @@ fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8], rare_idx: usize) -> b
     let cb_mask = if cb.is_ascii_lowercase() { 0x20 } else { 0 };
     let end_limit = haystack.len() - tail;
     let mut offset = 0;
+    let mut saw_rare = false;
     if rb_alpha {
         let rb_upper = rb.to_ascii_uppercase();
         while offset + m <= haystack.len() {
             let Some(rel) = memchr::memchr2(rb, rb_upper, &haystack[offset + rare_idx..end_limit]) else {
-                return false;
+                return if saw_rare { AsciiCiOutcome::Missed } else { AsciiCiOutcome::NoRareByte };
             };
+            saw_rare = true;
             let pos = offset + rel;
             if (haystack[pos + check_idx] | cb_mask) == cb && (m == 2 || haystack[pos..pos + m].eq_ignore_ascii_case(needle_lower)) {
-                return true;
+                return AsciiCiOutcome::Matched;
             }
             offset = pos + 1;
         }
     } else {
         while offset + m <= haystack.len() {
             let Some(rel) = memchr::memchr(rb, &haystack[offset + rare_idx..end_limit]) else {
-                return false;
+                return if saw_rare { AsciiCiOutcome::Missed } else { AsciiCiOutcome::NoRareByte };
             };
+            saw_rare = true;
             let pos = offset + rel;
             if (haystack[pos + check_idx] | cb_mask) == cb && (m == 2 || haystack[pos..pos + m].eq_ignore_ascii_case(needle_lower)) {
-                return true;
+                return AsciiCiOutcome::Matched;
             }
             offset = pos + 1;
         }
     }
-    false
+    if saw_rare {
+        AsciiCiOutcome::Missed
+    } else {
+        AsciiCiOutcome::NoRareByte
+    }
 }
 
 /// Pre-classified case-insensitive needle that avoids per-node `String` allocations.
@@ -201,7 +217,7 @@ impl TextMatcher {
             MatchMode::Caseless
         } else if needle.is_ascii() {
             let bytes = needle.as_bytes();
-            MatchMode::Ascii { has_i: bytes.contains(&b'i'), has_k: bytes.contains(&b'k') }
+            MatchMode::Ascii { has_trailing_i: bytes.last() == Some(&b'i'), has_k: bytes.contains(&b'k') }
         } else {
             MatchMode::Unicode
         };
@@ -219,6 +235,22 @@ impl TextMatcher {
     #[inline]
     pub fn as_str(&self) -> &str {
         &self.needle
+    }
+
+    /// True when the folded needle requires at least one non-ASCII byte in any matching haystack.
+    #[inline]
+    pub fn requires_non_ascii(&self) -> bool {
+        !self.needle.is_ascii()
+    }
+
+    /// True when `equals_in` can reject any plain text whose byte length differs from `self.needle.len()`.
+    #[inline]
+    pub fn exact_plain_len(&self) -> Option<usize> {
+        match self.mode {
+            MatchMode::Caseless => Some(self.needle.len()),
+            MatchMode::Ascii { has_k: false, .. } => Some(self.needle.len()),
+            MatchMode::Ascii { has_k: true, .. } | MatchMode::Unicode => None,
+        }
     }
 
     #[inline]
@@ -245,7 +277,7 @@ impl TextMatcher {
                 let k = n.len().min(4);
                 prefix[..k] == n[..k]
             }
-            MatchMode::Ascii { has_i, has_k } => {
+            MatchMode::Ascii { has_trailing_i, has_k } => {
                 if text_len < n.len() {
                     return false;
                 }
@@ -270,7 +302,7 @@ impl TextMatcher {
                     }
                     true
                 } else {
-                    (has_i && nb0 == b'i' && b0 == 0xC4 && prefix[1] == 0xB0)
+                    (has_trailing_i && nb0 == b'i' && b0 == 0xC4 && prefix[1] == 0xB0)
                         || (has_k && nb0 == b'k' && b0 == 0xE2 && prefix[1] == 0x84 && prefix[2] == 0xAA)
                 }
             }
@@ -291,16 +323,26 @@ impl TextMatcher {
         }
         match self.mode {
             MatchMode::Caseless => self.find_exact_bytes(haystack.as_bytes()),
-            MatchMode::Ascii { has_i, has_k } => {
+            MatchMode::Ascii { has_trailing_i, has_k } => {
                 let hay = haystack.as_bytes();
                 let n = self.needle.as_bytes();
                 if hay.len() < n.len() {
                     return false;
                 }
-                if contains_ascii_ci(hay, n, self.rare_idx) {
+                let outcome = contains_ascii_ci(hay, n, self.rare_idx);
+                if outcome == AsciiCiOutcome::Matched {
                     return true;
                 }
-                if (has_i || has_k) && !haystack.is_ascii() && ((has_i && contains_dotted_i(hay)) || (has_k && contains_kelvin(hay))) {
+                if !(has_trailing_i || has_k) {
+                    return false;
+                }
+                // If the rarest byte is neither 'i' nor 'k' and never occurred in the valid window,
+                // neither U+0130 (`İ`) nor U+212A (`K`) can complete a match.
+                let rb = n[self.rare_idx];
+                if outcome == AsciiCiOutcome::NoRareByte && rb != b'i' && rb != b'k' {
+                    return false;
+                }
+                if !haystack.is_ascii() && ((has_trailing_i && contains_dotted_i(hay)) || (has_k && contains_kelvin(hay))) {
                     fold_into(haystack, scratch);
                     *folded = true;
                     return contains_bytes(scratch.as_bytes(), n);
@@ -327,7 +369,7 @@ impl TextMatcher {
         let n = self.needle.as_bytes();
         match self.mode {
             MatchMode::Caseless => haystack.starts_with(&self.needle),
-            MatchMode::Ascii { has_i, has_k } => {
+            MatchMode::Ascii { has_trailing_i, has_k } => {
                 let hay = haystack.as_bytes();
                 if hay.len() < n.len() {
                     return false;
@@ -335,7 +377,10 @@ impl TextMatcher {
                 if hay[..n.len()].eq_ignore_ascii_case(n) {
                     return true;
                 }
-                if (has_i || has_k) && !haystack.is_ascii() && ((has_i && contains_dotted_i(hay)) || (has_k && contains_kelvin(hay))) {
+                if (has_trailing_i || has_k)
+                    && !haystack.is_ascii()
+                    && ((has_trailing_i && contains_dotted_i(hay)) || (has_k && contains_kelvin(hay)))
+                {
                     fold_into(haystack, scratch);
                     *folded = true;
                     return scratch.starts_with(&self.needle);
@@ -403,13 +448,13 @@ impl TextMatcher {
                         return false;
                     }
                 }
-                MatchMode::Ascii { has_i, has_k } => {
+                MatchMode::Ascii { has_trailing_i, has_k } => {
                     if b0 < 0x80 {
                         let m0 = if eb0.is_ascii_lowercase() { 0x20 } else { 0 };
                         if (b0 | m0) != eb0 {
                             return false;
                         }
-                    } else if !((has_i && eb0 == b'i' && raw.starts_with('\u{0130}'))
+                    } else if !((has_trailing_i && eb0 == b'i' && raw.starts_with('\u{0130}'))
                         || (has_k && eb0 == b'k' && raw.starts_with('\u{212A}')))
                     {
                         return false;
@@ -598,6 +643,55 @@ impl Query {
         self.terms.iter().any(|(neg, t)| matches!((neg, t), (false, Term::Done(true)) | (true, Term::Done(false))))
     }
 
+    /// True when every node matching `self` under `hide_completed` is guaranteed to have matched
+    /// `prev` as well (so a filtered outline for `prev` can be refined directly without re-scanning
+    /// the whole tree).
+    pub fn is_refinement_of(&self, prev: &Query, hide_completed: bool) -> bool {
+        if prev.terms.is_empty() || self.terms.is_empty() {
+            return false;
+        }
+        let prev_hide = hide_completed && !prev.wants_completed();
+        let new_hide = hide_completed && !self.wants_completed();
+        if prev_hide != new_hide {
+            return false;
+        }
+        if prev.needs_new() && self.new != prev.new {
+            return false;
+        }
+        if prev.needs_templates() && self.templates != prev.templates {
+            return false;
+        }
+        prev.terms.iter().all(|(p_neg, p_term)| self.terms.iter().any(|(n_neg, n_term)| term_implies((*n_neg, n_term), (*p_neg, p_term))))
+    }
+
+    /// Build a reduced query containing only the terms of `self` not already guaranteed by `prev`.
+    pub fn delta_against(&self, prev: &Query) -> Query {
+        let terms = self
+            .terms
+            .iter()
+            .filter(|(n_neg, n_term)| !prev.terms.iter().any(|(p_neg, p_term)| term_implies((*p_neg, p_term), (*n_neg, n_term))))
+            .cloned()
+            .collect();
+        Query { terms, raw: self.raw.clone(), new: self.new.clone(), templates: self.templates.clone() }
+    }
+
+    /// Evaluate only the delta terms of `self` not already implied by `prev`, assuming `node`
+    /// already satisfied `prev`.
+    pub fn matches_refinement_with(&self, prev: &Query, node: &Node, now: i64, scratch: &mut SearchScratch) -> bool {
+        let mut text_folded = false;
+        let mut note_folded = false;
+        let mut dates: Option<Vec<&str>> = None;
+        for (neg, term) in &self.terms {
+            if prev.terms.iter().any(|(p_neg, p_term)| term_implies((*p_neg, p_term), (*neg, term))) {
+                continue;
+            }
+            if !self.eval_term(*neg, term, node, now, scratch, &mut text_folded, &mut note_folded, &mut dates) {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn matches(&self, node: &Node) -> bool {
         if self.terms.is_empty() {
             return true;
@@ -612,6 +706,45 @@ impl Query {
         self.matches_with(node, now, &mut scratch)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn eval_term<'a>(
+        &self,
+        neg: bool,
+        term: &Term,
+        node: &'a Node,
+        now: i64,
+        scratch: &mut SearchScratch,
+        text_folded: &mut bool,
+        note_folded: &mut bool,
+        dates: &mut Option<Vec<&'a str>>,
+    ) -> bool {
+        let hit = match term {
+            Term::Text(m) => {
+                m.contains_in(&node.text, &mut scratch.text, text_folded)
+                    || (!node.note.is_empty() && m.contains_in(&node.note, &mut scratch.note, note_folded))
+            }
+            Term::Tag(m) => {
+                has_tag_in(&node.text, m, &mut scratch.text, text_folded)
+                    || (!node.note.is_empty() && has_tag_in(&node.note, m, &mut scratch.note, note_folded))
+            }
+            Term::Done(d) => node.completed == *d,
+            Term::Kinds(k) => k.contains(&node.kind),
+            Term::HasNote => !node.note.trim().is_empty(),
+            Term::HasImage => !node.image.is_empty(),
+            Term::Template => {
+                let id = if node.mirror != crate::tree::ROOT { node.mirror } else { node.id };
+                self.templates.contains(&id)
+            }
+            Term::New => self.new.contains(&node.id),
+            Term::Changed(ms) => now - node.modified <= *ms,
+            Term::DatePrefix(p) => dates.get_or_insert_with(|| node_dates(node)).iter().any(|d| d.starts_with(p.as_str())),
+            Term::Before(b) => dates.get_or_insert_with(|| node_dates(node)).iter().any(|d| *d < b.as_str()),
+            Term::After(a) => dates.get_or_insert_with(|| node_dates(node)).iter().any(|d| *d > a.as_str()),
+        };
+        hit != neg
+    }
+
     /// Evaluate against `now`, reusing `scratch` across nodes so Unicode case-folding allocates at most once.
     pub fn matches_with(&self, node: &Node, now: i64, scratch: &mut SearchScratch) -> bool {
         if self.terms.is_empty() {
@@ -621,34 +754,30 @@ impl Query {
         let mut note_folded = false;
         let mut dates: Option<Vec<&str>> = None;
         for (neg, term) in &self.terms {
-            let hit = match term {
-                Term::Text(m) => {
-                    m.contains_in(&node.text, &mut scratch.text, &mut text_folded)
-                        || (!node.note.is_empty() && m.contains_in(&node.note, &mut scratch.note, &mut note_folded))
-                }
-                Term::Tag(m) => {
-                    has_tag_in(&node.text, m, &mut scratch.text, &mut text_folded)
-                        || (!node.note.is_empty() && has_tag_in(&node.note, m, &mut scratch.note, &mut note_folded))
-                }
-                Term::Done(d) => node.completed == *d,
-                Term::Kinds(k) => k.contains(&node.kind),
-                Term::HasNote => !node.note.trim().is_empty(),
-                Term::HasImage => !node.image.is_empty(),
-                Term::Template => {
-                    let id = if node.mirror != crate::tree::ROOT { node.mirror } else { node.id };
-                    self.templates.contains(&id)
-                }
-                Term::New => self.new.contains(&node.id),
-                Term::Changed(ms) => now - node.modified <= *ms,
-                Term::DatePrefix(p) => dates.get_or_insert_with(|| node_dates(node)).iter().any(|d| d.starts_with(p.as_str())),
-                Term::Before(b) => dates.get_or_insert_with(|| node_dates(node)).iter().any(|d| *d < b.as_str()),
-                Term::After(a) => dates.get_or_insert_with(|| node_dates(node)).iter().any(|d| *d > a.as_str()),
-            };
-            if hit == *neg {
+            if !self.eval_term(*neg, term, node, now, scratch, &mut text_folded, &mut note_folded, &mut dates) {
                 return false;
             }
         }
         true
+    }
+}
+
+#[inline]
+fn term_implies(stronger: (bool, &Term), weaker: (bool, &Term)) -> bool {
+    if stronger.0 != weaker.0 {
+        return false;
+    }
+    if stronger.1 == weaker.1 {
+        return true;
+    }
+    if stronger.0 {
+        return false;
+    }
+    match (stronger.1, weaker.1) {
+        (Term::Text(sm), Term::Text(wm)) => sm.as_str().contains(wm.as_str()),
+        (Term::DatePrefix(sp), Term::DatePrefix(wp)) => sp.starts_with(wp.as_str()),
+        (Term::Changed(sms), Term::Changed(wms)) => sms <= wms,
+        _ => false,
     }
 }
 
@@ -877,5 +1006,76 @@ mod tests {
         neg.set_templates([tpl]);
         assert!(!neg.matches(tree.node(tpl)));
         assert!(neg.matches(tree.node(plain)));
+    }
+
+    #[test]
+    fn ascii_dotted_i_and_kelvin_edge_cases_match_std_lowercase() {
+        let cases = [
+            ("l\u{0130}", "li", true),
+            ("L\u{0130}ne", "li", true),
+            ("\u{0130}", "i", true),
+            ("\u{0130}stanbul", "is", false), // 'İ' folds to "i\u{0307}", not "i" + "s"
+            ("\u{0130}stanbul", "i", true),
+            ("另外维基百科大纲性能测试", "li", false),
+            ("另外维基百科大纲性能测试", "i", false),
+            ("300 \u{212A}elvin", "kelvin", true),
+            ("300 \u{212A}elvin", "k", true),
+            ("a\u{212A}", "ak", true),
+            ("\u{212A}z", "kz", true),
+            ("另外维基百科", "kz", false),
+        ];
+        let mut scratch = String::new();
+        for (hay, needle, expect) in cases {
+            let m = TextMatcher::new(needle);
+            let mut folded = false;
+            assert_eq!(m.contains_in(hay, &mut scratch, &mut folded), expect, "contains({hay:?}, {needle:?})");
+            assert_eq!(fold(hay).contains(&fold(needle)), expect, "std lowercase sanity({hay:?}, {needle:?})");
+        }
+    }
+
+    #[test]
+    fn query_refinement_and_delta_matching_cover_monotonic_and_non_monotonic_cases() {
+        let mut tree = crate::tree::Tree::new();
+        let a = tree.create_at(crate::tree::ROOT, 0, "whale ocean outline");
+        let b = tree.create_at(crate::tree::ROOT, 1, "whale bridge");
+        let c = tree.create_at(crate::tree::ROOT, 2, "outline layout");
+        let d = tree.create_at(crate::tree::ROOT, 3, "is:done literal #rust");
+
+        // Positive monotonic refinements
+        assert!(Query::parse("wh").is_refinement_of(&Query::parse("w"), true));
+        assert!(Query::parse("whale").is_refinement_of(&Query::parse("wh"), true));
+        assert!(Query::parse("li").is_refinement_of(&Query::parse("l"), true));
+        assert!(Query::parse("whale ocean").is_refinement_of(&Query::parse("whale"), true));
+        assert!(Query::parse("另外").is_refinement_of(&Query::parse("另"), true));
+        assert!(Query::parse("date:2026-11").is_refinement_of(&Query::parse("date:2026"), true));
+        assert!(Query::parse("#rust whale").is_refinement_of(&Query::parse("#rust"), true));
+
+        // Negative / non-monotonic cases
+        assert!(!Query::parse("is:done").is_refinement_of(&Query::parse("is:d"), true));
+        assert!(!Query::parse("is:done").is_refinement_of(&Query::parse("is:d"), false));
+        assert!(!Query::parse("-wh").is_refinement_of(&Query::parse("-w"), true));
+        assert!(!Query::parse("#rust").is_refinement_of(&Query::parse("#ru"), true));
+        assert!(!Query::parse("hit is:done").is_refinement_of(&Query::parse("hit"), true));
+        assert!(Query::parse("hit is:done").is_refinement_of(&Query::parse("hit"), false));
+        assert!(!Query::parse("w").is_refinement_of(&Query::parse(""), true));
+        assert!(!Query::parse("").is_refinement_of(&Query::parse("w"), true));
+
+        // Delta matching matches full query on all nodes that matched `prev`.
+        let now = crate::tree::now_millis();
+        let mut scratch = SearchScratch::default();
+        for (p_raw, n_raw) in [("w", "wh"), ("wh", "whale"), ("whale", "whale ocean"), ("l", "li")] {
+            let prev = Query::parse(p_raw);
+            let next = Query::parse(n_raw);
+            assert!(next.is_refinement_of(&prev, true));
+            let delta = next.delta_against(&prev);
+            for id in [a, b, c, d] {
+                let node = tree.node(id);
+                if prev.matches_with(node, now, &mut scratch) {
+                    let full = next.matches_with(node, now, &mut scratch);
+                    assert_eq!(next.matches_refinement_with(&prev, node, now, &mut scratch), full);
+                    assert_eq!(delta.matches_with(node, now, &mut scratch), full);
+                }
+            }
+        }
     }
 }

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::search::{OutlineCursor, Query, SearchScratch};
+use crate::search::{Query, SearchScratch};
 use crate::tree::{now_millis, virtual_id, NodeId, NodeIdSet, Tree, ROOT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -155,7 +155,8 @@ struct PathFrame {
 /// hasn't already been emitted. Thus even a broad query visits each node and emits each row
 /// once, without building a set of IDs or re-walking the outline to recover their order.
 pub struct FilterRows {
-    cursor: OutlineCursor,
+    /// Saved DFS stack of `(parent_id, next_child_idx)` across `advance()` batches.
+    cursor_stack: Vec<(NodeId, usize)>,
     virtual_root: Option<NodeId>,
     query: Query,
     hide_completed: bool,
@@ -165,6 +166,8 @@ pub struct FilterRows {
     now: i64,
     scratch: SearchScratch,
     path: Vec<PathFrame>,
+    /// Lightweight `Copy` ancestor stack used when no expansion / keep_visible / sticky / virtual root is active.
+    fast_path: Vec<Row>,
     emitted: usize,
     rows: Vec<Row>,
     virtuals: Vec<(NodeId, NodeId)>,
@@ -172,8 +175,10 @@ pub struct FilterRows {
 
 impl FilterRows {
     pub fn new(tree: &Tree, root: NodeId, query: Query, hide_completed: bool) -> Self {
+        let root_src = tree.source(root);
+        let cursor_stack = if root_src == ROOT || tree.contains(root_src) { vec![(root_src, 0)] } else { Vec::new() };
         Self {
-            cursor: OutlineCursor::below(tree.source(root)),
+            cursor_stack,
             virtual_root: (root.is_virtual() || tree.node(root).mirror != ROOT).then_some(root),
             query,
             hide_completed,
@@ -183,6 +188,7 @@ impl FilterRows {
             now: now_millis(),
             scratch: SearchScratch::default(),
             path: Vec::with_capacity(16),
+            fast_path: Vec::with_capacity(16),
             emitted: 0,
             rows: Vec::with_capacity(tree.len().min(256)),
             virtuals: Vec::new(),
@@ -244,26 +250,78 @@ impl FilterRows {
     /// Process up to `budget` nodes. Returns true when complete. Between calls the caller
     /// must invalidate the scan if the tree changes.
     pub fn advance(&mut self, tree: &Tree, budget: usize) -> bool {
+        if self.cursor_stack.is_empty() {
+            return true;
+        }
         let hide = self.hide_completed && !self.query.wants_completed();
+        let mut local: Vec<(NodeId, &[NodeId], usize)> =
+            self.cursor_stack.iter().map(|&(parent, next)| (parent, tree.children_unchecked(parent), next)).collect();
+
+        if self.virtual_root.is_none() && self.search_expanded.is_empty() && self.keep_visible.is_none() && self.sticky.is_empty() {
+            for _ in 0..budget {
+                let (id, depth) = loop {
+                    let Some(&mut (_, kids, ref mut next)) = local.last_mut() else {
+                        self.cursor_stack.clear();
+                        self.fast_path.clear();
+                        self.emitted = 0;
+                        return true;
+                    };
+                    if *next < kids.len() {
+                        let id = kids[*next];
+                        *next += 1;
+                        break (id, local.len() - 1);
+                    }
+                    local.pop();
+                };
+                let node = tree.node_real(id);
+                let is_mirror = node.mirror != ROOT;
+                let content = if is_mirror { tree.content(id) } else { node };
+                if hide && content.completed {
+                    continue;
+                }
+                self.fast_path.truncate(depth);
+                self.emitted = self.emitted.min(depth);
+                self.fast_path.push(Row { id, depth: depth.min(u16::MAX as usize) as u16, role: SearchRole::Ancestor });
+                if self.query.matches_with(node, self.now, &mut self.scratch) {
+                    self.fast_path[depth].role = SearchRole::Match;
+                    self.rows.extend_from_slice(&self.fast_path[self.emitted..]);
+                    self.emitted = self.fast_path.len();
+                }
+                if !is_mirror {
+                    let child_kids = tree.children_unchecked(id);
+                    if !child_kids.is_empty() {
+                        local.push((id, child_kids, 0));
+                    }
+                }
+            }
+            self.cursor_stack.clear();
+            self.cursor_stack.extend(local.iter().map(|&(p, _, next)| (p, next)));
+            return false;
+        }
+
         for _ in 0..budget {
-            let Some((id, depth)) = self.cursor.next(tree) else {
-                self.pop_to(0);
-                return true;
+            let (id, depth) = loop {
+                let Some(&mut (_, kids, ref mut next)) = local.last_mut() else {
+                    self.cursor_stack.clear();
+                    self.pop_to(0);
+                    return true;
+                };
+                if *next < kids.len() {
+                    let id = kids[*next];
+                    *next += 1;
+                    break (id, local.len() - 1);
+                }
+                local.pop();
             };
             let node = tree.node_real(id);
+            let is_mirror = node.mirror != ROOT;
             // Search ignores collapse. Mirror contents appear at their source.
-            let content = if node.mirror == ROOT {
-                node
-            } else {
-                self.cursor.skip_children();
-                tree.content(id)
-            };
+            let content = if is_mirror { tree.content(id) } else { node };
             self.pop_to(depth);
             let key = self.virtual_root.map_or(id, |root| virtual_id(self.path.last().map_or(root, |f| f.row.id), id));
             let is_kept = self.keep_visible.is_some_and(|kv| kv == key || kv == id)
                 || (!self.sticky.is_empty() && (self.sticky.contains(&key) || self.sticky.contains(&id)));
             if hide && content.completed && !is_kept {
-                self.cursor.skip_children();
                 continue;
             }
             let visible_by_completed = !hide || !content.completed;
@@ -293,13 +351,59 @@ impl FilterRows {
                 let role = if via_expand { SearchRole::ExpandedDescendant } else { SearchRole::None };
                 self.flush_path(role);
             }
+
+            if !is_mirror {
+                let child_kids = tree.children_unchecked(id);
+                if !child_kids.is_empty() {
+                    local.push((id, child_kids, 0));
+                }
+            }
         }
+        self.cursor_stack.clear();
+        self.cursor_stack.extend(local.iter().map(|&(p, _, next)| (p, next)));
         false
     }
 
     pub fn finish(self) -> (Vec<Row>, Vec<(NodeId, NodeId)>) {
         (self.rows, self.virtuals)
     }
+}
+
+/// Refine a completed search result slice `prev_rows` for a monotonically stricter `query`
+/// (caller must verify `query.is_refinement_of(prev_query, hide_completed)`, no inline
+/// expansions/sticky overrides, and `keep_visible.is_none() || keep_visible == prev_keep_visible`).
+/// Only re-evaluates `SearchRole::Match` rows against the delta terms not already implied by
+/// `prev_query`, without walking the tree.
+pub fn refine_filtered_rows(tree: &Tree, prev_rows: &[Row], query: &Query, prev_query: &Query, keep_visible: Option<NodeId>) -> Vec<Row> {
+    let delta = query.delta_against(prev_query);
+    let now = now_millis();
+    let mut scratch = SearchScratch::default();
+    let mut path: Vec<Row> = Vec::with_capacity(16);
+    let mut emitted: usize = 0;
+    let mut out: Vec<Row> = Vec::with_capacity(prev_rows.len().min(256));
+    for &r in prev_rows {
+        let d = r.depth as usize;
+        path.truncate(d);
+        emitted = emitted.min(d);
+        path.push(Row { id: r.id, depth: r.depth, role: SearchRole::Ancestor });
+        if r.role == SearchRole::Match {
+            let node = tree.node(r.id);
+            if delta.matches_with(node, now, &mut scratch) {
+                path[d].role = SearchRole::Match;
+                out.extend_from_slice(&path[emitted..]);
+                emitted = path.len();
+            } else if keep_visible.is_some_and(|kv| kv == r.id || kv == tree.resolve(r.id)) {
+                path[d].role = SearchRole::None;
+                out.extend_from_slice(&path[emitted..]);
+                emitted = path.len();
+            }
+        } else if r.role == SearchRole::None && keep_visible.is_some_and(|kv| kv == r.id || kv == tree.resolve(r.id)) {
+            path[d].role = SearchRole::None;
+            out.extend_from_slice(&path[emitted..]);
+            emitted = path.len();
+        }
+    }
+    out
 }
 
 /// A row in the displayed list: present rows plus rows animating out.
@@ -504,5 +608,47 @@ mod tests {
             rows.iter().map(|r| (r.id, r.depth, r.role)).collect::<Vec<_>>(),
             vec![(parent, 0, SearchRole::Ancestor), (edited, 1, SearchRole::None), (match_row, 0, SearchRole::Match),]
         );
+    }
+
+    #[test]
+    fn refine_filtered_rows_matches_full_scan_for_monotonic_chains() {
+        let mut tree = Tree::new();
+        let p1 = tree.create_at(ROOT, 0, "chapter one");
+        let a = tree.create_at(p1, 0, "whale ocean");
+        let _b = tree.create_at(p1, 1, "whale bridge");
+        let p2 = tree.create_at(ROOT, 1, "chapter two");
+        tree.set_collapsed(p2, true);
+        let c = tree.create_at(p2, 0, "windy outline");
+        let done = tree.create_at(p2, 1, "whale ocean done");
+        tree.set_completed(done, true);
+
+        let chain = ["w", "wh", "whale", "whale ocean"];
+        for keep_visible in [None, Some(c)] {
+            let mut prev_q = Query::parse(chain[0]);
+            let mut prev_rows = flatten(
+                &tree,
+                ROOT,
+                &ViewOptions { hide_completed: true, query: Some(prev_q.clone()), keep_visible, ..Default::default() },
+            );
+            for &raw in &chain[1..] {
+                let next_q = Query::parse(raw);
+                assert!(next_q.is_refinement_of(&prev_q, true));
+                let refined = refine_filtered_rows(&tree, &prev_rows, &next_q, &prev_q, keep_visible);
+                let full = flatten(
+                    &tree,
+                    ROOT,
+                    &ViewOptions { hide_completed: true, query: Some(next_q.clone()), keep_visible, ..Default::default() },
+                );
+                assert_eq!(refined, full, "mismatch refining {:?} -> {raw:?} (keep_visible={keep_visible:?})", prev_q.raw());
+                prev_q = next_q;
+                prev_rows = refined;
+            }
+            if keep_visible.is_none() {
+                assert_eq!(
+                    prev_rows,
+                    vec![Row { id: p1, depth: 0, role: SearchRole::Ancestor }, Row { id: a, depth: 1, role: SearchRole::Match }]
+                );
+            }
+        }
     }
 }

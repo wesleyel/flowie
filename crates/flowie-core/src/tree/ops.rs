@@ -432,9 +432,10 @@ impl Tree {
                 if self.is_hidden(real) {
                     continue;
                 }
-                let Some(kids) = self.index.live.get(&real).filter(|k| !k.is_empty()) else {
+                let kids = self.index.live_children(real);
+                if kids.is_empty() {
                     continue;
-                };
+                }
                 stack.extend(kids.iter().map(|&c| (c, depth + 1)));
                 self.set_collapsed_real(real, depth >= levels, unique_batch);
             }

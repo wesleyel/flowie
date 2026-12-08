@@ -556,7 +556,10 @@ where
 pub struct TopologyIndex<Id, S = RandomState> {
     /// Parent -> all settled children (deleted or live), sorted by `(rank, id)`.
     pub children: HashMap<Id, Vec<Id>, S>,
-    /// Parent -> non-standing-deleted children, sorted by `(rank, id)`.
+    /// Parent -> sparse live-children override, only populated for parents whose live children
+    /// differ from `children` (i.e. parents with at least one standing-deleted direct child).
+    /// Absent parents inherit `children[parent]` directly; parents whose children are all deleted
+    /// store an explicit empty `Vec`.
     pub live: HashMap<Id, Vec<Id>, S>,
     /// Records unreachable from `root` (standing deletions, their descendants, and waiting records).
     pub hidden: HashSet<Id, S>,
@@ -620,18 +623,23 @@ where
         self.derive_reach_inner(root, records, true, true);
     }
 
+    /// Returns the live (non-standing-deleted) children of `parent` in `(rank, id)` order.
+    #[inline]
+    pub fn live_children(&self, parent: Id) -> &[Id] {
+        if !self.live.is_empty() {
+            if let Some(list) = self.live.get(&parent) {
+                return list.as_slice();
+            }
+        }
+        self.children.get(&parent).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     fn derive_reach_inner<M: RecordMap<Id>>(&mut self, root: Id, records: &M, check_deleted: bool, check_waiting: bool) {
         self.live.clear();
         if !check_deleted {
-            self.live.reserve(self.children.len());
-            for (&parent, kids) in &self.children {
-                if !kids.is_empty() {
-                    self.live.insert(parent, kids.clone());
-                }
-            }
             if !check_waiting {
                 // Acyclic, no standing deletions, and every settled parent is present (or root):
-                // every non-root record is reachable from `root`.
+                // every non-root record is reachable from `root`, and `live` needs no overrides.
                 self.hidden.clear();
                 return;
             }
@@ -639,14 +647,10 @@ where
             let children = &self.children;
             let revived = &self.revived;
             let live_map = &mut self.live;
-            live_map.reserve(children.len());
             for (&parent, kids) in children {
-                let live: Vec<Id> = kids
-                    .iter()
-                    .copied()
-                    .filter(|c| records.get_record(c).is_some_and(|r| r.deleted_at().is_none() || revived.contains(c)))
-                    .collect();
-                if !live.is_empty() {
+                let is_live = |c: &Id| records.get_record(c).is_some_and(|r| r.deleted_at().is_none() || revived.contains(c));
+                if kids.iter().any(|c| !is_live(c)) {
+                    let live: Vec<Id> = kids.iter().copied().filter(is_live).collect();
                     live_map.insert(parent, live);
                 }
             }
@@ -655,7 +659,7 @@ where
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             if seen.insert(id) {
-                stack.extend(self.live.get(&id).into_iter().flatten().copied());
+                stack.extend(self.live_children(id).iter().copied());
             }
         }
         self.hidden.clear();
@@ -666,20 +670,18 @@ where
         });
     }
 
-    /// Re-derives `parent`'s live (non-standing-deleted) children from `children`.
+    /// Re-derives `parent`'s sparse live-children override from `children`.
     pub fn relist<M: RecordMap<Id>>(&mut self, parent: Id, records: &M) {
-        let live: Vec<Id> = self
-            .children
-            .get(&parent)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|c| records.get_record(c).is_some_and(|r| r.deleted_at().is_none() || self.revived.contains(c)))
-            .collect();
-        if live.is_empty() {
+        let Some(kids) = self.children.get(&parent) else {
             self.live.remove(&parent);
-        } else {
+            return;
+        };
+        let is_live = |c: &Id| records.get_record(c).is_some_and(|r| r.deleted_at().is_none() || self.revived.contains(c));
+        if kids.iter().any(|c| !is_live(c)) {
+            let live: Vec<Id> = kids.iter().copied().filter(is_live).collect();
             self.live.insert(parent, live);
+        } else {
+            self.live.remove(&parent);
         }
     }
 }
@@ -859,7 +861,7 @@ where
         if id != self.root && self.index.hidden.contains(&id) {
             return &[];
         }
-        self.index.live.get(&id).map(Vec::as_slice).unwrap_or(&[])
+        self.index.live_children(id)
     }
 
     /// Returns depth-first reachable descendants below `id`.

@@ -233,19 +233,27 @@ impl FilterRows {
     /// Process up to `budget` nodes. Returns true when complete. Between calls the caller
     /// must invalidate the scan if the tree changes.
     pub fn advance(&mut self, tree: &Tree, budget: usize) -> bool {
+        let hide = self.hide_completed && !self.query.wants_completed();
         for _ in 0..budget {
             let Some((id, depth)) = self.cursor.next(tree) else {
                 self.pop_to(0);
                 return true;
             };
             let node = tree.node(id);
+            let content = tree.content(id);
             // Search ignores collapse. Mirror contents appear at their source.
             if node.mirror != ROOT {
                 self.cursor.skip_children();
             }
             self.pop_to(depth);
             let key = self.virtual_root.map_or(id, |root| virtual_id(self.path.last().map_or(root, |f| f.row.id), id));
-            let visible_by_completed = !self.hide_completed || !node.completed;
+            let is_kept = self.keep_visible.is_some_and(|kv| kv == key || kv == id)
+                || (!self.sticky.is_empty() && (self.sticky.contains(&key) || self.sticky.contains(&id)));
+            if hide && content.completed && !is_kept {
+                self.cursor.skip_children();
+                continue;
+            }
+            let visible_by_completed = !hide || !content.completed;
             let parent_expanded = self.path.last().is_some_and(|f| f.expanded);
             let via_expand = parent_expanded && visible_by_completed;
             let is_expanded = !self.search_expanded.is_empty()
@@ -254,8 +262,6 @@ impl FilterRows {
                     || self.search_expanded.contains(&tree.source(id)));
 
             let is_match = visible_by_completed && self.query.matches_with(node, self.now, &mut self.scratch);
-            let is_kept = self.keep_visible.is_some_and(|kv| kv == key || kv == id)
-                || (!self.sticky.is_empty() && (self.sticky.contains(&key) || self.sticky.contains(&id)));
 
             self.path.push(PathFrame {
                 row: Row { id: key, depth: depth.min(u16::MAX as usize) as u16, role: SearchRole::Ancestor },
@@ -341,7 +347,19 @@ mod tests {
         while !scan.advance(&tree, 1) {}
         let (rows, map) = scan.finish();
         assert!(map.is_empty());
-        assert_eq!(rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(parent, 0), (a, 1), (branch, 1), (b, 2), (c, 0)]);
+        assert_eq!(rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(c, 0)]);
+
+        // With `hide_completed = false`, the completed parent branch and `hidden` are included.
+        let mut scan = FilterRows::new(&tree, ROOT, query.clone(), false);
+        while !scan.advance(&tree, 1) {}
+        let (rows, map) = scan.finish();
+        assert!(map.is_empty());
+        assert_eq!(
+            rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(),
+            [(parent, 0), (a, 1), (branch, 1), (b, 2), (c, 0), (hidden, 0)]
+        );
+
+        // Zoomed inside `mirror` (whose source is `parent`), uncompleted children still show.
         let mut scan = FilterRows::new(&tree, mirror, query, true);
         while !scan.advance(&tree, 2) {}
         let (rows, map) = scan.finish();
@@ -349,6 +367,68 @@ mod tests {
         assert!(rows.iter().all(|r| r.id.is_virtual()));
         assert_eq!(rows.iter().map(|r| (tree.resolve(r.id), r.depth)).collect::<Vec<_>>(), [(a, 0), (branch, 0), (b, 1)]);
         assert_eq!(rows.iter().map(|r| r.role).collect::<Vec<_>>(), [SearchRole::Match, SearchRole::Ancestor, SearchRole::Match]);
+    }
+
+    #[test]
+    fn search_prunes_completed_parent_subtrees_consistently_with_normal_view() {
+        let mut tree = Tree::new();
+        let done_parent = tree.create_at(ROOT, 0, "done folder");
+        tree.set_completed(done_parent, true);
+        let child_hit = tree.create_at(done_parent, 0, "needle inside done");
+        let _grand_hit = tree.create_at(child_hit, 0, "needle deeper");
+
+        let open_parent = tree.create_at(ROOT, 1, "open folder");
+        tree.set_collapsed(open_parent, true);
+        let open_hit = tree.create_at(open_parent, 0, "needle inside open");
+
+        // Completed parent subtree is pruned even if `search_expanded` mentions it.
+        let opts = ViewOptions {
+            hide_completed: true,
+            query: Some(Query::parse("needle")),
+            search_expanded: Arc::new([done_parent].into_iter().collect()),
+            keep_visible: None,
+        };
+        let rows = flatten(&tree, ROOT, &opts);
+        assert_eq!(
+            rows.iter().map(|r| (r.id, r.depth, r.role)).collect::<Vec<_>>(),
+            vec![(open_parent, 0, SearchRole::Ancestor), (open_hit, 1, SearchRole::Match)]
+        );
+
+        // A completed row explicitly held via `keep_visible` stays visible while editing.
+        let kept_opts = ViewOptions { keep_visible: Some(done_parent), ..opts };
+        let kept_rows = flatten(&tree, ROOT, &kept_opts);
+        assert_eq!(kept_rows[0], Row { id: done_parent, depth: 0, role: SearchRole::None });
+    }
+
+    #[test]
+    fn search_explicit_completed_queries_override_hide_completed() {
+        let mut tree = Tree::new();
+        let done_parent = tree.create_at(ROOT, 0, "archived");
+        tree.set_completed(done_parent, true);
+        let done_child = tree.create_at(done_parent, 0, "hit nested done");
+        tree.set_completed(done_child, true);
+        let open_child = tree.create_at(done_parent, 1, "hit nested open");
+        let done_leaf = tree.create_at(ROOT, 1, "hit standalone done");
+        tree.set_completed(done_leaf, true);
+        let _open_leaf = tree.create_at(ROOT, 2, "hit standalone open");
+
+        for raw in ["is:done", "is:completed", "-is:open"] {
+            let opts = ViewOptions { hide_completed: true, query: Some(Query::parse(raw)), ..Default::default() };
+            let rows = flatten(&tree, ROOT, &opts);
+            assert_eq!(
+                rows.iter().map(|r| (r.id, r.depth, r.role)).collect::<Vec<_>>(),
+                vec![(done_parent, 0, SearchRole::Match), (done_child, 1, SearchRole::Match), (done_leaf, 0, SearchRole::Match),],
+                "query {raw:?} should override hide_completed"
+            );
+        }
+
+        let combined = ViewOptions { hide_completed: true, query: Some(Query::parse("hit is:done")), ..Default::default() };
+        let rows = flatten(&tree, ROOT, &combined);
+        assert_eq!(
+            rows.iter().map(|r| (r.id, r.depth, r.role)).collect::<Vec<_>>(),
+            vec![(done_parent, 0, SearchRole::Ancestor), (done_child, 1, SearchRole::Match), (done_leaf, 0, SearchRole::Match),]
+        );
+        let _ = open_child;
     }
 
     #[test]

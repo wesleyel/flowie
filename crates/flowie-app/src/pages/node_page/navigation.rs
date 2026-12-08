@@ -690,6 +690,7 @@ impl NodePage {
         if self.query.is_empty() {
             self.remember_scroll();
         }
+        self.set_block_only(None, cx);
         self.query = q.clone();
         if self.query.is_empty() {
             self.search_expanded.clear();

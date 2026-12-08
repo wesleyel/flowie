@@ -1,6 +1,7 @@
 //! Row-to-row motion and multi-row block selection.
 
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 
 use flowie_core::{BlockKind, NodeId, Tree, ROOT};
 use gpui::{App, Context, Window};
@@ -8,6 +9,19 @@ use gpui::{App, Context, Window};
 use crate::text::rich::EditMap;
 
 use super::{BlockSel, NodePage, Target};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockRangeKey {
+    rows_gen: u64,
+    display_gen: u64,
+    block: BlockSel,
+}
+
+#[derive(Default)]
+pub(crate) struct BlockRangeCache {
+    memo: Option<(BlockRangeKey, Option<RangeInclusive<usize>>, Option<RangeInclusive<usize>>)>,
+    anchor_memo: Option<(u64, NodeId, Option<usize>)>,
+}
 
 /// Everything `NodePage::targets` depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,8 +305,92 @@ impl NodePage {
         cx.notify();
     }
 
+    pub(super) fn resolve_row_index_in(&self, id: NodeId, tree: &Tree) -> Option<usize> {
+        if let Some(d_ix) = self.display_pos.fast_window_lookup(&self.display, id) {
+            return Some(d_ix - self.leaving_indices.partition_point(|&leaving| leaving < d_ix));
+        }
+        if let Some(r_ix) = super::display::find_live_row_in_search(&self.rows, tree, self.zoom, id) {
+            return Some(r_ix);
+        }
+        self.rows.iter().position(|r| r.id == id)
+    }
+
+    fn row_to_display_index(&self, row_ix: usize) -> usize {
+        if self.leaving_indices.is_empty() {
+            return row_ix;
+        }
+        let mut d = row_ix;
+        for &leaving in &self.leaving_indices {
+            if leaving <= d {
+                d += 1;
+            } else {
+                break;
+            }
+        }
+        d
+    }
+
+    fn resolve_block_ranges_in(&self, tree: &Tree) -> (Option<RangeInclusive<usize>>, Option<RangeInclusive<usize>>) {
+        let Some(b) = self.block else {
+            return (None, None);
+        };
+        let key = BlockRangeKey { rows_gen: self.rows_gen, display_gen: self.display_gen, block: b };
+        if let Some((k, row_r, disp_r)) = &self.block_range_cache.borrow().memo {
+            if *k == key {
+                return (row_r.clone(), disp_r.clone());
+            }
+        }
+        let anchor_row = {
+            let cached = self
+                .block_range_cache
+                .borrow()
+                .anchor_memo
+                .and_then(|(rg, aid, ix)| (rg == self.rows_gen && aid == b.anchor).then_some(ix));
+            match cached {
+                Some(ix) => ix,
+                None => {
+                    let ix = self.resolve_row_index_in(b.anchor, tree);
+                    self.block_range_cache.borrow_mut().anchor_memo = Some((self.rows_gen, b.anchor, ix));
+                    ix
+                }
+            }
+        };
+        let head_row = if b.head == b.anchor { anchor_row } else { self.resolve_row_index_in(b.head, tree) };
+        let (row_range, display_range) = match (anchor_row, head_row) {
+            (Some(a), Some(h)) => {
+                let (lo, hi) = (a.min(h), a.max(h));
+                let (d_lo, d_hi) = (self.row_to_display_index(lo), self.row_to_display_index(hi));
+                (Some(lo..=hi), Some(d_lo..=d_hi))
+            }
+            _ => (None, None),
+        };
+        self.block_range_cache.borrow_mut().memo = Some((key, row_range.clone(), display_range.clone()));
+        (row_range, display_range)
+    }
+
+    pub(super) fn warm_block_selection(&self, cx: &App) {
+        if self.block.is_some() {
+            let tree = &self.session.read(cx).ws.tree;
+            let _ = self.resolve_block_ranges_in(tree);
+        }
+    }
+
+    pub(super) fn is_display_row_block_selected(&self, display_ix: usize, cx: &App) -> bool {
+        if self.block.is_none() {
+            return false;
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        self.resolve_block_ranges_in(tree).1.is_some_and(|r| r.contains(&display_ix))
+    }
+
     pub fn is_block_selected(&self, id: NodeId) -> bool {
         let Some(b) = self.block else { return false };
+        let key = BlockRangeKey { rows_gen: self.rows_gen, display_gen: self.display_gen, block: b };
+        if let Some((k, Some(row_r), _)) = &self.block_range_cache.borrow().memo {
+            if *k == key {
+                return self.row_index(id).is_some_and(|i| row_r.contains(&i));
+            }
+        }
         let (Some(a), Some(h), Some(i)) = (self.row_index(b.anchor), self.row_index(b.head), self.row_index(id)) else {
             return false;
         };
@@ -301,6 +399,12 @@ impl NodePage {
 
     pub fn block_ids(&self) -> Vec<NodeId> {
         let Some(b) = self.block else { return Vec::new() };
+        let key = BlockRangeKey { rows_gen: self.rows_gen, display_gen: self.display_gen, block: b };
+        if let Some((k, Some(row_r), _)) = &self.block_range_cache.borrow().memo {
+            if *k == key {
+                return self.rows[row_r.clone()].iter().map(|r| r.id).collect();
+            }
+        }
         let (Some(a), Some(h)) = (self.row_index(b.anchor), self.row_index(b.head)) else {
             return Vec::new();
         };
@@ -315,7 +419,10 @@ impl NodePage {
     }
 
     fn block_roots_in_tree(&self, tree: &Tree) -> Vec<NodeId> {
-        let ids: Vec<NodeId> = self.block_ids().into_iter().filter(|id| tree.contains(*id)).collect();
+        let Some(row_r) = self.resolve_block_ranges_in(tree).0 else {
+            return Vec::new();
+        };
+        let ids: Vec<NodeId> = self.rows[row_r].iter().map(|r| r.id).filter(|id| tree.contains(*id)).collect();
         let set: HashSet<NodeId> = ids.iter().copied().collect();
         // Same walk as `Tree::ancestors`, without building a Vec per bullet: menus evaluate
         // this for every item on every sync, with possibly thousands of bullets selected.

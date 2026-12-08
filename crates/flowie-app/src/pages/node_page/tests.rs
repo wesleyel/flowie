@@ -2636,3 +2636,69 @@ fn backlink_text_expansion_is_local_clears_on_zoom_and_invalidates_footer(cx: &m
     cx.run_until_parked();
     page.read_with(cx, |p, _| assert!(!p.expanded_backlink_texts.contains(&linker)));
 }
+
+#[gpui::test]
+fn large_outline_block_selection_and_search_never_reenter_list_state_or_dangle(cx: &mut TestAppContext) {
+    use flowie_core::Item;
+    use gpui::{px, size};
+
+    // > 4096 rows triggers DisplayPos lazy mode (`ready == false`).
+    let items: Vec<Item> = (0..5000).map(|i| Item { text: format!("Row {i} payload"), ..Default::default() }).collect();
+    let mut tree = Tree::new();
+    let ids = tree.insert_items(ROOT, 0, &items);
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(900.), px(720.)));
+    cx.run_until_parked();
+
+    // 1. Typing 1 char then pressing Esc selects 1 row as BlockSel and draws > 20 visible rows.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(ids[0]), 0, window, cx);
+        p.replace_edit_text(0..0, "X", false, cx);
+        p.escape(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.block), Some(BlockSel { anchor: ids[0], head: ids[0] }));
+
+    // 2. Multi-hundred-row selection (offscreen anchor + scrolled head) & select-all draw cleanly.
+    page.update(cx, |p, cx| {
+        p.set_block_only(Some(BlockSel { anchor: ids[5], head: ids[600] }), cx);
+        assert_eq!(p.block_roots(cx).unwrap().len(), 596);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| p.select_all(cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.block), Some(BlockSel { anchor: ids[0], head: ids[4999] }));
+
+    // 3. Filtering via set_query immediately clears stale BlockSel without crashing.
+    page.update(cx, |p, cx| p.set_query("Row 42".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, _| p.block), None);
+}
+
+#[gpui::test]
+fn invalid_multiline_display_math_blur_renders_without_panicking(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (first, second) = session.update(cx, |s, cx| {
+        let a = s.ws.tree.create_at(ROOT, 0, "$$\n\\begin{aligned}\na &= \\frac{1\nb &= 2\n$$");
+        let b = s.ws.tree.create_at(ROOT, 1, "Next bullet");
+        s.commit_structure(None, None, None, false, false, cx);
+        (a, b)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Blurring `first` folds its invalid multi-line `$$...$$` into MathElement::Err across lines.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(first), 3, window, cx);
+        p.start_edit(Target::Text(second), 0, window, cx);
+    });
+    cx.run_until_parked();
+}

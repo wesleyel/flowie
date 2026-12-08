@@ -49,7 +49,16 @@ impl MathElement {
 
 pub enum MathState {
     Ok(Arc<MathLayout>, Pixels),
-    Err(gpui::ShapedLine),
+    Err { lines: Vec<Option<gpui::ShapedLine>>, line_height: Pixels },
+}
+
+fn split_source_lines(source: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for chunk in source.split('\n') {
+        let chunk = chunk.strip_suffix('\r').unwrap_or(chunk);
+        out.extend(chunk.split('\r'));
+    }
+    out
 }
 
 impl Element for MathElement {
@@ -81,17 +90,54 @@ impl Element for MathElement {
                 MathState::Ok(layout, fs)
             }
             Err(_) => {
-                let run = TextRun {
-                    len: self.source.len(),
-                    font: text_style.font(),
-                    color: gpui::red(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
+                let line_height = if self.font_size.is_some() {
+                    text_style.line_height.to_pixels(fs.into(), window.rem_size()).round()
+                } else {
+                    window.line_height()
                 };
-                let line = window.text_system().shape_line(self.source.clone(), fs, &[run], None);
-                style.size = size(line.width, window.line_height()).map(Into::into);
-                MathState::Err(line)
+                let font = text_style.font();
+                let mut shaped_lines = Vec::new();
+                let mut max_width = px(0.);
+                if !self.source.contains(['\n', '\r']) {
+                    if self.source.is_empty() {
+                        shaped_lines.push(None);
+                    } else {
+                        let run = TextRun {
+                            len: self.source.len(),
+                            font,
+                            color: gpui::red(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let line = window.text_system().shape_line(self.source.clone(), fs, &[run], None);
+                        max_width = line.width;
+                        shaped_lines.push(Some(line));
+                    }
+                } else {
+                    let raw_lines = split_source_lines(&self.source);
+                    shaped_lines.reserve(raw_lines.len());
+                    for line_str in raw_lines {
+                        if line_str.is_empty() {
+                            shaped_lines.push(None);
+                        } else {
+                            let run = TextRun {
+                                len: line_str.len(),
+                                font: font.clone(),
+                                color: gpui::red(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let shaped = window.text_system().shape_line(SharedString::from(line_str.to_owned()), fs, &[run], None);
+                            max_width = max_width.max(shaped.width);
+                            shaped_lines.push(Some(shaped));
+                        }
+                    }
+                }
+                let total_height = line_height * (shaped_lines.len().max(1) as f32);
+                style.size = size(max_width, total_height).map(Into::into);
+                MathState::Err { lines: shaped_lines, line_height }
             }
         };
         (window.request_layout(style, [], cx), state)
@@ -121,9 +167,29 @@ impl Element for MathElement {
         let color = self.color.unwrap_or_else(|| window.text_style().color);
         match state {
             MathState::Ok(layout, fs) => crate::paint(layout, bounds.origin, *fs, color, window),
-            MathState::Err(line) => {
-                let _ = line.paint(bounds.origin, window.line_height(), gpui::TextAlign::Left, None, window, cx);
+            MathState::Err { lines, line_height } => {
+                let mut origin = bounds.origin;
+                for line in lines {
+                    if let Some(shaped) = line {
+                        let _ = shaped.paint(origin, *line_height, gpui::TextAlign::Left, None, window, cx);
+                    }
+                    origin.y += *line_height;
+                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_source_lines_handles_lf_crlf_cr_and_empty_lines() {
+        assert_eq!(split_source_lines(""), vec![""]);
+        assert_eq!(
+            split_source_lines("\\begin{aligned}\r\na &= \\frac{1\n\nb &= 2\rc &= 3\n"),
+            vec!["\\begin{aligned}", "a &= \\frac{1", "", "b &= 2", "c &= 3", ""]
+        );
     }
 }

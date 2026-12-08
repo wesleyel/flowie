@@ -642,7 +642,7 @@ impl NodePage {
         let depth = d.row.depth as f32;
         let editing_text = self.edit.as_ref().is_some_and(|e| e.target == Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
-        let selected = self.is_block_selected(id);
+        let selected = !d.leaving && self.is_display_row_block_selected(ix, cx);
         let editing_row = editing_text || editing_note;
         let spacing = self.config.read(cx).config().line_spacing;
         let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);

@@ -188,8 +188,12 @@ pub struct NodePage {
     history_seen: u64,
     /// Bumped whenever `rows` is rebuilt (`refresh`), for caches derived from it.
     rows_gen: u64,
+    /// Bumped whenever `display` is spliced (`install_splice`), for display-range caches.
+    display_gen: u64,
     /// `targets()` for one state of the tree, rows and selection (`selection::TargetsKey`).
     targets_cache: std::cell::RefCell<Option<selection::TargetsMemo>>,
+    /// Pre-resolved row/display index spans for `self.block`.
+    block_range_cache: std::cell::RefCell<selection::BlockRangeCache>,
     /// Active inline completion popup entries keyed by `(tree_id, content_rev, kind, node, start, query)`.
     inline_cache: std::cell::RefCell<inline::InlineCache>,
     /// Cached `{{query …}}` evaluations keyed by `(node_id, trimmed_expr)`.
@@ -348,7 +352,9 @@ impl NodePage {
             sidebar_inset_override: None,
             history_seen: 0,
             rows_gen: 0,
+            display_gen: 0,
             targets_cache: Default::default(),
+            block_range_cache: Default::default(),
             inline_cache: Default::default(),
             inline_query_cache: Default::default(),
             _subscriptions: vec![sub_search, sub_session, sub_config],
@@ -953,6 +959,8 @@ impl Render for NodePage {
             }
         }
         self.watch_title_scroll(cx);
+        self.sync_scroll_top_row();
+        self.warm_block_selection(cx);
         let max_width = self.config.read(cx).config().content_width.max_px();
 
         let entity = cx.entity();

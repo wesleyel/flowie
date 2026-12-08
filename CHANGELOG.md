@@ -26,6 +26,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Fixed
 
+- **Large-outline block selection and search stability**: selecting bullets (such as pressing `Esc`, `⌘A`, Shift-arrow, or recoloring) or filtering search results on pages with more than 4,096 visible rows no longer crashes with a re-entrant list borrow, and block selections reconcile cleanly when rows are filtered or hidden.
+- **Multi-line math error fallback**: unfocusing an incomplete or invalid multi-line `$$…$$` formula now renders the error source across lines instead of crashing.
 - **Inline math and currency**: currency amounts like `$5` no longer swallow surrounding prose when followed by a `$…$` formula on the same line (including in unspaced Chinese text).
 
 ## [1.2.0-rc.1] - 2026-12-07

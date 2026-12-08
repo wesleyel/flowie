@@ -26,12 +26,18 @@ pub(crate) struct DisplayPos {
     ready: Cell<bool>,
     unindexed_misses: Cell<u8>,
     hint_range: Range<usize>,
+    last_scroll_top_row: Cell<usize>,
 }
 
 impl DisplayPos {
+    pub(crate) fn set_scroll_top_row(&self, row: usize) {
+        self.last_scroll_top_row.set(row);
+    }
+
     fn update_splice(&mut self, old: &[DisplayRow], removed: &Range<usize>, replacement: &[DisplayRow], new_len: usize) {
         let inserted_end = removed.start + replacement.len();
         self.hint_range = removed.start..inserted_end;
+        self.last_scroll_top_row.set(self.last_scroll_top_row.get().min(new_len));
         if self.ready.get() && removed.len() == replacement.len() && removed.len() <= LAZY_DISPLAY_POS_THRESHOLD {
             let mut map = self.map.borrow_mut();
             for d in &old[removed.clone()] {
@@ -69,7 +75,7 @@ impl DisplayPos {
         }
     }
 
-    fn lookup(&self, display: &[DisplayRow], scroll_top_row: impl FnOnce() -> usize, id: NodeId) -> Option<usize> {
+    pub(crate) fn fast_window_lookup(&self, display: &[DisplayRow], id: NodeId) -> Option<usize> {
         if display.is_empty() {
             return None;
         }
@@ -81,11 +87,24 @@ impl DisplayPos {
         if let Some(rel) = display[h_lo..h_hi].iter().position(|d| !d.leaving && d.row.id == id) {
             return Some(h_lo + rel);
         }
-        let scroll_top_row = scroll_top_row();
+        let scroll_top_row = self.last_scroll_top_row.get();
         let s_lo = scroll_top_row.saturating_sub(32).min(display.len());
         let s_hi = scroll_top_row.saturating_add(32).min(display.len());
         if let Some(rel) = display[s_lo..s_hi].iter().position(|d| !d.leaving && d.row.id == id) {
             return Some(s_lo + rel);
+        }
+        None
+    }
+
+    fn lookup(&self, display: &[DisplayRow], id: NodeId) -> Option<usize> {
+        if display.is_empty() {
+            return None;
+        }
+        if let Some(ix) = self.fast_window_lookup(display, id) {
+            return Some(ix);
+        }
+        if self.ready.get() {
+            return None;
         }
         let misses = self.unindexed_misses.get().saturating_add(1);
         self.unindexed_misses.set(misses);
@@ -141,7 +160,7 @@ fn ancestor_chain_below(tree: &Tree, zoom: NodeId, id: NodeId) -> Option<Vec<Nod
     Some(chain)
 }
 
-fn find_live_row_in_search(rows: &[Row], tree: &Tree, zoom: NodeId, id: NodeId) -> Option<usize> {
+pub(super) fn find_live_row_in_search(rows: &[Row], tree: &Tree, zoom: NodeId, id: NodeId) -> Option<usize> {
     let chain = ancestor_chain_below(tree, zoom, id)?;
     let mut range = 0..rows.len();
     for (lvl, &curr) in chain.iter().enumerate() {
@@ -487,6 +506,12 @@ impl NodePage {
         self.rows = new_rows;
         self.rows_gen = self.rows_gen.wrapping_add(1);
         self.install_splice(old_display, removed, replacement, reset_list, cx);
+        if let Some(b) = self.block {
+            let tree = &self.session.read(cx).ws.tree;
+            if self.resolve_row_index_in(b.anchor, tree).is_none() || self.resolve_row_index_in(b.head, tree).is_none() {
+                self.block = None;
+            }
+        }
     }
 
     fn animate_splice(&mut self, old: &[DisplayRow], new: &[Row], cx: &App) -> Vec<DisplayRow> {
@@ -572,6 +597,8 @@ impl NodePage {
             self.splice_height_estimates(&display, removed, inserted, cx);
         }
         self.display = display;
+        self.display_gen = self.display_gen.wrapping_add(1);
+        self.sync_scroll_top_row();
     }
 
     fn splice_anchor(
@@ -714,8 +741,12 @@ impl NodePage {
         Some(ix - self.leaving_indices.partition_point(|&leaving| leaving < ix))
     }
 
+    pub(super) fn sync_scroll_top_row(&self) {
+        self.display_pos.set_scroll_top_row(self.list.logical_scroll_top().item_ix.saturating_sub(HEAD));
+    }
+
     pub fn display_index(&self, id: NodeId) -> Option<usize> {
-        self.display_pos.lookup(&self.display, || self.list.logical_scroll_top().item_ix.saturating_sub(HEAD), id)
+        self.display_pos.lookup(&self.display, id)
     }
 
     pub(super) fn list_item(&self, id: NodeId) -> Option<usize> {

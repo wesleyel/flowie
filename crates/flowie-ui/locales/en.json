@@ -302,7 +302,7 @@
       "global_hint": "Summon Quick Capture from anywhere while Flowie is running.",
       "global_disabled": "Disabled",
       "global_in_use": "In use by another app",
-      "global_wayland": "Wayland blocks app-registered global hotkeys; bind “flowie --capture” in system shortcuts.",
+      "global_wayland": "Wayland GlobalShortcuts portal unavailable; bind “flowie --capture” in system shortcuts.",
       "global_modifier_required": "Include ⌘/Ctrl/Alt"
     },
     "appearance": {

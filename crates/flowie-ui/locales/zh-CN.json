@@ -266,7 +266,7 @@
       "global_hint": "Flowie 运行时，可在任意应用中随时呼出快捷录入浮窗。",
       "global_disabled": "已禁用",
       "global_in_use": "已被其他应用占用",
-      "global_wayland": "Wayland 不允许应用直接注册全局热键，请在系统快捷键中绑定“flowie --capture”。",
+      "global_wayland": "当前 Wayland 桌面未提供 GlobalShortcuts 门户，请在系统快捷键中绑定“flowie --capture”。",
       "global_modifier_required": "请包含修饰键"
     },
     "appearance": {

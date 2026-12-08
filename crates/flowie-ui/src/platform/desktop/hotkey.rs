@@ -5,9 +5,11 @@
 //!   Accessibility or Input Monitoring TCC prompts.
 //! - **Windows**: Dedicated message-only Win32 window (`HWND_MESSAGE`) calling `RegisterHotKey`
 //!   with `MOD_NOREPEAT`.
-//! - **Linux**: Dedicated X11 `Display*` thread via `dlopen("libX11.so.6")` grabbing all 4
-//!   CapsLock/NumLock modifier permutations; returns [`HotkeyError::UnsupportedOnWayland`] on
-//!   native Wayland sessions so Settings can direct users to bind `flowie --capture`.
+//! - **Linux / FreeBSD**: Pure-Rust `x11rb` + `xkeysym` worker thread on X11 (grabbing all 4
+//!   CapsLock/NumLock modifier permutations with XKB detectable auto-repeat), and XDG Desktop Portal
+//!   `org.freedesktop.portal.GlobalShortcuts` via `ashpd` on native Wayland sessions (returning
+//!   [`HotkeyError::UnsupportedOnWayland`] when the desktop session lacks the portal so Settings
+//!   can direct users to bind `flowie --capture`).
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{App, DisplayId};
@@ -47,6 +49,72 @@ pub(crate) fn parse_global_stroke(raw: &str) -> Result<ParsedHotkey, HotkeyError
         return Err(HotkeyError::InvalidShortcut(trimmed.to_string()));
     }
     Ok(ParsedHotkey { cmd, ctrl, alt, shift, key: key.to_ascii_lowercase() })
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+pub(crate) fn xdg_keysym_name(key: &str) -> Option<String> {
+    let named = match key {
+        "space" => "space",
+        "enter" | "return" => "Return",
+        "tab" => "Tab",
+        "backspace" => "BackSpace",
+        "delete" => "Delete",
+        "escape" => "Escape",
+        "left" => "Left",
+        "right" => "Right",
+        "up" => "Up",
+        "down" => "Down",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Page_Up",
+        "pagedown" => "Page_Down",
+        "-" => "minus",
+        "=" => "equal",
+        "[" => "bracketleft",
+        "]" => "bracketright",
+        "\\" => "backslash",
+        ";" => "semicolon",
+        "'" => "apostrophe",
+        "," => "comma",
+        "." => "period",
+        "/" => "slash",
+        "`" => "grave",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return Some(named.to_string());
+    }
+    if let Some(n) = key.strip_prefix('f').and_then(|r| r.parse::<u8>().ok()).filter(|n| (1..=24).contains(n)) {
+        return Some(format!("F{n}"));
+    }
+    if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
+        return Some(key.to_ascii_lowercase());
+    }
+    None
+}
+
+/// Format a canonical hotkey into the XDG Shortcuts Specification trigger syntax
+/// (`LOGO`/`CTRL`/`ALT`/`SHIFT` + `+` + XKB keysym name, e.g. `CTRL+SHIFT+space`).
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+pub(crate) fn format_xdg_shortcut_trigger(parsed: &ParsedHotkey) -> Option<String> {
+    let keysym = xdg_keysym_name(&parsed.key)?;
+    let mut parts: Vec<&'static str> = Vec::with_capacity(5);
+    if parsed.cmd {
+        parts.push("LOGO");
+    }
+    if parsed.ctrl {
+        parts.push("CTRL");
+    }
+    if parsed.alt {
+        parts.push("ALT");
+    }
+    if parsed.shift {
+        parts.push("SHIFT");
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!("{}+{keysym}", parts.join("+")))
 }
 
 /// Whether the current desktop session supports direct OS global hotkey registration.
@@ -884,184 +952,122 @@ mod imp {
     }
 }
 
-// --------------------------------------------------------------------------- Linux (X11 dlopen + Wayland guard)
+// --------------------------------------------------------------------------- Linux / FreeBSD (x11rb + ashpd Wayland portal)
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod imp {
-    use std::ffi::{c_char, c_int, c_uchar, c_uint, c_ulong, c_void, CString};
-    use std::ptr::null;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::ffi::{c_int, c_void};
+    use std::future::Future;
+    use std::os::fd::AsRawFd;
+    use std::pin::Pin;
     use std::sync::{mpsc, Arc, Mutex};
+    use std::task::Poll;
     use std::thread::JoinHandle;
 
-    use futures::channel::mpsc::UnboundedSender;
+    use ashpd::desktop::global_shortcuts::{Activated, BindShortcutsOptions, GlobalShortcuts, NewShortcut};
+    use ashpd::desktop::{CreateSessionOptions, Session};
+    use futures::channel::mpsc::{self as async_mpsc, UnboundedSender};
+    use futures::Stream;
+    use x11rb::connection::Connection;
+    use x11rb::errors::ReplyError;
+    use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, KeyButMask, Keycode, ModMask, Window};
+    use x11rb::protocol::{xkb, ErrorKind, Event};
+    use x11rb::rust_connection::RustConnection;
+    use xkeysym::RawKeysym;
 
-    use super::{is_wayland_session, HotkeyError, HotkeyEvent, ParsedHotkey};
+    use crate::i18n::t;
 
-    const SHIFT_MASK: c_uint = 1 << 0;
-    const LOCK_MASK: c_uint = 1 << 1;
-    const CONTROL_MASK: c_uint = 1 << 2;
-    const MOD1_MASK: c_uint = 1 << 3;
-    const MOD2_MASK: c_uint = 1 << 4;
-    const MOD4_MASK: c_uint = 1 << 6;
-    const GRAB_MODE_ASYNC: c_int = 1;
-    const KEY_PRESS: c_int = 2;
-    const BAD_ACCESS: c_uchar = 10;
+    use super::{format_xdg_shortcut_trigger, is_wayland_session, HotkeyError, HotkeyEvent, ParsedHotkey};
 
-    #[repr(C)]
-    #[allow(dead_code)]
-    struct XErrorEvent {
-        type_: c_int,
-        display: *mut c_void,
-        resourceid: c_ulong,
-        serial: c_ulong,
-        error_code: c_uchar,
-        request_code: c_uchar,
-        minor_code: c_uchar,
+    const QUICK_CAPTURE_SHORTCUT_ID: &str = "quick_capture";
+
+    enum Backend {
+        None,
+        Wayland(WaylandWorker),
+        X11(X11Worker),
     }
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    #[allow(dead_code)]
-    struct XKeyEvent {
-        type_: c_int,
-        serial: c_ulong,
-        send_event: c_int,
-        display: *mut c_void,
-        window: c_ulong,
-        root: c_ulong,
-        subwindow: c_ulong,
-        time: c_ulong,
-        x: c_int,
-        y: c_int,
-        x_root: c_int,
-        y_root: c_int,
-        state: c_uint,
-        keycode: c_uint,
-        same_screen: c_int,
+    pub struct HotkeyImpl {
+        tx: UnboundedSender<HotkeyEvent>,
+        backend: Backend,
     }
 
-    #[repr(C)]
-    #[allow(dead_code)]
-    union XEvent {
-        type_: c_int,
-        xkey: XKeyEvent,
-        pad: [c_ulong; 24],
-    }
-
-    type XErrorHandler = unsafe extern "C" fn(*mut c_void, *mut XErrorEvent) -> c_int;
-    type FnOpenDisplay = unsafe extern "C" fn(*const c_char) -> *mut c_void;
-    type FnCloseDisplay = unsafe extern "C" fn(*mut c_void) -> c_int;
-    type FnDefaultRootWindow = unsafe extern "C" fn(*mut c_void) -> c_ulong;
-    type FnConnectionNumber = unsafe extern "C" fn(*mut c_void) -> c_int;
-    type FnStringToKeysym = unsafe extern "C" fn(*const c_char) -> c_ulong;
-    type FnKeysymToKeycode = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_uchar;
-    type FnGrabKey = unsafe extern "C" fn(*mut c_void, c_int, c_uint, c_ulong, c_int, c_int, c_int) -> c_int;
-    type FnUngrabKey = unsafe extern "C" fn(*mut c_void, c_int, c_uint, c_ulong) -> c_int;
-    type FnPending = unsafe extern "C" fn(*mut c_void) -> c_int;
-    type FnNextEvent = unsafe extern "C" fn(*mut c_void, *mut XEvent) -> c_int;
-    type FnSync = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
-    type FnSetErrorHandler = unsafe extern "C" fn(Option<XErrorHandler>) -> Option<XErrorHandler>;
-
-    struct X11Api {
-        lib: *mut c_void,
-        open_display: FnOpenDisplay,
-        close_display: FnCloseDisplay,
-        default_root_window: FnDefaultRootWindow,
-        connection_number: FnConnectionNumber,
-        string_to_keysym: FnStringToKeysym,
-        keysym_to_keycode: FnKeysymToKeycode,
-        grab_key: FnGrabKey,
-        ungrab_key: FnUngrabKey,
-        pending: FnPending,
-        next_event: FnNextEvent,
-        sync: FnSync,
-        set_error_handler: FnSetErrorHandler,
-    }
-
-    unsafe impl Send for X11Api {}
-
-    impl X11Api {
-        unsafe fn load() -> Option<Self> {
-            let soname = CString::new("libX11.so.6").ok()?;
-            let lib = unsafe { libc::dlopen(soname.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
-            if lib.is_null() {
-                return None;
-            }
-            macro_rules! sym {
-                ($name:literal, $ty:ty) => {{
-                    let c = CString::new($name).ok()?;
-                    let p = unsafe { libc::dlsym(lib, c.as_ptr()) };
-                    if p.is_null() {
-                        unsafe {
-                            libc::dlclose(lib);
-                        }
-                        return None;
-                    }
-                    unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
-                }};
-            }
-            Some(Self {
-                lib,
-                open_display: sym!("XOpenDisplay", FnOpenDisplay),
-                close_display: sym!("XCloseDisplay", FnCloseDisplay),
-                default_root_window: sym!("XDefaultRootWindow", FnDefaultRootWindow),
-                connection_number: sym!("XConnectionNumber", FnConnectionNumber),
-                string_to_keysym: sym!("XStringToKeysym", FnStringToKeysym),
-                keysym_to_keycode: sym!("XKeysymToKeycode", FnKeysymToKeycode),
-                grab_key: sym!("XGrabKey", FnGrabKey),
-                ungrab_key: sym!("XUngrabKey", FnUngrabKey),
-                pending: sym!("XPending", FnPending),
-                next_event: sym!("XNextEvent", FnNextEvent),
-                sync: sym!("XSync", FnSync),
-                set_error_handler: sym!("XSetErrorHandler", FnSetErrorHandler),
-            })
+    impl HotkeyImpl {
+        pub fn new(tx: UnboundedSender<HotkeyEvent>) -> Self {
+            Self { tx, backend: Backend::None }
         }
-    }
 
-    impl Drop for X11Api {
-        fn drop(&mut self) {
-            if !self.lib.is_null() {
-                unsafe {
-                    libc::dlclose(self.lib);
+        pub fn register(&mut self, parsed: &ParsedHotkey) -> Result<(), HotkeyError> {
+            if is_wayland_session() {
+                if !matches!(self.backend, Backend::Wayland(_)) {
+                    self.backend = Backend::Wayland(WaylandWorker::new(self.tx.clone()));
+                }
+                if let Backend::Wayland(ref mut worker) = self.backend {
+                    worker.register(parsed)
+                } else {
+                    Err(HotkeyError::UnsupportedOnWayland)
+                }
+            } else {
+                if !matches!(self.backend, Backend::X11(_)) {
+                    self.backend = Backend::X11(X11Worker::new(self.tx.clone()));
+                }
+                if let Backend::X11(ref mut worker) = self.backend {
+                    worker.register(parsed)
+                } else {
+                    Err(HotkeyError::UnsupportedPlatform)
                 }
             }
         }
-    }
 
-    static GRAB_CONFLICT: AtomicBool = AtomicBool::new(false);
-
-    unsafe extern "C" fn trap_x11_error(_dpy: *mut c_void, err: *mut XErrorEvent) -> c_int {
-        if !err.is_null() && unsafe { (*err).error_code } == BAD_ACCESS {
-            GRAB_CONFLICT.store(true, Ordering::SeqCst);
+        pub fn unregister(&mut self) {
+            match self.backend {
+                Backend::None => {}
+                Backend::Wayland(ref mut worker) => worker.unregister(),
+                Backend::X11(ref mut worker) => worker.unregister(),
+            }
         }
-        0
     }
 
-    enum Command {
+    // --- X11 backend (`x11rb` + `xkeysym`) ----------------------------------------------------
+
+    enum X11Cmd {
         Register(ParsedHotkey, mpsc::SyncSender<Result<(), HotkeyError>>),
         Unregister(mpsc::SyncSender<()>),
         Quit,
     }
 
-    pub struct HotkeyImpl {
+    struct X11Worker {
         tx: UnboundedSender<HotkeyEvent>,
-        cmd_queue: Arc<Mutex<Vec<Command>>>,
+        cmd_queue: Arc<Mutex<Vec<X11Cmd>>>,
         wake_w: c_int,
         thread: Option<JoinHandle<()>>,
     }
 
-    impl HotkeyImpl {
-        pub fn new(tx: UnboundedSender<HotkeyEvent>) -> Self {
+    impl X11Worker {
+        fn new(tx: UnboundedSender<HotkeyEvent>) -> Self {
             Self { tx, cmd_queue: Arc::new(Mutex::new(Vec::new())), wake_w: -1, thread: None }
         }
 
+        fn cleanup_finished_worker(&mut self) {
+            if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+                if let Some(h) = self.thread.take() {
+                    let _ = h.join();
+                }
+                if self.wake_w >= 0 {
+                    unsafe {
+                        libc::close(self.wake_w);
+                    }
+                    self.wake_w = -1;
+                }
+            }
+        }
+
         fn ensure_worker(&mut self) -> Result<(), HotkeyError> {
+            self.cleanup_finished_worker();
             if self.thread.is_some() {
                 return Ok(());
             }
-            let api = unsafe { X11Api::load() }.ok_or_else(|| HotkeyError::Platform("libX11.so.6 not found".into()))?;
-            let mut fds = [0 as c_int; 2];
+            let mut fds: [c_int; 2] = [0; 2];
             if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
                 return Err(HotkeyError::Platform("pipe() failed".into()));
             }
@@ -1070,121 +1076,38 @@ mod imp {
             let tx = self.tx.clone();
             let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), HotkeyError>>(1);
             let handle = std::thread::Builder::new()
-                .name("flowie-hotkey".into())
-                .spawn(move || unsafe {
-                    let dpy = (api.open_display)(null());
-                    if dpy.is_null() {
-                        libc::close(wake_r);
-                        let _ = ready_tx.send(Err(HotkeyError::Platform("XOpenDisplay failed".into())));
-                        return;
-                    }
-                    let root = (api.default_root_window)(dpy);
-                    let xfd = (api.connection_number)(dpy);
-                    let _ = ready_tx.send(Ok(()));
-
-                    let mut active: Option<(c_int, c_uint)> = None;
-                    let lock_perms = [0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK];
-
-                    let ungrab = |active: &mut Option<(c_int, c_uint)>| {
-                        if let Some((kc, mods)) = active.take() {
-                            for extra in lock_perms {
-                                (api.ungrab_key)(dpy, kc, mods | extra, root);
+                .name("flowie-hotkey-x11".into())
+                .spawn(move || {
+                    let (conn, screen_num) = match RustConnection::connect(None) {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            unsafe {
+                                libc::close(wake_r);
                             }
-                            (api.sync)(dpy, 0);
+                            let _ = ready_tx.send(Err(HotkeyError::Platform(format!("X11 connect failed: {e}"))));
+                            return;
                         }
                     };
+                    let Some(screen) = conn.setup().roots.get(screen_num) else {
+                        unsafe {
+                            libc::close(wake_r);
+                        }
+                        let _ = ready_tx.send(Err(HotkeyError::Platform("X11 screen not found".into())));
+                        return;
+                    };
+                    let root = screen.root;
 
-                    loop {
-                        let cmds: Vec<Command> = queue.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-                        let mut quit = false;
-                        for cmd in cmds {
-                            match cmd {
-                                Command::Unregister(reply) => {
-                                    ungrab(&mut active);
-                                    let _ = reply.send(());
-                                }
-                                Command::Register(parsed, reply) => {
-                                    ungrab(&mut active);
-                                    let res = (|| {
-                                        let ks_name = x11_keysym_name(&parsed.key)
-                                            .and_then(|n| CString::new(n).ok())
-                                            .ok_or_else(|| HotkeyError::InvalidShortcut(parsed.key.clone()))?;
-                                        let ks = (api.string_to_keysym)(ks_name.as_ptr());
-                                        if ks == 0 {
-                                            return Err(HotkeyError::InvalidShortcut(parsed.key.clone()));
-                                        }
-                                        let kc = c_int::from((api.keysym_to_keycode)(dpy, ks));
-                                        if kc == 0 {
-                                            return Err(HotkeyError::InvalidShortcut(parsed.key.clone()));
-                                        }
-                                        let mut mods = 0 as c_uint;
-                                        if parsed.shift {
-                                            mods |= SHIFT_MASK;
-                                        }
-                                        if parsed.ctrl {
-                                            mods |= CONTROL_MASK;
-                                        }
-                                        if parsed.alt {
-                                            mods |= MOD1_MASK;
-                                        }
-                                        if parsed.cmd {
-                                            mods |= MOD4_MASK;
-                                        }
-                                        GRAB_CONFLICT.store(false, Ordering::SeqCst);
-                                        let prev_handler = (api.set_error_handler)(Some(trap_x11_error));
-                                        for extra in lock_perms {
-                                            (api.grab_key)(dpy, kc, mods | extra, root, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC);
-                                        }
-                                        (api.sync)(dpy, 0);
-                                        (api.set_error_handler)(prev_handler);
-                                        if GRAB_CONFLICT.load(Ordering::SeqCst) {
-                                            for extra in lock_perms {
-                                                (api.ungrab_key)(dpy, kc, mods | extra, root);
-                                            }
-                                            (api.sync)(dpy, 0);
-                                            return Err(HotkeyError::AlreadyInUse);
-                                        }
-                                        active = Some((kc, mods));
-                                        Ok(())
-                                    })();
-                                    let _ = reply.send(res);
-                                }
-                                Command::Quit => {
-                                    quit = true;
-                                }
-                            }
-                        }
-                        if quit {
-                            ungrab(&mut active);
-                            break;
-                        }
+                    // Enable detectable auto-repeat so key-hold only fires KeyPress (no synthetic KeyRelease).
+                    let _ = enable_detectable_autorepeat(&conn);
 
-                        while (api.pending)(dpy) > 0 {
-                            let mut ev = XEvent { pad: [0; 24] };
-                            (api.next_event)(dpy, &raw mut ev);
-                            if ev.type_ == KEY_PRESS {
-                                if let Some((kc, mods)) = active {
-                                    let clean_state = ev.xkey.state & !(LOCK_MASK | MOD2_MASK);
-                                    if ev.xkey.keycode as c_int == kc && clean_state == mods {
-                                        let _ = tx.unbounded_send(HotkeyEvent::Triggered);
-                                    }
-                                }
-                            }
-                        }
+                    let xfd = conn.stream().as_raw_fd();
+                    let _ = ready_tx.send(Ok(()));
 
-                        let mut pfds = [
-                            libc::pollfd { fd: xfd, events: libc::POLLIN, revents: 0 },
-                            libc::pollfd { fd: wake_r, events: libc::POLLIN, revents: 0 },
-                        ];
-                        let _ = libc::poll(pfds.as_mut_ptr(), 2, -1);
-                        if (pfds[1].revents & libc::POLLIN) != 0 {
-                            let mut drain = [0u8; 32];
-                            let _ = libc::read(wake_r, drain.as_mut_ptr().cast::<c_void>(), drain.len());
-                        }
+                    run_x11_event_loop(conn, root, xfd, wake_r, queue, tx);
+
+                    unsafe {
+                        libc::close(wake_r);
                     }
-
-                    (api.close_display)(dpy);
-                    libc::close(wake_r);
                 })
                 .map_err(|e| {
                     unsafe {
@@ -1217,7 +1140,7 @@ mod imp {
             }
         }
 
-        fn push_cmd(&self, cmd: Command) {
+        fn push_cmd(&self, cmd: X11Cmd) {
             if let Ok(mut q) = self.cmd_queue.lock() {
                 q.push(cmd);
             }
@@ -1229,29 +1152,27 @@ mod imp {
             }
         }
 
-        pub fn register(&mut self, parsed: &ParsedHotkey) -> Result<(), HotkeyError> {
-            if is_wayland_session() {
-                return Err(HotkeyError::UnsupportedOnWayland);
-            }
+        fn register(&mut self, parsed: &ParsedHotkey) -> Result<(), HotkeyError> {
             self.ensure_worker()?;
             let (tx, rx) = mpsc::sync_channel(1);
-            self.push_cmd(Command::Register(parsed.clone(), tx));
+            self.push_cmd(X11Cmd::Register(parsed.clone(), tx));
             rx.recv().map_err(|_| HotkeyError::Platform("X11 hotkey worker disconnected".into()))?
         }
 
-        pub fn unregister(&mut self) {
+        fn unregister(&mut self) {
+            self.cleanup_finished_worker();
             if self.thread.is_some() {
                 let (tx, rx) = mpsc::sync_channel(1);
-                self.push_cmd(Command::Unregister(tx));
+                self.push_cmd(X11Cmd::Unregister(tx));
                 let _ = rx.recv();
             }
         }
     }
 
-    impl Drop for HotkeyImpl {
+    impl Drop for X11Worker {
         fn drop(&mut self) {
             if self.thread.is_some() {
-                self.push_cmd(Command::Quit);
+                self.push_cmd(X11Cmd::Quit);
                 if let Some(h) = self.thread.take() {
                     let _ = h.join();
                 }
@@ -1265,49 +1186,444 @@ mod imp {
         }
     }
 
-    fn x11_keysym_name(key: &str) -> Option<String> {
-        let named = match key {
-            "space" => "space",
-            "enter" | "return" => "Return",
-            "tab" => "Tab",
-            "backspace" => "BackSpace",
-            "delete" => "Delete",
-            "escape" => "Escape",
-            "left" => "Left",
-            "right" => "Right",
-            "up" => "Up",
-            "down" => "Down",
-            "home" => "Home",
-            "end" => "End",
-            "pageup" => "Prior",
-            "pagedown" => "Next",
-            "-" => "minus",
-            "=" => "equal",
-            "[" => "bracketleft",
-            "]" => "bracketright",
-            "\\" => "backslash",
-            ";" => "semicolon",
-            "'" => "apostrophe",
-            "," => "comma",
-            "." => "period",
-            "/" => "slash",
-            "`" => "grave",
-            _ => "",
+    fn enable_detectable_autorepeat(conn: &RustConnection) -> Option<()> {
+        xkb::ConnectionExt::xkb_use_extension(conn, 1, 0).ok()?.reply().ok()?;
+        xkb::ConnectionExt::xkb_per_client_flags(
+            conn,
+            xkb::ID::USE_CORE_KBD.into(),
+            xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+            xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+        .ok()?
+        .reply()
+        .ok()?;
+        Some(())
+    }
+
+    fn run_x11_event_loop(
+        conn: RustConnection,
+        root: Window,
+        xfd: c_int,
+        wake_r: c_int,
+        queue: Arc<Mutex<Vec<X11Cmd>>>,
+        tx: UnboundedSender<HotkeyEvent>,
+    ) {
+        let lock_perms = [ModMask::default(), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2];
+        let mut active: Option<(Keycode, ModMask, bool)> = None;
+        let relevant_mods = KeyButMask::SHIFT | KeyButMask::CONTROL | KeyButMask::MOD1 | KeyButMask::MOD4;
+
+        let ungrab = |active: &mut Option<(Keycode, ModMask, bool)>| {
+            if let Some((kc, mods, _)) = active.take() {
+                ungrab_all(&conn, root, kc, mods, &lock_perms);
+            }
         };
-        if !named.is_empty() {
-            return Some(named.to_string());
+
+        loop {
+            let cmds: Vec<X11Cmd> = queue.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+            let mut quit = false;
+            for cmd in cmds {
+                match cmd {
+                    X11Cmd::Unregister(reply) => {
+                        ungrab(&mut active);
+                        let _ = reply.send(());
+                    }
+                    X11Cmd::Register(parsed, reply) => {
+                        ungrab(&mut active);
+                        let res = grab_x11_shortcut(&conn, root, &lock_perms, &parsed).map(|(kc, mods)| {
+                            active = Some((kc, mods, false));
+                        });
+                        let _ = reply.send(res);
+                    }
+                    X11Cmd::Quit => {
+                        quit = true;
+                    }
+                }
+            }
+            if quit {
+                ungrab(&mut active);
+                break;
+            }
+
+            let mut disconnected = false;
+            loop {
+                match conn.poll_for_event() {
+                    Ok(Some(Event::KeyPress(ev))) => {
+                        let Some((kc, mods, ref mut pressed)) = active else { continue };
+                        let ev_mods = ModMask::from((ev.state & relevant_mods).bits());
+                        if ev.detail == kc && ev_mods == mods && !*pressed {
+                            *pressed = true;
+                            let _ = tx.unbounded_send(HotkeyEvent::Triggered);
+                        }
+                    }
+                    Ok(Some(Event::KeyRelease(ev))) => {
+                        let Some((kc, _, ref mut pressed)) = active else { continue };
+                        if ev.detail == kc {
+                            *pressed = false;
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(_) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if disconnected {
+                ungrab(&mut active);
+                break;
+            }
+
+            let mut pfds =
+                [libc::pollfd { fd: xfd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: wake_r, events: libc::POLLIN, revents: 0 }];
+            let rc = unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) };
+            if rc < 0 {
+                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                ungrab(&mut active);
+                break;
+            }
+            if (pfds[1].revents & libc::POLLIN) != 0 {
+                let mut drain = [0u8; 256];
+                let _ = unsafe { libc::read(wake_r, drain.as_mut_ptr().cast::<c_void>(), drain.len()) };
+            }
         }
-        if let Some(rest) = key.strip_prefix('f') {
-            if let Ok(n) = rest.parse::<u8>() {
-                if (1..=24).contains(&n) {
-                    return Some(format!("F{n}"));
+    }
+
+    fn ungrab_all(conn: &RustConnection, root: Window, kc: Keycode, mods: ModMask, lock_perms: &[ModMask; 4]) {
+        for &extra in lock_perms {
+            if let Ok(cookie) = conn.ungrab_key(kc, root, mods | extra) {
+                cookie.ignore_error();
+            }
+        }
+        let _ = conn.flush();
+    }
+
+    fn grab_x11_shortcut(
+        conn: &RustConnection,
+        root: Window,
+        lock_perms: &[ModMask; 4],
+        parsed: &ParsedHotkey,
+    ) -> Result<(Keycode, ModMask), HotkeyError> {
+        let (primary, alt) = x11_keysyms(&parsed.key).ok_or_else(|| HotkeyError::InvalidShortcut(parsed.key.clone()))?;
+        let keycode = resolve_keycode(conn, primary, alt)?.ok_or_else(|| HotkeyError::InvalidShortcut(parsed.key.clone()))?;
+
+        let mut mods = ModMask::default();
+        if parsed.shift {
+            mods |= ModMask::SHIFT;
+        }
+        if parsed.ctrl {
+            mods |= ModMask::CONTROL;
+        }
+        if parsed.alt {
+            mods |= ModMask::M1;
+        }
+        if parsed.cmd {
+            mods |= ModMask::M4;
+        }
+
+        for &extra in lock_perms {
+            let cookie = conn
+                .grab_key(false, root, mods | extra, keycode, GrabMode::ASYNC, GrabMode::ASYNC)
+                .map_err(|e| HotkeyError::Platform(e.to_string()))?;
+            if let Err(err) = cookie.check() {
+                ungrab_all(conn, root, keycode, mods, lock_perms);
+                return match err {
+                    ReplyError::X11Error(xerr) if xerr.error_kind == ErrorKind::Access => Err(HotkeyError::AlreadyInUse),
+                    other => Err(HotkeyError::Platform(other.to_string())),
+                };
+            }
+        }
+        Ok((keycode, mods))
+    }
+
+    fn resolve_keycode(conn: &RustConnection, primary: RawKeysym, alt: Option<RawKeysym>) -> Result<Option<Keycode>, HotkeyError> {
+        let setup = conn.setup();
+        let min_kc = setup.min_keycode;
+        let max_kc = setup.max_keycode;
+        if max_kc < min_kc {
+            return Ok(None);
+        }
+        let count = (max_kc - min_kc).saturating_add(1);
+        let mapping = conn
+            .get_keyboard_mapping(min_kc, count)
+            .map_err(|e| HotkeyError::Platform(e.to_string()))?
+            .reply()
+            .map_err(|e| HotkeyError::Platform(e.to_string()))?;
+        let per_kc = usize::from(mapping.keysyms_per_keycode);
+        if per_kc == 0 {
+            return Ok(None);
+        }
+        for (idx, chunk) in mapping.keysyms.chunks(per_kc).enumerate() {
+            if chunk.contains(&primary) || alt.is_some_and(|upper| chunk.contains(&upper)) {
+                return Ok(u8::try_from(idx).ok().and_then(|off| min_kc.checked_add(off)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn x11_keysyms(key: &str) -> Option<(RawKeysym, Option<RawKeysym>)> {
+        use xkeysym::key;
+        const F_KEYS: [RawKeysym; 24] = [
+            key::F1,
+            key::F2,
+            key::F3,
+            key::F4,
+            key::F5,
+            key::F6,
+            key::F7,
+            key::F8,
+            key::F9,
+            key::F10,
+            key::F11,
+            key::F12,
+            key::F13,
+            key::F14,
+            key::F15,
+            key::F16,
+            key::F17,
+            key::F18,
+            key::F19,
+            key::F20,
+            key::F21,
+            key::F22,
+            key::F23,
+            key::F24,
+        ];
+        let named = match key {
+            "space" => Some(key::space),
+            "enter" | "return" => Some(key::Return),
+            "tab" => Some(key::Tab),
+            "backspace" => Some(key::BackSpace),
+            "delete" => Some(key::Delete),
+            "escape" => Some(key::Escape),
+            "left" => Some(key::Left),
+            "right" => Some(key::Right),
+            "up" => Some(key::Up),
+            "down" => Some(key::Down),
+            "home" => Some(key::Home),
+            "end" => Some(key::End),
+            "pageup" => Some(key::Page_Up),
+            "pagedown" => Some(key::Page_Down),
+            "-" => Some(key::minus),
+            "=" => Some(key::equal),
+            "[" => Some(key::bracketleft),
+            "]" => Some(key::bracketright),
+            "\\" => Some(key::backslash),
+            ";" => Some(key::semicolon),
+            "'" => Some(key::apostrophe),
+            "," => Some(key::comma),
+            "." => Some(key::period),
+            "/" => Some(key::slash),
+            "`" => Some(key::grave),
+            _ => None,
+        };
+        if let Some(ks) = named {
+            return Some((ks, None));
+        }
+        if let Some(n) = key.strip_prefix('f').and_then(|r| r.parse::<usize>().ok()).filter(|n| (1..=24).contains(n)) {
+            return Some((F_KEYS[n - 1], None));
+        }
+        if key.len() == 1 {
+            let b = key.as_bytes()[0];
+            if b.is_ascii_lowercase() {
+                return Some((RawKeysym::from(b), Some(RawKeysym::from(b.to_ascii_uppercase()))));
+            }
+            if b.is_ascii_digit() {
+                return Some((RawKeysym::from(b), None));
+            }
+        }
+        None
+    }
+
+    // --- Wayland backend (`ashpd` `org.freedesktop.portal.GlobalShortcuts`) -------------------
+
+    enum WaylandCmd {
+        Register { trigger: String, description: String, reply: mpsc::SyncSender<Result<(), HotkeyError>> },
+        Unregister { reply: mpsc::SyncSender<()> },
+        Quit,
+    }
+
+    struct WaylandWorker {
+        tx: UnboundedSender<HotkeyEvent>,
+        cmd_tx: Option<async_mpsc::UnboundedSender<WaylandCmd>>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl WaylandWorker {
+        fn new(tx: UnboundedSender<HotkeyEvent>) -> Self {
+            Self { tx, cmd_tx: None, thread: None }
+        }
+
+        fn ensure_worker(&mut self) -> Result<&async_mpsc::UnboundedSender<WaylandCmd>, HotkeyError> {
+            if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+                self.cmd_tx = None;
+                if let Some(h) = self.thread.take() {
+                    let _ = h.join();
+                }
+            }
+            if self.cmd_tx.is_none() {
+                let (cmd_tx, cmd_rx) = async_mpsc::unbounded();
+                let event_tx = self.tx.clone();
+                let handle = std::thread::Builder::new()
+                    .name("flowie-hotkey-wayland".into())
+                    .spawn(move || {
+                        futures::executor::block_on(run_wayland_loop(cmd_rx, event_tx));
+                    })
+                    .map_err(|e| HotkeyError::Platform(e.to_string()))?;
+                self.cmd_tx = Some(cmd_tx);
+                self.thread = Some(handle);
+            }
+            self.cmd_tx.as_ref().ok_or(HotkeyError::UnsupportedOnWayland)
+        }
+
+        fn register(&mut self, parsed: &ParsedHotkey) -> Result<(), HotkeyError> {
+            let trigger = format_xdg_shortcut_trigger(parsed).ok_or_else(|| HotkeyError::InvalidShortcut(parsed.key.clone()))?;
+            let description = t!("settings.shortcuts.global_quick_capture").to_string();
+            let cmd_tx = self.ensure_worker()?;
+            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+            cmd_tx
+                .unbounded_send(WaylandCmd::Register { trigger, description, reply: reply_tx })
+                .map_err(|_| HotkeyError::UnsupportedOnWayland)?;
+            reply_rx.recv().map_err(|_| HotkeyError::UnsupportedOnWayland)?
+        }
+
+        fn unregister(&mut self) {
+            if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+                self.cmd_tx = None;
+                if let Some(h) = self.thread.take() {
+                    let _ = h.join();
+                }
+                return;
+            }
+            if let Some(cmd_tx) = self.cmd_tx.as_ref() {
+                let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+                if cmd_tx.unbounded_send(WaylandCmd::Unregister { reply: reply_tx }).is_ok() {
+                    let _ = reply_rx.recv();
                 }
             }
         }
-        if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
-            return Some(key.to_string());
+    }
+
+    impl Drop for WaylandWorker {
+        fn drop(&mut self) {
+            if let Some(cmd_tx) = self.cmd_tx.take() {
+                let _ = cmd_tx.unbounded_send(WaylandCmd::Quit);
+            }
+            if let Some(h) = self.thread.take() {
+                let _ = h.join();
+            }
         }
-        None
+    }
+
+    enum WaylandLoopEvent {
+        Cmd(Option<WaylandCmd>),
+        BindDone(bool),
+        Activated(Option<Activated>),
+    }
+
+    async fn run_wayland_loop(mut cmd_rx: async_mpsc::UnboundedReceiver<WaylandCmd>, event_tx: UnboundedSender<HotkeyEvent>) {
+        let mut portal: Option<(Arc<GlobalShortcuts>, Pin<Box<dyn Stream<Item = Activated>>>)> = None;
+        let mut current_session: Option<Arc<Session<GlobalShortcuts>>> = None;
+        let mut pending_bind: Option<Pin<Box<dyn Future<Output = bool>>>> = None;
+
+        loop {
+            let ev = futures::future::poll_fn(|cx| {
+                if let Poll::Ready(cmd) = Pin::new(&mut cmd_rx).poll_next(cx) {
+                    return Poll::Ready(WaylandLoopEvent::Cmd(cmd));
+                }
+                if let Some(Poll::Ready(ok)) = pending_bind.as_mut().map(|f| f.as_mut().poll(cx)) {
+                    return Poll::Ready(WaylandLoopEvent::BindDone(ok));
+                }
+                if let Some(Poll::Ready(act)) = portal.as_mut().map(|(_, s)| s.as_mut().poll_next(cx)) {
+                    return Poll::Ready(WaylandLoopEvent::Activated(act));
+                }
+                Poll::Pending
+            })
+            .await;
+
+            match ev {
+                WaylandLoopEvent::Cmd(Some(WaylandCmd::Register { trigger, description, reply })) => {
+                    pending_bind = None;
+                    if let Some(prev) = current_session.take() {
+                        let _ = prev.close().await;
+                    }
+                    if portal.is_none() {
+                        let Ok(proxy) = GlobalShortcuts::new().await else {
+                            let _ = reply.send(Err(HotkeyError::UnsupportedOnWayland));
+                            continue;
+                        };
+                        let Ok(stream) = proxy.receive_activated().await else {
+                            let _ = reply.send(Err(HotkeyError::UnsupportedOnWayland));
+                            continue;
+                        };
+                        portal = Some((Arc::new(proxy), Box::pin(stream)));
+                    }
+                    let Some((ref proxy, _)) = portal else {
+                        let _ = reply.send(Err(HotkeyError::UnsupportedOnWayland));
+                        continue;
+                    };
+                    let Ok(session) = proxy.create_session(CreateSessionOptions::default()).await else {
+                        // Drop cached proxy if session creation fails (e.g. xdg-desktop-portal absent).
+                        portal = None;
+                        let _ = reply.send(Err(HotkeyError::UnsupportedOnWayland));
+                        continue;
+                    };
+                    let session = Arc::new(session);
+                    current_session = Some(Arc::clone(&session));
+                    // Return immediately so portal confirmation dialogs never block Flowie startup or Settings UI.
+                    let _ = reply.send(Ok(()));
+
+                    let proxy_bg = Arc::clone(proxy);
+                    pending_bind = Some(Box::pin(async move {
+                        let shortcut = NewShortcut::new(QUICK_CAPTURE_SHORTCUT_ID, description).preferred_trigger(Some(trigger.as_str()));
+                        match proxy_bg.bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default()).await {
+                            Ok(req) => req.response().is_ok(),
+                            Err(_) => false,
+                        }
+                    }));
+                }
+                WaylandLoopEvent::Cmd(Some(WaylandCmd::Unregister { reply })) => {
+                    pending_bind = None;
+                    if let Some(prev) = current_session.take() {
+                        let _ = prev.close().await;
+                    }
+                    let _ = reply.send(());
+                }
+                WaylandLoopEvent::Cmd(Some(WaylandCmd::Quit)) | WaylandLoopEvent::Cmd(None) => {
+                    pending_bind = None;
+                    if let Some(prev) = current_session.take() {
+                        let _ = prev.close().await;
+                    }
+                    break;
+                }
+                WaylandLoopEvent::BindDone(true) => {
+                    pending_bind = None;
+                }
+                WaylandLoopEvent::BindDone(false) => {
+                    pending_bind = None;
+                    if let Some(prev) = current_session.take() {
+                        let _ = prev.close().await;
+                    }
+                }
+                WaylandLoopEvent::Activated(Some(act)) => {
+                    if current_session.is_some() && act.shortcut_id() == QUICK_CAPTURE_SHORTCUT_ID {
+                        let _ = event_tx.unbounded_send(HotkeyEvent::Triggered);
+                    }
+                }
+                WaylandLoopEvent::Activated(None) => {
+                    pending_bind = None;
+                    portal = None;
+                    if let Some(prev) = current_session.take() {
+                        let _ = prev.close().await;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1359,5 +1675,20 @@ mod tests {
         assert!(matches!(parse_global_stroke("space"), Err(HotkeyError::InvalidShortcut(_))));
         assert!(matches!(parse_global_stroke("cmd-k cmd-c"), Err(HotkeyError::InvalidShortcut(_))));
         assert!(matches!(parse_global_stroke("mouse-back"), Err(HotkeyError::InvalidShortcut(_))));
+    }
+
+    #[test]
+    fn xdg_shortcut_trigger_formats_modifiers_and_keysyms() {
+        assert_eq!(format_xdg_shortcut_trigger(&parse_global_stroke("ctrl-shift-space").unwrap()).as_deref(), Some("CTRL+SHIFT+space"));
+        assert_eq!(format_xdg_shortcut_trigger(&parse_global_stroke("cmd-alt-n").unwrap()).as_deref(), Some("LOGO+ALT+n"));
+        assert_eq!(format_xdg_shortcut_trigger(&parse_global_stroke("ctrl-enter").unwrap()).as_deref(), Some("CTRL+Return"));
+        assert_eq!(format_xdg_shortcut_trigger(&parse_global_stroke("alt-backspace").unwrap()).as_deref(), Some("ALT+BackSpace"));
+        assert_eq!(format_xdg_shortcut_trigger(&parse_global_stroke("ctrl-pageup").unwrap()).as_deref(), Some("CTRL+Page_Up"));
+        assert_eq!(format_xdg_shortcut_trigger(&parse_global_stroke("win-f12").unwrap()).as_deref(), Some("LOGO+F12"));
+        assert_eq!(format_xdg_shortcut_trigger(&parse_global_stroke("ctrl--").unwrap()).as_deref(), Some("CTRL+minus"));
+        assert_eq!(
+            format_xdg_shortcut_trigger(&ParsedHotkey { cmd: false, ctrl: true, alt: false, shift: false, key: "capslock".into() }),
+            None
+        );
     }
 }

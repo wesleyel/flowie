@@ -1967,6 +1967,7 @@ dependencies = [
 name = "flowie-ui"
 version = "1.2.0"
 dependencies = [
+ "ashpd",
  "dirs",
  "flowie-core",
  "flowie-doc",
@@ -1994,6 +1995,8 @@ dependencies = [
  "web-time",
  "windows-sys 0.61.2",
  "windows-version",
+ "x11rb",
+ "xkeysym",
  "zbus 5.19.0",
 ]
 

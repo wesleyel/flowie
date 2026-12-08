@@ -1,36 +1,81 @@
 - Flowie 教程——从这里开始 {{#tutorial}} {{star}}
-  简短的交互式导览。带箭头的条目是折叠的——点击箭头或按 {{key:expand}} 展开。学完后删掉这一页即可，「帮助 → Flowie 教程」可以随时找回。
+  四部分结构：「快速上手」五分钟掌握核心操作；「动手实验场」把常用与最新功能做成可交互示例；「实战场景示例」可直接点圆点进入改成自己的页面；「参考与完整文档」独立列出速查与官网手册链接。带箭头的条目是折叠的（按 {{key:expand}} 展开）。学完后删掉这一页即可，「帮助 → Flowie 教程」可随时找回。
   - # 快速上手
     - [ ] 点击这一行末尾按 Enter 新建条目；Tab 缩进，Shift-Tab 取消缩进
     - [ ] 按 {{key:note}} 在条目下写备注（Shift-Enter 换行，再按 {{key:note}} 回到条目）
-      就像这条备注。在末尾空行再按一次 Enter 会新建下一条。
-    - [ ] 按 {{key:complete}} 勾选待办；按 {{key:collapse}} / {{key:expand}} 折叠或展开（{{key:level-1}}–{{key:level-3}} 按层级折叠）
+      就像这条备注。备注适合放长段文字；在末尾空行再按一次 Enter 会新建下一条。
+    - [ ] 按 {{key:complete}} 勾选待办；按 {{key:collapse}} / {{key:expand}} 折叠或展开（{{key:level-1}}–{{key:level-3}} 按层级折叠整页）
     - [ ] 点击条目圆点（或按 {{key:zoom-in}}）进入它——每个条目都是一页；按 {{key:zoom-out}} 或点顶部路径返回 {{#zoom}}
-    - 在条目开头输入 /（中文输入法下按 、 也可）插入标题、待办、公式、内联搜索和模板；按 {{key:jump}} 跳转或新建页面，{{key:find}} 搜索，{{key:command-palette}} 打开命令面板
+    - [ ] 在条目开头输入 /（中文输入法下按 、 也可）插入标题、待办、公式、内联搜索和模板；按 {{key:jump}} 跳转或新建页面，{{key:find}} 搜索，{{key:command-palette}} 打开命令面板
     - 所有内容自动保存在本机；任何操作都能用 {{key:undo}} 撤销（{{key:today}} 打开今日日记，{{key:sidebar}} 开关大纲侧栏）
-  - # 内联搜索与模板
-    - ## 内联搜索（/query）
-      - 在条目中输入 /query 即可原地嵌入实时搜索结果——点击下方卡片可修改条件、直接勾选待办、跳转原条目或翻页浏览
-      - 按 {{key:find}} 搜索；在搜索栏顶部点击保存即可在 {{key:jump}} 中随时调出（已预先保存 `is:todo is:open`）
+  - # 动手实验场
+    下面的每个实验都可以直接点击、编辑、勾选或折叠来试手感。
+    - ## 实验 1：实时内联搜索（/query）
+      - 在任意条目中输入 /query 即可原地嵌入实时搜索结果。点击下方查询胶囊可修改条件（试试改成 #示例），直接在结果卡片里勾选待办，结果超过 20 条时还可在卡片底部翻页：
       - {{query is:todo is:open}}
-    - ## 模板（/）
-      - 右键任意条目选择「保存为模板」，之后在任意位置输入 / 即可插入全新副本并自动展开日期时间变量
-      - 输入 /templates（或选择「大纲 → 管理模板…」）可跳转源模板、设置自定义名称与 /缩写；搜索 `is:template` 可列出全部模板
-      - 示例每日模板——右键我选择「保存为模板」 {{collapsed}}
+      - 几条用来试筛选、标签和勾选的练习待办：
+        - [ ] 补货咖啡豆 #示例 @小林 {{today}}
+        - [ ] 核对发布清单 #示例
+      - 提示：按 {{key:find}} 可搜索当前页或全库，点击搜索栏顶部的「保存」后就能在 {{key:jump}} 中随时调出（已预先保存 `is:todo is:open`）。
+    - ## 实验 2：可复用模板（/）
+      - 把任意条目及子项保存为模板：右键下面的「每日站会模板」→「保存为模板」，之后在任意空行输入 / 即可插入全新副本并自动展开日期时间变量
+      - 输入 /templates（或「大纲 → 管理模板…」）可跳转源模板、设置自定义名称与 /缩写（如 /standup），或搜索 `is:template` 列出所有模板
+      - 每日站会模板——右键我选择「保存为模板」 {{collapsed}}
         - {{date}}（{{weekday}}）· 开始 {{time}} · 记录 {{datetime}} · 下次复盘 {{tomorrow}}
+        - 昨日进展
         - 今日重点
-        - 笔记
-  - # 更多体验 {{collapsed}}
-    - 双向链接与反向链接：输入 `[[`（或 /link）链接到任意条目，例如 [快速上手](flowie:@zoom)；被链接页面底部会显示反向链接
-    - 实时镜像（/mirror）：让同一条内容出现在多个地方，任意一处编辑都会实时同步
-      - 我是原件——编辑我，下面的副本会同步变化 {{#mirror}}
-      - {{mirror mirror}}
-    - 富文本与公式：**加粗**、*斜体*、~~删除线~~、`代码`、==高亮==、{blue}颜色{/}，以及原生 LaTeX 公式 $e^{i\pi}+1=0$（点击公式可实时预览并编辑；有容错修复的公式可悬停警告图标查看 `ParseError`）
-    - 图片：粘贴或拖入图片到条目上，或输入 /image；选中图片条目按空格可查看大图
-      - Flowie 的图标 {{image icon}}
-    - 快捷录入与废纸篓：在桌面端任意应用中按 {{global-capture}} 可随时呼出悬浮录入；删除的条目会在「文件 → 废纸篓」保留 30 天（按 {{key:settings}} 打开设置）
-  - # 完整文档
-    - [文档总览](https://flowie.org/zh-cn/docs/) —— 了解 Flowie 的全部能力
-    - [编辑、搜索与数据管理](https://flowie.org/zh-cn/guide/usage/) —— 行内标记、数学公式、搜索语法、导入导出（.flowie / OPML / Markdown）与本地存储路径
-    - [快捷键与语法速查表](https://flowie.org/zh-cn/guide/cheatsheet/) —— 全部快捷键、/ 斜杠命令与搜索过滤词
-    - [多端同步与自建](https://flowie.org/zh-cn/guide/sync/) 与 [连接 AI 助手 (MCP)](https://flowie.org/zh-cn/guide/mcp/) —— iCloud、Docker 自建同步及接入 Claude / Cursor
+          备注：保持简短、可执行。
+        - 阻塞问题 #standup
+    - ## 实验 3：双向链接、反向链接与实时镜像 {{collapsed}}
+      - 点击 [快速上手：进入页面](flowie:@zoom)（编辑时按住 ⌘ / Ctrl 点击）跳转过去——页面底部会在「反向链接」里列出这一条
+      - 输入 `[[`（中文输入法下输入 `【【` 也可）链接到任意条目；双击链接胶囊（或按 F2）可修改显示文字，右键链接、#标签、@提及或日期胶囊可打开快捷操作菜单
+      - 实时镜像（/mirror）让同一个条目出现在多个地方——试着修改下面任意一条：
+        - 我是原件——编辑我，下面的副本会实时同步 {{#mirror}}
+        - {{mirror mirror}}
+    - ## 实验 4：富文本、数学公式、块类型与图片 {{collapsed}}
+      - 点击任意带样式的文字，Markdown 标记只会在光标处展开：**加粗**（{{key:bold}}）、*斜体*（{{key:italic}}）、~~删除线~~、`行内代码`（{{key:code}}）、==高亮==（`/highlight`），以及 {red}红{/} {orange}橙{/} {yellow}黄{/} {green}绿{/} {blue}蓝{/} {purple}紫{/} {gray}灰{/}
+      - 原生 LaTeX 公式：点击 $e^{i\pi}+1=0$ 或下面的独立公式即可在行下方实时预览并编辑（像 $5 和 $6 这样的价格保持普通文字）：
+        - $$\int_0^1 x^2\,dx = \frac{1}{3}$$
+      - 块类型（在条目开头输入 / 切换）：
+        - 不带圆点的纯正文段落 {{text}}
+        1. 编号列表第一条
+        2. 会自动延续编号的第二条
+        - > 引用块——按 Shift-Enter 在引用内换行
+        - fn main() { println!("Hello, Flowie!"); } {{code}}
+      - 图片：粘贴或拖入图片到条目上，或输入 /image；选中下面图标条目后按空格可查看大图：
+        - Flowie 的图标 {{image icon}}
+  - # 实战场景示例
+    点击任意示例左侧的圆点即可进入，直接改成你自己的页面。
+    - 项目中枢：网站改版上线 {{collapsed}} {{#project}}
+      目标：本月上线新首页。任务、动态查询与会议记录集中在一页。
+      - ## 任务
+        - [x] 确定字体与配色令牌 #上线
+        - [ ] 首页重做与上线 @小林 {{tomorrow}} {{#task}}
+          - [ ] 头图与标语
+          - [ ] 移动端适配
+        - [ ] 接入数据统计 #上线
+      - ## 实时 #上线 任务汇总
+        - {{query #上线}}
+      - ## 会议记录
+        - {{today}} 周会——进度直接关联 [首页重做与上线](flowie:@task)；==周五前定稿文案==
+    - 读书笔记：《原则》 {{collapsed}}
+      作者：瑞·达利欧。章节作条目，摘录与思考逐层缩进。
+      - ## 摘录
+        - > 痛苦 + 反思 = 进步
+        - > 把你的目标和欲望区分开
+      - ## 我的思考
+        - 每次失误后写一条复盘 #想法
+          可以用 /mirror 把行动项同步放进 [网站改版上线](flowie:@project)，两边修改实时一致。
+  - # 参考与完整文档
+    - ## 常用速查 {{collapsed}}
+      - 导航与专注：{{key:page-back}} / {{key:page-forward}} 历史后退/前进，{{key:home-page}} 回主页，{{key:scroll-top}} / {{key:scroll-bottom}} 滚到顶部/末尾，{{key:typewriter-mode}} 打字机模式，{{key:reading-mode}} 阅读模式
+      - 编辑与整理：{{key:move-up}} / {{key:move-down}} 上下移动条目，Esc 后 Shift-↑/↓ 多选，{{key:move-to}} 移动到页面，{{key:duplicate}} 复制子树，{{key:copy-plain}} 复制纯文本，{{key:redo}} 重做，{{key:delete-bullet}} 移入废纸篓（保留 30 天）
+      - 快捷录入与设置：桌面端任意位置按 {{global-capture}} 呼出快捷录入；{{key:settings}} 打开设置（主题、字体、栏宽、快捷键、同步与 MCP）
+      - 搜索过滤条件："精确短语"、-排除、#标签、@人名、is:todo、is:open、is:done、is:heading、is:quote、is:code、is:template、has:note、has:image、is:new、changed:7d、date:today、before:2026-12-31、after:today
+      - 模板动态变量：`{{date}}` / `{{today}}`、`{{tomorrow}}`、`{{time}}`、`{{datetime}}`、`{{weekday}}`
+    - ## 官网完整文档（flowie.org）
+      - [文档总览](https://flowie.org/zh-cn/docs/) —— 完整目录与全站全文检索
+      - [编辑、搜索与数据管理](https://flowie.org/zh-cn/guide/usage/) —— 标记语法、数学公式、搜索、OPML / Markdown / .flowie 导入导出与本地存储路径
+      - [快捷键与语法速查表](https://flowie.org/zh-cn/guide/cheatsheet/) —— 全平台快捷键、/ 斜杠命令与搜索过滤算子
+      - [多端同步与 Docker 自建](https://flowie.org/zh-cn/guide/sync/) —— iCloud 同步与自建 Docker flowie-server
+      - [连接 AI 助手 (MCP)](https://flowie.org/zh-cn/guide/mcp/) —— 接入 Claude Code、Claude Desktop 或 Cursor（支持单步撤销）

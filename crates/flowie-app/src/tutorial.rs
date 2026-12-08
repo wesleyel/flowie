@@ -168,4 +168,27 @@ mod tests {
         assert_eq!(super::render("Press {{key:jump}}.", &cfg, ""), "Press F9.");
         assert_eq!(super::render("{{collapsed}} stays", &cfg, ""), "{{collapsed}} stays");
     }
+
+    #[test]
+    fn rendered_and_inserted_tutorials_preserve_template_date_variables() {
+        let cfg = AppConfig::default();
+        for (code, md) in TUTORIALS {
+            let rendered = super::render(md, &cfg, "claude mcp add flowie -- flowie mcp");
+            let mut ws = flowie_doc::Workspace::new(flowie_core::Tree::new());
+            let root = flowie_doc::tutorial::insert(&mut ws, 0, &rendered, |name| (name == "icon").then(|| "icon.png".to_string()));
+            let mut all = vec![root];
+            all.extend(ws.tree.descendants(root));
+            let combined: String = all.iter().map(|&id| ws.tree.node(id).text.as_str()).collect::<Vec<_>>().join("\n");
+
+            for var in ["{{date}}", "{{time}}", "{{datetime}}", "{{tomorrow}}", "{{weekday}}"] {
+                assert!(combined.contains(var), "{code}: tutorial lost template variable {var}");
+            }
+            for directive in ["{{collapsed}}", "{{text}}", "{{code}}", "{{star}}", "{{#", "{{mirror ", "{{image ", "(flowie:@"] {
+                assert!(!combined.contains(directive), "{code}: tutorial left directive {directive} unstripped");
+            }
+            assert!(ws.tree.is_starred(root), "{code}: tutorial root should be starred");
+            assert!(all.iter().any(|&id| ws.tree.node(id).mirror != flowie_core::ROOT), "{code}: expected mirror bullet");
+            assert!(all.iter().any(|&id| ws.tree.node(id).kind == flowie_core::BlockKind::Image), "{code}: expected image bullet");
+        }
+    }
 }

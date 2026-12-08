@@ -42,32 +42,52 @@ pub fn insert(ws: &mut Workspace, index: usize, text: &str, mut image: impl FnMu
     for &id in &all {
         let mut node = ws.tree.node(id).clone();
         let mut text = node.text.clone();
-        while let Some(start) = text.rfind("{{") {
-            let Some(len) = text[start..].find("}}") else { break };
-            let directive = text[start + 2..start + len].trim().to_string();
-            text.replace_range(start..start + len + 2, "");
-            match directive.as_str() {
-                "collapsed" => node.collapsed = true,
-                "text" => node.kind = BlockKind::Paragraph,
-                "code" => node.kind = BlockKind::Code,
+        let mut search_end = text.len();
+        while let Some(start) = text[..search_end].rfind("{{") {
+            let end_limit = search_end;
+            search_end = start;
+            let Some(len) = text[start..end_limit].find("}}") else { continue };
+            let directive = text[start + 2..start + len].trim();
+            let recognized = match directive {
+                "collapsed" => {
+                    node.collapsed = true;
+                    true
+                }
+                "text" => {
+                    node.kind = BlockKind::Paragraph;
+                    true
+                }
+                "code" => {
+                    node.kind = BlockKind::Code;
+                    true
+                }
                 "star" => {
                     if node.star.is_empty() {
                         let last = ws.tree.starred().last().map(|s| ws.tree.node(s).star.clone());
                         node.star = flowie_core::rank::between(last.as_deref(), None);
                     }
+                    true
                 }
                 d => {
-                    if let Some(name) = d.strip_prefix('#') {
+                    if let Some(name) = d.strip_prefix('#').map(str::trim).filter(|n| !n.is_empty()) {
                         names.insert(name.to_string(), id);
-                    } else if let Some(name) = d.strip_prefix("mirror ") {
-                        mirrors.push((id, name.trim().to_string()));
-                    } else if let Some(name) = d.strip_prefix("image ") {
-                        if let Some(stored) = image(name.trim()) {
+                        true
+                    } else if let Some(name) = d.strip_prefix("mirror ").map(str::trim).filter(|n| !n.is_empty()) {
+                        mirrors.push((id, name.to_string()));
+                        true
+                    } else if let Some(name) = d.strip_prefix("image ").map(str::trim).filter(|n| !n.is_empty()) {
+                        if let Some(stored) = image(name) {
                             node.kind = BlockKind::Image;
                             node.image = stored;
                         }
+                        true
+                    } else {
+                        false
                     }
                 }
+            };
+            if recognized {
+                text.replace_range(start..start + len + 2, "");
             }
         }
         node.text = text.trim_end().to_string();
@@ -111,4 +131,56 @@ pub fn untouched(ws: &Workspace, root: NodeId) -> bool {
 /// [`untouched`]) and nothing is in the Trash: one a first sync may leave out.
 pub fn untouched_alone(ws: &Workspace, root: NodeId) -> bool {
     ws.tree.children(ROOT) == [root] && ws.tree.trashed().is_empty() && untouched(ws, root)
+}
+
+#[cfg(test)]
+mod tests {
+    use flowie_core::{BlockKind, Tree};
+
+    use super::*;
+
+    #[test]
+    fn insert_applies_known_directives_and_preserves_unknown_tokens() {
+        let md = "\
+- Tutorial {{#root}} {{star}}
+  - Templates support `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, `{{weekday}}` {{collapsed}} {{#tpl}}
+    - {{query is:todo}}
+  - Malformed {{#}} {{mirror }} {{image }} {{unclosed stay intact
+  - Paragraph {{text}}
+  - fn main() {} {{code}}
+  - Link [home](flowie:@root)
+  - {{mirror tpl}}
+  - Stored icon {{image icon}}
+  - Missing icon {{image missing}}
+";
+        let mut ws = Workspace::new(Tree::new());
+        let root = insert(&mut ws, 0, md, |name| (name == "icon").then(|| "icon.png".to_string()));
+
+        assert_eq!(ws.tree.node(root).text, "Tutorial");
+        assert!(ws.tree.is_starred(root));
+
+        let kids = ws.tree.children(root).to_vec();
+        assert_eq!(kids.len(), 8);
+
+        let tpl = ws.tree.node(kids[0]);
+        assert!(tpl.collapsed);
+        assert_eq!(tpl.text, "Templates support `{{date}}`, `{{time}}`, `{{datetime}}`, `{{tomorrow}}`, `{{weekday}}`");
+
+        let query_id = ws.tree.children(kids[0])[0];
+        assert_eq!(ws.tree.node(query_id).text, "{{query is:todo}}");
+
+        assert_eq!(ws.tree.node(kids[1]).text, "Malformed {{#}} {{mirror }} {{image }} {{unclosed stay intact");
+        assert_eq!((ws.tree.node(kids[2]).text.as_str(), ws.tree.node(kids[2]).kind), ("Paragraph", BlockKind::Paragraph));
+        assert_eq!((ws.tree.node(kids[3]).text.as_str(), ws.tree.node(kids[3]).kind), ("fn main() {}", BlockKind::Code));
+        assert_eq!(ws.tree.node(kids[4]).text, format!("Link [home](flowie:{root})"));
+        assert_eq!(ws.tree.node(kids[5]).mirror, kids[0]);
+        assert_eq!(
+            (ws.tree.node(kids[6]).text.as_str(), ws.tree.node(kids[6]).kind, ws.tree.node(kids[6]).image.as_str()),
+            ("Stored icon", BlockKind::Image, "icon.png")
+        );
+        assert_eq!(
+            (ws.tree.node(kids[7]).text.as_str(), ws.tree.node(kids[7]).kind, ws.tree.node(kids[7]).image.as_str()),
+            ("Missing icon", BlockKind::Bullet, "")
+        );
+    }
 }

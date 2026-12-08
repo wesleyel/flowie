@@ -122,7 +122,7 @@ impl Tree {
     /// next to: the split row for a sibling, the old first child for a child.
     pub fn split(&mut self, id: NodeId, at: usize) -> (NodeId, usize) {
         let text = self.node(id).text.clone();
-        let kind = self.node(id).kind;
+        let kind = self.kind(id);
         let at = at.min(text.len());
         if text.is_empty() && kind.is_list() {
             self.set_kind(id, BlockKind::Bullet);
@@ -134,7 +134,7 @@ impl Tree {
             return (id, 0);
         }
         if at == text.len() && self.has_children(id) && !self.node(id).collapsed {
-            let first = self.node(self.children(id)[0]).kind;
+            let first = self.kind(self.children(id)[0]);
             let child = self.create_at(id, 0, "");
             self.set_kind(child, first.list_kind());
             return (child, 0);

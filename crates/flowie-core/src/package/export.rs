@@ -79,17 +79,18 @@ impl Package {
                 _ => node,
             };
             let copy = source.is_some() && keep_mirror.is_none();
+            let kind = tree.kind(id);
             nodes.push(PackageNode {
                 id: out_id,
                 parent,
                 text: fix_links(&shown.text),
                 note: fix_links(&shown.note),
-                kind: node.kind,
+                kind,
                 completed: shown.completed,
                 collapsed: node.collapsed,
                 created: node.created,
                 modified: shown.modified,
-                image: (node.kind == BlockKind::Image && keep_mirror.is_none() && !shown.image.is_empty()).then(|| shown.image.clone()),
+                image: (kind == BlockKind::Image && keep_mirror.is_none() && !shown.image.is_empty()).then(|| shown.image.clone()),
                 mirror_of: keep_mirror,
                 was_mirror: copy,
             });

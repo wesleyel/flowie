@@ -1580,3 +1580,32 @@ fn rfind_link_trigger_handles_ascii_chinese_and_closing_pairs() {
     assert_eq!(markup::link_trigger_close_bytes("]]"), 2);
     assert_eq!(markup::link_trigger_close_bytes("】】】"), 6);
 }
+
+#[test]
+fn mirror_kind_follows_source_across_queries_io_and_package_export() {
+    let mut t = Tree::new();
+    let src = t.create_at(ROOT, 0, "{{query is:todo}}");
+    let mirror = t.create_mirror(src, ROOT, 1).unwrap();
+    assert!(t.is_inline_query(src));
+    assert!(t.is_inline_query(mirror));
+
+    // Changing the source to Code updates mirror behavior everywhere without rewriting the mirror row.
+    t.set_kind(src, BlockKind::Code);
+    assert!(!t.is_inline_query(src));
+    assert!(!t.is_inline_query(mirror));
+    assert_eq!(t.to_items(&[mirror])[0].kind, BlockKind::Code);
+    assert_eq!(t.to_opml_items(&[mirror])[0].kind, BlockKind::Code);
+
+    // Changing the kind via the mirror writes through to the source.
+    t.set_kind(mirror, BlockKind::Todo);
+    assert_eq!(t.kind(src), BlockKind::Todo);
+    assert_eq!(t.kind(mirror), BlockKind::Todo);
+    assert!(t.is_inline_query(mirror));
+
+    #[cfg(feature = "store")]
+    {
+        use crate::package::{ExportMeta, ExportOptions, Package};
+        let pkg = Package::export(&t, &[mirror], ExportOptions::default(), ExportMeta::default(), None);
+        assert_eq!(pkg.outline.nodes[0].kind, BlockKind::Todo);
+    }
+}

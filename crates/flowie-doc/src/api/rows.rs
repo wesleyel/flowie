@@ -45,10 +45,10 @@ fn numbered_ordinal(tree: &Tree, id: NodeId, hide_completed: bool) -> u32 {
     let ix = sibs.iter().position(|&x| x == real).unwrap_or(0);
     let mut n = 1u32;
     for &prev in sibs[..ix].iter().rev() {
-        if hide_completed && tree.node(tree.source(prev)).completed {
+        if hide_completed && tree.content(prev).completed {
             continue;
         }
-        if tree.node(prev).kind == BlockKind::Numbered {
+        if tree.kind(prev) == BlockKind::Numbered {
             n += 1;
         } else {
             break;
@@ -60,9 +60,9 @@ fn numbered_ordinal(tree: &Tree, id: NodeId, hide_completed: bool) -> u32 {
 pub(super) fn row_view(ws: &Workspace, id: NodeId, depth: u16, hide_completed: bool) -> Option<RowView> {
     let tree = &ws.tree;
     let node = tree.get(id)?;
-    let source = tree.node(tree.source(id));
-    // As the desktop's `row_image`: the row's own kind, its source's file.
-    let image = (node.kind == BlockKind::Image && !source.image.is_empty()).then(|| {
+    let source = tree.content(id);
+    let kind = source.kind;
+    let image = (kind == BlockKind::Image && !source.image.is_empty()).then(|| {
         let blob = ws.blobs.get(&source.image);
         ImageView {
             path: ws.image_dir.as_ref().and_then(|dir| dir.path(&source.image)).map(|p| p.to_string_lossy().into_owned()),
@@ -75,12 +75,12 @@ pub(super) fn row_view(ws: &Workspace, id: NodeId, depth: u16, hide_completed: b
         depth,
         text: source.text.clone(),
         note: source.note.clone(),
-        kind: kind_name(node.kind),
+        kind: kind_name(kind),
         completed: source.completed,
         collapsed: node.collapsed,
         has_children: tree.has_children(source.id),
         is_mirror: node.mirror != ROOT,
-        number: if node.kind == BlockKind::Numbered { numbered_ordinal(tree, id, hide_completed) } else { 0 },
+        number: if kind == BlockKind::Numbered { numbered_ordinal(tree, id, hide_completed) } else { 0 },
         image,
     })
 }

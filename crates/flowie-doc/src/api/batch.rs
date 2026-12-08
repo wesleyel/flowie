@@ -277,14 +277,14 @@ impl Outline {
         let roots = self.block_roots_nodes(ids, None)?;
         let mut seen = HashSet::new();
         let targets: Vec<NodeId> =
-            roots.into_iter().map(|id| self.ws.tree.resolve(id)).filter(|&real| real != ROOT && seen.insert(real)).collect();
+            roots.into_iter().map(|id| self.ws.tree.source(id)).filter(|&src| src != ROOT && seen.insert(src)).collect();
         if targets.is_empty() {
             return Ok(EditOutcome::default());
         }
         Ok(self.tracked(false, |ws| {
             let mut changed = false;
             for id in targets {
-                if ws.tree.node(id).kind != kind {
+                if ws.tree.kind(id) != kind {
                     ws.tree.set_kind(id, kind);
                     changed = true;
                 }

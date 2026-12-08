@@ -256,7 +256,7 @@ impl Outline {
             return Err(Error::Storage { message: format!("unknown block kind {kind:?}") });
         };
         self.edit_row(id, |ws, id| {
-            if ws.tree.node(id).kind != kind {
+            if ws.tree.kind(id) != kind {
                 ws.tree.set_kind(id, kind);
                 ws.commit_with_imports(None, None, None);
             }

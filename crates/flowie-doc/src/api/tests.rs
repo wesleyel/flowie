@@ -1215,3 +1215,30 @@ fn text_and_package_import_export_and_three_way_update() {
     let reverted_texts: Vec<String> = receiver.page(Some(&shared)).unwrap().into_iter().map(|r| r.text).collect();
     assert_eq!(reverted_texts, ["Done item", "Open item (receiver)"]);
 }
+
+#[test]
+fn mirror_kind_stays_synced_with_source_in_rows_numbered_lists_and_batch_set_kind() {
+    let mut outline = Outline::in_memory();
+    let src = add(&mut outline, None, 0, "Shared item");
+    let mirror = outline.mirror_to(std::slice::from_ref(&src), None).unwrap().focus.unwrap().id;
+    let next = add(&mut outline, None, 2, "After mirror");
+
+    // Changing source kind to numbered updates the mirror row AND subsequent numbered ordinals.
+    outline.set_kind(&src, "numbered").unwrap();
+    outline.set_kind(&next, "numbered").unwrap();
+    let page = outline.page(None).unwrap();
+    assert_eq!(
+        page.iter().map(|r| (r.kind.as_str(), r.number, r.is_mirror)).collect::<Vec<_>>(),
+        [("numbered", 1, false), ("numbered", 2, true), ("numbered", 3, false)]
+    );
+
+    // Updating kind via `set_kind_many` targeting the mirror updates the source and mirror together.
+    outline.set_kind_many(std::slice::from_ref(&mirror), "todo").unwrap();
+    let page = outline.page(None).unwrap();
+    assert_eq!(page.iter().map(|r| (r.kind.as_str(), r.number)).collect::<Vec<_>>(), [("todo", 0), ("todo", 0), ("numbered", 1)]);
+
+    // Updating back via `set_kind` on the mirror also writes through to the source.
+    outline.set_kind(&mirror, "bullet").unwrap();
+    let rows = outline.rows(&[src, mirror], None).unwrap();
+    assert_eq!(rows.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["bullet", "bullet"]);
+}

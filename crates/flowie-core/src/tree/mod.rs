@@ -436,14 +436,14 @@ impl Tree {
     /// Whether `id` (including mirrors or virtual rows) is an active inline query row.
     #[inline]
     pub fn is_inline_query(&self, id: NodeId) -> bool {
-        if self.index.inline_queries.is_empty() {
+        if self.index.inline_queries.is_empty() || !self.contains(id) {
             return false;
         }
-        let Some(node) = self.get(id) else { return false };
-        if node.kind == BlockKind::Code {
+        let src = self.source(id);
+        if self.node(src).kind == BlockKind::Code {
             return false;
         }
-        self.index.inline_queries.contains(&self.source(id))
+        self.index.inline_queries.contains(&src)
     }
 
     /// Re-index after `before` became `after` (skips the parse when the

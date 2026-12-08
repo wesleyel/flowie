@@ -73,7 +73,7 @@ impl Tree {
             text: s.text.clone(),
             note: s.note.clone(),
             completed: s.completed,
-            kind: n.kind,
+            kind: s.kind,
             collapsed: n.collapsed,
             children,
             image: s.image.clone(),
@@ -84,14 +84,14 @@ impl Tree {
     pub fn to_opml_items(&self, ids: &[NodeId]) -> Vec<Item> {
         fn build(tree: &Tree, id: NodeId) -> Item {
             let node = tree.node(id);
-            let shown = tree.node(tree.source(id));
+            let shown = tree.content(id);
             Item {
                 id: Some(node.id),
                 mirror_of: (node.mirror != ROOT).then_some(node.mirror),
                 text: shown.text.clone(),
                 note: shown.note.clone(),
                 completed: shown.completed,
-                kind: node.kind,
+                kind: shown.kind,
                 collapsed: node.collapsed,
                 children: tree.children(id).iter().map(|&child| build(tree, child)).collect(),
                 image: String::new(),

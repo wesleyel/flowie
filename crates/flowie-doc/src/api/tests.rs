@@ -1242,3 +1242,42 @@ fn mirror_kind_stays_synced_with_source_in_rows_numbered_lists_and_batch_set_kin
     let rows = outline.rows(&[src, mirror], None).unwrap();
     assert_eq!(rows.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["bullet", "bullet"]);
 }
+
+#[test]
+fn set_text_syncs_unaliased_backlink_labels_preserves_custom_aliases_and_undoes_together() {
+    let mut outline = Outline::in_memory();
+    let target = add(&mut outline, None, 0, "Alpha: original definition");
+    let stem_ref = add(&mut outline, None, 1, &format!("See [Alpha](flowie:{target}) here"));
+    let full_ref = add(&mut outline, None, 2, &format!("Full [Alpha: original definition](flowie:{target})"));
+    let custom_ref = add(&mut outline, None, 3, &format!("Custom [my alias](flowie:{target})"));
+    outline.set_note(&custom_ref, &format!("Note [Alpha](flowie:{target}) and [keep me](flowie:{target})")).unwrap();
+
+    // Typing incremental edits in `target` updates unaliased stem/full links in text and note,
+    // keeps custom aliases untouched, and reports updated referrers in `changed_ids`.
+    outline.set_text(&target, "Bet: updated definition").unwrap();
+    let out = outline.set_text(&target, "Beta: updated definition").unwrap();
+    assert!(out.changed_ids.contains(&stem_ref));
+    assert!(out.changed_ids.contains(&full_ref));
+    assert!(out.changed_ids.contains(&custom_ref));
+
+    assert_eq!(outline.rows(std::slice::from_ref(&stem_ref), None).unwrap()[0].text, format!("See [Beta](flowie:{target}) here"));
+    assert_eq!(
+        outline.rows(std::slice::from_ref(&full_ref), None).unwrap()[0].text,
+        format!("Full [Beta: updated definition](flowie:{target})")
+    );
+    let custom_row = &outline.rows(std::slice::from_ref(&custom_ref), None).unwrap()[0];
+    assert_eq!(custom_row.text, format!("Custom [my alias](flowie:{target})"));
+    assert_eq!(custom_row.note, format!("Note [Beta](flowie:{target}) and [keep me](flowie:{target})"));
+
+    // One undo reverts both the renamed target and all synced backlinks together.
+    outline.undo();
+    assert_eq!(outline.rows(std::slice::from_ref(&target), None).unwrap()[0].text, "Alpha: original definition");
+    assert_eq!(outline.rows(std::slice::from_ref(&stem_ref), None).unwrap()[0].text, format!("See [Alpha](flowie:{target}) here"));
+    assert_eq!(
+        outline.rows(std::slice::from_ref(&full_ref), None).unwrap()[0].text,
+        format!("Full [Alpha: original definition](flowie:{target})")
+    );
+    let custom_after_undo = &outline.rows(std::slice::from_ref(&custom_ref), None).unwrap()[0];
+    assert_eq!(custom_after_undo.text, format!("Custom [my alias](flowie:{target})"));
+    assert_eq!(custom_after_undo.note, format!("Note [Alpha](flowie:{target}) and [keep me](flowie:{target})"));
+}

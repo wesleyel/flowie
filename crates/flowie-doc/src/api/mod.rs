@@ -226,7 +226,10 @@ impl Outline {
     pub fn set_text(&mut self, id: &str, text: &str) -> Result<EditOutcome, Error> {
         let text = normalize_newlines(text);
         self.edit_text(id, |ws, id| {
+            let (old_stem, old_full) = markup::default_link_labels_for_text(&ws.tree.content(id).text);
             ws.tree.set_text(id, &text);
+            let (new_stem, new_full) = markup::default_link_labels_for_text(&text);
+            ws.tree.sync_default_link_labels(id, &old_stem, &old_full, &new_stem, &new_full);
             ws.commit_typing(id, None, None);
             None
         })

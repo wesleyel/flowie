@@ -1337,6 +1337,87 @@ fn format_commands_wrap_unwrap_and_insert_links() {
 }
 
 #[test]
+fn parse_markup_nests_triple_asterisk_bold_and_italic_spans() {
+    // Bold opened before italic: closing `***` closes italic (`*`) before bold (`**`).
+    let m1 = markup::parse_markup("***bold***");
+    assert_eq!(
+        m1.spans.iter().map(|sp| (sp.range.clone(), sp.open.clone(), sp.close.clone())).collect::<Vec<_>>(),
+        vec![(2..8, 2..3, Some(7..8)), (0..10, 0..2, Some(8..10))]
+    );
+    let body = m1.runs.iter().find(|r| r.kind == Kind::Text).unwrap();
+    assert_eq!((&"***bold***"[body.range.clone()], body.bold, body.italic), ("bold", true, true));
+
+    let s2 = "**hello *world***";
+    let m2 = markup::parse_markup(s2);
+    assert_eq!(
+        m2.spans.iter().map(|sp| (sp.range.clone(), sp.open.clone(), sp.close.clone())).collect::<Vec<_>>(),
+        vec![(8..15, 8..9, Some(14..15)), (0..17, 0..2, Some(15..17))]
+    );
+    assert!(m2.runs.iter().any(|r| r.kind == Kind::Text && &s2[r.range.clone()] == "world" && r.bold && r.italic));
+
+    // Italic opened before bold: closing `***` still closes bold (`**`) before italic (`*`).
+    let s3 = "*hello **world***";
+    let m3 = markup::parse_markup(s3);
+    assert_eq!(
+        m3.spans.iter().map(|sp| (sp.range.clone(), sp.open.clone(), sp.close.clone())).collect::<Vec<_>>(),
+        vec![(7..16, 7..9, Some(14..16)), (0..17, 0..1, Some(16..17))]
+    );
+}
+
+#[test]
+fn toggle_wrap_handles_nested_stars_repeated_delimiters_and_code_or_math_guards() {
+    let wrap = |s: &str, sel: std::ops::Range<usize>, mark: &str| {
+        let e = markup::toggle_wrap(s, sel, mark, mark);
+        (e.apply(s), e.sel)
+    };
+    let noop = |s: &str, sel: std::ops::Range<usize>, mark: &str| {
+        let e = markup::toggle_wrap(s, sel.clone(), mark, mark);
+        assert!(e.range.is_empty() && e.insert.is_empty(), "{s:?} {sel:?} {mark:?} -> {e:?}");
+        assert_eq!(e.sel, sel);
+        assert_eq!(e.apply(s), s);
+    };
+
+    // Bold + italic nesting & round-trip unwrapping.
+    assert_eq!(wrap("**bold**", 2..6, "*"), ("***bold***".to_string(), 3..7));
+    assert_eq!(wrap("***bold***", 3..7, "*"), ("**bold**".to_string(), 2..6));
+    assert_eq!(wrap("***bold***", 3..7, "**"), ("*bold*".to_string(), 1..5));
+    assert_eq!(wrap("*bold*", 1..5, "**"), ("***bold***".to_string(), 3..7));
+    assert_eq!(wrap("*bold*", 1..5, "*"), ("bold".to_string(), 0..4));
+    assert_eq!(wrap("**hello *world***", 9..14, "*"), ("**hello world**".to_string(), 8..13));
+    assert_eq!(wrap("**hello world**", 8..13, "*"), ("**hello *world***".to_string(), 9..14));
+    assert_eq!(wrap("*hello **world***", 9..14, "**"), ("*hello world*".to_string(), 7..12));
+
+    // Exact run matching for repeated delimiters (`~~`, `==`, `` ` ``, `$`, `$$`).
+    assert_eq!(wrap("~~del~~", 2..5, "~~"), ("del".to_string(), 0..3));
+    assert_eq!(wrap("~~~del~~~", 3..6, "~~"), ("~~~~~del~~~~~".to_string(), 5..8));
+    assert_eq!(wrap("==hi==", 2..4, "=="), ("hi".to_string(), 0..2));
+    assert_eq!(wrap("====hi====", 4..6, "=="), ("======hi======".to_string(), 6..8));
+
+    // Code spans reject other formats and partial/caret edits, allowing only exact code unwrap.
+    noop("a `code` b", 3..7, "**");
+    noop("a `code` b", 3..7, "*");
+    noop("a `code` b", 3..7, "$");
+    noop("a `code` b", 4..6, "`");
+    noop("a `code` b", 5..5, "**");
+    assert_eq!(wrap("a `code` b", 3..7, "`"), ("a code b".to_string(), 2..6));
+    // Wrapping the whole code span including backticks is allowed.
+    assert_eq!(wrap("a `code` b", 2..8, "**"), ("a **`code`** b".to_string(), 4..10));
+
+    // Math spans reject mismatched or nested formats, allowing only exact delimiter unwrap.
+    noop("a $$x^2$$ b", 4..7, "$");
+    noop("a $$x^2$$ b", 4..7, "**");
+    noop("a $$x^2$$ b", 5..6, "$$");
+    noop("a $$x^2$$ b", 3..8, "$");
+    assert_eq!(wrap("a $$x^2$$ b", 4..7, "$$"), ("a x^2 b".to_string(), 2..5));
+
+    noop("a $x^2$ b", 3..6, "$$");
+    noop("a $x^2$ b", 3..6, "**");
+    noop("a $x^2$ b", 4..5, "$");
+    noop("a $x^2$ b", 4..4, "*");
+    assert_eq!(wrap("a $x^2$ b", 3..6, "$"), ("a x^2 b".to_string(), 2..5));
+}
+
+#[test]
 fn plain_text_range_strips_enclosing_markers_even_on_partial_selections() {
     let id = NodeId::random();
     let full = format!("a **bold** {{red}}colored{{/}} [docs](https://example.com) [page](flowie:{id}) \\* `code` end");

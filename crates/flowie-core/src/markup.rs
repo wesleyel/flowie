@@ -172,12 +172,62 @@ impl TextEdit {
     }
 }
 
+fn count_surrounding_byte(s: &str, sel: &Range<usize>, ch: u8) -> (usize, usize) {
+    let left = s.as_bytes()[..sel.start].iter().rev().take_while(|&&b| b == ch).count();
+    let right = s.as_bytes()[sel.end..].iter().take_while(|&&b| b == ch).count();
+    (left, right)
+}
+
+fn repeated_byte(s: &str) -> Option<u8> {
+    let bytes = s.as_bytes();
+    let &first = bytes.first()?;
+    bytes.iter().all(|&b| b == first).then_some(first)
+}
+
 /// Bold, italic, code, …: wrap the selection `sel` of `s` in `open`/`close`, the text staying
 /// selected, or put the pair around the caret, the caret between them. A selection already
 /// wrapped in the pair is unwrapped instead.
 pub fn toggle_wrap(s: &str, sel: Range<usize>, open: &str, close: &str) -> TextEdit {
+    if s.contains('`') || s.contains('$') {
+        for span in parse_markup(s).spans {
+            if sel.start > span.range.start && sel.end < span.range.end {
+                let allow_unwrap = match &span.kind {
+                    SpanKind::Code => {
+                        let content = span.open.end..span.close.as_ref().map_or(span.range.end, |c| c.start);
+                        open == "`" && close == "`" && sel == content
+                    }
+                    SpanKind::Math { source, display } => {
+                        let delim = if *display { "$$" } else { "$" };
+                        open == delim && close == delim && sel == *source
+                    }
+                    _ => continue,
+                };
+                if !allow_unwrap {
+                    return TextEdit { range: sel.start..sel.start, insert: String::new(), sel };
+                }
+            }
+        }
+    }
     let inner = &s[sel.clone()];
-    if !inner.is_empty() && sel.start >= open.len() && s[..sel.start].ends_with(open) && s[sel.end..].starts_with(close) {
+    let should_unwrap = if inner.is_empty() {
+        false
+    } else if open == "*" && close == "*" {
+        let (left, right) = count_surrounding_byte(s, &sel, b'*');
+        left % 2 == 1 && right % 2 == 1
+    } else if open == "**" && close == "**" {
+        let (left, right) = count_surrounding_byte(s, &sel, b'*');
+        left >= 2 && right >= 2
+    } else if open == close {
+        if let Some(ch) = repeated_byte(open) {
+            let (left, right) = count_surrounding_byte(s, &sel, ch);
+            left == open.len() && right == close.len()
+        } else {
+            sel.start >= open.len() && s[..sel.start].ends_with(open) && s[sel.end..].starts_with(close)
+        }
+    } else {
+        sel.start >= open.len() && s[..sel.start].ends_with(open) && s[sel.end..].starts_with(close)
+    };
+    if should_unwrap {
         let outer = sel.start - open.len()..sel.end + close.len();
         let start = outer.start;
         return TextEdit { range: outer, insert: inner.to_string(), sel: start..start + inner.len() };
@@ -518,6 +568,18 @@ pub fn parse_markup(s: &str) -> Markup {
                 i += len;
                 continue;
             }
+        }
+        if p.bold
+            && p.italic
+            && rest.starts_with("***")
+            && p.opened[Toggle::Italic as usize]
+                .as_ref()
+                .zip(p.opened[Toggle::Bold as usize].as_ref())
+                .is_some_and(|(it, bd)| it.start > bd.start)
+        {
+            p.emit_toggle(i, 1, Toggle::Italic);
+            i += 1;
+            continue;
         }
         if rest.starts_with("**") && (p.bold || rest[2..].contains("**")) {
             p.emit_toggle(i, 2, Toggle::Bold);

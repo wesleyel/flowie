@@ -828,7 +828,9 @@
     "abbr_placeholder": "缩写（如 daily）",
     "save": "保存",
     "cancel": "取消",
-    "hint": "回车跳转源节点 · 编辑可设置显示名与 /缩写"
+    "hint": "回车跳转源节点 · 编辑可设置显示名与 /缩写",
+    "abbr_conflict": "“/{abbr}”已被「{name}」使用",
+    "abbr_duplicate": "重复"
   },
   "quick_capture": {
     "title": "快捷录入",

@@ -1,7 +1,9 @@
 //! Dedicated modal for viewing, filtering, jumping to, renaming, setting `/` abbreviations on,
 //! and removing saved outline templates.
 
-use flowie_core::{markup, NodeId};
+use std::collections::{HashMap, HashSet};
+
+use flowie_core::{markup, template::sanitize_template_abbr, NodeId};
 use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton, Render, ScrollHandle, Window};
 
 use crate::commands::icons;
@@ -16,6 +18,7 @@ use crate::ui::theme::ActiveTheme;
 
 const ROW_H: f32 = 46.;
 const EDIT_ROW_H: f32 = 96.;
+const EDIT_ROW_CONFLICT_EXTRA_H: f32 = 22.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TemplatesEvent {
@@ -174,10 +177,17 @@ impl TemplatesModal {
             TextFieldEvent::Changed(_) | TextFieldEvent::Blurred => {}
         });
 
-        let sub_abbr = cx.subscribe(&abbr_field, |this, _, event: &TextFieldEvent, cx| match event {
+        let sub_abbr = cx.subscribe(&abbr_field, |this, field, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submitted(_) => this.save_inline_edit(cx),
             TextFieldEvent::Escape => this.cancel_inline_edit(cx),
-            TextFieldEvent::Changed(_) | TextFieldEvent::Blurred => {}
+            TextFieldEvent::Changed(raw) => {
+                let cleaned = sanitize_template_abbr(raw);
+                if cleaned != *raw {
+                    field.update(cx, |f, cx| f.set_text(cleaned, false, cx));
+                }
+                cx.notify();
+            }
+            TextFieldEvent::Blurred => {}
         });
 
         let sub_sess = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| match event {
@@ -334,6 +344,39 @@ impl TemplatesModal {
         }
     }
 
+    /// Returns `(cleaned_abbr, other_display_title)` if another active template already uses `raw_abbr`
+    /// (matched case-insensitively after normalization).
+    pub fn abbr_conflict(&self, target_id: NodeId, raw_abbr: &str, cx: &App) -> Option<(String, String)> {
+        let cleaned = sanitize_template_abbr(raw_abbr);
+        if cleaned.is_empty() {
+            return None;
+        }
+        let needle = cleaned.to_lowercase();
+        let s = self.session.read(cx);
+        s.active_template_entries().into_iter().find_map(|entry| {
+            if entry.id == target_id || entry.abbr.is_empty() {
+                return None;
+            }
+            if entry.abbr.to_lowercase() == needle {
+                let other_name = if entry.name.is_empty() { s.node_label(entry.id) } else { entry.name };
+                Some((cleaned.clone(), other_name))
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn duplicate_abbrs(&self, cx: &App) -> HashSet<String> {
+        let s = self.session.read(cx);
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for entry in s.active_template_entries() {
+            if !entry.abbr.is_empty() {
+                *counts.entry(entry.abbr.to_lowercase()).or_insert(0) += 1;
+            }
+        }
+        counts.into_iter().filter_map(|(k, c)| (c > 1).then_some(k)).collect()
+    }
+
     pub fn remove_template(&mut self, id: NodeId, cx: &mut Context<Self>) {
         if self.editing_id == Some(id) {
             self.editing_id = None;
@@ -355,6 +398,7 @@ impl Render for TemplatesModal {
         let top = px((vh * 0.13).clamp(36., 110.));
         let max_height = px((vh - f32::from(top) - 36.).clamp(240., 560.));
 
+        let duplicate_abbrs = self.duplicate_abbrs(cx);
         let mut list_h = 0.0_f32;
         let rows: Vec<gpui::AnyElement> = if self.items.is_empty() {
             list_h = ROW_H;
@@ -375,7 +419,10 @@ impl Render for TemplatesModal {
                     let on = ix == self.selected;
                     let is_editing = self.editing_id == Some(id);
                     if is_editing {
-                        list_h += EDIT_ROW_H;
+                        let conflict = self.abbr_conflict(id, self.abbr_field.read(cx).text(), cx);
+                        list_h += EDIT_ROW_H + if conflict.is_some() { EDIT_ROW_CONFLICT_EXTRA_H } else { 0. };
+                        let border_color =
+                            if conflict.is_some() { theme.colors.danger.opacity(0.6) } else { theme.colors.accent.opacity(0.45) };
                         let qf_save = self.query_field.clone();
                         let qf_cancel = self.query_field.clone();
                         return v_flex()
@@ -386,7 +433,7 @@ impl Render for TemplatesModal {
                             .rounded(theme.radius.md)
                             .bg(theme.colors.input_bg)
                             .border_1()
-                            .border_color(theme.colors.accent.opacity(0.45))
+                            .border_color(border_color)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 h_flex().gap_2().items_center().child(VisualIconSlot::new(icons::TEMPLATE).size(MD)).child(
@@ -426,6 +473,15 @@ impl Render for TemplatesModal {
                                         },
                                     ))),
                             )
+                            .when_some(conflict, |d, (abbr, other_name)| {
+                                d.child(
+                                    div()
+                                        .text_size(theme.font_size.xs)
+                                        .text_color(theme.colors.danger)
+                                        .truncate_line()
+                                        .child(t!("templates.abbr_conflict", abbr = abbr, name = other_name)),
+                                )
+                            })
                             .into_any_element();
                     }
 
@@ -433,17 +489,26 @@ impl Render for TemplatesModal {
                     let title = item.display_title().to_string();
                     let subtitle =
                         if item.custom_name.is_empty() { item.path.clone() } else { format!("{} · {}", item.node_label, item.path) };
+                    let is_dup_abbr = !item.abbr.is_empty() && duplicate_abbrs.contains(&item.abbr.to_lowercase());
                     let abbr_badge = (!item.abbr.is_empty()).then(|| {
                         div()
                             .flex_none()
                             .px(px(6.))
                             .py(px(1.))
                             .rounded(theme.radius.sm)
-                            .bg(theme.colors.code_bg)
+                            .bg(if is_dup_abbr { theme.colors.danger.opacity(0.12) } else { theme.colors.code_bg })
+                            .when(is_dup_abbr, |d| d.border_1().border_color(theme.colors.danger.opacity(0.5)))
                             .font_family(theme.fonts.mono)
                             .text_size(theme.font_size.xs)
-                            .text_color(theme.colors.accent)
+                            .text_color(if is_dup_abbr { theme.colors.danger } else { theme.colors.accent })
                             .child(format!("/{}", item.abbr))
+                    });
+                    let dup_label = is_dup_abbr.then(|| {
+                        div()
+                            .flex_none()
+                            .text_size(theme.font_size.xs)
+                            .text_color(theme.colors.danger)
+                            .child(t!("templates.abbr_duplicate"))
                     });
 
                     h_flex()
@@ -478,7 +543,8 @@ impl Render for TemplatesModal {
                                                 .text_color(theme.colors.text)
                                                 .child(title),
                                         )
-                                        .children(abbr_badge),
+                                        .children(abbr_badge)
+                                        .children(dup_label),
                                 )
                                 .child(
                                     div()
@@ -646,6 +712,42 @@ mod tests {
         session.read_with(cx, |s, _| {
             assert!(!s.is_template(daily_tpl));
             assert!(s.ws.tree.contains(daily_tpl));
+        });
+    }
+
+    #[gpui::test]
+    fn templates_modal_strips_leading_slash_and_detects_abbr_conflicts(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
+        let mut tree = Tree::new();
+        let tpl_a = tree.create_at(ROOT, 0, "Aligned Equation");
+        let tpl_b = tree.create_at(ROOT, 1, "Daily Review");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        session.update(cx, |s, cx| {
+            s.toggle_template(tpl_a, cx);
+            s.toggle_template(tpl_b, cx);
+            s.set_template_meta(tpl_a, "Equation", "align", cx);
+        });
+
+        let (modal, cx) = cx.add_window_view(|window, cx| TemplatesModal::new(session.clone(), Some(tpl_b), window, cx));
+        cx.run_until_parked();
+
+        // Typing `/align` or `、ALIGN` strips the slash/comma immediately and detects case-insensitive conflict.
+        cx.update(|window, cx| {
+            let abbr_field = modal.read(cx).abbr_field.clone();
+            abbr_field.update(cx, |f, cx| f.replace_text_in_range(None, "/ALIGN", window, cx));
+        });
+        cx.run_until_parked();
+        modal.read_with(cx, |m, cx| {
+            assert_eq!(m.abbr_field.read(cx).text(), "ALIGN");
+            assert_eq!(m.abbr_conflict(tpl_b, m.abbr_field.read(cx).text(), cx), Some(("ALIGN".into(), "Equation".into())));
+            assert_eq!(m.abbr_conflict(tpl_a, "align", cx), None);
+        });
+
+        // Saving a duplicate abbr surfaces it in `duplicate_abbrs` for non-editing rows.
+        modal.update(cx, |m, cx| {
+            m.save_inline_edit(cx);
+            assert!(m.duplicate_abbrs(cx).contains("align"));
         });
     }
 }

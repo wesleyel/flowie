@@ -888,7 +888,9 @@
     "abbr_placeholder": "abbr (e.g. daily)",
     "save": "Save",
     "cancel": "Cancel",
-    "hint": "Enter to jump · Edit to set custom name & /abbr"
+    "hint": "Enter to jump · Edit to set custom name & /abbr",
+    "abbr_conflict": "“/{abbr}” is already used by “{name}”",
+    "abbr_duplicate": "duplicate"
   },
   "quick_capture": {
     "title": "Quick Capture",

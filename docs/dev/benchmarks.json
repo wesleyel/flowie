@@ -9,46 +9,403 @@
   },
   "releases": [
     {
+      "version": "1.2.1",
+      "tag": "v1.2.1",
+      "date": "2026-12-08",
+      "commit": "5526798",
+      "isLatest": true,
+      "summary": {
+        "en": "Dense NodeStore (-100 MB heap), O(1) page-level drag hit-testing, SIMD search with monotonic refinement, warm QuickFind corpus across structural edits, and in-place outline & chunked height splices.",
+        "zh": "稠密 NodeStore（常驻堆降 ~100 MB）、O(1) 页面级拖拽命中、SIMD 搜索与连续输入增量过滤、跨局部结构编辑复用 QuickFind 语料库，以及大纲行与分块行高原地增量拼接。"
+      },
+      "core": {
+        "parse_wiki_md": {
+          "s5": 6.6,
+          "s20": 23.2,
+          "noteS5": "26.2 MB heap",
+          "noteS20": "104.6 MB heap"
+        },
+        "parse_opml": {
+          "s5": 3.5,
+          "s20": 3.6,
+          "noteS5": "3.1 MB heap"
+        },
+        "import_tree": {
+          "s5": 6.1,
+          "s20": 27.0,
+          "noteS5": "9.6 MB Tree",
+          "noteS20": "44.1 MB Tree"
+        },
+        "record_undo": {
+          "s5": 0.5,
+          "s20": 2.3,
+          "noteS5": "+0.6 MB delta",
+          "noteS20": "+2.6 MB delta"
+        },
+        "flatten": {
+          "s5": 0.2,
+          "s20": 1.1
+        },
+        "save_sqlite": {
+          "s5": 75.2,
+          "s20": 308.1,
+          "noteS5": "15.9 MB DB",
+          "noteS20": "63.3 MB DB"
+        },
+        "trash_all": {
+          "s5": 0.6,
+          "s20": 2.5
+        },
+        "purge_all": {
+          "s5": 2.1,
+          "s20": 12.6
+        },
+        "reclaim_pages": {
+          "s5": 3.4,
+          "s20": 12.2,
+          "noteS5": "15.9 MB → 0.9 MB",
+          "noteS20": "63.3 MB → 3.5 MB"
+        }
+      },
+      "app": {
+        "cold_open": {
+          "engine": 250.7,
+          "render": 3.1,
+          "total": 253.8,
+          "detail": "182.0 DB + 68.7 flatten · 175.0 MB heap"
+        },
+        "warm_render": {
+          "engine": null,
+          "render": 5.1,
+          "total": 5.1
+        },
+        "zoom_in_wiki": {
+          "engine": 30.6,
+          "render": 2.6,
+          "total": 33.2
+        },
+        "zoom_out_home": {
+          "engine": 27.9,
+          "render": 2.6,
+          "total": 30.5
+        },
+        "zoom_in_article": {
+          "engine": null,
+          "render": null,
+          "total": 7.3
+        },
+        "collapse_wiki": {
+          "engine": 1.7,
+          "render": 0.1,
+          "total": 1.8
+        },
+        "expand_wiki": {
+          "engine": 26.4,
+          "render": 2.6,
+          "total": 29.0
+        },
+        "collapse_all": {
+          "engine": 10.7,
+          "render": 0.1,
+          "total": 10.8
+        },
+        "expand_all": {
+          "engine": 28.5,
+          "render": 2.6,
+          "total": 31.1
+        },
+        "cmd_f_zh": {
+          "engine": 2.6,
+          "render": 56.6,
+          "total": 59.2
+        },
+        "cmd_f_en": {
+          "engine": 2.5,
+          "render": 21.1,
+          "total": 23.6
+        },
+        "cmd_k_zh": {
+          "engine": 0.2,
+          "render": 7.4,
+          "total": 7.6,
+          "detail": "0.2 ms input + 7.4 ms async"
+        },
+        "cmd_k_en": {
+          "engine": 0.2,
+          "render": 8.4,
+          "total": 8.6,
+          "detail": "0.2 ms input + 8.4 ms async"
+        },
+        "edit_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 10.5
+        },
+        "create_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 4.2
+        },
+        "clear_search": {
+          "engine": null,
+          "render": null,
+          "total": 31.8
+        },
+        "create_node": {
+          "engine": 5.3,
+          "render": 1.4,
+          "total": 6.7
+        },
+        "move_down_node": {
+          "engine": 1.1,
+          "render": 2.6,
+          "total": 3.7
+        },
+        "delete_node": {
+          "engine": 0.8,
+          "render": 2.6,
+          "total": 3.4
+        }
+      },
+      "appExtended": {
+        "undo_content": 3.2,
+        "redo_content": 3.2,
+        "undo_structural": 3.4,
+        "select_all_247k": 5.3,
+        "link_keystroke": 0.6,
+        "link_async_settle": 67.1,
+        "inline_query_warm": 5.9,
+        "inline_query_typing": 4.6,
+        "inline_query_create": 4.4,
+        "deep_locate_246k": 13.6,
+        "deep_zoom_out_chain": 2.6,
+        "math_aligned_display": 7.1,
+        "math_aligned_live": 8.1,
+        "math_aligned_tolerant": 4.1,
+        "sidebar_19k_open": 50.0,
+        "sidebar_19k_warm": 5.9,
+        "sidebar_19k_typing": 7.6
+      },
+      "wikiPublic": {
+        "zh": {
+          "dataset": "wiki-zh.md",
+          "sizeMib": 100.0,
+          "nodes": 740141,
+          "roots": 1,
+          "openMedian": 758.4,
+          "openP95": 762.5,
+          "collapseMedian": 9.2,
+          "collapseP95": 9.5,
+          "expandMedian": 68.8,
+          "expandP95": 70.2,
+          "wallMedianS": 0.87,
+          "rssMib": 926
+        },
+        "en": {
+          "dataset": "wiki-en.md",
+          "sizeMib": 100.0,
+          "nodes": 643088,
+          "roots": 1,
+          "openMedian": 595.2,
+          "openP95": 605.8,
+          "collapseMedian": 8.9,
+          "collapseP95": 9.1,
+          "expandMedian": 57.8,
+          "expandP95": 58.7,
+          "wallMedianS": 0.7,
+          "rssMib": 835
+        }
+      },
+      "wikiDiscussion": {
+        "zh": {
+          "dataset": "维基语料.md",
+          "sizeMib": 96.5,
+          "nodes": 270337,
+          "roots": 1,
+          "openMedian": 444.7,
+          "openP95": 476.7,
+          "collapseMedian": 6.7,
+          "collapseP95": 8.0,
+          "expandMedian": 31.3,
+          "expandP95": 33.0,
+          "wallMedianS": 0.51,
+          "rssMib": 477
+        },
+        "en": {
+          "dataset": "goodwiki_all.md",
+          "sizeMib": 94.6,
+          "nodes": 248316,
+          "roots": 6000,
+          "openMedian": 339.8,
+          "openP95": 346.2,
+          "collapseMedian": 26.1,
+          "collapseP95": 26.9,
+          "expandMedian": 37.9,
+          "expandP95": 39.8,
+          "wallMedianS": 0.43,
+          "rssMib": 452
+        }
+      }
+    },
+    {
       "version": "1.2.0",
       "tag": "v1.2.0",
       "date": "2026-12-08",
       "commit": "634e7db",
-      "isLatest": true,
+      "isLatest": false,
       "summary": {
         "en": "Extracted outlinemd codec with O(N) fenced $$ math, incremental undo topology, async [[ link scan, virtualized 19k sidebar, and incremental {{query}} index.",
         "zh": "抽离 outlinemd 编解码库与 O(N) 跨行 $$ 公式围栏，实装增量撤销拓扑、[[ 异步扫描、1.9 万项虚拟化侧栏与 {{query}} 增量索引。"
       },
       "core": {
-        "parse_wiki_md": { "s5": 7.1, "s20": 25.4, "noteS5": "26.2 MB heap", "noteS20": "104.6 MB heap" },
-        "parse_opml": { "s5": 3.6, "s20": 4.0, "noteS5": "3.1 MB heap", "noteS20": "3.1 MB heap" },
-        "import_tree": { "s5": 18.4, "s20": 73.0, "noteS5": "11.7 MB Tree", "noteS20": "52.4 MB Tree" },
-        "record_undo": { "s5": 0.6, "s20": 2.2, "noteS5": "+0.6 MB delta", "noteS20": "+2.6 MB delta" },
-        "flatten": { "s5": 0.4, "s20": 1.8 },
-        "save_sqlite": { "s5": 157.3, "s20": 899.7, "noteS5": "16.8 MB DB", "noteS20": "67.2 MB DB" },
-        "trash_all": { "s5": 0.8, "s20": 3.6 },
-        "purge_all": { "s5": 11.9, "s20": 214.7 },
-        "reclaim_pages": { "s5": 3.7, "s20": 18.5, "noteS5": "16.8 → 0.9 MB", "noteS20": "67.2 → 3.5 MB" }
+        "parse_wiki_md": {
+          "s5": 7.1,
+          "s20": 25.4,
+          "noteS5": "26.2 MB heap",
+          "noteS20": "104.6 MB heap"
+        },
+        "parse_opml": {
+          "s5": 3.6,
+          "s20": 4.0,
+          "noteS5": "3.1 MB heap",
+          "noteS20": "3.1 MB heap"
+        },
+        "import_tree": {
+          "s5": 18.4,
+          "s20": 73.0,
+          "noteS5": "11.7 MB Tree",
+          "noteS20": "52.4 MB Tree"
+        },
+        "record_undo": {
+          "s5": 0.6,
+          "s20": 2.2,
+          "noteS5": "+0.6 MB delta",
+          "noteS20": "+2.6 MB delta"
+        },
+        "flatten": {
+          "s5": 0.4,
+          "s20": 1.8
+        },
+        "save_sqlite": {
+          "s5": 157.3,
+          "s20": 899.7,
+          "noteS5": "16.8 MB DB",
+          "noteS20": "67.2 MB DB"
+        },
+        "trash_all": {
+          "s5": 0.8,
+          "s20": 3.6
+        },
+        "purge_all": {
+          "s5": 11.9,
+          "s20": 214.7
+        },
+        "reclaim_pages": {
+          "s5": 3.7,
+          "s20": 18.5,
+          "noteS5": "16.8 → 0.9 MB",
+          "noteS20": "67.2 → 3.5 MB"
+        }
       },
       "app": {
-        "cold_open": { "engine": 581.2, "render": 4.4, "total": 585.6, "detail": "522.6 DB + 58.6 flatten · 295.6 MB heap" },
-        "warm_render": { "engine": null, "render": 5.3, "total": 5.3 },
-        "zoom_in_wiki": { "engine": 35.9, "render": 2.7, "total": 38.6 },
-        "zoom_out_home": { "engine": 33.2, "render": 2.6, "total": 35.8 },
-        "zoom_in_article": { "engine": null, "render": null, "total": 16.2 },
-        "collapse_wiki": { "engine": 1.5, "render": 0.1, "total": 1.6 },
-        "expand_wiki": { "engine": 30.1, "render": 2.6, "total": 32.7 },
-        "collapse_all": { "engine": 12.2, "render": 0.1, "total": 12.3 },
-        "expand_all": { "engine": 39.4, "render": 2.6, "total": 42.0 },
-        "cmd_f_zh": { "engine": 2.8, "render": 101.1, "total": 103.9 },
-        "cmd_f_en": { "engine": 2.7, "render": 104.4, "total": 107.1 },
-        "cmd_k_zh": { "engine": 0.3, "render": 85.4, "total": 85.7, "detail": "0.3 ms input + 85.4 ms async" },
-        "cmd_k_en": { "engine": 0.3, "render": 91.9, "total": 92.2, "detail": "0.3 ms input + 91.9 ms async" },
-        "edit_in_search": { "engine": null, "render": null, "total": 13.1 },
-        "create_in_search": { "engine": null, "render": null, "total": 6.6 },
-        "clear_search": { "engine": null, "render": null, "total": 35.3 },
-        "create_node": { "engine": 24.6, "render": 2.8, "total": 27.4 },
-        "move_down_node": { "engine": 20.7, "render": 3.1, "total": 23.8 },
-        "delete_node": { "engine": 17.8, "render": 1.4, "total": 19.2 }
+        "cold_open": {
+          "engine": 581.2,
+          "render": 4.4,
+          "total": 585.6,
+          "detail": "522.6 DB + 58.6 flatten · 295.6 MB heap"
+        },
+        "warm_render": {
+          "engine": null,
+          "render": 5.3,
+          "total": 5.3
+        },
+        "zoom_in_wiki": {
+          "engine": 35.9,
+          "render": 2.7,
+          "total": 38.6
+        },
+        "zoom_out_home": {
+          "engine": 33.2,
+          "render": 2.6,
+          "total": 35.8
+        },
+        "zoom_in_article": {
+          "engine": null,
+          "render": null,
+          "total": 16.2
+        },
+        "collapse_wiki": {
+          "engine": 1.5,
+          "render": 0.1,
+          "total": 1.6
+        },
+        "expand_wiki": {
+          "engine": 30.1,
+          "render": 2.6,
+          "total": 32.7
+        },
+        "collapse_all": {
+          "engine": 12.2,
+          "render": 0.1,
+          "total": 12.3
+        },
+        "expand_all": {
+          "engine": 39.4,
+          "render": 2.6,
+          "total": 42.0
+        },
+        "cmd_f_zh": {
+          "engine": 2.8,
+          "render": 101.1,
+          "total": 103.9
+        },
+        "cmd_f_en": {
+          "engine": 2.7,
+          "render": 104.4,
+          "total": 107.1
+        },
+        "cmd_k_zh": {
+          "engine": 0.3,
+          "render": 85.4,
+          "total": 85.7,
+          "detail": "0.3 ms input + 85.4 ms async"
+        },
+        "cmd_k_en": {
+          "engine": 0.3,
+          "render": 91.9,
+          "total": 92.2,
+          "detail": "0.3 ms input + 91.9 ms async"
+        },
+        "edit_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 13.1
+        },
+        "create_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 6.6
+        },
+        "clear_search": {
+          "engine": null,
+          "render": null,
+          "total": 35.3
+        },
+        "create_node": {
+          "engine": 24.6,
+          "render": 2.8,
+          "total": 27.4
+        },
+        "move_down_node": {
+          "engine": 20.7,
+          "render": 3.1,
+          "total": 23.8
+        },
+        "delete_node": {
+          "engine": 17.8,
+          "render": 1.4,
+          "total": 19.2
+        }
       },
       "appExtended": {
         "undo_content": 5.3,
@@ -141,36 +498,150 @@
         "zh": "拆分 scrollmap、treeloom、midrank 与 mathglyph 四大基础库；引入惰性 DisplayPos 投影与零克隆批量折叠。"
       },
       "core": {
-        "parse_wiki_md": { "s5": 9.7, "s20": 21.4, "noteS5": "26.2 MB heap" },
-        "parse_opml": { "s5": 4.3, "s20": null, "noteS5": "3.1 MB heap" },
-        "import_tree": { "s5": 32.6, "s20": 112.6, "noteS5": "11.7 MB Tree", "noteS20": "52.4 MB Tree" },
-        "record_undo": { "s5": 0.6, "s20": 2.0, "noteS5": "+0.6 MB delta", "noteS20": "+2.6 MB delta" },
-        "flatten": { "s5": 0.6, "s20": 1.8 },
-        "save_sqlite": { "s5": 162.1, "s20": 842.1, "noteS5": "16.8 MB DB", "noteS20": "67.3 MB DB" },
-        "trash_all": { "s5": 1.0, "s20": 3.3 },
-        "purge_all": { "s5": 20.5, "s20": 171.9 },
-        "reclaim_pages": { "s5": 4.0, "s20": 21.7, "noteS5": "16.8 → 0.9 MB", "noteS20": "67.3 → 3.5 MB" }
+        "parse_wiki_md": {
+          "s5": 9.7,
+          "s20": 21.4,
+          "noteS5": "26.2 MB heap"
+        },
+        "parse_opml": {
+          "s5": 4.3,
+          "s20": null,
+          "noteS5": "3.1 MB heap"
+        },
+        "import_tree": {
+          "s5": 32.6,
+          "s20": 112.6,
+          "noteS5": "11.7 MB Tree",
+          "noteS20": "52.4 MB Tree"
+        },
+        "record_undo": {
+          "s5": 0.6,
+          "s20": 2.0,
+          "noteS5": "+0.6 MB delta",
+          "noteS20": "+2.6 MB delta"
+        },
+        "flatten": {
+          "s5": 0.6,
+          "s20": 1.8
+        },
+        "save_sqlite": {
+          "s5": 162.1,
+          "s20": 842.1,
+          "noteS5": "16.8 MB DB",
+          "noteS20": "67.3 MB DB"
+        },
+        "trash_all": {
+          "s5": 1.0,
+          "s20": 3.3
+        },
+        "purge_all": {
+          "s5": 20.5,
+          "s20": 171.9
+        },
+        "reclaim_pages": {
+          "s5": 4.0,
+          "s20": 21.7,
+          "noteS5": "16.8 → 0.9 MB",
+          "noteS20": "67.3 → 3.5 MB"
+        }
       },
       "app": {
-        "cold_open": { "engine": 577.5, "render": 3.9, "total": 581.4, "detail": "463.0 DB + 114.5 flatten · 295.8 MB heap" },
-        "warm_render": { "engine": null, "render": 5.2, "total": 5.2 },
-        "zoom_in_wiki": { "engine": 34.3, "render": 2.6, "total": 36.9 },
-        "zoom_out_home": { "engine": 30.0, "render": 2.6, "total": 32.6 },
-        "zoom_in_article": { "engine": null, "render": null, "total": 6.7 },
-        "collapse_wiki": { "engine": 1.1, "render": 0.05, "total": 1.1 },
-        "expand_wiki": { "engine": 28.4, "render": 2.6, "total": 31.0 },
-        "collapse_all": { "engine": 11.9, "render": 0.2, "total": 12.1 },
-        "expand_all": { "engine": 40.2, "render": 2.6, "total": 42.8 },
-        "cmd_f_zh": { "engine": 2.7, "render": 120.6, "total": 123.3 },
-        "cmd_f_en": { "engine": 2.6, "render": 93.7, "total": 96.3 },
-        "cmd_k_zh": { "engine": 67.4, "render": 13.0, "total": 80.4 },
-        "cmd_k_en": { "engine": 78.5, "render": 10.3, "total": 88.8 },
-        "edit_in_search": { "engine": null, "render": null, "total": 31.5 },
-        "create_in_search": { "engine": null, "render": null, "total": null },
-        "clear_search": { "engine": null, "render": null, "total": 34.8 },
-        "create_node": { "engine": 24.6, "render": 2.8, "total": 27.4 },
-        "move_down_node": { "engine": 18.1, "render": 2.3, "total": 20.4 },
-        "delete_node": { "engine": 17.5, "render": 1.3, "total": 18.8 }
+        "cold_open": {
+          "engine": 577.5,
+          "render": 3.9,
+          "total": 581.4,
+          "detail": "463.0 DB + 114.5 flatten · 295.8 MB heap"
+        },
+        "warm_render": {
+          "engine": null,
+          "render": 5.2,
+          "total": 5.2
+        },
+        "zoom_in_wiki": {
+          "engine": 34.3,
+          "render": 2.6,
+          "total": 36.9
+        },
+        "zoom_out_home": {
+          "engine": 30.0,
+          "render": 2.6,
+          "total": 32.6
+        },
+        "zoom_in_article": {
+          "engine": null,
+          "render": null,
+          "total": 6.7
+        },
+        "collapse_wiki": {
+          "engine": 1.1,
+          "render": 0.05,
+          "total": 1.1
+        },
+        "expand_wiki": {
+          "engine": 28.4,
+          "render": 2.6,
+          "total": 31.0
+        },
+        "collapse_all": {
+          "engine": 11.9,
+          "render": 0.2,
+          "total": 12.1
+        },
+        "expand_all": {
+          "engine": 40.2,
+          "render": 2.6,
+          "total": 42.8
+        },
+        "cmd_f_zh": {
+          "engine": 2.7,
+          "render": 120.6,
+          "total": 123.3
+        },
+        "cmd_f_en": {
+          "engine": 2.6,
+          "render": 93.7,
+          "total": 96.3
+        },
+        "cmd_k_zh": {
+          "engine": 67.4,
+          "render": 13.0,
+          "total": 80.4
+        },
+        "cmd_k_en": {
+          "engine": 78.5,
+          "render": 10.3,
+          "total": 88.8
+        },
+        "edit_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 31.5
+        },
+        "create_in_search": {
+          "engine": null,
+          "render": null,
+          "total": null
+        },
+        "clear_search": {
+          "engine": null,
+          "render": null,
+          "total": 34.8
+        },
+        "create_node": {
+          "engine": 24.6,
+          "render": 2.8,
+          "total": 27.4
+        },
+        "move_down_node": {
+          "engine": 18.1,
+          "render": 2.3,
+          "total": 20.4
+        },
+        "delete_node": {
+          "engine": 17.5,
+          "render": 1.3,
+          "total": 18.8
+        }
       },
       "appExtended": {
         "undo_content": 195.0,
@@ -264,25 +735,82 @@
       },
       "core": null,
       "app": {
-        "cold_open": { "engine": 1056.0, "render": 4.0, "total": 1060.0, "detail": "DB + flatten + 4.0 ms first frame" },
+        "cold_open": {
+          "engine": 1056.0,
+          "render": 4.0,
+          "total": 1060.0,
+          "detail": "DB + flatten + 4.0 ms first frame"
+        },
         "warm_render": null,
-        "zoom_in_wiki": { "engine": null, "render": null, "total": 63.7 },
-        "zoom_out_home": { "engine": null, "render": null, "total": 60.9 },
+        "zoom_in_wiki": {
+          "engine": null,
+          "render": null,
+          "total": 63.7
+        },
+        "zoom_out_home": {
+          "engine": null,
+          "render": null,
+          "total": 60.9
+        },
         "zoom_in_article": null,
         "collapse_wiki": null,
         "expand_wiki": null,
-        "collapse_all": { "engine": null, "render": null, "total": 65.2 },
-        "expand_all": { "engine": null, "render": null, "total": 123.6 },
-        "cmd_f_zh": { "engine": 2.8, "render": 146.2, "total": 149.0 },
-        "cmd_f_en": { "engine": 2.8, "render": 146.2, "total": 149.0 },
-        "cmd_k_zh": { "engine": 0.3, "render": 170.2, "total": 170.5 },
-        "cmd_k_en": { "engine": 0.3, "render": 170.2, "total": 170.5 },
-        "edit_in_search": { "engine": null, "render": null, "total": 8.7 },
-        "create_in_search": { "engine": null, "render": null, "total": 119.5 },
+        "collapse_all": {
+          "engine": null,
+          "render": null,
+          "total": 65.2
+        },
+        "expand_all": {
+          "engine": null,
+          "render": null,
+          "total": 123.6
+        },
+        "cmd_f_zh": {
+          "engine": 2.8,
+          "render": 146.2,
+          "total": 149.0
+        },
+        "cmd_f_en": {
+          "engine": 2.8,
+          "render": 146.2,
+          "total": 149.0
+        },
+        "cmd_k_zh": {
+          "engine": 0.3,
+          "render": 170.2,
+          "total": 170.5
+        },
+        "cmd_k_en": {
+          "engine": 0.3,
+          "render": 170.2,
+          "total": 170.5
+        },
+        "edit_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 8.7
+        },
+        "create_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 119.5
+        },
         "clear_search": null,
-        "create_node": { "engine": 50.1, "render": null, "total": 50.1 },
-        "move_down_node": { "engine": 44.1, "render": null, "total": 44.1 },
-        "delete_node": { "engine": 57.1, "render": null, "total": 57.1 }
+        "create_node": {
+          "engine": 50.1,
+          "render": null,
+          "total": 50.1
+        },
+        "move_down_node": {
+          "engine": 44.1,
+          "render": null,
+          "total": 44.1
+        },
+        "delete_node": {
+          "engine": 57.1,
+          "render": null,
+          "total": 57.1
+        }
       },
       "appExtended": null,
       "wikiPublic": {
@@ -329,25 +857,74 @@
       },
       "core": null,
       "app": {
-        "cold_open": { "engine": 1013.2, "render": 726.8, "total": 1740.0, "detail": "726.8 ms initial height & scrollbar build" },
+        "cold_open": {
+          "engine": 1013.2,
+          "render": 726.8,
+          "total": 1740.0,
+          "detail": "726.8 ms initial height & scrollbar build"
+        },
         "warm_render": null,
-        "zoom_in_wiki": { "engine": null, "render": null, "total": 857.4 },
-        "zoom_out_home": { "engine": null, "render": null, "total": 862.6 },
+        "zoom_in_wiki": {
+          "engine": null,
+          "render": null,
+          "total": 857.4
+        },
+        "zoom_out_home": {
+          "engine": null,
+          "render": null,
+          "total": 862.6
+        },
         "zoom_in_article": null,
         "collapse_wiki": null,
         "expand_wiki": null,
-        "collapse_all": { "engine": null, "render": null, "total": 10140.0 },
-        "expand_all": { "engine": null, "render": null, "total": 11030.0 },
-        "cmd_f_zh": { "engine": 220.2, "render": null, "total": 220.2 },
-        "cmd_f_en": { "engine": 220.2, "render": null, "total": 220.2 },
+        "collapse_all": {
+          "engine": null,
+          "render": null,
+          "total": 10140.0
+        },
+        "expand_all": {
+          "engine": null,
+          "render": null,
+          "total": 11030.0
+        },
+        "cmd_f_zh": {
+          "engine": 220.2,
+          "render": null,
+          "total": 220.2
+        },
+        "cmd_f_en": {
+          "engine": 220.2,
+          "render": null,
+          "total": 220.2
+        },
         "cmd_k_zh": null,
         "cmd_k_en": null,
-        "edit_in_search": { "engine": null, "render": null, "total": 19.9 },
-        "create_in_search": { "engine": null, "render": null, "total": 406.7 },
+        "edit_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 19.9
+        },
+        "create_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 406.7
+        },
         "clear_search": null,
-        "create_node": { "engine": 282.8, "render": null, "total": 282.8 },
-        "move_down_node": { "engine": 283.5, "render": null, "total": 283.5 },
-        "delete_node": { "engine": 304.1, "render": null, "total": 304.1 }
+        "create_node": {
+          "engine": 282.8,
+          "render": null,
+          "total": 282.8
+        },
+        "move_down_node": {
+          "engine": 283.5,
+          "render": null,
+          "total": 283.5
+        },
+        "delete_node": {
+          "engine": 304.1,
+          "render": null,
+          "total": 304.1
+        }
       },
       "appExtended": null,
       "wikiPublic": null,

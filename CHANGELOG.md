@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-08
+
 ### Changed
 
 - **Large-outline startup, memory density, import, purge, and SQLite write throughput**: opening large outlines now packs node records into a dense contiguous store with a compact 5-byte-per-bucket index and sparse live-children overrides (cutting 250k-node resident memory by ~100 MB) and builds topology and reverse indexes in a single zero-clone pass without allocating empty leaf child lists; wide-parent imports and permanent Trash purges update sibling lists in batch instead of `O(K²)` relisting, and SQLite saves sort clustered `WITHOUT ROWID` writes by `NodeId` into multi-row column-preserving upserts.

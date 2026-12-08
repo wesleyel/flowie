@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use chrono::{Datelike, Local, NaiveDate};
-use flowie_core::{journal, markup, search::today};
+use flowie_core::{journal, markup, search::today, ROOT};
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton, MouseDownEvent, Render,
     SharedString, Window,
@@ -42,8 +42,11 @@ impl CalendarOverlay {
         {
             let s = session.read(cx);
             for n in s.ws.tree.nodes() {
-                if n.text.len() >= 10 && n.text.contains('-') {
-                    for d in markup::dates(&n.text) {
+                if n.mirror != ROOT {
+                    continue;
+                }
+                for field in [&n.text, &n.note] {
+                    for d in markup::dates(field) {
                         *counts.entry(d.to_string()).or_default() += 1;
                     }
                 }

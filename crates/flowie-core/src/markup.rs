@@ -611,7 +611,7 @@ pub fn parse_markup(s: &str) -> Markup {
     p.finish()
 }
 
-/// Length of an ISO date (`YYYY-MM-DD`) at the start of `s`, if any.
+/// Length of a valid Gregorian ISO date (`YYYY-MM-DD`) at the start of `s`, if any.
 pub fn date_len(s: &str) -> Option<usize> {
     let b = s.as_bytes();
     if b.len() < 10 {
@@ -624,13 +624,30 @@ pub fn date_len(s: &str) -> Option<usize> {
     if b.get(10).is_some_and(|c| c.is_ascii_alphanumeric()) {
         return None;
     }
+    let year: u32 = s[0..4].parse().ok()?;
     let month: u32 = s[5..7].parse().ok()?;
     let day: u32 = s[8..10].parse().ok()?;
-    ((1..=12).contains(&month) && (1..=31).contains(&day)).then_some(10)
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    (1..=max_day).contains(&day).then_some(10)
 }
 
 /// All ISO dates in `s`.
 pub fn dates(s: &str) -> Vec<&str> {
+    if s.len() < 10 || !s.contains('-') {
+        return Vec::new();
+    }
     parse(s).into_iter().filter(|r| r.kind == Kind::Date).map(|r| &s[r.range]).collect()
 }
 

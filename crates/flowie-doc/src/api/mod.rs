@@ -709,8 +709,11 @@ impl Outline {
 
         let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
         for n in tree.nodes() {
-            if n.mirror == ROOT && n.text.len() >= 10 && n.text.contains('-') {
-                for d in markup::dates(&n.text) {
+            if n.mirror != ROOT {
+                continue;
+            }
+            for field in [&n.text, &n.note] {
+                for d in markup::dates(field) {
                     *counts.entry(d.to_string()).or_default() += 1;
                 }
             }

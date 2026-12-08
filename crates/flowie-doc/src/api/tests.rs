@@ -913,7 +913,9 @@ fn calendar_marks_aggregate_journal_days_and_dated_bullets_without_mirrors() {
     outline.open_day("2026-12-08").unwrap();
     outline.open_day("2026-12-01").unwrap();
     let a = add(&mut outline, None, 0, "due 2026-12-08 and 2026-12-08");
-    add(&mut outline, None, 1, "kickoff 2026-12-01");
+    outline.set_note(&a, "review 2026-12-09 (ignore 2025-02-29)").unwrap();
+    let b = add(&mut outline, None, 1, "kickoff 2026-12-01");
+    outline.set_note(&b, "retro 2026-12-08").unwrap();
     outline.mirror_to(std::slice::from_ref(&a), None).unwrap();
 
     let marks = outline.calendar_marks();
@@ -921,8 +923,9 @@ fn calendar_marks_aggregate_journal_days_and_dated_bullets_without_mirrors() {
     assert_eq!(
         marks.dated_counts,
         [
-            DateCount { date: "2026-12-01".into(), count: 2 }, // journal day title + bullet
-            DateCount { date: "2026-12-08".into(), count: 3 }, // journal day title + 2 in `a` (mirror excluded)
+            DateCount { date: "2026-12-01".into(), count: 2 }, // journal day title + bullet `b`
+            DateCount { date: "2026-12-08".into(), count: 4 }, // journal day title + 2 in `a` + 1 in `b` note (mirror excluded)
+            DateCount { date: "2026-12-09".into(), count: 1 }, // `a` note (invalid 2025-02-29 excluded)
         ]
     );
 }

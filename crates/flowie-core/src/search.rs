@@ -479,11 +479,9 @@ impl Query {
                 }
                 Term::New => self.new.contains(&node.id),
                 Term::Changed(ms) => now - node.modified <= *ms,
-                Term::DatePrefix(p) => {
-                    dates.get_or_insert_with(|| crate::markup::dates(&node.text)).iter().any(|d| d.starts_with(p.as_str()))
-                }
-                Term::Before(b) => dates.get_or_insert_with(|| crate::markup::dates(&node.text)).iter().any(|d| *d < b.as_str()),
-                Term::After(a) => dates.get_or_insert_with(|| crate::markup::dates(&node.text)).iter().any(|d| *d > a.as_str()),
+                Term::DatePrefix(p) => dates.get_or_insert_with(|| node_dates(node)).iter().any(|d| d.starts_with(p.as_str())),
+                Term::Before(b) => dates.get_or_insert_with(|| node_dates(node)).iter().any(|d| *d < b.as_str()),
+                Term::After(a) => dates.get_or_insert_with(|| node_dates(node)).iter().any(|d| *d > a.as_str()),
             };
             if hit == *neg {
                 return false;
@@ -491,6 +489,14 @@ impl Query {
         }
         true
     }
+}
+
+fn node_dates(node: &Node) -> Vec<&str> {
+    let mut out = crate::markup::dates(&node.text);
+    if !node.note.is_empty() {
+        out.extend(crate::markup::dates(&node.note));
+    }
+    out
 }
 
 /// Case folding for matching (lowercase; good enough for CJK, which has no case).

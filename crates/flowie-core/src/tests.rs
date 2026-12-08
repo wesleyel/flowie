@@ -821,6 +821,49 @@ fn search_operators() {
     assert!(Query::parse("is:todo").matches(t.node(c)));
     assert!(Query::parse("has:note").matches(t.node(d)));
     assert!(Query::parse("changed:1h").matches(t.node(a)));
+
+    // Date predicates also match ISO dates written inside `node.note`.
+    t.set_note(c, "follow up on 2026-11-25 and wrap by 2026-12-10");
+    assert!(Query::parse("date:2026-11-25").matches(t.node(c)));
+    assert!(Query::parse("date:2026-11").matches(t.node(c)));
+    assert!(Query::parse("before:2026-12-01").matches(t.node(c)));
+    assert!(Query::parse("after:2026-12-01").matches(t.node(c)));
+    assert!(!Query::parse("-date:2026-11-25").matches(t.node(c)));
+    assert!(!Query::parse("date:2026-10").matches(t.node(c)));
+}
+
+#[test]
+fn markup_and_journal_validate_real_gregorian_calendar_dates() {
+    for valid in ["2000-02-29", "2024-02-29", "2025-02-28", "2026-04-30", "2026-12-31"] {
+        assert_eq!(markup::date_len(valid), Some(10), "{valid}");
+        assert!(journal::is_date(valid), "{valid}");
+        assert_eq!(markup::dates(&format!("on {valid} ok")), vec![valid]);
+    }
+    for invalid in [
+        "1900-02-29",
+        "2025-02-29",
+        "2026-02-29",
+        "2026-02-30",
+        "2026-02-31",
+        "2026-04-31",
+        "2026-06-31",
+        "2026-09-31",
+        "2026-11-31",
+        "2026-00-10",
+        "2026-13-01",
+        "2026-01-00",
+    ] {
+        assert_eq!(markup::date_len(invalid), None, "{invalid}");
+        assert!(!journal::is_date(invalid), "{invalid}");
+        assert!(markup::dates(&format!("not {invalid} here")).is_empty(), "{invalid}");
+    }
+    // Invalid dates inside text or note never match date search predicates.
+    let (mut t, [a, ..]) = sample();
+    t.set_text(a, "bogus 2025-02-29");
+    t.set_note(a, "also bogus 2026-04-31");
+    assert!(!Query::parse("date:2025-02").matches(t.node(a)));
+    assert!(!Query::parse("before:2027-01-01").matches(t.node(a)));
+    assert!(!Query::parse("after:2020-01-01").matches(t.node(a)));
 }
 
 #[test]

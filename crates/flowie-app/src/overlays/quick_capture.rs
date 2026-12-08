@@ -117,7 +117,8 @@ impl QuickCapturePanel {
         let bullet_field = cx.new(|cx| {
             let weak_key = weak.clone();
             let weak_tab = weak.clone();
-            TextField::new(cx)
+            let weak_edge = weak.clone();
+            let mut field = TextField::new(cx)
                 .with_id("qc-bullet")
                 .with_text(initial.body.clone())
                 .with_placeholder(t!("quick_capture.placeholder"))
@@ -128,18 +129,33 @@ impl QuickCapturePanel {
                 .with_escape_policy(EscapePolicy::Consume)
                 .on_tab(move |shift, window, cx| {
                     if !shift {
-                        let _ = weak_tab.update(cx, |this, cx| this.focus_note(window, cx));
+                        let weak = weak_tab.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = weak.update(cx, |this, cx| this.focus_note(window, cx));
+                        });
                     }
                 })
                 .on_key_intercept(move |ev, window, cx| {
                     weak_key.update(cx, |this, cx| this.intercept_field_key(true, ev, window, cx)).unwrap_or(false)
-                })
+                });
+            field.set_on_vertical_edge(move |down, window, cx| {
+                if !down {
+                    return false;
+                }
+                let weak = weak_edge.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.focus_note(window, cx));
+                });
+                true
+            });
+            field
         });
 
         let note_field = cx.new(|cx| {
             let weak_key = weak.clone();
             let weak_tab = weak.clone();
-            TextField::new(cx)
+            let weak_edge = weak.clone();
+            let mut field = TextField::new(cx)
                 .with_id("qc-note")
                 .with_text(initial.note.clone())
                 .with_placeholder(t!("quick_capture.note_placeholder"))
@@ -149,12 +165,26 @@ impl QuickCapturePanel {
                 .with_escape_policy(EscapePolicy::Consume)
                 .on_tab(move |shift, window, cx| {
                     if shift {
-                        let _ = weak_tab.update(cx, |this, cx| this.focus_bullet(window, cx));
+                        let weak = weak_tab.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = weak.update(cx, |this, cx| this.focus_bullet(window, cx));
+                        });
                     }
                 })
                 .on_key_intercept(move |ev, window, cx| {
                     weak_key.update(cx, |this, cx| this.intercept_field_key(false, ev, window, cx)).unwrap_or(false)
-                })
+                });
+            field.set_on_vertical_edge(move |down, window, cx| {
+                if down {
+                    return false;
+                }
+                let weak = weak_edge.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.focus_bullet(window, cx));
+                });
+                true
+            });
+            field
         });
 
         let mut subs = Vec::new();
@@ -429,7 +459,7 @@ impl QuickCapturePanel {
         true
     }
 
-    fn handle_global_panel_shortcut(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn handle_global_panel_shortcut(&mut self, ev: &KeyDownEvent, defer: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ks = &ev.keystroke;
         let primary = if platform::is_mac_like() {
             ks.modifiers.platform && !ks.modifiers.control
@@ -439,9 +469,19 @@ impl QuickCapturePanel {
         if !primary || ks.modifiers.alt {
             return false;
         }
+        let weak = cx.weak_entity();
         match ks.key.as_str() {
             "enter" => {
-                self.submit(ks.modifiers.shift, cx);
+                let open_after = ks.modifiers.shift;
+                if defer {
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.submit(open_after, cx);
+                        });
+                    });
+                } else {
+                    self.submit(open_after, cx);
+                }
                 true
             }
             "t" if !ks.modifiers.shift => {
@@ -449,11 +489,23 @@ impl QuickCapturePanel {
                 true
             }
             "l" if !ks.modifiers.shift => {
-                self.toggle_picker(window, cx);
+                if defer {
+                    window.defer(cx, move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.toggle_picker(window, cx));
+                    });
+                } else {
+                    self.toggle_picker(window, cx);
+                }
                 true
             }
             "backspace" if !ks.modifiers.shift => {
-                self.clear_draft(window, cx);
+                if defer {
+                    window.defer(cx, move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.clear_draft(window, cx));
+                    });
+                } else {
+                    self.clear_draft(window, cx);
+                }
                 true
             }
             _ => false,
@@ -461,38 +513,26 @@ impl QuickCapturePanel {
     }
 
     fn intercept_field_key(&mut self, is_bullet: bool, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.handle_global_panel_shortcut(ev, window, cx) {
+        if self.handle_global_panel_shortcut(ev, true, window, cx) {
             return true;
         }
         if self.picker_open {
-            return self.handle_picker_key(ev, window, cx);
+            return self.handle_picker_key(ev, true, window, cx);
         }
         let ks = &ev.keystroke;
         let no_primary = !ks.modifiers.platform && !ks.modifiers.control;
-        if is_bullet {
-            if no_primary && ks.modifiers.alt && !ks.modifiers.shift && ks.key == "enter" {
-                self.focus_note(window, cx);
-                return true;
-            }
-            if no_primary && !ks.modifiers.alt && !ks.modifiers.shift && ks.key == "down" {
-                let moved = self.bullet_field.update(cx, |f, cx| f.move_vertical(true, false, cx));
-                if !moved {
-                    self.focus_note(window, cx);
-                }
-                return true;
-            }
-        } else if no_primary && !ks.modifiers.alt && !ks.modifiers.shift && ks.key == "up" {
-            let moved = self.note_field.update(cx, |f, cx| f.move_vertical(false, false, cx));
-            if !moved {
-                self.focus_bullet(window, cx);
-            }
+        if is_bullet && no_primary && ks.modifiers.alt && !ks.modifiers.shift && ks.key == "enter" {
+            let weak = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |this, cx| this.focus_note(window, cx));
+            });
             return true;
         }
         false
     }
 
-    fn handle_picker_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.handle_global_panel_shortcut(ev, window, cx) {
+    fn handle_picker_key(&mut self, ev: &KeyDownEvent, defer: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.handle_global_panel_shortcut(ev, defer, window, cx) {
             return true;
         }
         let ks = &ev.keystroke;
@@ -500,11 +540,22 @@ impl QuickCapturePanel {
             return false;
         }
         let len = self.destinations.len();
+        let weak = cx.weak_entity();
         match ks.key.as_str() {
             "escape" => {
-                self.picker_open = false;
-                self.focus_bullet(window, cx);
-                cx.notify();
+                if defer {
+                    window.defer(cx, move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.picker_open = false;
+                            this.focus_bullet(window, cx);
+                            cx.notify();
+                        });
+                    });
+                } else {
+                    self.picker_open = false;
+                    self.focus_bullet(window, cx);
+                    cx.notify();
+                }
                 true
             }
             "up" => {
@@ -541,8 +592,17 @@ impl QuickCapturePanel {
             }
             "enter" => {
                 if let Some(choice) = self.destinations.get(self.picker_index).cloned() {
-                    self.set_target(choice.target, cx);
-                    self.focus_bullet(window, cx);
+                    if defer {
+                        window.defer(cx, move |window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.set_target(choice.target, cx);
+                                this.focus_bullet(window, cx);
+                            });
+                        });
+                    } else {
+                        self.set_target(choice.target, cx);
+                        self.focus_bullet(window, cx);
+                    }
                 }
                 true
             }
@@ -618,7 +678,7 @@ impl QuickCapturePanel {
             .id("qc-destination-picker")
             .track_focus(&self.picker_focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.handle_picker_key(ev, window, cx) {
+                if this.handle_picker_key(ev, false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -882,7 +942,7 @@ impl QuickCapturePanel {
         let mut sheet = Sheet::new("quick-capture-sheet")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.handle_global_panel_shortcut(ev, window, cx) {
+                if this.handle_global_panel_shortcut(ev, false, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -1073,5 +1133,64 @@ mod tests {
             assert!(!p.can_save(cx));
             assert!(!p.submit(false, cx));
         });
+    }
+
+    #[gpui::test]
+    fn quick_capture_field_keystrokes_never_panic_on_reentrancy(cx: &mut TestAppContext) {
+        let tree = Tree::new();
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let draft: SharedCaptureDraft = Rc::new(RefCell::new(QuickCaptureDraft::default()));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let sess1 = session.clone();
+        let draft1 = draft.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| QuickCapturePanel::new(sess1, None, draft1, None, false, window, cx));
+        let ev_sub = events.clone();
+        let _sub = vcx.update(|_, cx| cx.subscribe(&panel, move |_, e: &QuickCaptureEvent, _| ev_sub.borrow_mut().push(e.clone())));
+        vcx.run_until_parked();
+
+        // Down arrow in bullet_field moves focus to note_field; up arrow in note_field returns to bullet_field.
+        vcx.simulate_input("First thought");
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("down");
+        vcx.run_until_parked();
+        assert!(vcx.update(|window, cx| panel.read(cx).note_field.read(cx).is_focused(window)));
+
+        vcx.simulate_keystrokes("up");
+        vcx.run_until_parked();
+        assert!(vcx.update(|window, cx| panel.read(cx).bullet_field.read(cx).is_focused(window)));
+
+        // Alt-Enter moves focus to note_field, Shift-Tab returns to bullet_field.
+        vcx.simulate_keystrokes("alt-enter");
+        vcx.run_until_parked();
+        assert!(vcx.update(|window, cx| panel.read(cx).note_field.read(cx).is_focused(window)));
+
+        vcx.simulate_keystrokes("shift-tab");
+        vcx.run_until_parked();
+        assert!(vcx.update(|window, cx| panel.read(cx).bullet_field.read(cx).is_focused(window)));
+
+        // Primary+L opens picker, Escape returns focus to bullet_field.
+        let toggle_picker = if platform::is_mac_like() { "cmd-l" } else { "ctrl-l" };
+        vcx.simulate_keystrokes(toggle_picker);
+        vcx.run_until_parked();
+        assert!(panel.read_with(vcx, |p, _| p.picker_open));
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!panel.read_with(vcx, |p, _| p.picker_open));
+        assert!(vcx.update(|window, cx| panel.read(cx).bullet_field.read(cx).is_focused(window)));
+
+        // Primary+Backspace clears draft while bullet_field is focused.
+        let clear_draft = if platform::is_mac_like() { "cmd-backspace" } else { "ctrl-backspace" };
+        vcx.simulate_keystrokes(clear_draft);
+        vcx.run_until_parked();
+        assert_eq!(panel.read_with(vcx, |p, cx| p.bullet_field.read(cx).text().to_string()), "");
+
+        // Type again and submit via Primary+Enter while bullet_field is focused.
+        vcx.simulate_input("Captured cleanly");
+        vcx.run_until_parked();
+        let submit_key = if platform::is_mac_like() { "cmd-enter" } else { "ctrl-enter" };
+        vcx.simulate_keystrokes(submit_key);
+        vcx.run_until_parked();
+        assert!(matches!(events.borrow().as_slice(), [QuickCaptureEvent::Saved { .. }]));
+        assert_eq!(panel.read_with(vcx, |p, cx| p.bullet_field.read(cx).text().to_string()), "");
     }
 }

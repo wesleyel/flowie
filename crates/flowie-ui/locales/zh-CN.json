@@ -35,7 +35,6 @@
     "quit_without_saving": "不保存并退出",
     "math_warning_title": "公式语法提示（{count} 处）",
     "math_error_title": "公式解析错误",
-    "math_jump_to_source": "点击定位到源码",
     "math_pos": "第 {line} 行，第 {col} 列",
     "math_recovery": {
       "unclosed_brace": "未闭合左花括号",
@@ -853,11 +852,9 @@
   "quick_capture": {
     "title": "快捷录入",
     "placeholder": "记录想法、#标签 或 @联系人…",
-    "note_placeholder": "添加备注…",
     "today": "今日日记",
     "home": "主页",
     "starred_section": "收藏",
-    "todo": "待办",
     "save": "保存",
     "save_and_open": "保存并打开",
     "open_flowie": "打开 Flowie",

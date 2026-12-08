@@ -38,7 +38,6 @@
       "other": "{count} formula syntax warnings"
     },
     "math_error_title": "Formula parse error",
-    "math_jump_to_source": "Click to locate in LaTeX",
     "math_pos": "Line {line}, col {col}",
     "math_recovery": {
       "unclosed_brace": "Unclosed opening brace",
@@ -916,11 +915,9 @@
   "quick_capture": {
     "title": "Quick Capture",
     "placeholder": "Capture a thought, #tag, or @person…",
-    "note_placeholder": "Add note…",
     "today": "Today’s Journal",
     "home": "Home",
     "starred_section": "Starred",
-    "todo": "To-do",
     "save": "Save",
     "save_and_open": "Save & Open",
     "open_flowie": "Open Flowie",

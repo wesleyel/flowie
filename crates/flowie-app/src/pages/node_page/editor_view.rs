@@ -58,8 +58,8 @@ impl NodePage {
         };
         let (revision, kind, raw, completed) = {
             let s = self.session.read(cx);
-            let kind = s.ws.tree.node(id).kind;
-            let node = s.ws.tree.node(s.ws.tree.source(id));
+            let node = s.ws.tree.content(id);
+            let kind = node.kind;
             let raw = if note { node.note.clone() } else { node.text.clone() };
             (s.ws.tree.revision(), kind, raw, node.completed)
         };
@@ -953,13 +953,7 @@ fn link_target(clicks: &[(Range<usize>, Click)], d: usize) -> Option<NodeId> {
 }
 
 pub(super) fn is_standalone_iso_date(raw: &str) -> bool {
-    let b = raw.trim().as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[..4].iter().all(u8::is_ascii_digit)
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[8..10].iter().all(u8::is_ascii_digit)
+    flowie_core::journal::is_date(raw.trim())
 }
 
 fn strip_journal_title_date_pill(pieces: &mut [Piece], color: Hsla, clear_all_pills: bool, search_hit: Hsla) {

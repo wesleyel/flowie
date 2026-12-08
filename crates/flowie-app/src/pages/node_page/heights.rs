@@ -385,16 +385,17 @@ impl NodePage {
     ) -> f64 {
         let s = self.session.read(cx);
         let tree = &s.ws.tree;
-        let Some(node) = tree.get(id) else {
+        let Some(_) = tree.get(id) else {
             return f64::from(spacing.line_h() + 6.0 + 2.0 * spacing.extra_row_pad());
         };
-        let src = tree.node(tree.source(id));
-        let (font_size, line_h, top_pad) = row_metrics_with(node.kind, spacing, &theme.content);
+        let src = tree.content(id);
+        let kind = src.kind;
+        let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
         let bottom_pad = 3.0 + spacing.extra_row_pad();
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
-        let code = node.kind == BlockKind::Code;
-        let width = row_text_width(column, depth, node.kind);
-        let image_box = if node.kind == BlockKind::Image && !src.image.is_empty() {
+        let code = kind == BlockKind::Code;
+        let width = row_text_width(column, depth, kind);
+        let image_box = if kind == BlockKind::Image && !src.image.is_empty() {
             self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, column, depth))
         } else {
             None
@@ -735,16 +736,16 @@ impl NodePage {
             );
             if tree.has_inline_queries() {
                 for qid in tree.inline_query_sources() {
-                    if tree.node(qid).kind != BlockKind::Code {
+                    if tree.kind(qid) != BlockKind::Code {
                         hits.extend(self.display_index(qid));
                     }
                     for m in tree.mirrors_of(qid) {
-                        if tree.node(m).kind != BlockKind::Code {
+                        if tree.kind(m) != BlockKind::Code {
                             hits.extend(self.display_index(m));
                         }
                     }
                     for &vid in &self.virtual_rows {
-                        if tree.source(vid) == qid && tree.node(vid).kind != BlockKind::Code {
+                        if tree.source(vid) == qid && tree.kind(vid) != BlockKind::Code {
                             hits.extend(self.display_index(vid));
                         }
                     }
@@ -797,14 +798,15 @@ impl NodePage {
         let (mut key, image_box, empty_img_editing, empty_note_editing) = {
             let s = self.session.read(cx);
             let tree = &s.ws.tree;
-            let node = tree.get(id)?;
-            let src = tree.node(tree.source(id));
-            let image_box = if node.kind == BlockKind::Image && !src.image.is_empty() {
+            let _ = tree.get(id)?;
+            let src = tree.content(id);
+            let kind = src.kind;
+            let image_box = if kind == BlockKind::Image && !src.image.is_empty() {
                 self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, self.heights.column, depth))
             } else {
                 None
             };
-            let key = RowKey::new(&src.text, &src.note, &src.image, image_box, node.kind, depth, self.heights.column);
+            let key = RowKey::new(&src.text, &src.note, &src.image, image_box, kind, depth, self.heights.column);
             let empty_img_editing =
                 image_box.is_some() && src.text.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
             let empty_note_editing = src.note.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
@@ -848,9 +850,8 @@ impl NodePage {
     ) -> f64 {
         let (kind, raw_text, raw_note) = {
             let tree = &self.session.read(cx).ws.tree;
-            let kind = tree.node(id).kind;
-            let src = tree.node(tree.source(id));
-            (kind, src.text.clone(), src.note.clone())
+            let src = tree.content(id);
+            (src.kind, src.text.clone(), src.note.clone())
         };
         let theme = cx.theme();
         let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);

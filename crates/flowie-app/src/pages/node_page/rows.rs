@@ -257,7 +257,7 @@ impl NodePage {
         let (collapsed, expr) = {
             let s = self.session.read(cx);
             let node = s.ws.tree.get(id)?;
-            if node.kind == BlockKind::Code {
+            if s.ws.tree.kind(id) == BlockKind::Code {
                 return None;
             }
             let src = s.ws.tree.node(s.ws.tree.source(id));
@@ -389,12 +389,12 @@ impl NodePage {
                     .iter()
                     .copied()
                     .map(|hit_id| {
-                        let node = tree.node(hit_id);
-                        let src = tree.node(tree.source(hit_id));
+                        let kind = tree.kind(hit_id);
+                        let src = tree.content(hit_id);
                         let snippet = s.node_label(hit_id);
                         let parent = tree.parent(hit_id);
                         let crumb = s.crumb_label(parent);
-                        (hit_id, node.kind, src.completed, snippet, crumb)
+                        (hit_id, kind, src.completed, snippet, crumb)
                     })
                     .collect()
             };
@@ -571,13 +571,18 @@ impl NodePage {
             let node = s.ws.tree.node(id);
             let src_id = s.ws.tree.source(id);
             let src = s.ws.tree.node(src_id);
-            let number = if node.kind == BlockKind::Numbered {
-                let parent = s.ws.tree.parent(id);
+            let kind = src.kind;
+            let number = if kind == BlockKind::Numbered {
+                let real = s.ws.tree.resolve(id);
+                let parent = s.ws.tree.parent(real);
                 let sibs = s.ws.tree.children(parent);
-                let ix = sibs.iter().position(|x| *x == id).unwrap_or(0);
+                let ix = sibs.iter().position(|x| *x == real).unwrap_or(0);
                 let mut n = 1;
                 for prev in sibs[..ix].iter().rev() {
-                    if s.ws.tree.node(*prev).kind == BlockKind::Numbered {
+                    if s.hide_completed && s.ws.tree.content(*prev).completed {
+                        continue;
+                    }
+                    if s.ws.tree.kind(*prev) == BlockKind::Numbered {
                         n += 1;
                     } else {
                         break;
@@ -588,7 +593,7 @@ impl NodePage {
                 None
             };
             (
-                node.kind,
+                kind,
                 node.mirror != ROOT,
                 src.completed,
                 s.ws.tree.has_children(src_id),
@@ -725,9 +730,10 @@ impl NodePage {
                 let src_id = s.ws.tree.source(id);
                 let has_kids = s.ws.tree.has_children(src_id);
                 let src = s.ws.tree.node(src_id);
+                let kind = src.kind;
                 let inline_query =
-                    (node.kind != BlockKind::Code).then(|| markup::parse_inline_query(&src.text).map(str::to_string)).flatten();
-                (src_id, node.kind, node.collapsed, has_kids, src.completed, !src.note.is_empty(), src.text.len(), inline_query)
+                    (kind != BlockKind::Code).then(|| markup::parse_inline_query(&src.text).map(str::to_string)).flatten();
+                (src_id, kind, node.collapsed, has_kids, src.completed, !src.note.is_empty(), src.text.len(), inline_query)
             })
         }) else {
             return self.render_ghost(ix, cx);

@@ -72,7 +72,7 @@ impl NodePage {
             cx.emit(PageEvent::Toast(e));
         }
         if let Some(&last) = made.last() {
-            let len = self.session.read(cx).ws.tree.node(last).text.len();
+            let len = self.session.read(cx).ws.tree.content(last).text.len();
             let offset = match before {
                 Some(Caret { node, offset, .. }) if was_editing_text && node == last => offset.min(len),
                 _ => len,
@@ -170,8 +170,8 @@ impl NodePage {
 
     pub fn row_image<'a>(&self, id: NodeId, cx: &'a App) -> Option<(ImageSource, Option<&'a BlobInfo>)> {
         let s = self.session.read(cx);
-        let n = s.ws.tree.node(s.ws.tree.source(id));
-        if n.image.is_empty() || s.ws.tree.node(id).kind != BlockKind::Image {
+        let n = s.ws.tree.content(id);
+        if n.image.is_empty() || n.kind != BlockKind::Image {
             return None;
         }
         let info = s.ws.blobs.get(&n.image);
@@ -184,7 +184,7 @@ impl NodePage {
             let s = self.session.read(cx);
             let src_id = s.ws.tree.source(id);
             let n = s.ws.tree.node(src_id);
-            if n.image.is_empty() || s.ws.tree.node(id).kind != BlockKind::Image {
+            if n.image.is_empty() || n.kind != BlockKind::Image {
                 return None;
             }
             let info = s.ws.blobs.get(&n.image);
@@ -266,8 +266,9 @@ impl NodePage {
         let [id] = ids.as_slice() else { return false };
         let (is_image, name, bytes) = {
             let s = self.session.read(cx);
-            let is_image = s.ws.tree.node(*id).kind == BlockKind::Image;
-            let name = s.ws.tree.node(s.ws.tree.source(*id)).image.clone();
+            let content = s.ws.tree.content(*id);
+            let is_image = content.kind == BlockKind::Image;
+            let name = content.image.clone();
             let bytes = if is_image { s.read_image_bytes(&name) } else { None };
             (is_image, name, bytes)
         };

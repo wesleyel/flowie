@@ -29,12 +29,13 @@ impl NodePage {
         if id == self.zoom {
             return None;
         }
-        self.session.read(cx).ws.tree.get(id).map(|node| node.kind)
+        let tree = &self.session.read(cx).ws.tree;
+        tree.contains(id).then(|| tree.kind(id))
     }
 
     fn edit_state<'a>(&self, s: &'a crate::services::session::DocumentSession, target: Target) -> (u64, bool, &'a str) {
         let code = match target {
-            Target::Text(id) => s.ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Code),
+            Target::Text(id) => s.ws.tree.contains(id) && s.ws.tree.kind(id) == BlockKind::Code,
             Target::Note(_) => false,
         };
         let raw = match target {
@@ -420,7 +421,7 @@ impl NodePage {
             Some(Target::Note(id)) => {
                 let (note_empty, len) = {
                     let s = self.session.read(cx);
-                    let n = s.ws.tree.node(id);
+                    let n = s.ws.tree.content(id);
                     (n.note.is_empty(), n.text.len())
                 };
                 if note_empty {
@@ -520,7 +521,7 @@ impl NodePage {
         if caret == 0 {
             if let Some(Target::Text(id)) = self.edit_target() {
                 if let Some(prev) = self.neighbor(id, -1) {
-                    let len = self.session.read(cx).ws.tree.node(prev).text.len();
+                    let len = self.session.read(cx).ws.tree.content(prev).text.len();
                     self.start_edit(Target::Text(prev), len, window, cx);
                 }
             }
@@ -715,7 +716,7 @@ impl NodePage {
         }
         match self.edit_target() {
             Some(Target::Note(id)) => {
-                let len = self.session.read(cx).ws.tree.node(id).text.len();
+                let len = self.session.read(cx).ws.tree.content(id).text.len();
                 self.begin_edit(Target::Text(id), len, true, cx);
             }
             Some(Target::Text(id)) => {

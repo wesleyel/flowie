@@ -266,7 +266,8 @@ impl NodePage {
                 let hide = this.session.read(cx).hide_completed;
                 if hide {
                     if let Some(id) = this.editing_node() {
-                        if this.session.read(cx).ws.tree.get(id).is_none_or(|n| n.completed) {
+                        let tree = &this.session.read(cx).ws.tree;
+                        if !tree.contains(id) || tree.content(id).completed {
                             this.set_edit_only(None, cx);
                         }
                     }

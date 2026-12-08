@@ -746,7 +746,7 @@ impl NodePage {
                 self.reveal(first);
                 self.flash_nodes([first], cx);
             } else {
-                let len = self.session.read(cx).ws.tree.node(first).text.len();
+                let len = self.session.read(cx).ws.tree.content(first).text.len();
                 self.begin_edit(Target::Text(first), len, true, cx);
             }
             cx.notify();

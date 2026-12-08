@@ -46,8 +46,15 @@ impl Render for ImagePreviewModal {
         let Some(src) = s.image_source(&self.key) else {
             return div().into_any_element();
         };
-        let caption =
-            self.node.and_then(|id| s.ws.tree.contains(id).then(|| markup::plain_text(&s.ws.tree.node(id).text))).unwrap_or_default();
+        let caption = self
+            .node
+            .and_then(|id| {
+                s.ws.tree.contains(id).then(|| {
+                    let src = s.ws.tree.source(id);
+                    markup::plain_text(&s.ws.tree.node(src).text)
+                })
+            })
+            .unwrap_or_default();
 
         v_flex()
             .id("image-preview-modal")

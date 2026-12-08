@@ -107,7 +107,7 @@ impl NodePage {
             let collapsed = !s.ws.tree.node(id).collapsed;
             s.ws.tree.set_collapsed(id, collapsed);
             let reset_edit_len =
-                (collapsed && editing.is_some_and(|eid| s.ws.tree.is_ancestor(id, eid))).then(|| s.ws.tree.node(id).text.len());
+                (collapsed && editing.is_some_and(|eid| s.ws.tree.is_ancestor(id, eid))).then(|| s.ws.tree.content(id).text.len());
             Some(reset_edit_len)
         });
         let Some(reset_edit_len) = toggled else { return };
@@ -133,7 +133,7 @@ impl NodePage {
             return;
         }
         self.session.update(cx, |s, _| {
-            let kind = if ids.iter().all(|id| s.ws.tree.node(*id).kind == kind) { BlockKind::Bullet } else { kind };
+            let kind = if ids.iter().all(|id| s.ws.tree.kind(*id) == kind) { BlockKind::Bullet } else { kind };
             for &id in ids {
                 s.ws.tree.set_kind(id, kind);
             }
@@ -231,9 +231,10 @@ impl NodePage {
             return;
         }
         let (done, hide_completed) = self.session.update(cx, |s, _| {
-            let done = !ids.iter().all(|id| s.ws.tree.node(*id).completed);
+            let done = !ids.iter().all(|id| s.ws.tree.content(*id).completed);
             for id in &ids {
-                s.ws.tree.set_completed(*id, done);
+                let src = s.ws.tree.source(*id);
+                s.ws.tree.set_completed(src, done);
             }
             (done, s.hide_completed)
         });

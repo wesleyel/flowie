@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use flowie_core::{io, BlockKind, Item, NodeId};
+use flowie_core::{io, BlockKind, Item, NodeId, ROOT};
 use gpui::{App, ClipboardItem, Context};
 
 use crate::i18n::t;
@@ -96,7 +96,10 @@ impl NodePage {
         } else if let Some(e) = &self.edit {
             let full = self.edit_text(cx);
             let code = match e.target {
-                Target::Text(id) => self.session.read(cx).ws.tree.get(id).is_some_and(|n| n.kind == BlockKind::Code),
+                Target::Text(id) => {
+                    let s = self.session.read(cx);
+                    s.ws.tree.contains(id) && s.ws.tree.kind(id) == BlockKind::Code
+                }
                 Target::Note(_) => false,
             };
             let range = if e.sel.is_empty() { 0..full.len() } else { e.sel.clone() };
@@ -194,8 +197,12 @@ impl NodePage {
                 let last = self.session.update(cx, |s, _| {
                     let parent = s.ws.tree.parent(id);
                     let orig_node = s.ws.tree.node(id);
-                    let orig_kind = orig_node.kind;
-                    let empty = orig_node.text.is_empty() && orig_node.note.is_empty() && !s.ws.tree.has_children(id);
+                    let orig_content = s.ws.tree.content(id);
+                    let orig_kind = orig_content.kind;
+                    let empty = orig_node.mirror == ROOT
+                        && orig_content.text.is_empty()
+                        && orig_content.note.is_empty()
+                        && !s.ws.tree.has_children(s.ws.tree.source(id));
                     if empty
                         && matches!(orig_kind, BlockKind::Quote | BlockKind::Paragraph)
                         && items.len() == 1
@@ -209,7 +216,7 @@ impl NodePage {
                     if empty {
                         s.ws.tree.delete(id);
                     }
-                    top.last().map(|&last| (last, s.ws.tree.node(last).text.len()))
+                    top.last().map(|&last| (last, s.ws.tree.content(last).text.len()))
                 });
                 if let Some((last, len)) = last {
                     self.set_edit_only(Some(Edit::new(Target::Text(last), len)), cx);

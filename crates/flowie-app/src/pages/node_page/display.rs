@@ -679,9 +679,11 @@ impl NodePage {
                     continue;
                 }
             }
-            let Some(node) = tree.get(d.row.id) else { continue };
-            let src = tree.node(tree.source(d.row.id));
-            let (font_size, line_h, top_pad) = row_metrics_with(node.kind, spacing, &theme.content);
+            if !tree.contains(d.row.id) {
+                continue;
+            }
+            let src = tree.content(d.row.id);
+            let (font_size, line_h, top_pad) = row_metrics_with(src.kind, spacing, &theme.content);
             let text_w = column - 2. * PAD_X - d.row.depth as f32 * INDENT - 24.;
             let per_line = (text_w / (font_size * 0.5)).max(20.);
             let lines = (src.text.chars().count() as f32 / per_line).ceil().max(1.);

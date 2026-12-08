@@ -52,7 +52,7 @@ impl NodePage {
         }
         if self.search_field.read(cx).is_focused(window) {
             if let Some(first) = self.rows.first().map(|r| r.id) {
-                let len = self.session.read(cx).ws.tree.node(first).text.len();
+                let len = self.session.read(cx).ws.tree.content(first).text.len();
                 self.start_edit(Target::Text(first), len, window, cx);
             }
             return;
@@ -101,7 +101,7 @@ impl NodePage {
             return;
         }
         if let Some(b) = self.block {
-            let len = self.session.read(cx).ws.tree.node(b.head).text.len();
+            let len = self.session.read(cx).ws.tree.content(b.head).text.len();
             self.start_edit(Target::Text(b.head), len, window, cx);
         } else if let Some(first) = self.rows.first().map(|r| r.id) {
             self.start_edit(Target::Text(first), 0, window, cx);
@@ -120,7 +120,10 @@ impl NodePage {
                 .children(self.zoom)
                 .last()
                 .copied()
-                .filter(|&last| s.ws.tree.node(last).text.is_empty() && !s.ws.tree.has_children(last))
+                .filter(|&last| {
+                    let n = s.ws.tree.node(last);
+                    n.mirror == ROOT && n.text.is_empty() && !s.ws.tree.has_children(last)
+                })
         };
         if let Some(last) = reuse {
             self.start_edit(Target::Text(last), 0, window, cx);
@@ -255,7 +258,7 @@ impl NodePage {
             {
                 s.ws.tree.delete(after);
             }
-            let len = s.ws.tree.node(source).text.len();
+            let len = s.ws.tree.content(source).text.len();
             Some((created, len))
         });
         match res {
@@ -328,7 +331,7 @@ impl NodePage {
             for id in &ids {
                 s.ws.tree.trash(*id);
             }
-            let fb = fallback.filter(|f| s.ws.tree.contains(*f)).map(|f| Edit::new(Target::Text(f), s.ws.tree.node(f).text.len()));
+            let fb = fallback.filter(|f| s.ws.tree.contains(*f)).map(|f| Edit::new(Target::Text(f), s.ws.tree.content(f).text.len()));
             (hidden, fb)
         });
         if hidden > 0 {

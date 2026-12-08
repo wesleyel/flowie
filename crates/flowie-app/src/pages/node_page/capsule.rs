@@ -147,9 +147,9 @@ fn target_raw_state(s: &DocumentSession, zoom: NodeId, target: Target) -> Option
     if !s.ws.tree.contains(id) {
         return None;
     }
-    let kind = s.ws.tree.node(id).kind;
     let src = s.ws.tree.source(id);
     let node = s.ws.tree.node(src);
+    let kind = node.kind;
     let note = matches!(target, Target::Note(_));
     let raw = if note { node.note.clone() } else { node.text.clone() };
     let code_block = !note && kind == BlockKind::Code;

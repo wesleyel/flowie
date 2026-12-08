@@ -1,9 +1,8 @@
 //! Row-to-row motion and multi-row block selection.
 
-use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
-use flowie_core::{BlockKind, NodeId, Tree, ROOT};
+use flowie_core::{BlockKind, NodeId, NodeIdSet, Tree, ROOT};
 use gpui::{App, Context, Window};
 
 use crate::text::rich::EditMap;
@@ -54,7 +53,7 @@ impl TargetSummary {
         let mut color: Option<Option<Option<u8>>> = None;
         let mut kind: Option<Option<BlockKind>> = None;
         for &id in ids {
-            let this_kind = tree.get(id).map(|n| n.kind);
+            let this_kind = tree.contains(id).then(|| tree.kind(id));
             let this_color = tree.get(tree.source(id)).and_then(|n| {
                 let cs = flowie_core::markup::colors_in(&n.text, 0..n.text.len());
                 let first = *cs.first()?;
@@ -87,8 +86,9 @@ impl NodePage {
 
     fn offset_for_col(&self, row: NodeId, col: usize, cx: &App) -> usize {
         let s = self.session.read(cx);
-        let text = &s.ws.tree.node(s.ws.tree.source(row)).text;
-        let code = s.ws.tree.node(row).kind == BlockKind::Code;
+        let content = s.ws.tree.content(row);
+        let text = &content.text;
+        let code = content.kind == BlockKind::Code;
         EditMap::folded(text, code).offset_for_column(text, col)
     }
 
@@ -422,21 +422,22 @@ impl NodePage {
         let Some(row_r) = self.resolve_block_ranges_in(tree).0 else {
             return Vec::new();
         };
-        let ids: Vec<NodeId> = self.rows[row_r].iter().map(|r| r.id).filter(|id| tree.contains(*id)).collect();
-        let set: HashSet<NodeId> = ids.iter().copied().collect();
-        // Same walk as `Tree::ancestors`, without building a Vec per bullet: menus evaluate
-        // this for every item on every sync, with possibly thousands of bullets selected.
-        let under_selected = |id: NodeId| {
-            let mut cur = tree.parent(id);
-            while cur != ROOT && tree.contains(cur) {
-                if set.contains(&cur) {
-                    return true;
-                }
-                cur = tree.parent(cur);
+        let mut roots = Vec::new();
+        let mut active_depth: Option<u16> = None;
+        let mut seen_real = NodeIdSet::default();
+        for r in &self.rows[row_r] {
+            if !tree.contains(r.id) {
+                continue;
             }
-            false
-        };
-        ids.into_iter().filter(|&id| !under_selected(id)).collect()
+            if active_depth.is_some_and(|d| r.depth > d) {
+                continue;
+            }
+            active_depth = Some(r.depth);
+            if seen_real.insert(tree.resolve(r.id)) {
+                roots.push(r.id);
+            }
+        }
+        roots
     }
 
     pub fn shift_click(&mut self, id: NodeId, cx: &mut Context<Self>) {

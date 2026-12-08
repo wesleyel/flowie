@@ -167,7 +167,10 @@ impl NodePage {
         let i = self.inline.as_ref()?;
         let e = self.edit.as_ref()?;
         let s = self.session.read(cx);
-        let text = s.ws.tree.get(i.node)?.text.as_str();
+        if !s.ws.tree.contains(i.node) {
+            return None;
+        }
+        let text = s.ws.tree.content(i.node).text.as_str();
         let from = i.start + trigger_len(i.kind);
         let caret = e.caret();
         (caret >= from && caret <= text.len()).then(|| text[from..caret].to_string())
@@ -517,7 +520,7 @@ impl NodePage {
             self.close_inline();
             return;
         };
-        let text = self.session.read(cx).ws.tree.node(node).text.clone();
+        let text = self.session.read(cx).ws.tree.content(node).text.clone();
         if let Some(i) = &self.inline {
             let (kind, i_node, i_start) = (i.kind, i.node, i.start);
             let from = i_start + trigger_len(kind);

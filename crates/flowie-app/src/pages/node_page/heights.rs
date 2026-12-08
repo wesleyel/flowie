@@ -285,7 +285,7 @@ impl NodePage {
     pub(super) fn update_heights(&mut self, window: &Window, cx: &App) {
         let list_w = f32::from(self.list.viewport_bounds().size.width);
         let needs_measurement = self.sync_heights(list_w, window, cx);
-        let refining = self.heights.refined_count < self.display.len() && !self.heights.map.borrow().is_frozen();
+        let refining = self.heights.refined_count < self.display.len() && !self.heights.map.borrow().is_frozen() && !cx.has_active_drag();
         if needs_measurement || refining {
             window.request_animation_frame();
         }
@@ -490,8 +490,8 @@ impl NodePage {
     }
 
     fn refine_estimates(&mut self, spacing: LineSpacing, window: &Window, cx: &App) {
-        // Dragging uses a frozen map. Don't queue thousands of refinements for release.
-        if self.heights.map.borrow().is_frozen() {
+        // Scrollbar or bullet dragging needs crisp frame pacing; resume off-screen refinement on release.
+        if self.heights.map.borrow().is_frozen() || cx.has_active_drag() {
             return;
         }
         let n = self.display.len();

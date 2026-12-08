@@ -468,6 +468,42 @@ impl NodePage {
         }
     }
 
+    pub fn clear_drop_outside_rows(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        if self.reading_mode {
+            if self.drop.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        if self.drop.is_none() {
+            return;
+        }
+        if !self.visible_row_contains_point(pos) && self.drop.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn visible_row_contains_point(&self, pos: gpui::Point<Pixels>) -> bool {
+        let view = self.list.viewport_bounds();
+        if !view.contains(&pos) {
+            return false;
+        }
+        let row_end = self.display.len() + super::HEAD;
+        let mut ix = self.list.logical_scroll_top().item_ix.max(super::HEAD);
+        let view_bottom = view.bottom();
+        while ix < row_end {
+            let Some(bounds) = self.list.bounds_for_item(ix) else { break };
+            if !self.display[ix - super::HEAD].leaving && bounds.contains(&pos) {
+                return true;
+            }
+            if bounds.top() >= view_bottom {
+                break;
+            }
+            ix += 1;
+        }
+        false
+    }
+
     pub fn perform_drop(&mut self, dragged: NodeId, cx: &mut Context<Self>) {
         if self.reading_mode {
             self.drop = None;

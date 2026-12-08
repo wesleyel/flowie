@@ -3911,3 +3911,76 @@ fn segmented_math_and_internal_link_caret_steps_never_skip_following_glyphs(cx: 
     assert_eq!(off_after_first_two, a_end + 1);
     assert!(x_after_first_two > x_after_second + px(2.));
 }
+
+#[gpui::test]
+fn drag_move_after_bulk_expand_on_large_outline_stays_viewport_bounded(cx: &mut TestAppContext) {
+    use gpui::{point, px, size};
+
+    let mut tree = Tree::new();
+    let bulk = tree.create_at(ROOT, 0, "Bulk");
+    for i in 0..6_000 {
+        tree.create_at(bulk, i, &format!("bulk row {i}"));
+    }
+    tree.set_collapsed(bulk, true);
+    let journal = tree.create_at(ROOT, 1, "Journal");
+    let first = tree.create_at(journal, 0, "first");
+    let second = tree.create_at(journal, 1, "second");
+    let dragged = tree.create_at(journal, 2, "dragged");
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+
+    // Bulk-expand 6,000 rows (> LAZY_DISPLAY_POS_THRESHOLD) and draw a single frame at the trailing
+    // Journal section so `DisplayPos` is still unindexed AND off-screen heights are still unrefined.
+    page.update(cx, |p, cx| {
+        p.toggle_fold(bulk, cx);
+        p.anims.clear();
+        p.list.scroll_to_end();
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+
+    let (first_bounds, dragged_bounds) = page.read_with(cx, |p, _| {
+        assert!(p.display.len() > 6_000);
+        assert!(p.heights.refined_count < p.display.len(), "off-screen heights must still be mid-refinement");
+        let f_ix = p.list_item(first).expect("trailing visible row resolves in O(1) viewport window");
+        let d_ix = p.list_item(dragged).expect("trailing dragged row resolves in O(1) viewport window");
+        (p.list.bounds_for_item(f_ix).expect("first row mounted"), p.list.bounds_for_item(d_ix).expect("dragged row mounted"))
+    });
+
+    // Hovering inside `first`, moving onto the trailing footer area, and leaving the list viewport must
+    // update and clear `drop` via viewport-bounded checks without scanning all 6,000 rows per event.
+    let inside = point(first_bounds.left() + px(48.), first_bounds.top() + px(2.));
+    page.update(cx, |p, cx| {
+        p.update_drop(first, first_bounds, inside, dragged, cx);
+        p.clear_drop_outside_rows(inside, cx);
+    });
+    assert!(page.read_with(cx, |p, _| p.drop.is_some()), "drop target stays active while pointer is over a visible row");
+
+    let over_footer = point(first_bounds.left() + px(48.), dragged_bounds.bottom() + px(40.));
+    page.update(cx, |p, cx| p.clear_drop_outside_rows(over_footer, cx));
+    assert!(page.read_with(cx, |p, _| p.drop.is_none()), "moving onto footer outside outline rows clears drop target");
+
+    page.update(cx, |p, cx| p.update_drop(first, first_bounds, inside, dragged, cx));
+    assert!(page.read_with(cx, |p, _| p.drop.is_some()));
+    let outside_viewport = point(px(-10.), px(10.));
+    page.update(cx, |p, cx| p.clear_drop_outside_rows(outside_viewport, cx));
+    assert!(page.read_with(cx, |p, _| p.drop.is_none()), "moving outside viewport clears drop target");
+
+    // Re-hover above `first` and drop `dragged` before `first`.
+    page.update(cx, |p, cx| {
+        p.update_drop(first, first_bounds, inside, dragged, cx);
+        p.perform_drop(dragged, cx);
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(journal).to_vec()), vec![dragged, first, second]);
+}

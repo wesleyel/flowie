@@ -1294,18 +1294,7 @@ impl Render for NodePage {
                 }
             }))
             .on_drag_move(cx.listener(|this, ev: &gpui::DragMoveEvent<structure::DragNode>, _, cx| {
-                if this.reading_mode {
-                    if this.drop.take().is_some() {
-                        cx.notify();
-                    }
-                    return;
-                }
-                if !this.rows.iter().any(|r| {
-                    this.list_item(r.id).and_then(|ix| this.list.bounds_for_item(ix)).is_some_and(|b| b.contains(&ev.event.position))
-                }) && this.drop.take().is_some()
-                {
-                    cx.notify();
-                }
+                this.clear_drop_outside_rows(ev.event.position, cx);
             }))
             .on_drop(cx.listener(|this, dragged: &structure::DragNode, _, cx| {
                 if this.reading_mode {

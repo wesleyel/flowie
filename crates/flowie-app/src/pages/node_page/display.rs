@@ -18,6 +18,7 @@ const MAX_ANIMATED_ROWS: usize = 150;
 const BULK_ROWS: usize = 200;
 const HINT_SAMPLE: usize = 64;
 const LAZY_DISPLAY_POS_THRESHOLD: usize = 4096;
+const MAX_FAST_HINT_SPAN: usize = 64;
 const MAX_INCREMENTAL_SEARCH_SUBTREE: usize = 2048;
 
 #[derive(Default)]
@@ -82,14 +83,16 @@ impl DisplayPos {
         if self.ready.get() {
             return self.map.borrow().get(&id).copied().filter(|&ix| !display[ix].leaving);
         }
-        let h_lo = self.hint_range.start.saturating_sub(8).min(display.len());
-        let h_hi = self.hint_range.end.saturating_add(8).min(display.len());
-        if let Some(rel) = display[h_lo..h_hi].iter().position(|d| !d.leaving && d.row.id == id) {
-            return Some(h_lo + rel);
+        if self.hint_range.len() <= MAX_FAST_HINT_SPAN {
+            let h_lo = self.hint_range.start.saturating_sub(8).min(display.len());
+            let h_hi = self.hint_range.end.saturating_add(8).min(display.len());
+            if let Some(rel) = display[h_lo..h_hi].iter().position(|d| !d.leaving && d.row.id == id) {
+                return Some(h_lo + rel);
+            }
         }
         let scroll_top_row = self.last_scroll_top_row.get();
         let s_lo = scroll_top_row.saturating_sub(32).min(display.len());
-        let s_hi = scroll_top_row.saturating_add(32).min(display.len());
+        let s_hi = scroll_top_row.saturating_add(96).min(display.len());
         if let Some(rel) = display[s_lo..s_hi].iter().position(|d| !d.leaving && d.row.id == id) {
             return Some(s_lo + rel);
         }

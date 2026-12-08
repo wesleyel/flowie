@@ -164,6 +164,8 @@ impl From<SaveOutcome> for NativeSaved {
 struct State {
     outline: api::Outline,
     sync: Option<SyncDriver>,
+    /// Untouched tutorial id captured at the start of a first self-hosted sync while saves are held.
+    first_sync_tutorial: Option<String>,
     /// The engine a native sync engine drives (CloudKit), between `begin_native_sync` and
     /// `end_native_sync`.
     native: Option<NativeSync>,
@@ -178,7 +180,7 @@ pub struct Outline {
 
 impl Outline {
     fn new(outline: api::Outline) -> Arc<Self> {
-        Arc::new(Outline { state: Mutex::new(State { outline, sync: None, native: None }) })
+        Arc::new(Outline { state: Mutex::new(State { outline, sync: None, first_sync_tutorial: None, native: None }) })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -548,6 +550,10 @@ impl Outline {
         self.with(|o| o.update_package_at_path(&path, &take_theirs))
     }
 
+    pub fn should_seed_tutorial(&self) -> bool {
+        self.with(|o| o.should_seed_tutorial())
+    }
+
     pub fn insert_tutorial(&self, text: String, icon: Option<String>, seed: bool) -> String {
         self.with(|o| o.insert_tutorial(&text, icon.as_deref(), seed))
     }
@@ -589,11 +595,18 @@ impl Outline {
     pub fn start_sync(&self, server: String, token: String, observer: Arc<dyn SyncObserver>) {
         let mut state = self.lock();
         state.sync = None;
+        state.first_sync_tutorial = None;
         let server = server.trim().trim_end_matches('/').to_string();
         state.outline.ws.use_remote(&format!("{server}#outline"));
+        let first = state.outline.ws.cursor().is_none();
+        let tutorial = if first { state.outline.untouched_tutorial() } else { None };
         let token = token.trim().to_string();
-        let driver =
+        let mut driver =
             SyncDriver::start(&state.outline.ws, move || Box::new(HttpBackend::new(&server, "outline", &token)), move || observer.wake());
+        if tutorial.is_some() {
+            driver.hold_saves();
+        }
+        state.first_sync_tutorial = tutorial;
         state.sync = Some(driver);
         let State { outline, sync, .. } = &mut *state;
         if let Some(driver) = sync {
@@ -602,15 +615,35 @@ impl Outline {
     }
 
     pub fn stop_sync(&self) {
-        self.lock().sync = None;
+        let mut state = self.lock();
+        state.sync = None;
+        state.first_sync_tutorial = None;
     }
 
     /// Send what changed here and take what came in. Returns whether the outline changed, so
     /// the app re-reads its page.
     pub fn pump_sync(&self) -> bool {
         let mut state = self.lock();
-        let State { outline, sync, .. } = &mut *state;
-        sync.as_mut().is_some_and(|driver| driver.pump(&mut outline.ws))
+        let mut changed = {
+            let State { outline, sync, .. } = &mut *state;
+            let Some(driver) = sync.as_mut() else { return false };
+            driver.pump(&mut outline.ws)
+        };
+        if state.first_sync_tutorial.is_some() && state.sync.as_ref().is_some_and(SyncDriver::caught_up) {
+            let tid = state.first_sync_tutorial.take();
+            let received = state.sync.as_ref().map_or(0, SyncDriver::received);
+            if received > 0 {
+                if let Some(tid) = tid {
+                    changed |= state.outline.discard_tutorial(&tid);
+                }
+            }
+            let State { outline, sync, .. } = &mut *state;
+            if let Some(driver) = sync.as_mut() {
+                driver.release_saves();
+                changed |= driver.pump(&mut outline.ws);
+            }
+        }
+        changed
     }
 
     /// Let a native sync engine (CloudKit's CKSyncEngine) drive sync from now on, keeping its

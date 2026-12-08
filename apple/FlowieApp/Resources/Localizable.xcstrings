@@ -1916,6 +1916,23 @@
         }
       }
     },
+    "Flowie Tutorial" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Flowie Tutorial"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Flowie 教程"
+          }
+        }
+      }
+    },
     "Focus Left Pane" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -139,6 +139,25 @@ public final class OutlineStore: ObservableObject {
         queueForICloud()
     }
 
+    /// Seed the concise iOS onboarding tutorial on Home once for a brand-new database.
+    @discardableResult
+    public func seedTutorialIfNeeded(locale: String? = nil) -> String? {
+        guard outline.shouldSeedTutorial() else { return nil }
+        let id = outline.insertTutorial(text: FlowieTutorial.source(locale: locale), icon: nil, seed: true)
+        reloadAll()
+        return id
+    }
+
+    /// Append a fresh copy of the iOS tutorial at the end of Home as one undo step.
+    @discardableResult
+    public func openTutorial(locale: String? = nil) -> String? {
+        guard !readingMode else { return nil }
+        finishEditing()
+        let id = outline.insertTutorial(text: FlowieTutorial.source(locale: locale), icon: nil, seed: false)
+        edited(EditOutcome(changedIds: [], structureChanged: true, focus: nil), from: nil)
+        return id
+    }
+
     /// Every page reads its rows again (sync brought changes, or a setting changed).
     public func reloadAll() {
         for page in pages.allObjects {

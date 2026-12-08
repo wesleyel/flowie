@@ -870,17 +870,74 @@ func checkCalendarGrid() {
     print("Calendar grid check: ok")
 }
 
-try MainActor.assumeIsolated {
-    try run()
-    try checkShares()
-    try checkLocation()
-    checkLaunchRule()
-    checkPageHistory()
-    checkPaneLayout()
-    try checkRendering()
-    try checkExtendedBridge()
-    try checkReadingMode()
-    try checkShellRedesignAndTwoPaneRules()
-    checkThemes()
-    checkCalendarGrid()
+@MainActor
+func checkTutorial() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("flowie-tutorial-check-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    let enLines = FlowieTutorial.source(locale: "en").split(separator: "\n", omittingEmptySubsequences: false).count
+    let zhLines = FlowieTutorial.source(locale: "zh-Hans").split(separator: "\n", omittingEmptySubsequences: false).count
+    check(enLines == zhLines && enLines >= 15, "en and zh-Hans tutorials have matching concise line counts (\(enLines) vs \(zhLines))")
+
+    for locale in ["en", "zh-Hans"] {
+        let db = dir.appendingPathComponent("tutorial-\(locale).sqlite")
+        let docs = try OutlineStore.open(databaseAt: db)
+        let seededID = docs.seedTutorialIfNeeded(locale: locale)
+        check(seededID != nil, "\(locale): seeds on brand-new database")
+        check(docs.seedTutorialIfNeeded(locale: locale) == nil, "\(locale): does not seed twice")
+        check(!docs.outline.canUndo(), "\(locale): first-launch seed is not an undo step")
+        check(docs.starred().map(\.id) == [seededID!], "\(locale): tutorial root is starred")
+
+        // Unfold all rows inside the tutorial to verify directives stripped and template vars survived.
+        _ = try docs.outline.expandToLevel(root: seededID, levels: 10)
+        let rows = try docs.outline.page(root: seededID)
+        let combined = rows.map(\.text).joined(separator: "\n")
+        check(combined.contains("{{date}}") && combined.contains("{{time}}"), "\(locale): preserves template placeholders")
+        for directive in ["{{collapsed}}", "{{star}}", "{{#", "{{mirror ", "(flowie:@"] {
+            check(!combined.contains(directive), "\(locale): stripped directive \(directive)")
+        }
+        check(rows.contains(where: \.isMirror), "\(locale): includes live mirror row")
+
+        // Deleting the seeded tutorial and reopening never re-seeds automatically; Settings can reopen it as 1 undo step.
+        let home = docs.page(.home)
+        home.delete(home.rows[0])
+        try docs.flush()
+        let reopened = try OutlineStore.open(databaseAt: db)
+        check(reopened.seedTutorialIfNeeded(locale: locale) == nil, "\(locale): deleted tutorial never re-seeds")
+        let manualID = reopened.openTutorial(locale: locale)
+        check(manualID != nil && reopened.outline.canUndo(), "\(locale): openTutorial is undoable")
+        _ = reopened.outline.undo()
+        check(reopened.outline.isEmpty(), "\(locale): single undo removes reopened tutorial")
+    }
+
+    // First iCloud sync discards an untouched seeded tutorial when remote records arrive.
+    let remote = Outline.inMemory()
+    _ = remote.beginNativeSync(remote: "icloud")
+    _ = try remote.create(parent: nil, index: 0, text: "Existing iCloud Page")
+    let remoteHost = OutlineCloudHost(outline: remote, store: nil)
+    let remoteSaves = await remoteHost.nextSaves(limit: 10)
+
+    let freshDocs = try OutlineStore.open(databaseAt: dir.appendingPathComponent("fresh-icloud.sqlite"))
+    let seeded = freshDocs.seedTutorialIfNeeded(locale: "en")!
+    _ = freshDocs.outline.beginNativeSync(remote: "icloud")
+    let host = OutlineCloudHost(outline: freshDocs.outline, store: freshDocs, firstSyncTutorial: freshDocs.outline.untouchedTutorial())
+    _ = await host.onFetched(remoteSaves)
+    let topTitles = try freshDocs.outline.page(root: nil).filter { $0.depth == 0 }.map(\.text)
+    check(topTitles == ["Existing iCloud Page"] && freshDocs.bullet(seeded) == nil, "first iCloud fetch discards untouched local tutorial: \(topTitles)")
+    print("Tutorial check: ok")
 }
+
+try run()
+try checkShares()
+try checkLocation()
+checkLaunchRule()
+checkPageHistory()
+checkPaneLayout()
+try checkRendering()
+try checkExtendedBridge()
+try checkReadingMode()
+try checkShellRedesignAndTwoPaneRules()
+checkThemes()
+checkCalendarGrid()
+try await checkTutorial()

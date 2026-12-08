@@ -1293,3 +1293,25 @@ fn set_text_syncs_unaliased_backlink_labels_preserves_custom_aliases_and_undoes_
     assert_eq!(custom_after_undo.text, format!("Custom [my alias](flowie:{target})"));
     assert_eq!(custom_after_undo.note, format!("Note [Alpha](flowie:{target}) and [keep me](flowie:{target})"));
 }
+
+#[test]
+fn tutorial_seeding_runs_once_and_never_reseeds_after_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("outline.sqlite");
+    let mut outline = Outline::open(&db).unwrap();
+    assert!(outline.should_seed_tutorial());
+
+    let md = "- Welcome {{#root}} {{star}}\n  - Tap a bullet\n";
+    let root = outline.insert_tutorial(md, None, true);
+    assert!(!outline.should_seed_tutorial());
+    assert!(!outline.can_undo(), "seeding is not an undo step");
+    assert_eq!(outline.untouched_tutorial().as_deref(), Some(root.as_str()));
+
+    // Even after deleting the tutorial and reopening the database, it never reseeds automatically.
+    outline.delete(&root).unwrap();
+    outline.flush().unwrap();
+    drop(outline);
+
+    let reopened = Outline::open(&db).unwrap();
+    assert!(!reopened.should_seed_tutorial());
+}

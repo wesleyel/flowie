@@ -32,10 +32,20 @@ public enum ICloudStatus: Equatable, Sendable {
 public final class OutlineCloudHost: CloudSyncHost, @unchecked Sendable {
     let outline: Outline
     weak var store: OutlineStore?
+    private let lock = NSLock()
+    private var firstSyncTutorial: String?
 
-    public init(outline: Outline, store: OutlineStore?) {
+    public init(outline: Outline, store: OutlineStore?, firstSyncTutorial: String? = nil) {
         self.outline = outline
         self.store = store
+        self.firstSyncTutorial = firstSyncTutorial
+    }
+
+    private func takeFirstSyncTutorial() -> String? {
+        lock.withLock {
+            defer { firstSyncTutorial = nil }
+            return firstSyncTutorial
+        }
     }
 
     public func unsentIDs() async -> [String] {
@@ -82,7 +92,11 @@ public final class OutlineCloudHost: CloudSyncHost, @unchecked Sendable {
     /// file's size.
     public func onFetched(_ records: [CloudWire]) async -> [String: String] {
         let fetched = outline.onFetched(records: records.map(OutlineCloudHost.wireRecord), cursor: "icloud")
-        if fetched.changed {
+        var discarded = false
+        if fetched.changed, let tid = takeFirstSyncTutorial() {
+            discarded = outline.discardTutorial(id: tid)
+        }
+        if fetched.changed || discarded {
             await changed()
         }
         return Dictionary(fetched.files.map { ($0.id, $0.verdict) }, uniquingKeysWith: { _, last in last })
@@ -116,10 +130,13 @@ extension OutlineStore {
         }
         cloudStateURL = stateURL
         let fresh = outline.beginNativeSync(remote: "icloud")
-        // A new install (nothing here yet) shows that it is fetching the outline.
-        fetchingFirst = outline.isEmpty()
+        let seededTutorial = fresh ? outline.untouchedTutorial() : nil
+        let holdSends = seededTutorial != nil
+        // A new install (nothing here yet, or holding an untouched seeded tutorial) shows that it is fetching the outline.
+        fetchingFirst = outline.isEmpty() || holdSends
         iCloud = .checking
-        let controller = CloudController(host: OutlineCloudHost(outline: outline, store: self), stateURL: stateURL, fresh: fresh)
+        let host = OutlineCloudHost(outline: outline, store: self, firstSyncTutorial: seededTutorial)
+        let controller = CloudController(host: host, stateURL: stateURL, fresh: fresh, holdSends: holdSends)
         cloud = controller
         controller.start()
     }
@@ -154,7 +171,13 @@ extension OutlineStore {
         case .access(let access):
             iCloud = .unavailable(access)
             fetchingFirst = false
-        case .fetched, .sent:
+        case .fetched:
+            fetchingFirst = false
+            if #available(macOS 14.0, iOS 17.0, *), let controller = cloud as? CloudController {
+                controller.sync?.releaseSends()
+            }
+            iCloud = outline.unsentIds(limit: 1).isEmpty ? .synced(Date()) : .syncing
+        case .sent:
             fetchingFirst = false
             iCloud = outline.unsentIds(limit: 1).isEmpty ? .synced(Date()) : .syncing
         case .failed(let error):

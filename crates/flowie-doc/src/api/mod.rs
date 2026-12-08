@@ -512,6 +512,12 @@ impl Outline {
         tree.starred().map(|id| rows::bullet_view(tree, id)).collect()
     }
 
+    /// Whether a brand-new outline should seed its first-launch tutorial: Home and Trash are empty,
+    /// no sync cursor has ever been recorded, and no tutorial was seeded in this database before.
+    pub fn should_seed_tutorial(&self) -> bool {
+        self.tutorial.is_none() && self.ws.cursor().is_none() && self.ws.tree.children(ROOT).is_empty() && self.ws.tree.trashed().is_empty()
+    }
+
     /// Add the tutorial (`text`, its placeholders filled; see [`crate::tutorial`]), its
     /// `{{image icon}}` showing the stored file `icon` when given, and save the search its
     /// lesson points at. `seed`: the first launch's, at the top of Home and not an undo step;

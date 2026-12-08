@@ -35,7 +35,7 @@ let package = Package(
             name: "FlowieUI",
             dependencies: ["FlowieFFI", "FlowieCloudKit", "FlowieInbox"],
             path: "Sources/FlowieUI",
-            resources: [.copy("Themes")]
+            resources: [.copy("Themes"), .copy("Tutorials")]
         ),
         // A window with FlowieUI on the Mac, for trying the views without an iOS build.
         .executableTarget(name: "FlowiePreview", dependencies: ["FlowieUI"], path: "Sources/FlowiePreview"),

@@ -23,6 +23,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Automatic unaliased link label sync**: renaming a bullet now automatically updates default `[[…]]` link labels pointing to it (across direct edits and MCP updates) while preserving custom display aliases.
 - **Desktop CLI `--help`, `--version`, and strict argument validation**: running `flowie` from the command line now supports `--help` and `--version` and reports unknown flags or malformed arguments cleanly.
 - **Hoverable `ParseError` warning badge on repaired math formulas**: formulas repaired by fault-tolerant rendering (such as a missing closing brace or missing argument, even when rendered in place without red tokens) now display a warning icon next to the formula in outline rows, live edit previews, and footer backlinks; hovering or clicking expands the captured `ParseError` message, localized recovery category, line/column position, highlighted LaTeX excerpt, and click-to-locate jump into the source.
+- **iOS first-launch onboarding tutorial**: new installs on iPhone and iPad now seed a concise bilingual hands-on guide covering mobile gestures, the `Aa` format grid, links, live mirrors, templates, LaTeX math, quick capture, and iCloud sync (automatically discarded if a first sync pulls an existing outline, and re-openable anytime from **Settings → Flowie Tutorial**).
 
 ### Changed
 

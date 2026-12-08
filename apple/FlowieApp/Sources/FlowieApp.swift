@@ -136,6 +136,7 @@ final class Launch: ObservableObject {
         testing = false
         #endif
         guard startServices else { return }
+        store?.seedTutorialIfNeeded()
         inbox = ShareInbox.appGroup()
         // iCloud sync starts at launch, and runs while an account is signed in. CKSyncEngine keeps
         // its place beside the database.

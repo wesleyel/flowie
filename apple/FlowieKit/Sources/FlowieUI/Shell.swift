@@ -2085,6 +2085,17 @@ struct SettingsView: View {
                 Section {
                     LabeledContent(NSLocalizedString("Version", comment: "Settings row"), value: version)
                         .listRowBackground(Color(uiColor: FlowieTheme.surface))
+                    Button {
+                        let id = store.openTutorial()
+                        close()
+                        if let id {
+                            store.show(.bullet(id))
+                        }
+                    } label: {
+                        Text(NSLocalizedString("Flowie Tutorial", comment: "Settings row: add a fresh copy of the onboarding tutorial to Home and open it"))
+                    }
+                    .disabled(store.readingMode)
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     Link(NSLocalizedString("Website", comment: "Settings row"), destination: URL(string: "https://flowie.org/")!)
                         .listRowBackground(Color(uiColor: FlowieTheme.surface))
                     Link(NSLocalizedString("Support", comment: "Settings row"), destination: URL(string: "https://flowie.org/#support")!)

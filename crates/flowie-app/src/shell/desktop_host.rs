@@ -389,35 +389,165 @@ fn stress_tree(n: usize) -> Tree {
     t
 }
 
+#[cfg(feature = "debug-api")]
+const CLI_USAGE: &str = r#"Usage: flowie [OPTIONS] [PACKAGE.flowie]
+       flowie <COMMAND> [ARGS...]
+
+Commands:
+  mcp           Run the MCP stdio server against the local outline database
+  shot          Capture a headless or live UI screenshot
+  bench-ui      Run the headless UI frame-pacing benchmark
+
+Options:
+  -h, --help        Print help and exit
+  -V, --version     Print version and exit
+      --background  Start in the background without focusing the window
+      --capture     Open the Quick Capture panel on launch
+      --stress <N>  Launch with an in-memory stress-test outline of N bullets
+      --headless    Run as a headless IPC daemon without opening a desktop window"#;
+
+#[cfg(not(feature = "debug-api"))]
+const CLI_USAGE: &str = r#"Usage: flowie [OPTIONS] [PACKAGE.flowie]
+       flowie <COMMAND>
+
+Commands:
+  mcp           Run the MCP stdio server against the local outline database
+
+Options:
+  -h, --help        Print help and exit
+  -V, --version     Print version and exit
+      --background  Start in the background without focusing the window
+      --capture     Open the Quick Capture panel on launch
+      --stress <N>  Launch with an in-memory stress-test outline of N bullets"#;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct LaunchOptions {
+    background: bool,
+    capture: bool,
+    open_path: Option<PathBuf>,
+    stress: Option<usize>,
+    #[cfg(feature = "debug-api")]
+    headless: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliAction {
+    Help,
+    Version,
+    Mcp,
+    #[cfg(feature = "debug-api")]
+    Shot(Vec<String>),
+    #[cfg(feature = "debug-api")]
+    BenchUi(Vec<String>),
+    Launch(LaunchOptions),
+}
+
+fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
+    if let Some(first) = args.get(1).map(String::as_str) {
+        match first {
+            "mcp" => return Ok(CliAction::Mcp),
+            #[cfg(feature = "debug-api")]
+            "shot" => return Ok(CliAction::Shot(args[2..].to_vec())),
+            #[cfg(feature = "debug-api")]
+            "bench-ui" => return Ok(CliAction::BenchUi(args[2..].to_vec())),
+            _ => {}
+        }
+    }
+
+    let mut opts = LaunchOptions::default();
+    let rest = args.get(1..).unwrap_or(&[]);
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "-V" | "--version" => return Ok(CliAction::Version),
+            "--background" => opts.background = true,
+            "--capture" => opts.capture = true,
+            #[cfg(feature = "debug-api")]
+            "--headless" => opts.headless = true,
+            "--stress" => {
+                i += 1;
+                let raw = rest.get(i).ok_or_else(|| "missing value after `--stress`".to_string())?;
+                let n = raw.parse::<usize>().map_err(|_| format!("invalid value for `--stress`: `{raw}`"))?;
+                opts.stress = Some(n);
+            }
+            _ if arg.starts_with("--stress=") => {
+                let raw = &arg["--stress=".len()..];
+                let n = raw.parse::<usize>().map_err(|_| format!("invalid value for `--stress`: `{raw}`"))?;
+                opts.stress = Some(n);
+            }
+            #[cfg(target_os = "macos")]
+            _ if arg.starts_with("-psn_") => {}
+            #[cfg(target_os = "macos")]
+            _ if arg.starts_with("-NS") || arg.starts_with("-Apple") => {
+                if rest.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+                    i += 1;
+                }
+            }
+            _ if arg.starts_with('-') => {
+                return Err(format!("unknown option `{arg}`"));
+            }
+            _ => {
+                let path = PathBuf::from(arg);
+                if is_package(&path) {
+                    if opts.open_path.is_some() {
+                        return Err(format!("unexpected extra package `{arg}`"));
+                    }
+                    opts.open_path = Some(path);
+                } else {
+                    return Err(format!("unknown argument `{arg}`"));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    Ok(CliAction::Launch(opts))
+}
+
 pub fn run_desktop() {
     let t0 = Instant::now();
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("mcp") {
-        agent::mcp::run(&data_path());
-        return;
-    }
-    #[cfg(feature = "debug-api")]
-    match args.get(1).map(String::as_str) {
-        Some("shot") => {
-            if let Err(e) = crate::debug_api::cmd_shot(&args[2..], &data_path()) {
+    let opts = match parse_cli_args(&args) {
+        Ok(CliAction::Help) => {
+            println!("{CLI_USAGE}");
+            std::process::exit(0);
+        }
+        Ok(CliAction::Version) => {
+            println!("flowie {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
+        Ok(CliAction::Mcp) => {
+            agent::mcp::run(&data_path());
+            return;
+        }
+        #[cfg(feature = "debug-api")]
+        Ok(CliAction::Shot(sub_args)) => {
+            if let Err(e) = crate::debug_api::cmd_shot(&sub_args, &data_path()) {
                 eprintln!("flowie shot: {e}");
                 std::process::exit(1);
             }
             return;
         }
-        Some("bench-ui") => {
-            if let Err(e) = crate::debug_api::cmd_bench_ui(&args[2..]) {
+        #[cfg(feature = "debug-api")]
+        Ok(CliAction::BenchUi(sub_args)) => {
+            if let Err(e) = crate::debug_api::cmd_bench_ui(&sub_args) {
                 eprintln!("flowie bench-ui: {e}");
                 std::process::exit(1);
             }
             return;
         }
-        _ => {}
-    }
-    let background = args.iter().any(|a| a == "--background");
-    let capture = args.iter().any(|a| a == "--capture");
-    let open_path = args.iter().skip(1).map(PathBuf::from).find(|p| is_package(p)).map(|p| std::path::absolute(&p).unwrap_or(p));
-    let stress = args.iter().position(|a| a == "--stress").and_then(|i| args.get(i + 1)).and_then(|n| n.parse::<usize>().ok());
+        Ok(CliAction::Launch(opts)) => opts,
+        Err(e) => {
+            eprintln!("flowie: {e}\nTry `flowie --help` for usage.");
+            std::process::exit(2);
+        }
+    };
+    let background = opts.background;
+    let capture = opts.capture;
+    let open_path = opts.open_path.map(|p| std::path::absolute(&p).unwrap_or(p));
+    let stress = opts.stress;
 
     let listener = match stress {
         Some(_) => None,
@@ -470,7 +600,7 @@ pub fn run_desktop() {
     let listener = listener.filter(|_| db_path.is_some());
 
     #[cfg(feature = "debug-api")]
-    if args.iter().any(|a| a == "--headless") || std::env::var_os("FLOWIE_HEADLESS").is_some_and(|v| v != "0" && !v.is_empty()) {
+    if opts.headless || std::env::var_os("FLOWIE_HEADLESS").is_some_and(|v| v != "0" && !v.is_empty()) {
         crate::debug_api::run_headless(ws, db_path, meta, config_path, config, load_error, save_err_tx, save_err_rx, listener);
         return;
     }
@@ -696,4 +826,118 @@ pub fn run_desktop() {
             t0.elapsed().as_secs_f64() * 1e3
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn cli_help_and_version_flags() {
+        assert_eq!(parse_cli_args(&argv(&["flowie", "-h"])), Ok(CliAction::Help));
+        assert_eq!(parse_cli_args(&argv(&["flowie", "--help"])), Ok(CliAction::Help));
+        assert_eq!(parse_cli_args(&argv(&["flowie", "-V"])), Ok(CliAction::Version));
+        assert_eq!(parse_cli_args(&argv(&["flowie", "--version"])), Ok(CliAction::Version));
+        assert!(CLI_USAGE.contains("--help"));
+        assert!(CLI_USAGE.contains("--version"));
+        assert!(CLI_USAGE.contains("mcp"));
+        #[cfg(feature = "debug-api")]
+        {
+            assert!(CLI_USAGE.contains("--headless"));
+            assert!(CLI_USAGE.contains("shot"));
+            assert!(CLI_USAGE.contains("bench-ui"));
+        }
+        #[cfg(not(feature = "debug-api"))]
+        {
+            assert!(!CLI_USAGE.contains("--headless"));
+            assert!(!CLI_USAGE.contains("bench-ui"));
+        }
+    }
+
+    #[test]
+    fn cli_subcommands_delegate_cleanly() {
+        assert_eq!(parse_cli_args(&argv(&["flowie", "mcp"])), Ok(CliAction::Mcp));
+        #[cfg(feature = "debug-api")]
+        {
+            assert_eq!(
+                parse_cli_args(&argv(&["flowie", "shot", "--theme", "dark", "out.png"])),
+                Ok(CliAction::Shot(argv(&["--theme", "dark", "out.png"])))
+            );
+            assert_eq!(
+                parse_cli_args(&argv(&["flowie", "bench-ui", "--nodes", "1000"])),
+                Ok(CliAction::BenchUi(argv(&["--nodes", "1000"])))
+            );
+        }
+    }
+
+    #[test]
+    fn cli_launch_flags_and_package_path() {
+        assert_eq!(parse_cli_args(&argv(&["flowie"])), Ok(CliAction::Launch(LaunchOptions::default())));
+        assert_eq!(
+            parse_cli_args(&argv(&["flowie", "--background", "--capture", "--stress", "500", "notes.flowie"])),
+            Ok(CliAction::Launch(LaunchOptions {
+                background: true,
+                capture: true,
+                open_path: Some(PathBuf::from("notes.flowie")),
+                stress: Some(500),
+                #[cfg(feature = "debug-api")]
+                headless: false,
+            }))
+        );
+        assert_eq!(
+            parse_cli_args(&argv(&["flowie", "--stress=1200"])),
+            Ok(CliAction::Launch(LaunchOptions { stress: Some(1200), ..Default::default() }))
+        );
+        #[cfg(feature = "debug-api")]
+        assert_eq!(
+            parse_cli_args(&argv(&["flowie", "--headless"])),
+            Ok(CliAction::Launch(LaunchOptions { headless: true, ..Default::default() }))
+        );
+    }
+
+    #[test]
+    fn cli_rejects_unknown_flags_and_bad_arguments() {
+        assert!(parse_cli_args(&argv(&["flowie", "--headles"])).unwrap_err().contains("--headles"));
+        assert!(parse_cli_args(&argv(&["flowie", "-x"])).unwrap_err().contains("-x"));
+        assert!(parse_cli_args(&argv(&["flowie", "unknown-cmd"])).unwrap_err().contains("unknown-cmd"));
+        assert!(parse_cli_args(&argv(&["flowie", "a.flowie", "b.flowie"])).unwrap_err().contains("b.flowie"));
+        assert!(parse_cli_args(&argv(&["flowie", "--stress"])).unwrap_err().contains("missing value"));
+        assert!(parse_cli_args(&argv(&["flowie", "--stress", "abc"])).unwrap_err().contains("invalid value"));
+        assert!(parse_cli_args(&argv(&["flowie", "--stress=abc"])).unwrap_err().contains("invalid value"));
+        assert!(parse_cli_args(&argv(&["flowie", "--stress="])).unwrap_err().contains("invalid value"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cli_ignores_macos_launchservices_and_cocoa_defaults_args() {
+        let parsed = parse_cli_args(&argv(&[
+            "flowie",
+            "-psn_0_123456",
+            "-NSDocumentRevisionsDebugMode",
+            "YES",
+            "-AppleLanguages",
+            "(en)",
+            "--background",
+            "deck.flowie",
+        ]));
+        assert_eq!(
+            parsed,
+            Ok(CliAction::Launch(LaunchOptions {
+                background: true,
+                capture: false,
+                open_path: Some(PathBuf::from("deck.flowie")),
+                stress: None,
+                #[cfg(feature = "debug-api")]
+                headless: false,
+            }))
+        );
+
+        // A Cocoa flag immediately followed by another flag must not swallow that flag.
+        let followed_by_flag = parse_cli_args(&argv(&["flowie", "-NSAppSleepDisabled", "--capture"]));
+        assert_eq!(followed_by_flag, Ok(CliAction::Launch(LaunchOptions { capture: true, ..Default::default() })));
+    }
 }

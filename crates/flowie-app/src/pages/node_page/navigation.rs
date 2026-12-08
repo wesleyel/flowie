@@ -212,6 +212,12 @@ pub(crate) fn should_zoom_internal_link(tree: &flowie_core::Tree, id: NodeId) ->
 
 impl NodePage {
     pub fn zoom_to(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compact_capture {
+            if self.popover.close() {
+                cx.notify();
+            }
+            return;
+        }
         let id = {
             let s = self.session.read(cx);
             if s.ws.tree.contains(id) {
@@ -331,6 +337,12 @@ impl NodePage {
     /// Open an internal `[label](flowie:id)` link: zoom when `id` has children or lives on
     /// Home (`parent == ROOT`); otherwise locate `id` inside its parent page.
     pub fn open_internal_link(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compact_capture {
+            if self.popover.close() {
+                cx.notify();
+            }
+            return;
+        }
         let decision = {
             let s = self.session.read(cx);
             s.ws.tree.contains(id).then(|| should_zoom_internal_link(&s.ws.tree, id))
@@ -641,6 +653,12 @@ impl NodePage {
     }
 
     pub fn zoom_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compact_capture {
+            if self.popover.close() {
+                cx.notify();
+            }
+            return;
+        }
         let id = self.block.map(|b| b.head).or_else(|| self.editing_node());
         if let Some(id) = id {
             if id != self.zoom {
@@ -650,6 +668,12 @@ impl NodePage {
     }
 
     pub fn zoom_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compact_capture {
+            if self.popover.close() {
+                cx.notify();
+            }
+            return;
+        }
         if self.zoom != ROOT {
             let tree = &self.session.read(cx).ws.tree;
             let parent = self
@@ -684,6 +708,9 @@ impl NodePage {
     }
 
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compact_capture {
+            return;
+        }
         self.search_field.update(cx, |f, cx| {
             f.focus(window, cx);
             f.select_all_text(cx);
@@ -778,6 +805,9 @@ impl NodePage {
     }
 
     pub fn search_for(&mut self, q: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compact_capture {
+            return;
+        }
         self.set_query(q.to_string(), cx);
         self.search_field.update(cx, |f, cx| f.focus(window, cx));
     }

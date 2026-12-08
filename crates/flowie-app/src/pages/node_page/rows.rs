@@ -637,7 +637,9 @@ impl NodePage {
                     MouseButton::Right,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.open_bullet_menu(id, ev.position, cx);
+                        if !this.compact_capture {
+                            this.open_bullet_menu(id, ev.position, cx);
+                        }
                     }),
                 );
             return if self.reading_mode {
@@ -680,13 +682,33 @@ impl NodePage {
         } else {
             base
         };
-        let dot = base.child(inner).on_click(cx.listener(move |this, _, window, cx| this.zoom_to(id, window, cx))).on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                this.open_bullet_menu(id, ev.position, cx);
-            }),
-        );
+        let dot = base
+            .child(inner)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.compact_capture {
+                    if !this.reading_mode {
+                        let len = {
+                            let s = this.session.read(cx);
+                            if !s.ws.tree.contains(id) {
+                                return;
+                            }
+                            s.ws.tree.content(id).text.len()
+                        };
+                        this.start_edit(Target::Text(id), len, window, cx);
+                    }
+                } else {
+                    this.zoom_to(id, window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if !this.compact_capture {
+                        this.open_bullet_menu(id, ev.position, cx);
+                    }
+                }),
+            );
         if self.reading_mode {
             dot.into_any_element()
         } else {

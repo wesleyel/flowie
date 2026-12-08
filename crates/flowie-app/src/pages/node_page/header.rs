@@ -1,12 +1,13 @@
 //! Page header: path breadcrumbs, outline top bar, collapsing page title, and top fade.
 
 use flowie_core::{BlockKind, NodeId, ROOT};
-use gpui::{div, prelude::*, px, AnyElement, App, Context, FontWeight, MouseButton, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, MouseButton, Window};
 
 use crate::commands::OverlayRequest;
 use crate::components::IconButton;
 use crate::i18n::t;
 use crate::pages::{in_content_column, PageEvent, PAD_X};
+use crate::services::session::DocumentSession;
 use crate::ui::icons::{Icon, SM};
 use crate::ui::theme::ActiveTheme;
 
@@ -17,11 +18,24 @@ use super::{NodePage, Target, HEAD};
 const TITLE_COLLAPSE: f32 = 44.0;
 
 impl NodePage {
+    #[allow(dead_code)]
     pub(crate) fn render_path(&self, id: NodeId, width: f32, popovers: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_path_for_session(&self.session, id, width, popovers, window, cx)
+    }
+
+    pub(super) fn render_path_for_session(
+        &self,
+        session: &Entity<DocumentSession>,
+        id: NodeId,
+        width: f32,
+        popovers: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut levels = vec![ROOT];
-        levels.extend(self.session.read(cx).ws.tree.ancestors(id));
+        levels.extend(session.read(cx).ws.tree.ancestors(id));
         let color = cx.theme().colors.muted;
-        self.render_crumbs_sized(&levels, "path-part", id.as_usize(), color, px(13.), width, popovers, false, window, cx)
+        self.render_crumbs_sized(session, &levels, "path-part", id.as_usize(), color, px(13.), width, popovers, false, window, cx)
     }
 
     pub(crate) fn render_parent_path(
@@ -40,7 +54,19 @@ impl NodePage {
             levels.push(parent);
         }
         let color = cx.theme().colors.muted;
-        self.render_crumbs_sized(&levels, "backlink-path", parent.as_usize(), color, text_size, width, popovers, false, window, cx)
+        self.render_crumbs_sized(
+            &self.session,
+            &levels,
+            "backlink-path",
+            parent.as_usize(),
+            color,
+            text_size,
+            width,
+            popovers,
+            false,
+            window,
+            cx,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -55,12 +81,13 @@ impl NodePage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_crumbs_sized(levels, key, 0, color, px(13.), width, popovers, home_icon, window, cx)
+        self.render_crumbs_sized(&self.session, levels, key, 0, color, px(13.), width, popovers, home_icon, window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn render_crumbs_sized(
         &self,
+        session_entity: &Entity<DocumentSession>,
         levels: &[NodeId],
         key: &'static str,
         scope: usize,
@@ -78,11 +105,12 @@ impl NodePage {
         const ELLIPSIS: f32 = 44.;
         let theme = cx.theme();
         let icon_w = SM * theme.ui_scale + 8.;
-        let session = self.session.read(cx);
+        let use_root_title = session_entity.entity_id() == self.session.entity_id();
+        let session = session_entity.read(cx);
         let labels: Vec<String> = levels
             .iter()
             .map(|&l| {
-                if l == ROOT {
+                if l == ROOT && use_root_title {
                     self.root_title.as_deref().map(str::to_string).unwrap_or_else(|| session.crumb_label(l))
                 } else {
                     session.crumb_label(l)
@@ -145,11 +173,10 @@ impl NodePage {
                     .min_w_0()
                     .max_w(px(max))
                     .rounded_sm()
-                    .cursor_pointer()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text));
+                    .when(!self.compact_capture, |d| d.cursor_pointer().hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text)));
                 crumb = if ix == 0 && home_icon {
                     crumb
                         .w(px((18. * theme.ui_scale).round()))
@@ -165,12 +192,14 @@ impl NodePage {
                     crumb = self.popover_anchor(crumb, PopoverKind::Path(levels), target.is_none(), cx);
                 }
                 if let Some(target) = target {
-                    crumb = crumb.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.zoom_to(target, window, cx);
-                        },
-                    ));
+                    if !self.compact_capture {
+                        crumb = crumb.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.zoom_to(target, window, cx);
+                            },
+                        ));
+                    }
                 }
                 let level = div().min_w_0().flex().items_center().gap_1();
                 if ix + 1 < count {
@@ -354,6 +383,9 @@ impl NodePage {
     }
 
     pub(super) fn render_page_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.compact_capture {
+            return div().w_full().h(px(6.)).into_any_element();
+        }
         let theme = cx.theme();
         let title = self
             .render_title(window, cx)
@@ -376,6 +408,9 @@ impl NodePage {
     }
 
     pub(super) fn render_top_fade(&self, cx: &App) -> AnyElement {
+        if self.compact_capture {
+            return div().into_any_element();
+        }
         const FADE: f32 = 24.;
         let theme = cx.theme();
         let shown = (self.scroll_px(cx) / FADE).clamp(0., 1.);

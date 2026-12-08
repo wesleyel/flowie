@@ -290,7 +290,7 @@ impl NodePage {
             PopoverKind::Link(id) => {
                 let id = *id;
                 let preview = {
-                    let s = self.session.read(cx);
+                    let s = self.lookup_session().read(cx);
                     s.ws.tree.contains(id).then(|| {
                         let (text, note) = s.plain_text_and_note(id);
                         let src = s.ws.tree.source(id);
@@ -308,22 +308,30 @@ impl NodePage {
                         cx,
                     ));
                 };
-                let mut row = HoverRow::new(("popover-link", id.as_usize()))
-                    .py_2()
-                    .px_2()
-                    .child(self.render_path(id, 392., false, window, cx))
-                    .child(div().text_color(theme.colors.text).child(text))
-                    .when(!note.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(note)));
+                let mut content = vec![
+                    self.render_path_for_session(self.lookup_session(), id, 392., false, window, cx),
+                    div().text_color(theme.colors.text).child(text).into_any_element(),
+                ];
+                if !note.is_empty() {
+                    content.push(div().text_color(theme.colors.muted).child(note).into_any_element());
+                }
                 for k in kids {
-                    row = row.child(div().pl_2().text_color(theme.colors.muted).child(format!("• {k}")));
+                    content.push(div().pl_2().text_color(theme.colors.muted).child(format!("• {k}")).into_any_element());
                 }
                 if more {
-                    row = row.child(div().pl_2().text_color(theme.colors.muted).child("…"));
+                    content.push(div().pl_2().text_color(theme.colors.muted).child("…").into_any_element());
                 }
-                vec![row
-                    .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_internal_link(id, window, cx)))
-                    .into_any_element()]
+                if self.compact_capture {
+                    vec![div().id(("popover-link", id.as_usize())).py_2().px_2().children(content).into_any_element()]
+                } else {
+                    vec![HoverRow::new(("popover-link", id.as_usize()))
+                        .py_2()
+                        .px_2()
+                        .children(content)
+                        .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_internal_link(id, window, cx)))
+                        .into_any_element()]
+                }
             }
             PopoverKind::MathError { anchor_node: _, source, display: _, diagnostics, hard_error } => {
                 let is_hard = hard_error.is_some();

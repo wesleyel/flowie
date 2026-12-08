@@ -10,6 +10,7 @@ use gpui::{
 };
 use mathglyph::math;
 
+use crate::i18n::t;
 use crate::pages::{note_metrics, row_metrics_with, PageEvent};
 use crate::platform;
 use crate::text::editor::{caret_index_for_position, paint_selection, EditLayout, PilledText};
@@ -102,6 +103,20 @@ impl NodePage {
             overdue_before: today.as_deref(),
         };
 
+        let show_capture_placeholder = self.compact_capture && !note && raw.is_empty() && self.rows.len() <= 1;
+        let capture_placeholder = || {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(theme.colors.faint)
+                .child(t!("quick_capture.placeholder"))
+        };
+
         if let Some(sel) = editing_sel {
             let rich::EditView { mut pieces, map, preview } = rich::build_edit(&raw, &sel, &style);
             if is_journal_date_title {
@@ -177,7 +192,11 @@ impl NodePage {
                     .gap_4()
                     .children(items)
             });
-            return div().w_full().child(self.editor_mouse(cx).child(editor)).children(strip).into_any_element();
+            return div()
+                .w_full()
+                .child(self.editor_mouse(cx).relative().when(show_capture_placeholder, |d| d.child(capture_placeholder())).child(editor))
+                .children(strip)
+                .into_any_element();
         }
 
         // Clicks map through the same folded view the editor opens with, so a
@@ -193,10 +212,12 @@ impl NodePage {
         if !has_math {
             let Some(Piece::Text { text, runs, map, clicks, pills }) = pieces.into_iter().next() else {
                 return div()
+                    .relative()
                     .w_full()
                     .h(px(if note { 0. } else { line_h }))
                     .when(!reading_mode, |d| d.cursor_text())
                     .when(reading_mode, |d| d.cursor_default())
+                    .when(show_capture_placeholder, |d| d.child(capture_placeholder()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -491,7 +512,7 @@ impl NodePage {
             }
         }
         match click {
-            Some(Click::Tag(tag)) => {
+            Some(Click::Tag(tag)) if !self.compact_capture => {
                 self.search_for(&tag, window, cx);
                 return;
             }
@@ -499,15 +520,15 @@ impl NodePage {
                 platform::host(cx).open_url(&url, cx);
                 return;
             }
-            Some(Click::Node(n)) => {
+            Some(Click::Node(n)) if !self.compact_capture => {
                 self.open_internal_link(n, window, cx);
                 return;
             }
-            Some(Click::Date(date)) => {
+            Some(Click::Date(date)) if !self.compact_capture => {
                 self.search_for(&format!("date:{date}"), window, cx);
                 return;
             }
-            None => {}
+            _ => {}
         }
         if self.reading_mode {
             window.focus(&self.focus, cx);
@@ -543,7 +564,7 @@ impl NodePage {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     let cap = this.capsule_at_edit_point(ev.position, cx);
-                    if ev.modifiers.secondary(cx) && cap.as_ref().is_some_and(super::capsule::CapsuleSpan::is_navigable) {
+                    if ev.modifiers.secondary(cx) && cap.as_ref().is_some_and(|c| this.can_activate_capsule(c)) {
                         this.activate_capsule(cap.as_ref().unwrap(), window, cx);
                         cx.stop_propagation();
                         return;
@@ -647,6 +668,9 @@ impl NodePage {
                             this.open_capsule_menu(cap, ev.position, window, cx);
                             return;
                         }
+                    }
+                    if this.compact_capture {
+                        return;
                     }
                     if let Some(Target::Text(id) | Target::Note(id)) = this.edit_target() {
                         let sel = this.edit.as_ref().map(|e| e.sel.clone()).unwrap_or(0..0);

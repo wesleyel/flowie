@@ -46,6 +46,9 @@ pub struct InlineEntry {
 struct InlineKey {
     tree_id: u64,
     content_rev: u64,
+    lookup_tree_id: u64,
+    lookup_content_rev: u64,
+    compact_capture: bool,
     templates: Vec<TemplateEntry>,
     kind: InlineKind,
     node: NodeId,
@@ -75,17 +78,31 @@ pub(super) struct InlineLinkSearch {
     _task: Task<()>,
 }
 
+fn allowed_in_compact_capture(act: ActionId) -> bool {
+    !matches!(
+        act,
+        ActionId::EmbeddedQuery
+            | ActionId::Link
+            | ActionId::Mirror
+            | ActionId::MoveTo
+            | ActionId::WhatsNew
+            | ActionId::ExportPackage
+            | ActionId::ManageTemplates
+    )
+}
+
 fn build_link_entries(
     s: &crate::services::session::DocumentSession,
-    exclude_node: NodeId,
+    exclude_node: Option<NodeId>,
     q_raw: &str,
     hits: Vec<NodeId>,
     has_exact_label: bool,
+    allow_new_page: bool,
 ) -> Vec<InlineEntry> {
-    let exclude_src = s.ws.tree.source(exclude_node);
+    let exclude_src = exclude_node.filter(|&id| s.ws.tree.contains(id)).map(|id| s.ws.tree.source(id));
     let mut entries: Vec<InlineEntry> = hits
         .into_iter()
-        .filter(|id| *id != exclude_node && *id != exclude_src)
+        .filter(|id| Some(*id) != exclude_node && Some(*id) != exclude_src)
         .take(8)
         .map(|id| InlineEntry {
             label: s.node_label(id),
@@ -95,7 +112,7 @@ fn build_link_entries(
         })
         .collect();
     let name = q_raw.trim();
-    if !name.is_empty() && !has_exact_label {
+    if allow_new_page && !name.is_empty() && !has_exact_label {
         entries.push(InlineEntry {
             label: t!("palette.new_page", name = name),
             detail: t!("palette.on_home").into(),
@@ -179,14 +196,22 @@ impl NodePage {
     fn cached_inline_entries(&self, cx: &App) -> Rc<[InlineEntry]> {
         let Some(i) = self.inline.as_ref() else { return Rc::from([]) };
         let q_raw = self.inline_query(cx).unwrap_or_default();
-        let (tree_id, content_rev, templates) = {
+        let compact_capture = self.compact_capture;
+        let (tree_id, content_rev) = {
             let s = self.session.read(cx);
+            (s.ws.tree.instance_id(), s.ws.tree.content_rev())
+        };
+        let (lookup_tree_id, lookup_content_rev, templates) = {
+            let s = self.lookup_session().read(cx);
             let tpl = if matches!(i.kind, InlineKind::Slash(_)) { s.active_template_entries() } else { Vec::new() };
             (s.ws.tree.instance_id(), s.ws.tree.content_rev(), tpl)
         };
         if let Some((key, entries)) = &self.inline_cache.borrow().memo {
             if key.tree_id == tree_id
                 && key.content_rev == content_rev
+                && key.lookup_tree_id == lookup_tree_id
+                && key.lookup_content_rev == lookup_content_rev
+                && key.compact_capture == compact_capture
                 && key.templates == templates
                 && key.kind == i.kind
                 && key.node == i.node
@@ -222,7 +247,7 @@ impl NodePage {
                     };
                     InlineEntry { label: act.slash_label().into(), detail: String::new(), icon: act.icon(), exec }
                 };
-                let s = self.session.read(cx);
+                let s = self.lookup_session().read(cx);
                 let make_tpl_detail = |entry: &TemplateEntry| -> String {
                     if entry.abbr.is_empty() {
                         tpl_badge.to_string()
@@ -231,9 +256,10 @@ impl NodePage {
                     }
                 };
                 if q.is_empty() {
-                    let mut entries: Vec<InlineEntry> = SLASH_ACTIONS.iter().map(make_slash).collect();
+                    let mut entries: Vec<InlineEntry> =
+                        SLASH_ACTIONS.iter().filter(|&&act| !compact_capture || allowed_in_compact_capture(act)).map(make_slash).collect();
                     for entry in &templates {
-                        let label = if entry.name.is_empty() { s.node_label(entry.id) } else { entry.name.clone() };
+                        let label = s.template_display_name(entry.id);
                         entries.push(InlineEntry {
                             label,
                             detail: make_tpl_detail(entry),
@@ -245,6 +271,9 @@ impl NodePage {
                 } else {
                     let mut ranked: Vec<((u8, u8), InlineEntry)> = Vec::new();
                     for &act in SLASH_ACTIONS {
+                        if compact_capture && !allowed_in_compact_capture(act) {
+                            continue;
+                        }
                         let spec = act.spec();
                         let slash_id = spec.slash.map_or("", |sm| sm.id);
                         let label_lower = act.slash_label().to_lowercase();
@@ -254,7 +283,7 @@ impl NodePage {
                     }
                     for entry in &templates {
                         let fallback = s.node_label(entry.id);
-                        let label = if entry.name.is_empty() { fallback.clone() } else { entry.name.clone() };
+                        let label = s.template_display_name(entry.id);
                         let label_lower = label.to_lowercase();
                         let abbr_lower = entry.abbr.to_lowercase();
                         let full_aliases = format!("{} {tpl_aliases}", fallback.to_lowercase());
@@ -276,9 +305,22 @@ impl NodePage {
                 }
             }
             InlineKind::Tag(sigil) => {
-                let s = self.session.read(cx);
-                s.ws.complete_tags(sigil, &q_raw, 8)
-                    .into_iter()
+                let hits = if self.reference_session.is_some() {
+                    let mut merged: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+                    for (tag, n) in self.lookup_session().read(cx).ws.complete_tags(sigil, &q_raw, usize::MAX) {
+                        *merged.entry(tag).or_insert(0) += n;
+                    }
+                    for (tag, n) in self.session.read(cx).ws.complete_tags(sigil, &q_raw, usize::MAX) {
+                        *merged.entry(tag).or_insert(0) += n;
+                    }
+                    let mut merged: Vec<(String, usize)> = merged.into_iter().collect();
+                    merged.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    merged.truncate(8);
+                    merged
+                } else {
+                    self.session.read(cx).ws.complete_tags(sigil, &q_raw, 8)
+                };
+                hits.into_iter()
                     .map(|(tag, n)| InlineEntry {
                         label: tag.clone(),
                         detail: format!("{n}"),
@@ -288,26 +330,44 @@ impl NodePage {
                     .collect()
             }
             InlineKind::Link => {
-                let s = self.session.read(cx);
+                let s = self.lookup_session().read(cx);
                 if s.ws.tree.len() >= crate::search_work::LARGE_OUTLINE {
                     // Keep the previous entries for this `[[` trigger visible while the async scan runs.
                     if let Some((key, entries)) = &self.inline_cache.borrow().memo {
-                        if key.tree_id == tree_id && key.kind == InlineKind::Link && key.node == i.node && key.start == i.start {
+                        if key.lookup_tree_id == lookup_tree_id
+                            && key.compact_capture == compact_capture
+                            && key.kind == InlineKind::Link
+                            && key.node == i.node
+                            && key.start == i.start
+                        {
                             return Rc::clone(entries);
                         }
                     }
                     return Rc::from([]);
                 }
                 let name = q_raw.trim();
-                let mut scan = QuickFind::new(&s.ws.tree, &q_raw, 9, &[], !name.is_empty());
+                let allow_new_page = !compact_capture;
+                let mut scan = QuickFind::new(&s.ws.tree, &q_raw, 9, &[], allow_new_page && !name.is_empty());
                 scan.advance(&s.ws.tree, usize::MAX);
                 let (hits, has_exact_label) = scan.finish();
-                build_link_entries(s, i.node, &q_raw, hits, has_exact_label)
+                let exclude = self.reference_session.is_none().then_some(i.node);
+                build_link_entries(s, exclude, &q_raw, hits, has_exact_label, allow_new_page)
             }
         };
 
         let entries: Rc<[InlineEntry]> = computed.into();
-        let key = InlineKey { tree_id, content_rev, templates, kind: i.kind, node: i.node, start: i.start, query: q_raw };
+        let key = InlineKey {
+            tree_id,
+            content_rev,
+            lookup_tree_id,
+            lookup_content_rev,
+            compact_capture,
+            templates,
+            kind: i.kind,
+            node: i.node,
+            start: i.start,
+            query: q_raw,
+        };
         let mut cache = self.inline_cache.borrow_mut();
         cache.computes += 1;
         cache.memo = Some((key, Rc::clone(&entries)));
@@ -323,9 +383,18 @@ impl NodePage {
             self.inline_link_search = None;
             return;
         };
+        if !self.session.read(cx).ws.tree.contains(i.node) {
+            self.inline_link_search = None;
+            return;
+        }
         let q_raw = self.inline_query(cx).unwrap_or_default();
-        let (tree_id, revision, content_rev, tree_len) = {
+        let compact_capture = self.compact_capture;
+        let (tree_id, content_rev) = {
             let tree = &self.session.read(cx).ws.tree;
+            (tree.instance_id(), tree.content_rev())
+        };
+        let (lookup_tree_id, lookup_revision, lookup_content_rev, tree_len) = {
+            let tree = &self.lookup_session().read(cx).ws.tree;
             (tree.instance_id(), tree.revision(), tree.content_rev(), tree.len())
         };
         if tree_len < crate::search_work::LARGE_OUTLINE {
@@ -335,6 +404,9 @@ impl NodePage {
         if let Some((key, _)) = &self.inline_cache.borrow().memo {
             if key.tree_id == tree_id
                 && key.content_rev == content_rev
+                && key.lookup_tree_id == lookup_tree_id
+                && key.lookup_content_rev == lookup_content_rev
+                && key.compact_capture == compact_capture
                 && key.kind == InlineKind::Link
                 && key.node == i.node
                 && key.start == i.start
@@ -345,15 +417,20 @@ impl NodePage {
             }
         }
         if let Some(cur) = &self.inline_link_search {
-            if cur.tree_id == tree_id && cur.revision == revision && cur.node == i.node && cur.start == i.start && cur.query == q_raw {
+            if cur.tree_id == lookup_tree_id
+                && cur.revision == lookup_revision
+                && cur.node == i.node
+                && cur.start == i.start
+                && cur.query == q_raw
+            {
                 return;
             }
         }
         self.inline_link_search = None;
         let scan = {
-            let s = self.session.read(cx);
+            let s = self.lookup_session().read(cx);
             let name = q_raw.trim();
-            Rc::new(RefCell::new(Some(QuickFind::new(&s.ws.tree, &q_raw, 9, &[], !name.is_empty()))))
+            Rc::new(RefCell::new(Some(QuickFind::new(&s.ws.tree, &q_raw, 9, &[], !compact_capture && !name.is_empty()))))
         };
         let scan_task = Rc::clone(&scan);
         let node = i.node;
@@ -367,17 +444,17 @@ impl NodePage {
                 this.inline_link_search = None;
                 return true;
             }
-            let (cur_tree_id, cur_rev, cur_content_rev) = {
-                let tree = &this.session.read(cx).ws.tree;
+            let (cur_lookup_tree_id, cur_lookup_rev, cur_lookup_content_rev) = {
+                let tree = &this.lookup_session().read(cx).ws.tree;
                 (tree.instance_id(), tree.revision(), tree.content_rev())
             };
-            if cur_tree_id != tree_id || cur_rev != revision {
+            if cur_lookup_tree_id != lookup_tree_id || cur_lookup_rev != lookup_revision {
                 this.inline_link_search = None;
                 this.ensure_inline_link_search(cx);
                 return true;
             }
             let done = {
-                let tree = &this.session.read(cx).ws.tree;
+                let tree = &this.lookup_session().read(cx).ws.tree;
                 let mut slot = scan_task.borrow_mut();
                 let Some(qf) = slot.as_mut() else { return true };
                 crate::search_work::run_slice(|n| qf.advance(tree, n))
@@ -387,13 +464,22 @@ impl NodePage {
             }
             let Some(qf) = scan_task.borrow_mut().take() else { return true };
             let (hits, has_exact_label) = qf.finish();
+            let allow_new_page = !this.compact_capture;
+            let exclude = this.reference_session.is_none().then_some(node);
             let entries: Rc<[InlineEntry]> = {
-                let s = this.session.read(cx);
-                build_link_entries(s, node, &q_owned, hits, has_exact_label).into()
+                let s = this.lookup_session().read(cx);
+                build_link_entries(s, exclude, &q_owned, hits, has_exact_label, allow_new_page).into()
+            };
+            let (cur_tree_id, cur_content_rev) = {
+                let tree = &this.session.read(cx).ws.tree;
+                (tree.instance_id(), tree.content_rev())
             };
             let key = InlineKey {
-                tree_id,
+                tree_id: cur_tree_id,
                 content_rev: cur_content_rev,
+                lookup_tree_id,
+                lookup_content_rev: cur_lookup_content_rev,
+                compact_capture: this.compact_capture,
                 templates: Vec::new(),
                 kind: InlineKind::Link,
                 node,
@@ -415,8 +501,15 @@ impl NodePage {
             cx.notify();
             true
         });
-        self.inline_link_search =
-            Some(InlineLinkSearch { tree_id, revision, node: i.node, start: i.start, query: q_raw, scan, _task: task });
+        self.inline_link_search = Some(InlineLinkSearch {
+            tree_id: lookup_tree_id,
+            revision: lookup_revision,
+            node: i.node,
+            start: i.start,
+            query: q_raw,
+            scan,
+            _task: task,
+        });
     }
 
     fn finish_inline_link_search_now(&mut self, cx: &App) {
@@ -425,15 +518,26 @@ impl NodePage {
             return;
         };
         let in_flight = self.inline_link_search.take();
+        if !self.session.read(cx).ws.tree.contains(i.node) {
+            return;
+        }
         let q_raw = self.inline_query(cx).unwrap_or_default();
-        let s = self.session.read(cx);
+        let compact_capture = self.compact_capture;
+        let (tree_id, content_rev) = {
+            let tree = &self.session.read(cx).ws.tree;
+            (tree.instance_id(), tree.content_rev())
+        };
+        let s = self.lookup_session().read(cx);
         let tree = &s.ws.tree;
-        let tree_id = tree.instance_id();
-        let revision = tree.revision();
-        let content_rev = tree.content_rev();
+        let lookup_tree_id = tree.instance_id();
+        let lookup_revision = tree.revision();
+        let lookup_content_rev = tree.content_rev();
         if let Some((key, _)) = &self.inline_cache.borrow().memo {
             if key.tree_id == tree_id
                 && key.content_rev == content_rev
+                && key.lookup_tree_id == lookup_tree_id
+                && key.lookup_content_rev == lookup_content_rev
+                && key.compact_capture == compact_capture
                 && key.kind == InlineKind::Link
                 && key.node == i.node
                 && key.start == i.start
@@ -442,18 +546,32 @@ impl NodePage {
                 return;
             }
         }
+        let allow_new_page = !compact_capture;
         let mut scan = in_flight
-            .filter(|f| f.tree_id == tree_id && f.revision == revision && f.node == i.node && f.start == i.start && f.query == q_raw)
+            .filter(|f| {
+                f.tree_id == lookup_tree_id && f.revision == lookup_revision && f.node == i.node && f.start == i.start && f.query == q_raw
+            })
             .and_then(|f| f.scan.borrow_mut().take())
             .unwrap_or_else(|| {
                 let name = q_raw.trim();
-                QuickFind::new(tree, &q_raw, 9, &[], !name.is_empty())
+                QuickFind::new(tree, &q_raw, 9, &[], allow_new_page && !name.is_empty())
             });
         scan.advance(tree, usize::MAX);
         let (hits, has_exact_label) = scan.finish();
-        let entries: Rc<[InlineEntry]> = build_link_entries(s, i.node, &q_raw, hits, has_exact_label).into();
-        let key =
-            InlineKey { tree_id, content_rev, templates: Vec::new(), kind: InlineKind::Link, node: i.node, start: i.start, query: q_raw };
+        let exclude = self.reference_session.is_none().then_some(i.node);
+        let entries: Rc<[InlineEntry]> = build_link_entries(s, exclude, &q_raw, hits, has_exact_label, allow_new_page).into();
+        let key = InlineKey {
+            tree_id,
+            content_rev,
+            lookup_tree_id,
+            lookup_content_rev,
+            compact_capture,
+            templates: Vec::new(),
+            kind: InlineKind::Link,
+            node: i.node,
+            start: i.start,
+            query: q_raw,
+        };
         let mut cache = self.inline_cache.borrow_mut();
         cache.computes += 1;
         cache.memo = Some((key, Rc::clone(&entries)));
@@ -658,15 +776,34 @@ impl NodePage {
         if let InlineExec::InsertTemplate(template_id) = entry.exec {
             let zoom = self.zoom;
             let vars = local_template_vars();
-            let new_caret = self.session.update(cx, |s, _| {
+            let start = self.session.update(cx, |s, _| {
+                if !s.ws.tree.contains(i.node) {
+                    return None;
+                }
                 let src = s.ws.tree.source(i.node);
                 let old = s.ws.tree.node(src).text.clone();
-                let start = i.start.min(old.len());
-                let end = caret.min(old.len()).max(start);
+                let start = old.floor_char_boundary(i.start.min(old.len()));
+                let end = old.floor_char_boundary(caret.min(old.len())).max(start);
                 let stripped = format!("{}{}", &old[..start], &old[end..]);
                 s.ws.tree.set_text(src, &stripped);
-                flowie_core::template::insert_template(&mut s.ws.tree, template_id, i.node, start, zoom, &vars)
+                Some(start)
             });
+            let mut snap = start.and_then(|_| {
+                let ref_s = self.lookup_session().read(cx);
+                let src_t = ref_s.ws.tree.source(template_id);
+                (src_t != ROOT && ref_s.ws.tree.contains(src_t)).then(|| ref_s.ws.tree.to_items(&[src_t]).into_iter().next()).flatten()
+            });
+            if self.reference_session.is_some() {
+                if let Some(item) = snap.as_mut() {
+                    flowie_core::template::detach_item(item);
+                }
+            }
+            let new_caret = match (start, snap) {
+                (Some(start), Some(item)) => self
+                    .session
+                    .update(cx, |s, _| flowie_core::template::insert_template_item(&mut s.ws.tree, item, i.node, start, zoom, &vars)),
+                _ => None,
+            };
             if let Some(c) = new_caret {
                 if !self.query.is_empty() {
                     let parent = self.session.read(cx).ws.tree.parent(c.node);
@@ -805,10 +942,10 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) {
         let link = {
-            let s = self.session.read(cx);
-            if !s.ws.tree.contains(node) {
+            if !self.session.read(cx).ws.tree.contains(node) {
                 return;
             }
+            let s = self.lookup_session().read(cx);
             let raw_label = s.node_label(target);
             let extracted = flowie_core::markup::default_link_label(&raw_label);
             let label = if extracted.is_empty() { raw_label.replace(['[', ']'], "") } else { extracted };

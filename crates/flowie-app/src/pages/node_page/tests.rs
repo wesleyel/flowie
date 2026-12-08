@@ -3627,3 +3627,125 @@ fn repaired_math_warning_popover_renders_and_closes_on_delete(cx: &mut TestAppCo
     cx.run_until_parked();
     page.read_with(cx, |p, _| assert!(!p.popover.any_open()));
 }
+
+#[gpui::test]
+fn compact_capture_bridges_tags_links_and_templates_from_reference_session(cx: &mut TestAppContext) {
+    use super::inline::InlineExec;
+    use super::popover::PopoverKind;
+    use gpui::{px, size};
+
+    let ref_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (project_node, tpl_node, tpl_c1, tpl_c2) = ref_session.update(cx, |s, cx| {
+        let project = s.ws.tree.create_at(ROOT, 0, "Project Alpha #work #rust");
+        let _child = s.ws.tree.create_at(project, 0, "Milestone 1 #work");
+        let tpl = s.ws.tree.create_at(ROOT, 1, "Meeting Notes");
+        let c1 = s.ws.tree.create_at(tpl, 0, "Agenda");
+        let c2 = s.ws.tree.create_at(tpl, 1, "Action items");
+        s.commit_structure(None, None, None, false, false, cx);
+        s.toggle_template(tpl, cx);
+        s.set_template_meta(tpl, "Meeting Notes", "mtg", cx);
+        (project, tpl, c1, c2)
+    });
+    let (ref_rev_before, ref_len_before) = ref_session.read_with(cx, |s, _| (s.ws.tree.revision(), s.ws.tree.len()));
+
+    let scratch_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (draft, seed_local) = scratch_session.update(cx, |s, cx| {
+        let draft = s.ws.tree.create_at(ROOT, 0, "");
+        let local = s.ws.tree.create_at(ROOT, 1, "Scratch note #work #localonly");
+        s.commit_structure(None, None, None, false, false, cx);
+        (draft, local)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| {
+        NodePage::new(scratch_session.clone(), config, ROOT, Default::default(), cx).with_compact_capture(ref_session.clone())
+    });
+    cx.simulate_resize(size(px(640.), px(420.)));
+    cx.run_until_parked();
+
+    // 1. `#tag` merges counts from reference_session and scratch session (count desc, tag asc).
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(draft), 0, window, cx);
+        p.replace_edit_text(0..0, "#", false, cx);
+        let entries = p.inline_entries(cx);
+        let pairs: Vec<(String, String)> = entries.iter().map(|e| (e.label.clone(), e.detail.clone())).collect();
+        assert_eq!(pairs, vec![("#work".into(), "3".into()), ("#localonly".into(), "1".into()), ("#rust".into(), "1".into())]);
+        assert!(p.inline_confirm(Some(0), window, cx));
+    });
+    assert_eq!(scratch_session.read_with(cx, |s, _| s.ws.tree.node(draft).text.clone()), "#work ");
+
+    // 2. `[[link]]` queries reference_session without offering LinkNewPage, and link preview works read-only.
+    page.update_in(cx, |p, window, cx| {
+        let end = p.edit_text(cx).len();
+        p.replace_edit_text(end..end, "[[", false, cx);
+        let q_start = p.edit_text(cx).len();
+        p.replace_edit_text(q_start..q_start, "BrandNewMissing", false, cx);
+        let missing_entries = p.inline_entries(cx);
+        let no_new_page = missing_entries.iter().all(|e| !matches!(e.exec, InlineExec::LinkNewPage(_)));
+        assert!(no_new_page);
+
+        let cur_len = p.edit_text(cx).len();
+        p.replace_edit_text(q_start..cur_len, "Proj", false, cx);
+        let entries = p.inline_entries(cx);
+        let has_project = entries.iter().any(|e| matches!(e.exec, InlineExec::LinkNode(id) if id == project_node));
+        let still_no_new_page = entries.iter().all(|e| !matches!(e.exec, InlineExec::LinkNewPage(_)));
+        assert!(has_project && still_no_new_page);
+        assert!(p.inline_confirm(Some(0), window, cx));
+
+        let kind = PopoverKind::Link(project_node);
+        p.popover.shot_open(kind.clone(), gpui::point(px(100.), px(100.)));
+        assert!(p.render_popover(window, cx).is_some());
+        p.open_internal_link(project_node, window, cx);
+        assert!(!p.popover.any_open());
+        assert_eq!(p.zoom, ROOT);
+    });
+    let expected_link = format!("#work [Project Alpha #work #rust](flowie:{project_node})");
+    assert_eq!(scratch_session.read_with(cx, |s, _| s.ws.tree.node(draft).text.clone()), expected_link);
+
+    // 3. `/template` filters non-capture slash commands and expands detached items from reference_session.
+    let tpl_slot = scratch_session.update(cx, |s, cx| {
+        let id = s.ws.tree.create_at(ROOT, 2, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(tpl_slot), 0, window, cx);
+        p.replace_edit_text(0..0, "/", false, cx);
+        let all_slash = p.inline_entries(cx);
+        let blocked_absent = all_slash.iter().all(|e| match &e.exec {
+            InlineExec::Dispatch(bt) => !matches!(
+                bt.simple_command_id(),
+                Some(
+                    "format.link"
+                        | "outline.mirror"
+                        | "outline.move_to"
+                        | "nav.whats_new"
+                        | "file.export_package"
+                        | "outline.manage_templates"
+                )
+            ),
+            _ => true,
+        });
+        assert!(blocked_absent);
+        assert!(all_slash.iter().any(|e| matches!(e.exec, InlineExec::InsertTemplate(id) if id == tpl_node)));
+
+        p.replace_edit_text(1..1, "mtg", false, cx);
+        let matched = p.inline_entries(cx);
+        assert!(matches!(matched.first().map(|e| &e.exec), Some(InlineExec::InsertTemplate(id)) if *id == tpl_node));
+        assert!(p.inline_confirm(Some(0), window, cx));
+    });
+    cx.run_until_parked();
+
+    let (scratch_children, scratch_texts): (Vec<NodeId>, Vec<String>) = scratch_session.read_with(cx, |s, _| {
+        let kids = s.ws.tree.children(ROOT).to_vec();
+        let texts = kids.iter().map(|&id| s.ws.tree.node(id).text.clone()).collect();
+        (kids, texts)
+    });
+    assert_eq!(scratch_texts, vec![expected_link, "Scratch note #work #localonly".into(), "Agenda".into(), "Action items".into()]);
+    assert!(scratch_children.contains(&draft) && scratch_children.contains(&seed_local));
+    assert!(scratch_children.iter().all(|&id| id != tpl_node && id != tpl_c1 && id != tpl_c2));
+
+    let (ref_rev_after, ref_len_after) = ref_session.read_with(cx, |s, _| (s.ws.tree.revision(), s.ws.tree.len()));
+    assert_eq!(ref_rev_after, ref_rev_before);
+    assert_eq!(ref_len_after, ref_len_before);
+}

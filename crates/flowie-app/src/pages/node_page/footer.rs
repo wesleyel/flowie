@@ -80,6 +80,21 @@ impl NodePage {
     }
 
     pub(super) fn render_footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.compact_capture {
+            return div()
+                .id("footer")
+                .w_full()
+                .h(px(16.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        if !this.reading_mode {
+                            this.append_child_and_edit(window, cx);
+                        }
+                    }),
+                )
+                .into_any_element();
+        }
         let theme = cx.theme();
         let (target_src, links, mirrors) = {
             let s = self.session.read(cx);

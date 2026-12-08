@@ -227,16 +227,24 @@ impl NodePage {
         }
     }
 
+    pub(super) fn can_activate_capsule(&self, cap: &CapsuleSpan) -> bool {
+        match &cap.kind {
+            CapsuleKind::ExternalLink { .. } => true,
+            CapsuleKind::InternalLink { .. } | CapsuleKind::Tag(_) | CapsuleKind::Date(_) => !self.compact_capture,
+            CapsuleKind::Code(_) => false,
+        }
+    }
+
     pub fn activate_capsule(&mut self, cap: &CapsuleSpan, window: &mut Window, cx: &mut Context<Self>) {
         self.capsule_menu = None;
         self.alias_editor = None;
         self.popover.close();
         match &cap.kind {
-            CapsuleKind::InternalLink { target, .. } => self.open_internal_link(*target, window, cx),
+            CapsuleKind::InternalLink { target, .. } if !self.compact_capture => self.open_internal_link(*target, window, cx),
             CapsuleKind::ExternalLink { url, .. } => platform::host(cx).open_url(url, cx),
-            CapsuleKind::Tag(tag) => self.search_for(tag, window, cx),
-            CapsuleKind::Date(date) => self.search_for(&format!("date:{date}"), window, cx),
-            CapsuleKind::Code(_) => {}
+            CapsuleKind::Tag(tag) if !self.compact_capture => self.search_for(tag, window, cx),
+            CapsuleKind::Date(date) if !self.compact_capture => self.search_for(&format!("date:{date}"), window, cx),
+            _ => {}
         }
     }
 
@@ -405,7 +413,7 @@ impl NodePage {
         let entered = entered_override.unwrap_or_else(|| ed.field.read(cx).text().to_string());
         let fallback_title = match &ed.capsule.kind {
             CapsuleKind::InternalLink { target, .. } => {
-                let s = self.session.read(cx);
+                let s = self.lookup_session().read(cx);
                 s.ws.tree.contains(*target).then(|| s.node_label(*target))
             }
             _ => None,
@@ -415,7 +423,7 @@ impl NodePage {
         } else {
             window.focus(&self.focus, cx);
         }
-        if open_after {
+        if open_after && self.can_activate_capsule(&ed.capsule) {
             self.activate_capsule(&ed.capsule, window, cx);
         }
         cx.notify();
@@ -443,7 +451,7 @@ impl NodePage {
             }));
 
         let mut idx = 0usize;
-        if cap.is_navigable() {
+        if self.can_activate_capsule(&cap) {
             let (icon_val, label): (VisualIcon, gpui::SharedString) = match &cap.kind {
                 CapsuleKind::InternalLink { .. } => (icons::INTERNAL_LINK, t!("capsule.open").into()),
                 CapsuleKind::ExternalLink { .. } => (icons::EXTERNAL_LINK, t!("capsule.open").into()),
@@ -531,7 +539,7 @@ impl NodePage {
             actions = actions.child(
                 Button::plain("alias-reset", t!("capsule.reset_title")).control_size(ControlSize::Small).icon("rotate-ccw").on_click(
                     cx.listener(move |this, _, window, cx| {
-                        let s = this.session.read(cx);
+                        let s = this.lookup_session().read(cx);
                         if !s.ws.tree.contains(target) {
                             return;
                         }
@@ -560,12 +568,15 @@ impl NodePage {
                     }),
                 ));
         }
-        let open_btn = Button::link("alias-open", t!("capsule.open")).control_size(ControlSize::Small).icon("corner-down-right").on_click(
-            cx.listener(move |this, _, window, cx| {
-                this.commit_alias_editor(None, true, window, cx);
-            }),
-        );
-        right = right.child(open_btn);
+        if self.can_activate_capsule(&cap) {
+            let open_btn = Button::link("alias-open", t!("capsule.open"))
+                .control_size(ControlSize::Small)
+                .icon("corner-down-right")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.commit_alias_editor(None, true, window, cx);
+                }));
+            right = right.child(open_btn);
+        }
         actions = actions.child(right);
 
         let _ = is_internal;

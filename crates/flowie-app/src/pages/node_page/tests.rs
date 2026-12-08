@@ -2781,3 +2781,74 @@ fn inline_query_in_place_pagination_slices_clamps_and_updates_row_metrics_withou
         assert_eq!(p.inline_query_metrics(query_id, cx).unwrap().result_count, 15);
     });
 }
+
+#[gpui::test]
+fn multiline_paste_preserves_quotes_paragraphs_and_display_math_while_lists_still_split(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+    use gpui::ClipboardItem;
+
+    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (quote_id, para_id, math_wrap_id, bullet_math_id, list_target_id) = session.update(cx, |s, cx| {
+        let q = s.ws.tree.create_at(ROOT, 0, "");
+        s.ws.tree.set_kind(q, BlockKind::Quote);
+        let p = s.ws.tree.create_at(ROOT, 1, "");
+        s.ws.tree.set_kind(p, BlockKind::Paragraph);
+        let m = s.ws.tree.create_at(ROOT, 2, "$$$$");
+        let bm = s.ws.tree.create_at(ROOT, 3, "");
+        let lt = s.ws.tree.create_at(ROOT, 4, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        (q, p, m, bm, lt)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+
+    // 1. Pasting multi-line prose into an empty Quote keeps Quote kind and internal newlines.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(quote_id), 0, window, cx);
+        p.paste_clipboard_item(&ClipboardItem::new_string("First quote line\nSecond quote line".into()), cx);
+    });
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(quote_id).kind, BlockKind::Quote);
+        assert_eq!(s.ws.tree.node(quote_id).text, "First quote line\nSecond quote line");
+    });
+
+    // 2. Pasting multi-line prose into an empty Paragraph keeps Paragraph kind and internal newlines.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(para_id), 0, window, cx);
+        p.paste_clipboard_item(&ClipboardItem::new_string("Para line 1\n\nPara line 3\n".into()), cx);
+    });
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(para_id).kind, BlockKind::Paragraph);
+        assert_eq!(s.ws.tree.node(para_id).text, "Para line 1\n\nPara line 3");
+    });
+
+    // 3. Pasting multi-line aligned LaTeX inside `$$|$$` (`/math` display wrapper) keeps 1 node.
+    let aligned = "\\begin{aligned}\na &= 1 \\\\\nb &= 2\n\\end{aligned}";
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(math_wrap_id), 2, window, cx);
+        p.paste_clipboard_item(&ClipboardItem::new_string(aligned.into()), cx);
+    });
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(math_wrap_id).text, format!("$${aligned}$$"));
+    });
+
+    // 4. Pasting a full multi-line `$$...$$` block onto a regular Bullet keeps 1 node.
+    let wrapped_math = format!("$$\n{aligned}\n$$");
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(bullet_math_id), 0, window, cx);
+        p.paste_clipboard_item(&ClipboardItem::new_string(wrapped_math.clone()), cx);
+    });
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(bullet_math_id).text, wrapped_math);
+    });
+
+    // 5. Pasting a Markdown bullet list onto an ordinary Bullet still splits into structured bullets.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(list_target_id), 0, window, cx);
+        p.paste_clipboard_item(&ClipboardItem::new_string("- Item A\n  - Sub A1\n- Item B".into()), cx);
+    });
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.children(ROOT).len(), 6);
+    });
+}

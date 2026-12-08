@@ -93,7 +93,7 @@ impl NodePage {
 
     /// [`Self::replace_edit_text`]; `line_break` keeps newlines in a bullet's text, where pasted
     /// newlines otherwise become spaces.
-    fn replace_edit_text_with(&mut self, range: Range<usize>, new: &str, mark: bool, line_break: bool, cx: &mut Context<Self>) {
+    pub(super) fn replace_edit_text_with(&mut self, range: Range<usize>, new: &str, mark: bool, line_break: bool, cx: &mut Context<Self>) {
         if self.reading_mode {
             return;
         }
@@ -101,13 +101,15 @@ impl NodePage {
         let before = self.caret();
         let old = self.edit_text(cx);
         let range = range.start.min(old.len())..range.end.min(old.len());
+        let body_kind = self.edit_body_kind(cx);
         let allow_newline = line_break
             || matches!(target, Target::Note(_))
-            || match self.edit_body_kind(cx) {
-                Some(BlockKind::Code) => true,
+            || match body_kind {
+                Some(BlockKind::Code | BlockKind::Quote) => true,
                 Some(BlockKind::Paragraph) => self.config.read(cx).config().paragraph_enter == ParagraphEnter::Newline,
                 _ => false,
-            };
+            }
+            || super::clipboard::inside_math_span(&old, &range, body_kind == Some(BlockKind::Code));
         let new = if allow_newline { new.replace("\r\n", "\n").replace('\r', "\n") } else { new.replace(['\n', '\r'], " ") };
         let text = format!("{}{}{}", &old[..range.start], new, &old[range.end..]);
         let caret = range.start + new.len();

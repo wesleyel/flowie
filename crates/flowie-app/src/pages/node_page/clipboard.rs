@@ -152,25 +152,41 @@ impl NodePage {
             .or_else(|| platform::host(cx).cached_copied_items(&text));
 
         let edit = self.edit.as_ref().map(|e| (e.target, e.sel.clone()));
-        if let (None, Some((_, sel))) = (&copied, &edit) {
-            if text.contains(['\n', '\r']) && self.edit_body_kind(cx) == Some(BlockKind::Code) {
-                // A copied snippet commonly ends in a line terminator. Keep interior blank lines
-                // and a paste made entirely of line breaks.
-                let snippet = if text.trim_matches(['\n', '\r']).is_empty() {
-                    text.as_str()
-                } else {
-                    text.strip_suffix("\r\n").or_else(|| text.strip_suffix(['\n', '\r'])).unwrap_or(&text)
-                };
-                // Undo should isolate the paste from typing on either side.
-                self.session.update(cx, |s, _| s.ws.history.seal());
-                self.replace_edit_text(sel.clone(), snippet, false, cx);
-                self.session.update(cx, |s, _| s.ws.history.seal());
-                return;
+        if let Some((target, sel)) = &edit {
+            if text.contains(['\n', '\r']) && *target != Target::Text(self.zoom) {
+                let body_kind = self.edit_body_kind(cx);
+                let cur_text = self.edit_text(cx);
+                let is_code = body_kind == Some(BlockKind::Code);
+                let is_note = matches!(target, Target::Note(_));
+                let in_math = inside_math_span(&cur_text, sel, is_code);
+                let single_math_block = copied.is_none() && is_single_display_math_block(&text);
+                let prose_in_quote_or_para = copied.is_none()
+                    && matches!(body_kind, Some(BlockKind::Quote | BlockKind::Paragraph))
+                    && !is_structured_outline_text(&text);
+                if is_code || is_note || in_math || single_math_block || prose_in_quote_or_para {
+                    let snippet = if single_math_block && !in_math && !is_code {
+                        text.trim()
+                    } else if text.trim_matches(['\n', '\r']).is_empty() {
+                        text.as_str()
+                    } else {
+                        text.strip_suffix("\r\n").or_else(|| text.strip_suffix(['\n', '\r'])).unwrap_or(&text)
+                    };
+                    // Undo should isolate the paste from typing on either side.
+                    self.session.update(cx, |s, _| s.ws.history.seal());
+                    self.replace_edit_text_with(sel.clone(), snippet, false, true, cx);
+                    self.session.update(cx, |s, _| s.ws.history.seal());
+                    return;
+                }
             }
         }
 
-        let mut items: Vec<Item> =
-            copied.unwrap_or_else(|| if text.trim_end_matches('\n').contains('\n') { io::parse_any(&text) } else { Vec::new() });
+        let mut items: Vec<Item> = copied.unwrap_or_else(|| {
+            if text.trim_end_matches(['\n', '\r']).contains(['\n', '\r']) {
+                io::parse_any(&text)
+            } else {
+                Vec::new()
+            }
+        });
         self.resolve_item_images(&mut items, None, cx);
         let multiline = !items.is_empty();
         match edit {
@@ -178,7 +194,17 @@ impl NodePage {
                 let before = self.caret();
                 let last = self.session.update(cx, |s, _| {
                     let parent = s.ws.tree.parent(id);
-                    let empty = s.ws.tree.node(id).text.is_empty() && !s.ws.tree.has_children(id);
+                    let orig_node = s.ws.tree.node(id);
+                    let orig_kind = orig_node.kind;
+                    let empty = orig_node.text.is_empty() && orig_node.note.is_empty() && !s.ws.tree.has_children(id);
+                    if empty
+                        && matches!(orig_kind, BlockKind::Quote | BlockKind::Paragraph)
+                        && items.len() == 1
+                        && matches!(items[0].kind, BlockKind::Bullet | BlockKind::Paragraph)
+                        && items[0].image.is_empty()
+                    {
+                        items[0].kind = orig_kind;
+                    }
                     let index = s.ws.tree.index_in_parent(id) + if empty { 0 } else { 1 };
                     let top = s.ws.tree.insert_items(parent, index, &items);
                     if empty {
@@ -211,6 +237,104 @@ impl NodePage {
             }
         }
     }
+}
+
+pub(super) fn inside_math_span(raw: &str, sel: &std::ops::Range<usize>, is_code: bool) -> bool {
+    if is_code || !raw.contains('$') {
+        return false;
+    }
+    let parsed = flowie_core::markup::parse_markup(raw);
+    for span in &parsed.spans {
+        if let flowie_core::markup::SpanKind::Math { .. } = span.kind {
+            if let Some(close) = &span.close {
+                if span.open.end <= sel.start && sel.end <= close.start {
+                    return true;
+                }
+            }
+        }
+    }
+    // Check unclosed `$` or `$$` before `sel.start`.
+    let limit = raw.floor_char_boundary(sel.start.min(raw.len()));
+    let mut i = 0;
+    let mut open_display = false;
+    let mut open_inline = false;
+    while i < limit {
+        if let Some(sp) = parsed.spans.iter().find(|sp| {
+            sp.range.start == i
+                && matches!(
+                    sp.kind,
+                    flowie_core::markup::SpanKind::Math { .. }
+                        | flowie_core::markup::SpanKind::Code
+                        | flowie_core::markup::SpanKind::Escape
+                )
+        }) {
+            if !matches!(sp.kind, flowie_core::markup::SpanKind::Escape) {
+                open_inline = false;
+            }
+            i = sp.range.end;
+            continue;
+        }
+        let rest = &raw[i..limit];
+        if rest.starts_with("$$") {
+            open_display = !open_display;
+            open_inline = false;
+            i += 2;
+            continue;
+        }
+        let c = rest.chars().next().unwrap();
+        if !open_display {
+            if c == '`' {
+                return false;
+            }
+            if c == '$' {
+                let after = rest[1..].chars().next();
+                if open_inline {
+                    open_inline = false;
+                } else if after.is_none_or(|ch| !ch.is_whitespace() && ch != '$') {
+                    open_inline = true;
+                }
+                i += 1;
+                continue;
+            }
+            if c == '\n' {
+                open_inline = false;
+            }
+        }
+        i += c.len_utf8();
+    }
+    open_display || open_inline
+}
+
+fn is_single_display_math_block(text: &str) -> bool {
+    let t = text.trim();
+    t.len() >= 4 && t.starts_with("$$") && t.ends_with("$$") && !t[2..t.len() - 2].contains("$$")
+}
+
+fn is_structured_outline_text(text: &str) -> bool {
+    let head = text.trim_start();
+    if head.starts_with("<?xml") || head.starts_with("<opml") {
+        return true;
+    }
+    for raw in text.lines() {
+        let t = raw.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            return true;
+        }
+        for m in ["- ", "* ", "+ ", "• "] {
+            if t.starts_with(m) {
+                return true;
+            }
+        }
+        let hashes = t.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && t[hashes..].starts_with([' ', '\t']) {
+            return true;
+        }
+        let digits = t.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..4).contains(&digits) && (t[digits..].starts_with(". ") || t[digits..].starts_with(") ")) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

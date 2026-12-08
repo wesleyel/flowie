@@ -986,8 +986,34 @@ fn is_new_matches_the_given_ids() {
 fn line_breaks_in_text_keep_markdown_and_plain_text_lists_whole() {
     let bullet = |text: &str, children: Vec<Item>| Item { text: text.into(), children, ..Default::default() };
     let a = Item { note: "why".into(), ..bullet("first\nsecond", vec![bullet("child", vec![])]) };
-    assert_eq!(io::to_markdown(std::slice::from_ref(&a)), "- first\n  second\n  why\n  - child\n");
+    let md = io::to_markdown(std::slice::from_ref(&a));
+    assert_eq!(md, "- first\\\n  second\n  why\n  - child\n");
+    assert_eq!(io::parse_text(&md), std::slice::from_ref(&a));
     assert_eq!(io::to_plain_text(&[a]), "first\nsecond\n\tchild\n");
+}
+
+#[test]
+fn multiline_display_math_quotes_and_hard_breaks_round_trip_through_markdown() {
+    let math_text = "$$\n\\begin{aligned}\nf(x) &= x^2 + 1 \\\\\n\ng(x) &= - x\n\\end{aligned}\n$$";
+    let items = vec![
+        Item { text: math_text.into(), note: "proof sketch".into(), ..Default::default() },
+        Item { text: "Quote line 1\n\nQuote line 3".into(), note: "> cited source".into(), kind: BlockKind::Quote, ..Default::default() },
+        Item {
+            text: "Path C:\\\nnext line\n\nlast line".into(),
+            note: "note body".into(),
+            kind: BlockKind::Paragraph,
+            ..Default::default()
+        },
+    ];
+    let md = io::to_markdown(&items);
+    let parsed = io::parse_text(&md);
+    assert_eq!(parsed[0].text, math_text);
+    assert_eq!(parsed[0].note, "proof sketch");
+    assert_eq!(parsed[1].kind, BlockKind::Quote);
+    assert_eq!(parsed[1].text, "Quote line 1\n\nQuote line 3");
+    assert_eq!(parsed[1].note, "> cited source");
+    assert_eq!(parsed[2].text, "Path C:\\\nnext line\n\nlast line");
+    assert_eq!(parsed[2].note, "note body");
 }
 
 #[test]

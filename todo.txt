@@ -242,5 +242,5 @@ x 复用 NodePage 重构快捷录入面板并移除公式报错浮窗点击跳�
   2026-12-08 Discussion #34 扩展基准实测：18,996 项虚拟化侧栏稳态渲染已降至 6.1 ms，但任意叶子节点打字会触发全局 content_rev 导致侧栏缓存失效并重扫 24.7 万节点。
 - 真实维基语料冷启动 open_ms 较官网基线增加约 70–114 ms +nav @later @added(2026-12-08)
   2026-12-08 hyperfine 20 轮复测 Discussion #34 原件：折叠与展开 P95 均优于或持平官网基线，但 open_ms 在维基语料.md（677.7 -> 747.6 ms）与 goodwiki_all.md（520.9 -> 635.4 ms）上增加约 10%–22%。
-- Linux 全局快捷键改用纯 Rust x11rb 并通过 ashpd 接入 Wayland GlobalShortcuts 门户 +platform #linux @now @added(2026-12-08)
+x Linux 全局快捷键改用纯 Rust x11rb 并通过 ashpd 接入 Wayland GlobalShortcuts 门户 +platform #linux @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 用工作区 Cargo.lock 已有的安全纯 Rust x11rb + xkeysym 替换 Linux X11 手写 dlopen/dlsym，并通过 ashpd 接入 XDG Desktop Portal GlobalShortcuts 支持 KDE/GNOME 48+/Hyprland 原生 Wayland 全局呼出，保留无门户环境下的 flowie --capture 回退提示

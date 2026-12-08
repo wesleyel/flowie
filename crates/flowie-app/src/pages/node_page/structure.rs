@@ -148,11 +148,17 @@ impl NodePage {
         if let Some(ids) = self.block_roots(cx) {
             let zoom = self.zoom;
             let parents: Vec<NodeId> = self.session.update(cx, |s, _| {
-                let mut parents = Vec::new();
-                for id in ids {
-                    if s.ws.tree.indent(id) {
-                        parents.push(s.ws.tree.parent(id));
+                if ids.is_empty() || ids[0] == zoom || s.ws.tree.prev_sibling(ids[0]).is_none() {
+                    return Vec::new();
+                }
+                let mark = s.ws.tree.journal_mark();
+                let mut parents = Vec::with_capacity(ids.len());
+                for &id in &ids {
+                    if id == zoom || !s.ws.tree.indent(id) {
+                        s.ws.tree.rollback_to(mark);
+                        return Vec::new();
                     }
+                    parents.push(s.ws.tree.parent(id));
                 }
                 parents
             });
@@ -186,11 +192,23 @@ impl NodePage {
         let zoom = self.zoom;
         if let Some(ids) = self.block_roots(cx) {
             let ok = self.session.update(cx, |s, _| {
-                let mut ok = false;
-                for id in ids.into_iter().rev() {
-                    ok |= s.ws.tree.outdent(id, zoom);
+                let zoom_src = if zoom == ROOT { ROOT } else { s.ws.tree.source(zoom) };
+                if ids.is_empty()
+                    || !ids.iter().all(|&id| {
+                        let p = s.ws.tree.parent(id);
+                        p != ROOT && p != zoom && p != zoom_src
+                    })
+                {
+                    return false;
                 }
-                ok
+                let mark = s.ws.tree.journal_mark();
+                for &id in ids.iter().rev() {
+                    if !s.ws.tree.outdent(id, zoom_src) {
+                        s.ws.tree.rollback_to(mark);
+                        return false;
+                    }
+                }
+                true
             });
             if ok {
                 self.commit_structure(before, false, cx);
@@ -198,7 +216,12 @@ impl NodePage {
             return;
         }
         if let Some(Target::Text(id) | Target::Note(id)) = self.edit_target() {
-            if id != zoom && self.session.update(cx, |s, _| s.ws.tree.outdent(id, zoom)) {
+            if id != zoom
+                && self.session.update(cx, |s, _| {
+                    let zoom_src = if zoom == ROOT { ROOT } else { s.ws.tree.source(zoom) };
+                    s.ws.tree.outdent(id, zoom_src)
+                })
+            {
                 self.commit_structure(before, false, cx);
             }
         }
@@ -278,11 +301,27 @@ impl NodePage {
         let zoom = self.zoom;
         let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
         let ok = self.session.update(cx, |s, _| {
-            let mut ok = false;
-            for id in ids {
-                ok |= s.ws.tree.move_up(id, zoom);
+            if ids.is_empty() {
+                return false;
             }
-            ok
+            let zoom_src = if zoom == ROOT { ROOT } else { s.ws.tree.source(zoom) };
+            let p = s.ws.tree.parent(ids[0]);
+            if !ids[1..].iter().all(|&id| s.ws.tree.parent(id) == p) {
+                return false;
+            }
+            let index = s.ws.tree.index_in_parent(ids[0]);
+            let can_move_up = index > 0 || (p != zoom && p != zoom_src && p != ROOT && s.ws.tree.prev_sibling(p).is_some());
+            if !can_move_up {
+                return false;
+            }
+            let mark = s.ws.tree.journal_mark();
+            for &id in &ids {
+                if !s.ws.tree.move_up(id, zoom_src) {
+                    s.ws.tree.rollback_to(mark);
+                    return false;
+                }
+            }
+            true
         });
         if ok {
             self.commit_structure(before, false, cx);
@@ -294,11 +333,29 @@ impl NodePage {
         let zoom = self.zoom;
         let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
         let ok = self.session.update(cx, |s, _| {
-            let mut ok = false;
-            for id in ids.into_iter().rev() {
-                ok |= s.ws.tree.move_down(id, zoom);
+            if ids.is_empty() {
+                return false;
             }
-            ok
+            let zoom_src = if zoom == ROOT { ROOT } else { s.ws.tree.source(zoom) };
+            let p = s.ws.tree.parent(ids[0]);
+            if !ids[1..].iter().all(|&id| s.ws.tree.parent(id) == p) {
+                return false;
+            }
+            let last = *ids.last().unwrap();
+            let index = s.ws.tree.index_in_parent(last);
+            let can_move_down =
+                index + 1 < s.ws.tree.children(p).len() || (p != zoom && p != zoom_src && p != ROOT && s.ws.tree.next_sibling(p).is_some());
+            if !can_move_down {
+                return false;
+            }
+            let mark = s.ws.tree.journal_mark();
+            for &id in ids.iter().rev() {
+                if !s.ws.tree.move_down(id, zoom_src) {
+                    s.ws.tree.rollback_to(mark);
+                    return false;
+                }
+            }
+            true
         });
         if ok {
             self.commit_structure(before, false, cx);

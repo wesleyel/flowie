@@ -889,7 +889,7 @@ mod imp {
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod imp {
     use std::ffi::{c_char, c_int, c_uchar, c_uint, c_ulong, c_void, CString};
-    use std::ptr::{null, null_mut};
+    use std::ptr::null;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     use std::thread::JoinHandle;
@@ -909,6 +909,7 @@ mod imp {
     const BAD_ACCESS: c_uchar = 10;
 
     #[repr(C)]
+    #[allow(dead_code)]
     struct XErrorEvent {
         type_: c_int,
         display: *mut c_void,
@@ -920,6 +921,8 @@ mod imp {
     }
 
     #[repr(C)]
+    #[derive(Clone, Copy)]
+    #[allow(dead_code)]
     struct XKeyEvent {
         type_: c_int,
         serial: c_ulong,
@@ -939,6 +942,7 @@ mod imp {
     }
 
     #[repr(C)]
+    #[allow(dead_code)]
     union XEvent {
         type_: c_int,
         xkey: XKeyEvent,

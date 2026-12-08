@@ -6,6 +6,12 @@
 //! 4. Search (`Ctrl+F` `set_query` and `Ctrl+P` `quick_find`) per keystroke (Problem 2)
 //! 5. Editing inside search results (typing vs structural edit) (Problem 3)
 //! 6. Create / Move / Delete nodes on the 247k outline (Problem 6)
+//! 7. Single-step Undo / Redo (`⌘Z` / `⌘⇧Z`) & full-outline `⌘A` block selection
+//! 8. `[[` inline link completion keystroke responsiveness vs async `QuickFind` settle
+//! 9. Inline query (`{{query ...}}`) render + typing & structural edit coexistence
+//! 10. Virtualized outline sidebar (`PageHost` + `OutlineSidebar`) with ~19k qualifying articles
+//! 11. Deep-outline locate, zoom-in, and zoom-origin viewport restoration near row ~240k
+//! 12. Multi-line `aligned` LaTeX display math render, live preview, and tolerant repair
 //!
 //! Run in release mode:
 //! ```text
@@ -16,16 +22,26 @@
 #[path = "wikipedia/fixture.rs"]
 mod fixture;
 
+use std::collections::HashMap;
 use std::time::Instant;
 
+use flowie_app::command_schema::CommandId;
+use flowie_app::commands::keymap::KeymapEngine;
+use flowie_app::commands::{builtin::register_builtins, install_commands, CommandRegistry};
 use flowie_app::config::{AppConfig, ConfigStore};
 use flowie_app::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
-use flowie_app::pages::node_page::{NodePage, Target};
+use flowie_app::pages::node_page::{Edit, NodePage, Target};
+use flowie_app::pages::{Page, PageRoute};
+use flowie_app::services::file_service::FileService;
 use flowie_app::services::session::DocumentSession;
+use flowie_app::shell::outline_sidebar::visible_outline_rows;
+use flowie_app::shell::page_host::PageHost;
+use flowie_app::ui::theme::ThemeRegistry;
 use flowie_bench_support::{format_mb as mb, CountingAllocator, Report, Words};
 use flowie_core::{images::ImageDir, store, BlockKind, Item, NodeId, Tree, ROOT};
 use flowie_doc::{find, Workspace};
 use gpui::{px, size, AppContext as _, Entity, TestAppContext, TestDispatcher, WindowBounds, WindowOptions};
+use serde_json::json;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
@@ -363,6 +379,339 @@ fn main() {
             draw_frame(&mut cx);
         }
     });
+
+    // Install shell/theme/math globals for extended Discussion #34 UI scenarios (Sections 7–12).
+    cx.update(|cx| {
+        let host = flowie_app::platform::create_host();
+        flowie_app::platform::install_platform(host.clone(), cx);
+        ThemeRegistry::with_custom(&[]).install(cx);
+        let mut reg = CommandRegistry::new();
+        register_builtins(&mut reg);
+        install_commands(reg, cx);
+        KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+        mathglyph::load_fonts(cx);
+    });
+
+    let top_article = session.read_with(&cx, |s, _| s.ws.tree.children(wiki_id)[0]);
+    let top_leaf = session.read_with(&cx, |s, _| s.ws.tree.children(top_article)[0]);
+    let deep_article = session.read_with(&cx, |s, _| {
+        let kids = s.ws.tree.children(wiki_id);
+        kids[kids.len().saturating_sub(20)]
+    });
+    page.update(&mut cx, |p, cx| p.scroll_to_top(cx));
+    draw_frame(&mut cx);
+
+    // 7. Single-step Undo / Redo (`⌘Z` / `⌘⇧Z`) & full-outline `⌘A` block selection.
+    let orig_top_leaf = session.read_with(&cx, |s, _| s.ws.tree.node(top_leaf).text.clone());
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |p, cx| {
+            p.start_edit(Target::Text(top_leaf), 0, window, cx);
+            p.replace_edit_text(0..0, "undo-probe ", false, cx);
+        });
+    })
+    .unwrap();
+    draw_frame(&mut cx);
+
+    r.step("Cmd+Z content undo (fast-path) + render", || {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap());
+        })
+        .unwrap();
+        draw_frame(&mut cx);
+    });
+    assert_eq!(session.read_with(&cx, |s, _| s.ws.tree.node(top_leaf).text.clone()), orig_top_leaf);
+
+    r.step("Cmd+Shift+Z content redo + render", || {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| p.handle_command(&CommandId::new("edit.redo"), &json!({}), window, cx).unwrap());
+        })
+        .unwrap();
+        draw_frame(&mut cx);
+    });
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |p, cx| p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap());
+    })
+    .unwrap();
+    draw_frame(&mut cx);
+
+    let undo_struct_node = page.update(&mut cx, |p, cx| {
+        let id = p.session.update(cx, |s, _| s.ws.tree.create_after(top_leaf, "temp structural row"));
+        p.set_edit_only(Some(Edit::new(Target::Text(id), 0)), cx);
+        p.commit_structure(None, false, cx);
+        id
+    });
+    draw_frame(&mut cx);
+
+    r.step("Cmd+Z structural undo (incremental revert) + render", || {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap());
+        })
+        .unwrap();
+        draw_frame(&mut cx);
+    });
+    assert!(!session.read_with(&cx, |s, _| s.ws.tree.contains(undo_struct_node)));
+
+    let empty_probe = page.update(&mut cx, |p, cx| {
+        let id = p.session.update(cx, |s, _| s.ws.tree.create_after(top_leaf, ""));
+        p.set_edit_only(Some(Edit::new(Target::Text(id), 0)), cx);
+        p.commit_structure(None, false, cx);
+        id
+    });
+    draw_frame(&mut cx);
+    r.step("Cmd+A full 247k block select + render (no ListState re-entrancy)", || {
+        page.update(&mut cx, |p, cx| {
+            p.set_edit_only(Some(Edit::new(Target::Text(empty_probe), 0)), cx);
+            p.select_all(cx);
+        });
+        draw_frame(&mut cx);
+    });
+    page.update(&mut cx, |p, cx| {
+        p.set_block_only(None, cx);
+        p.set_edit_only(Some(Edit::new(Target::Text(empty_probe), 0)), cx);
+        p.delete_node(cx);
+    });
+    draw_frame(&mut cx);
+
+    // 8. `[[` Inline Link Completion (`InlineKind::Link`): immediate keystroke frame vs async QuickFind settle.
+    let link_draft = page.update(&mut cx, |p, cx| {
+        let id = p.session.update(cx, |s, _| s.ws.tree.create_after(top_leaf, ""));
+        p.set_edit_only(Some(Edit::new(Target::Text(id), 0)), cx);
+        p.commit_structure(None, false, cx);
+        id
+    });
+    draw_frame(&mut cx);
+    cx.update_window(window, |_, window, cx| {
+        page.update(cx, |p, cx| p.start_edit(Target::Text(link_draft), 0, window, cx));
+    })
+    .unwrap();
+
+    for token in ["[[", "w", "wh", "whale"] {
+        r.step(&format!("[[ link input({token:?}) + immediate first draw"), || {
+            cx.update_window(window, |_, window, cx| {
+                page.update(cx, |p, cx| {
+                    let end = p.edit_text(cx).len();
+                    p.replace_edit_text(end..end, token, false, cx);
+                });
+                window.refresh();
+                let _ = window.draw(cx);
+            })
+            .unwrap();
+        });
+    }
+    let link_entries = r.step("[[ link async QuickFind settle (\"whale\") + render", || {
+        draw_frame(&mut cx);
+        page.read_with(&cx, |p, cx| p.inline_entries(cx).len())
+    });
+    assert!(link_entries > 0, "expected [[whale inline link completions");
+    page.update(&mut cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(link_draft), 0)), cx);
+        p.delete_node(cx);
+    });
+    draw_frame(&mut cx);
+
+    // 9. Inline Query (`{{query ...}}`) + typing & structural edit coexistence on 247k outline.
+    let query_node = r.step("inline query {{query whale}}: create + initial eval + render", || {
+        let id = page.update(&mut cx, |p, cx| {
+            let id = p.session.update(cx, |s, _| s.ws.tree.create_after(top_leaf, "{{query whale}}"));
+            p.set_edit_only(Some(Edit::new(Target::Text(top_leaf), 0)), cx);
+            p.commit_structure(None, false, cx);
+            id
+        });
+        draw_frame(&mut cx);
+        id
+    });
+
+    r.step("inline query {{query whale}}: warm render", || {
+        page.update(&mut cx, |_, cx| cx.notify());
+        draw_frame(&mut cx);
+    });
+
+    r.step("typing on neighbor while {{query whale}} visible + render", || {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(top_leaf), 0, window, cx);
+                p.replace_edit_text(0..0, "q", false, cx);
+            });
+        })
+        .unwrap();
+        draw_frame(&mut cx);
+    });
+
+    let query_neighbor = r.step("create_after while {{query whale}} visible + render", || {
+        let id = page.update(&mut cx, |p, cx| {
+            let id = p.session.update(cx, |s, _| s.ws.tree.create_after(top_leaf, "sibling near query"));
+            p.set_edit_only(Some(Edit::new(Target::Text(id), 0)), cx);
+            p.commit_structure(None, false, cx);
+            id
+        });
+        draw_frame(&mut cx);
+        id
+    });
+    page.update(&mut cx, |p, cx| {
+        for id in [query_neighbor, query_node] {
+            p.set_edit_only(Some(Edit::new(Target::Text(id), 0)), cx);
+            p.delete_node(cx);
+        }
+    });
+    draw_frame(&mut cx);
+
+    // 10. Deep-outline locate (~row 246k), smooth WheelScroll stepping, and cross-level ZoomOrigin restoration.
+    r.step("open_and_locate deep article near row ~246k + render", || {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| p.open_and_locate(ROOT, deep_article, window, cx));
+        })
+        .unwrap();
+        draw_frame(&mut cx);
+        draw_frame(&mut cx);
+    });
+    r.step("smooth WheelScroll (+180 px down & -180 px up) near row ~246k + renders", || {
+        let start_anchor = page.read_with(&cx, |p, _| p.scroll_anchor());
+        for delta in [180.0_f32, -180.0_f32] {
+            page.update(&mut cx, |p, _| p.push_wheel(px(delta)));
+            for _ in 0..40 {
+                let running = cx
+                    .update_window(window, |_, window, cx| {
+                        let cont = page.update(cx, |p, cx| p.step_wheel_headless(1.0 / 60.0, window, cx));
+                        window.refresh();
+                        let _ = window.draw(cx);
+                        cont
+                    })
+                    .unwrap();
+                if !running {
+                    break;
+                }
+            }
+        }
+        let end_anchor = page.read_with(&cx, |p, _| p.scroll_anchor());
+        assert_eq!(start_anchor.row, end_anchor.row, "round-trip deep WheelScroll must preserve row precision");
+    });
+    let home_deep_row = page.read_with(&cx, |p, _| p.scroll_anchor().row);
+    r.step("zoom_in from Home deep scroll position directly to article + render", || {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| p.zoom_to(deep_article, window, cx));
+        })
+        .unwrap();
+        draw_frame(&mut cx);
+    });
+    r.step("zoom_out 1 level (article -> Wikipedia intermediate ancestor) + render", || {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| p.zoom_out(window, cx));
+        })
+        .unwrap();
+        draw_frame(&mut cx);
+    });
+    r.step("zoom_out 2nd level (Wikipedia -> Home preserving outer ZoomOrigin) + render", || {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| p.zoom_out(window, cx));
+        })
+        .unwrap();
+        draw_frame(&mut cx);
+    });
+    assert_eq!(
+        page.read_with(&cx, |p, _| p.scroll_anchor().row),
+        home_deep_row,
+        "outer Home ZoomOrigin must survive intermediate zoom_out"
+    );
+    page.update(&mut cx, |p, cx| p.scroll_to_top(cx));
+    draw_frame(&mut cx);
+
+    // 11. Discussion #34 7-line `aligned` LaTeX display math render, live preview, and tolerant repair.
+    let aligned_formula = r"$$\begin{aligned}\frac1{1-\frac13\mathrm{e}^{\mathrm{i}\theta}}& =\frac1{1-\frac13\cos(\theta)-\mathrm{i}\frac13\sin(\theta)}  \\&=\frac1{1-\frac13\cos(\theta)-\mathrm{i}\frac13\sin(\theta)}\cdot\frac{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)}{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)} \\&=\frac{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)}{\left(1-\frac13\cos(\theta)\right)^2+\left(\frac13\sin(\theta)\right)^2} \\&=\frac{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)}{1-\frac23\cos(\theta)+\frac19\cos^2(\theta)+\frac19\sin^2(\theta)} \\&=\frac{1-\frac13\cos(\theta)+\mathrm{i}\frac13\sin(\theta)}{1-\frac23\cos(\theta)+\frac19} \\&=\frac{9-3\cos(\theta)+\mathrm{i}3\sin(\theta)}{10-6\cos(\theta)} \\&=\frac{9-3\cos(\theta)}{10-6\cos(\theta)}+\mathrm{i}\frac{3\sin(\theta)}{10-6\cos(\theta)}.\end{aligned}$$";
+    let math_node = r.step("7-line aligned LaTeX formula: display layout + render", || {
+        let id = page.update(&mut cx, |p, cx| {
+            let id = p.session.update(cx, |s, _| s.ws.tree.create_after(top_leaf, aligned_formula));
+            p.set_edit_only(None, cx);
+            p.commit_structure(None, false, cx);
+            id
+        });
+        draw_frame(&mut cx);
+        id
+    });
+    r.step("7-line aligned LaTeX formula: active edit + live preview render", || {
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| p.start_edit(Target::Text(math_node), 18, window, cx));
+        })
+        .unwrap();
+        draw_frame(&mut cx);
+    });
+    r.step("7-line aligned LaTeX formula: tolerant malformed edit + preview render", || {
+        page.update(&mut cx, |p, cx| p.replace_edit_text(18..18, r"\frac{1}{", false, cx));
+        draw_frame(&mut cx);
+    });
+    page.update(&mut cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(math_node), 0)), cx);
+        p.delete_node(cx);
+    });
+    draw_frame(&mut cx);
+
+    // 12. Virtualized Outline Sidebar (`PageHost` + `OutlineSidebar`) with ~19k qualifying articles.
+    let sidebar_rows = session.read_with(&cx, |s, _| {
+        let mut expanded = std::collections::HashSet::new();
+        expanded.insert(wiki_id);
+        visible_outline_rows(&s.ws.tree, &expanded).len()
+    });
+    r.note("qualifying sidebar rows (Wikipedia expanded)", sidebar_rows.to_string());
+    let mut sb_cfg = AppConfig::default();
+    sb_cfg.sidebar_open = true;
+    let sb_config = cx.new(|_| ConfigStore::new(sb_cfg));
+    let (_tx, rx) = futures::channel::mpsc::unbounded();
+    let settings_tmp = std::env::temp_dir().join(format!("flowie_bench_settings_{}.json", std::process::id()));
+    let file_service = cx.new(|cx| FileService::new(settings_tmp.clone(), None, sb_config.clone(), rx, cx));
+    let host_win = r.step("PageHost::new + open ~19k-item virtualized sidebar + render", || {
+        let win = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(1280.), px(800.))))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut host =
+                            PageHost::new(session.clone(), sb_config.clone(), file_service, mid_article, HashMap::new(), false, None, cx);
+                        host.navigate(PageRoute::Node(ROOT), None, cx);
+                        host
+                    })
+                },
+            )
+            .unwrap()
+        });
+        let any_win: gpui::AnyWindowHandle = win.into();
+        cx.run_until_parked();
+        cx.update_window(any_win, |_, w, cx| {
+            w.refresh();
+            let _ = w.draw(cx);
+        })
+        .unwrap();
+        win
+    });
+    let host_entity = cx.update(|cx| host_win.entity(cx).unwrap());
+    let host_any: gpui::AnyWindowHandle = host_win.into();
+    r.step("warm render with ~19k-item virtualized sidebar open", || {
+        host_entity.update(&mut cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update_window(host_any, |_, w, cx| {
+            w.refresh();
+            let _ = w.draw(cx);
+        })
+        .unwrap();
+    });
+    r.step("typing edit while ~19k-item virtualized sidebar open + render", || {
+        let host_page = host_entity.read_with(&cx, |h, _| h.node_page.clone());
+        cx.update_window(host_any, |_, w, cx| {
+            host_page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(top_leaf), 0, w, cx);
+                p.replace_edit_text(0..0, "s", false, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(host_any, |_, w, cx| {
+            w.refresh();
+            let _ = w.draw(cx);
+        })
+        .unwrap();
+    });
+    let _ = std::fs::remove_file(&settings_tmp);
 
     r.print();
     let _ = std::fs::remove_file(&db_path);

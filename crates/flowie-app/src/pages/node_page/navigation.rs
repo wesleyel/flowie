@@ -1013,8 +1013,11 @@ impl NodePage {
         self.config.read(cx).config().content_width.max_px().map_or(pane, |max| pane.min(max))
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn step_wheel_headless(&mut self, dt: f32, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn push_wheel(&mut self, distance: Pixels) {
+        self.wheel.push(distance);
+    }
+
+    pub fn step_wheel_headless(&mut self, dt: f32, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.wheel.running() {
             return false;
         }

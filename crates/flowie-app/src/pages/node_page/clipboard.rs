@@ -152,17 +152,16 @@ impl NodePage {
             .or_else(|| platform::host(cx).cached_copied_items(&text));
 
         let edit = self.edit.as_ref().map(|e| (e.target, e.sel.clone()));
-        if let Some((target, sel)) = &edit {
+        if let (None, Some((target, sel))) = (&copied, &edit) {
             if text.contains(['\n', '\r']) && *target != Target::Text(self.zoom) {
                 let body_kind = self.edit_body_kind(cx);
                 let cur_text = self.edit_text(cx);
                 let is_code = body_kind == Some(BlockKind::Code);
                 let is_note = matches!(target, Target::Note(_));
                 let in_math = inside_math_span(&cur_text, sel, is_code);
-                let single_math_block = copied.is_none() && is_single_display_math_block(&text);
-                let prose_in_quote_or_para = copied.is_none()
-                    && matches!(body_kind, Some(BlockKind::Quote | BlockKind::Paragraph))
-                    && !is_structured_outline_text(&text);
+                let single_math_block = is_single_display_math_block(&text);
+                let prose_in_quote_or_para =
+                    matches!(body_kind, Some(BlockKind::Quote | BlockKind::Paragraph)) && !is_structured_outline_text(&text);
                 if is_code || is_note || in_math || single_math_block || prose_in_quote_or_para {
                     let snippet = if single_math_block && !in_math && !is_code {
                         text.trim()

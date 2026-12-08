@@ -17,7 +17,8 @@ use flowie_doc::utf16::{from_utf16, to_utf16};
 
 use crate::command_schema::{BindingTarget, DispatchTarget};
 use crate::components::button::IconButton;
-use crate::text::editor::{caret_index_for_position, paint_selection};
+use crate::text::editor::{caret_index_for_position, layout_move_y, logical_line_edge, paint_selection};
+use crate::text::rich::EditMap;
 use crate::ui::icons::{Icon, SM};
 use crate::ui::styled::h_flex;
 use crate::ui::theme::{ActiveTheme, ControlSize, Theme};
@@ -70,6 +71,8 @@ pub struct TextField {
     pub show_clear: bool,
     pub embedded: bool,
     pub rich: bool,
+    pub placeholder_when_focused: bool,
+    pub allow_newlines: bool,
     escape_policy: EscapePolicy,
 
     on_change: Option<TextCallback>,
@@ -102,6 +105,8 @@ impl TextField {
             show_clear: false,
             embedded: false,
             rich: false,
+            placeholder_when_focused: false,
+            allow_newlines: false,
             escape_policy: EscapePolicy::Consume,
             on_change: None,
             on_submit: None,
@@ -166,6 +171,19 @@ impl TextField {
 
     pub fn with_rich(mut self, rich: bool) -> Self {
         self.rich = rich;
+        self
+    }
+
+    pub fn with_placeholder_when_focused(mut self, show: bool) -> Self {
+        self.placeholder_when_focused = show;
+        self
+    }
+
+    pub fn with_allow_newlines(mut self, allow: bool) -> Self {
+        self.allow_newlines = allow;
+        if allow {
+            self.wrap = true;
+        }
         self
     }
 
@@ -245,6 +263,59 @@ impl TextField {
         self.focus.is_focused(window)
     }
 
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    pub fn caret_offset(&self) -> usize {
+        self.caret()
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.sel.clone()
+    }
+
+    /// Move the caret one visual (or `\n`-delimited logical) line up or down.
+    /// Returns `true` when the caret moved to an adjacent line inside this field, or `false`
+    /// when already at the top (`!down`) or bottom (`down`) line so callers can chain focus.
+    pub fn move_vertical(&mut self, down: bool, select: bool, cx: &mut Context<Self>) -> bool {
+        let caret = self.caret();
+        if let (Some(layout), Some(bounds)) = (self.layout.as_ref(), self.bounds) {
+            let lh = layout.line_height();
+            let dy = if down { lh } else { -lh };
+            let map = EditMap::default();
+            if let Some(next) = layout_move_y(&self.text, caret, dy, &map, layout, bounds) {
+                if next != caret {
+                    self.move_caret(next, select, cx);
+                }
+                return true;
+            }
+            return false;
+        }
+
+        // Headless / pre-paint fallback over `\n`-delimited logical lines.
+        let line_start = logical_line_edge(&self.text, caret, false);
+        let line_end = logical_line_edge(&self.text, caret, true);
+        let col_chars = self.text[line_start..caret].chars().count();
+        let (target_start, target_end) = if down {
+            if line_end >= self.text.len() {
+                return false;
+            }
+            let next_start = line_end + 1;
+            (next_start, logical_line_edge(&self.text, next_start, true))
+        } else {
+            if line_start == 0 {
+                return false;
+            }
+            let prev_end = line_start - 1;
+            (logical_line_edge(&self.text, prev_end, false), prev_end)
+        };
+        let target_line = &self.text[target_start..target_end];
+        let byte_col = target_line.char_indices().nth(col_chars).map_or(target_line.len(), |(i, _)| i);
+        self.move_caret(target_start + byte_col, select, cx);
+        true
+    }
+
     fn caret(&self) -> usize {
         if self.reversed {
             self.sel.start
@@ -304,7 +375,8 @@ impl TextField {
     fn replace_range(&mut self, range: Range<usize>, raw_new: &str, mark: bool, window: &mut Window, cx: &mut Context<Self>) {
         let start = self.text.floor_char_boundary(range.start.min(self.text.len()));
         let end = self.text.floor_char_boundary(range.end.min(self.text.len()));
-        let clean = raw_new.replace(['\n', '\r'], " ");
+        let clean =
+            if self.allow_newlines { raw_new.replace("\r\n", "\n").replace('\r', "\n") } else { raw_new.replace(['\n', '\r'], " ") };
         let next = format!("{}{}{}", &self.text[..start], clean, &self.text[end..]);
         let caret = start + clean.len();
         // Some IMEs commit the exact text from their last composition update. Composition
@@ -354,6 +426,9 @@ impl TextField {
     }
 
     fn handle_dispatch(&mut self, action: &DispatchTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            return;
+        }
         let BindingTarget::Command { id, .. } = &action.target else {
             cx.propagate();
             return;
@@ -383,8 +458,14 @@ impl TextField {
                 let to = self.next_word(self.caret());
                 self.move_caret(to, false, cx);
             }
-            "edit.home" => self.move_caret(0, false, cx),
-            "edit.end" => self.move_caret(self.text.len(), false, cx),
+            "edit.home" => {
+                let to = if self.allow_newlines { logical_line_edge(&self.text, self.caret(), false) } else { 0 };
+                self.move_caret(to, false, cx);
+            }
+            "edit.end" => {
+                let to = if self.allow_newlines { logical_line_edge(&self.text, self.caret(), true) } else { self.text.len() };
+                self.move_caret(to, false, cx);
+            }
             "edit.select_left" => {
                 let to = self.prev_boundary(self.caret());
                 self.move_caret(to, true, cx);
@@ -401,8 +482,14 @@ impl TextField {
                 let to = self.next_word(self.caret());
                 self.move_caret(to, true, cx);
             }
-            "edit.select_home" => self.move_caret(0, true, cx),
-            "edit.select_end" => self.move_caret(self.text.len(), true, cx),
+            "edit.select_home" => {
+                let to = if self.allow_newlines { logical_line_edge(&self.text, self.caret(), false) } else { 0 };
+                self.move_caret(to, true, cx);
+            }
+            "edit.select_end" => {
+                let to = if self.allow_newlines { logical_line_edge(&self.text, self.caret(), true) } else { self.text.len() };
+                self.move_caret(to, true, cx);
+            }
             "edit.select_all" => self.select_all_text(cx),
             "edit.backspace" => {
                 if !self.sel.is_empty() {
@@ -472,6 +559,20 @@ impl TextField {
                     }
                 })
                 .detach();
+            }
+            "edit.line_break" if self.allow_newlines => {
+                let r = self.sel.clone();
+                self.replace_range(r, "\n", false, window, cx);
+            }
+            "edit.up" if self.allow_newlines || self.wrap => {
+                if !self.move_vertical(false, false, cx) {
+                    cx.propagate();
+                }
+            }
+            "edit.down" if self.allow_newlines || self.wrap => {
+                if !self.move_vertical(true, false, cx) {
+                    cx.propagate();
+                }
             }
             "edit.newline" => {
                 let text = self.text.clone();
@@ -596,9 +697,16 @@ impl TextField {
         let caret_color: Hsla = theme.colors.caret;
         let sel_color: Hsla = theme.colors.selection;
 
+        let show_focused_placeholder =
+            self.placeholder_when_focused && self.text.is_empty() && self.marked.is_none() && !self.placeholder.is_empty();
+
         div()
             .relative()
             .w_full()
+            .when(show_focused_placeholder, |d| {
+                let ph = div().absolute().top_0().left_0().right_0().text_color(theme.colors.faint).child(self.placeholder.clone());
+                d.child(if self.wrap { ph } else { ph.overflow_hidden().whitespace_nowrap().text_ellipsis() })
+            })
             .child(styled)
             .child(
                 canvas(
@@ -825,6 +933,28 @@ impl Render for TextField {
                     }
                 }
                 let ks = &ev.keystroke;
+                if this.allow_newlines
+                    && ks.key == "enter"
+                    && ks.modifiers.shift
+                    && !ks.modifiers.platform
+                    && !ks.modifiers.control
+                    && !ks.modifiers.alt
+                {
+                    let r = this.sel.clone();
+                    this.replace_range(r, "\n", false, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if (this.allow_newlines || this.wrap)
+                    && (ks.key == "up" || ks.key == "down")
+                    && !ks.modifiers.platform
+                    && !ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && this.move_vertical(ks.key == "down", ks.modifiers.shift, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 if ks.key == "tab" && !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
                     if let Some(cb) = &this.on_tab {
                         cb(ks.modifiers.shift, window, cx);
@@ -865,5 +995,74 @@ impl Render for TextField {
         }
 
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn ime_composition_blocks_submit_and_escape_dispatch(cx: &mut TestAppContext) {
+        let submitted = Rc::new(Cell::new(false));
+        let escaped = Rc::new(Cell::new(false));
+        let sub_flag = submitted.clone();
+        let esc_flag = escaped.clone();
+        let (field, cx) = cx.add_window_view(move |_, cx| {
+            TextField::new(cx)
+                .with_placeholder("Capture")
+                .with_placeholder_when_focused(true)
+                .on_submit(move |_, _, _| sub_flag.set(true))
+                .on_escape(move |_, _| esc_flag.set(true))
+        });
+
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.focus(window, cx);
+                f.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                assert!(f.is_composing());
+                f.handle_dispatch(&DispatchTarget::new(BindingTarget::simple("edit.newline")), window, cx);
+                f.handle_dispatch(&DispatchTarget::new(BindingTarget::simple("search.escape")), window, cx);
+            });
+        });
+        assert!(!submitted.get(), "Enter during IME composition must not submit");
+        assert!(!escaped.get(), "Esc during IME composition must not dismiss");
+
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "你好", window, cx);
+                f.unmark_text(window, cx);
+                assert!(!f.is_composing());
+                f.handle_dispatch(&DispatchTarget::new(BindingTarget::simple("edit.newline")), window, cx);
+            });
+        });
+        assert!(submitted.get());
+        assert_eq!(field.read_with(cx, |f, _| f.text().to_string()), "你好");
+    }
+
+    #[gpui::test]
+    fn allow_newlines_preserves_line_breaks_and_navigates_logical_lines(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| TextField::new(cx).with_allow_newlines(true));
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "first\r\nsecond", window, cx);
+                f.handle_dispatch(&DispatchTarget::new(BindingTarget::simple("edit.line_break")), window, cx);
+                f.replace_text_in_range(None, "third", window, cx);
+            });
+        });
+        assert_eq!(field.read_with(cx, |f, _| f.text().to_string()), "first\nsecond\nthird");
+
+        field.update_in(cx, |f, _, cx| {
+            assert!(!f.move_vertical(true, false, cx), "already on bottom line");
+            assert!(f.move_vertical(false, false, cx), "third -> second");
+            assert!(f.move_vertical(false, false, cx), "second -> first");
+            assert!(!f.move_vertical(false, false, cx), "already on top line");
+            assert_eq!(f.caret_offset(), "first".len());
+        });
     }
 }

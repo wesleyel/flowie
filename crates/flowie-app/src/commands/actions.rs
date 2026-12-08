@@ -272,6 +272,7 @@ pub enum ActionId {
     Feedback,
     Privacy,
     Terms,
+    QuickCapture,
     Quit,
 }
 
@@ -1972,6 +1973,20 @@ pub static ACTIONS: &[ActionSpec] = &[
         label_key: "menu.help.terms",
         menu_label_key: Some("menu.help.terms"),
         shortcut_id: None,
+        default_when: None,
+        chords: &[],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
+        id: ActionId::QuickCapture,
+        group: ActionGroup::App,
+        icon: svg("notebook-pen"),
+        target: || BindingTarget::simple("app.quick_capture"),
+        label_key: "shortcut.quick-capture",
+        menu_label_key: Some("tray.quick_capture"),
+        shortcut_id: Some("quick-capture"),
         default_when: None,
         chords: &[],
         in_text_field: false,

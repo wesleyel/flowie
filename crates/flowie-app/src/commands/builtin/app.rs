@@ -3,7 +3,7 @@
 use gpui::App;
 
 use crate::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
-use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState, ExportKind, PaletteRequest};
+use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState, ExportKind, OverlayRequest, PaletteRequest};
 use crate::platform;
 
 use super::eval_node_only;
@@ -132,6 +132,17 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         evaluate: |_, _, _| CommandState::default(),
         run: |host, _, window, cx| {
             host.open_palette(PaletteRequest::Commands, window, cx);
+            Ok(CommandOutput::Void)
+        },
+    });
+
+    reg.register(CommandSpec {
+        id: CommandId::new("app.quick_capture"),
+        capability: ui_cap,
+        undo: CommandUndoPolicy::None,
+        evaluate: |_, _, _| CommandState::default(),
+        run: |host, _, window, cx| {
+            host.open_overlay(OverlayRequest::QuickCapture, window, cx);
             Ok(CommandOutput::Void)
         },
     });

@@ -1,6 +1,7 @@
 //! Desktop platform implementation (macOS, Windows, Linux).
 
 pub mod folder_access;
+pub mod hotkey;
 pub mod tray;
 pub mod window_frame;
 pub mod window_place;
@@ -35,6 +36,7 @@ impl DesktopPlatform {
             supports_local_mcp: true,
             supports_reveal_in_file_manager: true,
             supports_system_tray: matches!(OS, Os::Windows | Os::Linux),
+            supports_global_hotkey: true,
             supports_close_action_setting: matches!(OS, Os::Windows | Os::Linux),
             supports_window_frame: OS == Os::Linux,
             mono_font: MONO_FONT,

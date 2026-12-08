@@ -52,6 +52,7 @@ pub struct PlatformCapabilities {
     pub supports_local_mcp: bool,
     pub supports_reveal_in_file_manager: bool,
     pub supports_system_tray: bool,
+    pub supports_global_hotkey: bool,
     pub supports_close_action_setting: bool,
     pub supports_window_frame: bool,
     pub mono_font: &'static str,
@@ -194,6 +195,30 @@ pub fn host(cx: &App) -> Rc<dyn PlatformHost> {
 
 pub fn create_host() -> Rc<dyn PlatformHost> {
     imp::create_host()
+}
+
+/// Failure reason reported by the OS global hotkey driver, exposed via [`global_hotkey_error`]
+/// so `Settings → Shortcuts` can surface conflicts or Wayland hints without importing `shell`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyError {
+    InvalidShortcut(String),
+    AlreadyInUse,
+    UnsupportedOnWayland,
+    UnsupportedPlatform,
+    Platform(String),
+}
+
+#[derive(Default)]
+struct GlobalHotkeyDiagnostic(Option<HotkeyError>);
+
+impl Global for GlobalHotkeyDiagnostic {}
+
+pub fn set_global_hotkey_error(error: Option<HotkeyError>, cx: &mut App) {
+    cx.set_global(GlobalHotkeyDiagnostic(error));
+}
+
+pub fn global_hotkey_error(cx: &App) -> Option<HotkeyError> {
+    cx.try_global::<GlobalHotkeyDiagnostic>().and_then(|g| g.0.clone())
 }
 
 // ------------------------------------------------------------------ shared helpers

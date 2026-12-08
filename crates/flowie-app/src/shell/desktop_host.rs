@@ -1,28 +1,35 @@
 //! Desktop application host (`macOS`, `Windows`, `Linux`).
 //! Owns the window lifecycle, single-instance lock, desktop system tray, URL opening, and shutdown flush.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
 use flowie_core::{images::ImageDir, Tree, ROOT};
 use flowie_doc::Workspace;
-use gpui::{px, size, App, AppContext, Bounds, Entity, Pixels, QuitMode, Size, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions};
+use gpui::{
+    point, px, size, App, AppContext, Bounds, Entity, Pixels, QuitMode, Size, Subscription, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
+};
 
 use crate::command_schema::DispatchTarget;
 use crate::commands::keymap::KeymapEngine;
 use crate::commands::{builtin::register_builtins, install_commands, CommandRegistry};
 use crate::components;
+use crate::config::ConfigEvent;
 #[cfg(feature = "debug-api")]
 use crate::debug_api::shots;
 use crate::i18n::{self, t};
+use crate::overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel, PANEL_H, PANEL_W};
+use crate::platform::desktop::hotkey::{active_display_id, CaptureOrigin, GlobalHotkey, HotkeyEvent};
 use crate::platform::desktop::tray::{Tray, TrayEvent, TrayLabels};
 use crate::platform::{self, desktop, Os};
 use crate::services::file_service::FileService;
 use crate::share::{is_package, path_from_url};
 use crate::shell::agent_tools::start_agent;
 use crate::shell::app_shell::AppShell;
+use crate::ui::theme::ActiveTheme;
 use crate::{agent, Assets};
 
 /// The outline database: `FLOWIE_DB`, or `flowie.sqlite` in the platform's data folder.
@@ -42,6 +49,14 @@ struct WindowHost {
 }
 
 impl WindowHost {
+    fn is_open(&self, cx: &App) -> bool {
+        self.window.borrow().is_some_and(|h| h.read(cx).is_ok())
+    }
+
+    fn is_active(&self, cx: &mut App) -> bool {
+        self.window.borrow().and_then(|h| h.update(cx, |_, w, _| w.is_window_active()).ok()).unwrap_or(false)
+    }
+
     fn open(&self, focus: bool, cx: &mut App) -> Option<WindowHandle<AppShell>> {
         if let Some(existing) = *self.window.borrow() {
             if existing
@@ -105,7 +120,14 @@ impl WindowHost {
         Some(handle)
     }
 
-    fn close_window(&self, cx: &mut App) {
+    fn close_window(&self, capture: &CaptureWindowHost, cx: &mut App) {
+        if let Some(cap) = *capture.window.borrow() {
+            let active = cap.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false);
+            if active {
+                capture.dismiss(true, cx);
+                return;
+            }
+        }
         let Some(handle) = *self.window.borrow() else { return };
         let window_slot = Rc::clone(&self.window);
         let _ = handle.update(cx, |shell, window, cx| {
@@ -116,18 +138,15 @@ impl WindowHost {
         });
     }
 
-    fn quit(&self, cx: &mut App) {
+    fn quit(&self, capture: &CaptureWindowHost, cx: &mut App) {
+        capture.close_without_restore(cx);
         if let Some(handle) = *self.window.borrow() {
             let window_slot = Rc::clone(&self.window);
             if handle
                 .update(cx, |shell, window, cx| {
                     if shell.request_quit(window, cx) {
                         *window_slot.borrow_mut() = None;
-                        if platform::OS == Os::Mac {
-                            window.remove_window();
-                        } else {
-                            cx.quit();
-                        }
+                        cx.quit();
                     }
                 })
                 .is_ok()
@@ -144,6 +163,210 @@ impl WindowHost {
                     cx.quit();
                 }
             });
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CaptureWindowHost {
+    shell: Entity<AppShell>,
+    main_host: WindowHost,
+    window: Rc<RefCell<Option<WindowHandle<QuickCapturePanel>>>>,
+    origin: Rc<RefCell<CaptureOrigin>>,
+    panel_subs: Rc<RefCell<Vec<Subscription>>>,
+}
+
+impl CaptureWindowHost {
+    fn new(shell: Entity<AppShell>, main_host: WindowHost) -> Self {
+        Self {
+            shell,
+            main_host,
+            window: Rc::new(RefCell::new(None)),
+            origin: Rc::new(RefCell::new(CaptureOrigin::None)),
+            panel_subs: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+
+    fn is_open(&self, cx: &App) -> bool {
+        self.window.borrow().is_some_and(|h| h.read(cx).is_ok())
+    }
+
+    fn toggle(&self, cx: &mut App) {
+        if let Some(existing) = *self.window.borrow() {
+            match existing.update(cx, |_, w, _| w.is_window_active()) {
+                Ok(true) => {
+                    self.dismiss(true, cx);
+                    return;
+                }
+                Ok(false) => {
+                    let _ = existing.update(cx, |panel, window, cx| {
+                        cx.activate(true);
+                        window.activate_window();
+                        panel.focus_initial(window, cx);
+                    });
+                    return;
+                }
+                Err(_) => {
+                    *self.window.borrow_mut() = None;
+                }
+            }
+        }
+        self.open(cx);
+    }
+
+    fn open(&self, cx: &mut App) {
+        if self.is_open(cx) {
+            self.toggle(cx);
+            return;
+        }
+        let main_active = self.main_host.is_active(cx);
+        *self.origin.borrow_mut() = CaptureOrigin::snapshot(main_active);
+
+        let k = cx.theme().ui_scale;
+        let inset = if platform::OS == Os::Linux { 20.0 } else { 0.0 };
+        let win_size = size(px((PANEL_W * k).round() + inset), px((PANEL_H * k).round() + inset));
+        let display_id = active_display_id(cx);
+        let display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
+        let bounds = match display {
+            Some(d) => {
+                let vis = d.visible_bounds();
+                let w = win_size.width.min(vis.size.width);
+                let h = win_size.height.min(vis.size.height);
+                let x = vis.origin.x + ((vis.size.width - w) * 0.5).max(px(0.));
+                let top_offset = (vis.size.height * 0.24).min(px(220.)).max(px(24.));
+                let y = (vis.origin.y + top_offset).min((vis.origin.y + vis.size.height - h).max(vis.origin.y));
+                Bounds::new(point(x, y), size(w, h))
+            }
+            None => Bounds::centered(None, win_size, cx),
+        };
+
+        let (session, config, draft, load_error) = {
+            let s = self.shell.read(cx);
+            (s.session.clone(), s.config.clone(), s.quick_capture_draft.clone(), s.load_error.clone())
+        };
+        let kind = if platform::OS == Os::Linux { WindowKind::Floating } else { WindowKind::PopUp };
+        let window_decorations = if platform::OS == Os::Linux { Some(WindowDecorations::Client) } else { None };
+
+        let Ok(handle) = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                display_id,
+                titlebar: None,
+                window_background: WindowBackgroundAppearance::Transparent,
+                focus: true,
+                show: true,
+                kind,
+                is_movable: true,
+                is_resizable: false,
+                is_minimizable: false,
+                app_id: Some("flowie.spokey.cn".into()),
+                window_decorations,
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| QuickCapturePanel::new(session, Some(config), draft, load_error, true, window, cx)),
+        ) else {
+            return;
+        };
+
+        *self.window.borrow_mut() = Some(handle);
+        self.panel_subs.borrow_mut().clear();
+
+        let cap_for_events = self.clone();
+        let cap_for_close = self.clone();
+        let window_slot = Rc::clone(&self.window);
+        let origin_slot = Rc::clone(&self.origin);
+        let subs_slot = Rc::clone(&self.panel_subs);
+
+        let _ = handle.update(cx, |panel, window, cx| {
+            let entity = cx.entity();
+            let sub_ev = cx.subscribe(&entity, move |_, _, ev: &QuickCaptureEvent, cx| {
+                cap_for_events.handle_panel_event(ev.clone(), cx);
+            });
+            let seen_active = Cell::new(window.is_window_active());
+            let sub_act = cx.observe_window_activation(window, move |_, window, _| {
+                if window.is_window_active() {
+                    seen_active.set(true);
+                } else if seen_active.get() {
+                    *origin_slot.borrow_mut() = CaptureOrigin::None;
+                    *window_slot.borrow_mut() = None;
+                    window.remove_window();
+                }
+            });
+            subs_slot.borrow_mut().extend([sub_ev, sub_act]);
+
+            window.on_window_should_close(cx, move |_, cx| {
+                *cap_for_close.window.borrow_mut() = None;
+                *cap_for_close.origin.borrow_mut() = CaptureOrigin::None;
+                let _ = cx;
+                true
+            });
+            panel.focus_initial(window, cx);
+        });
+        cx.activate(true);
+        let _ = handle.update(cx, |panel, window, cx| {
+            window.activate_window();
+            panel.focus_initial(window, cx);
+        });
+    }
+
+    fn handle_panel_event(&self, event: QuickCaptureEvent, cx: &mut App) {
+        match event {
+            QuickCaptureEvent::Saved { toast, .. } => {
+                if let Some(msg) = toast {
+                    self.shell.update(cx, |s, cx| s.show_toast(msg, cx));
+                }
+                let this = self.clone();
+                cx.defer(move |cx| this.dismiss(true, cx));
+            }
+            QuickCaptureEvent::SaveAndOpen { outcome, toast } => {
+                let this = self.clone();
+                cx.defer(move |cx| {
+                    this.close_without_restore(cx);
+                    let _ = this.main_host.open(true, cx);
+                    this.shell.update(cx, |s, cx| {
+                        if let Some(msg) = toast {
+                            s.show_toast(msg, cx);
+                        }
+                        s.reveal_captured_node(outcome.parent, outcome.first, cx);
+                    });
+                });
+            }
+            QuickCaptureEvent::OpenMainWindow => {
+                let this = self.clone();
+                cx.defer(move |cx| {
+                    this.close_without_restore(cx);
+                    let _ = this.main_host.open(true, cx);
+                });
+            }
+            QuickCaptureEvent::Dismiss => {
+                let this = self.clone();
+                cx.defer(move |cx| this.dismiss(true, cx));
+            }
+        }
+    }
+
+    fn close_without_restore(&self, cx: &mut App) {
+        *self.origin.borrow_mut() = CaptureOrigin::None;
+        self.panel_subs.borrow_mut().clear();
+        if let Some(handle) = self.window.borrow_mut().take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    fn dismiss(&self, restore_focus: bool, cx: &mut App) {
+        let origin = std::mem::replace(&mut *self.origin.borrow_mut(), CaptureOrigin::None);
+        self.panel_subs.borrow_mut().clear();
+        if let Some(handle) = self.window.borrow_mut().take() {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        if !restore_focus {
+            return;
+        }
+        let main_visible = self.main_host.is_open(cx);
+        if origin.restore_external(main_visible, cx) {
+            if let Some(main) = *self.main_host.window.borrow() {
+                let _ = main.update(cx, |_, window, _| window.activate_window());
+            }
         }
     }
 }
@@ -192,6 +415,7 @@ pub fn run_desktop() {
         _ => {}
     }
     let background = args.iter().any(|a| a == "--background");
+    let capture = args.iter().any(|a| a == "--capture");
     let open_path = args.iter().skip(1).map(PathBuf::from).find(|p| is_package(p)).map(|p| std::path::absolute(&p).unwrap_or(p));
     let stress = args.iter().position(|a| a == "--stress").and_then(|i| args.get(i + 1)).and_then(|n| n.parse::<usize>().ok());
 
@@ -200,7 +424,7 @@ pub fn run_desktop() {
         None => match agent::claim(&data_path()) {
             agent::Claim::Owner(listener) => Some(listener),
             agent::Claim::Running(running) => {
-                agent::hand_off(running, background, open_path.as_deref());
+                agent::hand_off(running, background, capture, open_path.as_deref());
                 return;
             }
             agent::Claim::Unresponsive => {
@@ -269,6 +493,7 @@ pub fn run_desktop() {
     }
     let loaded_at = t0.elapsed();
 
+    let has_initial_open_path = open_path.is_some();
     let (open_tx, mut open_rx) = futures::channel::mpsc::unbounded::<PathBuf>();
     if let Some(p) = open_path {
         let _ = open_tx.unbounded_send(p);
@@ -280,9 +505,19 @@ pub fn run_desktop() {
             let _ = url_tx.unbounded_send(p);
         }
     });
+    let reopen_slot: Rc<RefCell<Option<WindowHost>>> = Rc::new(RefCell::new(None));
+    {
+        let reopen_slot = Rc::clone(&reopen_slot);
+        app.on_reopen(move |cx| {
+            let host = reopen_slot.borrow().clone();
+            if let Some(h) = host {
+                let _ = h.open(true, cx);
+            }
+        });
+    }
 
     app.run(move |cx: &mut App| {
-        cx.set_quit_mode(if platform::OS == Os::Mac { QuitMode::LastWindowClosed } else { QuitMode::Explicit });
+        cx.set_quit_mode(QuitMode::Explicit);
         if platform::OS == Os::Linux {
             components::prompt::install(cx);
         }
@@ -308,27 +543,75 @@ pub fn run_desktop() {
         let (tray_tx, mut tray_rx) = futures::channel::mpsc::unbounded::<TrayEvent>();
         let tray_handle = Tray::start(TrayLabels::current(), tray_tx).map(Rc::new);
 
+        let (hotkey_tx, mut hotkey_rx) = futures::channel::mpsc::unbounded::<HotkeyEvent>();
+        let global_hotkey = Rc::new(RefCell::new(GlobalHotkey::new(hotkey_tx)));
+        let initial_stroke = config.effective_quick_capture_hotkey(platform::OS);
+        let initial_hk_err = global_hotkey.borrow_mut().set_shortcut(initial_stroke.as_deref()).err();
+        platform::set_global_hotkey_error(initial_hk_err, cx);
+        let mac_keep_alive = platform::OS == Os::Mac && global_hotkey.borrow().current_shortcut().is_some();
+
         let shell =
             cx.new(|cx| AppShell::new(ws, db_path, meta, config_path, config, load_error, Some(save_err_tx), save_err_rx, background, cx));
+        let host = WindowHost { shell: shell.clone(), window: Rc::new(RefCell::new(None)), default_size: window_size, min_size };
+        *reopen_slot.borrow_mut() = Some(host.clone());
+        let capture_host = CaptureWindowHost::new(shell.clone(), host.clone());
+
         shell.update(cx, |s, cx| {
             s.window_state.tray.set(tray_handle);
             let avail = s.window_state.tray_available();
             s.set_tray_available(avail, cx);
+            s.keep_alive_on_close = mac_keep_alive;
+            let cap = capture_host.clone();
+            s.external_quick_capture = Some(Rc::new(move |cx| cap.toggle(cx)));
         });
 
-        let host = WindowHost { shell: shell.clone(), window: Rc::new(RefCell::new(None)), default_size: window_size, min_size };
-        host.open(!background, cx).expect("open window");
+        {
+            let cfg_entity = shell.read(cx).config.clone();
+            let hk = Rc::clone(&global_hotkey);
+            let shell_weak = shell.downgrade();
+            cx.subscribe(&cfg_entity, move |cfg_store, ev: &ConfigEvent, cx| {
+                let rebind = match ev {
+                    ConfigEvent::Changed { global_hotkey, .. } => *global_hotkey,
+                    ConfigEvent::ReloadedFromDisk => true,
+                };
+                if rebind {
+                    let next_stroke = cfg_store.read(cx).config().effective_quick_capture_hotkey(platform::OS);
+                    let err = hk.borrow_mut().set_shortcut(next_stroke.as_deref()).err();
+                    platform::set_global_hotkey_error(err, cx);
+                    if platform::OS == Os::Mac {
+                        let keep = hk.borrow().current_shortcut().is_some();
+                        let _ = shell_weak.update(cx, |s, _| s.keep_alive_on_close = keep);
+                    }
+                }
+            })
+            .detach();
+        }
+
+        if capture && !background && !has_initial_open_path {
+            capture_host.open(cx);
+        } else if !background {
+            host.open(true, cx).expect("open window");
+        } else if platform::OS != Os::Mac {
+            host.open(false, cx).expect("open window");
+        }
 
         {
             let host = host.clone();
+            let capture_host = capture_host.clone();
             cx.on_action(move |act: &DispatchTarget, cx| match act.target.simple_command_id() {
                 Some("window.close") => {
                     let host = host.clone();
-                    cx.defer(move |cx| host.close_window(cx));
+                    let cap = capture_host.clone();
+                    cx.defer(move |cx| host.close_window(&cap, cx));
                 }
                 Some("app.quit") => {
                     let host = host.clone();
-                    cx.defer(move |cx| host.quit(cx));
+                    let cap = capture_host.clone();
+                    cx.defer(move |cx| host.quit(&cap, cx));
+                }
+                Some("app.quick_capture") => {
+                    let cap = capture_host.clone();
+                    cx.defer(move |cx| cap.toggle(cx));
                 }
                 _ => {}
             });
@@ -336,18 +619,34 @@ pub fn run_desktop() {
 
         if let Some(listener) = listener {
             let show_host = host.clone();
+            let cap_host = capture_host.clone();
             start_agent(
                 listener,
                 shell.clone(),
                 Rc::new(move |cx| {
                     let _ = show_host.open(true, cx);
                 }),
+                Rc::new(move |cx| {
+                    cap_host.toggle(cx);
+                }),
                 cx,
             );
         }
 
         {
+            let cap = capture_host.clone();
+            cx.spawn(async move |cx| {
+                use futures::StreamExt;
+                while let Some(HotkeyEvent::Triggered) = hotkey_rx.next().await {
+                    cx.update(|cx| cap.toggle(cx));
+                }
+            })
+            .detach();
+        }
+
+        {
             let host = host.clone();
+            let cap = capture_host.clone();
             cx.spawn(async move |cx| {
                 use futures::StreamExt;
                 while let Some(event) = tray_rx.next().await {
@@ -355,7 +654,8 @@ pub fn run_desktop() {
                         TrayEvent::Show => {
                             let _ = host.open(true, cx);
                         }
-                        TrayEvent::Quit => host.quit(cx),
+                        TrayEvent::QuickCapture => cap.toggle(cx),
+                        TrayEvent::Quit => host.quit(&cap, cx),
                     });
                 }
             })
@@ -378,6 +678,8 @@ pub fn run_desktop() {
         drop(open_tx);
 
         cx.on_app_quit(move |cx| {
+            let _ = global_hotkey.borrow_mut().set_shortcut(None);
+            capture_host.close_without_restore(cx);
             shell.update(cx, |s, cx| {
                 s.window_state.tray.clear();
                 if let Err(error) = s.flush(cx) {

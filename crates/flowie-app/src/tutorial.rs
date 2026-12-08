@@ -31,10 +31,21 @@ fn source() -> &'static str {
 /// Fill the placeholders of a tutorial source using custom key overrides (or `AppConfig`).
 /// Unknown placeholders are left intact for the directive pass.
 pub fn render(src: &str, config: &AppConfig, mcp_command: &str) -> String {
-    render_with_key_hint(src, &|id| crate::commands::keymap::hint(id, config), mcp_command)
+    let global_capture = config
+        .effective_quick_capture_hotkey(platform::key_os())
+        .map(|k| platform::key_text(&k))
+        .unwrap_or_else(|| crate::commands::keymap::hint("quick-capture", config));
+    render_with_key_hint_and_capture(src, &|id| crate::commands::keymap::hint(id, config), &global_capture, mcp_command)
 }
 
 pub fn render_with_key_hint(src: &str, key_hint: &impl Fn(&str) -> String, mcp_command: &str) -> String {
+    let fallback = crate::config::default_quick_capture_hotkey(platform::key_os())
+        .map(platform::key_text)
+        .unwrap_or_else(|| key_hint("quick-capture"));
+    render_with_key_hint_and_capture(src, key_hint, &fallback, mcp_command)
+}
+
+fn render_with_key_hint_and_capture(src: &str, key_hint: &impl Fn(&str) -> String, global_capture: &str, mcp_command: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
     while let Some(start) = rest.find("{{") {
@@ -44,6 +55,7 @@ pub fn render_with_key_hint(src: &str, key_hint: &impl Fn(&str) -> String, mcp_c
             Some(("key", id)) => Some(key_hint(id)),
             Some(("mod", m)) => Some(platform::modifier_name(m).to_string()),
             _ => match inner {
+                "global-capture" => Some(global_capture.to_string()),
                 "mcp-command" => Some(mcp_command.to_string()),
                 "today" => Some(flowie_core::search::today()),
                 _ => None,
@@ -142,7 +154,7 @@ mod tests {
                 rest = &rest[at + 6..];
             }
             let text = super::render(md, &cfg, "claude mcp add flowie -- flowie mcp");
-            for leftover in ["{{key:", "{{mod:", "{{mcp-command}}", "{{today}}"] {
+            for leftover in ["{{key:", "{{mod:", "{{global-capture}}", "{{mcp-command}}", "{{today}}"] {
                 assert!(!text.contains(leftover), "{code}: {leftover} left unfilled");
             }
             assert!(!text.contains("Mac") && !text.contains("/Applications"), "{code}: macOS-only wording");

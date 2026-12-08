@@ -14,6 +14,7 @@ use crate::i18n::t;
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub enum TrayEvent {
     Show,
+    QuickCapture,
     Quit,
 }
 
@@ -22,12 +23,18 @@ pub enum TrayEvent {
 pub struct TrayLabels {
     pub tooltip: String,
     pub show: String,
+    pub quick_capture: String,
     pub quit: String,
 }
 
 impl TrayLabels {
     pub fn current() -> Self {
-        Self { tooltip: "Flowie".to_string(), show: t!("tray.show").to_string(), quit: t!("tray.quit").to_string() }
+        Self {
+            tooltip: "Flowie".to_string(),
+            show: t!("tray.show").to_string(),
+            quick_capture: t!("tray.quick_capture").to_string(),
+            quit: t!("tray.quit").to_string(),
+        }
     }
 }
 
@@ -140,6 +147,7 @@ mod imp {
     const WM_UPDATE_LABELS: u32 = WM_APP + 2;
     const CMD_SHOW: usize = 1001;
     const CMD_QUIT: usize = 1002;
+    const CMD_QUICK_CAPTURE: usize = 1003;
 
     fn wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -199,8 +207,8 @@ mod imp {
         }
 
         fn show_menu(&self, hwnd: HWND) {
-            let (show_label, quit_label) = match self.labels.lock() {
-                Ok(l) => (wide(&l.show), wide(&l.quit)),
+            let (show_label, capture_label, quit_label) = match self.labels.lock() {
+                Ok(l) => (wide(&l.show), wide(&l.quick_capture), wide(&l.quit)),
                 Err(_) => return,
             };
             // SAFETY: standard Win32 popup menu lifecycle on the tray thread.
@@ -210,6 +218,7 @@ mod imp {
                     return;
                 }
                 AppendMenuW(menu, MF_STRING, CMD_SHOW, show_label.as_ptr());
+                AppendMenuW(menu, MF_STRING, CMD_QUICK_CAPTURE, capture_label.as_ptr());
                 AppendMenuW(menu, MF_STRING, CMD_QUIT, quit_label.as_ptr());
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
@@ -220,6 +229,8 @@ mod imp {
                 PostMessageW(hwnd, WM_NULL, 0, 0);
                 if cmd as usize == CMD_SHOW {
                     let _ = self.tx.unbounded_send(TrayEvent::Show);
+                } else if cmd as usize == CMD_QUICK_CAPTURE {
+                    let _ = self.tx.unbounded_send(TrayEvent::QuickCapture);
                 } else if cmd as usize == CMD_QUIT {
                     let _ = self.tx.unbounded_send(TrayEvent::Quit);
                 }
@@ -402,6 +413,7 @@ mod imp {
 
     const ITEM_SHOW: i32 = 1;
     const ITEM_QUIT: i32 = 2;
+    const ITEM_QUICK_CAPTURE: i32 = 3;
 
     const ICON_PNG: &[u8] = include_bytes!("../../../../../assets/icon.png");
 
@@ -575,7 +587,11 @@ mod imp {
             }
             let mut root_props = HashMap::new();
             root_props.insert("children-display".to_string(), string_prop("submenu"));
-            let children = vec![menu_item_value(ITEM_SHOW, &labels.show), menu_item_value(ITEM_QUIT, &labels.quit)];
+            let children = vec![
+                menu_item_value(ITEM_SHOW, &labels.show),
+                menu_item_value(ITEM_QUICK_CAPTURE, &labels.quick_capture),
+                menu_item_value(ITEM_QUIT, &labels.quit),
+            ];
             (rev, (0, root_props, children))
         }
 
@@ -585,6 +601,7 @@ mod imp {
                 .filter_map(|id| {
                     let label = match id {
                         ITEM_SHOW => labels.show.as_str(),
+                        ITEM_QUICK_CAPTURE => labels.quick_capture.as_str(),
                         ITEM_QUIT => labels.quit.as_str(),
                         _ => return None,
                     };
@@ -601,6 +618,7 @@ mod imp {
             let labels = self.labels.lock().map(|l| l.clone()).unwrap_or_else(|_| TrayLabels::current());
             match (id, name.as_str()) {
                 (ITEM_SHOW, "label") => string_prop(&labels.show),
+                (ITEM_QUICK_CAPTURE, "label") => string_prop(&labels.quick_capture),
                 (ITEM_QUIT, "label") => string_prop(&labels.quit),
                 (_, "enabled" | "visible") => bool_prop(true),
                 _ => string_prop(""),
@@ -612,6 +630,9 @@ mod imp {
                 match id {
                     ITEM_SHOW => {
                         let _ = self.tx.unbounded_send(TrayEvent::Show);
+                    }
+                    ITEM_QUICK_CAPTURE => {
+                        let _ = self.tx.unbounded_send(TrayEvent::QuickCapture);
                     }
                     ITEM_QUIT => {
                         let _ = self.tx.unbounded_send(TrayEvent::Quit);

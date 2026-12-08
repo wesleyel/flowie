@@ -129,6 +129,7 @@ impl AppShell {
                 cx.notify();
             }
             SessionEvent::WorkspaceReset => {
+                self.quick_capture_draft.borrow_mut().reset_all();
                 self.page_host.update(cx, |ph, cx| {
                     ph.clear_history();
                     ph.navigate(PageRoute::Node(ROOT), None, cx);
@@ -226,6 +227,9 @@ impl AppShell {
             OverlayAction::TemplateJump(id) => {
                 self.pending_ops.push(PendingWindowOp::JumpToTemplate(*id));
                 cx.notify();
+            }
+            OverlayAction::QuickCaptureOpenNode { parent, node } => {
+                self.reveal_captured_node(*parent, *node, cx);
             }
             OverlayAction::ContextMenu(ev) => {
                 self.pending_ops.push(PendingWindowOp::ContextMenu(ev.clone()));

@@ -9,8 +9,10 @@ mod overlays;
 mod status;
 mod window_ops;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use flowie_core::{NodeId, ROOT};
 use flowie_doc::Workspace;
@@ -27,6 +29,7 @@ use crate::config::{ConfigEvent, ConfigStore};
 use crate::i18n::t;
 use crate::overlays::context_menu::ContextMenuEvent;
 use crate::overlays::palette::{PaletteChoice, PaletteMode};
+use crate::overlays::quick_capture::{QuickCaptureDraft, SharedCaptureDraft};
 use crate::pages::node_page::navigation::PageScroll;
 use crate::pages::whats_new::{self, OnLaunch};
 use crate::pages::{PageEvent, PageRoute};
@@ -110,6 +113,9 @@ pub struct AppShell {
     cached_can_back: bool,
     cached_can_forward: bool,
     pub(crate) window_handle: Option<AnyWindowHandle>,
+    pub quick_capture_draft: SharedCaptureDraft,
+    pub(crate) external_quick_capture: Option<Rc<dyn Fn(&mut App)>>,
+    pub(crate) keep_alive_on_close: bool,
     save_status_tx: Option<UnboundedSender<Option<String>>>,
     sync_pump_task: Option<Task<()>>,
     pending_ops: Vec<PendingWindowOp>,
@@ -241,6 +247,9 @@ impl AppShell {
             cached_can_back,
             cached_can_forward,
             window_handle: None,
+            quick_capture_draft: Rc::new(RefCell::new(QuickCaptureDraft::default())),
+            external_quick_capture: None,
+            keep_alive_on_close: false,
             save_status_tx,
             sync_pump_task: None,
             pending_ops: Vec::new(),
@@ -266,6 +275,14 @@ impl AppShell {
 }
 
 impl AppShell {
+    pub fn reveal_captured_node(&mut self, parent: NodeId, node: NodeId, cx: &mut Context<Self>) {
+        self.page_host.update(cx, |ph, cx| {
+            ph.focus_restore_and_open(parent, node, None, cx);
+        });
+        self.sync_cached_page_state(cx);
+        cx.notify();
+    }
+
     fn build_key_context(&self, cx: &App) -> KeyContext {
         let mut key_ctx = KeyContext::default();
         key_ctx.add("AppShell");

@@ -32,7 +32,7 @@ use crate::text::selectable::SelectableText;
 use crate::ui::styled::v_flex;
 use crate::ui::theme::ActiveTheme;
 
-use shortcuts::Recording;
+use shortcuts::RecordTarget;
 
 pub struct SettingsPage {
     session: Entity<DocumentSession>,
@@ -42,7 +42,8 @@ pub struct SettingsPage {
     scroll: ScrollHandle,
     focus: FocusHandle,
     tray_available: bool,
-    recording: Option<Recording>,
+    recording: Option<RecordTarget>,
+    global_hotkey_reject: bool,
     author_name_field: Entity<TextField>,
     sync_server_field: Entity<TextField>,
     sync_token_field: Entity<TextField>,
@@ -226,6 +227,7 @@ impl SettingsPage {
             focus,
             tray_available,
             recording: None,
+            global_hotkey_reject: false,
             author_name_field,
             sync_server_field,
             sync_token_field,
@@ -343,6 +345,9 @@ impl SettingsPage {
     }
 
     pub fn try_capture_mouse(&mut self, direction: gpui::NavigationDirection, cx: &mut Context<Self>) -> bool {
+        if self.recording == Some(RecordTarget::GlobalQuickCapture) {
+            return false;
+        }
         let Some(recording) = self.recording.take() else {
             return false;
         };
@@ -488,7 +493,7 @@ impl NavTab {
         // The shortcut list is searched by command name and key, like its own filter.
         self.id == SettingsTabId::Shortcuts && {
             let cfg = page.config.read(cx).config();
-            keymap::rows().iter().any(|row| shortcuts::matches_query(row, query, cfg))
+            shortcuts::matches_global_query(query, cfg) || keymap::rows().iter().any(|row| shortcuts::matches_query(row, query, cfg))
         }
     }
 }

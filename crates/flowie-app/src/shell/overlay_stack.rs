@@ -10,6 +10,7 @@ use crate::overlays::context_menu::{BulletContextMenu, ContextMenuEvent};
 use crate::overlays::format_menu::{FormatMenu, FormatMenuEvent};
 use crate::overlays::image_preview::{ImagePreviewEvent, ImagePreviewModal};
 use crate::overlays::palette::{PaletteChoice, PaletteEvent, PaletteModal, PaletteMode};
+use crate::overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel};
 use crate::overlays::templates::{TemplatesEvent, TemplatesModal};
 use crate::share::export::{PackageExportEvent, PackageExportModal};
 use crate::share::import::{PackageImportEvent, PackageImportModal};
@@ -20,6 +21,7 @@ pub enum OverlayAction {
     CalendarOpenDay(String),
     CalendarSearchDate(String),
     TemplateJump(NodeId),
+    QuickCaptureOpenNode { parent: NodeId, node: NodeId },
     ContextMenu(ContextMenuEvent),
     FormatRun(BindingTarget),
     ExportPackage { file_name: String, bytes: Vec<u8> },
@@ -34,6 +36,7 @@ pub enum OverlayAction {
 enum OverlayEntry {
     Palette(Entity<PaletteModal>),
     Templates(Entity<TemplatesModal>),
+    QuickCapture(Entity<QuickCapturePanel>),
     Calendar(Entity<CalendarOverlay>),
     ImagePreview(Entity<ImagePreviewModal>),
     ContextMenu(Entity<BulletContextMenu>),
@@ -51,6 +54,7 @@ impl OverlayEntry {
                 field.read(cx).focus_handle().clone()
             }
             Self::Templates(e) => e.read(cx).active_focus_handle(cx),
+            Self::QuickCapture(e) => e.read(cx).active_focus_handle(cx),
             Self::Calendar(e) => e.read(cx).focus_handle(),
             Self::ImagePreview(e) => e.read(cx).focus_handle(),
             Self::ContextMenu(e) => e.read(cx).focus_handle(),
@@ -69,6 +73,7 @@ impl OverlayEntry {
         match self {
             Self::Palette(e) => e.clone().into_any_element(),
             Self::Templates(e) => e.clone().into_any_element(),
+            Self::QuickCapture(e) => e.clone().into_any_element(),
             Self::Calendar(e) => e.clone().into_any_element(),
             Self::ImagePreview(e) => e.clone().into_any_element(),
             Self::ContextMenu(e) => e.clone().into_any_element(),
@@ -132,6 +137,13 @@ impl OverlayStack {
     pub fn active_templates(&self) -> Option<&Entity<TemplatesModal>> {
         self.frames.iter().rev().find_map(|f| match &f.entry {
             OverlayEntry::Templates(e) => Some(e),
+            _ => None,
+        })
+    }
+
+    pub fn active_quick_capture(&self) -> Option<&Entity<QuickCapturePanel>> {
+        self.frames.iter().rev().find_map(|f| match &f.entry {
+            OverlayEntry::QuickCapture(e) => Some(e),
             _ => None,
         })
     }
@@ -218,6 +230,34 @@ impl OverlayStack {
             }
         });
         self.frames.push(StackFrame { entry: OverlayEntry::Templates(entity), _sub: sub });
+        cx.notify();
+    }
+
+    pub fn push_quick_capture(&mut self, entity: Entity<QuickCapturePanel>, cx: &mut Context<Self>) {
+        self.frames.clear();
+        let sub = cx.subscribe(&entity, |this, _, ev: &QuickCaptureEvent, cx| match ev {
+            QuickCaptureEvent::Saved { toast, .. } => {
+                let toast = toast.clone();
+                this.pop(None, cx);
+                if let Some(msg) = toast {
+                    cx.emit(OverlayAction::Toast(msg));
+                }
+            }
+            QuickCaptureEvent::SaveAndOpen { outcome, toast } => {
+                let parent = outcome.parent;
+                let node = outcome.first;
+                let toast = toast.clone();
+                this.pop(None, cx);
+                if let Some(msg) = toast {
+                    cx.emit(OverlayAction::Toast(msg));
+                }
+                cx.emit(OverlayAction::QuickCaptureOpenNode { parent, node });
+            }
+            QuickCaptureEvent::OpenMainWindow | QuickCaptureEvent::Dismiss => {
+                this.pop(None, cx);
+            }
+        });
+        self.frames.push(StackFrame { entry: OverlayEntry::QuickCapture(entity), _sub: sub });
         cx.notify();
     }
 

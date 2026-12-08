@@ -154,6 +154,7 @@ pub enum OverlayRequest {
     Calendar,
     ExportPackage,
     Templates(Option<NodeId>),
+    QuickCapture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

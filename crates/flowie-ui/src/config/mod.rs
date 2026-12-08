@@ -366,6 +366,10 @@ pub struct AppConfig {
     pub themes: Vec<serde_json::Value>,
     /// Unified rule list for keybindings, unbinds, macros, and script bindings.
     pub bindings: Vec<KeybindingRule>,
+    /// Global OS shortcut to summon Quick Capture (`None` = platform default,
+    /// `Some("")` = explicitly disabled, `Some(stroke)` = custom canonical stroke).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_capture_hotkey: Option<String>,
     /// Legacy `settings.json` shortcut dictionary, accepted on read and migrated into `bindings`.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     keys: HashMap<String, Vec<String>>,
@@ -404,6 +408,7 @@ impl Default for AppConfig {
             fonts: FontConfig::default(),
             themes: Vec::new(),
             bindings: Vec::new(),
+            quick_capture_hotkey: None,
             keys: HashMap::new(),
             author: Author::default(),
             agent: AgentMode::default(),
@@ -580,6 +585,27 @@ impl AppConfig {
         let base = if self.sidebar_width == 0 { DEFAULT_SIDEBAR_WIDTH as f32 } else { self.sidebar_width as f32 };
         clamp_sidebar_width(base * ui_scale, ui_scale, window_width)
     }
+
+    /// Effective global OS shortcut for Quick Capture on `os`, or `None` when disabled/unsupported.
+    pub fn effective_quick_capture_hotkey(&self, os: Os) -> Option<String> {
+        match self.quick_capture_hotkey.as_deref() {
+            None => default_quick_capture_hotkey(os).map(str::to_string),
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => match TriggerChord::parse_str(raw) {
+                Some(TriggerChord::Keys(s)) if !s.is_empty() && !s.contains(' ') => Some(s),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// Platform default global OS shortcut for Quick Capture.
+pub const fn default_quick_capture_hotkey(os: Os) -> Option<&'static str> {
+    match os {
+        Os::Mac => Some("cmd-shift-space"),
+        Os::Windows | Os::Linux => Some("ctrl-shift-space"),
+        Os::Web => None,
+    }
 }
 
 /// Clamp a scaled sidebar pixel width to `[180*k, 380*k]` and `<= 40%` of `window_width`.
@@ -595,7 +621,7 @@ pub fn clamp_sidebar_width(scaled_px: f32, ui_scale: f32, window_width: f32) -> 
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigEvent {
-    Changed { theme: bool, language: bool, bindings: bool, layout: bool, sync: bool, agent: bool, persist: bool },
+    Changed { theme: bool, language: bool, bindings: bool, global_hotkey: bool, layout: bool, sync: bool, agent: bool, persist: bool },
     ReloadedFromDisk,
 }
 
@@ -703,6 +729,7 @@ impl ConfigStore {
             || fonts;
         let language = prev.language != self.config.language;
         let bindings = prev.bindings != self.config.bindings || language;
+        let global_hotkey = prev.quick_capture_hotkey != self.config.quick_capture_hotkey;
         // Fonts, math alignment, typewriter mode, and sidebar width change row/footer heights, so they relayout the outline too.
         let layout = prev.content_width != self.config.content_width
             || prev.line_spacing != self.config.line_spacing
@@ -716,7 +743,7 @@ impl ConfigStore {
         if language {
             i18n::set(&self.config.language);
         }
-        cx.emit(ConfigEvent::Changed { theme, language, bindings, layout, sync, agent, persist });
+        cx.emit(ConfigEvent::Changed { theme, language, bindings, global_hotkey, layout, sync, agent, persist });
         cx.notify();
     }
 }
@@ -831,12 +858,32 @@ mod tests {
                 theme: false,
                 language: false,
                 bindings: false,
+                global_hotkey: false,
                 layout: true,
                 sync: false,
                 agent: false,
                 persist: true,
             }]
         );
+    }
+
+    #[test]
+    fn quick_capture_hotkey_defaults_disables_and_round_trips() {
+        let mut cfg = AppConfig::from_json_str("{}").unwrap();
+        assert_eq!(cfg.effective_quick_capture_hotkey(Os::Mac).as_deref(), Some("cmd-shift-space"));
+        assert_eq!(cfg.effective_quick_capture_hotkey(Os::Windows).as_deref(), Some("ctrl-shift-space"));
+        assert_eq!(cfg.effective_quick_capture_hotkey(Os::Linux).as_deref(), Some("ctrl-shift-space"));
+        assert_eq!(cfg.effective_quick_capture_hotkey(Os::Web), None);
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("quick_capture_hotkey"));
+
+        cfg.quick_capture_hotkey = Some(String::new());
+        assert_eq!(cfg.effective_quick_capture_hotkey(Os::Mac), None);
+        let disabled = AppConfig::from_json_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(disabled.quick_capture_hotkey.as_deref(), Some(""));
+        assert_eq!(disabled.effective_quick_capture_hotkey(Os::Mac), None);
+
+        cfg.quick_capture_hotkey = Some("shift-alt-n".into());
+        assert_eq!(cfg.effective_quick_capture_hotkey(Os::Mac).as_deref(), Some("alt-shift-n"));
     }
 
     #[test]

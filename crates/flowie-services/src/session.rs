@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use flowie_core::images::{self, BlobInfo};
 use flowie_core::store::{ImportRecord, ImportState};
 use flowie_core::{journal, markup, template, Caret, NodeId, Query, ShortIds, TemplateEntry, ViewOptions, ROOT};
+use flowie_doc::capture::{self, CaptureOutcome, CaptureTarget};
 use flowie_doc::{ManualTx, Outcome, Workspace};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{Context, EntityId, EventEmitter, ImageSource};
@@ -254,6 +255,41 @@ impl DocumentSession {
             cx.notify();
         }
         Ok(res)
+    }
+
+    /// Parse and append Quick Capture items into `target` in one atomic undoable transaction
+    /// without disturbing `self.editing_node` or stealing focus in open outline pages.
+    pub fn capture_into(
+        &mut self,
+        target: CaptureTarget,
+        body: &str,
+        note: Option<&str>,
+        force_todo: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<CaptureOutcome>, String> {
+        let vars = local_template_vars();
+        let items = capture::parse_capture_items(body, note, force_todo, Some(&vars));
+        if items.is_empty() {
+            return Ok(None);
+        }
+        if !self.ws.in_transaction() {
+            self.ws.history.seal();
+        }
+        let keep = self.editing_node.map(|id| self.ws.tree.resolve(id));
+        let after_caret = std::cell::Cell::new(None);
+        let outcome = self.transact(
+            None,
+            |_| after_caret.get(),
+            true,
+            false,
+            cx,
+            |ws| {
+                let res = capture::append_items_into(&mut ws.tree, target, &items, keep)?;
+                after_caret.set(res.map(|o| o.caret));
+                Ok(res)
+            },
+        )?;
+        Ok(outcome)
     }
 
     pub fn begin_transaction(&mut self) -> ManualTx {
@@ -761,6 +797,21 @@ pub fn date_time(ms: i64) -> String {
     chrono::Local.timestamp_millis_opt(ms).single().map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
+pub fn local_template_vars() -> template::TemplateVars {
+    use chrono::Datelike as _;
+    let now = chrono::Local::now();
+    let weekday = match now.weekday() {
+        chrono::Weekday::Mon => t!("template.weekday.mon"),
+        chrono::Weekday::Tue => t!("template.weekday.tue"),
+        chrono::Weekday::Wed => t!("template.weekday.wed"),
+        chrono::Weekday::Thu => t!("template.weekday.thu"),
+        chrono::Weekday::Fri => t!("template.weekday.fri"),
+        chrono::Weekday::Sat => t!("template.weekday.sat"),
+        chrono::Weekday::Sun => t!("template.weekday.sun"),
+    };
+    template::TemplateVars::from_local(now, Some(weekday.to_string()))
+}
+
 pub fn ago(ms: i64) -> String {
     let m = (flowie_core::tree::now_millis() - ms) / 60_000;
     if m < 1 {
@@ -803,5 +854,35 @@ mod tests {
         let session = super::DocumentSession::new(flowie_doc::Workspace::new(tree), None, &[], None);
         assert_eq!(session.node_label(a), "Plan");
         assert_eq!(session.crumb_label(a), "Plan");
+    }
+
+    #[gpui::test]
+    fn capture_into_records_single_undo_step_and_preserves_active_editing_placeholder(cx: &mut gpui::TestAppContext) {
+        use flowie_core::{BlockKind, Tree, ROOT};
+        use flowie_doc::capture::CaptureTarget;
+        use gpui::AppContext as _;
+
+        let mut tree = Tree::new();
+        let inbox = tree.create_at(ROOT, 0, "Inbox");
+        let blank = tree.create_at(inbox, 0, "");
+        tree.take_journal();
+        let session = cx.new(|_| super::DocumentSession::new(flowie_doc::Workspace::new(tree), None, &[], None));
+
+        // While `blank` is actively edited in NodePage, capturing into `inbox` must NOT delete `blank`.
+        session.update(cx, |s, cx| {
+            s.set_editing_node(Some(blank));
+            let res = s.capture_into(CaptureTarget::Parent(inbox), "Buy milk #errand", Some("2% organic"), true, cx).unwrap().unwrap();
+            assert_eq!(res.parent, inbox);
+            assert!(s.ws.tree.contains(blank));
+            assert_eq!(s.ws.tree.children(inbox), &[blank, res.first]);
+            assert_eq!(s.ws.tree.node(res.first).kind, BlockKind::Todo);
+            assert_eq!(s.ws.tree.node(res.first).note, "2% organic");
+        });
+
+        // A single undo reverts the capture cleanly.
+        session.update(cx, |s, cx| {
+            assert!(s.undo(cx).is_some());
+            assert_eq!(s.ws.tree.children(inbox), &[blank]);
+        });
     }
 }

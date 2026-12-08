@@ -29,12 +29,15 @@ pub(crate) type Job = (Request, std::sync::mpsc::Sender<Result<String, String>>)
 pub const APP_ACTIVATE: &str = "app.activate";
 /// `app.open {path}`: a second launch hands over a share package to open.
 pub const APP_OPEN: &str = "app.open";
+/// `app.capture`: toggle the Quick Capture floating panel (`flowie --capture`).
+pub const APP_CAPTURE: &str = "app.capture";
 
 /// Hand over to the instance that already has the database open: bring its
-/// window forward unless this launch was a background one.
-pub fn hand_off(running: LocalSocketStream, background: bool, open: Option<&std::path::Path>) {
+/// window forward unless this launch was a background or `--capture` one.
+pub fn hand_off(running: LocalSocketStream, background: bool, capture: bool, open: Option<&std::path::Path>) {
     let result = match open {
         Some(path) => super::ipc::call(&running, APP_OPEN, json!({ "path": path })),
+        None if capture => super::ipc::call(&running, APP_CAPTURE, json!({})),
         None if background => return,
         None => super::ipc::call(&running, APP_ACTIVATE, json!({})),
     };

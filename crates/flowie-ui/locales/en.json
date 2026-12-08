@@ -36,6 +36,7 @@
   },
   "tray": {
     "show": "Open Flowie",
+    "quick_capture": "Quick Capture…",
     "quit": "Quit Flowie"
   },
   "close_dialog": {
@@ -270,7 +271,14 @@
       "hint": "Click a shortcut to edit · + adds another",
       "recording_hint": "Press keys or a mouse side button · Esc cancels · {backspace} removes",
       "mouse_back": "Mouse Back",
-      "mouse_forward": "Mouse Forward"
+      "mouse_forward": "Mouse Forward",
+      "global_group": "Global",
+      "global_quick_capture": "Quick capture panel",
+      "global_hint": "Summon Quick Capture from anywhere while Flowie is running.",
+      "global_disabled": "Disabled",
+      "global_in_use": "In use by another app",
+      "global_wayland": "Wayland blocks app-registered global hotkeys; bind “flowie --capture” in system shortcuts.",
+      "global_modifier_required": "Include ⌘/Ctrl/Alt"
     },
     "appearance": {
       "theme": {
@@ -668,6 +676,7 @@
     "trash": "Trash",
     "settings": "Settings",
     "command-palette": "Command palette",
+    "quick-capture": "Quick capture",
     "quit": "Quit",
     "insert-image": "Insert image…"
   },
@@ -874,5 +883,20 @@
     "save": "Save",
     "cancel": "Cancel",
     "hint": "Enter to jump · Edit to set custom name & /abbr"
+  },
+  "quick_capture": {
+    "title": "Quick Capture",
+    "placeholder": "Capture a thought, #tag, or @person…",
+    "note_placeholder": "Add note…",
+    "today": "Today’s Journal",
+    "home": "Home",
+    "starred_section": "Starred",
+    "todo": "To-do",
+    "clear": "Clear draft",
+    "save": "Save",
+    "save_and_open": "Save & Open",
+    "open_flowie": "Open Flowie",
+    "hint": "{save} save · {open} open · Esc keep draft",
+    "target_missing": "Destination was deleted; saved to Today’s Journal"
   }
 }

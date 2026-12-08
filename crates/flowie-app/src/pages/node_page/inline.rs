@@ -3,7 +3,6 @@
 
 use std::rc::Rc;
 
-use chrono::Datelike as _;
 use flowie_core::{search::today, template::TemplateVars, Caret, NodeId, TemplateEntry, ROOT};
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Window};
 
@@ -109,17 +108,7 @@ fn slash_entry_shortcut(exec: &InlineExec, cfg: &crate::config::AppConfig) -> Op
 }
 
 fn local_template_vars() -> TemplateVars {
-    let now = chrono::Local::now();
-    let weekday = match now.weekday() {
-        chrono::Weekday::Mon => t!("template.weekday.mon"),
-        chrono::Weekday::Tue => t!("template.weekday.tue"),
-        chrono::Weekday::Wed => t!("template.weekday.wed"),
-        chrono::Weekday::Thu => t!("template.weekday.thu"),
-        chrono::Weekday::Fri => t!("template.weekday.fri"),
-        chrono::Weekday::Sat => t!("template.weekday.sat"),
-        chrono::Weekday::Sun => t!("template.weekday.sun"),
-    };
-    TemplateVars::from_local(now, Some(weekday.to_string()))
+    crate::services::session::local_template_vars()
 }
 
 impl NodePage {

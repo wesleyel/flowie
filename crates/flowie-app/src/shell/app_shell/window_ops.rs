@@ -67,6 +67,9 @@ impl AppShell {
             CloseDecision::Quit => {
                 if self.flush(cx).is_ok() {
                     self.window_handle = None;
+                    if !self.keep_alive_on_close {
+                        cx.quit();
+                    }
                     true
                 } else {
                     cx.notify();

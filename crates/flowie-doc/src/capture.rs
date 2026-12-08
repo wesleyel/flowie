@@ -5,11 +5,140 @@
 //! ids on every device), so capturing into a day on two devices makes one page. The share
 //! extension's shares ([`share`]) go in the same way, once each.
 
-use flowie_core::io::Item;
+use flowie_core::io::{self, Item};
 use flowie_core::journal;
-use flowie_core::{Caret, NodeId, Tree};
+use flowie_core::template::{self, TemplateVars};
+use flowie_core::{BlockKind, Caret, NodeId, Tree, ROOT};
 
 use crate::Workspace;
+
+/// Destination for a Quick Capture submission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptureTarget {
+    /// Today's journal page (`YYYY-MM-DD`, resolved dynamically at commit time).
+    #[default]
+    TodayJournal,
+    /// Home (`ROOT`) or any existing non-trashed bullet / starred page.
+    Parent(NodeId),
+}
+
+/// Result of appending captured items into a [`CaptureTarget`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureOutcome {
+    /// Actual parent node written to (`day_id(today)` or resolved `tree.source(id)`).
+    pub parent: NodeId,
+    /// First and last top-level inserted node IDs.
+    pub first: NodeId,
+    pub last: NodeId,
+    pub caret: Caret,
+}
+
+/// Parse Quick Capture `body` (supporting Markdown block markers like `- [ ]`, `> `, `# `,
+/// indented sub-bullets, and inline markup), attach an optional `note` onto the first item,
+/// optionally promote plain items to `BlockKind::Todo`, and expand `{{date}}` / `{{time}}`
+/// template variables.
+pub fn parse_capture_items(body: &str, note: Option<&str>, force_todo: bool, vars: Option<&TemplateVars>) -> Vec<Item> {
+    if body.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut parsed = io::parse_text(body);
+    if parsed.is_empty() {
+        return Vec::new();
+    }
+    if force_todo {
+        for item in &mut parsed {
+            if matches!(item.kind, BlockKind::Bullet | BlockKind::Paragraph) {
+                item.kind = BlockKind::Todo;
+            }
+        }
+    }
+    if let Some(raw_note) = note {
+        let trimmed = raw_note.trim_matches(['\r', '\n']);
+        if !trimmed.trim().is_empty() {
+            let clean = trimmed.replace("\r\n", "\n").replace('\r', "\n");
+            if parsed[0].note.is_empty() {
+                parsed[0].note = clean;
+            } else {
+                parsed[0].note.push('\n');
+                parsed[0].note.push_str(&clean);
+            }
+        }
+    }
+    if let Some(v) = vars {
+        for item in &mut parsed {
+            template::apply_vars(item, v);
+        }
+    }
+    parsed
+}
+
+/// Append `items` into `target` using today's local date (`flowie_core::search::today()`).
+pub fn append_items_into(
+    tree: &mut Tree,
+    target: CaptureTarget,
+    items: &[Item],
+    keep: Option<NodeId>,
+) -> Result<Option<CaptureOutcome>, String> {
+    let today = flowie_core::search::today();
+    append_items_into_at(tree, target, &today, items, keep)
+}
+
+/// Append `items` into `target` using `today_date` (`YYYY-MM-DD`) when `target` is [`CaptureTarget::TodayJournal`].
+pub fn append_items_into_at(
+    tree: &mut Tree,
+    target: CaptureTarget,
+    today_date: &str,
+    items: &[Item],
+    keep: Option<NodeId>,
+) -> Result<Option<CaptureOutcome>, String> {
+    if items.is_empty() {
+        return Ok(None);
+    }
+    let keep_src = keep.map(|id| tree.source(id));
+    let is_kept = |id: NodeId| keep == Some(id) || keep_src == Some(id);
+
+    match target {
+        CaptureTarget::TodayJournal => {
+            let trailing = journal::find_day(tree, today_date).and_then(|day| empty_last(tree, day)).filter(|&id| !is_kept(id));
+            let inserted = journal::journal_append(tree, today_date, items, keep_src.or(keep));
+            let Some(&first) = inserted.first() else {
+                return Ok(None);
+            };
+            let last = *inserted.last().unwrap_or(&first);
+            if let Some(id) = trailing.filter(|&id| tree.contains(id)) {
+                tree.delete(id);
+            }
+            let parent = journal::find_day(tree, today_date).unwrap_or_else(|| tree.parent(first));
+            let caret = Caret { node: last, offset: tree.node(last).text.len() };
+            Ok(Some(CaptureOutcome { parent, first, last, caret }))
+        }
+        CaptureTarget::Parent(raw_parent) => {
+            let parent = if raw_parent == ROOT { ROOT } else { tree.source(raw_parent) };
+            if parent != ROOT && !tree.contains(parent) {
+                return Err("capture target no longer exists".to_string());
+            }
+            let placeholder = {
+                let kids = tree.children(parent);
+                (kids.len() == 1 && journal::is_blank_placeholder(tree, kids[0]) && !tree.node(kids[0]).completed && !is_kept(kids[0]))
+                    .then(|| kids[0])
+            };
+            if parent != ROOT && tree.node(parent).collapsed {
+                tree.set_collapsed(parent, false);
+            }
+            let at = tree.children(parent).len();
+            let inserted = tree.insert_items(parent, at, items);
+            if let Some(ph) = placeholder.filter(|&id| tree.contains(id)) {
+                tree.delete(ph);
+            }
+            let Some(&first) = inserted.first() else {
+                return Ok(None);
+            };
+            let last = *inserted.last().unwrap_or(&first);
+            let caret = Caret { node: last, offset: tree.node(last).text.len() };
+            Ok(Some(CaptureOutcome { parent, first, last, caret }))
+        }
+    }
+}
 
 /// The bullets `text` makes: one per line with something on it, trimmed and taken literally
 /// (no Markdown), since a bullet's text is one line.
@@ -140,6 +269,20 @@ impl Workspace {
             self.commit_with_imports(None, Some(after), None);
         }
         after
+    }
+
+    /// Append parsed Quick Capture items into `target` as a single undo step, preserving any
+    /// empty bullet currently being edited (`self.editing()`).
+    pub fn capture_into(&mut self, target: CaptureTarget, items: &[Item]) -> Result<Option<CaptureOutcome>, String> {
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let keep = self.editing();
+        let Some(outcome) = append_items_into(&mut self.tree, target, items, keep)? else {
+            return Ok(None);
+        };
+        self.commit_with_imports(None, Some(outcome.caret), None);
+        Ok(Some(outcome))
     }
 }
 
@@ -304,5 +447,49 @@ mod tests {
         assert!(ws.undo().is_some());
         assert_eq!(texts(&ws, day_id(DAY)), ["note"], "a share is one step");
         assert_eq!(ws.journal_share(DAY, "blank", " ", ""), None);
+    }
+
+    #[test]
+    fn parse_and_append_items_into_supports_todos_notes_vars_and_parent_targets() {
+        let mut ws = ws();
+        let inbox = ws.tree.create_at(ROOT, 0, "Inbox");
+        let placeholder = ws.tree.create_at(inbox, 0, "");
+        ws.tree.set_collapsed(inbox, true);
+        ws.commit_with_imports(None, None, None);
+
+        let vars = TemplateVars {
+            date: "2026-12-08".into(),
+            time: "10:15".into(),
+            datetime: "2026-12-08 10:15".into(),
+            tomorrow: "2026-12-09".into(),
+            weekday: "Tuesday".into(),
+        };
+        let items = parse_capture_items("Review PR #urgent {{date}}", Some("Line 1\nLine 2 {{time}}"), true, Some(&vars));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, BlockKind::Todo);
+        assert_eq!(items[0].text, "Review PR #urgent 2026-12-08");
+        assert_eq!(items[0].note, "Line 1\nLine 2 10:15");
+
+        // Capturing into `inbox` replaces its lone blank placeholder and unfolds `inbox`.
+        let out = append_items_into_at(&mut ws.tree, CaptureTarget::Parent(inbox), DAY, &items, None).unwrap().unwrap();
+        ws.commit_with_imports(None, Some(out.caret), None);
+        assert_eq!(out.parent, inbox);
+        assert!(!ws.tree.contains(placeholder));
+        assert!(!ws.tree.node(inbox).collapsed);
+        assert_eq!(texts(&ws, inbox), ["Review PR #urgent 2026-12-08"]);
+        assert_eq!(ws.tree.node(out.first).note, "Line 1\nLine 2 10:15");
+
+        // Single undo reverts the capture and restores the placeholder cleanly.
+        assert!(ws.undo().is_some());
+        assert!(ws.tree.contains(placeholder));
+
+        // If the placeholder is actively edited (`keep`), it is preserved instead of deleted.
+        let out_kept = append_items_into_at(&mut ws.tree, CaptureTarget::Parent(inbox), DAY, &items, Some(placeholder)).unwrap().unwrap();
+        assert!(ws.tree.contains(placeholder));
+        assert_eq!(ws.tree.children(inbox), &[placeholder, out_kept.first]);
+
+        // Trashed target parent returns Err without mutating.
+        ws.tree.trash(inbox);
+        assert!(append_items_into_at(&mut ws.tree, CaptureTarget::Parent(inbox), DAY, &items, None).is_err());
     }
 }

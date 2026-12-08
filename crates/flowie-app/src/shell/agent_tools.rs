@@ -15,8 +15,15 @@ use crate::pages::PageRoute;
 use crate::shell::app_shell::AppShell;
 use crate::ui::anim::{self, Channel};
 
-/// Answer agent requests on `listener` for `shell`; `show` opens or focuses the window.
-pub fn start_agent(listener: Listener, shell: Entity<AppShell>, show: Rc<dyn Fn(&mut App)>, cx: &mut App) {
+/// Answer agent requests on `listener` for `shell`; `show` opens or focuses the window,
+/// and `toggle_capture` opens or dismisses Quick Capture (`flowie --capture`).
+pub fn start_agent(
+    listener: Listener,
+    shell: Entity<AppShell>,
+    show: Rc<dyn Fn(&mut App)>,
+    toggle_capture: Rc<dyn Fn(&mut App)>,
+    cx: &mut App,
+) {
     let prepare = {
         let shell = shell.clone();
         Rc::new(move |req: &agent::Request, cx: &mut App| image_read(req, &shell, cx)) as agent::Prepare
@@ -24,7 +31,10 @@ pub fn start_agent(listener: Listener, shell: Entity<AppShell>, show: Rc<dyn Fn(
     agent::start(
         listener,
         Rc::new(move |req, cx| {
-            if req.method == agent::APP_ACTIVATE || req.method == agent::APP_OPEN {
+            if req.method == agent::APP_CAPTURE {
+                toggle_capture(cx);
+                Ok("ok".to_string())
+            } else if req.method == agent::APP_ACTIVATE || req.method == agent::APP_OPEN {
                 show(cx);
                 // Only opens the import dialog: nothing changes until the user says so.
                 if let Some(path) =

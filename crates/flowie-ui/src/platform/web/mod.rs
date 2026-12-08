@@ -85,6 +85,7 @@ impl WebPlatformHost {
             supports_local_mcp: false,
             supports_reveal_in_file_manager: false,
             supports_system_tray: false,
+            supports_global_hotkey: false,
             supports_close_action_setting: false,
             supports_window_frame: false,
             mono_font: MONO_FONT,

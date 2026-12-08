@@ -117,6 +117,7 @@
       - Type /query inside a bullet to embed live search results right where you need them, and step through pages inline when there are many matches
     - ## Journal and calendar {{collapsed}}
       - [ ] Press {{key:today}} for today's journal page
+      - [ ] Press {{global-capture}} anywhere on desktop (or choose File → Quick Capture…) to jot a bullet or to-do with an optional note into Today's Journal, Home, or any starred page without leaving what you're doing (customize in Settings → Shortcuts)
       - [ ] Open the calendar from the top bar (or {{key:command-palette}}): click a day for its journal page, {{mod:alt}}-click for bullets dated that day
     - ## Import, export, sharing and Trash {{collapsed}}
       - [ ] Import OPML, Markdown or text from File → Import… — Workflowy exports work

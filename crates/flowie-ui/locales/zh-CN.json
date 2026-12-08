@@ -36,6 +36,7 @@
   },
   "tray": {
     "show": "打开 Flowie",
+    "quick_capture": "快捷录入…",
     "quit": "退出 Flowie"
   },
   "close_dialog": {
@@ -237,7 +238,14 @@
       "hint": "点击快捷键可修改 · + 添加新的绑定",
       "recording_hint": "按下按键或鼠标侧键 · Esc 取消 · {backspace} 删除",
       "mouse_back": "鼠标后退",
-      "mouse_forward": "鼠标前进"
+      "mouse_forward": "鼠标前进",
+      "global_group": "全局",
+      "global_quick_capture": "呼出快捷录入面板",
+      "global_hint": "Flowie 运行时，可在任意应用中随时呼出快捷录入浮窗。",
+      "global_disabled": "已禁用",
+      "global_in_use": "已被其他应用占用",
+      "global_wayland": "Wayland 不允许应用直接注册全局热键，请在系统快捷键中绑定“flowie --capture”。",
+      "global_modifier_required": "请包含修饰键"
     },
     "appearance": {
       "theme": {
@@ -635,6 +643,7 @@
     "trash": "废纸篓",
     "settings": "设置",
     "command-palette": "命令面板",
+    "quick-capture": "快捷录入",
     "quit": "退出",
     "insert-image": "插入图片…"
   },
@@ -814,5 +823,20 @@
     "save": "保存",
     "cancel": "取消",
     "hint": "回车跳转源节点 · 编辑可设置显示名与 /缩写"
+  },
+  "quick_capture": {
+    "title": "快捷录入",
+    "placeholder": "记录想法、#标签 或 @联系人…",
+    "note_placeholder": "添加备注…",
+    "today": "今日日记",
+    "home": "主页",
+    "starred_section": "收藏",
+    "todo": "待办",
+    "clear": "清空草稿",
+    "save": "保存",
+    "save_and_open": "保存并打开",
+    "open_flowie": "打开 Flowie",
+    "hint": "{save} 保存 · {open} 保存并打开 · Esc 保留草稿",
+    "target_missing": "目标节点已删除，已改存至今日日记"
   }
 }

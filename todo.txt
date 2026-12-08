@@ -273,7 +273,9 @@ x 修复超大型展开大纲拖拽移动节点触发 O(N^2) 线性扫描卡死�
     2026-12-08 Discussion #34 拖拽结构化重构 Layer 1 & 4：移除逐行 on_drag_move 与窄栏冻结，支持 Esc/右键/失焦取消、跨 Session 隔离、上下边缘自动滚屏及 BlockSel 批量拖拽
 x 修复备注首尾行按 Shift+↑/↓ 无法将文本选区延伸至备注开头或末尾的问题 +editor @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 来自 Discussion #34 (https://github.com/wesleyel/flowie/discussions/34#discussioncomment-20230790) 复核备注跨节点扩选隔离设计时发现：维持鼠标拖选与键盘扩选隔离在备注内防误触，但 NodePage::extend_block 在延伸到首尾偏移 0/len 之前就对 Target::Note 提前返回，导致备注首行按 Shift+↑ 或末行按 Shift+↓ 无反应。
-- 精简桌面端构建的 GPUI 跨平台冗余特性与默认调试依赖 +platform @now @added(2026-12-08)
+x 精简桌面端构建的 GPUI 跨平台冗余特性与默认调试依赖 +platform @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 桌面端原先在所有非 wasm 目标统一开启 font-kit/wayland/x11/windows-manifest 并默认启用 debug-api（拉入 gpui/test-support 及 proptest 等 21 个测试依赖），导致跨平台无关构建脚本与测试支撑代码在日常构建中无谓编译并破坏 workspace 内 gpui 特性集复用。
   x 按目标操作系统拆分 gpui 与 gpui_platform 的平台专属 feature @now @added(2026-12-08) @done(2026-12-08)
     2026-12-08 将 font-kit/runtime_shaders 仅限 macOS、wayland/x11 仅限 Linux/FreeBSD、windows-manifest 仅限 Windows，避免非 Windows 构建无谓编译 embed-resource 构建依赖链。
+  x 将 flowie-app 的 debug-api 移出默认 feature，并在 CI 独立覆盖 @now @added(2026-12-08) @done(2026-12-08)
+    2026-12-08 日常 cargo build / cargo run 默认不再启用 gpui/test-support 及 proptest 等 21 个测试依赖，消除 workspace 内 gpui 双套特性重复编译；截图与帧率诊断按需通过 --features debug-api 启用，并在 CI 显式校验 debug-api 构建与单测。

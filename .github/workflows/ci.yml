@@ -141,9 +141,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo clippy --locked -p flowie-app --all-targets --features debug-api
       - uses: taiki-e/install-action@nextest
       # Test binaries run in parallel; standalone crate doctests and no-default-features run right after.
       - run: cargo nextest run --workspace --locked
+      - run: cargo nextest run --locked -p flowie-app --lib --features debug-api -E 'test(/^debug_api::/) | test(/cli_/)'
       - run: cargo nextest run --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features
       - run: cargo nextest run --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features
       - run: cargo test --doc --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features

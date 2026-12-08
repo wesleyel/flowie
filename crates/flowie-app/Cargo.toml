@@ -20,10 +20,10 @@ path = "src/main.rs"
 test = false
 
 [features]
-default = ["debug-api"]
-# Headless & live GPUI screenshot, keystroke & frame-telemetry debug API (`flowie shot`,
-# `flowie bench-ui`, `shot.*` IPC, and `flowie_debug_*` MCP tools). Excluded cleanly under
-# `--no-default-features` for Web, GitHub Release, and Mac App Store builds.
+default = []
+# Opt-in headless & live GPUI screenshot, keystroke & frame-telemetry debug API (`flowie shot`,
+# `flowie bench-ui`, `shot.*` IPC, and `flowie_debug_*` MCP tools). Off by default so everyday
+# dev, Web, GitHub Release, and Mac App Store builds skip GPUI's `test-support` dependency tree.
 debug-api = [
     "flowie-ui/debug-api",
     "gpui/test-support",

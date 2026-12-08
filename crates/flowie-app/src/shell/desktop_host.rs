@@ -443,15 +443,13 @@ enum CliAction {
 }
 
 fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
-    if let Some(first) = args.get(1).map(String::as_str) {
-        match first {
-            "mcp" => return Ok(CliAction::Mcp),
-            #[cfg(feature = "debug-api")]
-            "shot" => return Ok(CliAction::Shot(args[2..].to_vec())),
-            #[cfg(feature = "debug-api")]
-            "bench-ui" => return Ok(CliAction::BenchUi(args[2..].to_vec())),
-            _ => {}
-        }
+    match args.get(1).map(String::as_str) {
+        Some("mcp") => return Ok(CliAction::Mcp),
+        #[cfg(feature = "debug-api")]
+        Some("shot") => return Ok(CliAction::Shot(args[2..].to_vec())),
+        #[cfg(feature = "debug-api")]
+        Some("bench-ui") => return Ok(CliAction::BenchUi(args[2..].to_vec())),
+        _ => {}
     }
 
     let mut opts = LaunchOptions::default();

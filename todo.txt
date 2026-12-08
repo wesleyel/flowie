@@ -234,3 +234,13 @@ x 为 iOS 接入精简双语首次启动上手教程与设置页重开入口 +ui
   2026-12-08 仅说明 iOS 已有的触控手势、Aa 格式面板、链接、镜像、模板、公式、速记与 iCloud 同步功能，不对标桌面版重教程；首次同步拉到既有大纲时自动丢弃未改动的预置教程。
 x 复用 NodePage 重构快捷录入面板并移除公式报错浮窗点击跳源码 +ui @now @added(2026-12-08) @done(2026-12-08)
   2026-12-08 采用独立草稿 DocumentSession + 紧凑模式 NodePage + 主库只读补全桥接重构快捷录入，移除顶栏待办开关，支持置底底栏、原生滚动、全功能大纲编辑与 Cmd+Enter 保存，并移除公式语法提示浮窗无效的点击定位源码
+- Markdown 导入与多行粘贴在含字面量 $$ 的大型语料上跨条目误吞节点并触发二次扫描卡死 +editor @now @added(2026-12-08)
+  2026-12-08 跑 just bench-wiki 时发现 21ea52c 的跨行 $$ 识别在 wiki-en.md（HBO 剧名 Arli$$）与 wiki-zh.md（用$$取代$、PHP $$var）上跨 19–48 万行误吞无关列表项并每行重扫导致 prepare 卡死 >8 分钟，无 $$ 的 25.5 MB Markdown 解析也从 21.4 ms 退化至 60.1 ms（2.8x）；clipboard::is_single_display_math_block 亦存在跨行边界歧义。具体跨行独立公式识别边界待讨论敲定。
+- 补全 Discussion #34 剩余性能基准（深层滚轮/跨级面包屑 + 公共维基 bench-wiki）并固化 +nav @now @added(2026-12-08)
+  2026-12-08 已在工作区 super_outline.rs 初版实测 ⌘Z 撤销、⌘A 全选、[[ 异步补全、{{query}} 共处编辑、24 万行缩放还原、7 行容错 aligned 公式与 1.9 万项侧栏；待补齐 24 万行深层滚轮连续步进、跨级面包屑跳退及 74 万/64 万节点公共维基 bench-wiki 复测。
+- 1.9 万项侧栏展开状态下普通叶子节点打字单键耗时约 31.8 ms（关闭侧栏 4.0 ms） +nav @later @added(2026-12-08)
+  2026-12-08 Discussion #34 扩展基准实测：18,996 项虚拟化侧栏稳态渲染已降至 6.1 ms，但任意叶子节点打字会触发全局 content_rev 导致侧栏缓存失效并重扫 24.7 万节点。
+- 真实维基语料冷启动 open_ms 较官网基线增加约 70–114 ms +nav @later @added(2026-12-08)
+  2026-12-08 hyperfine 20 轮复测 Discussion #34 原件：折叠与展开 P95 均优于或持平官网基线，但 open_ms 在维基语料.md（677.7 -> 747.6 ms）与 goodwiki_all.md（520.9 -> 635.4 ms）上增加约 10%–22%。
+- Linux 全局快捷键改用纯 Rust x11rb 并通过 ashpd 接入 Wayland GlobalShortcuts 门户 +platform #linux @now @added(2026-12-08)
+  2026-12-08 用工作区 Cargo.lock 已有的安全纯 Rust x11rb + xkeysym 替换 Linux X11 手写 dlopen/dlsym，并通过 ashpd 接入 XDG Desktop Portal GlobalShortcuts 支持 KDE/GNOME 48+/Hyprland 原生 Wayland 全局呼出，保留无门户环境下的 flowie --capture 回退提示

@@ -4660,3 +4660,47 @@ fn offscreen_jump_and_typing_does_not_build_pos_index(cx: &mut TestAppContext) {
         assert!(!p.display_pos.is_ready(), "single off-screen edit must not allocate full 250k PosIndex");
     });
 }
+
+#[gpui::test]
+fn a_followed_row_far_below_the_drawn_rows_comes_into_view(cx: &mut TestAppContext) {
+    // Long wrapped paragraphs the list hasn't drawn yet, then a folded branch an agent
+    // writes into: following it unfolds the branch and must scroll all the way to the row.
+    let mut tree = Tree::new();
+    for i in 0..120 {
+        let text = if i % 3 == 0 { format!("paragraph {i} {}", "word ".repeat(60)) } else { format!("short {i}") };
+        tree.create_at(ROOT, i, &text);
+    }
+    let branch = tree.create_at(ROOT, 120, "folded branch");
+    for i in 0..5 {
+        tree.create_at(branch, i, &format!("hidden {i}"));
+    }
+    tree.set_collapsed(branch, true);
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    cx.run_until_parked();
+
+    let target = session.update(cx, |s, cx| {
+        let target = s.ws.tree.create_at(branch, 0, "from the agent");
+        s.commit_structure(None, None, None, true, true, cx);
+        s.ws.tree.set_collapsed(branch, false);
+        s.ws.tree.take_journal();
+        target
+    });
+    page.update(cx, |p, cx| {
+        p.refresh(false, cx);
+        p.reveal_followed(target);
+    });
+    // The test window draws only when notified; the app asks for animation frames instead.
+    for _ in 0..8 {
+        page.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    page.read_with(cx, |p, _| {
+        assert!(p.row_on_screen(target), "followed row is off screen at {:?}", p.list.logical_scroll_top());
+        assert!(p.follow_row.is_none(), "following stops once the row shows");
+    });
+}

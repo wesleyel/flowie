@@ -433,6 +433,7 @@ impl NodePage {
         self.title_settle_suppressed.set(false);
         self.restored_top = None;
         self.reveal_input_caret = false;
+        self.follow_row = None;
         self.heights.note_scroll();
     }
 
@@ -461,6 +462,7 @@ impl NodePage {
     pub(super) fn restore_top(&mut self, top: gpui::ListOffset) {
         self.wheel.stop();
         self.follow_edit = 0;
+        self.follow_row = None;
         self.child_placement = None;
         self.title_settle = None;
         self.restored_top = Some(top);
@@ -548,6 +550,7 @@ impl NodePage {
         self.title_settle_suppressed.set(false);
         self.title_settle = None;
         self.follow_edit = 0;
+        self.follow_row = None;
         self.wheel.stop();
         self.zoom = id;
         if id != from {

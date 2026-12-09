@@ -16,6 +16,10 @@ Homebrew cask follows the newest version, including candidates.
 - **Incremental outline edits with mirrors in the outline**: creating, moving, deleting, indenting, and folding bullets on large pages now updates only the affected rows even when the outline contains a mirror elsewhere (such as the one in the tutorial); only edits that bring a mirror's rows into view lay out the page again.
 - **Incremental updates for edits from outside the page**: bullets created, moved, deleted, or folded by the MCP agent, an import, another window, or another device now update only the affected rows of the open page instead of laying out the whole outline again; following the agent's edits no longer resets the page and its row heights after every change.
 
+### Fixed
+
+- **Following the agent's edits on long pages**: when the agent writes a bullet far down the open page, such as inside a folded branch, Flowie now scrolls all the way to it instead of stopping partway.
+
 ## [1.2.1] - 2026-12-08
 
 ### Changed

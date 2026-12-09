@@ -536,7 +536,7 @@ impl AppShell {
                     } else if expanded || np.display_index(target).is_none() {
                         np.refresh(false, cx);
                     }
-                    np.reveal(target);
+                    np.reveal_followed(target);
                 });
             });
         }

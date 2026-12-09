@@ -1682,6 +1682,7 @@ impl NodePage {
             || !self.leaving_indices.is_empty()
             || self.wheel.running()
             || self.follow_edit > 0
+            || self.follow_row.is_some()
     }
 
     pub fn row_index(&self, id: NodeId) -> Option<usize> {
@@ -1736,6 +1737,54 @@ impl NodePage {
         if let Some(ix) = ix {
             self.reveal_list_item(ix);
         }
+    }
+
+    /// Brings a row the page didn't put there itself (an agent's edit) into view. The list
+    /// counts rows it hasn't drawn as next to no height, so revealing one far below the drawn
+    /// rows lands short of it; the height map knows every row, but only after the next frame
+    /// has synced it with the rows. So the reveal is retried by the map for a few frames.
+    pub(crate) fn reveal_followed(&mut self, id: NodeId) {
+        self.follow_edit = 0;
+        self.heights.note_scroll();
+        self.reveal(id);
+        self.follow_row = Some((id, 8));
+    }
+
+    pub fn follow_row_frame(&mut self) {
+        let Some((id, left)) = self.follow_row else { return };
+        let Some(ix) = self.list_item(id) else {
+            self.follow_row = None;
+            return;
+        };
+        if self.row_fully_on_screen(id) {
+            self.follow_row = None;
+            return;
+        }
+        if !self.reveal_list_item_by_map(ix) {
+            self.reveal_list_item(ix);
+        }
+        self.follow_row = (left > 1).then_some((id, left - 1));
+    }
+
+    /// Scrolls the least that shows item `ix` by the height map; false while the map is out
+    /// of date (it's synced at the start of each frame).
+    fn reveal_list_item_by_map(&self, ix: usize) -> bool {
+        let Some(top) = self.heights.scroll_top(&self.list, self.zoom) else { return false };
+        let Some((row_top, row_h)) = self.heights.item_span(ix) else { return false };
+        let view = super::heights::Heights::viewport_height(&self.list);
+        if view <= 0. {
+            return false;
+        }
+        let goal = if row_top < top || row_h >= view {
+            row_top
+        } else if row_top + row_h > top + view {
+            row_top + row_h - view
+        } else {
+            return true;
+        };
+        let moved = self.heights.scroll_to_px(&self.list, goal);
+        self.sync_scroll_top_row();
+        moved
     }
 
     pub fn reveal_edit(&self) {

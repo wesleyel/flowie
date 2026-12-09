@@ -188,6 +188,9 @@ pub struct NodePage {
     pub wheel: WheelScroll,
     pub heights: Heights,
     pub follow_edit: u8,
+    /// A row to bring into view over the next frames, and how many frames are left: see
+    /// [`NodePage::reveal_followed`].
+    pub(crate) follow_row: Option<(NodeId, u8)>,
     /// Request the edited line once it has been laid out after text input.
     reveal_input_caret: bool,
     pub reading_mode: bool,
@@ -417,6 +420,7 @@ impl NodePage {
             wheel: WheelScroll::default(),
             heights: Heights::default(),
             follow_edit: 0,
+            follow_row: None,
             reveal_input_caret: false,
             reading_mode: false,
             ephemeral: false,
@@ -1472,6 +1476,7 @@ impl Render for NodePage {
             window.request_animation_frame();
         }
         self.follow_edit_frame();
+        self.follow_row_frame();
         root
     }
 }

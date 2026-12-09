@@ -84,7 +84,7 @@ jobs:
           key: desktop-release-macos-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
       - run: cargo build --release --locked --no-default-features -p flowie-app --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flowie-slice-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/flowie
@@ -150,7 +150,7 @@ jobs:
           test -s "$FLOWIE_DB"
           perl -e 'alarm 30; exec @ARGV' "$executable" --background
           kill -0 "$pid"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flowie-macos
           path: dist/Flowie-*
@@ -187,7 +187,7 @@ jobs:
           Compress-Archive -Path build/Flowie -DestinationPath $zip
           Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/smoke"
           python scripts/ci/smoke-mcp.py "$env:RUNNER_TEMP/smoke/Flowie/Flowie.exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flowie-windows-x64
           path: dist/Flowie-*
@@ -236,7 +236,7 @@ jobs:
           for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
             grep -Eq "$lib => .*/squashfs-root/usr/(bin/\.\./)?lib/$lib" "$RUNNER_TEMP/ldd.txt" || { echo "$lib isn't the bundled one"; exit 1; }
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flowie-linux-x86_64
           path: dist/Flowie-*

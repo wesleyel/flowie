@@ -12,6 +12,11 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[features]
+default = []
+# Screenshot sessions: `Popover::shot_open`, forwarded from flowie-app's `debug-api` feature.
+debug-api = []
+
 [dependencies]
 gpui.workspace = true
 flowie-ui = { path = "../flowie-ui" }

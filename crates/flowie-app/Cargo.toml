@@ -27,6 +27,7 @@ default = []
 debug-api = [
     "flowie-ui/debug-api",
     "flowie-agent/debug-api",
+    "flowie-outline/debug-api",
     "gpui/test-support",
     "gpui_platform/test-support",
     "dep:image",

@@ -23,6 +23,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Lighter tag and link completion**: the index behind `#`, `@`, and `[[` completion no longer keeps a second copy of every bullet's text, so it is built faster and uses far less memory on large outlines.
 - **Quick find searches in the background**: on large outlines, Go To (⌘K) and `[[` links now search on a background thread, so typing in the field never waits for the search.
 - **Long numbered lists draw faster**: each numbered bullet's number is now counted once per change instead of on every frame for every visible row, and the iPhone and iPad app no longer slows down quadratically when opening a page with a long numbered list.
+- **Bulk edits update the page in place**: pasting, indenting, moving, or deleting hundreds of bullets at once, undoing such an edit, and large imports or MCP agent batches now update only the affected rows instead of laying out the whole page again.
 
 ### Fixed
 

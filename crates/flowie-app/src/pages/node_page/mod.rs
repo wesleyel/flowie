@@ -595,7 +595,8 @@ impl NodePage {
     pub fn commit_structure(&mut self, before: Option<Caret>, keep_caret: bool, cx: &mut Context<Self>) {
         let (removed, local_changes) = self.session.update(cx, |s, _| {
             let removed = s.ws.tree.journal_removed();
-            let local_changes = (self.search_task.is_none() && s.ws.tree.journal().len() <= 32).then(|| s.ws.tree.journal().to_vec());
+            let local_changes = (self.search_task.is_none() && s.ws.tree.journal().len() <= display::MAX_SPLICED_CHANGES)
+                .then(|| s.ws.tree.journal().to_vec());
             (removed, local_changes)
         });
         for n in removed {
@@ -1218,7 +1219,7 @@ impl Page for NodePage {
                     let applied = {
                         let s = self.session.read(cx);
                         let ch = s.ws.history.redo_changes();
-                        (ch.len() <= 32).then(|| ch.to_vec())
+                        (ch.len() <= display::MAX_SPLICED_CHANGES).then(|| ch.to_vec())
                     };
                     self.apply_own_history(caret, &outcome, applied.as_deref(), cx);
                 }
@@ -1228,7 +1229,7 @@ impl Page for NodePage {
                     let applied = {
                         let s = self.session.read(cx);
                         let ch = s.ws.history.undo_changes();
-                        (ch.len() <= 32).then(|| ch.to_vec())
+                        (ch.len() <= display::MAX_SPLICED_CHANGES).then(|| ch.to_vec())
                     };
                     self.apply_own_history(caret, &outcome, applied.as_deref(), cx);
                 }

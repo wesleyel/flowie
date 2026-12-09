@@ -42,7 +42,7 @@ impl Outcome {
 }
 
 /// How many row-changing changes an `Outcome` lists before it only says rows changed.
-const CHANGES_CAP: usize = 256;
+const CHANGES_CAP: usize = 4096;
 
 /// The changes seen while an edit runs (`Workspace::tracked`).
 #[derive(Debug, Default)]

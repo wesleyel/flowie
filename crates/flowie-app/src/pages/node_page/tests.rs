@@ -4797,3 +4797,74 @@ fn search_results_take_edits_from_outside_the_page_and_folds_row_by_row(cx: &mut
     check(cx, "closed in the results");
     assert_eq!(page.read_with(cx, |p, _| p.full_refreshes), before, "folds in the results match row by row");
 }
+
+#[gpui::test]
+fn edits_of_hundreds_of_bullets_splice_the_rows(cx: &mut TestAppContext) {
+    use flowie_core::{flatten_mapped, ViewOptions};
+
+    let mut tree = Tree::new();
+    let mut articles = Vec::new();
+    for i in 0..20 {
+        let a = tree.create_at(ROOT, i, &format!("Article {i}"));
+        tree.create_at(a, 0, &format!("Child {i}"));
+        articles.push(a);
+    }
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    cx.run_until_parked();
+
+    let check = |cx: &mut gpui::VisualTestContext, label: &str, before: usize| {
+        page.read_with(cx, |p, cx| {
+            let s = p.session.read(cx);
+            let opts = ViewOptions { hide_completed: s.hide_completed, ..Default::default() };
+            assert_eq!(p.rows, flatten_mapped(&s.ws.tree, p.zoom, &opts).0, "{label}: rows diverged from a fresh flatten");
+            assert_eq!(p.full_refreshes, before, "{label}: spliced, not read again");
+        });
+    };
+    let local = |cx: &mut gpui::VisualTestContext, label: &str, change: &dyn Fn(&mut Tree)| {
+        let before = page.read_with(cx, |p, _| p.full_refreshes);
+        page.update(cx, |p, cx| {
+            p.session.update(cx, |s, _| change(&mut s.ws.tree));
+            p.commit_structure(None, false, cx);
+        });
+        cx.run_until_parked();
+        check(cx, label, before);
+    };
+    let external = |cx: &mut gpui::VisualTestContext, label: &str, change: &dyn Fn(&mut Tree)| {
+        let before = page.read_with(cx, |p, _| p.full_refreshes);
+        session.update(cx, |s, cx| {
+            change(&mut s.ws.tree);
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        cx.run_until_parked();
+        check(cx, label, before);
+    };
+
+    let a3 = articles[3];
+    local(cx, "paste 500 bullets", &|t| {
+        for i in 0..500 {
+            t.create_at(ROOT, 4 + i, &format!("pasted {i}"));
+        }
+    });
+    local(cx, "indent 300 of them", &|t| {
+        let pasted: Vec<NodeId> = t.children(ROOT)[4..304].to_vec();
+        for (i, id) in pasted.into_iter().enumerate() {
+            t.move_to(id, a3, 1 + i);
+        }
+    });
+    external(cx, "an import adds 400 under another article", &|t| {
+        for i in 0..400 {
+            t.create_at(articles[10], i, &format!("imported {i}"));
+        }
+    });
+    external(cx, "an agent trashes the 400", &|t| {
+        let imported: Vec<NodeId> = t.children(articles[10])[..400].to_vec();
+        for id in imported {
+            t.trash(id);
+        }
+    });
+}

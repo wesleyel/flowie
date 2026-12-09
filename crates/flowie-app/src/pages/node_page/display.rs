@@ -22,6 +22,11 @@ const CHUNK_TARGET: usize = 256;
 const CHUNK_MAX: usize = 512;
 const MAX_FAST_HINT_SPAN: usize = 64;
 const MAX_INCREMENTAL_SEARCH_SUBTREE: usize = 2048;
+/// Most changes one edit can list and still splice the page's rows rather than read them again.
+pub(super) const MAX_SPLICED_CHANGES: usize = 4096;
+/// Most separate row splices one edit makes (each moves the rows after it) before reading the
+/// page again is cheaper.
+const MAX_SPLICES: usize = 32;
 
 struct PosIndex {
     map: NodeIdMap<(u32, u16)>,
@@ -1064,7 +1069,7 @@ impl NodePage {
         if changes.is_empty() {
             return true;
         }
-        if changes.len() > 32 {
+        if changes.len() > MAX_SPLICED_CHANGES {
             return false;
         }
 
@@ -1085,7 +1090,9 @@ impl NodePage {
             let mut old_positions: NodeIdMap<(NodeId, String)> = NodeIdMap::default();
             let mut created_in_tx: NodeIdSet = NodeIdSet::default();
             let mut fold_ids: Vec<NodeId> = Vec::new();
+            let mut fold_seen: NodeIdSet = NodeIdSet::default();
             let mut structural_ids: Vec<NodeId> = Vec::new();
+            let mut structural_seen: NodeIdSet = NodeIdSet::default();
             let mut removed_ghosts: Vec<flowie_core::Node> = Vec::new();
 
             for c in changes {
@@ -1097,7 +1104,7 @@ impl NodePage {
                         if tree.record(c.id).is_some_and(|n| n.mirror != ROOT) {
                             return false;
                         }
-                        if !fold_ids.contains(&c.id) {
+                        if fold_seen.insert(c.id) {
                             fold_ids.push(c.id);
                         }
                     }
@@ -1106,7 +1113,7 @@ impl NodePage {
                             return false;
                         }
                         created_in_tx.insert(c.id);
-                        if !structural_ids.contains(&c.id) {
+                        if structural_seen.insert(c.id) {
                             structural_ids.push(c.id);
                         }
                     }
@@ -1120,7 +1127,7 @@ impl NodePage {
                         if animate && !tree.contains(c.id) {
                             removed_ghosts.push((**old_node).clone());
                         }
-                        if !structural_ids.contains(&c.id) {
+                        if structural_seen.insert(c.id) {
                             structural_ids.push(c.id);
                         }
                     }
@@ -1138,22 +1145,22 @@ impl NodePage {
                                         return false;
                                     }
                                 }
-                                if !structural_ids.contains(&c.id) {
+                                if structural_seen.insert(c.id) {
                                     structural_ids.push(c.id);
                                 }
                             }
                             Field::Deleted => {
-                                if !structural_ids.contains(&c.id) {
+                                if structural_seen.insert(c.id) {
                                     structural_ids.push(c.id);
                                 }
                             }
                             Field::Completed if hide_completed => {
-                                if !structural_ids.contains(&c.id) {
+                                if structural_seen.insert(c.id) {
                                     structural_ids.push(c.id);
                                 }
                             }
                             Field::Collapsed => {
-                                if !fold_ids.contains(&c.id) {
+                                if fold_seen.insert(c.id) {
                                     fold_ids.push(c.id);
                                 }
                             }
@@ -1211,7 +1218,7 @@ impl NodePage {
                 // General local structural edit (create, delete/trash, move_up/down, indent/outdent, drop, structural undo).
                 let mut affected = structural_ids;
                 for id in fold_ids {
-                    if !affected.contains(&id) {
+                    if structural_seen.insert(id) {
                         affected.push(id);
                     }
                 }
@@ -1261,7 +1268,7 @@ impl NodePage {
                     total_removed += r.len();
                     merged_removes.push(r);
                 }
-                if total_removed > LAZY_DISPLAY_POS_THRESHOLD {
+                if total_removed > LAZY_DISPLAY_POS_THRESHOLD || merged_removes.len() > MAX_SPLICES {
                     return false;
                 }
 
@@ -1378,16 +1385,29 @@ impl NodePage {
                 for span in remove_spans.into_iter().rev() {
                     self.apply_local_row_splice(span, Vec::new(), rem_animate, cx);
                 }
-                for (chain, sub_rows) in insertions {
-                    let pos = {
-                        let tree = &self.session.read(cx).ws.tree;
-                        find_insert_pos_excluding(&self.rows, &(0..0), tree, &chain)
-                    };
-                    let Some(pos) = pos else {
-                        self.refresh(animate, cx);
-                        return true;
-                    };
-                    self.apply_local_row_splice(pos..pos, sub_rows, animate, cx);
+                // Subtrees that land before the same row (pasted or moved siblings) go in as
+                // one splice, last first so the earlier positions stay put.
+                let positions: Option<Vec<usize>> = {
+                    let tree = &self.session.read(cx).ws.tree;
+                    insertions.iter().map(|(chain, _)| find_insert_pos_excluding(&self.rows, &(0..0), tree, chain)).collect()
+                };
+                let Some(positions) = positions.filter(|p| p.is_sorted()) else {
+                    self.refresh(animate, cx);
+                    return true;
+                };
+                let mut groups: Vec<(usize, Vec<Row>)> = Vec::new();
+                for ((_, sub_rows), pos) in insertions.into_iter().zip(positions) {
+                    match groups.last_mut() {
+                        Some((at, rows)) if *at == pos => rows.extend(sub_rows),
+                        _ => groups.push((pos, sub_rows)),
+                    }
+                }
+                if groups.len() > MAX_SPLICES {
+                    self.refresh(animate, cx);
+                    return true;
+                }
+                for (pos, rows) in groups.into_iter().rev() {
+                    self.apply_local_row_splice(pos..pos, rows, animate, cx);
                 }
             }
         }

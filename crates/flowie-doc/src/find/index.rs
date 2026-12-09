@@ -6,6 +6,7 @@
 //! invalidate or touch this index.
 
 use std::collections::HashMap;
+use std::hash::Hasher;
 use std::sync::{Arc, Mutex};
 
 use flowie_core::search::{contains_any_byte2, fold_into, TextMatcher};
@@ -14,7 +15,16 @@ use flowie_core::{markup, Node, NodeId, NodeIdMap, NodeIdSet, Tree, ROOT};
 #[derive(Debug)]
 struct NodeFindEntry {
     tokens: Box<[(Arc<str>, u32)]>,
-    label: Option<Arc<str>>,
+    label: Option<u64>,
+}
+
+/// A page label by a 64-bit hash of its folded text, so the index keeps no copy of every
+/// bullet's text (a collision among a million labels is about one in ten million).
+#[inline]
+fn label_key(folded: &str) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    h.write(folded.as_bytes());
+    h.finish()
 }
 
 /// Incremental reverse index over reachable bullets for `#tag`, `@mention`, and `[[` completion.
@@ -27,7 +37,7 @@ pub struct FindIndex {
     per_node: NodeIdMap<NodeFindEntry>,
     tags: HashMap<Arc<str>, usize>,
     mentions: HashMap<Arc<str>, usize>,
-    labels: HashMap<Arc<str>, usize>,
+    labels: HashMap<u64, usize>,
     scratch: String,
     rebuilds: u64,
     incremental_syncs: u64,
@@ -136,8 +146,13 @@ impl FindIndex {
             let map = if tok.starts_with('@') { &mut self.mentions } else { &mut self.tags };
             dec_count(map, tok, *count as usize);
         }
-        if let Some(label) = &entry.label {
-            dec_count(&mut self.labels, label, 1);
+        if let Some(label) = entry.label {
+            if let Some(count) = self.labels.get_mut(&label) {
+                *count -= 1;
+                if *count == 0 {
+                    self.labels.remove(&label);
+                }
+            }
         }
     }
 
@@ -169,11 +184,15 @@ impl FindIndex {
             let trimmed = plain.trim();
             if trimmed.is_empty() {
                 None
-            } else if trimmed.is_ascii() && !trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
-                Some(intern_inc(&mut self.labels, trimmed, 1))
             } else {
-                fold_into(trimmed, &mut self.scratch);
-                Some(intern_inc(&mut self.labels, &self.scratch, 1))
+                let key = if trimmed.is_ascii() && !trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+                    label_key(trimmed)
+                } else {
+                    fold_into(trimmed, &mut self.scratch);
+                    label_key(&self.scratch)
+                };
+                *self.labels.entry(key).or_default() += 1;
+                Some(key)
             }
         } else {
             None
@@ -221,10 +240,10 @@ impl FindIndex {
         }
         self.sync(tree);
         if trimmed.is_ascii() && !trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
-            return self.labels.contains_key(trimmed);
+            return self.labels.contains_key(&label_key(trimmed));
         }
         fold_into(trimmed, &mut self.scratch);
-        self.labels.contains_key(self.scratch.as_str())
+        self.labels.contains_key(&label_key(&self.scratch))
     }
 }
 

@@ -26,7 +26,9 @@ pub fn hide_popup_border(window: &Window) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE};
 
-        let Ok(handle) = window.window_handle() else { return };
+        // `Window` also has an inherent `window_handle()` (gpui's own handle), which wins over
+        // the trait method, so name the trait to get the platform handle.
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
         if let RawWindowHandle::Win32(h) = handle.as_raw() {
             let color: u32 = DWMWA_COLOR_NONE;
             // SAFETY: the handle is this live window's, and the attribute takes a 4-byte COLORREF.

@@ -19,7 +19,8 @@ the private release repository (`FLOWIE_PRIVATE_DIR`).
 cargo run -p flowie-app                         # dev run; FLOWIE_DB=/tmp/x.sqlite for a scratch outline
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked
-cargo test --workspace --locked
+cargo nextest run --workspace --locked          # tests (cargo-nextest, as CI runs them); add -E 'test(/name/)' to filter
+cargo test --doc --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features  # doctests (nextest skips them)
 cargo check -p flowie-core -p flowie-sync -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
 scripts/ci/check-crates.sh                      # standalone crates (midrank, mathglyph, outlinemd, scrollmap, treeloom) checks
 scripts/ci/check-formats.sh                     # SQLite format snapshot & upsert checks
@@ -57,7 +58,7 @@ packaging, Docker GHCR publishing, and release pipelines.
   (`ON CONFLICT … DO UPDATE`), and pass `scripts/ci/check-formats.sh`.
 - **UI text & tutorial**: route strings through `t!(…)` (`crates/flowie-ui/locales/{en,zh-CN}.json`; for iOS,
   `apple/FlowieApp/Resources/Localizable.xcstrings` formatted via `swift scripts/apple/format-xcstrings.swift`),
-  validate with `cargo test -p flowie-ui -p flowie-app i18n`, and add new features to `crates/flowie-app/tutorial/<locale>.md`.
+  validate with `cargo nextest run -p flowie-ui -p flowie-app i18n`, and add new features to `crates/flowie-app/tutorial/<locale>.md`.
 - **Docs scope**: `README.md` and `README.zh-CN.md` cover core features only (never add UX
   polish there). Internal architecture specs live in `docs/dev/`; public bilingual user and build guides live in
   the website repository (`FLOWIE_SITE_DIR`, <https://flowie.org/docs/>). All commands and docs referencing

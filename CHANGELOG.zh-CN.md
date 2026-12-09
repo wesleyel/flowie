@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-09
+
 ### 变更
 
 - **大型大纲同步追赶提速**：从其他设备拉取的记录现按批合并后一次性应用到大纲，不再每条记录都重建一次大纲结构，首次同步或大批远端改动不再导致窗口卡死；其他设备上的文字、备注与完成状态修改完全不再触发大纲结构重建，当前页面也只重绘被改动的行，而不再整页重新排布。
@@ -601,7 +603,10 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.0-rc.1...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/wesleyel/flowie/compare/v1.2.1...v1.2.2
+[1.2.1]: https://github.com/wesleyel/flowie/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/wesleyel/flowie/compare/v1.2.0-rc.1...v1.2.0
 [1.2.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.1.9...v1.2.0-rc.1
 [1.1.9]: https://github.com/wesleyel/flowie/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/wesleyel/flowie/compare/v1.1.7...v1.1.8

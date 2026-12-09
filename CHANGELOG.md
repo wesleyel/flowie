@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-09
+
 ### Changed
 
 - **Faster sync catch-up on large outlines**: records fetched from another device are now merged and applied to the outline once per batch instead of rebuilding the outline's structure once per record, so a first sync or a large remote change no longer freezes the window. Text, note, and completion edits from another device no longer rebuild the outline's structure at all, and the open page redraws only the rows they changed instead of laying out the whole page again.
@@ -605,7 +607,10 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.0-rc.1...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/wesleyel/flowie/compare/v1.2.1...v1.2.2
+[1.2.1]: https://github.com/wesleyel/flowie/compare/v1.2.0...v1.2.1
+[1.2.0]: https://github.com/wesleyel/flowie/compare/v1.2.0-rc.1...v1.2.0
 [1.2.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.1.9...v1.2.0-rc.1
 [1.1.9]: https://github.com/wesleyel/flowie/compare/v1.1.8...v1.1.9
 [1.1.8]: https://github.com/wesleyel/flowie/compare/v1.1.7...v1.1.8

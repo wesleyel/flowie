@@ -55,7 +55,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@v4
         id: changes
         with:
           filters: |
@@ -121,6 +121,7 @@ jobs:
               - 'web/**'
               - 'scripts/release/build-web.sh'
               - 'scripts/ci/wasm-check.sh'
+              - 'scripts/ci/ensure-web-tools.sh'
               - 'assets/icon.png'
               - 'crates/flowie-wasm/**'
               - 'crates/flowie-app/**'
@@ -190,6 +191,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Ensure prebuilt wasm-bindgen tools
+        run: bash scripts/ci/ensure-web-tools.sh wasm-bindgen
       - name: Run flowie-wasm tests under Node
         run: sh scripts/ci/wasm-check.sh
       # Fast PR/CI wasm build (no thin-LTO / wasm-opt -Os); production optimization runs in pages.yml on main.
@@ -199,7 +202,18 @@ jobs:
         run: sh scripts/release/build-web.sh
       - name: Build flowie-server for end-to-end tests
         run: cargo build -p flowie-server --locked
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('web/package-lock.json') }}
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        working-directory: web
+        run: npx playwright install-deps chromium
       - name: Install Chromium for Playwright
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: web
         run: |
           for attempt in 1 2 3; do

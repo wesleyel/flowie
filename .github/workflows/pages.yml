@@ -14,6 +14,7 @@ on:
       - 'CHANGELOG.zh-CN.md'
       - 'web/**'
       - 'scripts/release/build-web.sh'
+      - 'scripts/ci/ensure-web-tools.sh'
       - 'assets/icon.png'
       - 'crates/flowie-app/**'
       - 'crates/flowie-ui/**'
@@ -56,23 +57,14 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Install wasm-opt
-        run: |
-          version="version_134.a"
-          archive="binaryen-${version}-x86_64-linux.tar.gz"
-          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
-            "https://github.com/WebAssembly/binaryen/releases/download/${version}/${archive}"
-          echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
-          mkdir -p "${RUNNER_TEMP}/binaryen"
-          tar -xzf "${RUNNER_TEMP}/${archive}" --strip-components=1 -C "${RUNNER_TEMP}/binaryen"
-          rm -f "${RUNNER_TEMP}/${archive}"
-          echo "${RUNNER_TEMP}/binaryen/bin" >> "$GITHUB_PATH"
+      - name: Ensure prebuilt web tools (wasm-bindgen, wasm-opt, cargo-about)
+        run: bash scripts/ci/ensure-web-tools.sh wasm-bindgen wasm-opt cargo-about
       - name: Build browser app
         run: sh scripts/release/build-web.sh
       - name: Package browser app archive
         if: github.ref == 'refs/heads/main'
         run: tar -czf "${RUNNER_TEMP}/flowie-web-dist.tar.gz" -C web/dist .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:
           name: web-dist

@@ -52,14 +52,14 @@ All downloaded corpora and raw run outputs live under `target/bench-data/` (git-
 
 - **Entrypoint**: `just bench-sync` (`cargo bench -p flowie-doc --bench sync_outline`).
 - **Scale**: `FLOWIE_BENCH_SYNC_ROWS` bullets (default `20_000`; `2_000` unoptimized), in pages of 100.
-- **What it measures**: two `Workspace`s, each on its own SQLite database, syncing through `flowie_sync::MemoryServer` with `sync_once` in batches of 200 (the network left out): the first sync's send and receive, saving and reopening the received outline, a 1,000-record catch-up, single edits each way, an idle round, and the live heap of one synced outline (its sync bases included) against an unsynced one. Not part of `bench-record` snapshots yet.
+- **What it measures**: two `Workspace`s, each on its own SQLite database, syncing through `flowie_sync::MemoryServer` with `sync_once` in batches of 200 (the network left out): the first sync's send and receive, saving and reopening the received outline, a 1,000-record catch-up, single edits each way, an idle round, and the live heap of one synced outline (its sync bases included) against an unsynced one. `bench-record` stores it in each snapshot's `sync` section (snapshots up to v1.2.1 have none).
 
 ## Recording pre-release snapshots
 
 Before tagging a desktop release (`vX.Y.Z` or `vX.Y.Z-rc.N` when engine, layout, parser, or search paths changed), record a fresh snapshot on the reference Apple M4 machine under idle background load so the tagged commit already contains the updated [`docs/dev/benchmarks.json`](benchmarks.json) when `.github/workflows/release.yml` triggers the website deploy hook:
 
 ```bash
-# Full release run (bench-core s5/s20 + bench-app + hyperfine bench-wiki):
+# Full release run (bench-core s5/s20 + bench-app + bench-sync + hyperfine bench-wiki):
 just bench-record 1.3.0 \
   --summary-en "One-line English summary of performance-relevant changes." \
   --summary-zh "一句话概括本版本性能相关演进。"
@@ -70,7 +70,7 @@ python3 scripts/bench/record.py --version 1.3.0 \
   --discussion-en ~/Downloads/goodwiki_all.md \
   --summary-en "…" --summary-zh "…"
 
-# Fast iteration on core + desktop numbers (carries forward prior wikiPublic & wikiDiscussion):
+# Fast iteration on core, desktop and sync numbers (carries forward prior wikiPublic & wikiDiscussion):
 just bench-record 1.3.0 --skip-wiki
 
 # Schema & invariant check (single isLatest entry, unique versions, non-empty sections):
@@ -79,6 +79,6 @@ python3 scripts/bench/record.py --check
 
 ## Extending benchmarks safely
 
-- `scripts/bench/record.py` (`parse_core_runs` and `parse_app_run`) parses Markdown tables emitted by `large_outline.rs` and `super_outline.rs` by exact `Report::step(...)` label.
+- `scripts/bench/record.py` (`parse_core_runs`, `parse_app_run` and `parse_sync_run`) parses Markdown tables emitted by `large_outline.rs`, `super_outline.rs` and `sync_outline.rs` by exact `Report::step(...)` label, or by a full-label regex (`step`) for labels that carry a count.
 - Adding new `r.step(...)` lines is backward-compatible as long as existing step names stay unchanged and any temporary mutations, zoom changes, or scroll offsets are restored before subsequent sections.
 - When renaming an existing tracked step or adding a new dashboard metric to `docs/dev/benchmarks.json`, update `scripts/bench/record.py` (and `$FLOWIE_SITE_DIR` chart consumers if schema keys change) in lockstep and verify with `python3 scripts/bench/record.py --check`.

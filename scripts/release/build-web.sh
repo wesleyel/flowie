@@ -11,11 +11,17 @@ tools="$PWD/target/wasm-tools/$version"
 if [ ! -x "$tools/bin/wasm-bindgen" ]; then
     cargo install wasm-bindgen-cli --version "$version" --locked --root "$tools"
 fi
+if [ "${FLOWIE_WEB_FAST:-0}" = "1" ]; then
+    export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-off}"
+    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
+fi
 host=$(rustc -vV | sed -n 's/^host: //p')
 AR_wasm32_unknown_unknown="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-ar" \
     cargo rustc -p flowie-app --no-default-features --lib --crate-type cdylib --target wasm32-unknown-unknown --release --locked
 "$tools/bin/wasm-bindgen" --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/flowie_app.wasm
-if command -v wasm-opt >/dev/null 2>&1; then
+if [ "${FLOWIE_WEB_FAST:-0}" = "1" ]; then
+    echo "FLOWIE_WEB_FAST=1: skipping wasm-opt"
+elif command -v wasm-opt >/dev/null 2>&1; then
     wasm-opt -Os \
         --enable-bulk-memory \
         --enable-nontrapping-float-to-int \

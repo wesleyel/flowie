@@ -22,6 +22,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Quick find stays quick after many edits**: Go To (⌘K), Move To, and `[[` links now keep their prepared outline through thousands of edits and large moves, instead of preparing it again after a few dozen changed bullets.
 - **Lighter tag and link completion**: the index behind `#`, `@`, and `[[` completion no longer keeps a second copy of every bullet's text, so it is built faster and uses far less memory on large outlines.
 - **Quick find searches in the background**: on large outlines, Go To (⌘K) and `[[` links now search on a background thread, so typing in the field never waits for the search.
+- **Long numbered lists draw faster**: each numbered bullet's number is now counted once per change instead of on every frame for every visible row, and the iPhone and iPad app no longer slows down quadratically when opening a page with a long numbered list.
 
 ### Fixed
 

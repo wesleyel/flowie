@@ -145,6 +145,8 @@ pub struct NodePage {
     search_task: Option<gpui::Task<()>>,
     /// Refines a large page's height estimates between frames (`refine_when_idle`).
     refine_task: Option<gpui::Task<()>>,
+    /// Numbers of the numbered-list rows drawn at this revision.
+    numbering: flowie_doc::numbering::Numbering,
     last_completed_search: Option<navigation::CompletedSearch>,
     submit_search_when_ready: bool,
     pub search_open: bool,
@@ -383,6 +385,7 @@ impl NodePage {
             search_field,
             search_task: None,
             refine_task: None,
+            numbering: Default::default(),
             last_completed_search: None,
             submit_search_when_ready: false,
             search_open: false,

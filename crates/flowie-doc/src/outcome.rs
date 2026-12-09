@@ -3,6 +3,7 @@
 //! and redo records, so it needs nothing from the edit itself but where the caret goes.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use flowie_core::tree::{Change, Field};
 use flowie_core::{Caret, NodeId, Tree};
@@ -23,6 +24,12 @@ pub struct Outcome {
     pub structure_changed: bool,
     /// Whether any `Field::Completed` changed (affecting row visibility when completed rows are hidden).
     pub completed_changed: bool,
+    /// When rows came, went or moved: the changes that did it (creations, removals, moves,
+    /// deletions, folds, mirrors, completions), in the form the tree journals them, so a view
+    /// that keeps its rows can splice those in rather than read the page again. `None` when
+    /// nothing structural changed, or when the changes weren't kept: too many to list, or what
+    /// settles the tree was derived again (`flowie_core::tree::RemoteChanges::resettled`).
+    pub changes: Option<Arc<[Change]>>,
     /// Where the caret goes (a byte offset in the bullet's text), when the edit moves it.
     pub focus: Option<Caret>,
 }
@@ -34,17 +41,31 @@ impl Outcome {
     }
 }
 
+/// How many row-changing changes an `Outcome` lists before it only says rows changed.
+const CHANGES_CAP: usize = 256;
+
 /// The changes seen while an edit runs (`Workspace::tracked`).
 #[derive(Debug, Default)]
 pub(crate) struct Tracker {
     content: HashSet<NodeId>,
     structure: bool,
     completed: bool,
+    /// The changes that move rows (`Outcome::changes`), until there are too many.
+    changes: Vec<Change>,
+    unlisted: bool,
 }
 
 impl Tracker {
     pub(crate) fn note(&mut self, changes: &[Change]) {
         for change in changes {
+            let moves_rows = !matches!(change.field(), Some(Field::Text | Field::Note | Field::Kind | Field::Image | Field::Modified));
+            if moves_rows && !self.unlisted {
+                if self.changes.len() == CHANGES_CAP {
+                    self.unlist();
+                } else {
+                    self.changes.push(change.clone());
+                }
+            }
             match change.field() {
                 Some(Field::Completed) => {
                     self.content.insert(change.id);
@@ -58,6 +79,12 @@ impl Tracker {
                 _ => self.structure = true,
             }
         }
+    }
+
+    /// More changed than can be listed: say only that rows changed.
+    fn unlist(&mut self) {
+        self.unlisted = true;
+        self.changes = Vec::new();
     }
 
     fn finish(self, tree: &Tree) -> Outcome {
@@ -76,7 +103,8 @@ impl Tracker {
                 structure = true;
             }
         }
-        Outcome { changed_ids, structure_changed: structure, completed_changed: self.completed, focus: None }
+        let changes = (structure && !self.unlisted).then(|| Arc::from(self.changes));
+        Outcome { changed_ids, structure_changed: structure, completed_changed: self.completed, changes, focus: None }
     }
 }
 
@@ -100,7 +128,10 @@ impl Workspace {
         let remote = self.tree.take_remote_changes();
         let mut tracker = Tracker::default();
         tracker.note(&remote.changes);
-        tracker.structure |= remote.resettled;
+        if remote.resettled {
+            tracker.structure = true;
+            tracker.unlist();
+        }
         tracker.finish(&self.tree)
     }
 
@@ -132,7 +163,7 @@ mod tests {
             ws.tree.set_text(a, "a, typed");
             ws.commit_typing(a, None, None);
         });
-        assert_eq!(out, Outcome { changed_ids: vec![a], structure_changed: false, completed_changed: false, focus: None });
+        assert_eq!(out, Outcome { changed_ids: vec![a], structure_changed: false, completed_changed: false, changes: None, focus: None });
         // Undoing it changes the same row back.
         let (_, out) = ws.tracked(|ws| ws.undo());
         assert_eq!((out.changed_ids, out.structure_changed), (vec![a], false));
@@ -147,8 +178,9 @@ mod tests {
         let check = |ws: &mut Workspace, edit: &dyn Fn(&mut Workspace)| {
             let ((), out) = ws.tracked(|ws| edit(ws));
             assert!(out.structure_changed, "{out:?}");
+            assert!(out.changes.as_deref().is_some_and(|c| !c.is_empty()), "the changes that moved rows: {out:?}");
             let (_, undone) = ws.tracked(|ws| ws.undo());
-            assert!(undone.structure_changed);
+            assert!(undone.structure_changed && undone.changes.is_some());
         };
         check(&mut ws, &|ws| {
             ws.tree.indent(b);

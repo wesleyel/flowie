@@ -757,6 +757,9 @@ impl Tree {
         // A tombstone for a record this tree never had still changes what shows: records
         // waiting for it go to the top level.
         let mut rederive = false;
+        // Records whose own record didn't change move too (they waited for a record now
+        // removed for good): the changes listed can't say where.
+        let mut moves_others = false;
         for record in records {
             match record {
                 Remote::Put(node) => {
@@ -769,10 +772,13 @@ impl Tree {
                     if old.as_ref() == Some(&node) {
                         continue;
                     }
-                    rederive |= self.purged.remove(&id).is_some() || old.as_ref().is_none_or(|old| !settles_alike(old, &node));
-                    if !rederive {
-                        self.remote.note(|| old.as_ref().map(|old| Change::diff(old, &node)).unwrap_or_default());
-                    }
+                    let revived = self.purged.remove(&id).is_some();
+                    moves_others |= revived;
+                    rederive |= revived || old.as_ref().is_none_or(|old| !settles_alike(old, &node));
+                    self.remote.note(|| match &old {
+                        Some(old) => Change::diff(old, &node),
+                        None => vec![Change { id, edit: Edit::Create { parent: node.parent } }],
+                    });
                     self.sync_index(old.as_ref(), Some(&node));
                     self.nodes.insert(id, node);
                     self.dirty_collapsed.remove(&id);
@@ -783,19 +789,25 @@ impl Tree {
                     self.clock.observe(at);
                     let at = self.purged.get(&id).map_or(at, |known| (*known).max(at));
                     rederive |= self.purged.insert(id, at).is_none();
+                    moves_others |= self.index.children.get(&id).is_some_and(|kids| !kids.is_empty());
                     if let Some(old) = self.nodes.remove(&id) {
                         self.sync_index(Some(&old), None);
                         self.dirty_collapsed.remove(&id);
                         self.dirty.insert(id);
                         changed.push(id);
                         rederive = true;
+                        self.remote.note(|| vec![Change { id, edit: Edit::Remove(Box::new(old)) }]);
                     }
                 }
             }
         }
         if rederive {
+            let listable = !moves_others && !self.remote.resettled && self.index.moved.is_empty() && self.index.revived.is_empty();
+            let hidden_before = listable.then(|| self.index.hidden.clone());
             self.reindex();
-            self.remote.resettle();
+            if !hidden_before.is_some_and(|before| self.settled_alone(&before, &changed)) {
+                self.remote.resettle();
+            }
         } else {
             for &id in &changed {
                 self.record_recent(id);
@@ -805,6 +817,35 @@ impl Tree {
             self.revision += 1;
         }
         changed
+    }
+
+    /// After a `reindex` for remote records: whether everything it settled differently from
+    /// `hidden_before` is at or below one of the `changed` records, so their own changes say
+    /// which rows came and went. A cycle or a revival standing moves records whose own record
+    /// didn't change.
+    fn settled_alone(&self, hidden_before: &NodeIdSet, changed: &[NodeId]) -> bool {
+        if !self.index.moved.is_empty() || !self.index.revived.is_empty() {
+            return false;
+        }
+        let changed: NodeIdSet = changed.iter().copied().collect();
+        let below_changed = |id: NodeId| {
+            let mut cur = id;
+            for _ in 0..4096 {
+                if changed.contains(&cur) {
+                    return true;
+                }
+                match self.nodes.get(&cur) {
+                    Some(node) if cur != ROOT => cur = node.parent,
+                    _ => return false,
+                }
+            }
+            false
+        };
+        hidden_before
+            .symmetric_difference(&self.index.hidden)
+            .take(REMOTE_CHANGES_CAP + 1)
+            .enumerate()
+            .all(|(ix, &id)| ix < REMOTE_CHANGES_CAP && below_changed(id))
     }
 
     /// What records from other devices changed since the last call (`apply_remote`).
@@ -1986,7 +2027,39 @@ mod tests {
         assert_eq!(t.children(d), [c]);
         assert!(t.children(b).is_empty() && t.contains(a));
         assert_derived(&t);
-        assert!(t.take_remote_changes().resettled, "a move is read again whole");
+        let remote = t.take_remote_changes();
+        assert!(!remote.resettled, "a move settles nothing else");
+        assert!(remote.changes.iter().any(|ch| ch.id == c && ch.field() == Some(Field::Position)));
+    }
+
+    #[test]
+    fn remote_rows_coming_and_going_are_listed_unless_others_move_with_them() {
+        let (mut t, [a, b, c, d]) = sample();
+        t.take_dirty();
+        let at = |wall| Hlc { wall, counter: 0, actor: 7 };
+
+        // A new record from another device, and a subtree deleted there.
+        let mut node = t.record(d).unwrap().clone();
+        node.id = NodeId::random();
+        node.parent = d;
+        node.text = "new elsewhere".into();
+        node.sync.clocks = Clocks::new(at(1 << 40));
+        let new = node.id;
+        let mut deleted = t.record(a).unwrap().clone();
+        deleted.deleted_at = Some(1);
+        deleted.sync.clocks.set(Reg::Deleted, at(1 << 41));
+        t.apply_remote([Remote::Put(node), Remote::Put(deleted)]);
+        assert!(t.contains(new) && !t.contains(b) && !t.contains(c));
+        assert_derived(&t);
+        let remote = t.take_remote_changes();
+        assert!(!remote.resettled, "everything that came or went is at or below a listed record");
+        assert!(remote.changes.iter().any(|ch| ch.id == new && matches!(ch.edit, Edit::Create { .. })));
+        assert!(remote.changes.iter().any(|ch| ch.id == a && ch.field() == Some(Field::Deleted)));
+
+        // A record removed for good with records still under it: they move to the top level.
+        t.apply_remote([Remote::Remove(d, at(1 << 42))]);
+        assert!(t.contains(new), "shown at the top level");
+        assert!(t.take_remote_changes().resettled);
     }
 
     fn sample() -> (Tree, [NodeId; 4]) {

@@ -735,6 +735,10 @@ impl NodePage {
     }
 
     fn refresh_with(&mut self, animate: bool, mut reset_list: bool, cx: &mut App) {
+        #[cfg(test)]
+        {
+            self.full_refreshes += 1;
+        }
         self.search_task = None;
         let zoom_missing = {
             let s = self.session.read(cx);

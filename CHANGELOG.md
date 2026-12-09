@@ -14,6 +14,7 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Faster sync catch-up on large outlines**: records fetched from another device are now merged and applied to the outline once per batch instead of rebuilding the outline's structure once per record, so a first sync or a large remote change no longer freezes the window. Text, note, and completion edits from another device no longer rebuild the outline's structure at all, and the open page redraws only the rows they changed instead of laying out the whole page again.
 - **Incremental outline edits with mirrors in the outline**: creating, moving, deleting, indenting, and folding bullets on large pages now updates only the affected rows even when the outline contains a mirror elsewhere (such as the one in the tutorial); only edits that bring a mirror's rows into view lay out the page again.
+- **Incremental updates for edits from outside the page**: bullets created, moved, deleted, or folded by the MCP agent, an import, another window, or another device now update only the affected rows of the open page instead of laying out the whole outline again.
 
 ## [1.2.1] - 2026-12-08
 

@@ -4409,6 +4409,55 @@ fn a_mirror_away_from_the_edit_keeps_structural_edits_incremental(cx: &mut TestA
 }
 
 #[gpui::test]
+fn edits_from_outside_the_page_splice_its_rows(cx: &mut TestAppContext) {
+    use flowie_core::{flatten_mapped, ViewOptions};
+
+    let mut tree = Tree::new();
+    let mut articles = Vec::new();
+    for i in 0..6 {
+        let a = tree.create_at(ROOT, i, &format!("Article {i}"));
+        tree.create_at(a, 0, &format!("Child {i}"));
+        articles.push(a);
+    }
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    cx.run_until_parked();
+
+    // What the agent and imports do: change the tree, then commit with no page as the origin.
+    let external = |cx: &mut gpui::VisualTestContext, label: &str, change: &dyn Fn(&mut Tree)| {
+        let before = page.read_with(cx, |p, _| p.full_refreshes);
+        session.update(cx, |s, cx| {
+            change(&mut s.ws.tree);
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            let s = p.session.read(cx);
+            let opts = ViewOptions { hide_completed: s.hide_completed, ..Default::default() };
+            assert_eq!(p.rows, flatten_mapped(&s.ws.tree, p.zoom, &opts).0, "{label}: rows diverged from a fresh flatten");
+            assert_eq!(p.full_refreshes, before, "{label}: spliced, not read again");
+        });
+    };
+
+    let child = session.read_with(cx, |s, _| s.ws.tree.children(articles[2])[0]);
+    external(cx, "create", &|t| {
+        t.create_after(child, "from the agent");
+    });
+    external(cx, "move", &|t| {
+        t.move_to(child, articles[4], 0);
+    });
+    external(cx, "fold", &|t| t.set_collapsed(articles[1], true));
+    external(cx, "trash", &|t| {
+        t.trash(articles[3]);
+    });
+}
+
+#[gpui::test]
 fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants(cx: &mut TestAppContext) {
     use flowie_core::{flatten_mapped, ViewOptions};
 

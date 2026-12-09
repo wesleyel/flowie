@@ -153,6 +153,9 @@ pub struct NodePage {
     pub(crate) leaving_indices: Vec<usize>,
     /// Projected rows inside mirrors may share a source with an edited row.
     virtual_rows: Vec<NodeId>,
+    /// How many times the page read all its rows again (tests tell splices from refreshes).
+    #[cfg(test)]
+    full_refreshes: usize,
     pub(crate) display_pos: display::DisplayPos,
     pub list: ListState,
     pub edit: Option<Edit>,
@@ -382,6 +385,8 @@ impl NodePage {
             display: Vec::new(),
             leaving_indices: Vec::new(),
             virtual_rows: Vec::new(),
+            #[cfg(test)]
+            full_refreshes: 0,
             display_pos: display::DisplayPos::default(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             edit: None,
@@ -766,7 +771,7 @@ impl NodePage {
             }
             self.heights.sync_revision(rev, content_rev);
             cx.emit(PageEvent::StateInvalidated);
-        } else {
+        } else if focus_needs_refresh || !self.splice_external(outcome, animate, cx) {
             self.refresh(animate, cx);
         }
         if follow_focus.is_some() {
@@ -774,6 +779,21 @@ impl NodePage {
         }
         self.seed_pending_rename(self.edit_target(), cx);
         cx.notify();
+    }
+
+    /// Splice in rows another page, the agent, an import or another device changed, from the
+    /// changes the outcome lists, rather than read the whole page again. Returns whether it did.
+    fn splice_external(&mut self, outcome: &flowie_doc::Outcome, animate: bool, cx: &mut Context<Self>) -> bool {
+        // In search results a row's match can change with its text too, which only reading
+        // the results again sees; local edits splice there because they keep their new rows.
+        let Some(changes) = outcome.changes.as_deref().filter(|_| self.query.is_empty()) else { return false };
+        let spliced = self.try_incremental_outline_refresh(changes, animate, cx);
+        if spliced {
+            for &id in &outcome.changed_ids {
+                self.heights.invalidate_row(id);
+            }
+        }
+        spliced
     }
 
     fn on_history_applied(
@@ -837,7 +857,7 @@ impl NodePage {
             if !self.try_incremental_outline_refresh(changes, true, cx) {
                 self.refresh(true, cx);
             }
-        } else {
+        } else if !self.splice_external(outcome, true, cx) {
             self.refresh(true, cx);
         }
 

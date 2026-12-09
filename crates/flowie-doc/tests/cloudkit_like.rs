@@ -185,7 +185,7 @@ fn two_devices_writing_in_todays_journal_offline_make_one_page() {
 }
 
 #[test]
-fn another_devices_typing_names_only_the_rows_it_changed() {
+fn another_devices_edits_name_the_rows_they_changed() {
     let dir = tempfile::tempdir().unwrap();
     let mut cloud = FakeCloudKit::default();
     let mut a = Device::open(&dir.path().join("mac.sqlite"));
@@ -204,11 +204,14 @@ fn another_devices_typing_names_only_the_rows_it_changed() {
     assert_eq!(outcome.changed_ids, [id]);
     assert!(!outcome.structure_changed, "typing elsewhere leaves the rows where they are");
 
-    a.ws.tree.create_at(id, 0, "child");
+    let child = a.ws.tree.create_at(id, 0, "child");
     a.ws.commit_with_imports(None, None, None);
     a.sync(&mut cloud);
     b.sync(&mut cloud);
-    assert!(b.ws.take_remote_outcome().structure_changed);
+    let outcome = b.ws.take_remote_outcome();
+    assert!(outcome.structure_changed);
+    let changes = outcome.changes.expect("a new row is listed, for the page to splice in");
+    assert!(changes.iter().any(|c| c.id == child), "{changes:?}");
     assert!(b.ws.take_remote_outcome().is_empty(), "taken");
 }
 

@@ -287,7 +287,7 @@ x 同步与外部改动的增量派生（批量合并、内容类远端记录免
   x mirror 守卫局部化，教程 mirror 不再关闭结构编辑的增量拼接 @added(2026-12-09) @done(2026-12-09)
 - 数据流性能架构后续：统一变更流与视图永远拼接 +perf @later @added(2026-12-09)
   2026-12-09 Why: 数据流审计（同步/核心模型/展示管线/渲染搜索四路）发现外部改动、批量操作与渲染普遍退化为 O(N) 全量路径；首批（同步整批合并、内容类远端免重建、精确远端 Outcome、mirror 守卫局部化）已落地，余下按收益排序记录于子任务。
-  - Outcome 携带变更清单，同步/agent/导入的结构改动也走增量拼接，并去掉 agent 跟随编辑的二次 refresh_reset @added(2026-12-09)
+  x Outcome 携带变更清单，同步/agent/导入的结构改动也走增量拼接，并去掉 agent 跟随编辑的二次 refresh_reset @added(2026-12-09) @done(2026-12-09)
   - 远端放置类变更复用 put 的增量分支；revived/moved 判定改为局部，消除一次冲突后永久全量 reindex @added(2026-12-09)
   - 每节点 changed_rev 列替代 256 条 recent_records 窗口，消费者掉队时打补丁而非重建 @added(2026-12-09)
   - 宽父节点：rank_bounds 只读邻居、二分删除、删除计数 relist，新增 trash_many / move_many @added(2026-12-09)

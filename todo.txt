@@ -307,3 +307,5 @@ x 同步与外部改动的增量派生（批量合并、内容类远端记录免
     gpui-pre 的 ListState::splice 只插入无尺寸提示的项（has_unknown_height），所以插入超过 200 行仍用 reset_with_uniform_height 重建两遍 SumTree 并丢掉已测高度；需给 gpui-pre 打补丁加带尺寸提示的 splice。
     长期：以 SumTree 可见行树取代 flatten→diff。
   - 把同步 bases 移出内存（合并时从数据库读取或紧凑存储）：每条约 830 B JSON，2 万条的大纲多占约 25 MB +perf @added(2026-12-09)
+  - 撤销步骤共享文本（Value::Text/Note 用 Arc<str>，相邻步骤共享 after/before）与打字快速路径：长代码块 2000 步撤销最坏约 80 MB +perf @added(2026-12-09)
+  - persist 借用写入：take_dirty 不再在主线程克隆脏节点（大导入约数十 ms） +perf @added(2026-12-09)

@@ -33,6 +33,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Pages linked from many bullets stay fast**: the “Linked from” and “Mirrored in” lists under a page now show the first 50 entries, with “Show more” for the rest, instead of laying out every entry each time the page redraws.
 
 ### Fixed
+- **Date searches are as fast as text searches**: `date:`, `before:` and `after:` searched a large English outline more than ten times slower than typing the date itself, because every bullet with a hyphen was read in full for dates. Only bullets with something shaped like a date are read now, and `date:` skips any bullet that doesn't contain the date at all.
 
 - **Following the agent's edits on long pages**: when the agent writes a bullet far down the open page, such as inside a folded branch, Flowie now scrolls all the way to it instead of stopping partway.
 

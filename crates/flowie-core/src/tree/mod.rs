@@ -440,6 +440,17 @@ impl treeloom::topology::TopologyNode<NodeId> for Node {
     }
 }
 
+/// Where `id`, listed with `rank`, is in a sibling list sorted by (rank, id): `Ok` where it
+/// is, `Err` where it would go.
+fn sibling_pos(nodes: &NodeStore, list: &[NodeId], rank: &str, id: NodeId) -> Result<usize, usize> {
+    let pos = list.partition_point(|c| (nodes[c].rank.as_str(), *c) < (rank, id));
+    if list.get(pos) == Some(&id) {
+        Ok(pos)
+    } else {
+        Err(pos)
+    }
+}
+
 /// Whether two versions of a record sit in the same place for everything the derived layer
 /// settles from them (children order, cycles, revivals, reachability), so replacing one with
 /// the other leaves that layer as it is.
@@ -1537,11 +1548,16 @@ impl Tree {
     /// sharing one key are ordered by id, so no key fits between them: a new
     /// node there goes after the whole tied run instead.
     fn rank_bounds(&self, parent: NodeId, index: usize, exclude: Option<NodeId>) -> (Option<&str>, Option<&str>) {
-        let ranks: Vec<&str> = self.children(parent).iter().filter(|c| Some(**c) != exclude).map(|c| self.nodes[c].rank.as_str()).collect();
-        let index = index.min(ranks.len());
+        // Read outwards from `index`, normally just the two neighbours: collecting every
+        // sibling's rank made each create and move under a wide parent O(children).
+        let kids = self.children(parent);
+        let skip = exclude.and_then(|e| self.nodes.get(&e).and_then(|n| sibling_pos(&self.nodes, kids, &n.rank, e).ok()));
+        let len = kids.len() - usize::from(skip.is_some());
+        let at = |i: usize| self.nodes[&kids[if skip.is_some_and(|s| i >= s) { i + 1 } else { i }]].rank.as_str();
+        let index = index.min(len);
         let valid = |r: &&str| crate::rank::is_valid(r);
-        let before = ranks[..index].iter().rev().copied().find(valid);
-        let after = ranks[index..].iter().copied().filter(valid).find(|r| before.is_none_or(|b| b < *r));
+        let before = (0..index).rev().map(at).find(valid);
+        let after = (index..len).map(at).filter(valid).find(|r| before.is_none_or(|b| b < *r));
         (before, after)
     }
 
@@ -1582,20 +1598,21 @@ impl Tree {
         let parent = self.view_parent(&node);
         let reordered = before.is_none_or(|b| b.parent != node.parent || b.rank != node.rank);
         let visibility_changed = before.is_none_or(|b| b.deleted_at != node.deleted_at);
+        if let (Some(b), Some(p), true) = (before, old_parent, reordered || visibility_changed) {
+            self.unlist(p, &b.rank, id, reordered);
+        }
         if reordered {
-            if let Some(list) = old_parent.and_then(|p| self.index.children.get_mut(&p)) {
-                list.retain(|c| *c != id);
-            }
             self.insert_sorted(&node);
         }
+        let rank = (reordered || visibility_changed).then(|| node.rank.clone());
         self.nodes.insert(id, node);
-        if reordered || visibility_changed {
+        if let Some(rank) = rank {
             // Text and fold edits leave sibling order and reachability intact. Relisting a
-            // wide parent per changed child made bulk folding quadratic in its child count.
+            // wide parent per changed child made bulk edits quadratic in its child count.
             self.structure_rev += 1;
-            self.relist(parent);
+            self.relist_one(parent, id, &rank);
             if let Some(p) = old_parent.filter(|p| *p != parent) {
-                self.relist(p);
+                self.settle_live(p);
             }
             if old_parent.is_none() {
                 self.relist(id); // A new record may adopt children waiting for it.
@@ -1713,6 +1730,55 @@ impl Tree {
         }
     }
 
+    /// Take `id` (sorted by `rank`, the rank it was listed with) out of `parent`'s live list
+    /// and, with `children`, out of its children too.
+    fn unlist(&mut self, parent: NodeId, rank: &str, id: NodeId, children: bool) {
+        let nodes = &self.nodes;
+        let lists = [children.then(|| self.index.children.get_mut(&parent)).flatten(), self.index.live.get_mut(&parent)];
+        for list in lists.into_iter().flatten() {
+            match sibling_pos(nodes, list, rank, id) {
+                Ok(pos) => {
+                    list.remove(pos);
+                }
+                Err(_) => list.retain(|c| *c != id),
+            }
+        }
+    }
+
+    /// What `relist` does for one child of `parent` that came or changed (already in the
+    /// children list, sorted by `rank`), without walking its siblings: a live list is only
+    /// kept while some child isn't live.
+    fn relist_one(&mut self, parent: NodeId, id: NodeId, rank: &str) {
+        let Some(kids) = self.index.children.get(&parent) else {
+            self.index.live.remove(&parent);
+            return;
+        };
+        let live = self.nodes.get(&id).is_some_and(|n| !self.is_deleted(n));
+        match self.index.live.get_mut(&parent) {
+            None if !live => {
+                let list = kids.iter().copied().filter(|c| *c != id).collect();
+                self.index.live.insert(parent, list);
+            }
+            None => {}
+            Some(list) => {
+                if live {
+                    if let Err(pos) = sibling_pos(&self.nodes, list, rank, id) {
+                        list.insert(pos, id);
+                    }
+                }
+                self.settle_live(parent);
+            }
+        }
+    }
+
+    /// Drop `parent`'s live list once every child is live again.
+    fn settle_live(&mut self, parent: NodeId) {
+        let kids = self.index.children.get(&parent).map_or(0, Vec::len);
+        if self.index.live.get(&parent).is_some_and(|list| list.len() == kids) {
+            self.index.live.remove(&parent);
+        }
+    }
+
     fn insert_sorted(&mut self, node: &Node) {
         let parent = self.view_parent(node);
         let nodes = &self.nodes;
@@ -1740,12 +1806,10 @@ impl Tree {
     /// Remove a record and save that, without journaling it. Updates the indexes
     /// incrementally; callers reindex when it may settle cycles or revivals differently.
     fn remove_record(&mut self, id: NodeId) -> Option<Node> {
-        let parent = self.nodes.get(&id).map(|n| self.view_parent(n))?;
+        let (parent, rank) = self.nodes.get(&id).map(|n| (self.view_parent(n), n.rank.clone()))?;
+        self.unlist(parent, &rank, id, true);
         let before = self.tombstone(id)?;
-        if let Some(list) = self.index.children.get_mut(&parent) {
-            list.retain(|c| *c != id);
-        }
-        self.relist(parent);
+        self.settle_live(parent);
         self.index.hidden.remove(&id);
         // Records still under it (callers normally remove them first) lose the root's reach.
         self.structure_rev += 1;
@@ -2584,6 +2648,61 @@ mod tests {
                 assert_derived(&t);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "timing, run with --release --ignored --nocapture"]
+    fn time_bulk_edits_under_a_wide_parent() {
+        let mut t = Tree::new();
+        let p = t.create_at(ROOT, 0, "p");
+        let q = t.create_at(ROOT, 1, "q");
+        let n = 20_000;
+        let kids: Vec<NodeId> = (0..n).map(|i| t.create_at(p, i, "k")).collect();
+        let start = std::time::Instant::now();
+        for &id in kids.iter().take(2000) {
+            t.move_to(id, q, t.children(q).len());
+        }
+        eprintln!("move 2000 out of {n}: {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        for &id in &kids[2000..] {
+            t.trash(id);
+        }
+        eprintln!("trash {}: {:?}", n - 2000, start.elapsed());
+    }
+
+    #[test]
+    fn edits_under_wide_parents_keep_the_lists_a_reindex_builds() {
+        let mut t = Tree::new();
+        let (p, q) = (t.create_at(ROOT, 0, "p"), t.create_at(ROOT, 1, "q"));
+        let kids: Vec<NodeId> = (0..300).map(|i| t.create_at(if i % 3 == 0 { q } else { p }, 0, "k")).collect();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for step in 0..600 {
+            let id = kids[next(kids.len())];
+            match next(4) {
+                0 => t.trash(id),
+                1 => {
+                    t.untrash(id);
+                }
+                _ => {
+                    let to = if next(2) == 0 { p } else { q };
+                    if t.contains(id) {
+                        let at = next(t.children(to).len() + 1);
+                        t.move_to(id, to, at);
+                    }
+                }
+            }
+            if step % 50 == 0 {
+                assert_derived(&t);
+            }
+        }
+        assert_derived(&t);
+        assert_eq!(t.reindexes, 0);
     }
 
     #[test]

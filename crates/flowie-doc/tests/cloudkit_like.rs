@@ -185,6 +185,34 @@ fn two_devices_writing_in_todays_journal_offline_make_one_page() {
 }
 
 #[test]
+fn another_devices_typing_names_only_the_rows_it_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cloud = FakeCloudKit::default();
+    let mut a = Device::open(&dir.path().join("mac.sqlite"));
+    let mut b = Device::open(&dir.path().join("iphone.sqlite"));
+    let id = a.ws.tree.create_at(ROOT, 0, "first");
+    a.ws.commit_with_imports(None, None, None);
+    settle(&mut a, &mut b, &mut cloud);
+    assert!(b.ws.take_remote_outcome().structure_changed, "a new bullet reads the page again");
+
+    a.ws.tree.set_text(id, "first, edited on the Mac");
+    a.ws.commit_with_imports(None, None, None);
+    a.sync(&mut cloud);
+    b.sync(&mut cloud);
+    assert_eq!(b.ws.tree.node(id).text, "first, edited on the Mac");
+    let outcome = b.ws.take_remote_outcome();
+    assert_eq!(outcome.changed_ids, [id]);
+    assert!(!outcome.structure_changed, "typing elsewhere leaves the rows where they are");
+
+    a.ws.tree.create_at(id, 0, "child");
+    a.ws.commit_with_imports(None, None, None);
+    a.sync(&mut cloud);
+    b.sync(&mut cloud);
+    assert!(b.ws.take_remote_outcome().structure_changed);
+    assert!(b.ws.take_remote_outcome().is_empty(), "taken");
+}
+
+#[test]
 fn a_device_with_an_outline_sends_all_of_it_when_it_starts_with_icloud() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("mac.sqlite");

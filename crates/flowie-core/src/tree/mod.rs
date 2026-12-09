@@ -279,6 +279,8 @@ pub struct Tree {
     /// For the outbox: which synced fields of each record changed since the last
     /// `take_dirty` (`hlc::Reg::bit`s, or `hlc::REMOVED`).
     unsent: NodeIdMap<u16>,
+    /// What records from other devices changed since the last `take_remote_changes`.
+    remote: RemoteChanges,
 }
 
 impl Default for Tree {
@@ -301,9 +303,47 @@ impl Default for Tree {
             clock: HlcClock::default(),
             purged: NodeIdMap::default(),
             unsent: NodeIdMap::default(),
+            remote: RemoteChanges::default(),
         }
     }
 }
+
+/// What records from other devices changed (`Tree::apply_remote`), as the changes a local
+/// edit journals, so a view can update only those rows. Kept until taken, up to a bound.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RemoteChanges {
+    /// One change per field that changed, plus creations and removals.
+    pub changes: Vec<Change>,
+    /// Whether more changed than `changes` says: what settles the tree (children order,
+    /// cycles, revivals, reachability) was derived again, or too much came to list. Read
+    /// everything again.
+    pub resettled: bool,
+}
+
+impl RemoteChanges {
+    /// Whether nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && !self.resettled
+    }
+
+    fn note(&mut self, change: impl FnOnce() -> Vec<Change>) {
+        if self.resettled {
+            return;
+        }
+        self.changes.extend(change());
+        if self.changes.len() > REMOTE_CHANGES_CAP {
+            self.resettle();
+        }
+    }
+
+    fn resettle(&mut self) {
+        self.changes = Vec::new();
+        self.resettled = true;
+    }
+}
+
+/// How many remote changes [`RemoteChanges`] lists before it only says "everything".
+const REMOTE_CHANGES_CAP: usize = 4096;
 
 /// What changed since the last [`Tree::take_dirty`], for saving.
 #[derive(Debug, Default)]
@@ -730,6 +770,9 @@ impl Tree {
                         continue;
                     }
                     rederive |= self.purged.remove(&id).is_some() || old.as_ref().is_none_or(|old| !settles_alike(old, &node));
+                    if !rederive {
+                        self.remote.note(|| old.as_ref().map(|old| Change::diff(old, &node)).unwrap_or_default());
+                    }
                     self.sync_index(old.as_ref(), Some(&node));
                     self.nodes.insert(id, node);
                     self.dirty_collapsed.remove(&id);
@@ -752,6 +795,7 @@ impl Tree {
         }
         if rederive {
             self.reindex();
+            self.remote.resettle();
         } else {
             for &id in &changed {
                 self.record_recent(id);
@@ -761,6 +805,11 @@ impl Tree {
             self.revision += 1;
         }
         changed
+    }
+
+    /// What records from other devices changed since the last call (`apply_remote`).
+    pub fn take_remote_changes(&mut self) -> RemoteChanges {
+        std::mem::take(&mut self.remote)
     }
 
     /// Remove `id`'s record for good, remembering when (for sync, and for the records under
@@ -1890,6 +1939,10 @@ mod tests {
         assert_eq!(t.structure_rev(), structure, "nothing moved");
         assert_eq!(t.recent_records_since(content).map(|ids| ids.collect::<Vec<_>>()), Some(vec![b]));
         assert_derived(&t);
+        let remote = t.take_remote_changes();
+        assert!(!remote.resettled);
+        assert_eq!(remote.changes.iter().map(|c| (c.id, c.field())).collect::<Vec<_>>(), [(b, Some(Field::Text))]);
+        assert!(t.take_remote_changes().is_empty(), "taken");
 
         // A move is settled again, as before.
         let mut moved = t.record(c).unwrap().clone();
@@ -1900,6 +1953,7 @@ mod tests {
         assert_eq!(t.children(d), [c]);
         assert!(t.children(b).is_empty() && t.contains(a));
         assert_derived(&t);
+        assert!(t.take_remote_changes().resettled, "a move is read again whole");
     }
 
     fn sample() -> (Tree, [NodeId; 4]) {

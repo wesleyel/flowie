@@ -93,6 +93,17 @@ impl Workspace {
         (result, tracker.finish(&self.tree))
     }
 
+    /// What records from other devices changed since this was last asked (sync), in the
+    /// same terms as a local edit's `Outcome`: another device's typing reads only the rows
+    /// it changed, while anything that settled the tree again reads the page again.
+    pub fn take_remote_outcome(&mut self) -> Outcome {
+        let remote = self.tree.take_remote_changes();
+        let mut tracker = Tracker::default();
+        tracker.note(&remote.changes);
+        tracker.structure |= remote.resettled;
+        tracker.finish(&self.tree)
+    }
+
     /// Note what the next commit records, while an edit is tracked.
     pub(crate) fn track_journal(&mut self) {
         if let Some(tracker) = &mut self.tracker {

@@ -189,6 +189,10 @@ pub struct NodePage {
     /// How many backlinks, and how many mirrors, the footer lists; "Show more" adds
     /// [`footer::FOOTER_PAGE`].
     pub(crate) footer_shown: usize,
+    /// The bullet the caret went into while it showed in the search results: it stays in them
+    /// while edited, though edits make it stop matching. A bullet the caret was already in when
+    /// the query changed gets no such pass.
+    pub(crate) search_keep: Option<NodeId>,
     /// The footer's backlinks and mirrors in outline order, for the page and outline revision
     /// they were read at.
     footer_refs: Option<(footer::FooterKey, std::rc::Rc<footer::FooterRefs>)>,
@@ -428,6 +432,7 @@ impl NodePage {
             alias_editor: None,
             expanded_backlinks: HashSet::new(),
             footer_shown: footer::FOOTER_PAGE,
+            search_keep: None,
             footer_refs: None,
             expanded_backlink_texts: HashSet::new(),
             inline_query_pages: HashMap::new(),
@@ -542,6 +547,9 @@ impl NodePage {
         let next = edit.as_ref().map(|e| e.target);
         let node = edit.as_ref().map(|e| e.target.node());
         self.reveal_input_caret = false;
+        if node.is_some() && !self.query.is_empty() {
+            self.search_keep = node;
+        }
         self.edit = edit;
         if self.edit.is_some() {
             self.block = None;

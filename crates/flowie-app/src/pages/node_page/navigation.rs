@@ -726,7 +726,7 @@ impl NodePage {
             } else {
                 std::sync::Arc::default()
             },
-            keep_visible: if has_query { self.editing_node() } else { None },
+            keep_visible: if has_query { self.editing_node().filter(|&id| self.search_keep == Some(id)) } else { None },
         }
     }
 
@@ -751,6 +751,18 @@ impl NodePage {
         self.set_block_only(None, cx);
         self.query = q.clone();
         self.search_sticky_nodes.clear();
+        // A new query shows what matches it. The bullet being edited stays only if it matches:
+        // an edit can't go on in a bullet the results leave out.
+        self.search_keep = None;
+        if let Some(id) = self.editing_node().filter(|_| !q.is_empty()) {
+            let query = self.parse_query(&q, cx);
+            let s = self.session.read(cx);
+            if s.ws.tree.contains(id) && query.matches(s.ws.tree.node(id)) {
+                self.search_keep = Some(id);
+            } else {
+                self.set_edit_only(None, cx);
+            }
+        }
         if self.query.is_empty() {
             self.search_expanded.clear();
         }

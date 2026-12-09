@@ -1998,6 +1998,50 @@ fn reading_mode_locks_edits_while_keeping_folding_todos_links_and_search_working
 }
 
 #[gpui::test]
+fn a_new_search_leaves_out_the_bullet_the_caret_was_in_unless_it_matches(cx: &mut TestAppContext) {
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (plain, hit) = session.update(cx, |s, cx| {
+        let plain = s.ws.tree.create_at(ROOT, 0, "plain words");
+        let hit = s.ws.tree.create_at(ROOT, 1, "a needle here");
+        s.commit_structure(None, None, None, false, false, cx);
+        (plain, hit)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.run_until_parked();
+    let rows = |cx: &mut TestAppContext| page.read_with(cx, |p, _| p.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+
+    // The caret sits in a bullet that doesn't match: the search leaves it out, and the edit ends.
+    page.update(cx, |p, cx| {
+        p.set_edit_only(Some(Edit::new(Target::Text(plain), 0)), cx);
+        p.set_query("needle".into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(rows(cx), [hit]);
+    assert_eq!(page.read_with(cx, |p, _| p.editing_node()), None);
+
+    // The caret sits in one that matches: it stays, and stays while edits make it stop matching.
+    page.update(cx, |p, cx| {
+        p.set_query(String::new(), cx);
+        p.set_edit_only(Some(Edit::new(Target::Text(hit), 0)), cx);
+        p.set_query("needle".into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(rows(cx), [hit]);
+    assert_eq!(page.read_with(cx, |p, _| p.editing_node()), Some(hit));
+    session.update(cx, |s, _| s.ws.tree.set_text(hit, "a pin here"));
+    page.update(cx, |p, cx| p.refresh(false, cx));
+    cx.run_until_parked();
+    assert_eq!(rows(cx), [hit], "the bullet being edited in the results stays");
+
+    // A different query starts over: the edited bullet no longer matches, so it goes.
+    page.update(cx, |p, cx| p.set_query("needles".into(), cx));
+    cx.run_until_parked();
+    assert!(rows(cx).is_empty());
+    assert_eq!(page.read_with(cx, |p, _| p.editing_node()), None);
+}
+
+#[gpui::test]
 fn search_keeps_edited_row_visible_and_expands_parent_on_newline_and_indent(cx: &mut TestAppContext) {
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (proj, hit, sib) = session.update(cx, |s, cx| {

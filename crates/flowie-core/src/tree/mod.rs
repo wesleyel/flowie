@@ -395,6 +395,21 @@ impl treeloom::topology::TopologyNode<NodeId> for Node {
     }
 }
 
+/// Whether two versions of a record sit in the same place for everything the derived layer
+/// settles from them (children order, cycles, revivals, reachability), so replacing one with
+/// the other leaves that layer as it is.
+fn settles_alike(a: &Node, b: &Node) -> bool {
+    use treeloom::topology::TopologyNode;
+    a.parent == b.parent
+        && a.rank == b.rank
+        && a.created == b.created
+        && a.deleted_at == b.deleted_at
+        && a.moved_from() == b.moved_from()
+        && a.pos_at() == b.pos_at()
+        && a.created_at() == b.created_at()
+        && a.deleted_at() == b.deleted_at()
+}
+
 /// Internal link targets (`flowie:ID`) in a node's text and note.
 fn link_targets(node: &Node) -> NodeIdSet {
     let mut out = NodeIdSet::default();
@@ -694,12 +709,14 @@ impl Tree {
     /// Take records from another device, already merged with this tree's (`flowie-sync`).
     /// Unlike a local edit, this is no undo step and nothing to send: the records are saved
     /// as they are, and this tree's clock only catches up with theirs. The view is derived
-    /// again once for the whole batch. Returns the ids whose record changed.
+    /// again once for the whole batch, and only when a record moved, came, went or changed
+    /// what settles it: text, notes and other fields of a record already here leave it as it
+    /// is. Returns the ids whose record changed.
     pub fn apply_remote(&mut self, records: impl IntoIterator<Item = Remote>) -> Vec<NodeId> {
         let mut changed = Vec::new();
         // A tombstone for a record this tree never had still changes what shows: records
         // waiting for it go to the top level.
-        let mut new_tombstone = false;
+        let mut rederive = false;
         for record in records {
             match record {
                 Remote::Put(node) => {
@@ -712,7 +729,7 @@ impl Tree {
                     if old.as_ref() == Some(&node) {
                         continue;
                     }
-                    self.purged.remove(&id);
+                    rederive |= self.purged.remove(&id).is_some() || old.as_ref().is_none_or(|old| !settles_alike(old, &node));
                     self.sync_index(old.as_ref(), Some(&node));
                     self.nodes.insert(id, node);
                     self.dirty_collapsed.remove(&id);
@@ -722,18 +739,25 @@ impl Tree {
                 Remote::Remove(id, at) => {
                     self.clock.observe(at);
                     let at = self.purged.get(&id).map_or(at, |known| (*known).max(at));
-                    new_tombstone |= self.purged.insert(id, at).is_none();
+                    rederive |= self.purged.insert(id, at).is_none();
                     if let Some(old) = self.nodes.remove(&id) {
                         self.sync_index(Some(&old), None);
                         self.dirty_collapsed.remove(&id);
                         self.dirty.insert(id);
                         changed.push(id);
+                        rederive = true;
                     }
                 }
             }
         }
-        if !changed.is_empty() || new_tombstone {
+        if rederive {
             self.reindex();
+        } else {
+            for &id in &changed {
+                self.record_recent(id);
+            }
+        }
+        if rederive || !changed.is_empty() {
             self.revision += 1;
         }
         changed
@@ -1852,6 +1876,31 @@ mod tests {
     }
 
     const TARGET: &str = "0000000000000000000000000000abcd";
+
+    #[test]
+    fn remote_text_leaves_the_derived_layer_and_the_recent_window_alone() {
+        let (mut t, [a, b, c, d]) = sample();
+        t.take_dirty();
+        let (structure, content) = (t.structure_rev(), t.content_rev());
+        let mut edited = t.record(b).unwrap().clone();
+        edited.text = "b from another device".into();
+        edited.sync.clocks.set(Reg::Text, Hlc { wall: 1 << 40, counter: 0, actor: 7 });
+        assert_eq!(t.apply_remote([Remote::Put(edited)]), [b]);
+        assert_eq!(t.node(b).text, "b from another device");
+        assert_eq!(t.structure_rev(), structure, "nothing moved");
+        assert_eq!(t.recent_records_since(content).map(|ids| ids.collect::<Vec<_>>()), Some(vec![b]));
+        assert_derived(&t);
+
+        // A move is settled again, as before.
+        let mut moved = t.record(c).unwrap().clone();
+        moved.parent = d;
+        moved.sync.clocks.set(Reg::Position, Hlc { wall: 1 << 41, counter: 0, actor: 7 });
+        assert_eq!(t.apply_remote([Remote::Put(moved)]), [c]);
+        assert!(t.structure_rev() > structure);
+        assert_eq!(t.children(d), [c]);
+        assert!(t.children(b).is_empty() && t.contains(a));
+        assert_derived(&t);
+    }
 
     fn sample() -> (Tree, [NodeId; 4]) {
         let mut t = Tree::new();

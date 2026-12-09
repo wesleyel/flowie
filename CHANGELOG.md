@@ -12,7 +12,7 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Changed
 
-- **Faster sync catch-up on large outlines**: records fetched from another device are now merged and applied to the outline once per batch instead of rebuilding the outline's structure once per record, so a first sync or a large remote change no longer freezes the window.
+- **Faster sync catch-up on large outlines**: records fetched from another device are now merged and applied to the outline once per batch instead of rebuilding the outline's structure once per record, so a first sync or a large remote change no longer freezes the window. Text, note, and completion edits from another device no longer rebuild the outline's structure at all.
 
 ## [1.2.1] - 2026-12-08
 

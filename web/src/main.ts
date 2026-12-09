@@ -1,5 +1,5 @@
 import { loadBootFonts, loadDeferredFonts } from "./fonts";
-import { registerServiceWorker } from "./pwa";
+import { applyWebUpdate, registerServiceWorker } from "./pwa";
 
 interface ImageEntry {
   name: string;
@@ -20,6 +20,7 @@ interface StorageBridge {
 declare global {
   var __flowieStorage: StorageBridge;
   var __flowieFlush: (() => Promise<void>) | undefined;
+  var __flowieApplyWebUpdate: (() => Promise<void>) | undefined;
   var __flowieInspect: (() => string) | undefined;
 }
 
@@ -179,6 +180,7 @@ async function boot(): Promise<void> {
     wasm.flush_flowie_db?.();
     return storage.flush();
   };
+  globalThis.__flowieApplyWebUpdate = applyWebUpdate;
 
   wasm.start_flowie(bootFonts, loadDeferredFonts());
 }

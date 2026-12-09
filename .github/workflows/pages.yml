@@ -20,6 +20,8 @@ on:
       - 'crates/flowie-ui/**'
       - '!crates/flowie-ui/src/platform/desktop/**'
       - 'crates/flowie-services/**'
+      - 'crates/flowie-commands/**'
+      - 'crates/flowie-agent/**'
       - 'crates/flowie-editor/**'
       - 'crates/mathglyph/**'
       - 'crates/scrollmap/**'

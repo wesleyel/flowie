@@ -507,6 +507,13 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
 
 pub fn run_desktop() {
     let t0 = Instant::now();
+    agent::mcp::configure(agent::mcp::HostConfig {
+        default_db: Some(data_path()),
+        #[cfg(feature = "debug-api")]
+        spoof_exe: Some(crate::debug_api::is_shot_session),
+        #[cfg(not(feature = "debug-api"))]
+        spoof_exe: None,
+    });
     let args: Vec<String> = std::env::args().collect();
     let opts = match parse_cli_args(&args) {
         Ok(CliAction::Help) => {

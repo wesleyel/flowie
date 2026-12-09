@@ -21,18 +21,21 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | `treeloom` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): IO-free hybrid logical clocks, movable-tree CRDT topology, and field-level LWW sync engine. |
 | `flowie-ui` | The app's bottom layers (GPUI): `i18n` (`t!`, `locales/`), `platform`, `command_schema`, `image`, `ui`, `text`, `components`, `config`. A crate of its own so editing the layers above doesn't recompile it, and so it can't import them. |
 | `flowie-services` | The app's service layer (GPUI): `DocumentSession`, `FileService` and the sync runtime. Builds on `flowie-ui` and knows nothing of commands, pages or the shell. |
-| `flowie-app` | The GPUI app for desktop and browser (binary `flowie`, also `flowie mcp`), on top of `flowie-ui` and `flowie-services`. |
+| `flowie-commands` | Layer 4 (GPUI): command registry and dispatcher, `ACTIONS` metadata, keymap, macro runner, and the tutorial outline. Builds on `flowie-ui` and `flowie-services`; knows nothing of pages or the shell. |
+| `flowie-agent` | The agent interface: local IPC socket, `flowie mcp` stdio bridge and request runtime (desktop only). The host passes its default database and screenshot-session probe to `mcp::configure`. |
+| `flowie-lint` | Static source checks (i18n keys, module layering, store keys) that read files rather than run the app, so `cargo nextest run -p flowie-lint` skips building `flowie-app`. |
+| `flowie-app` | The GPUI app for desktop and browser (binary `flowie`, also `flowie mcp`), on top of the crates above. |
 | `third_party/gpui-pre-*` | Patched GPUI backends (macOS without private APIs, for the App Store; web). Keep the patches when bumping `gpui-kit`; `scripts/ci/check-gpui-patches.sh --check` diffs them against their crates.io sources. |
 
-## `flowie-ui/src`, `flowie-services/src` and `flowie-app/src`
+## `flowie-ui/src`, `flowie-services/src`, `flowie-commands/src`, `flowie-agent/src` and `flowie-app/src`
 
-`flowie-app` re-exports the other two at its root, so app code still writes `crate::ui::…` and `crate::services::…`.
+`flowie-app` re-exports the lower crates at its root, so app code still writes `crate::ui::…`, `crate::services::…`, `crate::commands::…`, `crate::tutorial::…` and `crate::agent::…`.
 
 - `shell/`: app shell, desktop and web hosts, page navigation, overlays, menu bar.
 - `pages/`: the outline page (`node_page/`), Settings, Trash, What's New.
 - `services/` *(flowie-services)*: `DocumentSession` (transactions, undo), file IO, sync runtime.
-- `commands/`: command execution primitives (`CommandRegistry`), static user action metadata (`ActionId` / `ACTIONS`), and keymap, menu, `/` slash, and palette projections.
-- `agent/`: the MCP server (<https://flowie.org/guide/mcp/>); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
+- `commands/` *(flowie-commands)*: command execution primitives (`CommandRegistry`), static user action metadata (`ActionId` / `ACTIONS`), and keymap, menu, `/` slash, and palette projections.
+- `agent/` *(flowie-agent)*: the MCP server (<https://flowie.org/guide/mcp/>); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
 - `overlays/`, `share/`: floating overlays and modals, `.flowie` import/export.
 - `debug_api/`: headless & live GPUI offscreen screenshot, keystroke simulation, and frame-pacing debug API (opt-in `debug-api` feature; omitted from default, Web, and release builds).
 - `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations. Themes, fonts and sizes are described in [UI Framework](ui-framework.md).
@@ -41,7 +44,7 @@ An edit goes through `DocumentSession` into `Workspace`, which records undo, que
 
 ### Module layering
 
-A module may import only modules in its own layer or below. Cargo enforces the `flowie-ui` and `flowie-services` layers; inside `flowie-app`, the `layering.rs` test fails when an import points up (`shell` and `agent` importing `debug_api` under `debug-api` is the one exception).
+A module may import only modules in its own layer or below. Cargo enforces the `flowie-ui`, `flowie-services`, `flowie-commands` and `flowie-agent` layers; inside `flowie-app`, the `layering.rs` test in `flowie-lint` fails when an import points up (`shell` importing `debug_api` under `debug-api` is the one exception).
 
 | Layer | Modules | Crate |
 |---|---|---|
@@ -49,7 +52,7 @@ A module may import only modules in its own layer or below. Cargo enforces the `
 | 7 | `shell` | `flowie-app` |
 | 6 | `share` | `flowie-app` |
 | 5 | `pages`, `overlays` | `flowie-app` |
-| 4 | `commands`, `agent`, `tutorial` | `flowie-app` |
+| 4 | `commands`, `agent`, `tutorial` | `flowie-commands`, `flowie-agent` |
 | 3 | `services` | `flowie-services` |
 | 2 | `components`, `config` | `flowie-ui` |
 | 1 | `ui`, `text` | `flowie-ui` |

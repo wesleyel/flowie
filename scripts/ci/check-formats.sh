@@ -37,6 +37,8 @@ STORE_WRITERS = [
     "crates/flowie-app/src",
     "crates/flowie-ui/src",
     "crates/flowie-services/src",
+    "crates/flowie-commands/src",
+    "crates/flowie-agent/src",
 ]
 # These delete the old row and insert a new one, wiping columns from a newer
 # format that this build doesn't know: additive formats need

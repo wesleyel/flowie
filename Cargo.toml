@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/flowie-core", "crates/flowie-doc", "crates/flowie-sync", "crates/flowie-editor", "crates/flowie-server", "crates/flowie-ffi", "crates/flowie-cloudkit", "crates/flowie-wasm", "crates/flowie-ui", "crates/flowie-services", "crates/flowie-app", "crates/flowie-bench-support", "crates/midrank", "crates/mathglyph", "crates/outlinemd", "crates/scrollmap", "crates/treeloom"]
+members = ["crates/flowie-core", "crates/flowie-doc", "crates/flowie-sync", "crates/flowie-editor", "crates/flowie-server", "crates/flowie-ffi", "crates/flowie-cloudkit", "crates/flowie-wasm", "crates/flowie-ui", "crates/flowie-services", "crates/flowie-agent", "crates/flowie-commands", "crates/flowie-app", "crates/flowie-lint", "crates/flowie-bench-support", "crates/midrank", "crates/mathglyph", "crates/outlinemd", "crates/scrollmap", "crates/treeloom"]
 exclude = ["third_party/gpui-pre-macos", "third_party/gpui-pre-web"]
 
 [workspace.package]

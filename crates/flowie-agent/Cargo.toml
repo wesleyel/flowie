@@ -1,0 +1,36 @@
+[package]
+name = "flowie-agent"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The agent interface (see `src/lib.rs`): the local IPC socket the running app listens on, the
+# `flowie mcp` stdio bridge, and the request runtime. Desktop only; on wasm the crate is empty.
+# It knows nothing of pages or the shell: the two facts it needs from the host (the default
+# database path, whether this is a screenshot session) arrive through `configure`.
+[lib]
+doctest = false
+
+[features]
+default = []
+# Screenshot sessions: the `FLOWIE_SHOT_SOCKET` override, the `flowie_debug_*` MCP tools, and the
+# synchronous listener the headless harness drives.
+debug-api = []
+
+[dependencies]
+flowie-ui = { path = "../flowie-ui" }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+gpui.workspace = true
+interprocess = "2.4"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

@@ -1,5 +1,5 @@
 //! The tutorial outline's tree work, shared by the desktop and the browser: its sources
-//! (`crates/flowie-app/tutorial/<locale>.md`, Markdown lists with `{{…}}` directives at the
+//! (`crates/flowie-commands/tutorial/<locale>.md`, Markdown lists with `{{…}}` directives at the
 //! end of a line) become bullets here, and a first sync asks whether the copy is untouched.
 //! Placeholders such as `{{key:…}}` are platform text, filled in by the caller first.
 //!

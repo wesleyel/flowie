@@ -175,7 +175,7 @@ impl NodePage {
                     }
                     if let Some(changed_ids) = tree.recent_records_since(memo.content_rev) {
                         let structure_changed = memo.structure_rev != structure_rev;
-                        let mut seen = NodeIdSet::with_capacity_and_hasher(changed_ids.len(), Default::default());
+                        let mut seen = NodeIdSet::default();
                         let mut scratch = flowie_core::search::SearchScratch::default();
                         let mut invariant = true;
                         for nid in changed_ids {

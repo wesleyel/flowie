@@ -79,24 +79,11 @@ impl FindIndex {
             if self.content_rev == tree.content_rev() && self.structure_rev == tree.structure_rev() {
                 return;
             }
-            if let Some(mut ids) = tree.recent_records_since(self.content_rev) {
-                match ids.len() {
-                    0 => {}
-                    1 => {
-                        if let Some(id) = ids.next() {
-                            self.sync_node(tree, id);
-                            self.incremental_syncs += 1;
-                        }
-                    }
-                    n => {
-                        let mut seen = NodeIdSet::with_capacity_and_hasher(n, Default::default());
-                        for id in ids {
-                            if seen.insert(id) {
-                                self.sync_node(tree, id);
-                                self.incremental_syncs += 1;
-                            }
-                        }
-                    }
+            if let Some(ids) = tree.recent_records_since(self.content_rev) {
+                // Each changed record comes once, at its latest change.
+                for id in ids {
+                    self.sync_node(tree, id);
+                    self.incremental_syncs += 1;
                 }
                 self.structure_rev = tree.structure_rev();
                 self.content_rev = tree.content_rev();

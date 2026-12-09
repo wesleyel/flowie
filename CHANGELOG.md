@@ -29,6 +29,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Sync saves in fewer, larger steps**: on the desktop, the bullets a sync batch brings in and what sync remembers about them are now saved together in one database transaction, instead of two transactions per bullet.
 - **Synced outlines open faster and use less memory**: what sync remembers about each bullet is now read only when sync needs it, instead of decoding it for every bullet when the outline opens and keeping the decoded copies in memory.
 - **Catching up with a sync server is faster**: while a device catches up (a first sync, or after time offline), it now downloads the next batch of changes while it merges the current one, instead of waiting for each merge to finish first.
+- **Desktop app starts sooner with a large outline**: the desktop app now reads the outline while the rest of the app starts up, instead of waiting for it before starting anything else.
 
 ### Fixed
 

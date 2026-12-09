@@ -295,7 +295,7 @@ x 同步与外部改动的增量派生（批量合并、内容类远端记录免
   x 搜索模式下外部改动与折叠走切片过滤；QuickFind 语料与 Ctrl+F 扫描移到后台执行器 @added(2026-12-09) @done(2026-12-09)
   x 行富文本缓存与 cached 视图（侧栏/头部/滚动条），AppShell 不再无条件 notify @added(2026-12-09) @done(2026-12-09)
   x 去掉 4096 行与 32 条变更上限；ListState 带尺寸提示 splice；长期以 SumTree 可见行树取代 flatten→diff @added(2026-12-09) @done(2026-12-09)
-  - Web OPFS 去抖合并导出；写线程把同步元数据并入同一事务；sync bases 懒加载与后台打开工作区 @added(2026-12-09)
+  x Web OPFS 去抖合并导出；写线程把同步元数据并入同一事务；sync bases 懒加载与后台打开工作区 @added(2026-12-09) @done(2026-12-09)
   - 新增同步基准（首次同步、千条远端批次、单条远端编辑）与 mirror/宽父/搜索中编辑场景基准 @added(2026-12-09)
   - Ctrl+F 过滤扫描移到后台执行器（基于 Send 的大纲文字快照） @later @added(2026-12-09)
     FilterRows 需要 &Tree，Tree 非 Send；需先做可在后台读取的 SearchCorpus 快照（id、父索引、深度、标志、文字 arena），按覆盖层修补而非重建

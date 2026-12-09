@@ -17,7 +17,7 @@ use wasm_bindgen::JsCast;
 use crate::commands::keymap::KeymapEngine;
 use crate::commands::{builtin::register_builtins, install_commands, CommandHost, CommandRegistry, ShellRoute};
 use crate::i18n::{self, t};
-use crate::image::is_image_path;
+use flowie_ui::image::is_image_path;
 use crate::pages::node_page::Target;
 use crate::platform::web::{self, images, opfs};
 use crate::platform::{self};

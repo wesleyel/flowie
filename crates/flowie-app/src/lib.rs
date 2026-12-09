@@ -3,7 +3,6 @@ pub mod debug_api;
 
 // The lower layers live in `flowie-ui` and `flowie-services`; re-exported so `crate::ui::…` paths keep working.
 pub use flowie_services as services;
-pub(crate) use flowie_ui::image;
 pub use flowie_ui::{command_schema, components, config, i18n, platform, text, ui};
 
 // Layer 4 lives in `flowie-commands` (commands, keymap, tutorial) and `flowie-agent` (IPC and MCP);

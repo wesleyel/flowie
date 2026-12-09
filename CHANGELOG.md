@@ -28,6 +28,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Browser version saves less often while you type**: the browser version now saves the outline once typing pauses (at least every two seconds while it continues) instead of copying the whole database after every keystroke, and a burst of saves no longer piles up copies in memory. Leaving or hiding the tab still saves at once, and an interrupted save no longer leaves an empty file.
 - **Sync saves in fewer, larger steps**: on the desktop, the bullets a sync batch brings in and what sync remembers about them are now saved together in one database transaction, instead of two transactions per bullet.
 - **Synced outlines open faster and use less memory**: what sync remembers about each bullet is now read only when sync needs it, instead of decoding it for every bullet when the outline opens and keeping the decoded copies in memory.
+- **Catching up with a sync server is faster**: while a device catches up (a first sync, or after time offline), it now downloads the next batch of changes while it merges the current one, instead of waiting for each merge to finish first.
 
 ### Fixed
 

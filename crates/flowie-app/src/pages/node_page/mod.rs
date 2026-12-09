@@ -186,6 +186,12 @@ pub struct NodePage {
     pub capsule_menu: Option<capsule::CapsuleMenu>,
     pub alias_editor: Option<capsule::AliasEditor>,
     pub expanded_backlinks: HashSet<NodeId>,
+    /// How many backlinks, and how many mirrors, the footer lists; "Show more" adds
+    /// [`footer::FOOTER_PAGE`].
+    pub(crate) footer_shown: usize,
+    /// The footer's backlinks and mirrors in outline order, for the page and outline revision
+    /// they were read at.
+    footer_refs: Option<(footer::FooterKey, std::rc::Rc<footer::FooterRefs>)>,
     pub expanded_backlink_texts: HashSet<NodeId>,
     pub(crate) inline_query_pages: HashMap<NodeId, usize>,
     pub kill_buffer: String,
@@ -320,6 +326,7 @@ impl NodePage {
                 this.capsule_menu = None;
                 this.alias_editor = None;
                 this.expanded_backlinks.clear();
+                this.footer_shown = footer::FOOTER_PAGE;
                 this.expanded_backlink_texts.clear();
                 this.inline_query_pages.clear();
                 this.block = None;
@@ -420,6 +427,8 @@ impl NodePage {
             capsule_menu: None,
             alias_editor: None,
             expanded_backlinks: HashSet::new(),
+            footer_shown: footer::FOOTER_PAGE,
+            footer_refs: None,
             expanded_backlink_texts: HashSet::new(),
             inline_query_pages: HashMap::new(),
             kill_buffer: String::new(),

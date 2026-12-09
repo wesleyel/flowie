@@ -555,6 +555,7 @@ impl NodePage {
         self.zoom = id;
         if id != from {
             self.expanded_backlinks.clear();
+            self.footer_shown = super::footer::FOOTER_PAGE;
             self.expanded_backlink_texts.clear();
             self.query.clear();
             self.search_field.update(cx, |f, cx| {

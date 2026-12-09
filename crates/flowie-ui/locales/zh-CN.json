@@ -13,6 +13,7 @@
   "outline": {
     "linked_from": "引用来源",
     "mirrored_in": "镜像位置",
+    "footer_show_more": "再显示 {count} 条",
     "show_more": "展开全部",
     "show_less": "收起",
     "reading_mode_badge": "阅读模式",

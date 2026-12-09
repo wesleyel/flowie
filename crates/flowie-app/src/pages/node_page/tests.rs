@@ -1708,6 +1708,52 @@ fn search_inline_expansion_does_not_mutate_collapsed_and_clears_on_query_clear_o
 }
 
 #[gpui::test]
+fn the_footer_lists_backlinks_a_page_at_a_time_and_reads_them_once_per_revision(cx: &mut TestAppContext) {
+    use super::footer::FOOTER_PAGE;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (target, other, linkers) = session.update(cx, |s, cx| {
+        let target = s.ws.tree.create_at(ROOT, 0, "Target");
+        let other = s.ws.tree.create_at(ROOT, 1, "Other");
+        let linkers: Vec<_> = (0..120).map(|i| s.ws.tree.create_at(other, i, &format!("link {i} to [Target](flowie:{target})"))).collect();
+        s.commit_structure(None, None, None, false, false, cx);
+        (target, other, linkers)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, target, Default::default(), cx));
+    let window = cx.add_window(|_, _| Root);
+    cx.run_until_parked();
+
+    let first = page.update(cx, |p, cx| {
+        let (links, mirrors, refs) = p.footer_listed(cx);
+        assert_eq!((links, mirrors), (FOOTER_PAGE, 0));
+        assert_eq!(refs.links, linkers, "in outline order");
+        assert!(std::rc::Rc::ptr_eq(&refs, &p.footer_listed(cx).2), "read once while the outline stays the same");
+        refs
+    });
+
+    // An edit elsewhere reads them again; Show more lists the next page and remeasures.
+    session.update(cx, |s, cx| {
+        s.ws.tree.set_text(other, "Other, edited");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    page.update(cx, |p, cx| {
+        assert!(!std::rc::Rc::ptr_eq(&first, &p.footer_listed(cx).2));
+        p.heights.edges.1 = Some(300.);
+        p.show_more_footer_refs(cx);
+        assert!(p.heights.edges.1.is_none(), "the footer's height is measured again");
+        assert_eq!(p.footer_listed(cx).0, 2 * FOOTER_PAGE);
+        p.show_more_footer_refs(cx);
+        assert_eq!(p.footer_listed(cx).0, linkers.len());
+    });
+
+    // Another page starts from the first page again.
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.open_zoom(other, false, window, cx))).unwrap();
+    window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.open_zoom(target, false, window, cx))).unwrap();
+    page.update(cx, |p, cx| assert_eq!(p.footer_listed(cx).0, FOOTER_PAGE));
+}
+
+#[gpui::test]
 fn backlink_inline_expansion_is_local_clears_on_zoom_and_invalidates_footer(cx: &mut TestAppContext) {
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (target, linker, child, other) = session.update(cx, |s, cx| {

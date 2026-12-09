@@ -13,6 +13,7 @@
   "outline": {
     "linked_from": "Linked from",
     "mirrored_in": "Mirrored in",
+    "footer_show_more": "Show {count} more",
     "show_more": "Show more",
     "show_less": "Show less",
     "reading_mode_badge": "Reading mode",

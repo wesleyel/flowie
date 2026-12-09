@@ -174,7 +174,11 @@ async function boot(): Promise<void> {
     loadBootFonts(),
   ]);
   globalThis.__flowieStorage = storage;
-  globalThis.__flowieFlush = () => storage.flush();
+  globalThis.__flowieFlush = () => {
+    // Saves wait for commits to pause; post the latest copy before waiting for the worker.
+    wasm.flush_flowie_db?.();
+    return storage.flush();
+  };
 
   wasm.start_flowie(bootFonts, loadDeferredFonts());
 }

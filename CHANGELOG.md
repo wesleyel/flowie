@@ -25,6 +25,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Long numbered lists draw faster**: each numbered bullet's number is now counted once per change instead of on every frame for every visible row, and the iPhone and iPad app no longer slows down quadratically when opening a page with a long numbered list.
 - **Bulk edits update the page in place**: pasting, indenting, moving, or deleting hundreds of bullets at once, undoing such an edit, and large imports or MCP agent batches now update only the affected rows instead of laying out the whole page again.
 - **Indexes catch up instead of starting over**: after more than a few hundred bullets change (an import, a sync batch, emptying the Trash), quick find, tag and link completion, inline queries, and row heights now update just the bullets that changed instead of rebuilding from the whole outline.
+- **Browser version saves less often while you type**: the browser version now saves the outline once typing pauses (at least every two seconds while it continues) instead of copying the whole database after every keystroke, and a burst of saves no longer piles up copies in memory. Leaving or hiding the tab still saves at once, and an interrupted save no longer leaves an empty file.
 
 ### Fixed
 

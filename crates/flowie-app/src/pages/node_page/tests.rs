@@ -4734,3 +4734,66 @@ fn a_large_page_refines_its_heights_between_frames(cx: &mut TestAppContext) {
         assert!(p.refine_task.is_none(), "the task ends with the work");
     });
 }
+
+#[gpui::test]
+fn search_results_take_edits_from_outside_the_page_and_folds_row_by_row(cx: &mut TestAppContext) {
+    use flowie_core::flatten::FilterRows;
+
+    let mut tree = Tree::new();
+    let mut notes = Vec::new();
+    for i in 0..8 {
+        let n = tree.create_at(ROOT, i, &format!("note {i}"));
+        tree.create_at(n, 0, &format!("needle under {i}"));
+        tree.create_at(n, 1, &format!("hay under {i}"));
+        notes.push(n);
+    }
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    page.update(cx, |p, cx| p.set_query("needle".into(), cx));
+    cx.run_until_parked();
+
+    let check = |cx: &mut gpui::VisualTestContext, label: &str| {
+        page.read_with(cx, |p, cx| {
+            let s = p.session.read(cx);
+            let opts = p.view_options(cx);
+            let mut scan = FilterRows::new(&s.ws.tree, p.zoom, opts.query.clone().unwrap(), opts.hide_completed)
+                .with_expansion(opts.search_expanded.clone(), opts.keep_visible);
+            scan.advance(&s.ws.tree, usize::MAX);
+            assert_eq!(p.rows, scan.finish().0, "{label}: rows differ from a fresh scan");
+        });
+    };
+    let external = |cx: &mut gpui::VisualTestContext, label: &str, change: &dyn Fn(&mut Tree)| {
+        let before = page.read_with(cx, |p, _| p.full_refreshes);
+        session.update(cx, |s, cx| {
+            change(&mut s.ws.tree);
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        cx.run_until_parked();
+        check(cx, label);
+        assert_eq!(page.read_with(cx, |p, _| p.full_refreshes), before, "{label}: matched row by row");
+    };
+    let hay = session.read_with(cx, |s, _| s.ws.tree.children(notes[3])[1]);
+    external(cx, "a text change makes a row match", &|t| t.set_text(hay, "needle now"));
+    external(cx, "a new row that doesn't match stays out", &|t| {
+        t.create_at(notes[5], 0, "plain");
+    });
+    external(cx, "a new matching row comes in", &|t| {
+        t.create_at(notes[6], 0, "another needle");
+    });
+    external(cx, "a matching row leaves", &|t| {
+        let needle = t.children(notes[1])[0];
+        t.trash(needle);
+    });
+
+    // Opening a result in place shows what is below it, then hides it again.
+    let before = page.read_with(cx, |p, _| p.full_refreshes);
+    page.update(cx, |p, cx| p.toggle_fold(notes[2], cx));
+    check(cx, "opened in the results");
+    page.update(cx, |p, cx| p.toggle_fold(notes[2], cx));
+    check(cx, "closed in the results");
+    assert_eq!(page.read_with(cx, |p, _| p.full_refreshes), before, "folds in the results match row by row");
+}

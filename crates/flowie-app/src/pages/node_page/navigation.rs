@@ -764,6 +764,13 @@ impl NodePage {
     }
 
     pub(super) fn filter_rows(&mut self, cx: &mut Context<Self>) {
+        self.filter_rows_keeping(true, cx);
+    }
+
+    /// Read search results again across idle slices on large outlines. `reset_list` starts the
+    /// list (and its heights) over, for a new query; a change under the same query keeps them
+    /// and splices the rows that differ.
+    pub(super) fn filter_rows_keeping(&mut self, reset_list: bool, cx: &mut Context<Self>) {
         self.search_task = None;
         let opts = self.view_options(cx);
         let tree = &self.session.read(cx).ws.tree;
@@ -793,12 +800,12 @@ impl NodePage {
                     self.search_task = Some(search_work::schedule(cx, move |this, cx| {
                         let tree = &this.session.read(cx).ws.tree;
                         if tree.revision() != revision || this.rows_gen != base_rows_gen {
-                            this.filter_rows(cx);
+                            this.filter_rows_keeping(reset_list, cx);
                             return true;
                         }
                         let rows = flowie_core::flatten::refine_filtered_rows(tree, &this.rows, &query, &prev_query, keep_visible);
                         this.highlight_terms = highlights.clone();
-                        this.apply_rows(rows, false, true, cx);
+                        this.apply_rows(rows, false, reset_list, cx);
                         this.last_completed_search = Some(CompletedSearch {
                             rows_gen: this.rows_gen,
                             zoom,
@@ -833,7 +840,7 @@ impl NodePage {
             self.search_task = Some(search_work::schedule(cx, move |this, cx| {
                 let tree = &this.session.read(cx).ws.tree;
                 if tree.revision() != revision {
-                    this.filter_rows(cx);
+                    this.filter_rows_keeping(reset_list, cx);
                     return true;
                 }
                 if !search_work::run_slice(|n| scan.as_mut().unwrap().advance(tree, n)) {
@@ -842,7 +849,7 @@ impl NodePage {
                 let (rows, virtuals) = scan.take().unwrap().finish();
                 this.session.update(cx, |s, _| s.ws.tree.add_virtuals(virtuals));
                 this.highlight_terms = highlights.clone();
-                this.apply_rows(rows, false, true, cx);
+                this.apply_rows(rows, false, reset_list, cx);
                 this.last_completed_search = clean_search.then(|| CompletedSearch {
                     rows_gen: this.rows_gen,
                     zoom,

@@ -778,7 +778,13 @@ impl NodePage {
     /// Update `self.rows` incrementally for local structural edits when a search filter is active,
     /// avoiding a synchronous full-outline rescan on the UI thread while keeping newly created or
     /// edited bullets visible.
-    pub(super) fn try_incremental_search_refresh(&mut self, changes: &[Change], cx: &mut App) -> bool {
+    /// `texts` are rows whose content changed (or that a fold in the results opened or
+    /// closed), matched again with what is below them. `keep_edited` keeps rows the user just
+    /// created or edited showing even when they don't match; edits from elsewhere don't.
+    pub(super) fn try_incremental_search_refresh(&mut self, changes: &[Change], texts: &[NodeId], keep_edited: bool, cx: &mut App) -> bool {
+        if changes.len() + texts.len() > 256 {
+            return false;
+        }
         let opts = self.view_options(cx);
         let Some(query) = opts.query else { return false };
         let hide_completed = opts.hide_completed;
@@ -789,10 +795,18 @@ impl NodePage {
             if self.zoom.is_virtual() || !tree.contains(self.zoom) || tree.node(self.zoom).mirror != ROOT {
                 return false;
             }
-            if changes.is_empty() || changes.iter().all(|c| matches!(c.edit, TreeEdit::Fold { .. })) {
+            if texts.is_empty() && changes.iter().all(|c| matches!(c.edit, TreeEdit::Fold { .. })) {
                 return true;
             }
             let mut affected: Vec<NodeId> = Vec::new();
+            for &id in texts {
+                if id.is_virtual() || tree.record(id).is_some_and(|n| n.mirror != ROOT) {
+                    return false;
+                }
+                if !affected.contains(&id) {
+                    affected.push(id);
+                }
+            }
             let mut created_in_tx: NodeIdSet = NodeIdSet::default();
             let mut sticky: NodeIdSet = self.search_sticky_nodes.clone();
             for c in changes {
@@ -806,7 +820,7 @@ impl NodePage {
                             return false;
                         }
                         created_in_tx.insert(c.id);
-                        if tree.contains(c.id) && tree.is_ancestor(self.zoom, c.id) {
+                        if keep_edited && tree.contains(c.id) && tree.is_ancestor(self.zoom, c.id) {
                             sticky.insert(c.id);
                         }
                         if !affected.contains(&c.id) {
@@ -825,7 +839,8 @@ impl NodePage {
                         if matches!(patch.after.field(), Field::Mirror) || tree.record(c.id).is_some_and(|n| n.mirror != ROOT) {
                             return false;
                         }
-                        if matches!(patch.after.field(), Field::Text | Field::Note | Field::Position | Field::Kind)
+                        if keep_edited
+                            && matches!(patch.after.field(), Field::Text | Field::Note | Field::Position | Field::Kind)
                             && tree.contains(c.id)
                             && tree.is_ancestor(self.zoom, c.id)
                         {
@@ -1013,6 +1028,24 @@ impl NodePage {
         self.highlight_terms = highlights;
         self.apply_rows(new_rows, true, false, cx);
         true
+    }
+
+    /// Match `ids` (rows whose content changed, or that a fold in the results opened or
+    /// closed) against the search again with what is below them, or read the results again.
+    pub(super) fn refresh_search_rows(&mut self, ids: &[NodeId], animate: bool, cx: &mut gpui::Context<Self>) {
+        if self.search_task.is_some() || !self.try_incremental_search_refresh(&[], ids, false, cx) {
+            self.refilter(animate, cx);
+        }
+    }
+
+    /// Read the page again: search results across idle slices on a large outline, keeping
+    /// the list where it is, instead of one synchronous scan.
+    pub(super) fn refilter(&mut self, animate: bool, cx: &mut gpui::Context<Self>) {
+        if !self.query.is_empty() && self.session.read(cx).ws.tree.len() >= crate::search_work::LARGE_OUTLINE {
+            self.filter_rows_keeping(false, cx);
+        } else {
+            self.refresh(animate, cx);
+        }
     }
 
     /// Incrementally splice `self.rows` and `self.display` for local structural or fold edits in

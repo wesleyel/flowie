@@ -299,7 +299,7 @@ impl NodePage {
                 for qid in query_sources {
                     this.heights.invalidate_row(qid);
                 }
-                this.refresh(true, cx);
+                this.refilter(true, cx);
                 cx.notify();
             }
             SessionEvent::WorkspaceReset => {
@@ -606,7 +606,7 @@ impl NodePage {
         });
         if !self.query.is_empty() {
             if let Some(changes) = local_changes {
-                if !self.try_incremental_search_refresh(&changes, cx) {
+                if !self.try_incremental_search_refresh(&changes, &[], true, cx) {
                     self.refresh(true, cx);
                 }
             } else if self.search_task.is_some() {
@@ -778,8 +778,14 @@ impl NodePage {
             }
             self.heights.sync_revision(rev, content_rev);
             cx.emit(PageEvent::StateInvalidated);
+        } else if !self.query.is_empty() && !outcome.structure_changed && !focus_needs_refresh && self.zoom == old_zoom {
+            // In search results a text change can make a row match or stop matching.
+            for &id in &outcome.changed_ids {
+                self.heights.invalidate_row(id);
+            }
+            self.refresh_search_rows(&outcome.changed_ids, animate, cx);
         } else if focus_needs_refresh || !self.splice_external(outcome, animate, cx) {
-            self.refresh(animate, cx);
+            self.refilter(animate, cx);
         }
         if follow_focus.is_some() {
             self.follow_edit();
@@ -791,10 +797,12 @@ impl NodePage {
     /// Splice in rows another page, the agent, an import or another device changed, from the
     /// changes the outcome lists, rather than read the whole page again. Returns whether it did.
     fn splice_external(&mut self, outcome: &flowie_doc::Outcome, animate: bool, cx: &mut Context<Self>) -> bool {
-        // In search results a row's match can change with its text too, which only reading
-        // the results again sees; local edits splice there because they keep their new rows.
-        let Some(changes) = outcome.changes.as_deref().filter(|_| self.query.is_empty()) else { return false };
-        let spliced = self.try_incremental_outline_refresh(changes, animate, cx);
+        let Some(changes) = outcome.changes.as_deref() else { return false };
+        let spliced = if self.query.is_empty() {
+            self.try_incremental_outline_refresh(changes, animate, cx)
+        } else {
+            self.search_task.is_none() && self.try_incremental_search_refresh(changes, &outcome.changed_ids, false, cx)
+        };
         if spliced {
             for &id in &outcome.changed_ids {
                 self.heights.invalidate_row(id);
@@ -859,7 +867,11 @@ impl NodePage {
             }
             self.heights.sync_revision(rev, content_rev);
         } else if !self.query.is_empty() {
-            self.filter_rows(cx);
+            let spliced = self.search_task.is_none()
+                && applied_changes.is_some_and(|changes| self.try_incremental_search_refresh(changes, &outcome.changed_ids, true, cx));
+            if !spliced {
+                self.filter_rows_keeping(false, cx);
+            }
         } else if let Some(changes) = applied_changes {
             if !self.try_incremental_outline_refresh(changes, true, cx) {
                 self.refresh(true, cx);

@@ -60,8 +60,10 @@ bench-wiki zh='target/bench-data/public-wiki/wiki-zh.md' en='target/bench-data/p
     python3 scripts/bench/wikipedia.py "{{zh}}" "{{en}}" {{args}}
 
 # Run the full release benchmark suite and record a versioned snapshot in docs/dev/benchmarks.json.
+# Arguments pass through quoted, so `--summary-en "…"` may hold spaces.
+[positional-arguments]
 bench-record version='' *args:
-    python3 scripts/bench/record.py {{ if version == "" { "" } else { "--version " + version } }} {{args}}
+    v="$1"; shift; python3 scripts/bench/record.py ${v:+--version "$v"} "$@"
 
 setup-wiki:
     sh scripts/setup-wiki.sh

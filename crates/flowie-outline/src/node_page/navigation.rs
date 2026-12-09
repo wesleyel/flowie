@@ -3,13 +3,13 @@
 use flowie_core::{NodeId, Query, ViewOptions, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Pixels, Window};
 
-use crate::components::IconButton;
-use crate::i18n::t;
-use crate::pages::PageEvent;
-use crate::platform::Instant;
+use flowie_ui::components::IconButton;
+use flowie_ui::i18n::t;
+use crate::PageEvent;
+use flowie_ui::platform::Instant;
 use crate::search_work;
-use crate::ui::anim::{self, Tween};
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::ui::anim::{self, Tween};
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::{Edit, NodePage, Target, HEAD};
 
@@ -241,7 +241,7 @@ impl NodePage {
             if self.ephemeral {
                 self.open_zoom(id, true, window, cx);
             } else {
-                cx.emit(PageEvent::Navigate(crate::pages::PageRoute::Node(id)));
+                cx.emit(PageEvent::Navigate(crate::PageRoute::Node(id)));
             }
         } else {
             self.open_zoom(id, true, window, cx);
@@ -919,10 +919,10 @@ impl NodePage {
         if q.is_empty() {
             return;
         }
-        let shortcut = crate::commands::keymap::keys_for("jump", self.config.read(cx).config())
+        let shortcut = flowie_commands::keymap::keys_for("jump", self.config.read(cx).config())
             .into_iter()
             .next()
-            .map(|k| crate::platform::key_text(&k))
+            .map(|k| flowie_ui::platform::key_text(&k))
             .unwrap_or_default();
         self.session.update(cx, |s, cx| s.toggle_saved_search(&q, &shortcut, cx));
         cx.notify();
@@ -978,7 +978,7 @@ impl NodePage {
     fn current_search_openness(&self) -> f32 {
         let to = if self.search_open { 1. } else { 0. };
         match self.search_tween {
-            Some((t, from)) => from + (to - from) * crate::ui::anim::ease_in_out(t.t()),
+            Some((t, from)) => from + (to - from) * flowie_ui::ui::anim::ease_in_out(t.t()),
             None => to,
         }
     }

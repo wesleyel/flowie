@@ -9,12 +9,12 @@ use gpui::{
     SharedString, Transformation, Window,
 };
 
-use crate::components::Checkbox;
-use crate::i18n::t;
-use crate::pages::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, PageEvent, INDENT, PAD_X};
-use crate::ui::anim::{ease_in_out, ease_out, Channel};
-use crate::ui::icons::{icon, SM};
-use crate::ui::theme::{ActiveTheme, Theme};
+use flowie_ui::components::Checkbox;
+use flowie_ui::i18n::t;
+use crate::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, PageEvent, INDENT, PAD_X};
+use flowie_ui::ui::anim::{ease_in_out, ease_out, Channel};
+use flowie_ui::ui::icons::{icon, SM};
+use flowie_ui::ui::theme::{ActiveTheme, Theme};
 
 use super::popover::PopoverKind;
 use super::{BlockSel, NodePage, Target, HEAD};
@@ -893,12 +893,12 @@ impl NodePage {
             .when(searching && !has_kids, |d| d.opacity(0.))
             .child(if searching {
                 svg()
-                    .path(crate::ui::icons::path(if is_expanded_in_search { "chevron-down" } else { "chevron-right" }))
+                    .path(flowie_ui::ui::icons::path(if is_expanded_in_search { "chevron-down" } else { "chevron-right" }))
                     .size(px(10.))
                     .text_color(theme.colors.muted)
             } else {
                 svg()
-                    .path(crate::ui::icons::path("chevron-right"))
+                    .path(flowie_ui::ui::icons::path("chevron-right"))
                     .size(px(10.))
                     .text_color(theme.colors.muted)
                     .with_transformation(Transformation::rotate(radians(angle.to_radians())))
@@ -988,7 +988,7 @@ impl NodePage {
                         return;
                     }
                     let images: Vec<std::path::PathBuf> =
-                        paths.paths().iter().filter(|p| crate::image::is_image_path(p)).cloned().collect();
+                        paths.paths().iter().filter(|p| flowie_ui::image::is_image_path(p)).cloned().collect();
                     let (parent, index) = {
                         let s = this.session.read(cx);
                         (s.ws.tree.parent(id), s.ws.tree.index_in_parent(id) + 1)

@@ -3,13 +3,13 @@
 
 use std::time::Duration;
 
-use crate::platform::Instant;
+use flowie_ui::platform::Instant;
 use gpui::{Context, Task};
 
-pub(crate) const LARGE_OUTLINE: usize = 4096;
+pub const LARGE_OUTLINE: usize = 4096;
 
 /// Share the foreground executor with typing, composition and paint between batches.
-pub(crate) fn schedule<T: 'static>(cx: &Context<T>, mut step: impl FnMut(&mut T, &mut Context<T>) -> bool + 'static) -> Task<()> {
+pub fn schedule<T: 'static>(cx: &Context<T>, mut step: impl FnMut(&mut T, &mut Context<T>) -> bool + 'static) -> Task<()> {
     let this = cx.weak_entity();
     let mut app = cx.to_async();
     cx.foreground_executor().spawn_when_idle(Some(Duration::from_millis(16)), async move {
@@ -30,7 +30,7 @@ pub(crate) fn schedule<T: 'static>(cx: &Context<T>, mut step: impl FnMut(&mut T,
 }
 
 #[cfg(test)]
-pub(crate) fn large_test_tree() -> flowie_core::Tree {
+pub fn large_test_tree() -> flowie_core::Tree {
     use flowie_core::{Node, NodeId, Tree, ROOT};
     Tree::from_nodes((1..=LARGE_OUTLINE).map(|index| {
         let mut n = Node::new(NodeId(index as u128), ROOT, format!("{index:04}"));
@@ -39,7 +39,7 @@ pub(crate) fn large_test_tree() -> flowie_core::Tree {
     }))
 }
 
-pub(crate) fn run_slice(mut advance: impl FnMut(usize) -> bool) -> bool {
+pub fn run_slice(mut advance: impl FnMut(usize) -> bool) -> bool {
     let start = Instant::now();
     loop {
         if advance(512) {

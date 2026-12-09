@@ -8,17 +8,17 @@ use flowie_core::{search::today, template::TemplateVars, NodeId, TemplateEntry, 
 use flowie_doc::find::QuickFind;
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Task, Window};
 
-use crate::command_schema::BindingTarget;
-use crate::commands::actions::{ActionId, SLASH_ACTIONS};
-use crate::commands::builtin::color_target;
-use crate::commands::{icons, keymap, OverlayRequest, PaletteRequest};
-use crate::components::list::detail_color;
-use crate::components::menu::place;
-use crate::components::{ListRow, Popover, ScrollArea, ShortcutCaps, VisualIcon, VisualIconSlot};
-use crate::i18n::t;
-use crate::pages::PageEvent;
-use crate::ui::icons::MD;
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::command_schema::BindingTarget;
+use flowie_commands::actions::{ActionId, SLASH_ACTIONS};
+use flowie_commands::builtin::color_target;
+use flowie_commands::{icons, keymap, OverlayRequest, PaletteRequest};
+use flowie_ui::components::list::detail_color;
+use flowie_ui::components::menu::place;
+use flowie_ui::components::{ListRow, Popover, ScrollArea, ShortcutCaps, VisualIcon, VisualIconSlot};
+use flowie_ui::i18n::t;
+use crate::PageEvent;
+use flowie_ui::ui::icons::MD;
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::{NodePage, Target};
 
@@ -92,7 +92,7 @@ fn allowed_in_compact_capture(act: ActionId) -> bool {
 }
 
 fn build_link_entries(
-    s: &crate::services::session::DocumentSession,
+    s: &flowie_services::session::DocumentSession,
     exclude_node: Option<NodeId>,
     q_raw: &str,
     hits: Vec<NodeId>,
@@ -153,7 +153,7 @@ fn slash_match_rank(label_lower: &str, id: &str, aliases: &str, q: &str) -> Opti
     }
 }
 
-fn slash_entry_shortcut(exec: &InlineExec, cfg: &crate::config::AppConfig) -> Option<String> {
+fn slash_entry_shortcut(exec: &InlineExec, cfg: &flowie_ui::config::AppConfig) -> Option<String> {
     match exec {
         InlineExec::Dispatch(bt) => {
             if bt.simple_command_id() == Some("nav.today") {
@@ -168,7 +168,7 @@ fn slash_entry_shortcut(exec: &InlineExec, cfg: &crate::config::AppConfig) -> Op
 }
 
 fn local_template_vars() -> TemplateVars {
-    crate::services::session::local_template_vars()
+    flowie_services::session::local_template_vars()
 }
 
 impl NodePage {
@@ -904,7 +904,7 @@ impl NodePage {
                         }
                         "format.block_kind" => {
                             if let Some(kind) =
-                                args.get("kind").and_then(|v| v.as_str()).and_then(crate::commands::builtin::parse_block_kind)
+                                args.get("kind").and_then(|v| v.as_str()).and_then(flowie_commands::builtin::parse_block_kind)
                             {
                                 let start = self.session.update(cx, |s, _| {
                                     let src = s.ws.tree.source(i.node);
@@ -940,7 +940,7 @@ impl NodePage {
                         }
                         "nav.whats_new" => {
                             self.replace_edit_text_sealed(replace_range, "", None, false, cx);
-                            cx.emit(PageEvent::Navigate(crate::pages::PageRoute::WhatsNew));
+                            cx.emit(PageEvent::Navigate(crate::PageRoute::WhatsNew));
                         }
                         "file.insert_image" => {
                             self.replace_edit_text_sealed(replace_range, "", None, false, cx);
@@ -1111,14 +1111,14 @@ mod tests {
     #[test]
     fn slash_menu_resolves_bound_and_user_overridden_shortcuts() {
         use super::{slash_entry_shortcut, InlineExec};
-        use crate::commands::builtin::{kind_target, wrap_target};
-        use crate::config::AppConfig;
+        use flowie_commands::builtin::{kind_target, wrap_target};
+        use flowie_ui::config::AppConfig;
         use flowie_core::BlockKind;
 
         let mut cfg = AppConfig::default();
         assert!(slash_entry_shortcut(&InlineExec::Dispatch(wrap_target("**", "**")), &cfg).is_some());
         assert!(slash_entry_shortcut(&InlineExec::Dispatch(wrap_target("$", "$")), &cfg).is_some());
-        assert!(slash_entry_shortcut(&InlineExec::Dispatch(crate::command_schema::BindingTarget::simple("nav.today")), &cfg).is_none());
+        assert!(slash_entry_shortcut(&InlineExec::Dispatch(flowie_ui::command_schema::BindingTarget::simple("nav.today")), &cfg).is_none());
         assert!(slash_entry_shortcut(&InlineExec::Dispatch(kind_target(BlockKind::H1)), &cfg).is_none());
 
         cfg.set_shortcut_override("kind-h1", vec!["alt-1".into()]);

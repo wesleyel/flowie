@@ -24,9 +24,7 @@ const CLIPBOARD: &[ActionId] = &[ActionId::Cut, ActionId::Copy, ActionId::CopyPl
 const STYLES: &[ActionId] =
     &[ActionId::Bold, ActionId::Italic, ActionId::Strikethrough, ActionId::Highlight, ActionId::InlineCode, ActionId::Math, ActionId::Link];
 
-pub(crate) struct FormatMenuAllowsFormatting(pub bool);
-
-impl gpui::Global for FormatMenuAllowsFormatting {}
+pub(crate) use flowie_outline::FormatMenuAllowsFormatting;
 
 pub struct FormatMenu {
     config: Entity<ConfigStore>,
@@ -114,5 +112,37 @@ impl Render for FormatMenu {
         }
 
         place(self.at, c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{point, px, TestAppContext};
+
+    use super::*;
+    use crate::config::AppConfig;
+
+    struct Root;
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::Empty
+        }
+    }
+
+    /// The menu consumes `FormatMenuAllowsFormatting(false)` and resets the one-shot flag.
+    #[gpui::test]
+    fn menu_consumes_the_one_shot_allow_formatting_hint(cx: &mut TestAppContext) {
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let window = cx.add_window(|_, _| Root);
+        window
+            .update(cx, |_, window, cx| {
+                cx.set_global(FormatMenuAllowsFormatting(false));
+                let code_menu = cx.new(|cx| FormatMenu::new(config.clone(), point(px(0.), px(0.)), true, window, cx));
+                assert!(!code_menu.read(cx).allow_formatting);
+                let default_menu = cx.new(|cx| FormatMenu::new(config.clone(), point(px(0.), px(0.)), true, window, cx));
+                assert!(default_menu.read(cx).allow_formatting);
+            })
+            .unwrap();
     }
 }

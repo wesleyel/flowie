@@ -8,9 +8,9 @@ use flowie_core::tree::{now_millis, Change, Edit as TreeEdit, Field, Tree, Value
 use flowie_core::{merge_leaving, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Row, SearchRole, ROOT};
 use gpui::{px, App};
 
-use crate::pages::{row_metrics_with, INDENT, PAD_X};
-use crate::ui::anim::{self, Channel};
-use crate::ui::theme::ActiveTheme;
+use crate::{row_metrics_with, INDENT, PAD_X};
+use flowie_ui::ui::anim::{self, Channel};
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::{NodePage, HEAD};
 
@@ -1654,7 +1654,7 @@ impl NodePage {
             let per_line = (text_w / (font_size * 0.5)).max(20.);
             let lines = (src.text.chars().count() as f32 / per_line).ceil().max(1.);
             let note = if src.note.is_empty() { 0.0 } else { note_line_h };
-            let image = self.row_image(d.row.id, cx).map_or(0.0, |(_, info)| crate::image::image_box(info).1 + 6.0);
+            let image = self.row_image(d.row.id, cx).map_or(0.0, |(_, info)| flowie_ui::image::image_box(info).1 + 6.0);
             total += line_h * lines + top_pad + bottom_pad + note + image;
             count += 1;
         }
@@ -1797,7 +1797,7 @@ impl NodePage {
     /// rows lands short of it; the height map knows every row, but only after the next frame
     /// has synced it with the rows. So the reveal is retried by the map for a few frames.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    pub(crate) fn reveal_followed(&mut self, id: NodeId) {
+    pub fn reveal_followed(&mut self, id: NodeId) {
         self.follow_edit = 0;
         self.heights.note_scroll();
         self.reveal(id);

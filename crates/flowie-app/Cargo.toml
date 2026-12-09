@@ -39,6 +39,7 @@ gpui.workspace = true
 flowie-ui = { path = "../flowie-ui" }
 flowie-services = { path = "../flowie-services" }
 flowie-commands = { path = "../flowie-commands" }
+flowie-outline = { path = "../flowie-outline" }
 gpui_platform.workspace = true
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 flowie-doc = { path = "../flowie-doc", default-features = false }

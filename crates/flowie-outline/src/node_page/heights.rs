@@ -11,11 +11,11 @@ use flowie_editor::heights::RowKey;
 use gpui::{px, App, Context, ListOffset, ListState, Pixels, Window};
 use scrollmap::{wrap_lines, HeightMap};
 
-use crate::config::LineSpacing;
-use crate::pages::{row_metrics_with, INDENT, PAD_X};
-use crate::platform::Instant;
-use crate::ui::anim::Channel;
-use crate::ui::theme::{ActiveTheme, ContentMetrics, Fonts};
+use flowie_ui::config::LineSpacing;
+use crate::{row_metrics_with, INDENT, PAD_X};
+use flowie_ui::platform::Instant;
+use flowie_ui::ui::anim::Channel;
+use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Fonts};
 
 use super::{NodePage, HEAD};
 
@@ -253,7 +253,7 @@ impl Heights {
         true
     }
 
-    pub fn scroll_model(&self, list: &ListState, title_settle_suppressed: Rc<Cell<bool>>) -> Rc<dyn crate::ui::scrollbar::ScrollModel> {
+    pub fn scroll_model(&self, list: &ListState, title_settle_suppressed: Rc<Cell<bool>>) -> Rc<dyn flowie_ui::ui::scrollbar::ScrollModel> {
         Rc::new(MappedScroll {
             list: list.clone(),
             map: self.map.clone(),
@@ -282,7 +282,7 @@ impl Heights {
             let plain = markup::plain_text_cow(raw);
             return self.count_lines(&plain, width, size, bold, family, window) as f32 * line_h;
         }
-        let mfs = size * crate::text::rich::MATH_SCALE;
+        let mfs = size * flowie_ui::text::rich::MATH_SCALE;
         let mut buf = String::new();
         let mut total = 0.0_f32;
         let mut any_block = false;
@@ -293,7 +293,7 @@ impl Heights {
                 markup::Kind::Math { source, display: true } => {
                     let src = &raw[source];
                     if !src.trim().is_empty() {
-                        if let Ok(laid) = crate::text::rich::layout_math(src, true) {
+                        if let Ok(laid) = flowie_ui::text::rich::layout_math(src, true) {
                             let s = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
                             if !s.is_empty() {
                                 let seg = s.strip_suffix('\n').unwrap_or(s);
@@ -388,7 +388,7 @@ struct MappedScroll {
     title_settle_suppressed: Rc<Cell<bool>>,
 }
 
-impl crate::ui::scrollbar::ScrollModel for MappedScroll {
+impl flowie_ui::ui::scrollbar::ScrollModel for MappedScroll {
     fn top(&self) -> f64 {
         scroll_px(&self.map.borrow(), &self.list)
     }
@@ -542,7 +542,7 @@ impl NodePage {
         fallback: f64,
         column: f32,
         spacing: LineSpacing,
-        theme: &crate::ui::theme::Theme,
+        theme: &flowie_ui::ui::theme::Theme,
         cx: &App,
     ) -> f64 {
         if d.leaving {
@@ -659,7 +659,7 @@ impl NodePage {
         depth: u16,
         column: f32,
         spacing: LineSpacing,
-        theme: &crate::ui::theme::Theme,
+        theme: &flowie_ui::ui::theme::Theme,
         cx: &App,
     ) -> f64 {
         let s = self.session.read(cx);
@@ -900,7 +900,7 @@ impl NodePage {
             }
         });
         let max_width = self.config.read(cx).config().content_width.max_px();
-        let mut el = crate::pages::in_content_column(max_width, self.render_row(ix, window, cx));
+        let mut el = crate::in_content_column(max_width, self.render_row(ix, window, cx));
         let h = f64::from(f32::from(
             el.layout_as_root(gpui::size(gpui::AvailableSpace::Definite(px(list_w)), gpui::AvailableSpace::MinContent), window, cx).height,
         ));
@@ -1242,8 +1242,8 @@ mod tests {
     /// mirrored row must all retain the association between a display occurrence and its height.
     #[gpui::test]
     fn provisional_heights_settle_and_follow_the_display_splice(cx: &mut gpui::TestAppContext) {
-        use crate::config::{AppConfig, ConfigStore};
-        use crate::services::session::DocumentSession;
+        use flowie_ui::config::{AppConfig, ConfigStore};
+        use flowie_services::session::DocumentSession;
         use flowie_doc::Workspace;
         use gpui::AppContext as _;
 

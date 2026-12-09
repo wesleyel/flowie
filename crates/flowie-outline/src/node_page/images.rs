@@ -6,15 +6,15 @@ use flowie_core::images::{self, BlobInfo};
 use flowie_core::{BlockKind, Caret, Item, NodeId};
 use gpui::{div, img, prelude::*, px, AnyElement, App, Context, ImageSource, MouseButton, ObjectFit, StyledImage, Window};
 
-use crate::i18n::t;
-use crate::image::{image_box, image_slot_for, insert_image_nodes, is_image_path};
-use crate::pages::PageEvent;
-use crate::platform::{self, OpenSpec, PickedFile};
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::i18n::t;
+use flowie_ui::image::{image_box, image_slot_for, insert_image_nodes, is_image_path};
+use crate::PageEvent;
+use flowie_ui::platform::{self, OpenSpec, PickedFile};
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::{BlockSel, Edit, NodePage, Target};
 
-pub(crate) struct PreviewTargetNode(pub Option<NodeId>);
+pub struct PreviewTargetNode(pub Option<NodeId>);
 
 impl gpui::Global for PreviewTargetNode {}
 
@@ -192,7 +192,7 @@ impl NodePage {
             (src, Self::scaled_image_frame(info, col_w, depth), n.image.clone(), src_id)
         };
         let theme = cx.theme();
-        let inner_radius = crate::ui::theme::Radii::inner(theme.radius.md);
+        let inner_radius = flowie_ui::ui::theme::Radii::inner(theme.radius.md);
         let missing = t!("image.missing");
         Some(
             div()

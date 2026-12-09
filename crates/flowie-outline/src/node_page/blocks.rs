@@ -3,7 +3,7 @@
 use flowie_core::{markup, BlockKind, NodeId, NodeIdSet};
 use gpui::{Context, Window};
 
-use crate::ui::anim::{self, Channel};
+use flowie_ui::ui::anim::{self, Channel};
 
 use super::{BlockSel, Edit, NodePage, Target};
 

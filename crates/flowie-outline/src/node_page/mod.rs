@@ -30,16 +30,16 @@ use gpui::{
     KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, Window,
 };
 
-use crate::command_schema::{CommandArgs, CommandId};
-use crate::commands::builtin::parse_block_kind;
-use crate::commands::CommandState;
-use crate::components::{TextField, TextFieldEvent};
-use crate::config::{ConfigEvent, ConfigStore};
-use crate::i18n::t;
-use crate::pages::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
-use crate::services::session::{DocumentSession, SessionEvent};
-use crate::ui::anim::{Anims, Tween};
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::command_schema::{CommandArgs, CommandId};
+use flowie_commands::builtin::parse_block_kind;
+use flowie_commands::CommandState;
+use flowie_ui::components::{TextField, TextFieldEvent};
+use flowie_ui::config::{ConfigEvent, ConfigStore};
+use flowie_ui::i18n::t;
+use crate::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
+use flowie_services::session::{DocumentSession, SessionEvent};
+use flowie_ui::ui::anim::{Anims, Tween};
+use flowie_ui::ui::theme::ActiveTheme;
 
 use flowie_editor::reconcile::{self, EditSpan};
 pub use flowie_editor::{BlockSel, Target};
@@ -93,9 +93,9 @@ pub struct Edit {
     pub sel: Range<usize>,
     pub reversed: bool,
     pub marked: Option<Range<usize>>,
-    pub layout: Option<crate::text::editor::EditLayout>,
+    pub layout: Option<flowie_ui::text::editor::EditLayout>,
     pub bounds: Option<Bounds<Pixels>>,
-    pub cached_map: Option<(u64, Range<usize>, bool, crate::text::rich::EditMap)>,
+    pub cached_map: Option<(u64, Range<usize>, bool, flowie_ui::text::rich::EditMap)>,
     pub selecting_with_mouse: bool,
     pub mouse_anchor: Option<usize>,
     pub selected_atom_on_press: Option<Range<usize>>,
@@ -154,7 +154,7 @@ pub struct NodePage {
     pub rows: Vec<Row>,
     pub display: Vec<DisplayRow>,
     /// Sorted display indices of rows animating out. The other display rows correspond 1:1 to `rows`.
-    pub(crate) leaving_indices: Vec<usize>,
+    pub leaving_indices: Vec<usize>,
     /// Projected rows inside mirrors may share a source with an edited row.
     virtual_rows: Vec<NodeId>,
     /// How many times the page read all its rows again (tests tell splices from refreshes).
@@ -204,7 +204,7 @@ pub struct NodePage {
     pub follow_edit: u8,
     /// A row to bring into view over the next frames, and how many frames are left: see
     /// [`NodePage::reveal_followed`].
-    pub(crate) follow_row: Option<(NodeId, u8)>,
+    pub follow_row: Option<(NodeId, u8)>,
     /// Request the edited line once it has been laid out after text input.
     reveal_input_caret: bool,
     pub reading_mode: bool,
@@ -243,7 +243,7 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        let find_shortcut = crate::commands::keymap::keys_for("find", config.read(cx).config()).into_iter().next().unwrap_or_default();
+        let find_shortcut = flowie_commands::keymap::keys_for("find", config.read(cx).config()).into_iter().next().unwrap_or_default();
         let search_field = {
             let submit_focus = focus.clone();
             let escape_focus = focus.clone();
@@ -769,7 +769,7 @@ impl NodePage {
                 (target, off)
             };
             self.set_edit_only(Some(Edit::new(target, off)), cx);
-            self.anims.start(focus.node, crate::ui::anim::Channel::Flash, crate::ui::anim::FLASH);
+            self.anims.start(focus.node, flowie_ui::ui::anim::Channel::Flash, flowie_ui::ui::anim::FLASH);
         }
         let hide_completed = self.session.read(cx).hide_completed;
         let focus_needs_refresh = follow_focus.is_some_and(|focus| focus.node != self.zoom && self.row_index(focus.node).is_none());
@@ -1081,7 +1081,7 @@ impl Page for NodePage {
         PageViewState {
             scroll_y: self.scroll_px(cx),
             anchor: Some(self.scroll_anchor()),
-            edit: self.edit.as_ref().map(|e| crate::pages::SavedEdit { target: e.target, selection: e.sel.clone(), reversed: e.reversed }),
+            edit: self.edit.as_ref().map(|e| crate::SavedEdit { target: e.target, selection: e.sel.clone(), reversed: e.reversed }),
             zoom_origin: self.zoom_origin.clone(),
             ..Default::default()
         }
@@ -1480,7 +1480,7 @@ impl Render for NodePage {
                 if this.reading_mode {
                     return;
                 }
-                let images: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| crate::image::is_image_path(p)).cloned().collect();
+                let images: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| flowie_ui::image::is_image_path(p)).cloned().collect();
                 if !images.is_empty() {
                     this.insert_image_files(&images, None, cx);
                 }
@@ -1496,7 +1496,7 @@ impl Render for NodePage {
             .child(wheel_catcher)
             .child(list_body)
             .children(input)
-            .child(crate::ui::scrollbar::scrollbar(
+            .child(flowie_ui::ui::scrollbar::scrollbar(
                 "outline-bar",
                 self.heights.scroll_model(&self.list, self.title_settle_suppressed.clone()),
                 theme,

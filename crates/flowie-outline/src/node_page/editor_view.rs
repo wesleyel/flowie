@@ -10,13 +10,13 @@ use gpui::{
 };
 use mathglyph::math;
 
-use crate::i18n::t;
-use crate::pages::{note_metrics, row_metrics_with, PageEvent};
-use crate::platform;
-use crate::text::editor::{caret_index_for_position, paint_selection, EditLayout, PilledText};
-use crate::text::rich::{self, Click, EditMap, Piece, PillSpan, Style, MATH_SCALE};
-use crate::text::segmented::SegmentedText;
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::i18n::t;
+use crate::{note_metrics, row_metrics_with, PageEvent};
+use flowie_ui::platform;
+use flowie_ui::text::editor::{caret_index_for_position, paint_selection, EditLayout, PilledText};
+use flowie_ui::text::rich::{self, Click, EditMap, Piece, PillSpan, Style, MATH_SCALE};
+use flowie_ui::text::segmented::SegmentedText;
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::popover::PopoverKind;
 use super::{NodePage, Target};
@@ -435,8 +435,8 @@ impl NodePage {
                             .on_mouse_down(MouseButton::Left, click_math)
                             .child(div().flex().items_center().gap(px(6.)).child(el).children(warn_badge));
                         let row = match math_align {
-                            crate::config::MathAlign::Center => row.justify_center(),
-                            crate::config::MathAlign::Left => row.justify_start(),
+                            flowie_ui::config::MathAlign::Center => row.justify_center(),
+                            flowie_ui::config::MathAlign::Left => row.justify_start(),
                         };
                         children.push(row.into_any_element());
                     } else {
@@ -678,7 +678,7 @@ impl NodePage {
                             this.open_bullet_menu(id, ev.position, cx);
                         } else {
                             let allow_formatting = this.edit_allows_inline_formatting(cx);
-                            cx.set_global(crate::overlays::format_menu::FormatMenuAllowsFormatting(allow_formatting));
+                            cx.set_global(crate::FormatMenuAllowsFormatting(allow_formatting));
                             cx.emit(PageEvent::OpenFormatMenu { anchor: ev.position, node: id, sel });
                         }
                     }
@@ -830,7 +830,7 @@ impl NodePage {
         font_size: Pixels,
         line_height: Pixels,
         text_color: Hsla,
-        math_align: crate::config::MathAlign,
+        math_align: flowie_ui::config::MathAlign,
         caret_color: Hsla,
         sel_color: Hsla,
         focused: bool,

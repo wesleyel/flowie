@@ -2,7 +2,7 @@
 //! a module may import only modules on its own layer or below, so each can later move
 //! into a crate of its own. The bottom layers already are: `flowie-ui` (`i18n`, `platform`,
 //! `command_schema`, `image`, `ui`, `text`, `components`, `config`), `flowie-services`
-//! (`services`), and `flowie-commands` / `flowie-agent` (`commands`, `tutorial`, `agent`),
+//! (`services`), and `flowie-commands` / `flowie-agent` (`commands`, `tutorial`, `agent`), `flowie-outline` (`node_page`),
 //! whose crate boundaries keep them from importing anything above them. This scans the layers
 //! that remain in `flowie-app`, textually, skipping comments and test code.
 

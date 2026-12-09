@@ -5,7 +5,7 @@ use std::ops::RangeInclusive;
 use flowie_core::{BlockKind, NodeId, NodeIdSet, Tree, ROOT};
 use gpui::{App, Context, Window};
 
-use crate::text::rich::EditMap;
+use flowie_ui::text::rich::EditMap;
 
 use super::{BlockSel, NodePage, Target};
 
@@ -524,7 +524,7 @@ impl NodePage {
 
     /// The bullets a command acts on: the selected subtree roots, else the edited bullet.
     /// Cached per state, since menus ask once per item on every sync.
-    pub(crate) fn targets(&self, cx: &App) -> Vec<NodeId> {
+    pub fn targets(&self, cx: &App) -> Vec<NodeId> {
         self.targets_memo(&self.session.read(cx).ws.tree).ids.to_vec()
     }
 

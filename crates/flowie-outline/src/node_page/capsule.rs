@@ -9,15 +9,15 @@ use gpui::{
     MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, Subscription, Window,
 };
 
-use crate::commands::{icons, keymap, ActionId};
-use crate::components::menu::{max_menu_height, place, MenuCard, MenuItem, MenuSeparator};
-use crate::components::{Button, Popover, TextField, TextFieldEvent, VisualIcon};
-use crate::i18n::t;
-use crate::pages::PageEvent;
-use crate::platform;
-use crate::services::session::DocumentSession;
-use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{ActiveTheme, ControlSize};
+use flowie_commands::{icons, keymap, ActionId};
+use flowie_ui::components::menu::{max_menu_height, place, MenuCard, MenuItem, MenuSeparator};
+use flowie_ui::components::{Button, Popover, TextField, TextFieldEvent, VisualIcon};
+use flowie_ui::i18n::t;
+use crate::PageEvent;
+use flowie_ui::platform;
+use flowie_services::session::DocumentSession;
+use flowie_ui::ui::styled::{h_flex, v_flex};
+use flowie_ui::ui::theme::{ActiveTheme, ControlSize};
 
 use super::editor_view::is_standalone_iso_date;
 use super::{NodePage, Target};

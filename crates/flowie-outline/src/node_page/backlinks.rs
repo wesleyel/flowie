@@ -9,11 +9,11 @@ use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, StyledText, Te
 use mathglyph::math;
 use scrollmap::wrap_lines;
 
-use crate::i18n::t;
-use crate::text::editor::PilledText;
-use crate::text::rich::{self, Click, Piece, MATH_SCALE};
-use crate::ui::styled::v_flex;
-use crate::ui::theme::{ActiveTheme, Theme};
+use flowie_ui::i18n::t;
+use flowie_ui::text::editor::PilledText;
+use flowie_ui::text::rich::{self, Click, Piece, MATH_SCALE};
+use flowie_ui::ui::styled::v_flex;
+use flowie_ui::ui::theme::{ActiveTheme, Theme};
 
 use super::popover::PopoverKind;
 use super::{NodePage, HEAD};
@@ -493,7 +493,7 @@ impl NodePage {
                 .rounded_sm()
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.colors.hover))
-                .child(crate::ui::icons::icon(if is_expanded { "chevron-down" } else { "chevron-right" }, 11.0, theme.colors.muted))
+                .child(flowie_ui::ui::icons::icon(if is_expanded { "chevron-down" } else { "chevron-right" }, 11.0, theme.colors.muted))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -513,7 +513,7 @@ impl NodePage {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(crate::pages::bullet_dot(theme, folded_kids, is_mirror, completed))
+            .child(crate::bullet_dot(theme, folded_kids, is_mirror, completed))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -523,7 +523,7 @@ impl NodePage {
         let (body_el, overflows) = if opts.in_popover {
             (render_snippet_text(snippet, theme, window), false)
         } else {
-            let avail_w = (opts.content_width - 2. * crate::pages::PAD_X - 52. - depth as f32 * 36.).max(120.);
+            let avail_w = (opts.content_width - 2. * crate::PAD_X - 52. - depth as f32 * 36.).max(120.);
             self.render_footer_backlink_body(
                 src_id,
                 &source_raw,

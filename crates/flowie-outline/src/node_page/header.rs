@@ -3,13 +3,13 @@
 use flowie_core::{BlockKind, NodeId, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, MouseButton, Window};
 
-use crate::commands::OverlayRequest;
-use crate::components::IconButton;
-use crate::i18n::t;
-use crate::pages::{in_content_column, PageEvent, PAD_X};
-use crate::services::session::DocumentSession;
-use crate::ui::icons::{Icon, SM};
-use crate::ui::theme::ActiveTheme;
+use flowie_commands::OverlayRequest;
+use flowie_ui::components::IconButton;
+use flowie_ui::i18n::t;
+use crate::{in_content_column, PageEvent, PAD_X};
+use flowie_services::session::DocumentSession;
+use flowie_ui::ui::icons::{Icon, SM};
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::navigation::{SEARCH_CLOSED_W, SEARCH_OPEN_W};
 use super::popover::PopoverKind;
@@ -206,7 +206,7 @@ impl NodePage {
                     level
                         .flex_none()
                         .child(crumb)
-                        .child(crate::ui::icons::icon("chevron-right", crate::ui::icons::SM, theme.colors.faint))
+                        .child(flowie_ui::ui::icons::icon("chevron-right", flowie_ui::ui::icons::SM, theme.colors.faint))
                         .into_any_element()
                 } else {
                     level.flex_1().child(crumb).into_any_element()
@@ -227,7 +227,7 @@ impl NodePage {
             .into_any_element()
     }
 
-    pub(crate) fn render_outline_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_outline_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let collapse = self.title_collapse(cx);
         self.title_collapsed = collapse;
@@ -262,7 +262,7 @@ impl NodePage {
                 .cursor_pointer()
                 .hover(|s| s.text_color(theme.colors.text).bg(theme.colors.row_selected))
                 .child(
-                    crate::ui::icons::icon("book-open", SM * theme.ui_scale, theme.colors.muted)
+                    flowie_ui::ui::icons::icon("book-open", SM * theme.ui_scale, theme.colors.muted)
                         .group_hover("reading-mode-pill", |s| s.text_color(theme.colors.text)),
                 )
                 .child(t!("outline.reading_mode_badge"))
@@ -284,7 +284,7 @@ impl NodePage {
                 d.child(tool("star", "star", if starred { theme.colors.star } else { theme.colors.muted }).on_click(cx.listener(
                     |this, _, _, cx| {
                         let z = this.zoom;
-                        let shortcut = crate::commands::keymap::shortcut_text("jump", this.config.read(cx).config()).unwrap_or_default();
+                        let shortcut = flowie_commands::keymap::shortcut_text("jump", this.config.read(cx).config()).unwrap_or_default();
                         this.session.update(cx, |s, cx| {
                             let next = !s.ws.tree.is_starred(z);
                             s.set_starred(z, next, &shortcut, cx);
@@ -303,9 +303,9 @@ impl NodePage {
                 )
             })
             .when_some(sync_status, |d, status| {
-                let color = if status.tone == crate::services::sync::SyncTone::Problem { theme.colors.danger } else { theme.colors.muted };
+                let color = if status.tone == flowie_services::sync::SyncTone::Problem { theme.colors.danger } else { theme.colors.muted };
                 d.child(tool("sync", status.icon, color).on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(PageEvent::Navigate(crate::pages::PageRoute::Settings(crate::commands::SettingsTabId::Sync)));
+                    cx.emit(PageEvent::Navigate(crate::PageRoute::Settings(flowie_commands::SettingsTabId::Sync)));
                 })))
             })
             .when(!ephemeral, |d| {
@@ -392,7 +392,7 @@ impl NodePage {
             .or_else(|| {
                 self.root_title
                     .as_ref()
-                    .map(|t| div().px(px(PAD_X)).child(crate::pages::render_auxiliary_title(t.clone(), &theme)).into_any_element())
+                    .map(|t| div().px(px(PAD_X)).child(crate::render_auxiliary_title(t.clone(), &theme)).into_any_element())
             })
             .or_else(|| Some(div().h(px(8.)).into_any_element()));
         let empty_hint = (self.rows.is_empty() && !self.query.is_empty())

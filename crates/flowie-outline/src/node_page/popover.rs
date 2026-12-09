@@ -12,10 +12,10 @@ use gpui::{
 };
 use mathglyph::{RecoveryCode, RepairDiagnostic};
 
-use crate::components::{HoverRow, Popover, ScrollArea};
-use crate::i18n::t;
-use crate::ui::icons::icon;
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::components::{HoverRow, Popover, ScrollArea};
+use flowie_ui::i18n::t;
+use flowie_ui::ui::icons::icon;
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::backlinks::{BacklinkListOpts, POPOVER_SNIPPET_CHARS};
 use super::NodePage;

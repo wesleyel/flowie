@@ -5,10 +5,10 @@ use std::rc::Rc;
 use flowie_core::{NodeId, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, Window};
 
-use crate::commands::OverlayRequest;
-use crate::i18n::t;
-use crate::pages::{PageEvent, PAD_X};
-use crate::ui::theme::ActiveTheme;
+use flowie_commands::OverlayRequest;
+use flowie_ui::i18n::t;
+use crate::{PageEvent, PAD_X};
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::backlinks::BacklinkListOpts;
 use super::popover::PopoverKind;
@@ -129,7 +129,7 @@ impl NodePage {
             .when(open, |d| d.bg(theme.colors.hover))
             .cursor_pointer()
             .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.link))
-            .child(crate::ui::icons::icon("link", crate::ui::icons::SM, fg).group_hover("ref-count", |s| s.text_color(theme.colors.link)))
+            .child(flowie_ui::ui::icons::icon("link", flowie_ui::ui::icons::SM, fg).group_hover("ref-count", |s| s.text_color(theme.colors.link)))
             .child(count.to_string());
         Some(self.popover_anchor(badge, kind, true, cx).into_any_element())
     }

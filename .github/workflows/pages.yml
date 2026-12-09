@@ -21,6 +21,7 @@ on:
       - '!crates/flowie-ui/src/platform/desktop/**'
       - 'crates/flowie-services/**'
       - 'crates/flowie-commands/**'
+      - 'crates/flowie-outline/**'
       - 'crates/flowie-agent/**'
       - 'crates/flowie-editor/**'
       - 'crates/mathglyph/**'

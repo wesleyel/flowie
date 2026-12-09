@@ -8,10 +8,10 @@ use gpui::{AppContext as _, Context, Entity, IntoElement, Render, TestAppContext
 use serde_json::json;
 
 use super::{BlockSel, Edit, NodePage, Target};
-use crate::command_schema::CommandId;
-use crate::config::{AppConfig, ConfigStore};
-use crate::pages::Page;
-use crate::services::session::DocumentSession;
+use flowie_ui::command_schema::CommandId;
+use flowie_ui::config::{AppConfig, ConfigStore};
+use crate::Page;
+use flowie_services::session::DocumentSession;
 
 struct Root;
 
@@ -416,7 +416,7 @@ fn double_click_beside_markup_selects_the_wrapped_word() {
 
 #[gpui::test]
 fn pasting_multiline_code_into_code_block_stays_in_one_node(cx: &mut TestAppContext) {
-    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
     let h = Harness::new(cx);
     let child = h.session.update(cx, |s, cx| {
         s.ws.tree.set_kind(h.a, flowie_core::BlockKind::Code);
@@ -459,7 +459,7 @@ fn pasting_multiline_code_into_code_block_stays_in_one_node(cx: &mut TestAppCont
 
 #[gpui::test]
 fn pasting_copied_outline_into_code_block_keeps_its_structure(cx: &mut TestAppContext) {
-    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
     let h = Harness::new(cx);
     let item = h.session.update(cx, |s, cx| {
         s.ws.tree.set_kind(h.a, flowie_core::BlockKind::Code);
@@ -645,8 +645,8 @@ fn navigation_zoom_out_keeps_the_child_at_its_measured_height(cx: &mut TestAppCo
 
 #[gpui::test]
 fn navigation_history_visits_restore_reading_and_editing_independently(cx: &mut TestAppContext) {
-    use crate::pages::{PageRoute, PageViewState};
-    use crate::shell::page_host::PageHistory;
+    use crate::{PageRoute, PageViewState};
+    use crate::history::PageHistory;
     use gpui::{px, ListOffset};
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
@@ -1301,7 +1301,7 @@ fn edit_map_cache_seeds_on_render_and_invalidates_on_edit_or_kind_change(cx: &mu
 
 #[gpui::test]
 fn copy_plain_strips_markup_for_selections_whole_bullet_and_blocks(cx: &mut TestAppContext) {
-    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
     let h = Harness::new(cx);
     let raw = "see **bold** and {red}[docs](https://example.com){/} end";
     h.session.update(cx, |s, cx| {
@@ -1338,7 +1338,7 @@ fn copy_plain_strips_markup_for_selections_whole_bullet_and_blocks(cx: &mut Test
 
 #[gpui::test]
 fn math_editing_unfolds_on_arrow_edges_selection_click_utf16_and_backspace(cx: &mut TestAppContext) {
-    use crate::text::editor::EditLayout;
+    use flowie_ui::text::editor::EditLayout;
     use gpui::{point, px, size, Bounds, EntityInputHandler};
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
@@ -1478,7 +1478,7 @@ fn math_editing_unfolds_on_arrow_edges_selection_click_utf16_and_backspace(cx: &
 
 #[gpui::test]
 fn segmented_multiline_and_display_math_vertical_navigation_and_heights(cx: &mut TestAppContext) {
-    use crate::text::editor::EditLayout;
+    use flowie_ui::text::editor::EditLayout;
     use gpui::{px, size};
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
@@ -1555,7 +1555,7 @@ fn internal_link_zooms_parents_and_top_level_but_locates_nested_leaves(cx: &mut 
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use crate::pages::{PageEvent, PageRoute};
+    use crate::{PageEvent, PageRoute};
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (top_leaf, folder, nested_parent, nested_leaf) = session.update(cx, |s, cx| {
@@ -1606,7 +1606,7 @@ fn internal_link_zooms_parents_and_top_level_but_locates_nested_leaves(cx: &mut 
 
 #[gpui::test]
 fn open_and_locate_expands_collapsed_ancestors_and_flashes_target(cx: &mut TestAppContext) {
-    use crate::ui::anim::Channel;
+    use flowie_ui::ui::anim::Channel;
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (other, folder, mid, leaf) = session.update(cx, |s, cx| {
@@ -1984,7 +1984,7 @@ fn reading_mode_locks_edits_while_keeping_folding_todos_links_and_search_working
     h.page.read_with(cx, |p, cx| {
         assert!(!h.session.read(cx).ws.tree.node(h.a).collapsed);
         assert!(p.edit.is_none(), "locating in reading mode must not start editing");
-        assert!(p.anims.t(child_of_a, crate::ui::anim::Channel::Flash).is_some());
+        assert!(p.anims.t(child_of_a, flowie_ui::ui::anim::Channel::Flash).is_some());
     });
 
     // Exiting reading mode restores editing.
@@ -2338,7 +2338,7 @@ fn inline_query_height_cache_invalidates_on_distant_edits_and_fold_and_slash_wra
 
 #[gpui::test]
 fn inline_query_locate_match_navigates_or_restores_focus_in_parent(cx: &mut TestAppContext) {
-    use crate::pages::{PageEvent, PageRoute};
+    use crate::{PageEvent, PageRoute};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -2606,7 +2606,7 @@ fn chinese_link_trigger_normalizes_and_consumes_closing_brackets_and_uses_concep
 #[gpui::test]
 fn capsule_selection_copy_two_stage_delete_alias_edit_and_unlink(cx: &mut TestAppContext) {
     use super::capsule::{capsule_at_raw, CapsuleKind};
-    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
     let h = Harness::new(cx);
     let target = h.session.update(cx, |s, cx| {
         let id = s.ws.tree.create_at(ROOT, 2, "资本主义经济危机：本质特征是生产相对过剩");
@@ -2879,7 +2879,7 @@ fn multiline_paste_preserves_quotes_paragraphs_and_display_math_while_lists_stil
     use flowie_core::BlockKind;
     use gpui::ClipboardItem;
 
-    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (quote_id, para_id, math_wrap_id, bullet_math_id, list_target_id) = session.update(cx, |s, cx| {
         let q = s.ws.tree.create_at(ROOT, 0, "");
@@ -3187,10 +3187,10 @@ fn undo_fast_path_note_caret_virtual_id_and_none_caret_focus_preservation(cx: &m
 #[gpui::test]
 fn atomic_link_to_new_page_target_rename_sync_and_alias_editor_callbacks(cx: &mut TestAppContext) {
     let cfg = AppConfig::default();
-    let host_plat = crate::platform::create_host();
+    let host_plat = flowie_ui::platform::create_host();
     cx.update(|cx| {
-        crate::platform::install_platform(host_plat.clone(), cx);
-        crate::commands::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        flowie_commands::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
     });
     let h = Harness::new(cx);
     // 1. `[[FreshPage` confirm creates the page and inserts the link in ONE undo step.
@@ -3313,7 +3313,7 @@ fn mirror_content_kind_block_roots_iso_date_and_image_preview_caption(cx: &mut T
     assert!(!super::editor_view::is_standalone_iso_date("2026-13-01"));
     assert!(!super::editor_view::is_standalone_iso_date("2026-00-01"));
 
-    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
     let h = Harness::new(cx);
     let (src, child, mirror) = h.session.update(cx, |s, cx| {
         let src = s.ws.tree.create_at(h.zoomed, 2, "let x = 1;");
@@ -3416,7 +3416,7 @@ fn multi_select_boundary_prechecks_prevent_partial_mutations(cx: &mut TestAppCon
 fn title_note_motion_code_guards_history_sealing_and_styled_word_edits(cx: &mut TestAppContext) {
     use flowie_core::BlockKind;
 
-    cx.update(|cx| crate::platform::install_platform(crate::platform::create_host(), cx));
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
     let h = Harness::new(cx);
 
     // 1. Title note Down & PageUp / PageDown.
@@ -3469,22 +3469,6 @@ fn title_note_motion_code_guards_history_sealing_and_styled_word_edits(cx: &mut 
     });
     h.page.update(cx, |p, cx| p.wrap("**", "**", cx));
     assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).note.clone()), "**code** note");
-
-    // FormatMenu consumes FormatMenuAllowsFormatting(false) and resets the one-shot flag.
-    let cfg = h.page.read_with(cx, |p, _| p.config.clone());
-    h.window
-        .update(cx, |_, window, cx| {
-            cx.set_global(crate::overlays::format_menu::FormatMenuAllowsFormatting(false));
-            let code_menu = cx.new(|cx| {
-                crate::overlays::format_menu::FormatMenu::new(cfg.clone(), gpui::point(gpui::px(0.), gpui::px(0.)), true, window, cx)
-            });
-            assert!(!code_menu.read(cx).allow_formatting);
-            let default_menu = cx.new(|cx| {
-                crate::overlays::format_menu::FormatMenu::new(cfg.clone(), gpui::point(gpui::px(0.), gpui::px(0.)), true, window, cx)
-            });
-            assert!(default_menu.read(cx).allow_formatting);
-        })
-        .unwrap();
 
     // 3. History sealing: typing immediately followed by wrap / cut / single-line paste never coalesces!
     h.session.update(cx, |s, cx| {
@@ -3654,13 +3638,13 @@ fn zoom_clears_search_sticky_outdent_and_hide_completed_consistency(cx: &mut Tes
     let pt = page_toasts.clone();
     let st = session_toasts.clone();
     let _subs = cx.update(|cx| {
-        let s1 = cx.subscribe(&h.page, move |_, ev: &crate::pages::PageEvent, _| {
-            if matches!(ev, crate::pages::PageEvent::Toast(_)) {
+        let s1 = cx.subscribe(&h.page, move |_, ev: &crate::PageEvent, _| {
+            if matches!(ev, crate::PageEvent::Toast(_)) {
                 pt.set(pt.get() + 1);
             }
         });
-        let s2 = cx.subscribe(&h.session, move |_, ev: &crate::services::session::SessionEvent, _| {
-            if matches!(ev, crate::services::session::SessionEvent::Toast(_)) {
+        let s2 = cx.subscribe(&h.session, move |_, ev: &flowie_services::session::SessionEvent, _| {
+            if matches!(ev, flowie_services::session::SessionEvent::Toast(_)) {
                 st.set(st.get() + 1);
             }
         });
@@ -3678,7 +3662,7 @@ fn zoom_clears_search_sticky_outdent_and_hide_completed_consistency(cx: &mut Tes
 #[gpui::test]
 fn repaired_math_warning_popover_renders_and_closes_on_delete(cx: &mut TestAppContext) {
     use super::popover::PopoverKind;
-    use crate::text::rich::{self, Piece, Style};
+    use flowie_ui::text::rich::{self, Piece, Style};
     use gpui::{px, size};
 
     let raw = r"prefix $\frac{a}{b$ suffix".to_string();
@@ -3694,7 +3678,7 @@ fn repaired_math_warning_popover_renders_and_closes_on_delete(cx: &mut TestAppCo
     cx.run_until_parked();
 
     let (source, diagnostics) = {
-        let theme = crate::ui::theme::Theme::light();
+        let theme = flowie_ui::ui::theme::Theme::light();
         let style = Style {
             theme: &theme,
             font: gpui::font(theme.fonts.content),
@@ -3929,7 +3913,7 @@ fn newline_below_two_tall_display_formulas_does_not_scroll_upward(cx: &mut TestA
 
 #[gpui::test]
 fn segmented_math_and_internal_link_caret_steps_never_skip_following_glyphs(cx: &mut TestAppContext) {
-    use crate::text::editor::EditLayout;
+    use flowie_ui::text::editor::EditLayout;
     use gpui::{px, size};
 
     let mut tree = Tree::new();
@@ -4076,11 +4060,11 @@ fn drag_move_after_bulk_expand_on_large_outline_stays_viewport_bounded(cx: &mut 
 
 #[gpui::test]
 fn note_shift_vertical_selection_reaches_note_boundaries_without_block_escalation(cx: &mut TestAppContext) {
-    use crate::ui::theme::ThemeRegistry;
+    use flowie_ui::ui::theme::ThemeRegistry;
     use gpui::{point, px, size, MouseButton};
 
     cx.update(|cx| {
-        crate::platform::install_platform(crate::platform::create_host(), cx);
+        flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx);
         ThemeRegistry::with_custom(&[]).install(cx);
     });
 
@@ -4172,7 +4156,7 @@ fn note_shift_vertical_selection_reaches_note_boundaries_without_block_escalatio
 
 #[gpui::test]
 fn drag_hit_testing_narrow_column_margins_updates_without_freezing(cx: &mut TestAppContext) {
-    use crate::config::ContentWidth;
+    use flowie_ui::config::ContentWidth;
     use gpui::{point, px, size};
 
     let mut tree = Tree::new();
@@ -4313,7 +4297,7 @@ fn drag_guards_reject_search_foreign_session_and_heal_stale_drop(cx: &mut TestAp
         };
         let a_bounds = p.list.bounds_for_item(p.list_item(a).unwrap()).unwrap();
         let b_bounds = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap();
-        let b_bullet = point(px(col_left + crate::pages::PAD_X + 9.0), b_bounds.center().y);
+        let b_bullet = point(px(col_left + crate::PAD_X + 9.0), b_bounds.center().y);
         (a_bounds.center(), b_bullet)
     });
 

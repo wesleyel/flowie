@@ -708,7 +708,11 @@ mod tests {
     #[gpui::test]
     fn palette_search_confirms_latest_committed_ime_text(cx: &mut TestAppContext) {
         use gpui::EntityInputHandler;
-        let mut tree = crate::search_work::large_test_tree();
+        let mut tree = Tree::from_nodes((1..=search_work::LARGE_OUTLINE).map(|index| {
+            let mut n = flowie_core::Node::new(NodeId(index as u128), ROOT, format!("{index:04}"));
+            n.text = format!("item {index}");
+            n
+        }));
         tree.set_text(NodeId(3), "**另外**");
         let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
         let (modal, cx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session, window, cx));

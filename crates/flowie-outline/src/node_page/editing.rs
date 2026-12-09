@@ -6,10 +6,10 @@ use flowie_core::{BlockKind, NodeId, ROOT};
 use gpui::{App, Context, Pixels, Window};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::config::ParagraphEnter;
-use crate::pages::PageEvent;
-use crate::text::editor::EditLayout;
-use crate::text::rich::EditMap;
+use flowie_ui::config::ParagraphEnter;
+use crate::PageEvent;
+use flowie_ui::text::editor::EditLayout;
+use flowie_ui::text::rich::EditMap;
 
 use super::{BlockSel, Edit, NodePage, Target};
 
@@ -49,7 +49,7 @@ impl NodePage {
         self.edit.is_some() && !self.edit_is_code(cx)
     }
 
-    fn edit_state<'a>(&self, s: &'a crate::services::session::DocumentSession, target: Target) -> (u64, bool, &'a str) {
+    fn edit_state<'a>(&self, s: &'a flowie_services::session::DocumentSession, target: Target) -> (u64, bool, &'a str) {
         let code = match target {
             Target::Text(id) => s.ws.tree.contains(id) && s.ws.tree.kind(id) == BlockKind::Code,
             Target::Note(_) => false,
@@ -741,7 +741,7 @@ impl NodePage {
             let map = self.ensure_edit_map(cx);
             let to = match &layout {
                 Some(layout) => layout.visual_line_edge(&text, caret, map, forward),
-                None => crate::text::editor::visual_line_edge(&text, caret, map, None, bounds, forward),
+                None => flowie_ui::text::editor::visual_line_edge(&text, caret, map, None, bounds, forward),
             };
             self.move_caret(to, select, cx);
             return;

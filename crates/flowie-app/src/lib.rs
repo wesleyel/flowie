@@ -15,7 +15,7 @@ pub use flowie_commands::tutorial;
 
 pub mod overlays;
 pub mod pages;
-mod search_work;
+pub(crate) use flowie_outline::search_work;
 pub mod share;
 pub mod shell;
 

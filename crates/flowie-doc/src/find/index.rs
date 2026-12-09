@@ -231,7 +231,9 @@ impl FindIndex {
 /// Minimum reachable node count before [`QuickFind`] builds and caches a flat sorted corpus.
 pub(super) const FLAT_CORPUS_THRESHOLD: usize = 2048;
 
-const MAX_OVERLAY_IDS: usize = 64;
+/// Bullets changed since the corpus was built that its overlay holds before it is built again.
+/// Lookups go through `overlay_slots`, so this only bounds the overlay's own scan.
+const MAX_OVERLAY_IDS: usize = 4096;
 const MAX_CACHED_CORPORA: usize = 2;
 
 const TEXT_LEN_MASK: u32 = 0x3FFF_FFFF;
@@ -362,6 +364,10 @@ pub(super) struct QuickCorpus {
     pub(super) overridden_ids: NodeIdSet,
     pub(super) overlay_entries: Vec<QuickEntry>,
     pub(super) overlay_arena: String,
+    /// Where each overlay entry's id sits in `overlay_entries`.
+    overlay_slots: NodeIdMap<usize>,
+    /// Bytes of `overlay_arena` live entries still point at.
+    overlay_live: usize,
 }
 
 impl QuickCorpus {
@@ -410,6 +416,8 @@ impl QuickCorpus {
                 overridden_ids: NodeIdSet::default(),
                 overlay_entries: Vec::new(),
                 overlay_arena: String::new(),
+                overlay_slots: NodeIdMap::default(),
+                overlay_live: 0,
             });
         }
 
@@ -464,6 +472,8 @@ impl QuickCorpus {
             overridden_ids: NodeIdSet::default(),
             overlay_entries: Vec::new(),
             overlay_arena: String::new(),
+            overlay_slots: NodeIdMap::default(),
+            overlay_live: 0,
         })
     }
 
@@ -475,8 +485,12 @@ impl QuickCorpus {
         if self.overridden_ids.len() > MAX_OVERLAY_IDS {
             return Some(false);
         }
-        if let Some(pos) = self.overlay_entries.iter().position(|e| e.id == id) {
-            self.overlay_entries.swap_remove(pos);
+        if let Some(pos) = self.overlay_slots.remove(&id) {
+            let old = self.overlay_entries.swap_remove(pos);
+            self.overlay_live -= old.text_len();
+            if let Some(moved) = self.overlay_entries.get(pos) {
+                self.overlay_slots.insert(moved.id, pos);
+            }
         }
         if let Some(n) = tree.get(id) {
             if n.mirror == ROOT && !n.text.is_empty() {
@@ -488,7 +502,7 @@ impl QuickCorpus {
                 let Ok(base_score) = i32::try_from(compute_base_score(n, depth)) else {
                     return None;
                 };
-                if self.overlay_arena.len() > 256 * 1024 {
+                if self.overlay_arena.len() > 256 * 1024 && self.overlay_arena.len() > 2 * self.overlay_live {
                     self.compact_overlay_arena();
                 }
                 let start = self.overlay_arena.len();
@@ -496,6 +510,8 @@ impl QuickCorpus {
                     return None;
                 }
                 self.overlay_arena.push_str(&n.text);
+                self.overlay_live += len;
+                self.overlay_slots.insert(id, self.overlay_entries.len());
                 self.overlay_entries.push(QuickEntry::new(base_score, &n.text, start as u32, id));
             }
         }

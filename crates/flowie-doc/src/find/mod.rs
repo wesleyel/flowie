@@ -545,6 +545,23 @@ mod tests {
         }
         assert_agrees(&t, "ExactTieWhale", 15, &[], true);
         assert_agrees(&t, "ExactTieWhale", 40, &[], false);
+
+        // Hundreds of bullets edited across several palette uses, and a subtree of more than
+        // 64 bullets moved, still patch the same base.
+        let base_before = Arc::as_ptr(&get_quick_corpus(&t).unwrap().base);
+        let filler: Vec<NodeId> = t.children(container).to_vec();
+        for (round, chunk) in filler[..600].chunks(100).enumerate() {
+            for (i, &id) in chunk.iter().enumerate() {
+                t.set_text(id, &format!("Overlay whale {round} {i}"));
+            }
+            let corpus = get_quick_corpus(&t).unwrap();
+            assert_eq!(Arc::as_ptr(&corpus.base), base_before, "round {round} must patch the base");
+        }
+        assert!(t.move_to(tie_parent, container, 0));
+        assert_eq!(Arc::as_ptr(&get_quick_corpus(&t).unwrap().base), base_before, "a wide move must patch the base");
+        for q in ["overlay whale", "overlay whale 3", "ExactTieWhale", "whale", "Ordinary bullet 7"] {
+            assert_agrees(&t, q, 40, &[], true);
+        }
         let _ = child_of_added;
     }
 }

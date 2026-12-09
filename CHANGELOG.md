@@ -19,6 +19,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Faster bulk edits on wide pages**: deleting, indenting, outdenting, or moving many selected bullets under a parent with thousands of children no longer rescans all of that parent's children for each bullet; deleting 18,000 bullets one by one is about 20 times faster.
 - **Less redrawing after opening large pages**: after opening, zooming into, or searching a page with many thousands of bullets, Flowie no longer redraws the whole window for a second or more while it estimates row heights; it finishes the estimates between frames, and measures text widths with much cheaper lookups.
 - **Search results update in place**: while a search is open, edits from the MCP agent, imports, other windows, or other devices, undo, and expanding or collapsing a result now update only the affected results instead of searching the whole outline again in one go; larger changes search again in the background and keep your scroll position.
+- **Quick find stays quick after many edits**: Go To (⌘K), Move To, and `[[` links now keep their prepared outline through thousands of edits and large moves, instead of preparing it again after a few dozen changed bullets.
 
 ### Fixed
 

@@ -1796,6 +1796,7 @@ impl NodePage {
     /// counts rows it hasn't drawn as next to no height, so revealing one far below the drawn
     /// rows lands short of it; the height map knows every row, but only after the next frame
     /// has synced it with the rows. So the reveal is retried by the map for a few frames.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(crate) fn reveal_followed(&mut self, id: NodeId) {
         self.follow_edit = 0;
         self.heights.note_scroll();

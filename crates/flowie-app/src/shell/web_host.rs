@@ -17,7 +17,6 @@ use wasm_bindgen::JsCast;
 use crate::commands::keymap::KeymapEngine;
 use crate::commands::{builtin::register_builtins, install_commands, CommandHost, CommandRegistry, ShellRoute};
 use crate::i18n::{self, t};
-use flowie_ui::image::is_image_path;
 use crate::pages::node_page::Target;
 use crate::platform::web::{self, images, opfs};
 use crate::platform::{self};
@@ -25,6 +24,7 @@ use crate::services::file_service::FileService;
 use crate::share;
 use crate::shell::app_shell::AppShell;
 use crate::{components, Assets};
+use flowie_ui::image::is_image_path;
 
 fn extract_font_buffers(array: &js_sys::Array) -> Vec<Cow<'static, [u8]>> {
     let mut fonts = Vec::with_capacity(array.length() as usize);

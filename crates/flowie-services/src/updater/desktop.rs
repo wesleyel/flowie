@@ -317,10 +317,9 @@ fn install_and_relaunch(archive_path: &Path, workdir: &Path) -> Result<(), Strin
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
-    let target_launch: PathBuf;
     let is_appimage_download = archive_path.extension().and_then(|e| e.to_str()) == Some("AppImage");
 
-    if is_appimage_download {
+    let target_launch = if is_appimage_download {
         let appimage_path = std::env::var_os("APPIMAGE")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -333,7 +332,7 @@ fn install_and_relaunch(archive_path: &Path, workdir: &Path) -> Result<(), Strin
             let _ = fs::remove_file(&staged);
             return Err(format!("couldn't replace AppImage: {err}"));
         }
-        target_launch = appimage_path;
+        appimage_path
     } else {
         let stage = workdir.join("stage");
         fs::create_dir_all(&stage).map_err(|e| format!("couldn't create staging dir: {e}"))?;
@@ -351,8 +350,8 @@ fn install_and_relaunch(archive_path: &Path, workdir: &Path) -> Result<(), Strin
             find_file_named(&stage, "flowie").ok_or_else(|| "flowie binary was not found inside the downloaded archive".to_string())?;
         fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755)).map_err(|e| format!("couldn't mark binary executable: {e}"))?;
         self_replace::self_replace(&new_bin).map_err(|e| format!("couldn't replace executable: {e}"))?;
-        target_launch = std::env::current_exe().map_err(|e| format!("couldn't locate executable: {e}"))?;
-    }
+        std::env::current_exe().map_err(|e| format!("couldn't locate executable: {e}"))?
+    };
 
     let pid = std::process::id().to_string();
     Command::new("/bin/sh")

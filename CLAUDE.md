@@ -49,7 +49,12 @@ packaging, Docker GHCR publishing, and release pipelines.
   ```
 - **Before every commit**: for user-visible changes, add an `## [Unreleased]` entry in **both**
   `CHANGELOG.md` (`Added`/`Changed`/`Fixed`) and `CHANGELOG.zh-CN.md` (`新增`/`变更`/`修复`), which
-  What's New shows in Chinese. Then run `fmt` and `clippy` as above.
+  What's New shows in Chinese. Write changelog entries strictly from the user's perspective—describe
+  direct experience and visible behavior only, without technical or implementation details (no APIs,
+  storage/manifest formats, hashes, or internal architecture). Group entries by module under each
+  section (e.g., `- **Performance**`, `- **UI**`, `- **Editor**`, `- **Sync**`, `- **iOS**` ->
+  `  - **Short title**: ...`), and keep leading bold phrases short and punchy. Then run `fmt` and
+  `clippy` as above.
 - **Before every release**: run the benchmark suite (`just bench-record <X.Y.Z> --summary-en "…" --summary-zh "…"`,
   see [docs/dev/performance.md](docs/dev/performance.md)) to record the versioned snapshot in
   `docs/dev/benchmarks.json` and pass `python3 scripts/bench/record.py --check` before tagging `vX.Y.Z`.

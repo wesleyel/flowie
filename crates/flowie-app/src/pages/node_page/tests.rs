@@ -4704,3 +4704,33 @@ fn a_followed_row_far_below_the_drawn_rows_comes_into_view(cx: &mut TestAppConte
         assert!(p.follow_row.is_none(), "following stops once the row shows");
     });
 }
+
+#[gpui::test]
+fn a_large_page_refines_its_heights_between_frames(cx: &mut TestAppContext) {
+    let mut tree = Tree::new();
+    for i in 0..3000 {
+        let text = if i % 4 == 0 { format!("paragraph {i} {}", "word ".repeat(40)) } else { format!("row {i}") };
+        tree.create_at(ROOT, i, &text);
+    }
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert!(p.heights.refined_count < p.display.len(), "a large page isn't refined in its first frame");
+        assert!(!p.is_animating(), "refinement asks for no frames");
+        assert!(p.needs_height_refinement(cx));
+    });
+    for _ in 0..400 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(16));
+        cx.run_until_parked();
+        if page.read_with(cx, |p, _| p.heights.refined_count >= p.display.len()) {
+            break;
+        }
+    }
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.heights.refined_count, p.display.len(), "refined between frames");
+        assert!(p.refine_task.is_none(), "the task ends with the work");
+    });
+}

@@ -143,6 +143,8 @@ pub struct NodePage {
     pub search_sticky_nodes: NodeIdSet,
     pub search_field: Entity<TextField>,
     search_task: Option<gpui::Task<()>>,
+    /// Refines a large page's height estimates between frames (`refine_when_idle`).
+    refine_task: Option<gpui::Task<()>>,
     last_completed_search: Option<navigation::CompletedSearch>,
     submit_search_when_ready: bool,
     pub search_open: bool,
@@ -380,6 +382,7 @@ impl NodePage {
             search_sticky_nodes: NodeIdSet::default(),
             search_field,
             search_task: None,
+            refine_task: None,
             last_completed_search: None,
             submit_search_when_ready: false,
             search_open: false,
@@ -1471,7 +1474,7 @@ impl Render for NodePage {
             .children(capsule_menu_el)
             .children(alias_editor_el);
 
-        let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx) || self.needs_height_refinement(cx);
+        let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx);
         if is_anim {
             window.request_animation_frame();
         }

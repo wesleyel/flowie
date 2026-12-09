@@ -17,6 +17,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Incremental updates for edits from outside the page**: bullets created, moved, deleted, or folded by the MCP agent, an import, another window, or another device now update only the affected rows of the open page instead of laying out the whole outline again; following the agent's edits no longer resets the page and its row heights after every change.
 - **Edits after a sync conflict stay fast**: once two devices had deleted a bullet on one side and added under it on the other, or moved two bullets under each other, every later create, move, delete, restore, undo, and remote move rebuilt the outline's structure on large outlines. Now only edits that touch those bullets do.
 - **Faster bulk edits on wide pages**: deleting, indenting, outdenting, or moving many selected bullets under a parent with thousands of children no longer rescans all of that parent's children for each bullet; deleting 18,000 bullets one by one is about 20 times faster.
+- **Less redrawing after opening large pages**: after opening, zooming into, or searching a page with many thousands of bullets, Flowie no longer redraws the whole window for a second or more while it estimates row heights; it finishes the estimates between frames, and measures text widths with much cheaper lookups.
 
 ### Fixed
 

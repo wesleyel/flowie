@@ -82,7 +82,7 @@ always commit `todo.txt` changes in the same commit as the change itself. Never 
 - [docs/dev/workspace.md](docs/dev/workspace.md) — workspace crates, desktop modules, Apple/web layers, data flow
 - [docs/dev/outline-navigation.md](docs/dev/outline-navigation.md) — navigation history, zoom-out positioning, off-screen caret
 - [docs/dev/ui-framework.md](docs/dev/ui-framework.md) — design tokens, themes, fonts, sizes
-- [docs/dev/performance.md](docs/dev/performance.md) — benchmark suites (`bench-core`, `bench-app`, `bench-wiki`) and pre-release `benchmarks.json` snapshots
+- [docs/dev/performance.md](docs/dev/performance.md) — benchmark suites (`bench-core`, `bench-app`, `bench-wiki`, `bench-sync`) and pre-release `benchmarks.json` snapshots
 - [docs/dev/releases.md](docs/dev/releases.md) — desktop releases, Docker GHCR image, crates.io libraries, `flowie.org` sync, external release repos
 - [docs/dev/icloud.md](docs/dev/icloud.md) — CloudKit schema, image `Blob` records, schema deployment
 - [docs/dev/versioning.md](docs/dev/versioning.md) — SemVer, SQLite migrations, package/wire/MCP compatibility

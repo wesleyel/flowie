@@ -50,6 +50,10 @@ bench-core *args:
 bench-app *args:
     cargo bench -p flowie-app --bench super_outline {{ if args == "" { "" } else { "-- " + args } }}
 
+# Run the flowie-doc sync benchmark (two outlines syncing through an in-memory server).
+bench-sync *args:
+    cargo bench -p flowie-doc --bench sync_outline {{ if args == "" { "" } else { "-- " + args } }}
+
 # Run repeated hyperfine Wikipedia benchmarks (fetches public corpora for default paths).
 bench-wiki zh='target/bench-data/public-wiki/wiki-zh.md' en='target/bench-data/public-wiki/wiki-en.md' *args:
     @if [ "{{zh}}" = "target/bench-data/public-wiki/wiki-zh.md" ] && [ "{{en}}" = "target/bench-data/public-wiki/wiki-en.md" ]; then python3 scripts/bench/fetch.py wikipedia; fi

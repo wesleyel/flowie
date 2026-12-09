@@ -1879,6 +1879,7 @@ dependencies = [
 name = "flowie-doc"
 version = "1.2.1"
 dependencies = [
+ "flowie-bench-support",
  "flowie-core",
  "flowie-sync",
  "serde",

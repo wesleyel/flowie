@@ -278,6 +278,7 @@ impl CaptureWindowHost {
         let subs_slot = Rc::clone(&self.panel_subs);
 
         let _ = handle.update(cx, |panel, window, cx| {
+            desktop::window_frame::hide_popup_border(window);
             let entity = cx.entity();
             let sub_ev = cx.subscribe(&entity, move |_, _, ev: &QuickCaptureEvent, cx| {
                 cap_for_events.handle_panel_event(ev.clone(), cx);

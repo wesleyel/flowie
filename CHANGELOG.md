@@ -35,6 +35,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Fixed
 - **Date searches are as fast as text searches**: `date:`, `before:` and `after:` searched a large English outline more than ten times slower than typing the date itself, because every bullet with a hyphen was read in full for dates. Only bullets with something shaped like a date are read now, and `date:` skips any bullet that doesn't contain the date at all.
 - **Search no longer shows the bullet you were editing when it doesn't match**: starting a search while the caret was in a bullet always listed that bullet among the results. Now it shows only if it matches; a bullet you edit from the results still stays while your edit makes it stop matching.
+- **Quick capture window on Windows has no dark outline**: Windows 11 drew a square dark frame around the rounded quick capture panel. The frame is gone, and the panel draws its own rounded edge.
 
 - **Following the agent's edits on long pages**: when the agent writes a bullet far down the open page, such as inside a folded branch, Flowie now scrolls all the way to it instead of stopping partway.
 

@@ -1012,7 +1012,9 @@ impl NodePage {
     }
 
     /// Incrementally splice `self.rows` and `self.display` for local structural or fold edits in
-    /// unfiltered, mirror-free outlines, avoiding O(N) `flatten_mapped` + `changed_ranges`.
+    /// unfiltered pages showing no mirror rows, avoiding O(N) `flatten_mapped` + `changed_ranges`.
+    /// A mirror elsewhere in the outline (the tutorial has one) doesn't matter: only one that
+    /// rows the edit brings in could show.
     pub(super) fn try_incremental_outline_refresh(&mut self, changes: &[Change], animate: bool, cx: &mut App) -> bool {
         if !self.query.is_empty()
             || self.search_task.is_some()
@@ -1039,7 +1041,7 @@ impl NodePage {
             let s = self.session.read(cx);
             let tree = &s.ws.tree;
             let hide_completed = s.hide_completed;
-            if !tree.contains(self.zoom) || tree.node(self.zoom).mirror != ROOT || tree.has_mirrors() {
+            if !tree.contains(self.zoom) || tree.node(self.zoom).mirror != ROOT || changes.iter().any(|c| tree.has_mirror_within(c.id)) {
                 return false;
             }
 

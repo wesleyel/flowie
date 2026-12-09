@@ -279,9 +279,9 @@ x 精简桌面端构建的 GPUI 跨平台冗余特性与默认调试依赖 +plat
     2026-12-08 将 font-kit/runtime_shaders 仅限 macOS、wayland/x11 仅限 Linux/FreeBSD、windows-manifest 仅限 Windows，避免非 Windows 构建无谓编译 embed-resource 构建依赖链。
   x 将 flowie-app 的 debug-api 移出默认 feature，并在 CI 独立覆盖 @now @added(2026-12-08) @done(2026-12-08)
     2026-12-08 日常 cargo build / cargo run 默认不再启用 gpui/test-support 及 proptest 等 21 个测试依赖，消除 workspace 内 gpui 双套特性重复编译；截图与帧率诊断按需通过 --features debug-api 启用，并在 CI 显式校验 debug-api 构建与单测。
-- 同步与外部改动的增量派生（批量合并、内容类远端记录免重建、精确 Outcome、mirror 守卫局部化） +sync @now @added(2026-12-09)
+x 同步与外部改动的增量派生（批量合并、内容类远端记录免重建、精确 Outcome、mirror 守卫局部化） +sync @now @added(2026-12-09) @done(2026-12-09)
   2026-12-09 Why: 数据流审计发现同步每条远端记录都全量 reindex（首次同步 O(N²)），远端/agent 改动只报告结构变化导致整页重排，教程自带的 mirror 关闭了所有结构编辑的增量拼接。目标：外部改动与本地编辑一样走增量路径。
   x 同步整批合并后一次应用到大纲 @added(2026-12-09) @done(2026-12-09)
   x 内容类远端记录跳过全量重建 @added(2026-12-09) @done(2026-12-09)
   x 远端改动生成精确 Outcome，文本类远端编辑走内容快路径 @added(2026-12-09) @done(2026-12-09)
-  - mirror 守卫局部化，教程 mirror 不再关闭结构编辑的增量拼接 @added(2026-12-09)
+  x mirror 守卫局部化，教程 mirror 不再关闭结构编辑的增量拼接 @added(2026-12-09) @done(2026-12-09)

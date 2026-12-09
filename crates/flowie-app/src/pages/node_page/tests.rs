@@ -4356,6 +4356,59 @@ fn external_typing_takes_content_fast_path_and_structural_edit_refreshes(cx: &mu
 }
 
 #[gpui::test]
+fn a_mirror_away_from_the_edit_keeps_structural_edits_incremental(cx: &mut TestAppContext) {
+    use flowie_core::{flatten_mapped, ViewOptions};
+
+    let mut tree = Tree::new();
+    let mut articles = Vec::new();
+    for i in 0..4 {
+        let a = tree.create_at(ROOT, i, &format!("Article {i}"));
+        tree.create_at(a, 0, &format!("Child {i}"));
+        articles.push(a);
+    }
+    // A mirror under a folded article, as the tutorial keeps one: no mirror row shows.
+    let holder = articles[3];
+    tree.create_mirror(articles[0], holder, 1).unwrap();
+    tree.set_collapsed(holder, true);
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    cx.run_until_parked();
+    assert!(page.read_with(cx, |p, _| p.virtual_rows.is_empty()));
+
+    let edit = |cx: &mut gpui::VisualTestContext, change: &dyn Fn(&mut Tree)| {
+        session.update(cx, |s, _| {
+            change(&mut s.ws.tree);
+            let changes = s.ws.tree.journal().to_vec();
+            s.ws.commit_with_imports(None, None, None);
+            changes
+        })
+    };
+    let matches_flatten = |cx: &mut gpui::VisualTestContext| {
+        page.read_with(cx, |p, cx| {
+            let s = p.session.read(cx);
+            let opts = ViewOptions { hide_completed: s.hide_completed, ..Default::default() };
+            p.rows == flatten_mapped(&s.ws.tree, p.zoom, &opts).0
+        })
+    };
+
+    let child = session.read_with(cx, |s, _| s.ws.tree.children(articles[1])[0]);
+    let changes = edit(cx, &|t| {
+        t.create_after(child, "new");
+    });
+    assert!(page.update(cx, |p, cx| p.try_incremental_outline_refresh(&changes, false, cx)), "spliced");
+    assert!(matches_flatten(cx));
+
+    // Unfolding the article that holds the mirror would bring its rows in: read the page again.
+    let changes = edit(cx, &|t| t.set_collapsed(holder, false));
+    assert!(!page.update(cx, |p, cx| p.try_incremental_outline_refresh(&changes, false, cx)));
+}
+
+#[gpui::test]
 fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants(cx: &mut TestAppContext) {
     use flowie_core::{flatten_mapped, ViewOptions};
 

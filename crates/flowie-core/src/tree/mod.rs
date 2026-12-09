@@ -846,6 +846,28 @@ impl Tree {
         !self.index.mirrors.is_empty()
     }
 
+    /// Whether a reachable mirror sits at `id` or below it, so rows under `id` can show a
+    /// mirror's virtual rows. Answers `true` past a bound of mirrors, rather than walk up
+    /// from each of them.
+    pub fn has_mirror_within(&self, id: NodeId) -> bool {
+        const BOUND: usize = 256;
+        if self.index.mirrors.is_empty() {
+            return false;
+        }
+        let id = self.resolve(id);
+        let mut checked = 0;
+        for &mirror in self.index.mirrors.values().flatten() {
+            checked += 1;
+            if checked > BOUND {
+                return true;
+            }
+            if self.contains(mirror) && (mirror == id || self.is_ancestor(id, mirror)) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Reachable source node IDs whose `text` parses as `{{query …}}`.
     pub fn inline_query_sources(&self) -> impl Iterator<Item = NodeId> + '_ {
         let has_hidden = !self.index.hidden.is_empty();
@@ -1925,6 +1947,17 @@ mod tests {
     }
 
     const TARGET: &str = "0000000000000000000000000000abcd";
+
+    #[test]
+    fn a_mirror_is_within_its_ancestors_only_while_it_shows() {
+        let (mut t, [a, b, c, d]) = sample();
+        assert!(!t.has_mirror_within(a));
+        let m = t.create_mirror(d, b, 1).unwrap();
+        assert!(t.has_mirror_within(m) && t.has_mirror_within(b) && t.has_mirror_within(a));
+        assert!(!t.has_mirror_within(c) && !t.has_mirror_within(d), "not below the source or a sibling");
+        t.trash(m);
+        assert!(!t.has_mirror_within(a), "a mirror in the Trash shows nowhere");
+    }
 
     #[test]
     fn remote_text_leaves_the_derived_layer_and_the_recent_window_alone() {

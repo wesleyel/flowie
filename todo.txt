@@ -309,3 +309,5 @@ x 同步与外部改动的增量派生（批量合并、内容类远端记录免
   - 把同步 bases 移出内存（合并时从数据库读取或紧凑存储）：每条约 830 B JSON，2 万条的大纲多占约 25 MB +perf @added(2026-12-09) @id(173)
   - 撤销步骤共享文本（Value::Text/Note 用 Arc<str>，相邻步骤共享 after/before）与打字快速路径：长代码块 2000 步撤销最坏约 80 MB +perf @added(2026-12-09) @id(174)
   - persist 借用写入：take_dirty 不再在主线程克隆脏节点（大导入约数十 ms） +perf @added(2026-12-09) @id(175)
+x 桌面端新增自动版本更新与双语更新说明提示，并将最新包与更新清单托管至 Cloudflare R2 (media.flowie.org) 与官网 +release #app #web @now @added(2026-12-09) @done(2026-12-09) @id(176)
+  复用 ureq、sha2 与 self-replace，Mac App Store 沙盒版自动屏蔽外部更新，支持设置中勾选接收 -rc 候选版。

@@ -22,7 +22,7 @@ impl SettingsPage {
         let cfg = self.config.read(cx).config().clone();
 
         let version = env!("CARGO_PKG_VERSION");
-        let commit = option_env!("FLOWIE_COMMIT").unwrap_or("dev");
+        let commit = crate::build_info::commit();
         let session = self.session.read(cx);
         let db = session.db_path.clone();
         let nodes = session.ws.tree.len();

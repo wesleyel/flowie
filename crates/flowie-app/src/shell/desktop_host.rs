@@ -507,6 +507,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
 
 pub fn run_desktop() {
     let t0 = Instant::now();
+    crate::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
     agent::mcp::configure(agent::mcp::HostConfig {
         default_db: Some(data_path()),
         #[cfg(feature = "debug-api")]

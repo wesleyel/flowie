@@ -291,6 +291,7 @@ pub fn flush_flowie_db() {
 
 #[wasm_bindgen]
 pub fn start_flowie(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
+    crate::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
     let initial_fonts = extract_font_buffers(&boot_fonts);
     drop(boot_fonts);
     gpui_platform::web_init();

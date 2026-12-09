@@ -13,10 +13,10 @@ use std::collections::HashMap;
 use flowie_core::{NodeId, ROOT};
 pub use flowie_doc::tutorial::{SAVED_SEARCH, TUTORIAL_META};
 
+use flowie_services::session::DocumentSession;
 use flowie_ui::config::AppConfig;
 use flowie_ui::i18n;
 use flowie_ui::platform;
-use flowie_services::session::DocumentSession;
 
 const TUTORIALS: &[(&str, &str)] = &[("en", include_str!("../tutorial/en.md")), ("zh-CN", include_str!("../tutorial/zh-CN.md"))];
 

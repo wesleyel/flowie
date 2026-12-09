@@ -1,7 +1,7 @@
 //! Editing commands: caret movement, typing edits, clipboard, undo and redo.
 
-use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 use crate::{CommandOutput, CommandRegistry, CommandSpec, CommandState};
+use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 
 pub(super) fn register(reg: &mut CommandRegistry) {
     let edit_cap = CommandCapability::TREE_MUTATING | CommandCapability::SCRIPT_SAFE;

@@ -6,10 +6,10 @@
 
 use flowie_core::BlockKind;
 
-use flowie_ui::command_schema::BindingTarget;
 use crate::actions;
 use crate::builtin::parse_block_kind;
 use crate::SettingsTabId;
+use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::ui::icons::VisualIcon;
 
 pub const HOME: VisualIcon = VisualIcon::Svg("house");

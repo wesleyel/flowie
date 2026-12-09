@@ -1,7 +1,7 @@
 //! Outline structure commands: indent, move, fold, complete, mirror and similar.
 
-use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 use crate::{CommandOutput, CommandRegistry, CommandSpec, CommandState, OverlayRequest, PaletteRequest};
+use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 
 use super::eval_node_only;
 

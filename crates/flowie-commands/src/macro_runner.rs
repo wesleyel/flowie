@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use gpui::{App, Window};
 use serde_json::Value;
 
-use flowie_ui::command_schema::{CommandArgs, MacroErrorPolicy, MacroSpec, UndoGroupPolicy};
 use crate::{CommandHost, CommandOutput, CommandRegistry};
+use flowie_ui::command_schema::{CommandArgs, MacroErrorPolicy, MacroSpec, UndoGroupPolicy};
 
 /// Upper bound on nested macro / script -> command dispatches.
 pub const MAX_DISPATCH_DEPTH: usize = 16;

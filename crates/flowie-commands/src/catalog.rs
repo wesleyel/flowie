@@ -3,9 +3,9 @@
 
 use std::collections::HashSet;
 
-use flowie_ui::command_schema::BindingTarget;
 use crate::actions::{self, ActionId};
 use crate::{icons, keymap, CommandState};
+use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::config::AppConfig;
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform::{self, Os};

@@ -3,8 +3,8 @@
 use flowie_core::BlockKind;
 use gpui::App;
 
-use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 use crate::{CommandHost, CommandOutput, CommandRegistry, CommandSpec, CommandState, PaletteRequest};
+use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 
 fn can_insert_link(host: &dyn CommandHost, cx: &App) -> bool {
     if !host.route_kind().is_outline() {

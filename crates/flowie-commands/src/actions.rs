@@ -5,8 +5,8 @@
 
 use flowie_core::BlockKind;
 
-use flowie_ui::command_schema::BindingTarget;
 use crate::builtin::{color_target, expand_level_target, kind_target, wrap_target};
+use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::i18n;
 use flowie_ui::platform::{self, Os};
 use flowie_ui::ui::icons::VisualIcon;

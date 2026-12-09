@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SharedString};
 
-use flowie_ui::command_schema::{BindingTarget, ContextSnapshot, DispatchTarget, MouseNavButton, TriggerChord, WhenExpr};
 use crate::actions::{self, ActionId, ActionSpec};
 use crate::{CommandHost, CommandRegistry, CommandState};
+use flowie_ui::command_schema::{BindingTarget, ContextSnapshot, DispatchTarget, MouseNavButton, TriggerChord, WhenExpr};
 use flowie_ui::config::AppConfig;
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform::{self, Os};

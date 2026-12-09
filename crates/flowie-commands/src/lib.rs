@@ -18,12 +18,12 @@ use flowie_core::{Caret, NodeId};
 use gpui::{App, Entity, Global, Window};
 use serde::{Deserialize, Serialize};
 
-pub use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandCapability, CommandId, CommandUndoPolicy, ContextSnapshot};
 pub use crate::actions::{ActionGroup, ActionId, ActionSpec};
 pub use crate::dispatcher::CommandDispatcher;
-use flowie_ui::config::ConfigStore;
 use flowie_services::file_service::FileService;
 use flowie_services::session::DocumentSession;
+pub use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandCapability, CommandId, CommandUndoPolicy, ContextSnapshot};
+use flowie_ui::config::ConfigStore;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandState {

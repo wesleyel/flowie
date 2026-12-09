@@ -5,10 +5,10 @@ use std::cell::Cell;
 
 use gpui::{App, Window};
 
-use flowie_ui::command_schema::BindingTarget;
 use crate::macro_runner::{MacroRunner, MAX_DISPATCH_DEPTH};
 use crate::script_seam::{OutlineReadSnapshot, ScriptResult};
 use crate::{commands, script_engine, CommandHost, CommandOutput};
+use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::i18n::t;
 
 thread_local! {

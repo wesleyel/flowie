@@ -3,9 +3,9 @@
 use flowie_core::BlockKind;
 use serde_json::json;
 
-use flowie_ui::command_schema::BindingTarget;
 use crate::actions::BLOCK_KIND_ACTIONS;
 use crate::icons;
+use flowie_ui::command_schema::BindingTarget;
 
 pub const COLORS: &[(&str, &str)] = &[
     ("red", "menu.format.color_red"),

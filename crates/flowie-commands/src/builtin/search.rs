@@ -1,7 +1,7 @@
 //! Search and saved-search commands.
 
-use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 use crate::{CommandOutput, CommandRegistry, CommandSpec, CommandState};
+use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 
 pub(super) fn register(reg: &mut CommandRegistry) {
     let ui_cap = CommandCapability::UI_ONLY;

@@ -34,8 +34,8 @@ mod search;
 
 use gpui::App;
 
-use flowie_ui::command_schema::CommandArgs;
 use crate::{CommandHost, CommandRegistry, CommandState};
+use flowie_ui::command_schema::CommandArgs;
 
 pub use meta::*;
 

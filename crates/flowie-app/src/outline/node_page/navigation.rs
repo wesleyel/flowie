@@ -932,7 +932,9 @@ impl NodePage {
         self.search_field.update(cx, |f, _| {
             f.width_px = Some(w);
         });
-        div().w(px(w)).overflow_hidden().opacity(openness).child(self.search_field.clone()).into_any_element()
+        // No clipping here: the field draws its focus ring as a spread shadow outside its box,
+        // and a clipped ring shows only in the gaps behind the rounded corners (a square frame).
+        div().w(px(w)).opacity(openness).child(self.search_field.clone()).into_any_element()
     }
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {

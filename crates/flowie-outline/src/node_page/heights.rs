@@ -11,8 +11,8 @@ use flowie_editor::heights::RowKey;
 use gpui::{px, App, Context, ListOffset, ListState, Pixels, Window};
 use scrollmap::{wrap_lines, HeightMap};
 
-use flowie_ui::config::LineSpacing;
 use crate::{row_metrics_with, INDENT, PAD_X};
+use flowie_ui::config::LineSpacing;
 use flowie_ui::platform::Instant;
 use flowie_ui::ui::anim::Channel;
 use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Fonts};
@@ -1242,9 +1242,9 @@ mod tests {
     /// mirrored row must all retain the association between a display occurrence and its height.
     #[gpui::test]
     fn provisional_heights_settle_and_follow_the_display_splice(cx: &mut gpui::TestAppContext) {
-        use flowie_ui::config::{AppConfig, ConfigStore};
-        use flowie_services::session::DocumentSession;
         use flowie_doc::Workspace;
+        use flowie_services::session::DocumentSession;
+        use flowie_ui::config::{AppConfig, ConfigStore};
         use gpui::AppContext as _;
 
         let mut tree = Tree::new();

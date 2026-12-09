@@ -3,11 +3,11 @@
 use flowie_core::{BlockKind, NodeId, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, MouseButton, Window};
 
+use crate::{in_content_column, PageEvent, PAD_X};
 use flowie_commands::OverlayRequest;
+use flowie_services::session::DocumentSession;
 use flowie_ui::components::IconButton;
 use flowie_ui::i18n::t;
-use crate::{in_content_column, PageEvent, PAD_X};
-use flowie_services::session::DocumentSession;
 use flowie_ui::ui::icons::{Icon, SM};
 use flowie_ui::ui::theme::ActiveTheme;
 

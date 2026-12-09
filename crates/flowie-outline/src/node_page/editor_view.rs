@@ -10,8 +10,8 @@ use gpui::{
 };
 use mathglyph::math;
 
-use flowie_ui::i18n::t;
 use crate::{note_metrics, row_metrics_with, PageEvent};
+use flowie_ui::i18n::t;
 use flowie_ui::platform;
 use flowie_ui::text::editor::{caret_index_for_position, paint_selection, EditLayout, PilledText};
 use flowie_ui::text::rich::{self, Click, EditMap, Piece, PillSpan, Style, MATH_SCALE};

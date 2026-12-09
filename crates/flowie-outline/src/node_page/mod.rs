@@ -30,14 +30,14 @@ use gpui::{
     KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, Window,
 };
 
-use flowie_ui::command_schema::{CommandArgs, CommandId};
+use crate::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
 use flowie_commands::builtin::parse_block_kind;
 use flowie_commands::CommandState;
+use flowie_services::session::{DocumentSession, SessionEvent};
+use flowie_ui::command_schema::{CommandArgs, CommandId};
 use flowie_ui::components::{TextField, TextFieldEvent};
 use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::t;
-use crate::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
-use flowie_services::session::{DocumentSession, SessionEvent};
 use flowie_ui::ui::anim::{Anims, Tween};
 use flowie_ui::ui::theme::ActiveTheme;
 
@@ -1480,7 +1480,8 @@ impl Render for NodePage {
                 if this.reading_mode {
                     return;
                 }
-                let images: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| flowie_ui::image::is_image_path(p)).cloned().collect();
+                let images: Vec<std::path::PathBuf> =
+                    paths.paths().iter().filter(|p| flowie_ui::image::is_image_path(p)).cloned().collect();
                 if !images.is_empty() {
                     this.insert_image_files(&images, None, cx);
                 }

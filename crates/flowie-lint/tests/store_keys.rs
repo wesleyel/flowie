@@ -18,7 +18,14 @@ fn meta_and_pref_keys_are_classified() {
         }
     }
     let mut files = Vec::new();
-    for dir in ["../flowie-app/src", "../flowie-outline/src", "../flowie-commands/src", "../flowie-agent/src", "../flowie-ui/src", "../flowie-services/src"] {
+    for dir in [
+        "../flowie-app/src",
+        "../flowie-outline/src",
+        "../flowie-commands/src",
+        "../flowie-agent/src",
+        "../flowie-ui/src",
+        "../flowie-services/src",
+    ] {
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut files);
     }
     let (mut metas, mut prefs) = (0, 0);

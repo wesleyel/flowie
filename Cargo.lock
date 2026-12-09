@@ -1829,6 +1829,7 @@ dependencies = [
  "flowie-core",
  "flowie-doc",
  "flowie-editor",
+ "flowie-outline",
  "flowie-services",
  "flowie-sync",
  "flowie-ui",
@@ -1947,6 +1948,23 @@ dependencies = [
  "flowie-commands",
  "flowie-core",
  "flowie-ui",
+]
+
+[[package]]
+name = "flowie-outline"
+version = "1.2.2"
+dependencies = [
+ "flowie-commands",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-editor",
+ "flowie-services",
+ "flowie-ui",
+ "gpui-pre",
+ "mathglyph",
+ "scrollmap",
+ "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

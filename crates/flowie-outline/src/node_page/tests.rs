@@ -8,10 +8,10 @@ use gpui::{AppContext as _, Context, Entity, IntoElement, Render, TestAppContext
 use serde_json::json;
 
 use super::{BlockSel, Edit, NodePage, Target};
-use flowie_ui::command_schema::CommandId;
-use flowie_ui::config::{AppConfig, ConfigStore};
 use crate::Page;
 use flowie_services::session::DocumentSession;
+use flowie_ui::command_schema::CommandId;
+use flowie_ui::config::{AppConfig, ConfigStore};
 
 struct Root;
 
@@ -645,8 +645,8 @@ fn navigation_zoom_out_keeps_the_child_at_its_measured_height(cx: &mut TestAppCo
 
 #[gpui::test]
 fn navigation_history_visits_restore_reading_and_editing_independently(cx: &mut TestAppContext) {
-    use crate::{PageRoute, PageViewState};
     use crate::history::PageHistory;
+    use crate::{PageRoute, PageViewState};
     use gpui::{px, ListOffset};
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));

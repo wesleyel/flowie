@@ -6,8 +6,8 @@ use flowie_core::{BlockKind, NodeId, ROOT};
 use gpui::{App, Context, Pixels, Window};
 use unicode_segmentation::UnicodeSegmentation;
 
-use flowie_ui::config::ParagraphEnter;
 use crate::PageEvent;
+use flowie_ui::config::ParagraphEnter;
 use flowie_ui::text::editor::EditLayout;
 use flowie_ui::text::rich::EditMap;
 
@@ -156,7 +156,7 @@ impl NodePage {
                 Some(BlockKind::Paragraph) => self.config.read(cx).config().paragraph_enter == ParagraphEnter::Newline,
                 _ => false,
             }
-            || super::clipboard::inside_math_span(&old, &range, body_kind == Some(BlockKind::Code));
+            || flowie_editor::clipboard::inside_math_span(&old, &range, body_kind == Some(BlockKind::Code));
         let new = if allow_newline { new.replace("\r\n", "\n").replace('\r', "\n") } else { new.replace(['\n', '\r'], " ") };
         let text = format!("{}{}{}", &old[..range.start], new, &old[range.end..]);
         let caret = range.start + new.len();

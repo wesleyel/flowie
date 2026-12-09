@@ -8,17 +8,19 @@ use flowie_core::{search::today, template::TemplateVars, NodeId, TemplateEntry, 
 use flowie_doc::find::QuickFind;
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Task, Window};
 
-use flowie_ui::command_schema::BindingTarget;
+use crate::PageEvent;
 use flowie_commands::actions::{ActionId, SLASH_ACTIONS};
 use flowie_commands::builtin::color_target;
 use flowie_commands::{icons, keymap, OverlayRequest, PaletteRequest};
+use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::components::list::detail_color;
 use flowie_ui::components::menu::place;
 use flowie_ui::components::{ListRow, Popover, ScrollArea, ShortcutCaps, VisualIcon, VisualIconSlot};
 use flowie_ui::i18n::t;
-use crate::PageEvent;
 use flowie_ui::ui::icons::MD;
 use flowie_ui::ui::theme::ActiveTheme;
+
+use flowie_editor::slash::{slash_match_rank, slash_trigger, trigger_len};
 
 use super::{NodePage, Target};
 
@@ -121,36 +123,6 @@ fn build_link_entries(
         });
     }
     entries
-}
-
-const SLASH_TRIGGERS: [char; 2] = ['/', '、'];
-
-pub(crate) fn slash_trigger(text: &str, caret: usize) -> Option<(char, usize)> {
-    let before = text.get(..caret)?;
-    let c = before.chars().next_back().filter(|c| SLASH_TRIGGERS.contains(c))?;
-    let start = caret - c.len_utf8();
-    (start == 0 || before[..start].ends_with(char::is_whitespace)).then_some((c, start))
-}
-
-fn trigger_len(kind: InlineKind) -> usize {
-    match kind {
-        InlineKind::Slash(c) | InlineKind::Tag(c) => c.len_utf8(),
-        InlineKind::Link => 2,
-    }
-}
-
-fn slash_match_rank(label_lower: &str, id: &str, aliases: &str, q: &str) -> Option<u8> {
-    if label_lower == q || (!id.is_empty() && id == q) {
-        Some(0)
-    } else if label_lower.starts_with(q) || (!id.is_empty() && id.starts_with(q)) {
-        Some(1)
-    } else if label_lower.contains(q) || (!id.is_empty() && id.contains(q)) {
-        Some(2)
-    } else if aliases.contains(q) {
-        Some(3)
-    } else {
-        None
-    }
 }
 
 fn slash_entry_shortcut(exec: &InlineExec, cfg: &flowie_ui::config::AppConfig) -> Option<String> {
@@ -1096,24 +1068,12 @@ impl NodePage {
 
 #[cfg(test)]
 mod tests {
-    use super::slash_trigger;
-
-    #[test]
-    fn slash_and_ideographic_comma_open_the_menu_at_a_word_start() {
-        assert_eq!(slash_trigger("/", 1), Some(('/', 0)));
-        assert_eq!(slash_trigger("、", 3), Some(('、', 0)));
-        assert_eq!(slash_trigger("买 、", 7), Some(('、', 4)));
-        assert_eq!(slash_trigger("苹果、", 9), None);
-        assert_eq!(slash_trigger("a/", 2), None);
-        assert_eq!(slash_trigger("x", 1), None);
-    }
-
     #[test]
     fn slash_menu_resolves_bound_and_user_overridden_shortcuts() {
         use super::{slash_entry_shortcut, InlineExec};
         use flowie_commands::builtin::{kind_target, wrap_target};
-        use flowie_ui::config::AppConfig;
         use flowie_core::BlockKind;
+        use flowie_ui::config::AppConfig;
 
         let mut cfg = AppConfig::default();
         assert!(slash_entry_shortcut(&InlineExec::Dispatch(wrap_target("**", "**")), &cfg).is_some());

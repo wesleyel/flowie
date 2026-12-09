@@ -13,12 +13,12 @@ use std::rc::Rc;
 use flowie_core::{BlockKind, NodeId};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Div, Entity, Pixels, Render, SharedString, Window};
 
-use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandId};
 use flowie_commands::{CommandState, OverlayRequest, PaletteRequest, SettingsTabId};
+use flowie_services::session::DocumentSession;
+use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandId};
 use flowie_ui::components::Button;
 use flowie_ui::config::LineSpacing;
 use flowie_ui::i18n::t;
-use flowie_services::session::DocumentSession;
 use flowie_ui::ui::styled::h_flex;
 use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Theme};
 

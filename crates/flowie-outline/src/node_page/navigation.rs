@@ -3,11 +3,11 @@
 use flowie_core::{NodeId, Query, ViewOptions, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Pixels, Window};
 
+use crate::search_work;
+use crate::PageEvent;
 use flowie_ui::components::IconButton;
 use flowie_ui::i18n::t;
-use crate::PageEvent;
 use flowie_ui::platform::Instant;
-use crate::search_work;
 use flowie_ui::ui::anim::{self, Tween};
 use flowie_ui::ui::theme::ActiveTheme;
 

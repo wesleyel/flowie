@@ -9,7 +9,10 @@ use flowie_ui::i18n::catalogs;
 /// The source trees whose `t!(…)` calls and literals are checked.
 fn source_dirs() -> Vec<PathBuf> {
     let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    ["flowie-app", "flowie-outline", "flowie-commands", "flowie-agent", "flowie-ui", "flowie-services"].iter().map(|c| crates.join(c).join("src")).collect()
+    ["flowie-app", "flowie-outline", "flowie-commands", "flowie-agent", "flowie-ui", "flowie-services"]
+        .iter()
+        .map(|c| crates.join(c).join("src"))
+        .collect()
 }
 
 /// Every key the code asks for is in en.json, and every English key is used.

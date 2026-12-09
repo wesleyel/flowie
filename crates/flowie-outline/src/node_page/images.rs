@@ -6,9 +6,9 @@ use flowie_core::images::{self, BlobInfo};
 use flowie_core::{BlockKind, Caret, Item, NodeId};
 use gpui::{div, img, prelude::*, px, AnyElement, App, Context, ImageSource, MouseButton, ObjectFit, StyledImage, Window};
 
+use crate::PageEvent;
 use flowie_ui::i18n::t;
 use flowie_ui::image::{image_box, image_slot_for, insert_image_nodes, is_image_path};
-use crate::PageEvent;
 use flowie_ui::platform::{self, OpenSpec, PickedFile};
 use flowie_ui::ui::theme::ActiveTheme;
 

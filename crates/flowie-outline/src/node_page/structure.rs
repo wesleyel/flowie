@@ -3,7 +3,7 @@
 use flowie_core::{NodeId, ROOT};
 use gpui::{Bounds, Context, Pixels, Window};
 
-use crate::{PageEvent, INDENT, PAD_X};
+use flowie_page::{PageEvent, INDENT, PAD_X};
 use flowie_ui::i18n::t;
 use flowie_ui::ui::anim::{self, Channel};
 

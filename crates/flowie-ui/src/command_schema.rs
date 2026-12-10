@@ -5,7 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use gpui::{Action, NavigationDirection, Result as GpuiResult};
+use flowie_core::NodeId;
+use gpui::{Action, Global, NavigationDirection, Result as GpuiResult};
 use serde::{Deserialize, Serialize};
 
 /// Stable identifier of a command in `CommandRegistry` (flowie-app's `commands`).
@@ -410,4 +411,126 @@ fn eval_when_expr(src: &str, ctx: &ContextSnapshot) -> bool {
             }
         })
     })
+}
+
+/// Live enabled/checked/label evaluation of a command or action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandState {
+    pub enabled: bool,
+    pub checked: bool,
+    pub label_override: Option<String>,
+}
+
+impl Default for CommandState {
+    fn default() -> Self {
+        Self { enabled: true, checked: false, label_override: None }
+    }
+}
+
+/// Identifies a Settings tab across commands, icons, routing, and the Settings page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsTabId {
+    General,
+    Editor,
+    Shortcuts,
+    Appearance,
+    Agent,
+    Sync,
+    About,
+}
+
+thread_local! {
+    /// The Settings tab last shown in this run (not saved between runs).
+    static LAST_SETTINGS_TAB: std::cell::Cell<Option<SettingsTabId>> = const { std::cell::Cell::new(None) };
+}
+
+impl SettingsTabId {
+    /// The first tab in the Settings sidebar, where Settings opens the first time.
+    pub const FIRST: SettingsTabId = SettingsTabId::About;
+
+    /// Where Settings opens when no tab is asked for: the tab last shown in this
+    /// run, or [`Self::FIRST`].
+    pub fn remembered() -> SettingsTabId {
+        LAST_SETTINGS_TAB.with(|t| t.get()).unwrap_or(Self::FIRST)
+    }
+
+    /// Note the tab Settings is showing, for [`Self::remembered`].
+    pub fn remember(self) {
+        LAST_SETTINGS_TAB.with(|t| t.set(Some(self)));
+    }
+
+    pub const ALL: [SettingsTabId; 7] = [
+        SettingsTabId::General,
+        SettingsTabId::Editor,
+        SettingsTabId::Shortcuts,
+        SettingsTabId::Appearance,
+        SettingsTabId::Agent,
+        SettingsTabId::Sync,
+        SettingsTabId::About,
+    ];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "general" => Some(Self::General),
+            "editor" => Some(Self::Editor),
+            "shortcuts" => Some(Self::Shortcuts),
+            "appearance" => Some(Self::Appearance),
+            "agent" => Some(Self::Agent),
+            "sync" => Some(Self::Sync),
+            "about" => Some(Self::About),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Editor => "editor",
+            Self::Shortcuts => "shortcuts",
+            Self::Appearance => "appearance",
+            Self::Agent => "agent",
+            Self::Sync => "sync",
+            Self::About => "about",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayRequest {
+    Calendar,
+    ExportPackage,
+    Templates(Option<NodeId>),
+    QuickCapture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteRequest {
+    Jump,
+    Commands,
+    Link { editing_node: Option<NodeId> },
+    Mirror,
+    Move,
+    LinkToBullet,
+}
+
+/// One-shot hint from the outline to the Format menu: when `false`, the next menu opens with
+/// rich-text formatting disabled (the selection is inside a code span or block).
+pub struct FormatMenuAllowsFormatting(pub bool);
+
+impl Global for FormatMenuAllowsFormatting {}
+
+#[cfg(test)]
+mod tests {
+    use super::SettingsTabId;
+
+    #[test]
+    fn settings_reopen_on_the_last_tab_shown() {
+        // Each test runs on its own thread, so this starts with nothing remembered.
+        assert_eq!(SettingsTabId::remembered(), SettingsTabId::FIRST);
+        SettingsTabId::Shortcuts.remember();
+        assert_eq!(SettingsTabId::remembered(), SettingsTabId::Shortcuts);
+        SettingsTabId::Sync.remember();
+        assert_eq!(SettingsTabId::remembered(), SettingsTabId::Sync);
+    }
 }

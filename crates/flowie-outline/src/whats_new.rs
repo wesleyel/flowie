@@ -9,10 +9,9 @@ use flowie_doc::Workspace;
 use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, Render, Window};
 
 use crate::node_page::NodePage;
-use crate::{header_side_pad, render_auxiliary_header, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
-use flowie_commands::CommandState;
+use flowie_page::{header_side_pad, render_auxiliary_header, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
 use flowie_services::session::{DocumentSession, SessionEvent};
-use flowie_ui::command_schema::{CommandArgs, CommandId};
+use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState};
 use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::{self, t};
 
@@ -50,7 +49,7 @@ fn sections(md: &str) -> Vec<Release> {
 }
 
 pub fn compare(a: &str, b: &str) -> Option<Ordering> {
-    flowie_services::updater::compare_semver(a, b)
+    flowie_ui::build_info::compare_semver(a, b)
 }
 
 fn translation(code: &str) -> Option<&'static str> {
@@ -93,21 +92,6 @@ pub fn on_launch(seen: Option<&str>, running: &str) -> OnLaunch {
     } else {
         OnLaunch::Record
     }
-}
-
-pub fn running_version() -> &'static str {
-    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    VERSION.get_or_init(|| release_for(env!("CARGO_PKG_VERSION"), CHANGELOG))
-}
-
-fn release_for(cargo: &str, changelog: &str) -> String {
-    let core = |v: &str| v.split('-').next().unwrap_or(v).to_string();
-    sections(changelog)
-        .into_iter()
-        .map(|r| r.version)
-        .filter(|v| compare(v, "0.0.0").is_some() && core(v) == core(cargo))
-        .max_by(|a, b| compare(a, b).unwrap_or(Ordering::Equal))
-        .unwrap_or_else(|| cargo.to_string())
 }
 
 fn body_items(body: &str) -> Vec<Item> {
@@ -412,14 +396,6 @@ mod tests {
             blocks("- Parent\n  - First child\n    wrapped\n  - Second child"),
             [Block::Item("Parent".into()), Block::SubItem("First child wrapped".into()), Block::SubItem("Second child".into()),]
         );
-    }
-
-    #[test]
-    fn the_running_version_comes_from_the_changelog() {
-        let md = "## [Unreleased]\n\n## [1.0.0-rc.3] - x\n- a\n## [1.0.0-rc.2] - x\n- b\n## [0.9.0] - x\n";
-        assert_eq!(release_for("1.0.0", md), "1.0.0-rc.3");
-        assert_eq!(release_for("1.1.0", md), "1.1.0");
-        assert_eq!(release_for("1.0.0", &format!("## [1.0.0] - x\n{md}")), "1.0.0");
     }
 
     #[test]

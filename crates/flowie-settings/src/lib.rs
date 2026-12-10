@@ -16,15 +16,15 @@ use gpui::{
     Window,
 };
 
-use flowie_commands::{icons, keymap, CommandState, SettingsTabId};
-use flowie_outline::{
+use flowie_commands::{icons, keymap};
+use flowie_page::{
     header_side_pad, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute,
     PageViewState,
 };
 use flowie_services::file_service::FileService;
 use flowie_services::session::{DocumentSession, SessionEvent};
 use flowie_services::updater::{UpdateEvent, UpdateService};
-use flowie_ui::command_schema::{CommandArgs, CommandId};
+use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState, SettingsTabId};
 use flowie_ui::components::{Badge, Choice, EscapePolicy, NavItem, NavSection, ScrollArea, Select, TextField, TextFieldEvent};
 use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::{self, t};

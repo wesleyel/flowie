@@ -16,6 +16,7 @@ doctest = false
 gpui.workspace = true
 flowie-ui = { path = "../flowie-ui" }
 flowie-services = { path = "../flowie-services" }
+flowie-page = { path = "../flowie-page" }
 flowie-commands = { path = "../flowie-commands" }
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 flowie-doc = { path = "../flowie-doc", default-features = false }

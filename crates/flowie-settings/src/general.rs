@@ -4,7 +4,7 @@ use gpui::{div, prelude::*, AnyElement, Context, SharedString, Window};
 
 use crate::SettingsPage;
 use flowie_commands::keymap;
-use flowie_outline::PageEvent;
+use flowie_page::PageEvent;
 use flowie_ui::components::{Button, Segment, Segmented, SettingRow, SettingsGroup, Switch};
 use flowie_ui::config::{Author, CloseAction};
 use flowie_ui::i18n::t;

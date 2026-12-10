@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use flowie_outline::node_page::NodePage;
-use flowie_outline::{Page as _, PageEvent};
+use flowie_page::{Page as _, PageEvent};
 use flowie_services::session::{DocumentSession, SessionEvent};
 use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandId, DispatchTarget, MacroErrorPolicy, UndoGroupPolicy};
 use flowie_ui::components::{Banner, Button, HoverRow, Icon, IconButton, Scrim, ScrollArea, Sheet};

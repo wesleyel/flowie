@@ -27,6 +27,7 @@ fn meta_and_pref_keys_are_classified() {
         "../flowie-share/src",
         "../flowie-outline/src",
         "../flowie-commands/src",
+        "../flowie-page/src",
         "../flowie-agent/src",
         "../flowie-ui/src",
         "../flowie-services/src",

@@ -1888,6 +1888,7 @@ dependencies = [
  "flowie-core",
  "flowie-doc",
  "flowie-outline",
+ "flowie-page",
  "flowie-services",
  "flowie-shell",
  "flowie-ui",
@@ -1954,6 +1955,7 @@ dependencies = [
  "flowie-core",
  "flowie-doc",
  "flowie-editor",
+ "flowie-page",
  "flowie-services",
  "flowie-ui",
  "gpui-pre",
@@ -1973,6 +1975,18 @@ dependencies = [
  "flowie-doc",
  "flowie-editor",
  "flowie-outline",
+ "flowie-page",
+ "flowie-services",
+ "flowie-ui",
+ "gpui-pre",
+]
+
+[[package]]
+name = "flowie-page"
+version = "1.2.2"
+dependencies = [
+ "flowie-core",
+ "flowie-editor",
  "flowie-services",
  "flowie-ui",
  "gpui-pre",
@@ -2031,7 +2045,7 @@ dependencies = [
  "flowie-commands",
  "flowie-core",
  "flowie-doc",
- "flowie-outline",
+ "flowie-page",
  "flowie-services",
  "flowie-ui",
  "futures",
@@ -2043,7 +2057,6 @@ name = "flowie-share"
 version = "1.2.2"
 dependencies = [
  "flowie-core",
- "flowie-outline",
  "flowie-services",
  "flowie-ui",
  "gpui-pre",
@@ -2062,6 +2075,7 @@ dependencies = [
  "flowie-editor",
  "flowie-outline",
  "flowie-overlays",
+ "flowie-page",
  "flowie-services",
  "flowie-settings",
  "flowie-share",

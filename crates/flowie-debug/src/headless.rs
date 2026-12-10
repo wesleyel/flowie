@@ -19,14 +19,14 @@ use serde_json::{json, Value};
 
 use flowie_agent::{self as agent};
 use flowie_commands::keymap::KeymapEngine;
-use flowie_commands::{builtin::register_builtins, install_commands, CommandDispatcher, CommandRegistry, SettingsTabId};
-use flowie_outline::PageRoute;
+use flowie_commands::{builtin::register_builtins, install_commands, CommandDispatcher, CommandRegistry};
+use flowie_page::PageRoute;
 use flowie_services::file_service::FileService;
 use flowie_shell::debug_hooks::HeadlessStart;
 use flowie_shell::shell::agent_tools::image_read;
 use flowie_shell::shell::app_shell::AppShell;
 use flowie_shell::Assets;
-use flowie_ui::command_schema::BindingTarget;
+use flowie_ui::command_schema::{BindingTarget, SettingsTabId};
 use flowie_ui::config::{AppConfig, ThemeMode};
 use flowie_ui::platform;
 use flowie_ui::ui::styled::{h_flex, v_flex};
@@ -502,7 +502,7 @@ pub fn capture_headless_scene(ws: Workspace, db_path: Option<PathBuf>, req: &Sho
     let host_platform = platform::create_host();
     let config_path = host_platform.config_path(db_path.as_deref());
     let mut config = FileService::load_config_sync(&config_path);
-    config.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
+    config.seen_version = Some(flowie_ui::build_info::running_version().to_string());
 
     let (def_w, def_h) = parse_window_size();
     let win_w = req.width.unwrap_or(def_w).max(420.0);
@@ -579,7 +579,7 @@ pub fn run_ui_benchmark(nodes: usize, frames: usize) -> Result<BenchReport, Stri
 
     let host_platform = platform::create_host();
     let mut config = AppConfig::default();
-    config.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
+    config.seen_version = Some(flowie_ui::build_info::running_version().to_string());
 
     let mut hcx = HeadlessAppContext::with_platform(headless_text_system(), Arc::new(Assets), gpui_platform::current_headless_renderer);
     let cfg_for_init = config.clone();
@@ -1090,7 +1090,7 @@ mod tests {
         scale: f32,
         with_renderer: bool,
     ) -> (HeadlessAppContext, HeadlessWindowState) {
-        config.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
+        config.seen_version = Some(flowie_ui::build_info::running_version().to_string());
         let host_platform = platform::create_host();
         let mut hcx = if with_renderer {
             HeadlessAppContext::with_platform(headless_text_system(), Arc::new(Assets), || {

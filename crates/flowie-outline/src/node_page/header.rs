@@ -3,9 +3,9 @@
 use flowie_core::{BlockKind, NodeId, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, MouseButton, Window};
 
-use crate::{in_content_column, PageEvent, PAD_X};
-use flowie_commands::OverlayRequest;
+use flowie_page::{in_content_column, render_auxiliary_title, PageEvent, PageRoute, PAD_X};
 use flowie_services::session::DocumentSession;
+use flowie_ui::command_schema::{OverlayRequest, SettingsTabId};
 use flowie_ui::components::IconButton;
 use flowie_ui::i18n::t;
 use flowie_ui::ui::icons::{Icon, SM};
@@ -305,7 +305,7 @@ impl NodePage {
             .when_some(sync_status, |d, status| {
                 let color = if status.tone == flowie_services::sync::SyncTone::Problem { theme.colors.danger } else { theme.colors.muted };
                 d.child(tool("sync", status.icon, color).on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(PageEvent::Navigate(crate::PageRoute::Settings(flowie_commands::SettingsTabId::Sync)));
+                    cx.emit(PageEvent::Navigate(PageRoute::Settings(SettingsTabId::Sync)));
                 })))
             })
             .when(!ephemeral, |d| {
@@ -390,9 +390,7 @@ impl NodePage {
         let title = self
             .render_title(window, cx)
             .or_else(|| {
-                self.root_title
-                    .as_ref()
-                    .map(|t| div().px(px(PAD_X)).child(crate::render_auxiliary_title(t.clone(), &theme)).into_any_element())
+                self.root_title.as_ref().map(|t| div().px(px(PAD_X)).child(render_auxiliary_title(t.clone(), &theme)).into_any_element())
             })
             .or_else(|| Some(div().h(px(8.)).into_any_element()));
         let empty_hint = (self.model.rows.is_empty() && !self.model.query.is_empty())

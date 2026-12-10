@@ -24,7 +24,7 @@ const CLIPBOARD: &[ActionId] = &[ActionId::Cut, ActionId::Copy, ActionId::CopyPl
 const STYLES: &[ActionId] =
     &[ActionId::Bold, ActionId::Italic, ActionId::Strikethrough, ActionId::Highlight, ActionId::InlineCode, ActionId::Math, ActionId::Link];
 
-use flowie_outline::FormatMenuAllowsFormatting;
+use flowie_ui::command_schema::FormatMenuAllowsFormatting;
 
 pub struct FormatMenu {
     config: Entity<ConfigStore>,

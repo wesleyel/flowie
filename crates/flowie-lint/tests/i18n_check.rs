@@ -17,6 +17,7 @@ fn source_dirs() -> Vec<PathBuf> {
         "flowie-share",
         "flowie-outline",
         "flowie-commands",
+        "flowie-page",
         "flowie-agent",
         "flowie-ui",
         "flowie-services",

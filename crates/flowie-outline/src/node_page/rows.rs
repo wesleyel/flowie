@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Transformation, Window,
 };
 
-use crate::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, PageEvent, INDENT, PAD_X};
+use flowie_page::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, PageEvent, INDENT, PAD_X};
 use flowie_ui::components::Checkbox;
 use flowie_ui::i18n::t;
 use flowie_ui::ui::anim::{ease_in_out, ease_out, Channel};

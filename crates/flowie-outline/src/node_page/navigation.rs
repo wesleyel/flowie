@@ -4,7 +4,7 @@ use flowie_core::{NodeId, Query, ViewOptions, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Pixels, Window};
 
 use crate::search_work;
-use crate::PageEvent;
+use flowie_page::{PageEvent, PageRoute, PageScroll, ScrollRow, ZoomOrigin};
 use flowie_ui::components::IconButton;
 use flowie_ui::i18n::t;
 use flowie_ui::platform::Instant;
@@ -12,70 +12,6 @@ use flowie_ui::ui::anim::{self, Tween};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use super::{Edit, NodePage, Target, HEAD};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ScrollRow {
-    Header,
-    Bullet(NodeId),
-    Footer,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PageScroll {
-    pub row: ScrollRow,
-    pub offset: Pixels,
-    // Visible ancestors (nearest first), then the neighboring occurrences. The old index
-    // also gives us a nearby row if an entire branch was removed.
-    nearby: Vec<NodeId>,
-    index: usize,
-}
-
-impl PageScroll {
-    pub fn encode(&self, zoom: NodeId) -> String {
-        let row = match self.row {
-            ScrollRow::Header => zoom.to_string(),
-            ScrollRow::Bullet(id) => id.to_string(),
-            ScrollRow::Footer => "footer".to_owned(),
-        };
-        let mut s = format!("{zoom}:{row}:{}:{}", f32::from(self.offset), self.index);
-        for id in &self.nearby {
-            use std::fmt::Write as _;
-            write!(s, ":{id}").unwrap();
-        }
-        s
-    }
-
-    pub fn decode(v: &str) -> Option<(NodeId, Self)> {
-        let mut it = v.split(':');
-        let zoom = it.next()?.parse().ok()?;
-        let row = match it.next()? {
-            "footer" => ScrollRow::Footer,
-            id => match id.parse().ok()? {
-                id if id == zoom => ScrollRow::Header,
-                id => ScrollRow::Bullet(id),
-            },
-        };
-        let offset: f32 = it.next()?.parse().ok()?;
-        if !offset.is_finite() || offset < 0. {
-            return None;
-        }
-        // Older workspaces store just zoom, row and offset.
-        let index = it.next().map(str::parse).transpose().ok()?.unwrap_or(0);
-        let nearby = it.map(str::parse).collect::<Result<_, _>>().ok()?;
-        Some((zoom, Self { row, offset: px(offset), nearby, index }))
-    }
-}
-
-/// The outline occurrence through which this visit was reached. Going up consumes one
-/// level. Back and Forward restore the chain belonging to that particular visit.
-#[derive(Clone, Debug)]
-pub struct ZoomOrigin {
-    parent: NodeId,
-    entry: NodeId,
-    up: NodeId,
-    screen_y: Option<Pixels>,
-    outer: Option<std::rc::Rc<ZoomOrigin>>,
-}
 
 pub(super) struct PreparedZoom {
     from: NodeId,
@@ -241,7 +177,7 @@ impl NodePage {
             if self.ephemeral {
                 self.open_zoom(id, true, window, cx);
             } else {
-                cx.emit(PageEvent::Navigate(crate::PageRoute::Node(id)));
+                cx.emit(PageEvent::Navigate(PageRoute::Node(id)));
             }
         } else {
             self.open_zoom(id, true, window, cx);

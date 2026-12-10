@@ -30,11 +30,10 @@ use gpui::{
     KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, Window,
 };
 
-use crate::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
 use flowie_commands::builtin::parse_block_kind;
-use flowie_commands::CommandState;
+use flowie_page::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageScroll, PageViewState, SavedEdit};
 use flowie_services::session::{DocumentSession, SessionEvent};
-use flowie_ui::command_schema::{CommandArgs, CommandId};
+use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState};
 use flowie_ui::components::{TextField, TextFieldEvent};
 use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::t;
@@ -46,7 +45,7 @@ use flowie_editor::reconcile::{self, EditSpan};
 pub use flowie_editor::{BlockSel, Target};
 use heights::Heights;
 use inline::Inline;
-use navigation::{PageScroll, WheelScroll};
+use navigation::WheelScroll;
 use popover::PopoverState;
 use structure::DropTarget;
 
@@ -135,7 +134,7 @@ pub struct NodePage {
     pub model: PageModel,
     pub page_scrolls: HashMap<NodeId, PageScroll>,
     prepared_zoom: Option<navigation::PreparedZoom>,
-    zoom_origin: Option<std::rc::Rc<navigation::ZoomOrigin>>,
+    zoom_origin: Option<std::rc::Rc<flowie_page::ZoomOrigin>>,
     child_placement: Option<navigation::ChildPlacement>,
     /// Suppress title snapping at a restored offset until the viewport moves.
     restored_top: Option<gpui::ListOffset>,
@@ -1056,7 +1055,7 @@ impl Page for NodePage {
         PageViewState {
             scroll_y: self.scroll_px(cx),
             anchor: Some(self.scroll_anchor()),
-            edit: self.edit.as_ref().map(|e| crate::SavedEdit { target: e.target, selection: e.sel.clone(), reversed: e.reversed }),
+            edit: self.edit.as_ref().map(|e| SavedEdit { target: e.target, selection: e.sel.clone(), reversed: e.reversed }),
             zoom_origin: self.zoom_origin.clone(),
             ..Default::default()
         }

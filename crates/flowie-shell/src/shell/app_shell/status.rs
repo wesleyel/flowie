@@ -5,8 +5,8 @@ use std::time::Duration;
 use gpui::{App, Context};
 
 use super::AppShell;
-use flowie_commands::SettingsTabId;
-use flowie_outline::PageRoute;
+use flowie_page::PageRoute;
+use flowie_ui::command_schema::SettingsTabId;
 
 impl AppShell {
     pub fn sync_cached_page_state(&mut self, cx: &App) {

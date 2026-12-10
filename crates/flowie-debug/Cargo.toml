@@ -19,6 +19,7 @@ gpui_platform = { workspace = true, features = ["test-support"] }
 flowie-shell = { path = "../flowie-shell" }
 flowie-ui = { path = "../flowie-ui" }
 flowie-services = { path = "../flowie-services" }
+flowie-page = { path = "../flowie-page" }
 flowie-commands = { path = "../flowie-commands" }
 flowie-outline = { path = "../flowie-outline" }
 flowie-agent = { path = "../flowie-agent" }

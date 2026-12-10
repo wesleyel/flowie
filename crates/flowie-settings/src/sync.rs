@@ -3,7 +3,7 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Window};
 
 use crate::SettingsPage;
-use flowie_outline::PageEvent;
+use flowie_page::PageEvent;
 use flowie_services::sync::SyncTone;
 use flowie_ui::components::{Button, CodeBlock, Segment, Segmented, SettingRow, SettingsGroup};
 use flowie_ui::i18n::t;

@@ -5,11 +5,12 @@ use gpui::{prelude::*, ClipboardItem, Context, Window};
 
 use super::{AppShell, PendingWindowOp};
 use flowie_commands::keymap;
-use flowie_commands::{CommandHost, ExportKind, OverlayRequest, ShellRoute};
+use flowie_commands::{CommandHost, ExportKind, ShellRoute};
 use flowie_outline::node_page::structure::MoveTarget;
 use flowie_overlays::context_menu::ContextMenuEvent;
 use flowie_overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
 use flowie_services::session::SessionEvent;
+use flowie_ui::command_schema::OverlayRequest;
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
 
@@ -274,7 +275,7 @@ mod tests {
         let _p = tree.create_at(ROOT, 0, "Hello");
         let (tx, rx) = futures::channel::mpsc::unbounded();
         let mut cfg = AppConfig::default();
-        cfg.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
 
         let (shell, vcx) = cx.add_window_view(|window, cx| {
             let mut s = AppShell::new(
@@ -323,12 +324,12 @@ mod tests {
     #[gpui::test]
     fn enter_and_escape_keystrokes_in_palette_jump_search_and_settings_never_leak_to_outline(cx: &mut TestAppContext) {
         use flowie_commands::keymap::KeymapEngine;
-        use flowie_commands::SettingsTabId;
         use flowie_outline::node_page::Target;
-        use flowie_outline::PageRoute;
+        use flowie_page::PageRoute;
+        use flowie_ui::command_schema::SettingsTabId;
 
         let mut cfg = AppConfig::default();
-        cfg.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
         let host_plat = platform::create_host();
         cx.update(|cx| {
             platform::install_platform(host_plat.clone(), cx);
@@ -462,7 +463,7 @@ mod tests {
 
         let mut cfg = AppConfig::default();
         cfg.agent = flowie_ui::config::AgentMode::ReadWrite;
-        cfg.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
         let host_plat = platform::create_host();
         cx.update(|cx| {
             platform::install_platform(host_plat.clone(), cx);

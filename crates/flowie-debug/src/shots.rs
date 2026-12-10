@@ -6,12 +6,11 @@ use flowie_core::{markup, BlockKind, Caret, NodeId, ROOT};
 use gpui::{point, px, Context, SharedString};
 use serde_json::{json, Value};
 
-use flowie_commands::SettingsTabId;
 use flowie_outline::node_page::popover::PopoverKind;
 use flowie_outline::node_page::{BlockSel, Target, HEAD};
-use flowie_outline::PageRoute;
+use flowie_page::PageRoute;
 use flowie_shell::shell::app_shell::AppShell;
-use flowie_ui::command_schema::{BindingTarget, CommandId};
+use flowie_ui::command_schema::{BindingTarget, CommandId, SettingsTabId};
 use flowie_ui::config::{ContentWidth, LineSpacing, ThemeMode};
 use flowie_ui::text::rich;
 use flowie_ui::ui::probe::idle;

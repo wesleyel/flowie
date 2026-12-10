@@ -6,7 +6,7 @@ use flowie_core::{BlockKind, NodeId, ROOT};
 use gpui::{App, Context, Pixels, Window};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::PageEvent;
+use flowie_page::PageEvent;
 use flowie_ui::config::ParagraphEnter;
 use flowie_ui::text::editor::EditLayout;
 use flowie_ui::text::rich::EditMap;

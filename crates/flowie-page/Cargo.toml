@@ -1,0 +1,23 @@
+[package]
+name = "flowie-page"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The `Page` contract (`Page`, `PageSlot`, `PageEvent`, `PageRoute`, `PageViewState`,
+# `PageScroll`, `ZoomOrigin`, and shared page/auxiliary layout helpers). Every page crate
+# (`flowie-outline`, `flowie-settings`) implements this without depending on each other.
+[lib]
+doctest = false
+
+[dependencies]
+gpui.workspace = true
+flowie-ui = { path = "../flowie-ui" }
+flowie-services = { path = "../flowie-services" }
+flowie-core = { path = "../flowie-core", default-features = false }
+flowie-editor.workspace = true
+
+[lints]
+workspace = true

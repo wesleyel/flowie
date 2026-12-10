@@ -144,7 +144,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
             let _ = shell_hash.update(&mut cx_hash, |s, cx| {
                 s.overlays.update(cx, |ov, cx| ov.clear(None, cx));
                 s.page_host.update(cx, |ph, cx| {
-                    ph.navigate(flowie_outline::PageRoute::Node(id), None, cx);
+                    ph.navigate(flowie_page::PageRoute::Node(id), None, cx);
                 });
                 s.sync_cached_page_state(cx);
                 cx.notify();

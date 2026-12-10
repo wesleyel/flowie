@@ -269,7 +269,7 @@ impl AppShell {
                         UpdateDialog::new(
                             self.updater.clone(),
                             release,
-                            flowie_outline::whats_new::running_version(),
+                            flowie_ui::build_info::running_version(),
                             self.config.clone(),
                             window,
                             cx,

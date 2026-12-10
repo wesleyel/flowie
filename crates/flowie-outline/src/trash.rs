@@ -4,13 +4,12 @@
 use flowie_core::{markup, NodeId, Tree, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
-use crate::{
+use flowie_page::{
     header_side_pad, in_content_column, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext,
     PageRoute, PageViewState,
 };
-use flowie_commands::CommandState;
 use flowie_services::session::{ago, DocumentSession, SessionEvent};
-use flowie_ui::command_schema::{CommandArgs, CommandId};
+use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState};
 use flowie_ui::components::{Button, ScrollArea};
 use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::t;

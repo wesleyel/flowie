@@ -6,10 +6,11 @@ use flowie_core::{io, Item, NodeId};
 use gpui::{App, Context};
 
 use super::{AppShell, PendingWindowOp};
-use flowie_commands::{ExportKind, OverlayRequest};
+use flowie_commands::ExportKind;
 use flowie_overlays::palette::PaletteMode;
 use flowie_services::file_service::{FileEvent, FileService, PreparedPackage};
 use flowie_services::session::SessionEvent;
+use flowie_ui::command_schema::OverlayRequest;
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, SaveSpec};
 

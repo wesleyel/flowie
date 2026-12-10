@@ -32,8 +32,8 @@ use flowie_commands::{builtin::register_builtins, install_commands, CommandRegis
 use flowie_core::{images::ImageDir, store, BlockKind, Item, NodeId, Tree, ROOT};
 use flowie_doc::{find, Workspace};
 use flowie_outline::node_page::{Edit, NodePage, Target, HEAD};
-use flowie_outline::{Page, PageRoute};
 use flowie_overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
+use flowie_page::{Page, PageRoute};
 use flowie_services::file_service::FileService;
 use flowie_services::session::DocumentSession;
 use flowie_shell::shell::outline_sidebar::visible_outline_rows;
@@ -776,7 +776,7 @@ fn main() {
         assert!(mounted.len() >= 2, "expected at least two mounted trailing rows");
         let over = mounted[mounted.len() - 2];
         let dragged = mounted[mounted.len() - 1];
-        let bullet_x = col_left + flowie_outline::PAD_X + dragged.2 as f32 * flowie_outline::INDENT + 9.0;
+        let bullet_x = col_left + flowie_page::PAD_X + dragged.2 as f32 * flowie_page::INDENT + 9.0;
         let bullet_center = gpui::point(px(bullet_x), dragged.1.center().y);
         (over.1, (dragged.0, dragged.1, bullet_center))
     });

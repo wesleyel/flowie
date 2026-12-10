@@ -4,9 +4,9 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight};
 
 use crate::SettingsPage;
-use flowie_outline::whats_new::running_version;
-use flowie_outline::PageEvent;
+use flowie_page::PageEvent;
 use flowie_services::updater::UpdateState;
+use flowie_ui::build_info::running_version;
 use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::components::{Button, Choice, SettingRow, SettingsGroup, Switch};
 use flowie_ui::i18n::{self, t};

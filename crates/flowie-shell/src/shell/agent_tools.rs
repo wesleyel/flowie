@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::shell::app_shell::AppShell;
 use flowie_agent::{self as agent, Listener};
 use flowie_outline::node_page::Target;
-use flowie_outline::PageRoute;
+use flowie_page::PageRoute;
 use flowie_ui::config::AgentMode;
 use flowie_ui::ui::anim::{self, Channel};
 

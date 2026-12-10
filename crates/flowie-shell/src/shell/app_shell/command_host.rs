@@ -7,16 +7,16 @@ use super::AppShell;
 use flowie_commands::builtin::parse_block_kind;
 use flowie_commands::keymap;
 use flowie_commands::tutorial::append_and_commit_tutorial;
-use flowie_commands::{ActiveRouteKind, CommandHost, CommandState, ExportKind, OverlayRequest, PaletteRequest, ShellRoute};
-use flowie_outline::PageRoute;
+use flowie_commands::{ActiveRouteKind, CommandHost, ExportKind, ShellRoute};
 use flowie_overlays::calendar::CalendarOverlay;
 use flowie_overlays::palette::{PaletteModal, PaletteMode};
 use flowie_overlays::quick_capture::QuickCapturePanel;
 use flowie_overlays::templates::TemplatesModal;
+use flowie_page::PageRoute;
 use flowie_services::file_service::{FileEvent, FileService};
 use flowie_services::session::DocumentSession;
 use flowie_share::export::PackageExportModal;
-use flowie_ui::command_schema::{CommandArgs, CommandId, ContextSnapshot};
+use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState, ContextSnapshot, OverlayRequest, PaletteRequest};
 use flowie_ui::config::ConfigStore;
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, OpenSpec};
@@ -358,7 +358,7 @@ impl CommandHost for AppShell {
             return;
         }
         self.manual_update_check = true;
-        self.updater.update(cx, |u, cx| u.check(true, flowie_outline::whats_new::running_version(), cx));
+        self.updater.update(cx, |u, cx| u.check(true, flowie_ui::build_info::running_version(), cx));
     }
 
     fn quit(&mut self, window: &mut Window, cx: &mut App) {

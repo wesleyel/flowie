@@ -358,7 +358,7 @@ impl NodePage {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(crate::bullet_dot(theme, folded_kids, is_mirror, completed))
+            .child(flowie_page::bullet_dot(theme, folded_kids, is_mirror, completed))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -368,7 +368,7 @@ impl NodePage {
         let (body_el, overflows) = if opts.in_popover {
             (render_snippet_text(snippet, theme, window), false)
         } else {
-            let avail_w = (opts.content_width - 2. * crate::PAD_X - 52. - depth as f32 * 36.).max(120.);
+            let avail_w = (opts.content_width - 2. * flowie_page::PAD_X - 52. - depth as f32 * 36.).max(120.);
             self.render_footer_backlink_body(
                 src_id,
                 &source_raw,

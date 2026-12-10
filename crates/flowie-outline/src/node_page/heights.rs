@@ -11,7 +11,7 @@ use flowie_editor::heights::RowKey;
 use gpui::{px, App, Context, ListOffset, ListState, Pixels, Window};
 use scrollmap::{wrap_lines, HeightMap};
 
-use crate::{row_metrics_with, INDENT, PAD_X};
+use flowie_page::{in_content_column, row_metrics_with, INDENT, PAD_X};
 use flowie_ui::config::LineSpacing;
 use flowie_ui::platform::Instant;
 use flowie_ui::ui::anim::Channel;
@@ -901,7 +901,7 @@ impl NodePage {
             }
         });
         let max_width = self.config.read(cx).config().content_width.max_px();
-        let mut el = crate::in_content_column(max_width, self.render_row(ix, window, cx));
+        let mut el = in_content_column(max_width, self.render_row(ix, window, cx));
         let h = f64::from(f32::from(
             el.layout_as_root(gpui::size(gpui::AvailableSpace::Definite(px(list_w)), gpui::AvailableSpace::MinContent), window, cx).height,
         ));

@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use crate::shell::page_host::PageHost;
-use flowie_outline::PageRoute;
+use flowie_page::PageRoute;
 use flowie_services::session::DocumentSession;
 use flowie_ui::components::ScrollArea;
 use flowie_ui::config::{clamp_sidebar_width, AppConfig, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};

@@ -10,7 +10,8 @@ use gpui::{
 };
 use mathglyph::math;
 
-use crate::{note_metrics, row_metrics_with, PageEvent};
+use flowie_page::{note_metrics, row_metrics_with, PageEvent};
+use flowie_ui::command_schema::FormatMenuAllowsFormatting;
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
 use flowie_ui::text::editor::{caret_index_for_position, paint_selection, EditLayout, PilledText};
@@ -678,7 +679,7 @@ impl NodePage {
                             this.open_bullet_menu(id, ev.position, cx);
                         } else {
                             let allow_formatting = this.edit_allows_inline_formatting(cx);
-                            cx.set_global(crate::FormatMenuAllowsFormatting(allow_formatting));
+                            cx.set_global(FormatMenuAllowsFormatting(allow_formatting));
                             cx.emit(PageEvent::OpenFormatMenu { anchor: ev.position, node: id, sel });
                         }
                     }

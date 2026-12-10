@@ -7,8 +7,8 @@ use gpui::{
     MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, Subscription, Window,
 };
 
-use crate::PageEvent;
 use flowie_commands::{icons, keymap, ActionId};
+use flowie_page::PageEvent;
 use flowie_services::session::DocumentSession;
 use flowie_ui::components::menu::{max_menu_height, place, MenuCard, MenuItem, MenuSeparator};
 use flowie_ui::components::{Button, Popover, TextField, TextFieldEvent, VisualIcon};

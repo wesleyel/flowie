@@ -5,8 +5,8 @@ use flowie_core::NodeId;
 use gpui::{div, prelude::*, px, Context, Entity, EventEmitter, FocusHandle, FontWeight, Render, Window};
 
 use crate::size_label;
-use flowie_outline::whats_new::running_version;
 use flowie_services::session::DocumentSession;
+use flowie_ui::build_info::running_version;
 use flowie_ui::components::{Button, CheckboxRow, PageTitle, Scrim, Sheet, TextField, TextFieldEvent};
 use flowie_ui::config::ConfigStore;
 use flowie_ui::i18n::t;

@@ -1,6 +1,6 @@
 //! Back/forward navigation history of pages.
 
-use crate::{PageRoute, PageViewState};
+use flowie_page::{PageRoute, PageViewState};
 
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {

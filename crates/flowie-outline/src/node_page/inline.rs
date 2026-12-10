@@ -8,11 +8,11 @@ use flowie_core::{search::today, template::TemplateVars, NodeId, TemplateEntry, 
 use flowie_doc::find::QuickFind;
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Task, Window};
 
-use crate::PageEvent;
 use flowie_commands::actions::{ActionId, SLASH_ACTIONS};
 use flowie_commands::builtin::color_target;
-use flowie_commands::{icons, keymap, OverlayRequest, PaletteRequest};
-use flowie_ui::command_schema::BindingTarget;
+use flowie_commands::{icons, keymap};
+use flowie_page::{PageEvent, PageRoute};
+use flowie_ui::command_schema::{BindingTarget, OverlayRequest, PaletteRequest};
 use flowie_ui::components::list::detail_color;
 use flowie_ui::components::menu::place;
 use flowie_ui::components::{ListRow, Popover, ScrollArea, ShortcutCaps, VisualIcon, VisualIconSlot};
@@ -912,7 +912,7 @@ impl NodePage {
                         }
                         "nav.whats_new" => {
                             self.replace_edit_text_sealed(replace_range, "", None, false, cx);
-                            cx.emit(PageEvent::Navigate(crate::PageRoute::WhatsNew));
+                            cx.emit(PageEvent::Navigate(PageRoute::WhatsNew));
                         }
                         "file.insert_image" => {
                             self.replace_edit_text_sealed(replace_range, "", None, false, cx);

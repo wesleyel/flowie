@@ -5,8 +5,8 @@ use std::rc::Rc;
 use flowie_core::{NodeId, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, Window};
 
-use crate::{PageEvent, PAD_X};
-use flowie_commands::OverlayRequest;
+use flowie_page::{PageEvent, PAD_X};
+use flowie_ui::command_schema::OverlayRequest;
 use flowie_ui::i18n::t;
 use flowie_ui::ui::theme::ActiveTheme;
 

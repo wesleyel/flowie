@@ -7,7 +7,7 @@ use flowie_core::tree::Change;
 use flowie_core::{merge_leaving, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Row, ROOT};
 use gpui::{px, App};
 
-use crate::{row_metrics_with, INDENT, PAD_X};
+use flowie_page::{row_metrics_with, INDENT, PAD_X};
 use flowie_ui::ui::anim::{self, Channel};
 use flowie_ui::ui::theme::ActiveTheme;
 

@@ -154,7 +154,7 @@ impl Render for BulletContextMenu {
             if is_template {
                 c = c.child(mk_row(
                     16,
-                    icons::settings_tab_svg(flowie_commands::SettingsTabId::Editor).into(),
+                    icons::settings_tab_svg(flowie_ui::command_schema::SettingsTabId::Editor).into(),
                     t!("bullet_menu.edit_template").into(),
                     None,
                     false,

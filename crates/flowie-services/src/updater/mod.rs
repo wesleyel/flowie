@@ -16,6 +16,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flowie_ui::build_info::compare_semver;
 use flowie_ui::config::ConfigStore;
 use flowie_ui::platform::Os;
 #[cfg(not(target_family = "wasm"))]
@@ -160,39 +161,6 @@ struct RawManifest {
 }
 
 /// SemVer ordering matching `whats_new` (major.minor.patch, then prerelease identifiers).
-pub fn compare_semver(a: &str, b: &str) -> Option<Ordering> {
-    fn parse(v: &str) -> Option<([u64; 3], Option<Vec<String>>)> {
-        let v = v.trim().trim_start_matches('v');
-        let (core, pre) = match v.split_once('-') {
-            Some((c, p)) => (c, Some(p.split('.').map(String::from).collect())),
-            None => (v, None),
-        };
-        let mut nums = core.split('.').map(|n| n.parse::<u64>().ok());
-        let out = [nums.next()??, nums.next()??, nums.next()??];
-        Some((out, pre))
-    }
-    let (a, b) = (parse(a)?, parse(b)?);
-    Some(a.0.cmp(&b.0).then_with(|| match (&a.1, &b.1) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater,
-        (Some(_), None) => Ordering::Less,
-        (Some(x), Some(y)) => {
-            for (p, q) in x.iter().zip(y) {
-                let o = match (p.parse::<u64>(), q.parse::<u64>()) {
-                    (Ok(m), Ok(n)) => m.cmp(&n),
-                    (Ok(_), Err(_)) => Ordering::Less,
-                    (Err(_), Ok(_)) => Ordering::Greater,
-                    (Err(_), Err(_)) => p.cmp(q),
-                };
-                if o != Ordering::Equal {
-                    return o;
-                }
-            }
-            x.len().cmp(&y.len())
-        }
-    }))
-}
-
 #[derive(Deserialize)]
 struct AppStoreLookupResponse {
     #[serde(default)]
@@ -545,15 +513,6 @@ impl UpdateService {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn semver_ordering_handles_rc_and_final() {
-        assert_eq!(compare_semver("1.2.3", "1.2.2"), Some(Ordering::Greater));
-        assert_eq!(compare_semver("v1.2.3", "1.2.3"), Some(Ordering::Equal));
-        assert_eq!(compare_semver("1.2.3", "1.2.3-rc.2"), Some(Ordering::Greater));
-        assert_eq!(compare_semver("1.2.3-rc.2", "1.2.3-rc.1"), Some(Ordering::Greater));
-        assert_eq!(compare_semver("1.2.3-rc.10", "1.2.3-rc.2"), Some(Ordering::Greater));
-    }
 
     #[test]
     fn manifest_filters_prereleases_and_selects_platform_asset() {

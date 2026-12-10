@@ -27,17 +27,16 @@ use crate::shell::page_host::PageHost;
 use crate::shell::window::{Place, WindowState};
 use flowie_commands::keymap::NativeMenuSignature;
 use flowie_commands::tutorial::insert_tutorial;
-use flowie_commands::{OverlayRequest, PaletteRequest, ShellRoute};
-use flowie_outline::node_page::navigation::PageScroll;
+use flowie_commands::ShellRoute;
 use flowie_outline::whats_new::{self, OnLaunch};
-use flowie_outline::{PageEvent, PageRoute};
 use flowie_overlays::context_menu::ContextMenuEvent;
 use flowie_overlays::palette::{PaletteChoice, PaletteMode};
 use flowie_overlays::quick_capture::{QuickCaptureDraft, SharedCaptureDraft};
+use flowie_page::{PageEvent, PageRoute, PageScroll};
 use flowie_services::file_service::{FileEvent, FileService, PreparedPackage};
 use flowie_services::session::{DocumentSession, SessionEvent};
 use flowie_services::updater::{UpdateEvent, UpdateRelease, UpdateService, UpdateState};
-use flowie_ui::command_schema::BindingTarget;
+use flowie_ui::command_schema::{BindingTarget, OverlayRequest, PaletteRequest};
 use flowie_ui::components::{Banner, Button, Toast};
 use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::t;
@@ -151,7 +150,7 @@ impl AppShell {
         let mut start_on_whats_new = false;
         let seen = config.read(cx).config().seen_version.clone();
         let show_after = config.read(cx).config().whats_new_after_updates;
-        let running = whats_new::running_version().to_string();
+        let running = flowie_ui::build_info::running_version().to_string();
         match whats_new::on_launch(seen.as_deref(), &running) {
             OnLaunch::Show if show_after => {
                 whats_new_after = seen;
@@ -208,7 +207,7 @@ impl AppShell {
                 match state {
                     UpdateState::UpToDate { checked_manually: true } => {
                         this.manual_update_check = false;
-                        this.show_toast(t!("toast.up_to_date", version = whats_new::running_version()).to_string(), cx);
+                        this.show_toast(t!("toast.up_to_date", version = flowie_ui::build_info::running_version()).to_string(), cx);
                     }
                     UpdateState::Failed { message, release: None } if this.manual_update_check => {
                         this.manual_update_check = false;
@@ -245,7 +244,7 @@ impl AppShell {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                     let _ = this.update(cx, |shell, cx| {
-                        shell.updater.update(cx, |u, cx| u.check(false, whats_new::running_version(), cx));
+                        shell.updater.update(cx, |u, cx| u.check(false, flowie_ui::build_info::running_version(), cx));
                     });
                 })
             });

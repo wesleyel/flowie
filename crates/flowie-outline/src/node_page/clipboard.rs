@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use flowie_core::{io, BlockKind, Item, NodeId, ROOT};
 use gpui::{App, ClipboardItem, Context};
 
-use crate::PageEvent;
+use flowie_page::PageEvent;
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
 

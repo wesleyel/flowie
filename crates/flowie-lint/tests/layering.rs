@@ -12,9 +12,9 @@ use std::path::Path;
 const LAYERS: &[&[&str]] = &[
     &["flowie-ui"],
     &["flowie-services", "flowie-agent"],
-    &["flowie-commands"],
-    &["flowie-outline"],
-    &["flowie-settings", "flowie-overlays", "flowie-share"],
+    &["flowie-commands", "flowie-page"],
+    &["flowie-outline", "flowie-settings", "flowie-share"],
+    &["flowie-overlays"],
     &["flowie-shell"],
     &["flowie-debug"],
     &["flowie-app"],

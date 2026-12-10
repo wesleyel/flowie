@@ -7,7 +7,7 @@ edition.workspace = true
 publish.workspace = true
 
 # Share-package dialogs (`.flowie` import and export). The package format itself lives in
-# `flowie_core::package`. Built on flowie-outline (release notes), flowie-services and flowie-ui.
+# `flowie_core::package`. Built on flowie-services and flowie-ui.
 [lib]
 doctest = false
 
@@ -15,7 +15,6 @@ doctest = false
 gpui.workspace = true
 flowie-ui = { path = "../flowie-ui" }
 flowie-services = { path = "../flowie-services" }
-flowie-outline = { path = "../flowie-outline" }
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

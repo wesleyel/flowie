@@ -8,7 +8,7 @@ use gpui::{AppContext as _, Context, Entity, IntoElement, Render, TestAppContext
 use serde_json::json;
 
 use super::{BlockSel, Edit, NodePage, Target};
-use crate::Page;
+use flowie_page::Page;
 use flowie_services::session::DocumentSession;
 use flowie_ui::command_schema::CommandId;
 use flowie_ui::config::{AppConfig, ConfigStore};
@@ -646,7 +646,7 @@ fn navigation_zoom_out_keeps_the_child_at_its_measured_height(cx: &mut TestAppCo
 #[gpui::test]
 fn navigation_history_visits_restore_reading_and_editing_independently(cx: &mut TestAppContext) {
     use crate::history::PageHistory;
-    use crate::{PageRoute, PageViewState};
+    use flowie_page::{PageRoute, PageViewState};
     use gpui::{px, ListOffset};
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
@@ -828,7 +828,7 @@ fn navigation_keyboard_zoom_out_reveals_an_offscreen_occurrence_inside_a_mirror(
 
 #[gpui::test]
 fn navigation_restart_restores_header_and_first_row(cx: &mut TestAppContext) {
-    use super::navigation::PageScroll;
+    use flowie_page::PageScroll;
     use gpui::{px, ListOffset};
 
     let h = Harness::new(cx);
@@ -1555,7 +1555,7 @@ fn internal_link_zooms_parents_and_top_level_but_locates_nested_leaves(cx: &mut 
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use crate::{PageEvent, PageRoute};
+    use flowie_page::{PageEvent, PageRoute};
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (top_leaf, folder, nested_parent, nested_leaf) = session.update(cx, |s, cx| {
@@ -2341,7 +2341,7 @@ fn inline_query_height_cache_invalidates_on_distant_edits_and_fold_and_slash_wra
 
 #[gpui::test]
 fn inline_query_locate_match_navigates_or_restores_focus_in_parent(cx: &mut TestAppContext) {
-    use crate::{PageEvent, PageRoute};
+    use flowie_page::{PageEvent, PageRoute};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -3641,8 +3641,8 @@ fn zoom_clears_search_sticky_outdent_and_hide_completed_consistency(cx: &mut Tes
     let pt = page_toasts.clone();
     let st = session_toasts.clone();
     let _subs = cx.update(|cx| {
-        let s1 = cx.subscribe(&h.page, move |_, ev: &crate::PageEvent, _| {
-            if matches!(ev, crate::PageEvent::Toast(_)) {
+        let s1 = cx.subscribe(&h.page, move |_, ev: &flowie_page::PageEvent, _| {
+            if matches!(ev, flowie_page::PageEvent::Toast(_)) {
                 pt.set(pt.get() + 1);
             }
         });
@@ -4300,7 +4300,7 @@ fn drag_guards_reject_search_foreign_session_and_heal_stale_drop(cx: &mut TestAp
         };
         let a_bounds = p.list.bounds_for_item(p.list_item(a).unwrap()).unwrap();
         let b_bounds = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap();
-        let b_bullet = point(px(col_left + crate::PAD_X + 9.0), b_bounds.center().y);
+        let b_bullet = point(px(col_left + flowie_page::PAD_X + 9.0), b_bounds.center().y);
         (a_bounds.center(), b_bullet)
     });
 

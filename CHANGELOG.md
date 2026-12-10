@@ -18,6 +18,11 @@ Homebrew cask follows the newest version, including candidates.
   - **Mac App Store**: Store builds check the App Store directly and take you straight there to update.
   - **Settings & channel**: Settings → About lets you check anytime or choose whether to receive candidate builds.
 
+### Changed
+
+- **Search**
+  - **Breadcrumbs keep the search**: With text in the search field, clicking a breadcrumb moves to that level and keeps filtering by the same search instead of clearing it.
+
 ### Fixed
 
 - **UI**

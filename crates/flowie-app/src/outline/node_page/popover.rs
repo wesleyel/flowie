@@ -281,7 +281,7 @@ impl NodePage {
                             .hover_text_color(theme.colors.link)
                             .child(div().min_w_0().w_full().child(label))
                             .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| this.zoom_to(id, window, cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.zoom_to_crumb(id, window, cx)))
                             .into_any_element()
                     })
                     .collect()

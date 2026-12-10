@@ -149,6 +149,8 @@ pub struct NodePage {
     numbering: flowie_doc::numbering::Numbering,
     last_completed_search: Option<navigation::CompletedSearch>,
     submit_search_when_ready: bool,
+    /// A breadcrumb asked to keep the search when the page zooms to this node.
+    keep_search_for: Option<NodeId>,
     pub search_open: bool,
     pub search_tween: Option<(Tween, f32)>,
     /// How many times the page read all its rows again (tests tell splices from refreshes).
@@ -380,6 +382,7 @@ impl NodePage {
             numbering: Default::default(),
             last_completed_search: None,
             submit_search_when_ready: false,
+            keep_search_for: None,
             search_open: false,
             search_tween: None,
             #[cfg(test)]

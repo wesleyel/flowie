@@ -158,6 +158,14 @@ pub(super) struct CompletedSearch {
 }
 
 impl NodePage {
+    /// A breadcrumb click: zooms like [`Self::zoom_to`], and keeps filtering by the search
+    /// field's text when it has any.
+    pub fn zoom_to_crumb(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let searching = !self.search_field.read(cx).text().is_empty();
+        self.keep_search_for = searching.then_some(id);
+        self.zoom_to(id, window, cx);
+    }
+
     pub fn zoom_to(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         if self.compact_capture {
             if self.popover.close() {
@@ -490,21 +498,27 @@ impl NodePage {
         self.follow_row = None;
         self.wheel.stop();
         self.model.zoom = id;
+        let keep_search = self.keep_search_for.take() == Some(id);
         if id != from {
             self.expanded_backlinks.clear();
             self.footer_shown = super::footer::FOOTER_PAGE;
             self.expanded_backlink_texts.clear();
-            self.model.query.clear();
-            self.search_field.update(cx, |f, cx| {
-                if !f.text().is_empty() {
-                    f.set_text("", false, cx);
-                }
-            });
-            self.search_open = false;
-            self.search_tween = None;
+            if keep_search {
+                // Filter the new level by the same search: what the field shows is the query.
+                self.model.query = self.search_field.read(cx).text().to_string();
+            } else {
+                self.model.query.clear();
+                self.search_field.update(cx, |f, cx| {
+                    if !f.text().is_empty() {
+                        f.set_text("", false, cx);
+                    }
+                });
+                self.search_open = false;
+                self.search_tween = None;
+                self.model.highlight_terms.clear();
+            }
             self.search_task = None;
             self.submit_search_when_ready = false;
-            self.model.highlight_terms.clear();
             self.model.search_expanded.clear();
             self.model.search_sticky_nodes.clear();
         }

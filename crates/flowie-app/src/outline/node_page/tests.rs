@@ -5066,3 +5066,49 @@ fn undoing_an_edit_on_another_page_goes_to_that_page(cx: &mut TestAppContext) {
         assert_eq!(p.caret(), Some(flowie_core::Caret::text(item, 6)));
     });
 }
+
+#[gpui::test]
+fn breadcrumb_keeps_the_search_but_other_zooms_clear_it(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (hit, miss) = h.session.update(cx, |s, cx| {
+        let hit = s.ws.tree.create_at(h.b, 0, "needle here");
+        let miss = s.ws.tree.create_at(h.b, 1, "nothing");
+        s.commit_structure(None, None, None, false, false, cx);
+        (hit, miss)
+    });
+    let page = h.page.clone();
+    page.update(cx, |p, _| p.ephemeral = true);
+    let zoom = |id: NodeId, crumb: bool, cx: &mut TestAppContext| {
+        let page = page.clone();
+        h.window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |p, cx| if crumb { p.zoom_to_crumb(id, window, cx) } else { p.zoom_to(id, window, cx) })
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut TestAppContext| {
+        h.page.read_with(cx, |p, cx| {
+            (
+                p.model.zoom,
+                p.model.query.clone(),
+                p.search_field.read(cx).text().to_string(),
+                p.model.row_index(hit).is_some(),
+                p.model.row_index(miss).is_some(),
+            )
+        })
+    };
+
+    zoom(h.b, false, cx);
+    h.page.update(cx, |p, cx| p.set_query("needle".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(state(cx), (h.b, "needle".into(), "needle".into(), true, false));
+
+    // Up a level through the breadcrumb: the new level is filtered by the same search.
+    zoom(h.zoomed, true, cx);
+    assert_eq!(state(cx), (h.zoomed, "needle".into(), "needle".into(), true, false));
+
+    // Any other zoom still starts the new page without a search.
+    zoom(h.b, false, cx);
+    assert_eq!(state(cx), (h.b, String::new(), String::new(), true, true));
+}

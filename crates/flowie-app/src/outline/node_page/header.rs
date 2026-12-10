@@ -196,7 +196,7 @@ impl NodePage {
                         crumb = crumb.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(
                             move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.zoom_to(target, window, cx);
+                                this.zoom_to_crumb(target, window, cx);
                             },
                         ));
                     }

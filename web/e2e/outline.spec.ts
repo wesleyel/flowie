@@ -23,6 +23,7 @@ interface InspectState {
   tutorialCount: number;
   editTarget: string | null;
   editText: string | null;
+  readingMode: boolean;
   rows: InspectRow[];
 }
 
@@ -270,6 +271,40 @@ test("shortcuts adapt to browser user-agent (macOS UA uses Meta, Windows UA uses
     } finally {
       await ctx.close();
     }
+  }
+});
+
+test("macOS fold levels use Control+digit, and Option shortcuts match their physical key", async ({ browser }, testInfo) => {
+  const baseURL = testInfo.project.use.baseURL ?? "http://127.0.0.1:8799";
+  const ctx = await browser.newContext({
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+  });
+  try {
+    const p = await ctx.newPage();
+    await openFreshPage(p, `${baseURL}/`);
+    expect((await inspect(p)).macLike).toBe(true);
+    await p.keyboard.type("level parent");
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("Tab");
+    await p.keyboard.type("level child");
+    await expect.poll(async () => (await inspect(p)).rows.find((r) => r.text === "level child")?.depth).toBe(1);
+    const visible = async () => (await inspect(p)).rows.some((r) => r.text === "level child");
+
+    await p.keyboard.press("Control+1");
+    await expect.poll(visible).toBe(false);
+    await p.keyboard.press("Control+0");
+    await expect.poll(visible).toBe(true);
+
+    // macOS browsers report what Option composes (⌥R is "®"), not the R key, in `event.key`.
+    await p.evaluate(() => {
+      const init = { key: "®", code: "KeyR", metaKey: true, altKey: true, bubbles: true, cancelable: true };
+      const target = document.activeElement ?? document.body;
+      target.dispatchEvent(new KeyboardEvent("keydown", init));
+      target.dispatchEvent(new KeyboardEvent("keyup", init));
+    });
+    await expect.poll(async () => (await inspect(p)).readingMode).toBe(true);
+  } finally {
+    await ctx.close();
   }
 });
 

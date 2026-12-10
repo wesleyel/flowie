@@ -212,6 +212,8 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
             edit_target: Option<String>,
             #[serde(rename = "editText")]
             edit_text: Option<String>,
+            #[serde(rename = "readingMode")]
+            reading_mode: bool,
             rows: Vec<InspectRow>,
         }
         shell
@@ -273,6 +275,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                     tutorial_count,
                     edit_target,
                     edit_text,
+                    reading_mode: np.reading_mode,
                     rows,
                 };
                 serde_json::to_string(&state).unwrap_or_default()

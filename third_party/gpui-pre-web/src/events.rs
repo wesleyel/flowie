@@ -715,7 +715,7 @@ impl WebWindowInner {
                 }));
             }
 
-            let key = dom_key_to_gpui_key(&event);
+            let key = keystroke_key(&event, this.is_mac);
 
             if is_modifier_only_key(&key) {
                 return;
@@ -797,7 +797,7 @@ impl WebWindowInner {
                 }));
             }
 
-            let key = dom_key_to_gpui_key(&event);
+            let key = keystroke_key(&event, this.is_mac);
 
             if is_modifier_only_key(&key) {
                 return;
@@ -1234,6 +1234,33 @@ impl WebWindowInner {
     }
 }
 
+/// Flowie patch: the key a binding sees, which on macOS is the base key under Option.
+///
+/// macOS browsers report the character Option composes in `event.key` (`⌥1` is `¡`, `⌥R`
+/// is `®`, `⌥E` is `Dead`), so bindings such as `cmd-alt-r` or `alt-1` never matched.
+/// Native GPUI matches them on the unmodified key, so take it from the physical
+/// `event.code` (`Digit1`, `KeyR`) instead; `key_char` still carries the composed
+/// character, which is typed when no binding claims the keystroke.
+fn keystroke_key(event: &web_sys::KeyboardEvent, is_mac: bool) -> String {
+    let key = dom_key_to_gpui_key(event);
+    if is_mac && event.alt_key() && !event.ctrl_key() {
+        if let Some(base) = option_base_key(&key, &event.code()) {
+            return base;
+        }
+    }
+    key
+}
+
+/// The digit or letter of a physical `Digit*` / `Key*` code, when `key` is not already one.
+fn option_base_key(key: &str, code: &str) -> Option<String> {
+    if key.len() == 1 && key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let base = code.strip_prefix("Digit").or_else(|| code.strip_prefix("Key"))?;
+    let single = base.len() == 1 && base.bytes().all(|b| b.is_ascii_alphanumeric());
+    single.then(|| base.to_ascii_lowercase())
+}
+
 fn dom_key_to_gpui_key(event: &web_sys::KeyboardEvent) -> String {
     let key = event.key();
     match key.as_str() {
@@ -1516,6 +1543,16 @@ mod tests {
         let reused = touch_ids.start(7).expect("reused pointer touch id");
         assert_ne!(reused, first);
         assert_ne!(reused, concurrent);
+    }
+
+    #[test]
+    fn option_keys_bind_on_their_physical_key() {
+        assert_eq!(option_base_key("¡", "Digit1").as_deref(), Some("1"));
+        assert_eq!(option_base_key("®", "KeyR").as_deref(), Some("r"));
+        assert_eq!(option_base_key("dead", "KeyE").as_deref(), Some("e"));
+        assert_eq!(option_base_key("k", "KeyK"), None);
+        assert_eq!(option_base_key("left", "ArrowLeft"), None);
+        assert_eq!(option_base_key("–", "Minus"), None);
     }
 
     #[test]

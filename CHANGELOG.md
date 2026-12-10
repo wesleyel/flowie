@@ -15,6 +15,11 @@ Homebrew cask follows the newest version, including candidates.
 - **Shortcuts**
   - **Easier fold levels**: On Mac and iPad, show 1–3 levels with `⌃1`–`⌃3` and expand everything with `⌃0`, instead of the three-key `⌘⌥` versions.
 
+### Fixed
+
+- **Web**
+  - **Option shortcuts on Mac**: In the browser on a Mac, shortcuts that use Option with a letter or digit, such as `⌘⌥K` for a link and `⌘⌥R` / `⌘⌥T` for reading and typewriter mode, work again.
+
 ## [1.2.3] - 2026-12-10
 
 ### Added

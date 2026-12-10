@@ -106,48 +106,6 @@ jobs:
           path: dist/Flowie-*
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos-slice-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/flowie
-          if-no-files-found: error
-          retention-days: 1
-
-  package-macos-compat:
-    name: Package (macOS <=1.2.3 updater zip)
-    needs: [prepare, package-macos]
-    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
-    runs-on: macos-latest
-    env:
-      FLOWIE_VERSION: ${{ needs.prepare.outputs.version }}
-      FLOWIE_MARKETING_VERSION: ${{ needs.prepare.outputs.marketing }}
-      FLOWIE_BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
-      APPLE_DEVELOPER_ID_CERTIFICATE_P12: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_P12 }}
-      APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
-      APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-      APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-      APPLE_NOTARY_API_KEY: ${{ secrets.APPLE_NOTARY_API_KEY }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: macos-slice-*
-          path: build/slices
-      - name: Assemble, sign, notarize and smoke-test legacy updater zip
-        run: |
-          chmod +x build/slices/macos-slice-*/flowie
-          scripts/release/package-macos.sh --universal-zip --smoke-test \
-            build/slices/macos-slice-aarch64-apple-darwin/flowie \
-            build/slices/macos-slice-x86_64-apple-darwin/flowie \
-            dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: flowie-macos-compat
-          path: dist/Flowie-*
-          if-no-files-found: error
-          retention-days: 7
 
   package-windows:
     name: Package (Windows x64)
@@ -237,7 +195,7 @@ jobs:
 
   publish:
     name: Publish all desktop packages
-    needs: [prepare, package-macos, package-macos-compat, package-windows, package-linux]
+    needs: [prepare, package-macos, package-windows, package-linux]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -261,7 +219,7 @@ jobs:
         working-directory: dist
         run: |
           files=()
-          for suffix in macos-arm64.dmg macos-x64.dmg macos.zip windows-x64.zip linux-x86_64.tar.gz linux-x86_64.AppImage; do
+          for suffix in macos-arm64.dmg macos-x64.dmg windows-x64.zip linux-x86_64.tar.gz linux-x86_64.AppImage; do
             file="Flowie-$VERSION-$suffix"
             test -s "$file"
             files+=("$file")

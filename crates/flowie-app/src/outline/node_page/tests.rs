@@ -5040,3 +5040,29 @@ fn folding_by_arrow_without_a_caret_undoes_and_redoes(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(collapsed(cx) && !shown(cx));
 }
+
+#[gpui::test]
+fn undoing_an_edit_on_another_page_goes_to_that_page(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (other, item) = h.session.update(cx, |s, cx| {
+        let other = s.ws.tree.create_at(ROOT, 1, "other page");
+        let item = s.ws.tree.create_at(other, 0, "before");
+        s.commit_structure(None, None, None, false, false, cx);
+        (other, item)
+    });
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(item, "after");
+        s.commit_structure(Some(flowie_core::Caret::text(item, 6)), Some(flowie_core::Caret::text(item, 5)), None, false, false, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(h.page.read_with(cx, |p, _| p.model.zoom), h.zoomed);
+
+    // Undo only touches edits: it reverts the text and takes the page to where it changed.
+    h.command(cx, "edit.undo");
+    cx.run_until_parked();
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.content(item).text.clone()), "before");
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.model.zoom, other);
+        assert_eq!(p.caret(), Some(flowie_core::Caret::text(item, 6)));
+    });
+}

@@ -10,6 +10,11 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Browser**
+  - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
+
 ## [1.2.3] - 2026-12-10
 
 ### Added

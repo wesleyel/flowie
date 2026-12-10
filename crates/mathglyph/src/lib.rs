@@ -400,6 +400,8 @@ fn katex_glyph_outline_uncached(font: &str, char_code: u32) -> Option<Arc<Vec<Pa
     Some(Arc::new(sink.0))
 }
 
+#[cfg(any(feature = "gpui", test))]
+mod face_style;
 mod tolerant;
 pub use tolerant::{layout_tolerant, RecoveryCode, RepairDiagnostic, ToleranceStatus, TolerantLayout};
 

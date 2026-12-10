@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Mark the embedded Italic and Bold KaTeX faces as italic/bold when `load_fonts` registers them (the upstream files flag every face as Regular), so text systems that match faces by style flags (cosmic-text, as on the web and Linux) no longer draw upright `KaTeX_Main` glyphs from the Italic face.
 - Skip control characters when resolving glyphs instead of handing them to GPUI's text shaper, which asserts on newlines.
 - Render invalid multi-line LaTeX formulas line-by-line in `MathElement` instead of passing embedded newlines to GPUI's `shape_line`.
 

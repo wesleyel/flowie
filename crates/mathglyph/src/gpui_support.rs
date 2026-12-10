@@ -11,7 +11,10 @@ use crate::{
 ///
 /// Requires the `gpui` feature.
 pub fn load_fonts(cx: &App) {
-    let fonts = FONT_FILES.iter().filter_map(|name| font_bytes(name)).collect::<Vec<_>>();
+    let fonts = FONT_FILES
+        .iter()
+        .filter_map(|name| font_bytes(name).map(|bytes| crate::face_style::with_style_flags(name, bytes)))
+        .collect::<Vec<_>>();
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         eprintln!("mathglyph: failed to load KaTeX fonts: {err}");
     }

@@ -21,9 +21,9 @@ mkdir -p "$(dirname "$OUT")"
 
 notice() {
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
-    echo "::notice::$1"
+    echo "::notice::$1" >&2
   else
-    echo "sign-macos: $1"
+    echo "sign-macos: $1" >&2
   fi
 }
 

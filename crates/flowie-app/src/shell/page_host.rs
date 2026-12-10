@@ -216,6 +216,16 @@ impl PageHost {
         cx.notify();
     }
 
+    /// The sidebar's Expand all / Collapse all.
+    pub(crate) fn set_sidebar_expanded_all(&mut self, expand: bool, cx: &mut Context<Self>) {
+        if expand {
+            self.sidebar.expand_all(&self.session.read(cx).ws.tree);
+        } else {
+            self.sidebar.clear_expanded();
+        }
+        cx.notify();
+    }
+
     pub(crate) fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
         self.sidebar.cancel_resize();
         self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);

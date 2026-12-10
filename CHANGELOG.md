@@ -17,6 +17,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Release notes window**: Click the banner to read what's new—including any versions missed since your last update on open-source builds—and update in one click (or save and refresh in the browser).
   - **Mac App Store**: Store builds check the App Store directly and take you straight there to update.
   - **Settings & channel**: Settings → About lets you check anytime or choose whether to receive candidate builds.
+- **Sidebar**
+  - **Expand or collapse all**: Two buttons beside Outline in the sidebar open every level of the sidebar tree or close it back down, without changing the folds in your outline.
 
 ### Changed
 

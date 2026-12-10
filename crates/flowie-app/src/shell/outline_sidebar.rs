@@ -17,12 +17,12 @@ use gpui::{
 use crate::page::PageRoute;
 use crate::services::session::DocumentSession;
 use crate::shell::page_host::PageHost;
-use flowie_ui::components::ScrollArea;
+use flowie_ui::components::{IconButton, ScrollArea};
 use flowie_ui::config::{clamp_sidebar_width, AppConfig, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
 use flowie_ui::i18n::t;
 use flowie_ui::ui::icons::icon;
 use flowie_ui::ui::styled::h_flex;
-use flowie_ui::ui::theme::{ActiveTheme, Theme};
+use flowie_ui::ui::theme::{ActiveTheme, ControlSize, Theme};
 
 const MAX_VISUAL_DEPTH: usize = 10;
 
@@ -173,6 +173,29 @@ impl OutlineSidebar {
         }
     }
 
+    /// Open every Outline row that has rows under it (the sidebar's own state only).
+    pub fn expand_all(&mut self, tree: &Tree) {
+        fn walk(tree: &Tree, parent: NodeId, path_sources: &mut HashSet<NodeId>, out: &mut HashSet<NodeId>) {
+            let src_parent = if parent == ROOT { ROOT } else { tree.source(parent) };
+            for &child in tree.children(src_parent) {
+                let src = tree.source(child);
+                if path_sources.contains(&src) || !tree.children(src).iter().any(|&gc| is_qualifying(tree, gc)) {
+                    continue;
+                }
+                out.insert(child);
+                path_sources.insert(src);
+                walk(tree, child, path_sources, out);
+                path_sources.remove(&src);
+            }
+        }
+        let mut all = HashSet::new();
+        walk(tree, ROOT, &mut HashSet::new(), &mut all);
+        if all != self.expanded {
+            self.expanded = all;
+            self.expanded_gen = self.expanded_gen.wrapping_add(1);
+        }
+    }
+
     pub fn clear_expanded(&mut self) {
         if !self.expanded.is_empty() {
             self.expanded.clear();
@@ -301,16 +324,19 @@ impl OutlineSidebar {
                                     SidebarSection::Starred => t!("sidebar.starred"),
                                     SidebarSection::Outline => t!("sidebar.outline"),
                                 };
+                                let actions = matches!(sec, SidebarSection::Outline).then(|| render_outline_actions(theme, cx));
                                 div()
                                     .h(theme.control.large)
                                     .px(px(8. * k))
                                     .pb(px(3. * k))
                                     .flex()
                                     .items_end()
+                                    .justify_between()
                                     .text_size(theme.font_size.caption)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.colors.muted)
                                     .child(title)
+                                    .children(actions)
                                     .into_any_element()
                             }
                             SidebarItem::Starred(id) => render_starred_row(ix, *id, label, zoom == *id, theme, cx),
@@ -389,6 +415,24 @@ impl OutlineSidebar {
             )
             .into_any_element()
     }
+}
+
+/// Expand all / Collapse all for the Outline section: they change only what the sidebar
+/// shows, never the outline's own folds.
+fn render_outline_actions(theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
+    let button = |id: &'static str, glyph: &'static str, expand: bool, cx: &mut Context<PageHost>| {
+        let host = cx.entity();
+        IconButton::new(id, glyph).control_size(ControlSize::Small).color(theme.colors.muted).on_click(move |_, _, cx| {
+            host.update(cx, |host, cx| {
+                host.set_sidebar_expanded_all(expand, cx);
+            })
+        })
+    };
+    h_flex()
+        .gap(px(2. * theme.ui_scale))
+        .child(button("outline-sidebar-expand-all", "list-chevrons-up-down", true, cx))
+        .child(button("outline-sidebar-collapse-all", "list-chevrons-down-up", false, cx))
+        .into_any_element()
 }
 
 fn render_starred_row(ix: usize, id: NodeId, label: String, active: bool, theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
@@ -592,5 +636,28 @@ mod tests {
         let third = sidebar.ensure_items(&tree, ROOT);
         assert!(!Rc::ptr_eq(&second, &third));
         assert_eq!(third.len(), 6); // Starred header + Leaf B + Outline header + Home + Project A + Leaf B
+    }
+
+    #[test]
+    fn expand_all_opens_every_level_and_collapse_all_closes_them_without_touching_the_outline() {
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "A");
+        let b = tree.create_at(a, 0, "B");
+        let c = tree.create_at(b, 0, "C");
+        let _leaf = tree.create_at(c, 0, "leaf");
+        let mirror = tree.create_mirror(b, ROOT, 1).unwrap();
+        tree.set_collapsed(a, true);
+
+        let mut sidebar = OutlineSidebar::new();
+        sidebar.expand_all(&tree);
+        let rows = visible_outline_rows(&tree, &sidebar.expanded);
+        let ids: Vec<NodeId> = rows.iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![a, b, c, mirror, c], "every level shows, through mirrors too");
+        assert!(rows.iter().all(|r| r.expanded == r.has_qualifying_children), "{rows:?}");
+
+        sidebar.clear_expanded();
+        let rows = visible_outline_rows(&tree, &sidebar.expanded);
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a, mirror]);
+        assert!(tree.node(a).collapsed && !tree.node(b).collapsed, "the outline's own folds stay as they were");
     }
 }

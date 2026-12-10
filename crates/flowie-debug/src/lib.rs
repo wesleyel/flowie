@@ -75,6 +75,7 @@ Options:
 pub fn install() {
     flowie_app::agent::ipc::enable_shot_socket();
     flowie_app::agent::mcp::register_extra_tools(debug_mcp_tools);
+    flowie_app::outline::node_page::edit_trace::enable();
     debug_hooks::install(DebugHooks {
         cli_usage: CLI_USAGE_DEBUG,
         is_shot_session: headless::is_shot_session,

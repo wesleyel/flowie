@@ -1,7 +1,7 @@
 //! Caret diagnostics: a short history of the moments the page dropped its caret or put it on a
 //! bullet it does not show (both look like "lost focus" to the user), with the call site that did
 //! it, plus a snapshot of the current caret, rows and focus. Recorded only when the `flowie-debug`
-//! binary has installed its hooks (and in tests), and read from a running app through its
+//! binary has turned it on (and in tests), and read from a running app through its
 //! `flowie_debug_edit` MCP tool.
 
 use std::collections::VecDeque;
@@ -14,14 +14,16 @@ use super::{NodePage, Target};
 
 const TRAIL_LEN: usize = 32;
 
-/// Whether carets are traced: only under the `flowie-debug` binary, since each entry captures a
-/// backtrace.
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Starts tracing carets. The `flowie-debug` binary turns this on at startup; regular builds
+/// leave it off, since each entry captures a backtrace.
+pub fn enable() {
+    ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn enabled() -> bool {
-    #[cfg(not(target_family = "wasm"))]
-    let installed = crate::debug_hooks::hooks().is_some();
-    #[cfg(target_family = "wasm")]
-    let installed = false;
-    cfg!(test) || installed
+    cfg!(test) || ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 const NEAR_ROWS: usize = 3;
 const EXCERPT_CHARS: usize = 40;

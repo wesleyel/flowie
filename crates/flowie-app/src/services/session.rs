@@ -74,6 +74,9 @@ impl DocumentSession {
         meta: &[(String, String)],
         save_status: Option<UnboundedSender<Option<String>>>,
     ) -> Self {
+        let mut ws = ws;
+        // The outline page ends a run of folds when it moves to another page.
+        ws.history.set_merge_folds(true);
         let mut hide_completed = false;
         let mut device_id = String::new();
         let mut tutorial = None;

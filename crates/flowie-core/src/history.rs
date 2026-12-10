@@ -121,6 +121,9 @@ fn compact(changes: Vec<Change>) -> Vec<Change> {
 pub struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// Back-to-back folds share one step. Off unless the host ends a run when the outline is
+    /// left for another page ([`History::seal_all`]); otherwise every commit is its own step.
+    merge_folds: bool,
 }
 
 const COALESCE: Duration = Duration::from_millis(1200);
@@ -129,6 +132,11 @@ const LIMIT: usize = 2000;
 impl History {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Let back-to-back folds undo as one step (see [`History::seal_all`]).
+    pub fn set_merge_folds(&mut self, merge: bool) {
+        self.merge_folds = merge;
     }
 
     /// Record everything journaled in `tree` since the last commit as one step.
@@ -159,7 +167,7 @@ impl History {
                 return;
             }
         }
-        let folds = imports.is_none() && changes.iter().all(|c| matches!(c.edit, Edit::Fold { .. }));
+        let folds = self.merge_folds && imports.is_none() && changes.iter().all(|c| matches!(c.edit, Edit::Fold { .. }));
         if let (true, Some(last)) = (folds, self.undo.last_mut()) {
             if last.folds {
                 let mut all = std::mem::take(&mut last.changes);
@@ -318,6 +326,7 @@ mod tests {
         t.create_at(a, 0, "a1");
         t.create_at(b, 0, "b1");
         let mut h = History::new();
+        h.set_merge_folds(true);
         h.commit(&mut t, Kind::Structure, None, None);
         t.set_text(a, "edited");
         h.commit(&mut t, Kind::Structure, None, None);
@@ -351,5 +360,19 @@ mod tests {
         t.set_collapsed(b, true);
         h.commit(&mut t, Kind::Structure, None, None);
         assert_eq!(h.undo.len(), steps);
+    }
+
+    #[test]
+    fn folds_stay_separate_steps_unless_the_host_merges_them() {
+        let mut t = Tree::new();
+        let a = t.create_at(ROOT, 0, "a");
+        t.create_at(a, 0, "a1");
+        let mut h = History::new();
+        h.commit(&mut t, Kind::Structure, None, None);
+        t.set_collapsed(a, true);
+        h.commit(&mut t, Kind::Structure, None, None);
+        t.set_collapsed(a, false);
+        h.commit(&mut t, Kind::Structure, None, None);
+        assert_eq!(h.undo.len(), 3);
     }
 }

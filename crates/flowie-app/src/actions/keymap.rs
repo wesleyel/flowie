@@ -686,10 +686,10 @@ mod tests {
         assert_eq!(keys_on(Os::Mac, "math", &cfg), vec!["cmd-shift-e"]);
         assert_eq!(keys_on(Os::Mac, "copy", &cfg), vec!["cmd-c"]);
         assert_eq!(keys_on(Os::Mac, "copy-plain", &cfg), vec!["cmd-shift-c"]);
-        assert_eq!(keys_on(Os::Mac, "expand-all", &cfg), vec!["cmd-alt-0"]);
-        assert_eq!(keys_on(Os::Mac, "level-1", &cfg), vec!["cmd-alt-1"]);
-        assert_eq!(keys_on(Os::Mac, "level-2", &cfg), vec!["cmd-alt-2"]);
-        assert_eq!(keys_on(Os::Mac, "level-3", &cfg), vec!["cmd-alt-3"]);
+        assert_eq!(keys_on(Os::Mac, "expand-all", &cfg), vec!["ctrl-0"]);
+        assert_eq!(keys_on(Os::Mac, "level-1", &cfg), vec!["ctrl-1"]);
+        assert_eq!(keys_on(Os::Mac, "level-2", &cfg), vec!["ctrl-2"]);
+        assert_eq!(keys_on(Os::Mac, "level-3", &cfg), vec!["ctrl-3"]);
     }
 
     #[test]

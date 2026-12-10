@@ -10,6 +10,11 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **Shortcuts**
+  - **Easier fold levels**: On Mac and iPad, show 1–3 levels with `⌃1`–`⌃3` and expand everything with `⌃0`, instead of the three-key `⌘⌥` versions.
+
 ## [1.2.3] - 2026-12-10
 
 ### Added

@@ -2231,7 +2231,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         }
     }()
 
-    /// The desktop's keys for folding the whole page to a level (⌥⌘1 ⌥⌘2 ⌥⌘3 ⌥⌘0), edited or not.
+    /// The desktop's keys for folding the whole page to a level (⌃1 ⌃2 ⌃3 ⌃0), edited or not.
     private lazy var pageKeyCommands: [UIKeyCommand] = {
         let levels: [(PageFoldDepth, String, String)] = [
             (.one, "1", NSLocalizedString("Collapse All", comment: "Toolbar menu item: fold every bullet on the page")),
@@ -2240,7 +2240,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             (.all, "0", NSLocalizedString("Expand All", comment: "Toolbar menu item: unfold every bullet on the page")),
         ]
         return levels.map { depth, key, title in
-            let command = UIKeyCommand(title: title, action: #selector(foldPage(_:)), input: key, modifierFlags: [.command, .alternate], propertyList: depth.rawValue)
+            let command = UIKeyCommand(title: title, action: #selector(foldPage(_:)), input: key, modifierFlags: .control, propertyList: depth.rawValue)
             command.discoverabilityTitle = title
             command.wantsPriorityOverSystemBehavior = true
             return command

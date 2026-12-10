@@ -136,7 +136,7 @@ struct ResizeDrag {
 pub struct OutlineSidebar {
     expanded: HashSet<NodeId>,
     expanded_gen: u64,
-    scroll: UniformListScrollHandle,
+    pub scroll: UniformListScrollHandle,
     resize_drag: Option<ResizeDrag>,
     last_revealed_zoom: NodeId,
     cache: Option<SidebarCache>,

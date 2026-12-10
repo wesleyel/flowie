@@ -83,7 +83,7 @@ pub(super) struct InlineQueryMetrics {
     pub has_more: bool,
 }
 
-pub(super) struct InlineQueryPageView {
+pub struct InlineQueryPageView {
     pub all: Rc<Vec<NodeId>>,
     pub page: usize,
     pub page_count: usize,
@@ -278,7 +278,7 @@ impl NodePage {
         (shown, has_more)
     }
 
-    pub(super) fn eval_inline_query_page(&self, id: NodeId, expr: &str, cx: &App) -> InlineQueryPageView {
+    pub fn eval_inline_query_page(&self, id: NodeId, expr: &str, cx: &App) -> InlineQueryPageView {
         let all = self.eval_inline_query_all(id, expr, cx);
         let total = all.len();
         let page_count = total.div_ceil(INLINE_QUERY_LIMIT).max(1);
@@ -288,7 +288,7 @@ impl NodePage {
         InlineQueryPageView { all, page, page_count, start, end }
     }
 
-    pub(super) fn set_inline_query_page(&mut self, id: NodeId, page: usize, cx: &mut Context<Self>) {
+    pub fn set_inline_query_page(&mut self, id: NodeId, page: usize, cx: &mut Context<Self>) {
         if page == 0 {
             self.inline_query_pages.remove(&id);
         } else {

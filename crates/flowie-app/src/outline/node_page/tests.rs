@@ -5011,3 +5011,32 @@ fn enter_inside_mirror_keeps_caret_on_the_mirrored_row(cx: &mut TestAppContext) 
     assert_eq!(page.read_with(cx, |p, _| p.editing_node()), Some(after));
     assert!(page.read_with(cx, |p, _| p.model.row_index(after).is_some()));
 }
+
+#[gpui::test]
+fn folding_by_arrow_without_a_caret_undoes_and_redoes(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let child = h.session.update(cx, |s, cx| {
+        let child = s.ws.tree.create_at(h.a, 0, "child");
+        s.commit_structure(None, None, None, false, false, cx);
+        child
+    });
+    cx.run_until_parked();
+    let shown = |cx: &mut TestAppContext| h.page.read_with(cx, |p, _| p.model.row_index(child).is_some());
+    let collapsed = |cx: &mut TestAppContext| h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).collapsed);
+    assert!(shown(cx));
+
+    // Clicking the arrow with no caret folds the row and gives the page keyboard focus.
+    let page = h.page.clone();
+    h.window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.click_fold_arrow(h.a, window, cx))).unwrap();
+    cx.run_until_parked();
+    assert!(collapsed(cx) && !shown(cx));
+    let focused = h.window.update(cx, |_, window, cx| page.read(cx).focus.is_focused(window)).unwrap();
+    assert!(focused, "the page takes focus so Undo reaches it");
+
+    h.command(cx, "edit.undo");
+    cx.run_until_parked();
+    assert!(!collapsed(cx) && shown(cx));
+    h.command(cx, "edit.redo");
+    cx.run_until_parked();
+    assert!(collapsed(cx) && !shown(cx));
+}

@@ -24,6 +24,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Search field focus**: The header search field no longer shows a stray square frame around its rounded corners when focused.
 - **Editor**
   - **Return inside mirrors**: Pressing Return on a bullet inside a mirror now puts the cursor on the new bullet instead of losing it.
+  - **Undo folding by click**: Expanding or collapsing a bullet by clicking its arrow can now be undone and redone right away, even when no bullet was being edited.
 - **Browser**
   - **Edge drag scrolling**: Dragging bullets toward the top or bottom edge in the browser version scrolls the page instead of freezing it.
 

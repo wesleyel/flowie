@@ -82,6 +82,15 @@ impl NodePage {
         }
     }
 
+    /// A click on a row's fold arrow. The click lands outside any text, so without a caret the
+    /// page would not hold keyboard focus and Undo would not reach the fold it just recorded.
+    pub fn click_fold_arrow(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.is_none() && !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        self.toggle_fold(id, cx);
+    }
+
     pub fn toggle_fold(&mut self, id: NodeId, cx: &mut Context<Self>) {
         if !self.model.query.is_empty() {
             let (has_kids, src) = {

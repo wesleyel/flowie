@@ -905,9 +905,9 @@ impl NodePage {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.toggle_fold(id, cx);
+                    this.click_fold_arrow(id, window, cx);
                 }),
             );
 

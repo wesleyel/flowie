@@ -64,7 +64,7 @@ packaging, Docker GHCR publishing, and release pipelines.
   section (e.g., `- **Performance**`, `- **UI**`, `- **Editor**`, `- **Sync**`, `- **iOS**` ->
   `  - **Short title**: ...`), and keep leading bold phrases short and punchy. Then run `fmt` and
   `clippy` as above.
-- **Before every release**: run the benchmark suite (`just bench-record <X.Y.Z> --summary-en "…" --summary-zh "…"`,
+- **Before every release**: run the benchmark suite (`python3 scripts/bench/record.py --version <X.Y.Z> --summary-en "…" --summary-zh "…"`,
   see [docs/dev/performance.md](docs/dev/performance.md)) to record the versioned snapshot in
   `docs/dev/benchmarks.json` and pass `python3 scripts/bench/record.py --check` before tagging `vX.Y.Z`.
 - **Database compatibility**: follow [docs/dev/versioning.md](docs/dev/versioning.md) — keep `BASELINE = 5`,
@@ -102,5 +102,5 @@ always commit `todo.txt` changes in the same commit as the change itself. Never 
 - [docs/dev/icloud.md](docs/dev/icloud.md) — CloudKit schema, image `Blob` records, schema deployment
 - [docs/dev/versioning.md](docs/dev/versioning.md) — SemVer, SQLite migrations, package/wire/MCP compatibility
 - [docs/dev/wiki.md](docs/dev/wiki.md) — todo wiki setup (`scripts/setup-wiki.sh`), `to` workflow, conventions
-- [CONTRIBUTING.md](CONTRIBUTING.md) — contributor workflow and licensing
+- [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) — contributor workflow and licensing
 - <https://flowie.org/docs/> (`$FLOWIE_SITE_DIR`) — bilingual user guides, cheat sheets, Docker sync, MCP, benchmarks, and source build docs

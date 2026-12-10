@@ -362,3 +362,4 @@ x 引入 cargo-xtask 统一工程检查与跨平台发布脚本 +release @now @a
   x 精简 xtask 依赖：移除 clap(derive)、toml 与 serde_json，消除 proc-macro 冷编译开销 @now @added(2026-12-10) @done(2026-12-10) @id(199)
   x Phase 3: 迁移独立 crate 发布工具与 Web/Wasm 工具链到 xtask @now @added(2026-12-10) @done(2026-12-10) @id(200)
   x 将 xtask 公共模块收口至 lib.rs、移除被替代的 sh 脚本并补充 xtask/README.md @now @added(2026-12-10) @done(2026-12-10) @id(201)
+x 整理仓库根目录：迁移 CONTRIBUTING/SECURITY 至 .github、Docker 配置至 docker/ 并移除 justfile +release @now @added(2026-12-10) @done(2026-12-10) @id(202)

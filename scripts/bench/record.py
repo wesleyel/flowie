@@ -5,8 +5,8 @@ Suites: flowie-core large_outline (scale 5 and 20), flowie-app super_outline, fl
 sync_outline, and the hyperfine Wikipedia harness (skippable with --skip-wiki).
 
 Examples:
-  just bench-record                        # uses [workspace.package] version in Cargo.toml
-  just bench-record 1.3.0                  # explicit version tag (v1.3.0)
+  python3 scripts/bench/record.py                  # uses [workspace.package] version in Cargo.toml
+  python3 scripts/bench/record.py --version 1.3.0  # explicit version tag (v1.3.0)
   python3 scripts/bench/record.py --version 1.3.0 \
     --discussion-zh ~/Downloads/维基语料.md \
     --discussion-en ~/Downloads/goodwiki_all.md

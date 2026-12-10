@@ -4945,3 +4945,63 @@ fn edits_of_hundreds_of_bullets_splice_the_rows(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[gpui::test]
+fn enter_inside_mirror_keeps_caret_on_the_mirrored_row(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, mirror, src, child) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
+        // The source is on the same page as its mirror, so the new bullet shows up twice.
+        let src = s.ws.tree.create_at(zoomed, 0, "source");
+        let child = s.ws.tree.create_at(src, 0, "子树数:$[\\lceil m/2\\rceil,\\ m]$");
+        let mirror = s.ws.tree.create_mirror(src, zoomed, 1).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, mirror, src, child)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let resolve = |cx: &mut gpui::VisualTestContext, id: NodeId| session.read_with(cx, |s, _| s.ws.tree.resolve(id));
+    let rows = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |p, _| p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+    let mirrored_child = *rows(cx).iter().skip_while(|&&r| r != mirror).find(|&&r| r.is_virtual()).expect("mirror shows its child");
+    assert_eq!(resolve(cx, mirrored_child), child);
+
+    // Return at the end of a row inside the mirror: the caret lands on the new bullet in the
+    // mirror, not on the source's copy above or on a row that is not shown.
+    let len = session.read_with(cx, |s, _| s.ws.tree.content(child).text.len());
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(mirrored_child), len, window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| p.newline(window, cx));
+    cx.run_until_parked();
+    let created = session.read_with(cx, |s, _| s.ws.tree.children(src)[1]);
+    let editing = page.read_with(cx, |p, _| p.editing_node()).expect("still editing");
+    let all = rows(cx);
+    assert!(editing.is_virtual(), "caret should stay inside the mirror");
+    assert_eq!(resolve(cx, editing), created);
+    assert_eq!(all.iter().position(|&r| r == editing), all.iter().position(|&r| r == mirrored_child).map(|i| i + 1));
+
+    // Return inside the mirrored source itself (real rows) keeps the caret on the source's copy.
+    let child_len = session.read_with(cx, |s, _| s.ws.tree.content(child).text.len());
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(child), child_len, window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| p.newline(window, cx));
+    cx.run_until_parked();
+    let created = session.read_with(cx, |s, _| s.ws.tree.children(src)[1]);
+    let all = rows(cx);
+    assert_eq!(page.read_with(cx, |p, _| p.editing_node()), Some(created));
+    assert_eq!(all.iter().position(|&r| r == created), all.iter().position(|&r| r == child).map(|i| i + 1));
+
+    // Return at the end of the mirror row adds a plain bullet after it.
+    let mirror_len = session.read_with(cx, |s, _| s.ws.tree.content(mirror).text.len());
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(mirror), mirror_len, window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| p.newline(window, cx));
+    cx.run_until_parked();
+    let after = session.read_with(cx, |s, _| s.ws.tree.children(zoomed)[2]);
+    assert_eq!(page.read_with(cx, |p, _| p.editing_node()), Some(after));
+    assert!(page.read_with(cx, |p, _| p.model.row_index(after).is_some()));
+}

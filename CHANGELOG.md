@@ -22,6 +22,8 @@ Homebrew cask follows the newest version, including candidates.
 
 - **UI**
   - **Search field focus**: The header search field no longer shows a stray square frame around its rounded corners when focused.
+- **Editor**
+  - **Return inside mirrors**: Pressing Return on a bullet inside a mirror now puts the cursor on the new bullet instead of losing it.
 
 ## [1.2.2] - 2026-12-09
 

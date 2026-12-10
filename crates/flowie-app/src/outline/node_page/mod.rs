@@ -609,6 +609,7 @@ impl NodePage {
         } else {
             self.refresh(true, cx);
         }
+        self.settle_edit_on_row(before.map(|c| c.node), cx);
         if follow {
             self.follow_edit();
             if self.edit.is_some() {
@@ -616,6 +617,44 @@ impl NodePage {
             }
         }
         cx.notify();
+    }
+
+    /// Structural edits put the caret on the real node they touched, but inside a mirror that node
+    /// is shown under a virtual row id (and possibly also at its own place on the page). Move the
+    /// edit onto the visible row for that node closest to the row it came from (`near`).
+    fn settle_edit_on_row(&mut self, near: Option<NodeId>, cx: &mut App) {
+        let Some(e) = self.edit.as_ref() else { return };
+        let id = e.target.node();
+        if id == self.model.zoom {
+            return;
+        }
+        let from_mirror = near.is_some_and(|n| n.is_virtual());
+        if !from_mirror && self.model.row_index(id).is_some() {
+            return;
+        }
+        let best = {
+            let tree = &self.session.read(cx).ws.tree;
+            let real = tree.resolve(id);
+            let anchor = near.and_then(|n| self.model.row_index(n));
+            self.model
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| tree.resolve(r.id) == real)
+                .min_by_key(|(ix, _)| anchor.map_or(0, |a| ix.abs_diff(a)))
+                .map(|(_, r)| r.id)
+        };
+        let Some(row) = best.filter(|&row| row != id) else { return };
+        let mut moved = Edit::new(
+            match e.target {
+                Target::Note(_) => Target::Note(row),
+                Target::Text(_) => Target::Text(row),
+            },
+            0,
+        );
+        moved.sel = e.sel.clone();
+        moved.reversed = e.reversed;
+        self.set_edit_only(Some(moved), cx);
     }
 
     pub fn commit_typing(&mut self, src: NodeId, before: Option<Caret>, cx: &mut Context<Self>) {

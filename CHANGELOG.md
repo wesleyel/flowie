@@ -10,26 +10,6 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
-### Added
-
-- **Editor**
-  - **One panel for every capsule**: Right-click a capsule, or press `F2` with the caret on it, to edit what it holds: a link's text and address, a page link's text (with a reset to the page title), a date with a month calendar, or inline code. Copy, unlink and unwrap sit underneath; `↩` applies, `Esc` cancels.
-  - **Rename a tag everywhere**: Editing a `#tag` or `@mention` in the panel renames every use in the outline at once, shows how many it will change, and undoes in one step.
-- **Images**
-  - **Image panel**: Right-click an image to edit its caption, replace the picture, copy it, or save it as a file.
-
-### Changed
-
-- **Shortcuts**
-  - **Easier fold levels**: On Mac and iPad, show 1–3 levels with `⌃1`–`⌃3` and expand everything with `⌃0`, instead of the three-key `⌘⌥` versions.
-- **Editor**
-  - **Capsules open on click**: Clicking a link, `#tag`, `@mention`, or date capsule opens or searches it whether or not you're editing that line; `⌥`-click selects a link instead, and `⌥`-double-click opens its edit panel.
-
-### Fixed
-
-- **Web**
-  - **Option shortcuts on Mac**: In the browser on a Mac, shortcuts that use Option with a letter or digit, such as `⌘⌥K` for a link and `⌘⌥R` / `⌘⌥T` for reading and typewriter mode, work again.
-
 ## [1.2.3] - 2026-12-10
 
 ### Added
@@ -42,6 +22,11 @@ Homebrew cask follows the newest version, including candidates.
 - **Sidebar**
   - **Expand or collapse all**: Two buttons beside Outline in the sidebar open every level of the sidebar tree or close it back down, without changing the folds in your outline.
   - **Fold sections**: Click Starred or Outline in the sidebar to fold that section on its own; the sidebar remembers it after a restart.
+- **Editor**
+  - **One panel for every capsule**: Right-click a capsule, or press `F2` with the caret on it, to edit what it holds: a link's text and address, a page link's text (with a reset to the page title), a date with a month calendar, or inline code. Copy, unlink and unwrap sit underneath; `↩` applies, `Esc` cancels.
+  - **Rename a tag everywhere**: Editing a `#tag` or `@mention` in the panel renames every use in the outline at once, shows how many it will change, and undoes in one step.
+- **Images**
+  - **Image panel**: Right-click an image to edit its caption, replace the picture, copy it, or save it as a file.
 
 ### Changed
 
@@ -49,6 +34,9 @@ Homebrew cask follows the newest version, including candidates.
   - **Breadcrumbs keep the search**: With text in the search field, clicking a breadcrumb moves to that level and keeps filtering by the same search instead of clearing it.
 - **Editor**
   - **Folds undo together**: Expanding or collapsing several bullets in a row now undoes in one step, so ⌘Z reaches your last edit sooner.
+  - **Capsules open on click**: Clicking a link, `#tag`, `@mention`, or date capsule opens or searches it whether or not you're editing that line; `⌥`-click selects a link instead, and `⌥`-double-click opens its edit panel.
+- **Shortcuts**
+  - **Easier fold levels**: On Mac and iPad, show 1–3 levels with `⌃1`–`⌃3` and expand everything with `⌃0`, instead of the three-key `⌘⌥` versions.
 
 ### Fixed
 
@@ -60,6 +48,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Formula baseline**: A short inline formula on a line of its own, such as a lone `$\cdot$`, now sits on the text baseline instead of floating near the top of the line.
 - **Browser**
   - **Edge drag scrolling**: Dragging bullets toward the top or bottom edge in the browser version scrolls the page instead of freezing it.
+  - **Option shortcuts on Mac**: In the browser on a Mac, shortcuts that use Option with a letter or digit, such as `⌘⌥K` for a link and `⌘⌥R` / `⌘⌥T` for reading and typewriter mode, work again.
 
 ## [1.2.2] - 2026-12-09
 

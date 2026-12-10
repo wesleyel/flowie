@@ -15,8 +15,8 @@
       "commit": "fc507417",
       "isLatest": true,
       "summary": {
-        "en": "No changes on the measured paths; results match 1.2.2 within run-to-run noise. Saving a first sync's records varies between about 60 and 95 ms on this machine for both versions.",
-        "zh": "本版未改动测量路径，结果与 1.2.2 在多次运行的波动范围内一致；首次同步后保存记录一步在本机两个版本上都在约 60–95 ms 之间波动。"
+        "en": "Measured at fc507417; the later 1.2.3 changes only add new code and leave the measured paths alone. Results match 1.2.2 within run-to-run noise, and saving a first sync's records varies between about 60 and 95 ms on this machine for both versions.",
+        "zh": "在 fc507417 上测得；1.2.3 之后并入的改动只新增代码，未触及测量路径。结果与 1.2.2 在多次运行的波动范围内一致；首次同步后保存记录一步在本机两个版本上都在约 60–95 ms 之间波动。"
       },
       "core": {
         "parse_wiki_md": {

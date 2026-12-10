@@ -19,7 +19,6 @@ on:
       - 'crates/flowie-app/**'
       - 'crates/flowie-ui/**'
       - '!crates/flowie-ui/src/platform/desktop/**'
-      - 'crates/flowie-services/**'
       - 'crates/flowie-editor/**'
       - 'crates/mathglyph/**'
       - 'crates/scrollmap/**'

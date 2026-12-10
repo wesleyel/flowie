@@ -8,12 +8,12 @@ use std::rc::Rc;
 use gpui::{App, Context, Entity};
 use serde_json::{json, Value};
 
-use crate::agent::{self, Listener};
-use crate::config::AgentMode;
-use crate::pages::node_page::Target;
-use crate::pages::PageRoute;
+use crate::agent::{self as agent, Listener};
+use crate::outline::node_page::Target;
+use crate::page::PageRoute;
 use crate::shell::app_shell::AppShell;
-use crate::ui::anim::{self, Channel};
+use flowie_ui::config::AgentMode;
+use flowie_ui::ui::anim::{self, Channel};
 
 /// Answer agent requests on `listener` for `shell`; `show` opens or focuses the window,
 /// and `toggle_capture` opens or dismisses Quick Capture (`flowie --capture`).
@@ -44,8 +44,7 @@ pub fn start_agent(
                 }
                 Ok("ok".to_string())
             } else {
-                #[cfg(feature = "debug-api")]
-                if let Some(res) = crate::debug_api::handle_live_debug_rpc(&shell, &req.method, &req.params, cx) {
+                if let Some(res) = crate::debug_hooks::hooks().and_then(|h| (h.live_rpc)(&shell, &req.method, &req.params, cx)) {
                     return res;
                 }
                 shell.update(cx, |s, cx| s.handle_agent(&req.method, &req.params, req.file.clone(), cx))
@@ -58,7 +57,7 @@ pub fn start_agent(
 
 /// `attach_image {path}` reads the file before the call runs, off the UI thread, and only
 /// inside the folder the user chose for agents. Other modes leave the refusal to the handler.
-pub(crate) fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &App) -> Option<agent::FileRead> {
+pub fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &App) -> Option<agent::FileRead> {
     if req.method != "attach_image" {
         return None;
     }
@@ -71,7 +70,7 @@ pub(crate) fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &Ap
     Some(Box::new(move || {
         let folder = folder.ok_or(NO_IMAGE_FOLDER)?;
         let root = std::path::PathBuf::from(&folder.path);
-        crate::platform::desktop::folder_access::read_file_in(&root, &folder.bookmark_bytes(), &path, flowie_core::images::MAX_BYTES)
+        flowie_ui::platform::desktop::folder_access::read_file_in(&root, &folder.bookmark_bytes(), &path, flowie_core::images::MAX_BYTES)
     }))
 }
 
@@ -83,14 +82,13 @@ const WRITES: [&str; 8] = ["create", "update", "move", "delete", "journal", "com
 impl AppShell {
     /// `file` is what [`image_read`] read for the request, if anything.
     pub fn handle_agent(&mut self, method: &str, p: &Value, file: Option<Vec<u8>>, cx: &mut Context<Self>) -> Result<String, String> {
-        #[cfg(feature = "debug-api")]
-        {
+        if let Some(handle_shot) = crate::debug_hooks::hooks().map(|h| h.handle_shot) {
             if method == "shot.idle" {
-                return self.handle_shot("idle", p, cx);
+                return handle_shot(self, "idle", p, cx);
             }
-            crate::ui::probe::called();
+            flowie_ui::ui::probe::called();
             if let Some(m) = method.strip_prefix("shot.") {
-                let result = self.handle_shot(m, p, cx);
+                let result = handle_shot(self, m, p, cx);
                 cx.notify();
                 return result;
             }
@@ -195,7 +193,7 @@ impl AppShell {
         short.short(id)
     }
 
-    pub(crate) fn agent_node(&mut self, p: &Value, key: &str, cx: &mut Context<Self>) -> Result<NodeId, String> {
+    pub fn agent_node(&mut self, p: &Value, key: &str, cx: &mut Context<Self>) -> Result<NodeId, String> {
         self.agent_node_with(p, key, true, cx)
     }
 
@@ -402,14 +400,14 @@ impl AppShell {
         let ph = self.page_host.read(cx);
         let np = ph.node_page.read(cx);
         let mut out = String::new();
-        if np.zoom == ROOT {
+        if np.model.zoom == ROOT {
             out.push_str("Page: Home  [id:home]\n");
         } else {
-            out.push_str(&format!("Path: {}\n", self.path_of(np.zoom, cx)));
-            out.push_str(&format!("Page: {}\n", self.line_for(np.zoom, cx)));
+            out.push_str(&format!("Path: {}\n", self.path_of(np.model.zoom, cx)));
+            out.push_str(&format!("Page: {}\n", self.line_for(np.model.zoom, cx)));
         }
-        if !np.query.is_empty() {
-            out.push_str(&format!("Search: {}\n", np.query));
+        if !np.model.query.is_empty() {
+            out.push_str(&format!("Search: {}\n", np.model.query));
         }
         match ph.active_route(cx) {
             PageRoute::Trash => out.push_str("View: Trash\n"),
@@ -530,10 +528,10 @@ impl AppShell {
                 ph.node_page.update(cx, |np, cx| {
                     // The commit already spliced the agent's rows in; read the page again only
                     // for what it didn't see: branches unfolded here, or search results left.
-                    if !np.query.is_empty() && np.display_index(target).is_none() {
-                        np.query.clear();
+                    if !np.model.query.is_empty() && np.model.display_index(target).is_none() {
+                        np.model.query.clear();
                         np.refresh_reset(cx);
-                    } else if expanded || np.display_index(target).is_none() {
+                    } else if expanded || np.model.display_index(target).is_none() {
                         np.refresh(false, cx);
                     }
                     np.reveal_followed(target);

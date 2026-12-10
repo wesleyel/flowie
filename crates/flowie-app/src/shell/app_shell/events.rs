@@ -5,16 +5,17 @@ use gpui::Context;
 
 use super::command_host::to_shell_route;
 use super::{AppShell, PendingWindowOp};
-use crate::commands::keymap::KeymapEngine;
-use crate::commands::{SettingsTabId, ShellRoute};
-use crate::config::{CloseAction, ConfigEvent};
-use crate::i18n::{self, t};
-use crate::pages::{PageEvent, PageRoute};
-use crate::platform;
+use crate::actions::keymap::KeymapEngine;
+use crate::commands::ShellRoute;
+use crate::page::{PageEvent, PageRoute};
 use crate::services::file_service::{FileEvent, PreparedPackage, StorageHealth};
 use crate::services::session::SessionEvent;
 use crate::shell::overlay_stack::OverlayAction;
-use crate::ui::theme::ThemeRegistry;
+use flowie_ui::command_schema::SettingsTabId;
+use flowie_ui::config::{CloseAction, ConfigEvent};
+use flowie_ui::i18n::{self, t};
+use flowie_ui::platform;
+use flowie_ui::ui::theme::ThemeRegistry;
 
 impl AppShell {
     pub(super) fn handle_config_event(&mut self, ev: &ConfigEvent, cx: &mut Context<Self>) {
@@ -67,7 +68,7 @@ impl AppShell {
                 let mut first_inserted = None;
                 self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
-                        let zoom = np.zoom;
+                        let zoom = np.model.zoom;
                         let editing = np.editing_node().filter(|id| *id != zoom);
                         np.session.update(cx, |s, cx| {
                             let (parent, index) = match editing {
@@ -176,8 +177,8 @@ impl AppShell {
                 cx.notify();
             }
             PageEvent::ShowImagePreview { key } => {
-                let explicit = cx.try_global::<crate::pages::node_page::images::PreviewTargetNode>().and_then(|g| g.0);
-                cx.set_global(crate::pages::node_page::images::PreviewTargetNode(None));
+                let explicit = cx.try_global::<crate::outline::node_page::images::PreviewTargetNode>().and_then(|g| g.0);
+                cx.set_global(crate::outline::node_page::images::PreviewTargetNode(None));
                 let sess = self.page_host.read(cx).active_session(cx);
                 let np = self.page_host.read(cx).active_node_page(cx).unwrap_or_else(|| self.page_host.read(cx).node_page.clone());
                 let node = {
@@ -186,9 +187,9 @@ impl AppShell {
                     let matches_key = |nid: flowie_core::NodeId| tree.contains(nid) && tree.node(tree.source(nid)).image == *key;
                     explicit
                         .filter(|&nid| matches_key(nid))
-                        .or_else(|| np.read(cx).block.map(|b| b.head).filter(|&nid| matches_key(nid)))
+                        .or_else(|| np.read(cx).model.block.map(|b| b.head).filter(|&nid| matches_key(nid)))
                         .or_else(|| np.read(cx).edit.as_ref().map(|e| e.target.node()).filter(|&nid| matches_key(nid)))
-                        .or_else(|| np.read(cx).rows.iter().map(|r| r.id).find(|&nid| matches_key(nid)))
+                        .or_else(|| np.read(cx).model.rows.iter().map(|r| r.id).find(|&nid| matches_key(nid)))
                         .map(|nid| tree.source(nid))
                 };
                 self.pending_ops.push(PendingWindowOp::ShowImagePreview { key: key.clone(), node });

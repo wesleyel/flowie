@@ -2,9 +2,9 @@
 
 use gpui::App;
 
-use crate::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState, ExportKind, OverlayRequest, PaletteRequest};
-use crate::platform;
+use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
+use flowie_ui::platform;
 
 use super::eval_node_only;
 
@@ -187,7 +187,7 @@ pub(super) fn register(reg: &mut CommandRegistry) {
 
 fn feedback_url(cx: &App) -> String {
     let version = env!("CARGO_PKG_VERSION");
-    let commit = option_env!("FLOWIE_COMMIT").unwrap_or("dev");
+    let commit = flowie_ui::build_info::commit();
     let os = platform::host(cx).os_version();
     let subject = format!("Flowie {version} feedback");
     let body = format!("\n\n\n--\nFlowie {version} ({commit}), {os}\n");

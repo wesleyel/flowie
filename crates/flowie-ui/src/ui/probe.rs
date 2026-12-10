@@ -1,5 +1,5 @@
-//! Frame and animation counters behind the debug API's `shot.idle`
-//! (cargo feature `debug-api`). Painting code reports here; `debug_api::shots` reads.
+//! Frame and animation counters used by `flowie-debug`'s `shot.idle` probe.
+//! Painting code reports here; `flowie_debug::shots` reads.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;

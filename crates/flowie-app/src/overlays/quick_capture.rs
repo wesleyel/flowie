@@ -15,17 +15,17 @@ use gpui::{
     FontWeight, KeyContext, KeyDownEvent, MouseButton, Render, ScrollHandle, Subscription, Window,
 };
 
-use crate::command_schema::{BindingTarget, CommandArgs, CommandId, DispatchTarget, MacroErrorPolicy, UndoGroupPolicy};
-use crate::components::{Banner, Button, HoverRow, Icon, IconButton, Scrim, ScrollArea, Sheet};
-use crate::config::{AppConfig, ConfigEvent, ConfigStore};
-use crate::i18n::t;
-use crate::pages::node_page::NodePage;
-use crate::pages::{Page as _, PageEvent};
-use crate::platform::{self, Os};
+use crate::outline::node_page::NodePage;
+use crate::page::{Page as _, PageEvent};
 use crate::services::session::{DocumentSession, SessionEvent};
-use crate::ui::icons::{MD, SM};
-use crate::ui::styled::{h_flex, v_flex, StyledExt, Surface};
-use crate::ui::theme::{set_active_theme, ActiveTheme, ControlSize, ThemeRegistry};
+use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandId, DispatchTarget, MacroErrorPolicy, UndoGroupPolicy};
+use flowie_ui::components::{Banner, Button, HoverRow, Icon, IconButton, Scrim, ScrollArea, Sheet};
+use flowie_ui::config::{AppConfig, ConfigEvent, ConfigStore};
+use flowie_ui::i18n::t;
+use flowie_ui::platform::{self, Os};
+use flowie_ui::ui::icons::{MD, SM};
+use flowie_ui::ui::styled::{h_flex, v_flex, StyledExt, Surface};
+use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, ControlSize, ThemeRegistry};
 
 pub const PANEL_W: f32 = 540.;
 pub const PANEL_H: f32 = 320.;
@@ -208,7 +208,8 @@ impl QuickCapturePanel {
                 s.editing_node().filter(|&id| id != ROOT && s.ws.tree.contains(id)).unwrap_or(first_id)
             };
             capture_page.update(cx, |p, cx| {
-                let edit_id = if p.rows.iter().any(|r| r.id == target_id) { Some(target_id) } else { p.rows.first().map(|r| r.id) };
+                let edit_id =
+                    if p.model.rows.iter().any(|r| r.id == target_id) { Some(target_id) } else { p.model.rows.first().map(|r| r.id) };
                 if let Some(id) = edit_id {
                     let len = scratch_session.read(cx).ws.tree.content(id).text.len();
                     p.begin_edit(Target::Text(id), len, false, cx);
@@ -332,10 +333,10 @@ impl QuickCapturePanel {
         }
         let first = ensure_root_bullet(&self.scratch_session, cx);
         self.capture_page.update(cx, |p, cx| {
-            if p.rows.is_empty() {
+            if p.model.rows.is_empty() {
                 p.refresh_reset(cx);
             }
-            let target_id = p.rows.first().map_or(first, |r| r.id);
+            let target_id = p.model.rows.first().map_or(first, |r| r.id);
             let len = self.scratch_session.read(cx).ws.tree.content(target_id).text.len();
             p.begin_edit(Target::Text(target_id), len, false, cx);
         });
@@ -469,7 +470,7 @@ impl QuickCapturePanel {
                 cx.notify();
                 return;
             }
-            if page.block.is_some() {
+            if page.model.block.is_some() {
                 self.capture_page.update(cx, |p, cx| {
                     p.clear_block_to_edit(cx);
                     p.focus_in(window, cx);
@@ -1109,14 +1110,14 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::commands::keymap::KeymapEngine;
+    use crate::actions::keymap::KeymapEngine;
     use crate::services::session::DocumentSession;
 
     fn install_test_keymap(cx: &mut TestAppContext) {
         let cfg = AppConfig::default();
-        let host_plat = crate::platform::create_host();
+        let host_plat = flowie_ui::platform::create_host();
         cx.update(|cx| {
-            crate::platform::install_platform(host_plat.clone(), cx);
+            flowie_ui::platform::install_platform(host_plat.clone(), cx);
             KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
         });
     }
@@ -1396,9 +1397,9 @@ mod tests {
     #[gpui::test]
     fn quick_capture_windows_keymap_overrides_delete_word_and_complete(cx: &mut TestAppContext) {
         let cfg = AppConfig::default();
-        let host_plat = crate::platform::create_host();
+        let host_plat = flowie_ui::platform::create_host();
         cx.update(|cx| {
-            crate::platform::install_platform(host_plat.clone(), cx);
+            flowie_ui::platform::install_platform(host_plat.clone(), cx);
             KeymapEngine::install_for_os(&cfg, platform::Os::Windows, host_plat.as_ref(), cx);
         });
 

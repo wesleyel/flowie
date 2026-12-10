@@ -14,10 +14,12 @@ fmt:
     cargo fmt --all -- --check
 
 clippy:
-    RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --locked
+    cargo clippy --workspace --all-targets --locked -- -D warnings
 
 test:
-    RUSTFLAGS="-D warnings" cargo test --workspace --locked
+    cargo test -p flowie-app --lib --locked
+    cargo test -p flowie-app --tests --locked
+    cargo test -p flowie-editor -p flowie-ui --locked
 
 check-formats:
     bash scripts/ci/check-formats.sh

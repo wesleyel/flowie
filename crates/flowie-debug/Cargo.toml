@@ -1,0 +1,36 @@
+[package]
+name = "flowie-debug"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Standalone debug & screenshot binary (`flowie-debug`) and library (`flowie shot`,
+# `flowie bench-ui`, `--headless`, `shot.*` IPC and `flowie_debug_*` MCP tools). Plugs into
+# `flowie-app` through `flowie_app::debug_hooks`, keeping `gpui/test-support` and `image` out
+# of the shipped `flowie` binary.
+[lib]
+doctest = false
+
+[[bin]]
+name = "flowie-debug"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+flowie-app = { path = "../flowie-app" }
+flowie-ui = { path = "../flowie-ui" }
+flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
+flowie-doc = { path = "../flowie-doc", default-features = false, features = ["native"] }
+mathglyph = { workspace = true, features = ["gpui"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+interprocess = "2.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true

@@ -2,9 +2,9 @@
 
 use gpui::{div, prelude::*, px, Context, EventEmitter, FocusHandle, Render, Window};
 
-use crate::components::{Button, CheckboxRow, PageTitle, Scrim, Sheet};
-use crate::i18n::t;
-use crate::ui::styled::{v_flex, StyledExt};
+use flowie_ui::components::{Button, CheckboxRow, PageTitle, Scrim, Sheet};
+use flowie_ui::i18n::t;
+use flowie_ui::ui::styled::{v_flex, StyledExt};
 
 #[derive(Clone, Debug)]
 pub enum CloseDialogEvent {

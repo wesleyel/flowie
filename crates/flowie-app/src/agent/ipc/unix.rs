@@ -10,15 +10,16 @@ use super::{hash_u32, wait_for_owner, Claim};
 /// Socket file for the database at `db` (short path: Unix sockets allow ~100 bytes).
 pub fn socket_path(db: &Path) -> PathBuf {
     // Screenshot builds: the script picks the socket.
-    #[cfg(feature = "debug-api")]
-    if let Ok(p) = std::env::var("FLOWIE_SHOT_SOCKET") {
-        return PathBuf::from(p);
+    if super::shot_socket_enabled() {
+        if let Ok(p) = std::env::var("FLOWIE_SHOT_SOCKET") {
+            return PathBuf::from(p);
+        }
     }
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let name = format!("flowie-{uid}-{:08x}.sock", hash_u32(db));
     // The sandbox can't use /tmp; its container has its own tmp.
-    if let Some(data) = crate::platform::desktop::sandbox_container() {
+    if let Some(data) = flowie_ui::platform::desktop::sandbox_container() {
         return data.join("tmp").join(name);
     }
     #[cfg(not(target_os = "macos"))]
@@ -55,7 +56,7 @@ pub fn socket_name(db: &Path) -> Result<Name<'static>, String> {
 /// The socket this process listens on. It also holds the database's lock
 /// file, which keeps other launches out until this process exits.
 pub struct Listener {
-    pub(in crate::agent) inner: interprocess::local_socket::Listener,
+    pub(crate) inner: interprocess::local_socket::Listener,
     path: PathBuf,
     _lock: std::fs::File,
 }

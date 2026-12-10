@@ -6,16 +6,15 @@ use gpui::{
     Window,
 };
 
-use crate::commands::builtin::block_kinds;
-use crate::commands::{icons, keymap, ActionId};
-use crate::components::menu::{max_menu_height, place, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
-use crate::components::VisualIcon;
-use crate::config::ConfigStore;
-use crate::i18n::t;
+use crate::actions::{block_kinds, icons, keymap, ActionId};
 use crate::services::session::{ago, date_time, DocumentSession};
-use crate::ui::icons::{icon, SM};
-use crate::ui::styled::v_flex;
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::components::menu::{max_menu_height, place, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
+use flowie_ui::components::VisualIcon;
+use flowie_ui::config::ConfigStore;
+use flowie_ui::i18n::t;
+use flowie_ui::ui::icons::{icon, SM};
+use flowie_ui::ui::styled::v_flex;
+use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum ContextMenuEvent {
@@ -154,7 +153,7 @@ impl Render for BulletContextMenu {
             if is_template {
                 c = c.child(mk_row(
                     16,
-                    icons::settings_tab_svg(crate::commands::SettingsTabId::Editor).into(),
+                    icons::settings_tab_svg(flowie_ui::command_schema::SettingsTabId::Editor).into(),
                     t!("bullet_menu.edit_template").into(),
                     None,
                     false,

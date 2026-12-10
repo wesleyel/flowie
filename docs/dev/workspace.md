@@ -9,7 +9,7 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | `flowie-core` | Model and persistence, no UI: tree and edit ops (using `midrank` for sibling ordering and `outlinemd` for Markdown/plain-text/OPML import and export), SQLite store (`store/`, `formats/v*.sql`), undo, search, journal, `.flowie` packages, images. Builds for wasm without its default features. |
 | `flowie-doc` | Document layer, no GPUI: `Workspace` (the open outline and its commit/undo path) and `api`, the facade shared by desktop, browser and iOS. |
 | `flowie-sync` | Sync engine, no IO: built on `treeloom` for HLC, movable-tree CRDT topology, and field-by-field merge; adds the Flowie wire format, `Engine`, and HTTP backend. |
-| `flowie-editor` | Editing logic with no GPUI, builds for wasm: page state that names bullets, reconciling it after undo, sync or agent edits, and the row height map (backed by `scrollmap`). |
+| `flowie-editor` | Editing logic with no GPUI, builds for wasm: `PageModel` (what an outline page shows: zoom, search filter, rows and leaving rows, block selection) with its row index and splice rules, page state that names bullets, reconciling it after undo, sync or agent edits, and the row height map (backed by `scrollmap`). |
 | `flowie-server` | Self-hosted sync server (axum + SQLite); can also serve `web/dist`. |
 | `flowie-ffi` | UniFFI bindings for the Apple apps. |
 | `flowie-cloudkit` | iCloud sync on macOS (Swift built by `build.rs`); see [iCloud Sync Internals](icloud.md). |
@@ -19,47 +19,58 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | `outlinemd` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): lossless Markdown, indented plain-text, and OPML 2.0 outline parser and serializer. |
 | `scrollmap` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): Fenwick variable-height virtual list map and optional GPUI overlay scrollbar (`gpui` feature). |
 | `treeloom` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): IO-free hybrid logical clocks, movable-tree CRDT topology, and field-level LWW sync engine. |
-| `flowie-ui` | The app's bottom layers (GPUI): `i18n` (`t!`, `locales/`), `platform`, `command_schema`, `image`, `ui`, `text`, `components`, `config`. A crate of its own so editing the layers above doesn't recompile it, and so it can't import them. |
-| `flowie-services` | The app's service layer (GPUI): `DocumentSession`, `FileService` and the sync runtime. Builds on `flowie-ui` and knows nothing of commands, pages or the shell. |
-| `flowie-app` | The GPUI app for desktop and browser (binary `flowie`, also `flowie mcp`), on top of `flowie-ui` and `flowie-services`. |
+| `flowie-ui` | The app's bottom GPUI layer: `i18n` (`t!`, `locales/`), `platform`, `command_schema` (schemas, `SettingsTabId`, `CommandState`, `OverlayRequest`, `PaletteRequest`, `FormatMenuAllowsFormatting`), `image`, `ui` (including `probe`), `text`, `components`, `config`, `build_info` (`commit`, `running_version`, `compare_semver`). |
+| `flowie-app` | The desktop app crate (`flowie` binary, browser wasm `cdylib` exports, and static `tests/` for `i18n_check`, `store_keys`, `layering`): internal layered modules (`services`, `agent`, `actions` -> `page` -> `commands`, `outline`, `settings`, `share` -> `overlays` -> `shell`, `debug_hooks`). |
+| `flowie-debug` | Standalone debug & screenshot binary (`flowie-debug`, `shot`, `bench-ui`, `--headless`, `shot.*` IPC, `flowie_debug_*` MCP tools) powered by `gpui/test-support`. Plugs into `flowie-app` at startup via `flowie_app::debug_hooks`, keeping `gpui/test-support` and `image` out of the shipped `flowie` binary. |
 | `third_party/gpui-pre-*` | Patched GPUI backends (macOS without private APIs, for the App Store; web). Keep the patches when bumping `gpui-kit`; `scripts/ci/check-gpui-patches.sh --check` diffs them against their crates.io sources. |
 
-## `flowie-ui/src`, `flowie-services/src` and `flowie-app/src`
+## Desktop crates & module layering
 
-`flowie-app` re-exports the other two at its root, so app code still writes `crate::ui::…` and `crate::services::…`.
+Desktop code sits across 4 crates (`flowie-editor`, `flowie-ui`, `flowie-app`, `flowie-debug`), and `flowie-app/src/` keeps internal modules strictly layered:
 
-- `shell/`: app shell, desktop and web hosts, page navigation, overlays, menu bar.
-- `pages/`: the outline page (`node_page/`), Settings, Trash, What's New.
-- `services/` *(flowie-services)*: `DocumentSession` (transactions, undo), file IO, sync runtime.
-- `commands/`: command execution primitives (`CommandRegistry`), static user action metadata (`ActionId` / `ACTIONS`), and keymap, menu, `/` slash, and palette projections.
-- `agent/`: the MCP server (<https://flowie.org/guide/mcp/>); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
-- `overlays/`, `share/`: floating overlays and modals, `.flowie` import/export.
-- `debug_api/`: headless & live GPUI offscreen screenshot, keystroke simulation, and frame-pacing debug API (opt-in `debug-api` feature; omitted from default, Web, and release builds).
-- `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations. Themes, fonts and sizes are described in [UI Framework](ui-framework.md).
+- `flowie-editor`: GPUI-free editing and `PageModel` logic (builds for wasm).
+- `flowie-ui`: `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs`, `build_info.rs`. Themes, fonts and sizes are described in [UI Framework](ui-framework.md).
+- `flowie-app`:
+  - `services/`: `DocumentSession` (transactions, undo), file IO, sync runtime, updater.
+  - `agent/`: the MCP server (<https://flowie.org/guide/mcp/>); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
+  - `actions/`: static user action metadata (`ActionId` / `ACTIONS`), structured icons, target builders, and `KeymapEngine`.
+  - `page/`: the `Page` / `PageSlot` trait, `PageEvent`, `PageRoute`, `PageViewState`, `PageScroll`, `ZoomOrigin`, and shared layout helpers.
+  - `commands/`, `tutorial/`: command execution primitives (`CommandRegistry`), macro runner, dispatcher, command palette catalog, native menu builder, and tutorial generator.
+  - `outline/`: `NodePage` (`node_page/`), `history`, `whats_new`, `trash` (implements `page::Page`).
+  - `settings/`: `SettingsPage` (implements `page::Page`; knows nothing of `outline` or `commands`).
+  - `share/`: `.flowie` share-package import and export dialogs (knows nothing of `outline`).
+  - `overlays/`: floating modals, menus, Quick Capture, command/jump palette.
+  - `shell/` + `debug_hooks.rs`: `AppShell`, `PageHost`, `OutlineSidebar`, `OverlayStack`, menu bar, desktop and web hosts, and the runtime `DebugHooks` table.
+- `flowie-debug`: standalone debug binary (`src/main.rs` installs `flowie_debug::install()` and calls `flowie_app::shell::desktop_host::run_desktop()`), omitted from release, Web, and App Store builds.
 
 An edit goes through `DocumentSession` into `Workspace`, which records undo, queues the database write and marks sync state; the page then re-renders.
 
-### Module layering
+### Crate & module layering
 
-A module may import only modules in its own layer or below. Cargo enforces the `flowie-ui` and `flowie-services` layers; inside `flowie-app`, the `layering.rs` test fails when an import points up (`shell` and `agent` importing `debug_api` under `debug-api` is the one exception).
+A crate or module may depend only on layers below it, and siblings on the same layer never depend on each other; `crates/flowie-app/tests/layering.rs` checks both crate manifests (`crates_only_depend_downwards`) and internal `crate::<mod>` imports (`app_modules_only_depend_downwards`).
 
-| Layer | Modules | Crate |
+| Layer | Scope | What |
 |---|---|---|
-| 8 | `debug_api` (`debug-api` feature) | `flowie-app` |
-| 7 | `shell` | `flowie-app` |
-| 6 | `share` | `flowie-app` |
-| 5 | `pages`, `overlays` | `flowie-app` |
-| 4 | `commands`, `agent`, `tutorial` | `flowie-app` |
-| 3 | `services` | `flowie-services` |
-| 2 | `components`, `config` | `flowie-ui` |
-| 1 | `ui`, `text` | `flowie-ui` |
-| 0 | `i18n`, `platform`, `command_schema`, `image` | `flowie-ui` |
+| Crate 2 | `flowie-debug` | standalone debug binary (`gpui/test-support`, `image`) |
+| Crate 1 | `flowie-app` | `flowie` binary, wasm `cdylib`, layered app modules, `tests/{i18n_check,store_keys,layering}` |
+| Crate 0 | `flowie-ui` | GPUI UI base (`i18n`, `platform`, `command_schema`, `ui`, `text`, `components`, `config`, `build_info`) |
+| — | `flowie-editor` | GPUI-free editing & `PageModel` (no `gpui`, `flowie-ui`, `flowie-app`, `flowie-debug`) |
+
+Inside `flowie-app/src/`:
+
+| Module Layer | Modules |
+|---|---|
+| 4 | `shell`, `debug_hooks` |
+| 3 | `overlays` |
+| 2 | `commands`, `outline`, `settings`, `share` |
+| 1 | `page` |
+| 0 | `services`, `agent`, `actions` |
 
 A low layer that must call up takes a callback or plain data rather than importing the higher type.
 
 ### Platform seams
 
-Per-target code sits behind one `#[cfg]` at module level: the parent declares `#[path = "native.rs"]` and `#[path = "web.rs"]` (or `unix.rs`/`windows.rs`) versions of the same module, with the same signatures in both, as in `file_service/`, `session_images/`, `shell/window/`, `pages/settings/agent/`, `agent/ipc/` and `services/sync/`. Extend both files together so a change for one target can't silently skip the other.
+Per-target code sits behind one `#[cfg]` at module level: the parent declares `#[path = "native.rs"]` and `#[path = "web.rs"]` (or `unix.rs`/`windows.rs`) versions of the same module, with the same signatures in both, as in `services/file_service/`, `services/session_images/`, `shell/window/`, `settings/agent/`, `agent/ipc/` and `services/sync/`. Extend both files together so a change for one target can't silently skip the other.
 
 ## Other directories
 

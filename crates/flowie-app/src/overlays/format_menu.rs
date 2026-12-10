@@ -3,15 +3,14 @@
 use flowie_core::markup::COLORS;
 use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels, Point, Render, ScrollHandle, Window};
 
-use crate::command_schema::BindingTarget;
-use crate::commands::builtin::color_target;
-use crate::commands::{icons, keymap, ActionId};
-use crate::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
-use crate::components::VisualIconSlot;
-use crate::config::ConfigStore;
-use crate::i18n::t;
-use crate::ui::icons::SM;
-use crate::ui::theme::ActiveTheme;
+use crate::actions::{color_target, icons, keymap, ActionId};
+use flowie_ui::command_schema::BindingTarget;
+use flowie_ui::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
+use flowie_ui::components::VisualIconSlot;
+use flowie_ui::config::ConfigStore;
+use flowie_ui::i18n::t;
+use flowie_ui::ui::icons::SM;
+use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum FormatMenuEvent {
@@ -24,9 +23,7 @@ const CLIPBOARD: &[ActionId] = &[ActionId::Cut, ActionId::Copy, ActionId::CopyPl
 const STYLES: &[ActionId] =
     &[ActionId::Bold, ActionId::Italic, ActionId::Strikethrough, ActionId::Highlight, ActionId::InlineCode, ActionId::Math, ActionId::Link];
 
-pub(crate) struct FormatMenuAllowsFormatting(pub bool);
-
-impl gpui::Global for FormatMenuAllowsFormatting {}
+use flowie_ui::command_schema::FormatMenuAllowsFormatting;
 
 pub struct FormatMenu {
     config: Entity<ConfigStore>,
@@ -114,5 +111,37 @@ impl Render for FormatMenu {
         }
 
         place(self.at, c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{point, px, TestAppContext};
+
+    use super::*;
+    use flowie_ui::config::AppConfig;
+
+    struct Root;
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::Empty
+        }
+    }
+
+    /// The menu consumes `FormatMenuAllowsFormatting(false)` and resets the one-shot flag.
+    #[gpui::test]
+    fn menu_consumes_the_one_shot_allow_formatting_hint(cx: &mut TestAppContext) {
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let window = cx.add_window(|_, _| Root);
+        window
+            .update(cx, |_, window, cx| {
+                cx.set_global(FormatMenuAllowsFormatting(false));
+                let code_menu = cx.new(|cx| FormatMenu::new(config.clone(), point(px(0.), px(0.)), true, window, cx));
+                assert!(!code_menu.read(cx).allow_formatting);
+                let default_menu = cx.new(|cx| FormatMenu::new(config.clone(), point(px(0.), px(0.)), true, window, cx));
+                assert!(default_menu.read(cx).allow_formatting);
+            })
+            .unwrap();
     }
 }

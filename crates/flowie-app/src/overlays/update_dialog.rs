@@ -7,16 +7,16 @@ use flowie_core::ROOT;
 use flowie_doc::Workspace;
 use gpui::{div, prelude::*, px, Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window};
 
-use crate::components::{Badge, Button, PageTitle, Scrim, Sheet};
-use crate::config::{ConfigEvent, ConfigStore};
-use crate::i18n::{self, t};
-use crate::pages::node_page::NodePage;
-use crate::pages::whats_new::{release_body_tree, release_versions_tree};
-use crate::platform::{self, UpdateKind};
+use crate::outline::node_page::NodePage;
+use crate::outline::whats_new::{release_body_tree, release_versions_tree};
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::services::updater::{UpdateEvent, UpdateRelease, UpdateService, UpdateState};
-use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::components::{Badge, Button, PageTitle, Scrim, Sheet};
+use flowie_ui::config::{ConfigEvent, ConfigStore};
+use flowie_ui::i18n::{self, t};
+use flowie_ui::platform::{self, UpdateKind};
+use flowie_ui::ui::styled::{h_flex, v_flex, StyledExt};
+use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum UpdateDialogEvent {

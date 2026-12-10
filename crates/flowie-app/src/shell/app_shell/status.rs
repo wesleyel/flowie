@@ -5,8 +5,8 @@ use std::time::Duration;
 use gpui::{App, Context};
 
 use super::AppShell;
-use crate::commands::SettingsTabId;
-use crate::pages::PageRoute;
+use crate::page::PageRoute;
+use flowie_ui::command_schema::SettingsTabId;
 
 impl AppShell {
     pub fn sync_cached_page_state(&mut self, cx: &App) {

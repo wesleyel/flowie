@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::{App, Window};
 
-use crate::platform::desktop::tray::{Tray, TrayLabels};
-pub use crate::platform::desktop::window_place::Place;
+use flowie_ui::platform::desktop::tray::{Tray, TrayLabels};
+pub use flowie_ui::platform::desktop::window_place::Place;
 
 pub fn observe_place(current: Option<&Place>, window: &Window, cx: &App) -> Option<Place> {
     Place::observe(current, window, cx)

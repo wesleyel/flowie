@@ -11,9 +11,15 @@ use serde_json::{json, Value};
 
 const PROTOCOL: &str = "2025-06-18";
 
+static EXTRA_TOOLS: std::sync::OnceLock<fn() -> Vec<Value>> = std::sync::OnceLock::new();
+
+/// Register additional MCP tools exposed by `flowie mcp` (used by `flowie-debug`).
+pub fn register_extra_tools(f: fn() -> Vec<Value>) {
+    let _ = EXTRA_TOOLS.set(f);
+}
+
 fn tools() -> Value {
     let id = json!({"type": "string", "description": "Bullet id as shown by read/search (any unique prefix of 4+ hex digits works), or \"home\" / \"current\" (the page open in Flowie) / \"today\" / a YYYY-MM-DD journal day"});
-    #[allow(unused_mut)]
     let mut list = json!([
         {
             "name": "current",
@@ -86,44 +92,10 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {"id": id}, "required": ["id"]}
         }
     ]);
-    #[cfg(feature = "debug-api")]
-    if let Some(arr) = list.as_array_mut() {
-        arr.push(json!({
-            "name": "flowie_debug_shot",
-            "description": "Render an offscreen GPUI screenshot (PNG) of Flowie's live window or an isolated headless scene, returning image dimensions, draw/render latency, and painted quad count.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Output PNG path (defaults to temp dir)"},
-                    "live": {"type": "boolean", "description": "true to capture the running window, false for isolated headless offscreen render"},
-                    "zoom": {"type": "string", "description": "Bullet id or 'home' to zoom into"},
-                    "search": {"type": "string", "description": "Search query filter"},
-                    "theme": {"type": "string", "description": "light, dark, or theme slug"},
-                    "accent": {"type": "string", "description": "Accent palette key"},
-                    "sidebar": {"type": "boolean", "description": "Show or hide the outline sidebar"},
-                    "settings": {"type": "string", "description": "Open Settings tab (general, appearance, editor, shortcuts, sync, agent, about)"},
-                    "overlay": {"type": "string", "description": "Open overlay (jump, commands, calendar, trash)"},
-                    "keys": {"type": "string", "description": "Space-separated GPUI keystrokes to dispatch before capture"},
-                    "size": {"type": "string", "description": "Logical window size WxH (e.g. 1200x750)"},
-                    "scale_factor": {"type": "number", "description": "HiDPI scale factor (1.0..3.0, default 2.0)"},
-                    "chrome": {"type": "boolean", "description": "Include macOS window titlebar chrome in headless mode"}
-                }
-            },
-            "annotations": {"readOnlyHint": true}
-        }));
-        arr.push(json!({
-            "name": "flowie_debug_perf",
-            "description": "Measure GPUI frame draw latency (p50/p95/max/avg ms) and painted quad counts on the live Flowie window or a headless stress outline.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "frames": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
-                    "nodes": {"type": "integer", "description": "Run headless stress benchmark with N synthetic nodes"},
-                    "mode": {"type": "string", "enum": ["auto", "live", "stress"]}
-                }
-            },
-            "annotations": {"readOnlyHint": true}
-        }));
+    if let Some(extra) = EXTRA_TOOLS.get() {
+        if let Some(arr) = list.as_array_mut() {
+            arr.extend(extra());
+        }
     }
     list
 }
@@ -135,25 +107,38 @@ pub struct Setup {
     db: Option<String>,
 }
 
+/// What the host app tells the agent interface about itself, once at startup.
+#[derive(Clone, Debug, Default)]
+pub struct HostConfig {
+    /// The database the app opens when `FLOWIE_DB` is unset; `Setup` leaves it out of the command.
+    pub default_db: Option<std::path::PathBuf>,
+    /// Whether this is a screenshot session, which shows where the app is installed rather than
+    /// the build directory. A function because headless mode is only known after startup.
+    pub spoof_exe: Option<fn() -> bool>,
+}
+
+static HOST: std::sync::OnceLock<HostConfig> = std::sync::OnceLock::new();
+
+/// Record the host's [`HostConfig`]; the first call wins.
+pub fn configure(config: HostConfig) {
+    let _ = HOST.set(config);
+}
+
 impl Setup {
     pub fn new(db: Option<&Path>) -> Self {
-        // Screenshots show where the app is installed, not the build directory.
-        #[cfg(feature = "debug-api")]
-        let spoof_exe = crate::debug_api::is_shot_session();
-        #[cfg(not(feature = "debug-api"))]
-        let spoof_exe = false;
-        let exe = if spoof_exe {
+        let host = HOST.get().cloned().unwrap_or_default();
+        let exe = if host.spoof_exe.is_some_and(|f| f()) {
             "/Applications/Flowie.app/Contents/MacOS/Flowie".to_string()
         } else {
-            crate::platform::desktop::executable().map(|p| p.display().to_string()).unwrap_or_else(|_| "flowie".into())
+            flowie_ui::platform::desktop::executable().map(|p| p.display().to_string()).unwrap_or_else(|_| "flowie".into())
         };
-        let db = db.filter(|p| *p != crate::data_path()).map(|p| p.display().to_string());
+        let db = db.filter(|p| Some(*p) != host.default_db.as_deref()).map(|p| p.display().to_string());
         Setup { exe, db }
     }
 
     /// `claude mcp add …`, quoted for the shell the user pastes it into.
     pub fn claude_command(&self) -> String {
-        let quote = crate::platform::shell_quote;
+        let quote = flowie_ui::platform::shell_quote;
         let env = self.db.as_ref().map(|db| format!("-e {} ", quote(&format!("FLOWIE_DB={db}")))).unwrap_or_default();
         format!("claude mcp add flowie {env}-- {} mcp", quote(&self.exe))
     }
@@ -174,7 +159,7 @@ fn connect(db: &Path) -> Result<LocalSocketStream, String> {
     if let Ok(s) = LocalSocketStream::connect(name.clone()) {
         return Ok(s);
     }
-    let exe = crate::platform::desktop::executable().map_err(|e| e.to_string())?;
+    let exe = flowie_ui::platform::desktop::executable().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("--background").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(unix)]

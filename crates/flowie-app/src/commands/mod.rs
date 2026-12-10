@@ -1,41 +1,27 @@
 //! Objectified command architecture: metadata, capability gating, live state evaluation,
 //! macro orchestration, keybindings, script seam, and unified dispatch.
 
-pub mod actions;
 pub mod builtin;
 pub mod catalog;
 pub mod dispatcher;
-pub mod icons;
-pub mod keymap;
 pub mod macro_runner;
 pub mod script_seam;
+pub mod tutorial;
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use flowie_core::{Caret, NodeId};
-use gpui::{App, Entity, Global, Window};
+use gpui::{App, Entity, Global, Menu, Window};
 use serde::{Deserialize, Serialize};
 
-pub use crate::command_schema::{BindingTarget, CommandArgs, CommandCapability, CommandId, CommandUndoPolicy, ContextSnapshot};
-pub use crate::commands::actions::{ActionGroup, ActionId, ActionSpec};
+use crate::actions::keymap::{KeymapEngine, NativeMenuSignature};
 pub use crate::commands::dispatcher::CommandDispatcher;
-use crate::config::ConfigStore;
 use crate::services::file_service::FileService;
 use crate::services::session::DocumentSession;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommandState {
-    pub enabled: bool,
-    pub checked: bool,
-    pub label_override: Option<String>,
-}
-
-impl Default for CommandState {
-    fn default() -> Self {
-        Self { enabled: true, checked: false, label_override: None }
-    }
-}
+pub use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandCapability, CommandId, CommandUndoPolicy, ContextSnapshot};
+use flowie_ui::command_schema::{CommandState, OverlayRequest, PaletteRequest, SettingsTabId};
+use flowie_ui::config::ConfigStore;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -55,74 +41,6 @@ impl CommandOutput {
             Self::Text(s) => serde_json::Value::String(s.clone()),
             Self::Node(id) => serde_json::Value::String(id.to_string()),
             Self::Json(v) => v.clone(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SettingsTabId {
-    General,
-    Editor,
-    Shortcuts,
-    Appearance,
-    Agent,
-    Sync,
-    About,
-}
-
-thread_local! {
-    /// The Settings tab last shown in this run (not saved between runs).
-    static LAST_SETTINGS_TAB: std::cell::Cell<Option<SettingsTabId>> = const { std::cell::Cell::new(None) };
-}
-
-impl SettingsTabId {
-    /// The first tab in the Settings sidebar, where Settings opens the first time.
-    pub const FIRST: SettingsTabId = SettingsTabId::About;
-
-    /// Where Settings opens when no tab is asked for: the tab last shown in this
-    /// run, or [`Self::FIRST`].
-    pub fn remembered() -> SettingsTabId {
-        LAST_SETTINGS_TAB.with(|t| t.get()).unwrap_or(Self::FIRST)
-    }
-
-    /// Note the tab Settings is showing, for [`Self::remembered`].
-    pub fn remember(self) {
-        LAST_SETTINGS_TAB.with(|t| t.set(Some(self)));
-    }
-
-    pub const ALL: [SettingsTabId; 7] = [
-        SettingsTabId::General,
-        SettingsTabId::Editor,
-        SettingsTabId::Shortcuts,
-        SettingsTabId::Appearance,
-        SettingsTabId::Agent,
-        SettingsTabId::Sync,
-        SettingsTabId::About,
-    ];
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "general" => Some(Self::General),
-            "editor" => Some(Self::Editor),
-            "shortcuts" => Some(Self::Shortcuts),
-            "appearance" => Some(Self::Appearance),
-            "agent" => Some(Self::Agent),
-            "sync" => Some(Self::Sync),
-            "about" => Some(Self::About),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::General => "general",
-            Self::Editor => "editor",
-            Self::Shortcuts => "shortcuts",
-            Self::Appearance => "appearance",
-            Self::Agent => "agent",
-            Self::Sync => "sync",
-            Self::About => "about",
         }
     }
 }
@@ -147,24 +65,6 @@ pub enum ShellRoute {
     Trash,
     WhatsNew,
     Settings(SettingsTabId),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OverlayRequest {
-    Calendar,
-    ExportPackage,
-    Templates(Option<NodeId>),
-    QuickCapture,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PaletteRequest {
-    Jump,
-    Commands,
-    Link { editing_node: Option<NodeId> },
-    Mirror,
-    Move,
-    LinkToBullet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,17 +200,30 @@ pub fn script_engine(cx: &App) -> Rc<dyn script_seam::ScriptEngine> {
     cx.global::<GlobalScriptEngine>().0.clone()
 }
 
+pub fn build_native_menus(
+    host_platform: &dyn flowie_ui::platform::PlatformHost,
+    registry: &CommandRegistry,
+    cmd_host: Option<&dyn CommandHost>,
+    cx: &App,
+) -> (Vec<Menu>, NativeMenuSignature) {
+    KeymapEngine::build_native_menus_with(host_platform.capabilities().os, |bt| {
+        cmd_host.map(|h| registry.evaluate(bt, h, cx)).unwrap_or_default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::SettingsTabId;
+    use super::*;
+    use crate::commands::builtin::register_builtins;
 
     #[test]
-    fn settings_reopen_on_the_last_tab_shown() {
-        // Each test runs on its own thread, so this starts with nothing remembered.
-        assert_eq!(SettingsTabId::remembered(), SettingsTabId::FIRST);
-        SettingsTabId::Shortcuts.remember();
-        assert_eq!(SettingsTabId::remembered(), SettingsTabId::Shortcuts);
-        SettingsTabId::Sync.remember();
-        assert_eq!(SettingsTabId::remembered(), SettingsTabId::Sync);
+    fn builtin_commands_cover_all_action_targets() {
+        let mut reg = CommandRegistry::new();
+        register_builtins(&mut reg);
+        for spec in crate::actions::actions::ACTIONS {
+            if let BindingTarget::Command { ref id, .. } = (spec.target)() {
+                assert!(reg.get(id).is_some(), "{:?} targets unregistered command `{id}`", spec.id);
+            }
+        }
     }
 }

@@ -1807,14 +1807,12 @@ checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 name = "flowie-app"
 version = "1.2.2"
 dependencies = [
- "anyhow",
  "chrono",
  "flowie-bench-support",
  "flowie-cloudkit",
  "flowie-core",
  "flowie-doc",
  "flowie-editor",
- "flowie-services",
  "flowie-sync",
  "flowie-ui",
  "futures",
@@ -1822,15 +1820,17 @@ dependencies = [
  "gpui-pre-http-client",
  "gpui-pre-platform",
  "gpui-pre-web",
- "image",
  "interprocess",
  "js-sys",
  "libc",
  "mathglyph",
  "scrollmap",
+ "self-replace",
  "serde",
  "serde_json",
+ "sha2",
  "sqlite-wasm-rs",
+ "tempfile",
  "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -1873,6 +1873,24 @@ dependencies = [
  "treeloom",
  "uuid",
  "web-time",
+]
+
+[[package]]
+name = "flowie-debug"
+version = "1.2.2"
+dependencies = [
+ "flowie-app",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-ui",
+ "futures",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "image",
+ "interprocess",
+ "mathglyph",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1928,31 +1946,6 @@ dependencies = [
  "tower-http",
  "ureq",
  "uuid",
-]
-
-[[package]]
-name = "flowie-services"
-version = "1.2.2"
-dependencies = [
- "chrono",
- "flowie-cloudkit",
- "flowie-core",
- "flowie-doc",
- "flowie-sync",
- "flowie-ui",
- "futures",
- "gpui-pre",
- "gpui-pre-http-client",
- "js-sys",
- "self-replace",
- "serde",
- "serde_json",
- "sha2",
- "sqlite-wasm-rs",
- "tempfile",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]

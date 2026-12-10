@@ -3,10 +3,10 @@
 use flowie_core::{markup, NodeId};
 use gpui::{div, img, prelude::*, px, Context, EventEmitter, FocusHandle, MouseButton, ObjectFit, Render, StyledImage, Window};
 
-use crate::i18n::t;
 use crate::services::session::DocumentSession;
-use crate::ui::styled::v_flex;
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::i18n::t;
+use flowie_ui::ui::styled::v_flex;
+use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum ImagePreviewEvent {

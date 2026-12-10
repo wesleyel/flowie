@@ -4,15 +4,15 @@ use flowie_core::package::{ExportMeta, ExportOptions, Package, Person, EXTENSION
 use flowie_core::NodeId;
 use gpui::{div, prelude::*, px, Context, Entity, EventEmitter, FocusHandle, FontWeight, Render, Window};
 
-use crate::components::{Button, CheckboxRow, PageTitle, Scrim, Sheet, TextField, TextFieldEvent};
-use crate::config::ConfigStore;
-use crate::i18n::t;
-use crate::pages::whats_new::running_version;
-use crate::platform;
 use crate::services::session::DocumentSession;
 use crate::share::size_label;
-use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::build_info::running_version;
+use flowie_ui::components::{Button, CheckboxRow, PageTitle, Scrim, Sheet, TextField, TextFieldEvent};
+use flowie_ui::config::ConfigStore;
+use flowie_ui::i18n::t;
+use flowie_ui::platform;
+use flowie_ui::ui::styled::{h_flex, v_flex};
+use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum PackageExportEvent {

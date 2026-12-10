@@ -21,19 +21,14 @@ use gpui::{
     prelude::*, AnyWindowHandle, App, Context, Entity, KeyContext, MouseButton, NavigationDirection, Render, Subscription, Task, Window,
 };
 
-use crate::command_schema::BindingTarget;
-use crate::commands::keymap::NativeMenuSignature;
-use crate::commands::{OverlayRequest, PaletteRequest, ShellRoute};
-use crate::components::{Banner, Button, Toast};
-use crate::config::{ConfigEvent, ConfigStore};
-use crate::i18n::t;
+use crate::actions::keymap::NativeMenuSignature;
+use crate::commands::tutorial::insert_tutorial;
+use crate::commands::ShellRoute;
+use crate::outline::whats_new::{self, OnLaunch};
 use crate::overlays::context_menu::ContextMenuEvent;
 use crate::overlays::palette::{PaletteChoice, PaletteMode};
 use crate::overlays::quick_capture::{QuickCaptureDraft, SharedCaptureDraft};
-use crate::pages::node_page::navigation::PageScroll;
-use crate::pages::whats_new::{self, OnLaunch};
-use crate::pages::{PageEvent, PageRoute};
-use crate::platform::{self, WindowFrameStyle};
+use crate::page::{PageEvent, PageRoute, PageScroll};
 use crate::services::file_service::{FileEvent, FileService, PreparedPackage};
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::services::updater::{UpdateEvent, UpdateRelease, UpdateService, UpdateState};
@@ -41,57 +36,33 @@ use crate::shell::menu_bar::{render_menu_bar, MenuBarState};
 use crate::shell::overlay_stack::{OverlayAction, OverlayStack};
 use crate::shell::page_host::PageHost;
 use crate::shell::window::{Place, WindowState};
-use crate::tutorial::insert_tutorial;
-use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{set_active_theme, ThemeRegistry};
+use flowie_ui::command_schema::{BindingTarget, OverlayRequest, PaletteRequest};
+use flowie_ui::components::{Banner, Button, Toast};
+use flowie_ui::config::{ConfigEvent, ConfigStore};
+use flowie_ui::i18n::t;
+use flowie_ui::platform::{self, WindowFrameStyle};
+use flowie_ui::ui::styled::{h_flex, v_flex};
+use flowie_ui::ui::theme::{set_active_theme, ThemeRegistry};
 
 enum PendingWindowOp {
     Navigate(ShellRoute),
     OpenPalette(PaletteRequest),
-    #[cfg(feature = "debug-api")]
-    OpenPaletteWithQuery {
-        mode: PaletteMode,
-        query: String,
-    },
-    #[cfg(feature = "debug-api")]
+    OpenPaletteWithQuery { mode: PaletteMode, query: String },
     InlineConfirm,
     OpenOverlay(OverlayRequest),
-    OpenContextMenu {
-        anchor: gpui::Point<gpui::Pixels>,
-        root: NodeId,
-        ids: Vec<NodeId>,
-    },
-    OpenFormatMenu {
-        anchor: gpui::Point<gpui::Pixels>,
-        sel: std::ops::Range<usize>,
-    },
-    ShowImagePreview {
-        key: String,
-        node: Option<NodeId>,
-    },
+    OpenContextMenu { anchor: gpui::Point<gpui::Pixels>, root: NodeId, ids: Vec<NodeId> },
+    OpenFormatMenu { anchor: gpui::Point<gpui::Pixels>, sel: std::ops::Range<usize> },
+    ShowImagePreview { key: String, node: Option<NodeId> },
     OpenPackageImport(PreparedPackage),
     Dispatch(BindingTarget),
-    ApplyPaletteChoice {
-        mode: PaletteMode,
-        choice: PaletteChoice,
-    },
+    ApplyPaletteChoice { mode: PaletteMode, choice: PaletteChoice },
     CalendarOpenDay(String),
     CalendarSearchDate(String),
     JumpToTemplate(NodeId),
     ContextMenu(ContextMenuEvent),
     OpenExportPackage(Vec<NodeId>),
-    #[cfg(feature = "debug-api")]
-    OpenExportPackageConfigured {
-        roots: Vec<NodeId>,
-        description: Option<String>,
-        include_completed: Option<bool>,
-    },
-    PromptSaveExport {
-        file_name: String,
-        mime: &'static str,
-        bytes: Vec<u8>,
-        extra_images: Vec<(PathBuf, String)>,
-    },
+    OpenExportPackageConfigured { roots: Vec<NodeId>, description: Option<String>, include_completed: Option<bool> },
+    PromptSaveExport { file_name: String, mime: &'static str, bytes: Vec<u8>, extra_images: Vec<(PathBuf, String)> },
     OpenUpdateDialog(UpdateRelease),
     RestorePageFocus,
 }
@@ -115,7 +86,7 @@ pub struct AppShell {
     cached_zoom: NodeId,
     cached_can_back: bool,
     cached_can_forward: bool,
-    pub(crate) window_handle: Option<AnyWindowHandle>,
+    pub window_handle: Option<AnyWindowHandle>,
     pub quick_capture_draft: SharedCaptureDraft,
     pub(crate) external_quick_capture: Option<Rc<dyn Fn(&mut App)>>,
     pub(crate) keep_alive_on_close: bool,
@@ -135,7 +106,7 @@ impl AppShell {
         db_path: Option<PathBuf>,
         meta: Vec<(String, String)>,
         config_path: PathBuf,
-        initial_config: crate::config::AppConfig,
+        initial_config: flowie_ui::config::AppConfig,
         load_error: Option<String>,
         save_status_tx: Option<UnboundedSender<Option<String>>>,
         save_status_rx: futures::channel::mpsc::UnboundedReceiver<Option<String>>,
@@ -179,7 +150,7 @@ impl AppShell {
         let mut start_on_whats_new = false;
         let seen = config.read(cx).config().seen_version.clone();
         let show_after = config.read(cx).config().whats_new_after_updates;
-        let running = whats_new::running_version().to_string();
+        let running = flowie_ui::build_info::running_version().to_string();
         match whats_new::on_launch(seen.as_deref(), &running) {
             OnLaunch::Show if show_after => {
                 whats_new_after = seen;
@@ -236,7 +207,7 @@ impl AppShell {
                 match state {
                     UpdateState::UpToDate { checked_manually: true } => {
                         this.manual_update_check = false;
-                        this.show_toast(t!("toast.up_to_date", version = whats_new::running_version()).to_string(), cx);
+                        this.show_toast(t!("toast.up_to_date", version = flowie_ui::build_info::running_version()).to_string(), cx);
                     }
                     UpdateState::Failed { message, release: None } if this.manual_update_check => {
                         this.manual_update_check = false;
@@ -273,7 +244,7 @@ impl AppShell {
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                     let _ = this.update(cx, |shell, cx| {
-                        shell.updater.update(cx, |u, cx| u.check(false, whats_new::running_version(), cx));
+                        shell.updater.update(cx, |u, cx| u.check(false, flowie_ui::build_info::running_version(), cx));
                     });
                 })
             });
@@ -441,9 +412,8 @@ impl Render for AppShell {
             .when_some(self.toast.as_ref(), |this, msg| this.child(Toast::new(msg.clone())))
             .into_any_element();
 
-        // Note: let `debug_api` mark frame painted for live screenshot synchronization.
-        #[cfg(feature = "debug-api")]
-        crate::ui::probe::drew();
+        // Note: let `flowie-debug` mark frame painted for live screenshot synchronization.
+        flowie_ui::ui::probe::drew();
         plat.wrap_window_frame(content, frame_style, window)
     }
 }

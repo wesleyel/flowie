@@ -27,17 +27,14 @@ macro_rules! page_edit_cmds {
 mod app;
 mod editing;
 mod formatting;
-mod meta;
 mod navigation;
 mod outline;
 mod search;
 
 use gpui::App;
 
-use crate::command_schema::CommandArgs;
 use crate::commands::{CommandHost, CommandRegistry, CommandState};
-
-pub use meta::*;
+use flowie_ui::command_schema::CommandArgs;
 
 fn eval_node_only(host: &dyn CommandHost, _: &CommandArgs, _: &App) -> CommandState {
     CommandState { enabled: host.route_kind().is_outline(), ..CommandState::default() }

@@ -14,15 +14,15 @@ use gpui::{
     Window,
 };
 
-use crate::components::ScrollArea;
-use crate::config::{clamp_sidebar_width, AppConfig, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
-use crate::i18n::t;
-use crate::pages::PageRoute;
+use crate::page::PageRoute;
 use crate::services::session::DocumentSession;
 use crate::shell::page_host::PageHost;
-use crate::ui::icons::icon;
-use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, Theme};
+use flowie_ui::components::ScrollArea;
+use flowie_ui::config::{clamp_sidebar_width, AppConfig, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
+use flowie_ui::i18n::t;
+use flowie_ui::ui::icons::icon;
+use flowie_ui::ui::styled::h_flex;
+use flowie_ui::ui::theme::{ActiveTheme, Theme};
 
 const MAX_VISUAL_DEPTH: usize = 10;
 
@@ -260,7 +260,7 @@ impl OutlineSidebar {
     pub fn render(
         &mut self,
         session: &gpui::Entity<DocumentSession>,
-        config: &gpui::Entity<crate::config::ConfigStore>,
+        config: &gpui::Entity<flowie_ui::config::ConfigStore>,
         zoom: NodeId,
         window: &mut Window,
         cx: &mut Context<PageHost>,
@@ -350,7 +350,7 @@ impl OutlineSidebar {
 
     pub fn render_resize_handle(
         &self,
-        config: &gpui::Entity<crate::config::ConfigStore>,
+        config: &gpui::Entity<flowie_ui::config::ConfigStore>,
         window: &Window,
         cx: &mut Context<PageHost>,
     ) -> AnyElement {

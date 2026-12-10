@@ -10,12 +10,12 @@ use gpui::{
     SharedString, Window,
 };
 
-use crate::components::{IconButton, Popover};
-use crate::i18n::t;
-use crate::platform;
 use crate::services::session::DocumentSession;
-use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::components::{IconButton, Popover};
+use flowie_ui::i18n::t;
+use flowie_ui::platform;
+use flowie_ui::ui::styled::{h_flex, v_flex};
+use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
 pub enum CalendarEvent {

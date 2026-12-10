@@ -11,15 +11,15 @@ use gpui::{
     Window,
 };
 
-use crate::commands::icons;
-use crate::components::{
+use crate::actions::icons;
+use crate::services::session::{DocumentSession, SessionEvent};
+use flowie_ui::components::{
     Button, EscapePolicy, IconButton, Overline, Scrim, ScrollArea, Sheet, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
 };
-use crate::i18n::t;
-use crate::services::session::{DocumentSession, SessionEvent};
-use crate::ui::icons::MD;
-use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::i18n::t;
+use flowie_ui::ui::icons::MD;
+use flowie_ui::ui::styled::{h_flex, v_flex, StyledExt};
+use flowie_ui::ui::theme::ActiveTheme;
 
 const ROW_H: f32 = 46.;
 const EDIT_ROW_H: f32 = 96.;

@@ -14,17 +14,17 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::commands::keymap::KeymapEngine;
+use crate::actions::keymap::KeymapEngine;
 use crate::commands::{builtin::register_builtins, install_commands, CommandHost, CommandRegistry, ShellRoute};
-use crate::i18n::{self, t};
-use crate::image::is_image_path;
-use crate::pages::node_page::Target;
-use crate::platform::web::{self, images, opfs};
-use crate::platform::{self};
+use crate::outline::node_page::Target;
 use crate::services::file_service::FileService;
-use crate::share;
 use crate::shell::app_shell::AppShell;
-use crate::{components, Assets};
+use crate::Assets;
+use flowie_ui::components;
+use flowie_ui::i18n::{self, t};
+use flowie_ui::image::is_image_path;
+use flowie_ui::platform::web::{self, images, opfs};
+use flowie_ui::platform::{self};
 
 fn extract_font_buffers(array: &js_sys::Array) -> Vec<Cow<'static, [u8]>> {
     let mut fonts = Vec::with_capacity(array.length() as usize);
@@ -96,7 +96,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                     s.page_host.update(cx, |ph, cx| {
                         ph.node_page.update(cx, |np, cx| np.insert_images(bytes, None, None, cx));
                     });
-                } else if items.len() == 1 && share::is_package(Path::new(&items[0].0)) {
+                } else if items.len() == 1 && crate::share::is_package(Path::new(&items[0].0)) {
                     let (name, bytes) = items.into_iter().next().unwrap();
                     s.open_package_bytes(name, bytes, cx);
                 } else {
@@ -109,7 +109,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                     if count > 0 {
                         s.page_host.update(cx, |ph, cx| {
                             ph.node_page.update(cx, |np, cx| {
-                                let zoom = np.zoom;
+                                let zoom = np.model.zoom;
                                 let editing = np.editing_node().filter(|id| *id != zoom);
                                 np.session.update(cx, |sess, cx| {
                                     let (parent, index) = match editing {
@@ -144,7 +144,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
             let _ = shell_hash.update(&mut cx_hash, |s, cx| {
                 s.overlays.update(cx, |ov, cx| ov.clear(None, cx));
                 s.page_host.update(cx, |ph, cx| {
-                    ph.navigate(crate::pages::PageRoute::Node(id), None, cx);
+                    ph.navigate(crate::page::PageRoute::Node(id), None, cx);
                 });
                 s.sync_cached_page_state(cx);
                 cx.notify();
@@ -220,7 +220,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                 let cfg = s.config.read(cx).config();
                 let ph = s.page_host.read(cx);
                 let np = ph.node_page.read(cx);
-                let flat = flowie_core::flatten(&sess.ws.tree, np.zoom, &np.view_options(cx));
+                let flat = flowie_core::flatten(&sess.ws.tree, np.model.zoom, &np.view_options(cx));
                 let tutorial_count = sess
                     .ws
                     .tree
@@ -268,7 +268,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                     has_opfs: opfs::js_has_opfs(),
                     mac_like: platform::create_host().capabilities().shortcut_os == platform::Os::Mac,
                     node_count: sess.ws.tree.len(),
-                    zoom_id: np.zoom.to_string(),
+                    zoom_id: np.model.zoom.to_string(),
                     sync_title: sess.sync_status(&cfg.sync).title,
                     tutorial_count,
                     edit_target,
@@ -284,13 +284,13 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
 }
 
 /// Post the database to the OPFS worker now, rather than once commits pause.
-#[wasm_bindgen]
-pub fn flush_flowie_db() {
+pub fn flush_db() {
     opfs::flush_db_to_opfs();
 }
 
-#[wasm_bindgen]
-pub fn start_flowie(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
+/// Starts the browser app with the fonts it needs for the first frame; `deferred_fonts`
+/// resolves to the rest.
+pub fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
     let initial_fonts = extract_font_buffers(&boot_fonts);
     drop(boot_fonts);
     gpui_platform::web_init();

@@ -3,23 +3,22 @@
 use gpui::{prelude::*, App, Context, MouseButton, NavigationDirection, Window};
 
 use super::{AppShell, PendingWindowOp};
-use crate::command_schema::DispatchTarget;
+use crate::actions::keymap;
 use crate::commands::dispatcher::CommandDispatcher;
-use crate::commands::keymap::{self, KeymapEngine};
-use crate::commands::{commands, CommandHost, ShellRoute};
-use crate::config::{decide_close, CloseDecision};
-use crate::i18n::t;
+use crate::commands::{build_native_menus, commands, CommandHost, ShellRoute};
 use crate::overlays::close_dialog::CloseDialog;
 use crate::overlays::context_menu::BulletContextMenu;
 use crate::overlays::format_menu::FormatMenu;
 use crate::overlays::image_preview::ImagePreviewModal;
-#[cfg(feature = "debug-api")]
 use crate::overlays::palette::PaletteModal;
 use crate::overlays::update_dialog::UpdateDialog;
-use crate::platform;
 use crate::share::export::PackageExportModal;
 use crate::share::import::PackageImportModal;
 use crate::shell::menu_bar::MenuBarAction;
+use flowie_ui::command_schema::DispatchTarget;
+use flowie_ui::config::{decide_close, CloseDecision};
+use flowie_ui::i18n::t;
+use flowie_ui::platform;
 
 impl AppShell {
     pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -115,7 +114,7 @@ impl AppShell {
     pub(super) fn sync_native_menus_if_needed(&mut self, cx: &mut App) {
         let plat = platform::host(cx);
         let reg = commands(cx);
-        let (menus, sig) = KeymapEngine::build_native_menus(plat.as_ref(), &reg, Some(self), cx);
+        let (menus, sig) = build_native_menus(plat.as_ref(), &reg, Some(self), cx);
         match &self.last_menu_signature {
             Some(last) if *last == sig => return,
             // Only checkmarks changed: flip them in place so the menu bar doesn't flash.
@@ -153,7 +152,6 @@ impl AppShell {
             PendingWindowOp::OpenPalette(req) => {
                 self.open_palette(req, window, cx);
             }
-            #[cfg(feature = "debug-api")]
             PendingWindowOp::OpenPaletteWithQuery { mode, query } => {
                 let modal = cx.new(|cx| PaletteModal::new(mode, self.session.clone(), window, cx));
                 if !query.is_empty() {
@@ -164,7 +162,6 @@ impl AppShell {
                 }
                 self.overlays.update(cx, |ov, cx| ov.push_palette(modal, true, cx));
             }
-            #[cfg(feature = "debug-api")]
             PendingWindowOp::InlineConfirm => {
                 self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
@@ -246,7 +243,6 @@ impl AppShell {
                     self.show_toast(t!("toast.nothing_to_export").to_string(), cx);
                 }
             }
-            #[cfg(feature = "debug-api")]
             PendingWindowOp::OpenExportPackageConfigured { roots, description, include_completed } => {
                 let zoom = self.page_host.read(cx).current_zoom(cx);
                 if let Some(entity) = PackageExportModal::open(roots, zoom, self.session.clone(), self.config.clone(), window, cx) {
@@ -273,7 +269,7 @@ impl AppShell {
                         UpdateDialog::new(
                             self.updater.clone(),
                             release,
-                            crate::pages::whats_new::running_version(),
+                            flowie_ui::build_info::running_version(),
                             self.config.clone(),
                             window,
                             cx,
@@ -313,8 +309,8 @@ impl AppShell {
             return;
         }
         let mouse_btn = match dir {
-            NavigationDirection::Back => crate::command_schema::MouseNavButton::MouseBack,
-            NavigationDirection::Forward => crate::command_schema::MouseNavButton::MouseForward,
+            NavigationDirection::Back => flowie_ui::command_schema::MouseNavButton::MouseBack,
+            NavigationDirection::Forward => flowie_ui::command_schema::MouseNavButton::MouseForward,
         };
         let snap = self.context_snapshot(window, cx);
         let cfg = self.config.read(cx).config().clone();

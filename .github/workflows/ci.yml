@@ -85,7 +85,7 @@ jobs:
               - 'third_party/gpui-pre-macos/**'
               - 'crates/flowie-ui/**'
               - 'crates/flowie-app/**'
-              - 'crates/flowie-services/**'
+              - 'crates/flowie-debug/**'
               - 'crates/flowie-core/**'
               - 'crates/flowie-doc/**'
               - 'crates/flowie-sync/**'
@@ -125,7 +125,6 @@ jobs:
               - 'assets/icon.png'
               - 'crates/flowie-wasm/**'
               - 'crates/flowie-app/**'
-              - 'crates/flowie-services/**'
               - 'crates/flowie-editor/**'
               - 'crates/flowie-server/**'
               - 'crates/flowie-core/**'
@@ -244,14 +243,8 @@ jobs:
           key: linux-full
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --exclude flowie-ffi --all-targets --locked
-      - name: Clippy flowie-app (debug-api)
-        if: needs.lint.outputs.desktop_ui == 'true'
-        run: cargo clippy --locked -p flowie-app --lib --tests --features debug-api
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --workspace --exclude flowie-ffi --locked
-      - name: Test flowie-app (debug-api)
-        if: needs.lint.outputs.desktop_ui == 'true'
-        run: cargo nextest run --locked -p flowie-app --lib --features debug-api -E 'test(/^debug_api::/) | test(/cli_/)'
       - name: Test standalone crates feature matrix and doctests
         if: needs.lint.outputs.crates_io == 'true'
         run: |

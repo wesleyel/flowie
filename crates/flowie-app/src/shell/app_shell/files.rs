@@ -2,25 +2,17 @@
 
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "debug-api")]
-use flowie_core::NodeId;
-use flowie_core::{io, Item};
+use flowie_core::{io, Item, NodeId};
 use gpui::{App, Context};
 
-use super::AppShell;
-#[cfg(feature = "debug-api")]
-use super::PendingWindowOp;
+use super::{AppShell, PendingWindowOp};
 use crate::commands::ExportKind;
-#[cfg(feature = "debug-api")]
-use crate::commands::OverlayRequest;
-use crate::i18n::t;
-#[cfg(feature = "debug-api")]
 use crate::overlays::palette::PaletteMode;
-use crate::platform::{self, SaveSpec};
-#[cfg(feature = "debug-api")]
-use crate::services::file_service::PreparedPackage;
-use crate::services::file_service::{FileEvent, FileService};
+use crate::services::file_service::{FileEvent, FileService, PreparedPackage};
 use crate::services::session::SessionEvent;
+use flowie_ui::command_schema::OverlayRequest;
+use flowie_ui::i18n::t;
+use flowie_ui::platform::{self, SaveSpec};
 
 impl AppShell {
     pub fn open_package_file(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -35,7 +27,7 @@ impl AppShell {
         });
     }
 
-    pub(crate) fn reset_workspace_now(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+    pub fn reset_workspace_now(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let db_path = self.session.read(cx).db_path.clone();
         let save_tx = self.save_status_tx.clone();
         self.session.update(cx, |s, _| FileService::reset_workspace(&mut s.ws, db_path.as_deref(), save_tx))?;
@@ -48,8 +40,7 @@ impl AppShell {
         Ok(())
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_clear_overlays_and_toasts(&mut self, cx: &mut Context<Self>) {
+    pub fn shot_clear_overlays_and_toasts(&mut self, cx: &mut Context<Self>) {
         self.menu_bar.close();
         self.toast = None;
         self.toast_timer = None;
@@ -65,32 +56,27 @@ impl AppShell {
         });
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_open_palette_jump(&mut self, query: String, cx: &mut Context<Self>) {
+    pub fn shot_open_palette_jump(&mut self, query: String, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::OpenPaletteWithQuery { mode: PaletteMode::Jump, query });
         cx.notify();
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_inline_confirm(&mut self, cx: &mut Context<Self>) {
+    pub fn shot_inline_confirm(&mut self, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::InlineConfirm);
         cx.notify();
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_open_calendar(&mut self, cx: &mut Context<Self>) {
+    pub fn shot_open_calendar(&mut self, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::OpenOverlay(OverlayRequest::Calendar));
         cx.notify();
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_open_bullet_menu(&mut self, anchor: gpui::Point<gpui::Pixels>, root: NodeId, id: NodeId, cx: &mut Context<Self>) {
+    pub fn shot_open_bullet_menu(&mut self, anchor: gpui::Point<gpui::Pixels>, root: NodeId, id: NodeId, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::OpenContextMenu { anchor, root, ids: vec![id] });
         cx.notify();
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_open_package_export(
+    pub fn shot_open_package_export(
         &mut self,
         id: NodeId,
         description: Option<String>,
@@ -101,8 +87,7 @@ impl AppShell {
         cx.notify();
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_open_package_file_sync(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+    pub fn shot_open_package_file_sync(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
@@ -136,8 +121,7 @@ impl AppShell {
         }
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_open_image_preview(&mut self, key: String, node: Option<NodeId>, cx: &mut Context<Self>) {
+    pub fn shot_open_image_preview(&mut self, key: String, node: Option<NodeId>, cx: &mut Context<Self>) {
         let node = node.map(|target| {
             let sess = self.page_host.read(cx).active_session(cx);
             let s = sess.read(cx);
@@ -147,26 +131,22 @@ impl AppShell {
         cx.notify();
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_dispatch(&mut self, target: crate::command_schema::BindingTarget, cx: &mut Context<Self>) {
+    pub fn shot_dispatch(&mut self, target: flowie_ui::command_schema::BindingTarget, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::Dispatch(target));
         cx.notify();
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_open_format_menu(&mut self, anchor: gpui::Point<gpui::Pixels>, sel: std::ops::Range<usize>, cx: &mut Context<Self>) {
+    pub fn shot_open_format_menu(&mut self, anchor: gpui::Point<gpui::Pixels>, sel: std::ops::Range<usize>, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::OpenFormatMenu { anchor, sel });
         cx.notify();
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_calendar_open_day(&mut self, date: String, cx: &mut Context<Self>) {
+    pub fn shot_calendar_open_day(&mut self, date: String, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::CalendarOpenDay(date));
         cx.notify();
     }
 
-    #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_clear_toast(&mut self, cx: &mut Context<Self>) {
+    pub fn shot_clear_toast(&mut self, cx: &mut Context<Self>) {
         self.toast = None;
         self.toast_timer = None;
         cx.notify();

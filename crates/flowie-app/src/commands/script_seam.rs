@@ -4,8 +4,8 @@
 use flowie_core::{BlockKind, NodeId, Tree, ROOT};
 use serde::{Deserialize, Serialize};
 
-use crate::command_schema::{CommandCapability, ScriptInvocation};
 use crate::commands::CommandOutput;
+use flowie_ui::command_schema::{CommandCapability, ScriptInvocation};
 
 /// Read-only outline summary exposed to sandboxed script engines.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

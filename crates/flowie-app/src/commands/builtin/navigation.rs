@@ -2,10 +2,10 @@
 
 use flowie_core::ROOT;
 
-use crate::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 use crate::commands::{
     ActiveRouteKind, CommandOutput, CommandRegistry, CommandSpec, CommandState, OverlayRequest, PaletteRequest, SettingsTabId, ShellRoute,
 };
+use flowie_ui::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 
 pub(super) fn register(reg: &mut CommandRegistry) {
     let edit_cap = CommandCapability::TREE_MUTATING | CommandCapability::SCRIPT_SAFE;
@@ -72,7 +72,7 @@ pub(super) fn register(reg: &mut CommandRegistry) {
             if host.route_kind() != ActiveRouteKind::Node || zoom == ROOT {
                 return Ok(CommandOutput::Bool(false));
             }
-            let shortcut = crate::commands::keymap::shortcut_text("jump", host.config().read(cx).config()).unwrap_or_default();
+            let shortcut = crate::actions::keymap::shortcut_text("jump", host.config().read(cx).config()).unwrap_or_default();
             host.session().update(cx, |session, cx| {
                 let next = !session.ws.tree.is_starred(zoom);
                 session.set_starred(zoom, next, &shortcut, cx);

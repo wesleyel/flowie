@@ -22,7 +22,7 @@ pub struct Request {
     pub file: Option<Vec<u8>>,
 }
 
-pub(crate) type Job = (Request, std::sync::mpsc::Sender<Result<String, String>>);
+pub type Job = (Request, std::sync::mpsc::Sender<Result<String, String>>);
 
 /// The app's own requests, which work whatever the agent mode: a second
 /// launch sends `app.activate` to bring this window forward.
@@ -99,8 +99,7 @@ pub fn start(listener: Listener, handler: Handler, prepare: Prepare, cx: &mut Ap
 
 /// Spawn socket listener threads that forward incoming IPC jobs onto a synchronous channel
 /// driven directly by the headless `HeadlessAppContext` main-thread loop.
-#[cfg(feature = "debug-api")]
-pub(crate) fn start_sync(listener: Listener) -> (std::sync::mpsc::Receiver<Job>, impl Fn() + 'static) {
+pub fn start_sync(listener: Listener) -> (std::sync::mpsc::Receiver<Job>, impl Fn() + 'static) {
     let cleanup = listener.socket_cleanup();
     let (sync_tx, sync_rx) = std::sync::mpsc::channel::<Job>();
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Job>();

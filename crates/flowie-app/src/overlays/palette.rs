@@ -1,22 +1,22 @@
 //! Standalone modal palette for quick jump, move-to, mirror-to, link-to, and import destination.
 
-use crate::search_work;
+use crate::outline::search_work;
 use flowie_core::{markup, NodeId, ROOT};
 use flowie_doc::find::QuickFind;
 use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
-use crate::command_schema::BindingTarget;
+use crate::actions::icons;
 use crate::commands::catalog::{filter_command_items, CommandPaletteItem};
-use crate::commands::icons;
-use crate::components::list::{detail_color, icon_color};
-use crate::components::{
+use crate::services::session::{DocumentSession, SessionEvent};
+use flowie_ui::command_schema::BindingTarget;
+use flowie_ui::components::list::{detail_color, icon_color};
+use flowie_ui::components::{
     Icon, ListRow, Overline, Scrim, ScrollArea, Sheet, ShortcutCaps, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
 };
-use crate::i18n::t;
-use crate::services::session::{DocumentSession, SessionEvent};
-use crate::ui::icons::{MD, SM};
-use crate::ui::styled::{h_flex, StyledExt};
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::i18n::t;
+use flowie_ui::ui::icons::{MD, SM};
+use flowie_ui::ui::styled::{h_flex, StyledExt};
+use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteMode {
@@ -708,7 +708,11 @@ mod tests {
     #[gpui::test]
     fn palette_search_confirms_latest_committed_ime_text(cx: &mut TestAppContext) {
         use gpui::EntityInputHandler;
-        let mut tree = crate::search_work::large_test_tree();
+        let mut tree = Tree::from_nodes((1..=search_work::LARGE_OUTLINE).map(|index| {
+            let mut n = flowie_core::Node::new(NodeId(index as u128), ROOT, format!("{index:04}"));
+            n.text = format!("item {index}");
+            n
+        }));
         tree.set_text(NodeId(3), "**另外**");
         let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
         let (modal, cx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session, window, cx));

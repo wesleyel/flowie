@@ -26,21 +26,21 @@ mod fixture;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use flowie_app::command_schema::CommandId;
-use flowie_app::commands::keymap::KeymapEngine;
+use flowie_app::actions::keymap::KeymapEngine;
 use flowie_app::commands::{builtin::register_builtins, install_commands, CommandRegistry};
-use flowie_app::config::{AppConfig, ConfigStore};
+use flowie_app::outline::node_page::{Edit, NodePage, Target, HEAD};
 use flowie_app::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
-use flowie_app::pages::node_page::{Edit, NodePage, Target, HEAD};
-use flowie_app::pages::{Page, PageRoute};
+use flowie_app::page::{Page, PageRoute};
 use flowie_app::services::file_service::FileService;
 use flowie_app::services::session::DocumentSession;
 use flowie_app::shell::outline_sidebar::visible_outline_rows;
 use flowie_app::shell::page_host::PageHost;
-use flowie_app::ui::theme::ThemeRegistry;
 use flowie_bench_support::{format_mb as mb, CountingAllocator, Report, Words};
 use flowie_core::{images::ImageDir, store, BlockKind, Item, NodeId, Tree, ROOT};
 use flowie_doc::{find, Workspace};
+use flowie_ui::command_schema::CommandId;
+use flowie_ui::config::{AppConfig, ConfigStore};
+use flowie_ui::ui::theme::ThemeRegistry;
 use gpui::{px, size, AppContext as _, Entity, TestAppContext, TestDispatcher, WindowBounds, WindowOptions};
 use serde_json::json;
 
@@ -236,7 +236,7 @@ fn main() {
     // 3. Expand / Collapse (Problem 1).
     r.step("collapse mid_article: set_fold", || {
         page.update(&mut cx, |p, cx| {
-            p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(mid_article), 0)), cx);
+            p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(mid_article), 0)), cx);
             p.set_fold(true, cx);
         });
     });
@@ -244,7 +244,7 @@ fn main() {
 
     r.step("expand mid_article: set_fold", || {
         page.update(&mut cx, |p, cx| {
-            p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(mid_article), 0)), cx);
+            p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(mid_article), 0)), cx);
             p.set_fold(false, cx);
         });
     });
@@ -252,7 +252,7 @@ fn main() {
 
     r.step("collapse Wikipedia (247k -> 1 row): set_fold", || {
         page.update(&mut cx, |p, cx| {
-            p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(wiki_id), 0)), cx);
+            p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(wiki_id), 0)), cx);
             p.set_fold(true, cx);
         });
     });
@@ -260,7 +260,7 @@ fn main() {
 
     r.step("expand Wikipedia (1 -> 247k rows): set_fold", || {
         page.update(&mut cx, |p, cx| {
-            p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(wiki_id), 0)), cx);
+            p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(wiki_id), 0)), cx);
             p.set_fold(false, cx);
         });
     });
@@ -283,7 +283,7 @@ fn main() {
         });
         r.note(&format!("  {name}: through first draw"), format!("{:.1} ms", first_draw.as_secs_f64() * 1e3));
         let expected = if levels == 1 { 1 } else { 1 + articles * 13 };
-        assert_eq!(page.read_with(&cx, |p, _| p.rows.len()), expected);
+        assert_eq!(page.read_with(&cx, |p, _| p.model.rows.len()), expected);
     }
 
     // 4. Search (Problem 2): Ctrl+F incremental typing + Ctrl+P quick_find.
@@ -293,7 +293,7 @@ fn main() {
         });
         r.step(&format!("Ctrl+F set_query(\"{q}\") render"), || draw_frame(&mut cx));
     }
-    let matched_hits = page.read_with(&cx, |p, _| p.rows.len());
+    let matched_hits = page.read_with(&cx, |p, _| p.model.rows.len());
     r.note("  Ctrl+F hits for \"whale\"", matched_hits.to_string());
 
     let (modal, vcx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session.clone(), window, cx));
@@ -317,10 +317,10 @@ fn main() {
     }
 
     // 5. Editing inside search results (Problem 3).
-    let first_hit: NodeId = page.read_with(&cx, |p, _| p.rows.last().map(|r| r.id).unwrap_or(mid_leaf));
+    let first_hit: NodeId = page.read_with(&cx, |p, _| p.model.rows.last().map(|r| r.id).unwrap_or(mid_leaf));
     r.step("edit typing inside search results + render", || {
         page.update(&mut cx, |p, cx| {
-            p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(first_hit), 0)), cx);
+            p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(first_hit), 0)), cx);
             p.replace_edit_text(0..0, "x", false, cx);
         });
         draw_frame(&mut cx);
@@ -329,7 +329,7 @@ fn main() {
     r.step("structural edit (create_after) inside search results + render", || {
         page.update(&mut cx, |p, cx| {
             let new_id = p.session.update(cx, |s, _| s.ws.tree.create_after(first_hit, "whale extra"));
-            p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(new_id), 0)), cx);
+            p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(new_id), 0)), cx);
             p.commit_structure(None, false, cx);
         });
         draw_frame(&mut cx);
@@ -344,7 +344,7 @@ fn main() {
     let created = r.step("create node: commit_structure", || {
         page.update(&mut cx, |p, cx| {
             let id = p.session.update(cx, |s, _| s.ws.tree.create_after(mid_leaf, "new item"));
-            p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(id), 0)), cx);
+            p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(id), 0)), cx);
             p.commit_structure(None, false, cx);
             id
         })
@@ -353,7 +353,7 @@ fn main() {
 
     r.step("move_down node: move + commit_structure", || {
         page.update(&mut cx, |p, cx| {
-            p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(created), 0)), cx);
+            p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(created), 0)), cx);
             p.move_down(cx);
         });
     });
@@ -361,7 +361,7 @@ fn main() {
 
     r.step("delete node: delete + commit_structure", || {
         page.update(&mut cx, |p, cx| {
-            p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(created), 0)), cx);
+            p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(created), 0)), cx);
             p.delete_node(cx);
         });
     });
@@ -374,7 +374,7 @@ fn main() {
     r.step("5 consecutive deletes + renders", || {
         for id in targets {
             page.update(&mut cx, |p, cx| {
-                p.set_edit_only(Some(flowie_app::pages::node_page::Edit::new(Target::Text(id), 0)), cx);
+                p.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(id), 0)), cx);
                 p.delete_node(cx);
             });
             draw_frame(&mut cx);
@@ -470,8 +470,8 @@ fn main() {
 
     // Install shell/theme/math globals for extended Discussion #34 UI scenarios (Sections 7–12).
     cx.update(|cx| {
-        let host = flowie_app::platform::create_host();
-        flowie_app::platform::install_platform(host.clone(), cx);
+        let host = flowie_ui::platform::create_host();
+        flowie_ui::platform::install_platform(host.clone(), cx);
         ThemeRegistry::with_custom(&[]).install(cx);
         let mut reg = CommandRegistry::new();
         register_builtins(&mut reg);
@@ -762,12 +762,12 @@ fn main() {
             Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
             _ => f32::from(view.left()),
         };
-        let row_end = p.display.len() + HEAD;
+        let row_end = p.model.display.len() + HEAD;
         let mut ix = p.list.logical_scroll_top().item_ix.max(HEAD);
         let mut mounted = Vec::new();
         while ix < row_end {
             let Some(bounds) = p.list.bounds_for_item(ix) else { break };
-            let dr = &p.display[ix - HEAD];
+            let dr = &p.model.display[ix - HEAD];
             if !dr.leaving {
                 mounted.push((dr.row.id, bounds, dr.row.depth));
             }
@@ -776,7 +776,7 @@ fn main() {
         assert!(mounted.len() >= 2, "expected at least two mounted trailing rows");
         let over = mounted[mounted.len() - 2];
         let dragged = mounted[mounted.len() - 1];
-        let bullet_x = col_left + flowie_app::pages::PAD_X + dragged.2 as f32 * flowie_app::pages::INDENT + 9.0;
+        let bullet_x = col_left + flowie_app::page::PAD_X + dragged.2 as f32 * flowie_app::page::INDENT + 9.0;
         let bullet_center = gpui::point(px(bullet_x), dragged.1.center().y);
         (over.1, (dragged.0, dragged.1, bullet_center))
     });

@@ -6,48 +6,39 @@ repository.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# Desktop application crate (`flowie` binary, browser wasm `cdylib` exports, and internal
+# layered modules: services/agent/actions -> page -> commands/outline/settings/share ->
+# overlays -> shell). `flowie-debug` is a separate binary crate linking this library, so
+# release builds never pull GPUI's `test-support` tree.
 [lib]
 name = "flowie_app"
 path = "src/lib.rs"
-# No runnable doctests (the one example is `ignore`); skipping them spares `cargo test` a
-# second, non-test build of this crate.
 doctest = false
 
 [[bin]]
 name = "flowie"
 path = "src/main.rs"
-# main.rs only calls into the lib; its test binary would be empty but still compiled.
 test = false
 
-[features]
-default = []
-# Opt-in headless & live GPUI screenshot, keystroke & frame-telemetry debug API (`flowie shot`,
-# `flowie bench-ui`, `shot.*` IPC, and `flowie_debug_*` MCP tools). Off by default so everyday
-# dev, Web, GitHub Release, and Mac App Store builds skip GPUI's `test-support` dependency tree.
-debug-api = [
-    "flowie-ui/debug-api",
-    "gpui/test-support",
-    "gpui_platform/test-support",
-    "dep:image",
-    "dep:anyhow",
-]
+[[bench]]
+name = "super_outline"
+harness = false
 
 [dependencies]
 gpui.workspace = true
-flowie-ui = { path = "../flowie-ui" }
-flowie-services = { path = "../flowie-services" }
 gpui_platform.workspace = true
+flowie-ui = { path = "../flowie-ui" }
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 flowie-doc = { path = "../flowie-doc", default-features = false }
-mathglyph = { workspace = true, features = ["gpui"] }
-scrollmap = { workspace = true, features = ["gpui"] }
 flowie-sync.workspace = true
 flowie-editor.workspace = true
-unicode-segmentation = "1"
+mathglyph = { workspace = true, features = ["gpui"] }
+scrollmap = { workspace = true, features = ["gpui"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures = "0.3"
+unicode-segmentation = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
@@ -56,8 +47,9 @@ flowie-doc = { path = "../flowie-doc", default-features = false, features = ["na
 flowie-cloudkit = { path = "../flowie-cloudkit" }
 flowie-sync = { workspace = true, features = ["http"] }
 interprocess = "2.4"
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
-anyhow = { version = "1", optional = true }
+self-replace = "1.5"
+sha2 = "0.10"
+tempfile = "3"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui_web.workspace = true
@@ -66,6 +58,7 @@ sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 web-sys = { version = "0.3", features = [
     "Window",
     "Document",
@@ -89,7 +82,9 @@ web-sys = { version = "0.3", features = [
     "History",
     "console",
 ] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
@@ -97,20 +92,13 @@ gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
-# `#[gpui::test]` / `TestAppContext` for page and session tests (no window server needed).
+# `#[gpui::test]` / `TestAppContext` for page, overlay, and shell tests (no window server needed).
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 flowie-bench-support = { path = "../flowie-bench-support" }
-
-[[bench]]
-name = "super_outline"
-harness = false
 
 [lints]
 workspace = true

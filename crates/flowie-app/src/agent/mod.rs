@@ -8,13 +8,13 @@
 //! database; `flowie mcp` (see `mcp.rs`) bridges it to MCP over stdio.
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) mod ipc;
+pub mod ipc;
 #[cfg(not(target_family = "wasm"))]
 pub mod mcp;
 #[cfg(not(target_family = "wasm"))]
 mod runtime;
 
-#[cfg(all(not(target_family = "wasm"), feature = "debug-api"))]
-pub(crate) use runtime::start_sync;
 #[cfg(not(target_family = "wasm"))]
-pub use runtime::{claim, hand_off, start, Claim, FileRead, Listener, Prepare, Request, APP_ACTIVATE, APP_CAPTURE, APP_OPEN};
+pub use runtime::{
+    claim, hand_off, start, start_sync, Claim, FileRead, Job, Listener, Prepare, Request, APP_ACTIVATE, APP_CAPTURE, APP_OPEN,
+};

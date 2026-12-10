@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-#[cfg(feature = "debug-api")]
 use flowie_core::package::UpdatePlan;
 use flowie_core::package::{package_import_state, ImportComparison, ImportOptions, Package, EXTENSION};
 use flowie_core::store::ImportState;
@@ -12,13 +11,13 @@ use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, EventEmitter, FocusHandle, FontWeight, Render, ScrollHandle, SharedString, Window,
 };
 
-use crate::components::{Button, CheckboxRow, Overline, PageTitle, Scrim, ScrollArea, Segment, Segmented, Sheet};
-use crate::i18n::t;
 use crate::services::file_service::PreparedPackage;
 use crate::services::session::{date_time, DocumentSession};
 use crate::share::size_label;
-use crate::ui::styled::{h_flex, v_flex, StyledExt, Surface};
-use crate::ui::theme::ActiveTheme;
+use flowie_ui::components::{Button, CheckboxRow, Overline, PageTitle, Scrim, ScrollArea, Segment, Segmented, Sheet};
+use flowie_ui::i18n::t;
+use flowie_ui::ui::styled::{h_flex, v_flex, StyledExt, Surface};
+use flowie_ui::ui::theme::ActiveTheme;
 
 const CONFLICTS_SHOWN: usize = 6;
 const PREVIEW_LINES: usize = 8;
@@ -73,7 +72,6 @@ pub struct PackageImportModal {
 
 impl EventEmitter<PackageImportEvent> for PackageImportModal {}
 
-#[cfg(feature = "debug-api")]
 impl PackageImportModal {
     pub fn update_mut(&mut self) -> Option<(&UpdatePlan, &mut HashSet<NodeId>)> {
         Some((self.comparison.update.as_ref()?, &mut self.take_theirs))

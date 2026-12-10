@@ -3,7 +3,6 @@
 use flowie_core::{BlockKind, NodeId};
 use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, Pixels, Point, Subscription, Window};
 
-use crate::command_schema::BindingTarget;
 use crate::overlays::calendar::{CalendarEvent, CalendarOverlay};
 use crate::overlays::close_dialog::{CloseDialog, CloseDialogEvent};
 use crate::overlays::context_menu::{BulletContextMenu, ContextMenuEvent};
@@ -16,6 +15,7 @@ use crate::overlays::update_dialog::{UpdateDialog, UpdateDialogEvent};
 use crate::services::updater::UpdateRelease;
 use crate::share::export::{PackageExportEvent, PackageExportModal};
 use crate::share::import::{PackageImportEvent, PackageImportModal};
+use flowie_ui::command_schema::BindingTarget;
 
 #[derive(Clone, Debug)]
 pub enum OverlayAction {

@@ -1,43 +1,47 @@
-#[cfg(feature = "debug-api")]
-pub mod debug_api;
+//! Flowie desktop application library (`flowie` binary and browser wasm `cdylib` exports).
 
-// The lower layers live in `flowie-ui` and `flowie-services`; re-exported so `crate::ui::…` paths keep working.
-pub use flowie_services as services;
-pub(crate) use flowie_ui::image;
-pub use flowie_ui::{command_schema, components, config, i18n, platform, text, ui};
-
-mod agent;
+pub mod actions;
+pub mod agent;
 pub mod commands;
-#[cfg(test)]
-mod i18n_check;
-#[cfg(test)]
-mod layering;
+#[cfg(not(target_family = "wasm"))]
+pub mod debug_hooks;
+pub mod outline;
 pub mod overlays;
-pub mod pages;
-mod search_work;
+pub mod page;
+pub mod services;
+pub mod settings;
 pub mod share;
 pub mod shell;
-#[cfg(test)]
-mod store_keys;
-pub mod tutorial;
 
 use std::borrow::Cow;
 
 use gpui::{AssetSource, SharedString};
 
-pub(crate) struct Assets;
+pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(ui::icons::ICONS.iter().find(|(p, _)| *p == path).map(|(_, b)| Cow::Borrowed(*b)))
+        Ok(flowie_ui::ui::icons::ICONS.iter().find(|(p, _)| *p == path).map(|(_, b)| Cow::Borrowed(*b)))
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(ui::icons::ICONS.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::from(*p)).collect())
+        Ok(flowie_ui::ui::icons::ICONS.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::from(*p)).collect())
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
-pub use shell::desktop_host::{data_path, run_desktop};
 #[cfg(target_family = "wasm")]
-pub use shell::web_host::start_flowie;
+mod web {
+    use wasm_bindgen::prelude::*;
+
+    /// Post the database to the OPFS worker now, rather than once commits pause.
+    #[wasm_bindgen]
+    pub fn flush_flowie_db() {
+        crate::shell::web_host::flush_db();
+    }
+
+    #[wasm_bindgen]
+    pub fn start_flowie(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
+        flowie_ui::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
+        crate::shell::web_host::start(boot_fonts, deferred_fonts);
+    }
+}

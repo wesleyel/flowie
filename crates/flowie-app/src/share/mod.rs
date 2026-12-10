@@ -6,7 +6,7 @@ pub mod import;
 pub use export::PackageExportModal;
 pub use import::{is_package, path_from_url, PackageImportModal};
 
-use crate::i18n::t;
+use flowie_ui::i18n::t;
 
 /// "12 KB", "1.4 MB".
 pub fn size_label(bytes: usize) -> String {

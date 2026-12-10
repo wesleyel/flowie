@@ -9,6 +9,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::{prelude::*, Name};
@@ -22,6 +23,17 @@ mod host;
 mod host;
 
 pub use host::{socket_name, Listener};
+
+static ALLOW_SHOT_SOCKET: AtomicBool = AtomicBool::new(false);
+
+/// Allow `FLOWIE_SHOT_SOCKET` to override the socket path (installed by `flowie-debug`).
+pub fn enable_shot_socket() {
+    ALLOW_SHOT_SOCKET.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn shot_socket_enabled() -> bool {
+    ALLOW_SHOT_SOCKET.load(Ordering::Relaxed)
+}
 
 /// How long a second launch waits for the instance that holds the database
 /// to answer (it may still be starting).

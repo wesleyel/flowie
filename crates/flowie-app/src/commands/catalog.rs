@@ -3,13 +3,14 @@
 
 use std::collections::HashSet;
 
-use crate::command_schema::BindingTarget;
-use crate::commands::actions::{self, ActionId};
-use crate::commands::{icons, keymap, CommandState};
-use crate::config::AppConfig;
-use crate::i18n::{self, t};
-use crate::platform::{self, Os};
-use crate::ui::icons::VisualIcon;
+use crate::actions::actions::{self, ActionId};
+use crate::actions::{icons, keymap};
+use crate::commands::CommandState;
+use flowie_ui::command_schema::BindingTarget;
+use flowie_ui::config::AppConfig;
+use flowie_ui::i18n::{self, t};
+use flowie_ui::platform::{self, Os};
+use flowie_ui::ui::icons::VisualIcon;
 
 /// One snapshotted entry in the Command Palette.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,7 +22,7 @@ pub struct CommandPaletteItem {
     pub english_group_label: String,
     pub aliases: String,
     pub icon: VisualIcon,
-    /// Primary keyboard stroke for [`crate::components::ShortcutCaps`] keycaps (e.g. `"cmd-shift-k"`).
+    /// Primary keyboard stroke for [`flowie_ui::components::ShortcutCaps`] keycaps (e.g. `"cmd-shift-k"`).
     pub shortcut_keys: Option<String>,
     /// All active bindings formatted for text search (e.g. `"⌘⇧K"` / `"Ctrl+Shift+K"`).
     pub shortcut_text: String,
@@ -182,7 +183,7 @@ pub fn filter_command_items(items: &[CommandPaletteItem], query: &str) -> Vec<us
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command_schema::{CommandId, KeybindingRule, MacroErrorPolicy, MacroSpec, MacroStep, TriggerChord, UndoGroupPolicy};
+    use flowie_ui::command_schema::{CommandId, KeybindingRule, MacroErrorPolicy, MacroSpec, MacroStep, TriggerChord, UndoGroupPolicy};
 
     #[test]
     fn catalog_projects_all_palette_actions_and_merges_custom_bindings() {
@@ -205,7 +206,7 @@ mod tests {
         assert_eq!(keys.len(), items.len(), "catalog must not contain duplicate targets");
 
         assert!(items.iter().any(|it| it.target == BindingTarget::simple("nav.toggle_sidebar")));
-        assert!(items.iter().any(|it| it.target == crate::commands::builtin::wrap_target("**", "**")));
+        assert!(items.iter().any(|it| it.target == crate::actions::targets::wrap_target("**", "**")));
         assert!(!items.iter().any(|it| it.target == BindingTarget::simple("edit.left")));
         assert!(!items.iter().any(|it| it.target == BindingTarget::simple("app.command_palette")));
 
@@ -213,16 +214,16 @@ mod tests {
             assert!(items.iter().any(|it| it.target == BindingTarget::simple(id)), "missing command {id}");
         }
 
-        assert!(items.iter().any(|it| it.target == crate::commands::builtin::wrap_target("~~", "~~")));
-        assert!(items.iter().any(|it| it.target == crate::commands::builtin::wrap_target("$$", "$$")));
+        assert!(items.iter().any(|it| it.target == crate::actions::targets::wrap_target("~~", "~~")));
+        assert!(items.iter().any(|it| it.target == crate::actions::targets::wrap_target("$$", "$$")));
         assert!(items.iter().any(|it| it.label == "Daily Setup"));
 
         for it in &items {
             if let VisualIcon::Svg(name) = it.icon {
-                assert!(crate::ui::icons::has_icon(name), "missing embedded icon {:?} for {:?}", name, it.label);
+                assert!(flowie_ui::ui::icons::has_icon(name), "missing embedded icon {:?} for {:?}", name, it.label);
             }
         }
-        let red = items.iter().find(|it| it.target == crate::commands::builtin::color_target("red")).unwrap();
+        let red = items.iter().find(|it| it.target == crate::actions::targets::color_target("red")).unwrap();
         assert_eq!(red.icon, VisualIcon::ColorDot(0));
     }
 
@@ -254,7 +255,7 @@ mod tests {
         assert!(key_hits.iter().any(|&ix| items[ix].target == BindingTarget::simple("nav.toggle_sidebar")));
 
         let alias_hits = filter_command_items(&items, "latex");
-        assert!(alias_hits.iter().any(|&ix| items[ix].target == crate::commands::builtin::wrap_target("$", "$")));
+        assert!(alias_hits.iter().any(|&ix| items[ix].target == crate::actions::targets::wrap_target("$", "$")));
 
         let group_hits = filter_command_items(&items, "navigation");
         assert!(group_hits.iter().any(|&ix| items[ix].target == BindingTarget::simple("nav.zoom_home")));

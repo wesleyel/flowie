@@ -4,22 +4,21 @@ use flowie_core::{BlockKind, Caret, NodeId, ROOT};
 use gpui::{prelude::*, App, Entity, Window};
 
 use super::AppShell;
-use crate::command_schema::{CommandArgs, CommandId, ContextSnapshot};
-use crate::commands::builtin::parse_block_kind;
-use crate::commands::keymap;
-use crate::commands::{ActiveRouteKind, CommandHost, CommandState, ExportKind, OverlayRequest, PaletteRequest, ShellRoute};
-use crate::config::ConfigStore;
-use crate::i18n::t;
+use crate::actions::{keymap, parse_block_kind};
+use crate::commands::tutorial::append_and_commit_tutorial;
+use crate::commands::{ActiveRouteKind, CommandHost, ExportKind, ShellRoute};
 use crate::overlays::calendar::CalendarOverlay;
 use crate::overlays::palette::{PaletteModal, PaletteMode};
 use crate::overlays::quick_capture::QuickCapturePanel;
 use crate::overlays::templates::TemplatesModal;
-use crate::pages::PageRoute;
-use crate::platform::{self, OpenSpec};
+use crate::page::PageRoute;
 use crate::services::file_service::{FileEvent, FileService};
 use crate::services::session::DocumentSession;
 use crate::share::export::PackageExportModal;
-use crate::tutorial::append_and_commit_tutorial;
+use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState, ContextSnapshot, OverlayRequest, PaletteRequest};
+use flowie_ui::config::ConfigStore;
+use flowie_ui::i18n::t;
+use flowie_ui::platform::{self, OpenSpec};
 
 pub(super) fn to_shell_route(route: PageRoute) -> ShellRoute {
     match route {
@@ -273,14 +272,14 @@ impl CommandHost for AppShell {
         let np = np_entity.read(cx);
         let mut roots = np.targets(cx);
         if roots.is_empty() {
-            let z = np.zoom;
+            let z = np.model.zoom;
             if z != ROOT {
                 roots = vec![z];
             } else {
                 roots = sess.read(cx).ws.tree.children(ROOT).to_vec();
             }
         }
-        let zoom = np.zoom;
+        let zoom = np.model.zoom;
         let _ = np;
         if let Some(entity) = PackageExportModal::open(roots, zoom, sess, self.config.clone(), window, cx) {
             self.overlays.update(cx, |ov, cx| ov.push_export_package(entity, cx));
@@ -326,7 +325,7 @@ impl CommandHost for AppShell {
         if np.read(cx).ephemeral {
             return;
         }
-        let query = np.read(cx).query.clone();
+        let query = np.read(cx).model.query.clone();
         if query.trim().is_empty() {
             return;
         }
@@ -358,7 +357,7 @@ impl CommandHost for AppShell {
             return;
         }
         self.manual_update_check = true;
-        self.updater.update(cx, |u, cx| u.check(true, crate::pages::whats_new::running_version(), cx));
+        self.updater.update(cx, |u, cx| u.check(true, flowie_ui::build_info::running_version(), cx));
     }
 
     fn quit(&mut self, window: &mut Window, cx: &mut App) {

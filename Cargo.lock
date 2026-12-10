@@ -2029,6 +2029,7 @@ dependencies = [
 name = "flowie-settings"
 version = "1.2.2"
 dependencies = [
+ "chrono",
  "flowie-agent",
  "flowie-commands",
  "flowie-core",
@@ -2036,6 +2037,7 @@ dependencies = [
  "flowie-outline",
  "flowie-services",
  "flowie-ui",
+ "futures",
  "gpui-pre",
 ]
 

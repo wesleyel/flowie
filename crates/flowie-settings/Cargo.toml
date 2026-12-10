@@ -20,15 +20,20 @@ flowie-commands = { path = "../flowie-commands" }
 flowie-outline = { path = "../flowie-outline" }
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 flowie-doc = { path = "../flowie-doc", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
 flowie-doc = { path = "../flowie-doc", default-features = false, features = ["native"] }
 flowie-agent = { path = "../flowie-agent" }
 
+[target.'cfg(target_family = "wasm")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+
 # `#[gpui::test]` / `TestAppContext` for page tests (no window server needed).
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+futures = "0.3"
 
 [lints]
 workspace = true

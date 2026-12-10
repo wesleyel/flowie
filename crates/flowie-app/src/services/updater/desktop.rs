@@ -60,10 +60,16 @@ pub fn fetch_latest_release(
 
     for url in candidates {
         match agent.get(&url).set("User-Agent", "flowie-desktop-updater").call() {
-            Ok(resp) => {
-                let body = resp.into_string().map_err(|e| format!("failed to read update manifest: {e}"))?;
-                return parse_manifest_json(&body, running_version, include_prereleases, OS, is_appimage);
-            }
+            Ok(resp) => match resp.into_string() {
+                Ok(body) => match parse_manifest_json(&body, running_version, include_prereleases, OS, std::env::consts::ARCH, is_appimage)
+                {
+                    Ok(res) => return Ok(res),
+                    Err(err) => last_err = err,
+                },
+                Err(err) => {
+                    last_err = format!("failed to read update manifest: {err}");
+                }
+            },
             Err(err) => {
                 last_err = format!("{err}");
             }
@@ -83,7 +89,17 @@ pub fn download_and_install(
 
     let tmp_dir =
         tempfile::Builder::new().prefix("flowie-update-").tempdir().map_err(|e| format!("couldn't create temporary directory: {e}"))?;
-    let archive_name = if asset.name.is_empty() { "flowie-update.bin" } else { &asset.name };
+    let archive_name = if !asset.name.is_empty() {
+        asset.name.as_str()
+    } else {
+        asset
+            .url
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .or_else(|| asset.github_url.rsplit('/').next().filter(|s| !s.is_empty()))
+            .unwrap_or("flowie-update.bin")
+    };
     let archive_path = tmp_dir.path().join(archive_name);
 
     download_with_fallback(asset, &archive_path, progress, total_bytes)?;
@@ -165,8 +181,102 @@ fn stream_and_verify(
 }
 
 #[cfg(target_os = "macos")]
+struct DmgMountGuard(Option<PathBuf>);
+
+#[cfg(target_os = "macos")]
+impl DmgMountGuard {
+    fn detach(&mut self) {
+        let Some(mount_dir) = self.0.take() else {
+            return;
+        };
+        use std::process::{Command, Stdio};
+        let ok = Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-quiet"])
+            .arg(&mount_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            let _ = Command::new("/usr/bin/hdiutil")
+                .args(["detach", "-force", "-quiet"])
+                .arg(&mount_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for DmgMountGuard {
+    fn drop(&mut self) {
+        self.detach();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn unpack_macos_archive(archive_path: &Path, workdir: &Path, stage: &Path) -> Result<PathBuf, String> {
+    use std::process::{Command, Stdio};
+
+    let is_dmg = archive_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("dmg"));
+    if is_dmg {
+        let mount_dir = workdir.join("mnt");
+        fs::create_dir_all(&mount_dir).map_err(|e| format!("couldn't create mount directory: {e}"))?;
+        let attach = Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
+            .arg(&mount_dir)
+            .arg(archive_path)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("couldn't run hdiutil: {e}"))?;
+        if !attach.status.success() {
+            let stderr = String::from_utf8_lossy(&attach.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "failed to mount macOS update disk image".to_string()
+            } else {
+                format!("failed to mount macOS update disk image: {stderr}")
+            });
+        }
+        let mut mount_guard = DmgMountGuard(Some(mount_dir.clone()));
+        let mounted_app = find_app_bundle(&mount_dir)?;
+        let staged_app = stage.join(mounted_app.file_name().unwrap_or_else(|| std::ffi::OsStr::new("Flowie.app")));
+        let copy = Command::new("/usr/bin/ditto")
+            .arg(&mounted_app)
+            .arg(&staged_app)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("couldn't copy Flowie.app from disk image: {e}"))?;
+        mount_guard.detach();
+        if !copy.status.success() {
+            let stderr = String::from_utf8_lossy(&copy.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "failed to copy Flowie.app from disk image".to_string()
+            } else {
+                format!("failed to copy Flowie.app from disk image: {stderr}")
+            });
+        }
+        Ok(staged_app)
+    } else {
+        let status = Command::new("/usr/bin/ditto")
+            .args(["-x", "-k"])
+            .arg(archive_path)
+            .arg(stage)
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|e| format!("couldn't run ditto: {e}"))?;
+        if !status.success() {
+            return Err("failed to unpack macOS update archive".to_string());
+        }
+        find_app_bundle(stage)
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn install_and_relaunch(archive_path: &Path, workdir: &Path) -> Result<(), String> {
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     let exe = std::env::current_exe().map_err(|e| format!("couldn't locate executable: {e}"))?;
     let exe_str = exe.to_string_lossy();
@@ -190,23 +300,14 @@ fn install_and_relaunch(archive_path: &Path, workdir: &Path) -> Result<(), Strin
 
     let stage = workdir.join("stage");
     fs::create_dir_all(&stage).map_err(|e| format!("couldn't create staging dir: {e}"))?;
-    let status = Command::new("/usr/bin/ditto")
-        .args(["-x", "-k"])
-        .arg(archive_path)
-        .arg(&stage)
-        .status()
-        .map_err(|e| format!("couldn't run ditto: {e}"))?;
-    if !status.success() {
-        return Err("failed to unpack macOS update archive".to_string());
-    }
-
-    let new_app = find_app_bundle(&stage)?;
+    let new_app = unpack_macos_archive(archive_path, workdir, &stage)?;
     let verify = Command::new("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict"])
         .arg(&new_app)
-        .status()
+        .stdin(Stdio::null())
+        .output()
         .map_err(|e| format!("couldn't verify app signature: {e}"))?;
-    if !verify.success() {
+    if !verify.status.success() {
         return Err("downloaded Flowie.app failed code signature verification".to_string());
     }
 
@@ -224,8 +325,11 @@ fn install_and_relaunch(archive_path: &Path, workdir: &Path) -> Result<(), Strin
 
     let pid = std::process::id().to_string();
     Command::new("/bin/sh")
-        .args(["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; open \"$2\"", "_", &pid])
+        .args(["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; sleep 0.3; open -n \"$2\"", "_", &pid])
         .arg(&target_app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("updated successfully, but couldn't schedule relaunch: {e}"))?;
     Ok(())

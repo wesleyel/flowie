@@ -30,7 +30,7 @@ pub async fn fetch_latest_release(
                     continue;
                 }
                 let raw = String::from_utf8(bytes).map_err(|e| format!("invalid UTF-8 in update manifest: {e}"))?;
-                return parse_manifest_json(&raw, &running_version, include_prereleases, Os::Web, false);
+                return parse_manifest_json(&raw, &running_version, include_prereleases, Os::Web, std::env::consts::ARCH, false);
             }
             Ok(resp) => {
                 last_err = format!("HTTP {}", resp.status());

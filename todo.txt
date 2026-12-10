@@ -353,3 +353,5 @@ x 网页端公式的数字、括号与运算符不再被画成斜体 +editor #we
   2026-12-10 KaTeX 字体文件把 Italic / Bold 也标成 Regular，网页端按样式标记挑字形时把 KaTeX_Main 的斜体当成了常规体；Mac 不受影响。
 - 网页端字体选择器可选用本机已安装的字体（Chrome / Edge） +ui #web @later @added(2026-12-10) @id(194)
   2026-12-10 网页版字体列表只有内置的 IBM Plex Sans、Liberation Mono 等；浏览器默认不暴露系统字体。Chromium 103+ 的 Local Font Access（queryLocalFonts，需 HTTPS、用户点击触发并授权）可取到字体文件数据注册进排版引擎：选择器加「使用本机字体…」，记住所选字体并在启动时重新载入；Safari / Firefox 不支持时隐藏入口。
+x macOS 按 Apple Silicon 与 Intel 分别发版 DMG，合并校验和至 SHA256SUMS.txt 并修复自动更新 +release #mac @now @added(2026-12-10) @done(2026-12-10) @id(195)
+  2026-12-10 将 macOS 打包从通用 zip 拆分为 arm64 与 x64 独立 DMG，合并发布校验文件为 SHA256SUMS.txt，并同步修复客户端 DMG/分架构自动更新、Homebrew Cask 与官网同步脚本。

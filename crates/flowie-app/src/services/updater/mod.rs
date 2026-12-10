@@ -115,6 +115,8 @@ impl From<ManifestAsset> for UpdateAsset {
 
 #[derive(Deserialize, Default)]
 struct ManifestAssets {
+    macos_arm64: Option<ManifestAsset>,
+    macos_x64: Option<ManifestAsset>,
     macos: Option<ManifestAsset>,
     windows_x64: Option<ManifestAsset>,
     linux_appimage: Option<ManifestAsset>,
@@ -210,6 +212,7 @@ pub fn parse_manifest_json(
     running_version: &str,
     include_prereleases: bool,
     os: Os,
+    arch: &str,
     is_appimage: bool,
 ) -> Result<Option<UpdateRelease>, String> {
     let manifest: RawManifest = serde_json::from_str(raw).map_err(|e| format!("invalid update manifest: {e}"))?;
@@ -222,7 +225,11 @@ pub fn parse_manifest_json(
     }
 
     let picked = match os {
-        Os::Mac => manifest.assets.macos,
+        Os::Mac => match arch {
+            "aarch64" => manifest.assets.macos_arm64.or(manifest.assets.macos),
+            "x86_64" => manifest.assets.macos_x64.or(manifest.assets.macos),
+            _ => manifest.assets.macos,
+        },
         Os::Windows => manifest.assets.windows_x64,
         Os::Linux => {
             if is_appimage {
@@ -524,28 +531,46 @@ mod tests {
             "url": "https://flowie.org/changelog/#v1.3.0-rc.1",
             "notes": { "en": "### Added\n- Fast", "zh-CN": "### 新增\n- 更快" },
             "assets": {
-                "macos": { "name": "Flowie-1.3.0-rc.1-macos.zip", "url": "https://media.flowie.org/a.zip", "sha256": "abc", "size": 100 },
+                "macos_arm64": { "name": "Flowie-1.3.0-rc.1-macos-arm64.dmg", "url": "https://media.flowie.org/a-arm64.dmg", "sha256": "abc", "size": 100 },
+                "macos_x64": { "name": "Flowie-1.3.0-rc.1-macos-x64.dmg", "url": "https://media.flowie.org/a-x64.dmg", "sha256": "abd", "size": 110 },
                 "windows_x64": { "name": "Flowie-1.3.0-rc.1-windows-x64.zip", "url": "https://media.flowie.org/w.zip", "sha256": "def", "size": 200 },
                 "linux_appimage": { "name": "Flowie-1.3.0-rc.1-linux-x86_64.AppImage", "url": "https://media.flowie.org/l.AppImage", "sha256": "ghi", "size": 300 },
                 "linux_tar_gz": { "name": "Flowie-1.3.0-rc.1-linux-x86_64.tar.gz", "url": "https://media.flowie.org/l.tar.gz", "sha256": "jkl", "size": 400 }
             }
         }"####;
 
-        assert_eq!(parse_manifest_json(raw, "1.2.2", false, Os::Mac, false).unwrap(), None);
+        assert_eq!(parse_manifest_json(raw, "1.2.2", false, Os::Mac, "aarch64", false).unwrap(), None);
 
-        let mac = parse_manifest_json(raw, "1.2.2", true, Os::Mac, false).unwrap().unwrap();
-        assert_eq!(mac.version, "1.3.0-rc.1");
-        assert_eq!(mac.localized_notes("zh-CN"), "### 新增\n- 更快");
-        assert_eq!(mac.localized_notes("en"), "### Added\n- Fast");
-        assert_eq!(mac.asset.as_ref().unwrap().name, "Flowie-1.3.0-rc.1-macos.zip");
+        let mac_arm = parse_manifest_json(raw, "1.2.2", true, Os::Mac, "aarch64", false).unwrap().unwrap();
+        assert_eq!(mac_arm.version, "1.3.0-rc.1");
+        assert_eq!(mac_arm.localized_notes("zh-CN"), "### 新增\n- 更快");
+        assert_eq!(mac_arm.localized_notes("en"), "### Added\n- Fast");
+        assert_eq!(mac_arm.asset.as_ref().unwrap().name, "Flowie-1.3.0-rc.1-macos-arm64.dmg");
 
-        let appimage = parse_manifest_json(raw, "1.2.2", true, Os::Linux, true).unwrap().unwrap();
+        let mac_x64 = parse_manifest_json(raw, "1.2.2", true, Os::Mac, "x86_64", false).unwrap().unwrap();
+        assert_eq!(mac_x64.asset.as_ref().unwrap().name, "Flowie-1.3.0-rc.1-macos-x64.dmg");
+
+        let appimage = parse_manifest_json(raw, "1.2.2", true, Os::Linux, "x86_64", true).unwrap().unwrap();
         assert_eq!(appimage.asset.as_ref().unwrap().name, "Flowie-1.3.0-rc.1-linux-x86_64.AppImage");
 
-        let targz = parse_manifest_json(raw, "1.2.2", true, Os::Linux, false).unwrap().unwrap();
+        let targz = parse_manifest_json(raw, "1.2.2", true, Os::Linux, "x86_64", false).unwrap().unwrap();
         assert_eq!(targz.asset.as_ref().unwrap().name, "Flowie-1.3.0-rc.1-linux-x86_64.tar.gz");
 
-        assert_eq!(parse_manifest_json(raw, "1.3.0", true, Os::Mac, false).unwrap(), None);
+        assert_eq!(parse_manifest_json(raw, "1.3.0", true, Os::Mac, "aarch64", false).unwrap(), None);
+    }
+
+    #[test]
+    fn manifest_falls_back_to_legacy_universal_macos_asset() {
+        let raw = r####"{
+            "version": "1.2.3",
+            "assets": {
+                "macos": { "name": "Flowie-1.2.3-macos.zip", "url": "https://media.flowie.org/a.zip", "sha256": "abc", "size": 100 }
+            }
+        }"####;
+        let mac_arm = parse_manifest_json(raw, "1.2.2", false, Os::Mac, "aarch64", false).unwrap().unwrap();
+        assert_eq!(mac_arm.asset.as_ref().unwrap().name, "Flowie-1.2.3-macos.zip");
+        let mac_x64 = parse_manifest_json(raw, "1.2.2", false, Os::Mac, "x86_64", false).unwrap().unwrap();
+        assert_eq!(mac_x64.asset.as_ref().unwrap().name, "Flowie-1.2.3-macos.zip");
     }
 
     #[test]
@@ -584,7 +609,7 @@ mod tests {
             ],
             "assets": {}
         }"####;
-        let rel = parse_manifest_json(raw, "1.2.2", false, Os::Mac, false).unwrap().unwrap();
+        let rel = parse_manifest_json(raw, "1.2.2", false, Os::Mac, "aarch64", false).unwrap().unwrap();
         let versions: Vec<&str> = rel.history.iter().map(|h| h.version.as_str()).collect();
         assert_eq!(versions, vec!["1.3.0", "1.2.3"]);
     }

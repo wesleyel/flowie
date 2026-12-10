@@ -10,8 +10,15 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **macOS**
+  - **Separate DMG installers**: Mac releases now ship as separate Apple Silicon and Intel `.dmg` disk images instead of a universal `.zip`.
+
 ### Fixed
 
+- **Updates**
+  - **macOS auto-update**: In-app updates on Mac now pick the package matching your chip architecture and install directly from the `.dmg` disk image.
 - **Browser**
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 

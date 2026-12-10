@@ -34,8 +34,8 @@ pub fn render(src: &str, config: &AppConfig, mcp_command: &str) -> String {
     let global_capture = config
         .effective_quick_capture_hotkey(platform::key_os())
         .map(|k| platform::key_text(&k))
-        .unwrap_or_else(|| crate::keymap::hint("quick-capture", config));
-    render_with_key_hint_and_capture(src, &|id| crate::keymap::hint(id, config), &global_capture, mcp_command)
+        .unwrap_or_else(|| flowie_actions::keymap::hint("quick-capture", config));
+    render_with_key_hint_and_capture(src, &|id| flowie_actions::keymap::hint(id, config), &global_capture, mcp_command)
 }
 
 pub fn render_with_key_hint(src: &str, key_hint: &impl Fn(&str) -> String, mcp_command: &str) -> String {
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn placeholders_name_real_shortcuts_and_all_get_filled() {
-        let ids: std::collections::HashSet<&str> = crate::actions::shortcut_actions().filter_map(|a| a.shortcut_id).collect();
+        let ids: std::collections::HashSet<&str> = flowie_actions::actions::shortcut_actions().filter_map(|a| a.shortcut_id).collect();
         let cfg = AppConfig::default();
         for (code, md) in TUTORIALS {
             let mut rest = *md;

@@ -6,7 +6,7 @@ use gpui::Context;
 use super::command_host::to_shell_route;
 use super::{AppShell, PendingWindowOp};
 use crate::shell::overlay_stack::OverlayAction;
-use flowie_commands::keymap::KeymapEngine;
+use flowie_actions::keymap::KeymapEngine;
 use flowie_commands::ShellRoute;
 use flowie_page::{PageEvent, PageRoute};
 use flowie_services::file_service::{FileEvent, PreparedPackage, StorageHealth};

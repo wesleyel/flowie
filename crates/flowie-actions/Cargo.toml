@@ -1,0 +1,22 @@
+[package]
+name = "flowie-actions"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Static action table, structured icons, block/color target helpers, and the unified keymap
+# engine. Sits in Layer 2 below flowie-commands, flowie-outline, and flowie-settings so editing
+# command execution handlers or page views doesn't rebuild the shared action/keymap catalog.
+[lib]
+doctest = false
+
+[dependencies]
+gpui.workspace = true
+flowie-ui = { path = "../flowie-ui" }
+flowie-core = { path = "../flowie-core", default-features = false }
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -8,9 +8,8 @@ use flowie_core::{search::today, template::TemplateVars, NodeId, TemplateEntry, 
 use flowie_doc::find::QuickFind;
 use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Task, Window};
 
-use flowie_commands::actions::{ActionId, SLASH_ACTIONS};
-use flowie_commands::builtin::color_target;
-use flowie_commands::{icons, keymap};
+use flowie_actions::actions::{ActionId, SLASH_ACTIONS};
+use flowie_actions::{color_target, icons, keymap};
 use flowie_page::{PageEvent, PageRoute};
 use flowie_ui::command_schema::{BindingTarget, OverlayRequest, PaletteRequest};
 use flowie_ui::components::list::detail_color;
@@ -875,9 +874,7 @@ impl NodePage {
                             self.replace_edit_text_sealed(replace_range, &format!("{open}{close}"), Some(pos..pos), false, cx);
                         }
                         "format.block_kind" => {
-                            if let Some(kind) =
-                                args.get("kind").and_then(|v| v.as_str()).and_then(flowie_commands::builtin::parse_block_kind)
-                            {
+                            if let Some(kind) = args.get("kind").and_then(|v| v.as_str()).and_then(flowie_actions::parse_block_kind) {
                                 let start = self.session.update(cx, |s, _| {
                                     let src = s.ws.tree.source(i.node);
                                     let old = s.ws.tree.node(src).text.clone();
@@ -1071,7 +1068,7 @@ mod tests {
     #[test]
     fn slash_menu_resolves_bound_and_user_overridden_shortcuts() {
         use super::{slash_entry_shortcut, InlineExec};
-        use flowie_commands::builtin::{kind_target, wrap_target};
+        use flowie_actions::{kind_target, wrap_target};
         use flowie_core::BlockKind;
         use flowie_ui::config::AppConfig;
 

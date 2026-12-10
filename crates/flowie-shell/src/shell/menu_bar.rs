@@ -3,7 +3,7 @@
 
 use gpui::{anchored, deferred, div, prelude::*, px, AnyElement, App, MouseButton, MouseDownEvent, ScrollHandle, SharedString, Window};
 
-use flowie_commands::keymap::{self, AppMenuItem};
+use flowie_actions::keymap::{self, AppMenuItem};
 use flowie_commands::{commands, CommandHost};
 use flowie_ui::components::controls::Shortcut;
 use flowie_ui::components::menu::{MenuCard, MenuSeparator};

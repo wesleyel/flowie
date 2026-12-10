@@ -17,8 +17,8 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use flowie_actions::keymap::KeymapEngine;
 use flowie_agent::{self as agent};
-use flowie_commands::keymap::KeymapEngine;
 use flowie_commands::{builtin::register_builtins, install_commands, CommandDispatcher, CommandRegistry};
 use flowie_page::PageRoute;
 use flowie_services::file_service::FileService;

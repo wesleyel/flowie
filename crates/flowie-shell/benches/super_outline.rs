@@ -26,8 +26,8 @@ mod fixture;
 use std::collections::HashMap;
 use std::time::Instant;
 
+use flowie_actions::keymap::KeymapEngine;
 use flowie_bench_support::{format_mb as mb, CountingAllocator, Report, Words};
-use flowie_commands::keymap::KeymapEngine;
 use flowie_commands::{builtin::register_builtins, install_commands, CommandRegistry};
 use flowie_core::{images::ImageDir, store, BlockKind, Item, NodeId, Tree, ROOT};
 use flowie_doc::{find, Workspace};

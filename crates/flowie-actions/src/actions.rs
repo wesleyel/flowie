@@ -5,7 +5,7 @@
 
 use flowie_core::BlockKind;
 
-use crate::builtin::{color_target, expand_level_target, kind_target, wrap_target};
+use crate::targets::{color_target, expand_level_target, kind_target, wrap_target};
 use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::i18n;
 use flowie_ui::platform::{self, Os};
@@ -2098,15 +2098,10 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::builtin::register_builtins;
-    use crate::CommandRegistry;
     use flowie_ui::ui::icons::has_icon;
 
     #[test]
     fn action_table_indices_targets_icons_and_slash_projection_are_consistent() {
-        let mut reg = CommandRegistry::new();
-        register_builtins(&mut reg);
-
         let mut seen_targets = HashSet::new();
         let mut seen_shortcuts = HashSet::new();
         let mut slash_from_table = HashSet::new();
@@ -2117,10 +2112,6 @@ mod tests {
             let bt = (spec.target)();
             let serialized = serde_json::to_string(&bt).unwrap();
             assert!(seen_targets.insert(serialized), "duplicate BindingTarget on {:?}", spec.id);
-
-            if let BindingTarget::Command { ref id, .. } = bt {
-                assert!(reg.get(id).is_some(), "{:?} targets unregistered command `{id}`", spec.id);
-            }
 
             if let Some(sid) = spec.shortcut_id {
                 assert!(seen_shortcuts.insert(sid), "duplicate shortcut_id {sid:?} on {:?}", spec.id);

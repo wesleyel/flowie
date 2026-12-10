@@ -3193,7 +3193,7 @@ fn atomic_link_to_new_page_target_rename_sync_and_alias_editor_callbacks(cx: &mu
     let host_plat = flowie_ui::platform::create_host();
     cx.update(|cx| {
         flowie_ui::platform::install_platform(host_plat.clone(), cx);
-        flowie_commands::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        flowie_actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
     });
     let h = Harness::new(cx);
     // 1. `[[FreshPage` confirm creates the page and inserts the link in ONE undo step.

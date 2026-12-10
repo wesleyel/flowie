@@ -30,7 +30,7 @@ use gpui::{
     KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, ScrollHandle, Window,
 };
 
-use flowie_commands::builtin::parse_block_kind;
+use flowie_actions::parse_block_kind;
 use flowie_page::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageScroll, PageViewState, SavedEdit};
 use flowie_services::session::{DocumentSession, SessionEvent};
 use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState};
@@ -224,7 +224,7 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        let find_shortcut = flowie_commands::keymap::keys_for("find", config.read(cx).config()).into_iter().next().unwrap_or_default();
+        let find_shortcut = flowie_actions::keymap::keys_for("find", config.read(cx).config()).into_iter().next().unwrap_or_default();
         let search_field = {
             let submit_focus = focus.clone();
             let escape_focus = focus.clone();

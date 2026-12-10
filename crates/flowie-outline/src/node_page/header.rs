@@ -284,7 +284,7 @@ impl NodePage {
                 d.child(tool("star", "star", if starred { theme.colors.star } else { theme.colors.muted }).on_click(cx.listener(
                     |this, _, _, cx| {
                         let z = this.model.zoom;
-                        let shortcut = flowie_commands::keymap::shortcut_text("jump", this.config.read(cx).config()).unwrap_or_default();
+                        let shortcut = flowie_actions::keymap::shortcut_text("jump", this.config.read(cx).config()).unwrap_or_default();
                         this.session.update(cx, |s, cx| {
                             let next = !s.ws.tree.is_starred(z);
                             s.set_starred(z, next, &shortcut, cx);

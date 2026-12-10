@@ -7,9 +7,8 @@
 use flowie_core::BlockKind;
 
 use crate::actions;
-use crate::builtin::parse_block_kind;
-use crate::SettingsTabId;
-use flowie_ui::command_schema::BindingTarget;
+use crate::targets::parse_block_kind;
+use flowie_ui::command_schema::{BindingTarget, SettingsTabId};
 use flowie_ui::ui::icons::VisualIcon;
 
 pub const HOME: VisualIcon = VisualIcon::Svg("house");
@@ -149,8 +148,8 @@ mod tests {
         }
 
         for (idx, &c) in flowie_core::markup::COLORS.iter().enumerate() {
-            assert_eq!(target(&crate::builtin::color_target(c)), VisualIcon::ColorDot(idx));
+            assert_eq!(target(&crate::targets::color_target(c)), VisualIcon::ColorDot(idx));
         }
-        assert_eq!(target(&crate::builtin::color_target("none")), VisualIcon::Svg("eraser"));
+        assert_eq!(target(&crate::targets::color_target("none")), VisualIcon::Svg("eraser"));
     }
 }

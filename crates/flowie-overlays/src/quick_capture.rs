@@ -1110,7 +1110,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use flowie_commands::keymap::KeymapEngine;
+    use flowie_actions::keymap::KeymapEngine;
     use flowie_services::session::DocumentSession;
 
     fn install_test_keymap(cx: &mut TestAppContext) {

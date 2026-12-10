@@ -6,8 +6,7 @@ use gpui::{
     Window,
 };
 
-use flowie_commands::builtin::block_kinds;
-use flowie_commands::{icons, keymap, ActionId};
+use flowie_actions::{block_kinds, icons, keymap, ActionId};
 use flowie_services::session::{ago, date_time, DocumentSession};
 use flowie_ui::components::menu::{max_menu_height, place, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
 use flowie_ui::components::VisualIcon;

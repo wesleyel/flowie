@@ -3,8 +3,9 @@
 
 use std::collections::HashSet;
 
-use crate::actions::{self, ActionId};
-use crate::{icons, keymap, CommandState};
+use crate::CommandState;
+use flowie_actions::actions::{self, ActionId};
+use flowie_actions::{icons, keymap};
 use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::config::AppConfig;
 use flowie_ui::i18n::{self, t};
@@ -205,7 +206,7 @@ mod tests {
         assert_eq!(keys.len(), items.len(), "catalog must not contain duplicate targets");
 
         assert!(items.iter().any(|it| it.target == BindingTarget::simple("nav.toggle_sidebar")));
-        assert!(items.iter().any(|it| it.target == crate::builtin::wrap_target("**", "**")));
+        assert!(items.iter().any(|it| it.target == flowie_actions::targets::wrap_target("**", "**")));
         assert!(!items.iter().any(|it| it.target == BindingTarget::simple("edit.left")));
         assert!(!items.iter().any(|it| it.target == BindingTarget::simple("app.command_palette")));
 
@@ -213,8 +214,8 @@ mod tests {
             assert!(items.iter().any(|it| it.target == BindingTarget::simple(id)), "missing command {id}");
         }
 
-        assert!(items.iter().any(|it| it.target == crate::builtin::wrap_target("~~", "~~")));
-        assert!(items.iter().any(|it| it.target == crate::builtin::wrap_target("$$", "$$")));
+        assert!(items.iter().any(|it| it.target == flowie_actions::targets::wrap_target("~~", "~~")));
+        assert!(items.iter().any(|it| it.target == flowie_actions::targets::wrap_target("$$", "$$")));
         assert!(items.iter().any(|it| it.label == "Daily Setup"));
 
         for it in &items {
@@ -222,7 +223,7 @@ mod tests {
                 assert!(flowie_ui::ui::icons::has_icon(name), "missing embedded icon {:?} for {:?}", name, it.label);
             }
         }
-        let red = items.iter().find(|it| it.target == crate::builtin::color_target("red")).unwrap();
+        let red = items.iter().find(|it| it.target == flowie_actions::targets::color_target("red")).unwrap();
         assert_eq!(red.icon, VisualIcon::ColorDot(0));
     }
 
@@ -254,7 +255,7 @@ mod tests {
         assert!(key_hits.iter().any(|&ix| items[ix].target == BindingTarget::simple("nav.toggle_sidebar")));
 
         let alias_hits = filter_command_items(&items, "latex");
-        assert!(alias_hits.iter().any(|&ix| items[ix].target == crate::builtin::wrap_target("$", "$")));
+        assert!(alias_hits.iter().any(|&ix| items[ix].target == flowie_actions::targets::wrap_target("$", "$")));
 
         let group_hits = filter_command_items(&items, "navigation");
         assert!(group_hits.iter().any(|&ix| items[ix].target == BindingTarget::simple("nav.zoom_home")));

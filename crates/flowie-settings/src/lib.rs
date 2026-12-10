@@ -16,7 +16,7 @@ use gpui::{
     Window,
 };
 
-use flowie_commands::{icons, keymap};
+use flowie_actions::{icons, keymap};
 use flowie_page::{
     header_side_pad, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute,
     PageViewState,

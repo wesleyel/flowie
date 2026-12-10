@@ -1,12 +1,9 @@
 //! Objectified command architecture: metadata, capability gating, live state evaluation,
 //! macro orchestration, keybindings, script seam, and unified dispatch.
 
-pub mod actions;
 pub mod builtin;
 pub mod catalog;
 pub mod dispatcher;
-pub mod icons;
-pub mod keymap;
 pub mod macro_runner;
 pub mod script_seam;
 pub mod tutorial;
@@ -15,11 +12,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use flowie_core::{Caret, NodeId};
-use gpui::{App, Entity, Global, Window};
+use gpui::{App, Entity, Global, Menu, Window};
 use serde::{Deserialize, Serialize};
 
-pub use crate::actions::{ActionGroup, ActionId, ActionSpec};
 pub use crate::dispatcher::CommandDispatcher;
+use flowie_actions::keymap::{KeymapEngine, NativeMenuSignature};
 use flowie_services::file_service::FileService;
 use flowie_services::session::DocumentSession;
 pub use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandCapability, CommandId, CommandUndoPolicy, ContextSnapshot};
@@ -201,4 +198,32 @@ pub fn commands(cx: &App) -> Rc<CommandRegistry> {
 
 pub fn script_engine(cx: &App) -> Rc<dyn script_seam::ScriptEngine> {
     cx.global::<GlobalScriptEngine>().0.clone()
+}
+
+pub fn build_native_menus(
+    host_platform: &dyn flowie_ui::platform::PlatformHost,
+    registry: &CommandRegistry,
+    cmd_host: Option<&dyn CommandHost>,
+    cx: &App,
+) -> (Vec<Menu>, NativeMenuSignature) {
+    KeymapEngine::build_native_menus_with(host_platform.capabilities().os, |bt| {
+        cmd_host.map(|h| registry.evaluate(bt, h, cx)).unwrap_or_default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builtin::register_builtins;
+
+    #[test]
+    fn builtin_commands_cover_all_action_targets() {
+        let mut reg = CommandRegistry::new();
+        register_builtins(&mut reg);
+        for spec in flowie_actions::actions::ACTIONS {
+            if let BindingTarget::Command { ref id, .. } = (spec.target)() {
+                assert!(reg.get(id).is_some(), "{:?} targets unregistered command `{id}`", spec.id);
+            }
+        }
+    }
 }

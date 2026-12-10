@@ -11,9 +11,9 @@ use std::path::Path;
 /// that share a layer must not depend on each other.
 const LAYERS: &[&[&str]] = &[
     &["flowie-ui"],
-    &["flowie-services", "flowie-agent"],
-    &["flowie-commands", "flowie-page"],
-    &["flowie-outline", "flowie-settings", "flowie-share"],
+    &["flowie-services", "flowie-agent", "flowie-actions"],
+    &["flowie-page"],
+    &["flowie-commands", "flowie-outline", "flowie-settings", "flowie-share"],
     &["flowie-overlays"],
     &["flowie-shell"],
     &["flowie-debug"],

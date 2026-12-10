@@ -17,6 +17,7 @@ fn source_dirs() -> Vec<PathBuf> {
         "flowie-share",
         "flowie-outline",
         "flowie-commands",
+        "flowie-actions",
         "flowie-page",
         "flowie-agent",
         "flowie-ui",
@@ -53,7 +54,7 @@ fn keys_used_by_code_exist_and_none_are_unused() {
         }
     }
     // Keys built from tables.
-    for spec in flowie_commands::actions::ACTIONS {
+    for spec in flowie_actions::actions::ACTIONS {
         used.insert(spec.label_key.to_string());
         if let Some(mk) = spec.menu_label_key {
             used.insert(mk.to_string());
@@ -65,7 +66,7 @@ fn keys_used_by_code_exist_and_none_are_unused() {
             used.insert(slash.label_key.to_string());
         }
     }
-    used.extend(flowie_commands::actions::ActionGroup::ALL.iter().map(|g| g.label_key().to_string()));
+    used.extend(flowie_actions::actions::ActionGroup::ALL.iter().map(|g| g.label_key().to_string()));
     used.extend(flowie_ui::ui::theme::ACCENTS.iter().map(|(name, ..)| format!("settings.appearance.accent.{}", name.to_lowercase())));
     let en = &catalogs()[0];
     let missing: Vec<_> = used.iter().filter(|k| !en.messages.contains_key(*k)).collect();

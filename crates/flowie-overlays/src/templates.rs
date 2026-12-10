@@ -11,7 +11,7 @@ use gpui::{
     Window,
 };
 
-use flowie_commands::icons;
+use flowie_actions::icons;
 use flowie_services::session::{DocumentSession, SessionEvent};
 use flowie_ui::components::{
     Button, EscapePolicy, IconButton, Overline, Scrim, ScrollArea, Sheet, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,

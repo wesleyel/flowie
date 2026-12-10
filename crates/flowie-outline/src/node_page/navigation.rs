@@ -856,7 +856,7 @@ impl NodePage {
         if q.is_empty() {
             return;
         }
-        let shortcut = flowie_commands::keymap::keys_for("jump", self.config.read(cx).config())
+        let shortcut = flowie_actions::keymap::keys_for("jump", self.config.read(cx).config())
             .into_iter()
             .next()
             .map(|k| flowie_ui::platform::key_text(&k))

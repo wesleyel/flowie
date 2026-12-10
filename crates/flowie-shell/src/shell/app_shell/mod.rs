@@ -25,7 +25,7 @@ use crate::shell::menu_bar::{render_menu_bar, MenuBarState};
 use crate::shell::overlay_stack::{OverlayAction, OverlayStack};
 use crate::shell::page_host::PageHost;
 use crate::shell::window::{Place, WindowState};
-use flowie_commands::keymap::NativeMenuSignature;
+use flowie_actions::keymap::NativeMenuSignature;
 use flowie_commands::tutorial::insert_tutorial;
 use flowie_commands::ShellRoute;
 use flowie_outline::whats_new::{self, OnLaunch};

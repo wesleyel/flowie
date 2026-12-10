@@ -3,7 +3,7 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
 
 use crate::SettingsPage;
-use flowie_commands::{keymap, ActionGroup, ActionId, ActionSpec};
+use flowie_actions::{keymap, ActionGroup, ActionId, ActionSpec};
 use flowie_ui::components::{Button, HoverRow, IconButton, Keycap, ScrollArea, SettingsGroup, VisualIconSlot};
 use flowie_ui::config::{default_quick_capture_hotkey, AppConfig};
 use flowie_ui::i18n::t;
@@ -410,7 +410,7 @@ mod tests {
 
     use super::RecordTarget;
     use crate::SettingsPage;
-    use flowie_commands::{keymap, ActionId};
+    use flowie_actions::{keymap, ActionId};
     use flowie_services::file_service::FileService;
     use flowie_services::session::DocumentSession;
     use flowie_ui::command_schema::SettingsTabId;

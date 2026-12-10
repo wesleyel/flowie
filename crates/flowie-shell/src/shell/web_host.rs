@@ -16,7 +16,7 @@ use wasm_bindgen::JsCast;
 
 use crate::shell::app_shell::AppShell;
 use crate::Assets;
-use flowie_commands::keymap::KeymapEngine;
+use flowie_actions::keymap::KeymapEngine;
 use flowie_commands::{builtin::register_builtins, install_commands, CommandHost, CommandRegistry, ShellRoute};
 use flowie_outline::node_page::Target;
 use flowie_services::file_service::FileService;

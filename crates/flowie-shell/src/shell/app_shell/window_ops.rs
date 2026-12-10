@@ -4,9 +4,9 @@ use gpui::{prelude::*, App, Context, MouseButton, NavigationDirection, Window};
 
 use super::{AppShell, PendingWindowOp};
 use crate::shell::menu_bar::MenuBarAction;
+use flowie_actions::keymap;
 use flowie_commands::dispatcher::CommandDispatcher;
-use flowie_commands::keymap::{self, KeymapEngine};
-use flowie_commands::{commands, CommandHost, ShellRoute};
+use flowie_commands::{build_native_menus, commands, CommandHost, ShellRoute};
 use flowie_overlays::close_dialog::CloseDialog;
 use flowie_overlays::context_menu::BulletContextMenu;
 use flowie_overlays::format_menu::FormatMenu;
@@ -114,7 +114,7 @@ impl AppShell {
     pub(super) fn sync_native_menus_if_needed(&mut self, cx: &mut App) {
         let plat = platform::host(cx);
         let reg = commands(cx);
-        let (menus, sig) = KeymapEngine::build_native_menus(plat.as_ref(), &reg, Some(self), cx);
+        let (menus, sig) = build_native_menus(plat.as_ref(), &reg, Some(self), cx);
         match &self.last_menu_signature {
             Some(last) if *last == sig => return,
             // Only checkmarks changed: flip them in place so the menu bar doesn't flash.

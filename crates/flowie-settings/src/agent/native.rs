@@ -3,7 +3,7 @@
 use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, PathPromptOptions, SharedString};
 
 use crate::SettingsPage;
-use flowie_commands::keymap;
+use flowie_actions::keymap;
 use flowie_page::PageEvent;
 use flowie_ui::components::{Button, CodeBlock, IconButton, Segment, Segmented, SettingRow, SettingsGroup, Switch};
 use flowie_ui::config::{AgentFolder, AgentMode};

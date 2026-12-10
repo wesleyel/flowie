@@ -5,8 +5,8 @@ use flowie_doc::find::QuickFind;
 use flowie_outline::search_work;
 use gpui::{div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
+use flowie_actions::icons;
 use flowie_commands::catalog::{filter_command_items, CommandPaletteItem};
-use flowie_commands::icons;
 use flowie_services::session::{DocumentSession, SessionEvent};
 use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::components::list::{detail_color, icon_color};

@@ -8,8 +8,7 @@ use std::rc::Rc;
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SharedString};
 
 use crate::actions::{self, ActionId, ActionSpec};
-use crate::{CommandHost, CommandRegistry, CommandState};
-use flowie_ui::command_schema::{BindingTarget, ContextSnapshot, DispatchTarget, MouseNavButton, TriggerChord, WhenExpr};
+use flowie_ui::command_schema::{BindingTarget, CommandState, ContextSnapshot, DispatchTarget, MouseNavButton, TriggerChord, WhenExpr};
 use flowie_ui::config::AppConfig;
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform::{self, Os};
@@ -334,18 +333,7 @@ impl KeymapEngine {
         cx.bind_keys(out);
     }
 
-    pub fn build_native_menus(
-        host_platform: &dyn platform::PlatformHost,
-        registry: &CommandRegistry,
-        cmd_host: Option<&dyn CommandHost>,
-        cx: &App,
-    ) -> (Vec<Menu>, NativeMenuSignature) {
-        Self::build_native_menus_with(host_platform.capabilities().os, |bt| {
-            cmd_host.map(|h| registry.evaluate(bt, h, cx)).unwrap_or_default()
-        })
-    }
-
-    fn build_native_menus_with(os: Os, mut evaluate: impl FnMut(&BindingTarget) -> CommandState) -> (Vec<Menu>, NativeMenuSignature) {
+    pub fn build_native_menus_with(os: Os, mut evaluate: impl FnMut(&BindingTarget) -> CommandState) -> (Vec<Menu>, NativeMenuSignature) {
         fn build_items(
             src: Vec<AppMenuItem>,
             sig_items: &mut Vec<Option<SharedString>>,

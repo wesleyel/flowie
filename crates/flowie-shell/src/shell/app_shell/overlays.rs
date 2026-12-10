@@ -4,7 +4,7 @@ use flowie_core::{markup, Caret, Item, NodeId, ROOT};
 use gpui::{prelude::*, ClipboardItem, Context, Window};
 
 use super::{AppShell, PendingWindowOp};
-use flowie_commands::keymap;
+use flowie_actions::keymap;
 use flowie_commands::{CommandHost, ExportKind, ShellRoute};
 use flowie_outline::node_page::structure::MoveTarget;
 use flowie_overlays::context_menu::ContextMenuEvent;
@@ -323,7 +323,7 @@ mod tests {
 
     #[gpui::test]
     fn enter_and_escape_keystrokes_in_palette_jump_search_and_settings_never_leak_to_outline(cx: &mut TestAppContext) {
-        use flowie_commands::keymap::KeymapEngine;
+        use flowie_actions::keymap::KeymapEngine;
         use flowie_outline::node_page::Target;
         use flowie_page::PageRoute;
         use flowie_ui::command_schema::SettingsTabId;

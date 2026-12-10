@@ -3,7 +3,7 @@
 use gpui::{prelude::*, AnyElement, Context, SharedString};
 
 use crate::SettingsPage;
-use flowie_commands::keymap;
+use flowie_actions::keymap;
 use flowie_ui::components::{Choice, Segment, Segmented, SettingRow, SettingsGroup, Switch};
 use flowie_ui::config::{ContentWidth, LineSpacing, MathAlign, ParagraphEnter};
 use flowie_ui::i18n::t;

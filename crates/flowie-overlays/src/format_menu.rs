@@ -3,8 +3,7 @@
 use flowie_core::markup::COLORS;
 use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels, Point, Render, ScrollHandle, Window};
 
-use flowie_commands::builtin::color_target;
-use flowie_commands::{icons, keymap, ActionId};
+use flowie_actions::{color_target, icons, keymap, ActionId};
 use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
 use flowie_ui::components::VisualIconSlot;

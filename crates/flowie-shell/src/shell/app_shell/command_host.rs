@@ -4,8 +4,7 @@ use flowie_core::{BlockKind, Caret, NodeId, ROOT};
 use gpui::{prelude::*, App, Entity, Window};
 
 use super::AppShell;
-use flowie_commands::builtin::parse_block_kind;
-use flowie_commands::keymap;
+use flowie_actions::{keymap, parse_block_kind};
 use flowie_commands::tutorial::append_and_commit_tutorial;
 use flowie_commands::{ActiveRouteKind, CommandHost, ExportKind, ShellRoute};
 use flowie_overlays::calendar::CalendarOverlay;

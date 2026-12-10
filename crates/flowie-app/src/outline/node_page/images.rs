@@ -230,6 +230,16 @@ impl NodePage {
                         .with_loading(move || div().size_full().rounded(inner_radius).bg(theme.colors.code_bg).into_any_element()),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        let Some(cap) = this.image_capsule(id, cx) else { return };
+                        cx.stop_propagation();
+                        this.set_edit_only(None, cx);
+                        this.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
+                        this.open_capsule_panel(cap, ev.position, window, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                     this.set_edit_only(None, cx);
                     this.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
@@ -264,9 +274,14 @@ impl NodePage {
     pub fn copy_selected_image(&self, cx: &mut App) -> bool {
         let ids = self.block_ids();
         let [id] = ids.as_slice() else { return false };
+        self.copy_image(*id, cx)
+    }
+
+    /// Copy image bullet `id`'s picture; false when it is not an image or cannot be read.
+    pub fn copy_image(&self, id: NodeId, cx: &mut App) -> bool {
         let (is_image, name, bytes) = {
             let s = self.session.read(cx);
-            let content = s.ws.tree.content(*id);
+            let content = s.ws.tree.content(id);
             let is_image = content.kind == BlockKind::Image;
             let name = content.image.clone();
             let bytes = if is_image { s.read_image_bytes(&name) } else { None };

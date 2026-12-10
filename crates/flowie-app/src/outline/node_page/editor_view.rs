@@ -271,7 +271,7 @@ impl NodePage {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         if let Ok(d) = right_layout.index_for_position(ev.position) {
                             let raw_hit = rich::display_to_raw(&right_map, d).min(raw_len);
-                            if this.try_open_capsule_menu_at_raw(id, target, raw_hit, ev.position, window, cx) {
+                            if this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx) {
                                 cx.stop_propagation();
                             }
                         }
@@ -385,7 +385,7 @@ impl NodePage {
                                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                         if let Ok(i) = right_layout.index_for_position(ev.position) {
                                             let raw_hit = rich::display_to_raw(&right_map, start + i).min(raw_len);
-                                            if this.try_open_capsule_menu_at_raw(id, target, raw_hit, ev.position, window, cx) {
+                                            if this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx) {
                                                 cx.stop_propagation();
                                             }
                                         }
@@ -583,13 +583,11 @@ impl NodePage {
                             cx.stop_propagation();
                             return;
                         }
-                        let renamable = cap.is_link() && !matches!(cap.kind, super::capsule::CapsuleKind::ExternalLink { bare: true, .. });
                         if ev.modifiers.alt || (!touched && (internal || ev.click_count >= 2)) {
                             this.popover_hover_at(None, ev.position, cx);
-                            this.capsule_menu = None;
-                            this.alias_editor = None;
-                            if ev.click_count >= 2 && renamable {
-                                this.open_alias_editor(cap, ev.position, window, cx);
+                            this.capsule_panel = None;
+                            if ev.click_count >= 2 {
+                                this.open_capsule_panel(cap, ev.position, window, cx);
                             } else if let Some(e) = this.edit.as_mut() {
                                 e.sel = cap.raw_range.clone();
                                 e.reversed = false;
@@ -629,8 +627,7 @@ impl NodePage {
                             e.mouse_anchor = Some(ix);
                             e.selected_atom_on_press = None;
                         }
-                        this.capsule_menu = None;
-                        this.alias_editor = None;
+                        this.capsule_panel = None;
                         this.close_inline();
                         this.reveal_input_caret = true;
                     }
@@ -644,14 +641,14 @@ impl NodePage {
                     cx.stop_propagation();
                     this.popover.close();
                     if let Some(cap) = this.capsule_at_edit_point(ev.position, cx) {
-                        let allow_capsule_menu = this.edit.as_ref().is_none_or(|e| e.sel.is_empty() || e.sel == cap.raw_range);
-                        if allow_capsule_menu {
+                        let allow_panel = this.edit.as_ref().is_none_or(|e| e.sel.is_empty() || e.sel == cap.raw_range);
+                        if allow_panel {
                             if let Some(e) = this.edit.as_mut() {
                                 e.sel = cap.raw_range.clone();
                                 e.reversed = false;
                                 e.marked = None;
                             }
-                            this.open_capsule_menu(cap, ev.position, window, cx);
+                            this.open_capsule_panel(cap, ev.position, window, cx);
                             return;
                         }
                     }
@@ -673,7 +670,7 @@ impl NodePage {
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 let selecting = this.edit.as_ref().is_some_and(|e| e.selecting_with_mouse);
                 if !selecting {
-                    let hover_id = if this.inline.is_none() && this.alias_editor.is_none() && this.capsule_menu.is_none() {
+                    let hover_id = if this.inline.is_none() && this.capsule_panel.is_none() {
                         match this.capsule_at_edit_point(ev.position, cx) {
                             Some(super::capsule::CapsuleSpan {
                                 kind: super::capsule::CapsuleKind::InternalLink { target, .. }, ..

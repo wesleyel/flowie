@@ -2674,19 +2674,22 @@ fn capsule_selection_copy_two_stage_delete_alias_edit_and_unlink(cx: &mut TestAp
     h.window
         .update(cx, |_, window, cx| {
             page.update(cx, |p, cx| {
-                // Alias editing rewrites `[alias](flowie:target)` in place and keeps it selected.
+                // The panel rewrites `[alias](flowie:target)` in place and leaves the caret after it.
                 let cap = p.selected_capsule(cx).unwrap();
-                p.open_alias_editor(cap, gpui::point(gpui::px(20.), gpui::px(20.)), window, cx);
-                let field = p.alias_editor.as_ref().unwrap().field.clone();
+                p.open_capsule_panel(cap, gpui::point(gpui::px(20.), gpui::px(20.)), window, cx);
+                let field = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
                 field.update(cx, |f, cx| f.set_text("经济[危机]简称", false, cx));
-                p.commit_alias_editor(None, false, window, cx);
+                p.commit_capsule_panel(false, window, cx);
                 let renamed = format!("[经济危机简称](flowie:{target})");
                 assert!(p.edit_text(cx).contains(&renamed));
-                assert_eq!(p.edit.as_ref().unwrap().sel, internal_start..internal_start + renamed.len());
+                let end = internal_start + renamed.len();
+                assert_eq!(p.edit.as_ref().unwrap().sel, end..end);
 
-                // Unlink replaces the capsule with plain text only.
-                let updated_cap = p.selected_capsule(cx).unwrap();
-                p.unlink_capsule(&updated_cap, window, cx);
+                // Unlink (from the panel the caret's capsule opens) keeps only the label.
+                let cap = p.capsule_at_caret(cx).unwrap();
+                p.open_capsule_panel(cap, gpui::point(gpui::px(20.), gpui::px(20.)), window, cx);
+                p.run_capsule_action(super::capsule::CapsuleAction::Unlink, window, cx);
+                assert!(p.capsule_panel.is_none());
                 assert!(!p.edit_text(cx).contains(&format!("flowie:{target}")));
                 assert!(p.edit_text(cx).contains("经济危机简称"));
             });
@@ -3278,23 +3281,23 @@ fn atomic_link_to_new_page_target_rename_sync_and_alias_editor_callbacks(cx: &mu
             e.sel = 4..raw.len();
         }
         let cap = p.selected_capsule(cx).unwrap();
-        p.open_alias_editor(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
-        let field = p.alias_editor.as_ref().unwrap().field.clone();
+        p.open_capsule_panel(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
+        let field = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
         field.update(cx, |f, cx| f.set_text("ShortAlias", false, cx));
     });
     vcx.run_until_parked();
     vcx.simulate_keystrokes("enter");
     vcx.run_until_parked();
     alias_page.read_with(vcx, |p, cx| {
-        assert!(p.alias_editor.is_none());
+        assert!(p.capsule_panel.is_none());
         assert_eq!(h.session.read(cx).ws.tree.node(b_stem).text, format!("ref [ShortAlias](flowie:{target})"));
     });
 
     // Cmd+Enter commits via deferred callback without re-entrancy panic and activates the link.
     alias_page.update_in(vcx, |p, window, cx| {
-        let cap = p.selected_capsule(cx).unwrap();
-        p.open_alias_editor(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
-        let field = p.alias_editor.as_ref().unwrap().field.clone();
+        let cap = p.capsule_at_caret(cx).unwrap();
+        p.open_capsule_panel(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
+        let field = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
         field.update(cx, |f, cx| f.set_text("CmdAlias", false, cx));
     });
     vcx.run_until_parked();
@@ -3302,7 +3305,7 @@ fn atomic_link_to_new_page_target_rename_sync_and_alias_editor_callbacks(cx: &mu
     vcx.simulate_keystrokes(sec_enter);
     vcx.run_until_parked();
     alias_page.read_with(vcx, |p, cx| {
-        assert!(p.alias_editor.is_none());
+        assert!(p.capsule_panel.is_none());
         assert_eq!(h.session.read(cx).ws.tree.node(b_stem).text, format!("ref [CmdAlias](flowie:{target})"));
     });
 }
@@ -3358,7 +3361,7 @@ fn mirror_content_kind_block_roots_iso_date_and_image_preview_caption(cx: &mut T
     let (img_src, img_mirror) = h.session.update(cx, |s, cx| {
         let img = s.ws.tree.create_at(h.zoomed, 4, "**Caption**");
         let mut n = s.ws.tree.node(img).clone();
-        n.kind = BlockKind::Image;
+        n.kind = flowie_core::BlockKind::Image;
         n.image = "fake.png".into();
         s.ws.tree.put(n);
         let m = s.ws.tree.create_mirror(img, h.zoomed, 5).unwrap();
@@ -5212,4 +5215,104 @@ fn click_on_a_capsule_in_the_edited_line_opens_it(cx: &mut TestAppContext) {
     let on_tag = point_at(&page, cx, tag_start + 2);
     click(cx, on_tag, Modifiers::none());
     page.read_with(cx, |p, _| assert_eq!(p.model.query, "#tag"));
+}
+
+#[gpui::test]
+fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleError, CapsuleField};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (a, b) = session.update(cx, |s, cx| {
+        let a = s.ws.tree.create_at(ROOT, 0, "plan #work and #Work/sub");
+        let b = s.ws.tree.create_at(ROOT, 1, "later #WORK");
+        s.commit_structure(None, None, None, false, false, cx);
+        (a, b)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.run_until_parked();
+
+    let tag_start = "plan ".len();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(a), tag_start + 2, window, cx);
+        let cap = p.capsule_at_caret(cx).expect("caret is in the tag");
+        p.open_capsule_panel(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
+        let panel = p.capsule_panel.as_ref().unwrap();
+        assert_eq!(panel.tag_usage, Some((2, 2)));
+        let field = panel.fields[0].1.clone();
+
+        // A tag with a space is refused and the panel stays open on it.
+        field.update(cx, |f, cx| f.set_text("two words", false, cx));
+        p.commit_capsule_panel(false, window, cx);
+        assert_eq!(p.capsule_panel.as_ref().unwrap().error, Some((CapsuleField::Tag, CapsuleError::InvalidTag)));
+
+        field.update(cx, |f, cx| f.set_text("job", false, cx));
+        p.commit_capsule_panel(false, window, cx);
+        assert!(p.capsule_panel.is_none());
+        let caret = tag_start + "#job".len();
+        assert_eq!(p.edit.as_ref().unwrap().sel, caret..caret);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(a).text, "plan #job and #Work/sub");
+        assert_eq!(s.ws.tree.node(b).text, "later #job");
+    });
+
+    session.update(cx, |s, cx| s.undo(cx));
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(a).text, "plan #work and #Work/sub");
+        assert_eq!(s.ws.tree.node(b).text, "later #WORK");
+    });
+}
+
+#[gpui::test]
+fn capsule_panel_edits_dates_code_and_image_captions(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleAction;
+
+    let mut tree = Tree::new();
+    let row = tree.create_at(ROOT, 0, "due 2026-12-10 run `ls -l`");
+    let pic = tree.create_at(ROOT, 1, "old caption");
+    {
+        let mut n = tree.node(pic).clone();
+        n.kind = flowie_core::BlockKind::Image;
+        n.image = "abc.png".into();
+        tree.put(n);
+    }
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.run_until_parked();
+    let at = gpui::point(gpui::px(10.), gpui::px(10.));
+
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(row), "due 20".len(), window, cx);
+        let cap = p.capsule_at_caret(cx).unwrap();
+        p.open_capsule_panel(cap, at, window, cx);
+        let panel = p.capsule_panel.as_ref().unwrap();
+        assert_eq!(panel.month, Some((2026, 12)));
+        let field = panel.fields[0].1.clone();
+        field.update(cx, |f, cx| f.set_text("2027-01-05", false, cx));
+        p.commit_capsule_panel(false, window, cx);
+        assert_eq!(p.edit_text(cx), "due 2027-01-05 run `ls -l`");
+
+        // Unwrapping inline code keeps its content.
+        let code_at = p.edit_text(cx).find('`').unwrap() + 1;
+        let cap = p.capsule_for_raw(Target::Text(row), code_at, cx).unwrap();
+        p.open_capsule_panel(cap, at, window, cx);
+        p.run_capsule_action(CapsuleAction::Unwrap, window, cx);
+        assert_eq!(p.edit_text(cx), "due 2027-01-05 run ls -l");
+
+        let cap = p.image_capsule(pic, cx).expect("image bullet");
+        p.open_capsule_panel(cap, at, window, cx);
+        let field = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
+        field.update(cx, |f, cx| f.set_text("new caption", false, cx));
+        p.commit_capsule_panel(false, window, cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(pic).text, "new caption");
+        assert_eq!(s.ws.tree.node(pic).image, "abc.png");
+    });
 }

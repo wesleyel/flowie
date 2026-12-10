@@ -115,9 +115,9 @@ impl NodePage {
             return;
         }
         if let Some(cap) = self.selected_capsule(cx) {
-            if matches!(cap.kind, super::capsule::CapsuleKind::InternalLink { .. }) {
+            if cap.is_link() {
                 let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
-                self.open_alias_editor(cap, fallback, window, cx);
+                self.open_capsule_panel(cap, fallback, window, cx);
                 return;
             }
         }

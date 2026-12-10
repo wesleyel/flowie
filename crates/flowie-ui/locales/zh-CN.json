@@ -844,16 +844,48 @@
     "outline": "大纲"
   },
   "capsule": {
-    "open": "打开",
-    "search": "搜索",
-    "edit_alias": "修改显示文字…",
-    "alias_placeholder": "显示文字",
-    "reset_title": "恢复原条目文字",
-    "copy": "拷贝胶囊",
-    "copy_plain": "拷贝纯文本",
-    "unlink": "取消链接（保留文字）",
-    "delete": "删除",
-    "copied": "已拷贝"
+    "copied": "已拷贝",
+    "reset_title": "恢复条目标题",
+    "hint": "↩ 应用 · Esc 取消",
+    "field": {
+      "label": "显示文字",
+      "url": "网址",
+      "tag": "名称",
+      "date": "日期",
+      "code": "代码",
+      "caption": "说明",
+      "title": "条目"
+    },
+    "action": {
+      "copy_url": "拷贝网址",
+      "copy_link": "拷贝链接",
+      "copy_code": "连反引号拷贝",
+      "copy_text": "拷贝文字",
+      "unlink": "取消链接",
+      "unwrap": "去掉代码样式",
+      "today": "今天",
+      "replace_image": "替换…",
+      "copy_image": "拷贝图片",
+      "save_image": "存储为…",
+      "more": "更多…"
+    },
+    "error": {
+      "url": "请输入网址，例如 example.com",
+      "tag": "只能用字母、数字、- _ /，不能有空格",
+      "date": "请输入有效日期，格式 YYYY-MM-DD",
+      "backtick": "行内代码不能包含反引号"
+    },
+    "tag_uses": {
+      "one": "只在这里用到",
+      "other": "将一并改名大纲中全部 {count} 处"
+    },
+    "tag_renamed": {
+      "one": "已在 {count} 个条目中改名",
+      "other": "已在 {count} 个条目中改名"
+    },
+    "code_empty": "留空则只保留文字",
+    "target_deleted": "链接的条目已被删除",
+    "image_file": "图片"
   },
   "templates": {
     "title": "模板",

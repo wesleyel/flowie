@@ -10,12 +10,20 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Editor**
+  - **One panel for every capsule**: Right-click a capsule, or press `F2` with the caret on it, to edit what it holds: a link's text and address, a page link's text (with a reset to the page title), a date with a month calendar, or inline code. Copy, unlink and unwrap sit underneath; `↩` applies, `Esc` cancels.
+  - **Rename a tag everywhere**: Editing a `#tag` or `@mention` in the panel renames every use in the outline at once, shows how many it will change, and undoes in one step.
+- **Images**
+  - **Image panel**: Right-click an image to edit its caption, replace the picture, copy it, or save it as a file.
+
 ### Changed
 
 - **Shortcuts**
   - **Easier fold levels**: On Mac and iPad, show 1–3 levels with `⌃1`–`⌃3` and expand everything with `⌃0`, instead of the three-key `⌘⌥` versions.
 - **Editor**
-  - **Capsules open on click**: Clicking a link, `#tag`, `@mention`, or date capsule opens or searches it whether or not you're editing that line; `⌥`-click selects a link instead, and `⌥`-double-click renames it.
+  - **Capsules open on click**: Clicking a link, `#tag`, `@mention`, or date capsule opens or searches it whether or not you're editing that line; `⌥`-click selects a link instead, and `⌥`-double-click opens its edit panel.
 
 ### Fixed
 

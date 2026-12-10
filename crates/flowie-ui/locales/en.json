@@ -907,16 +907,48 @@
     "outline": "Outline"
   },
   "capsule": {
-    "open": "Open",
-    "search": "Search",
-    "edit_alias": "Edit Display Name…",
-    "alias_placeholder": "Display name",
-    "reset_title": "Reset to target title",
-    "copy": "Copy Capsule",
-    "copy_plain": "Copy Plain Text",
-    "unlink": "Unlink",
-    "delete": "Delete",
-    "copied": "Copied"
+    "copied": "Copied",
+    "reset_title": "Use page title",
+    "hint": "↩ Apply · Esc Cancel",
+    "field": {
+      "label": "Text",
+      "url": "URL",
+      "tag": "Name",
+      "date": "Date",
+      "code": "Code",
+      "caption": "Caption",
+      "title": "Page"
+    },
+    "action": {
+      "copy_url": "Copy URL",
+      "copy_link": "Copy link",
+      "copy_code": "Copy with backticks",
+      "copy_text": "Copy text",
+      "unlink": "Unlink",
+      "unwrap": "Remove code style",
+      "today": "Today",
+      "replace_image": "Replace…",
+      "copy_image": "Copy image",
+      "save_image": "Save as…",
+      "more": "More…"
+    },
+    "error": {
+      "url": "Enter a web address, e.g. example.com",
+      "tag": "Use letters, digits, - _ or / only, no spaces",
+      "date": "Enter a real date as YYYY-MM-DD",
+      "backtick": "Inline code can't contain a backtick"
+    },
+    "tag_uses": {
+      "one": "Only used here",
+      "other": "Renames all {count} uses in the outline"
+    },
+    "tag_renamed": {
+      "one": "Renamed in {count} bullet",
+      "other": "Renamed in {count} bullets"
+    },
+    "code_empty": "Leave empty to keep only the text",
+    "target_deleted": "The linked page was deleted",
+    "image_file": "Image"
   },
   "templates": {
     "title": "Templates",

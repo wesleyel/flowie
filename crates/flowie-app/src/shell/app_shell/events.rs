@@ -195,6 +195,9 @@ impl AppShell {
                 self.pending_ops.push(PendingWindowOp::ShowImagePreview { key: key.clone(), node });
                 cx.notify();
             }
+            PageEvent::SaveFile { file_name, mime, bytes } => {
+                self.spawn_save_export(file_name.clone(), mime, bytes.clone(), Vec::new(), cx);
+            }
             PageEvent::Dispatch(target) => {
                 self.pending_ops.push(PendingWindowOp::Dispatch(target.clone()));
                 cx.notify();

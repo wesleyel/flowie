@@ -158,12 +158,31 @@ pub enum PageEvent {
     Navigate(PageRoute),
     GoBack,
     GoForward,
-    FocusRestoreAndOpen { parent: NodeId, focus_node: NodeId },
+    FocusRestoreAndOpen {
+        parent: NodeId,
+        focus_node: NodeId,
+    },
     OpenPalette(PaletteRequest),
     OpenOverlay(OverlayRequest),
-    OpenContextMenu { anchor: gpui::Point<Pixels>, root: NodeId, ids: Vec<NodeId> },
-    OpenFormatMenu { anchor: gpui::Point<Pixels>, node: NodeId, sel: std::ops::Range<usize> },
-    ShowImagePreview { key: String },
+    OpenContextMenu {
+        anchor: gpui::Point<Pixels>,
+        root: NodeId,
+        ids: Vec<NodeId>,
+    },
+    OpenFormatMenu {
+        anchor: gpui::Point<Pixels>,
+        node: NodeId,
+        sel: std::ops::Range<usize>,
+    },
+    ShowImagePreview {
+        key: String,
+    },
+    /// Save `bytes` as a file the user picks (a download on the web).
+    SaveFile {
+        file_name: String,
+        mime: &'static str,
+        bytes: Vec<u8>,
+    },
     Dispatch(BindingTarget),
     Toast(String),
     ResetWorkspace,

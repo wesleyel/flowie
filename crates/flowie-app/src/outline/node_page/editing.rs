@@ -245,8 +245,7 @@ impl NodePage {
         };
         self.model.block = None;
         self.close_inline();
-        self.capsule_menu = None;
-        self.alias_editor = None;
+        self.capsule_panel = None;
         self.popover.close();
         let len = {
             let s = self.session.read(cx);
@@ -812,9 +811,9 @@ impl NodePage {
     }
 
     pub fn link_or_edit_capsule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(cap) = self.selected_capsule(cx).filter(|c| c.is_link()) {
+        if let Some(cap) = self.selected_capsule(cx) {
             let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
-            self.open_alias_editor(cap, fallback, window, cx);
+            self.open_capsule_panel(cap, fallback, window, cx);
             return;
         }
         self.insert_markdown_link(cx);

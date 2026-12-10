@@ -525,8 +525,7 @@ impl NodePage {
         self.set_edit_only(None, cx);
         self.model.block = None;
         self.close_inline();
-        self.capsule_menu = None;
-        self.alias_editor = None;
+        self.capsule_panel = None;
         self.anims.clear();
         self.session.update(cx, |s, _| {
             s.see_around(id);

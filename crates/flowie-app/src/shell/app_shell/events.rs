@@ -5,16 +5,16 @@ use gpui::Context;
 
 use super::command_host::to_shell_route;
 use super::{AppShell, PendingWindowOp};
-use crate::commands::keymap::KeymapEngine;
-use crate::commands::{SettingsTabId, ShellRoute};
-use crate::config::{CloseAction, ConfigEvent};
-use crate::i18n::{self, t};
-use crate::pages::{PageEvent, PageRoute};
-use crate::platform;
-use crate::services::file_service::{FileEvent, PreparedPackage, StorageHealth};
-use crate::services::session::SessionEvent;
 use crate::shell::overlay_stack::OverlayAction;
-use crate::ui::theme::ThemeRegistry;
+use flowie_commands::keymap::KeymapEngine;
+use flowie_commands::{SettingsTabId, ShellRoute};
+use flowie_outline::{PageEvent, PageRoute};
+use flowie_services::file_service::{FileEvent, PreparedPackage, StorageHealth};
+use flowie_services::session::SessionEvent;
+use flowie_ui::config::{CloseAction, ConfigEvent};
+use flowie_ui::i18n::{self, t};
+use flowie_ui::platform;
+use flowie_ui::ui::theme::ThemeRegistry;
 
 impl AppShell {
     pub(super) fn handle_config_event(&mut self, ev: &ConfigEvent, cx: &mut Context<Self>) {
@@ -176,8 +176,8 @@ impl AppShell {
                 cx.notify();
             }
             PageEvent::ShowImagePreview { key } => {
-                let explicit = cx.try_global::<crate::pages::node_page::images::PreviewTargetNode>().and_then(|g| g.0);
-                cx.set_global(crate::pages::node_page::images::PreviewTargetNode(None));
+                let explicit = cx.try_global::<flowie_outline::node_page::images::PreviewTargetNode>().and_then(|g| g.0);
+                cx.set_global(flowie_outline::node_page::images::PreviewTargetNode(None));
                 let sess = self.page_host.read(cx).active_session(cx);
                 let np = self.page_host.read(cx).active_node_page(cx).unwrap_or_else(|| self.page_host.read(cx).node_page.clone());
                 let node = {

@@ -4,19 +4,19 @@ use flowie_core::{markup, Caret, Item, NodeId, ROOT};
 use gpui::{prelude::*, ClipboardItem, Context, Window};
 
 use super::{AppShell, PendingWindowOp};
-use crate::commands::keymap;
-use crate::commands::{CommandHost, ExportKind, OverlayRequest, ShellRoute};
-use crate::i18n::t;
-use crate::overlays::context_menu::ContextMenuEvent;
-use crate::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
-use crate::pages::node_page::structure::MoveTarget;
-use crate::platform;
-use crate::services::session::SessionEvent;
+use flowie_commands::keymap;
+use flowie_commands::{CommandHost, ExportKind, OverlayRequest, ShellRoute};
+use flowie_outline::node_page::structure::MoveTarget;
+use flowie_overlays::context_menu::ContextMenuEvent;
+use flowie_overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
+use flowie_services::session::SessionEvent;
+use flowie_ui::i18n::t;
+use flowie_ui::platform;
 
 impl AppShell {
     pub(super) fn apply_palette_choice(&mut self, mode: PaletteMode, choice: PaletteChoice, window: &mut Window, cx: &mut Context<Self>) {
         if let PaletteChoice::Command(target) = choice {
-            if let Err(err) = crate::commands::CommandDispatcher::dispatch(&target, self, window, cx) {
+            if let Err(err) = flowie_commands::CommandDispatcher::dispatch(&target, self, window, cx) {
                 self.show_toast(err, cx);
             }
             self.sync_window_title_and_menus(window, cx);
@@ -198,7 +198,7 @@ impl AppShell {
             }
             ContextMenuEvent::Duplicate(ids) => {
                 let count = sess.update(cx, |s, cx| {
-                    let copies = crate::pages::node_page::structure::duplicate_in(&mut s.ws.tree, &ids);
+                    let copies = flowie_outline::node_page::structure::duplicate_in(&mut s.ws.tree, &ids);
                     let last = copies.last().copied();
                     s.commit_structure(None, last.map(|node| Caret::text(node, 0)), None, false, true, cx);
                     copies.len()
@@ -256,10 +256,10 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::command_schema::BindingTarget;
-    use crate::commands::builtin::register_builtins;
-    use crate::commands::{install_commands, CommandDispatcher, CommandRegistry};
-    use crate::config::AppConfig;
+    use flowie_commands::builtin::register_builtins;
+    use flowie_commands::{install_commands, CommandDispatcher, CommandRegistry};
+    use flowie_ui::command_schema::BindingTarget;
+    use flowie_ui::config::AppConfig;
 
     #[gpui::test]
     fn command_palette_executes_command_through_dispatcher_and_closes_modal(cx: &mut TestAppContext) {
@@ -274,7 +274,7 @@ mod tests {
         let _p = tree.create_at(ROOT, 0, "Hello");
         let (tx, rx) = futures::channel::mpsc::unbounded();
         let mut cfg = AppConfig::default();
-        cfg.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+        cfg.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
 
         let (shell, vcx) = cx.add_window_view(|window, cx| {
             let mut s = AppShell::new(
@@ -322,13 +322,13 @@ mod tests {
 
     #[gpui::test]
     fn enter_and_escape_keystrokes_in_palette_jump_search_and_settings_never_leak_to_outline(cx: &mut TestAppContext) {
-        use crate::commands::keymap::KeymapEngine;
-        use crate::commands::SettingsTabId;
-        use crate::pages::node_page::Target;
-        use crate::pages::PageRoute;
+        use flowie_commands::keymap::KeymapEngine;
+        use flowie_commands::SettingsTabId;
+        use flowie_outline::node_page::Target;
+        use flowie_outline::PageRoute;
 
         let mut cfg = AppConfig::default();
-        cfg.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+        cfg.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
         let host_plat = platform::create_host();
         cx.update(|cx| {
             platform::install_platform(host_plat.clone(), cx);
@@ -457,12 +457,12 @@ mod tests {
 
     #[gpui::test]
     fn context_menu_set_kind_preserves_multi_selection_code_links_disabled_and_mcp_syncs_links(cx: &mut TestAppContext) {
-        use crate::pages::node_page::{BlockSel, Target};
         use flowie_core::BlockKind;
+        use flowie_outline::node_page::{BlockSel, Target};
 
         let mut cfg = AppConfig::default();
-        cfg.agent = crate::config::AgentMode::ReadWrite;
-        cfg.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+        cfg.agent = flowie_ui::config::AgentMode::ReadWrite;
+        cfg.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
         let host_plat = platform::create_host();
         cx.update(|cx| {
             platform::install_platform(host_plat.clone(), cx);
@@ -517,13 +517,13 @@ mod tests {
         // 2. format.link and format.link_to_bullet are disabled on Code Target::Text, enabled on Code Target::Note.
         np.update_in(vcx, |p, window, cx| p.start_edit(Target::Text(code), 0, window, cx));
         shell.read_with(vcx, |s, cx| {
-            let reg = crate::commands::commands(cx);
+            let reg = flowie_commands::commands(cx);
             assert!(!reg.evaluate(&BindingTarget::simple("format.link"), s, cx).enabled);
             assert!(!reg.evaluate(&BindingTarget::simple("format.link_to_bullet"), s, cx).enabled);
         });
         np.update_in(vcx, |p, window, cx| p.start_edit(Target::Note(code), 0, window, cx));
         shell.read_with(vcx, |s, cx| {
-            let reg = crate::commands::commands(cx);
+            let reg = flowie_commands::commands(cx);
             assert!(reg.evaluate(&BindingTarget::simple("format.link"), s, cx).enabled);
             assert!(reg.evaluate(&BindingTarget::simple("format.link_to_bullet"), s, cx).enabled);
         });

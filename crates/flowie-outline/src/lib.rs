@@ -6,6 +6,8 @@
 pub mod history;
 pub mod node_page;
 pub mod search_work;
+pub mod trash;
+pub mod whats_new;
 
 use std::any::Any;
 use std::rc::Rc;

@@ -1,0 +1,38 @@
+[package]
+name = "flowie-overlays"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Floating overlays and modals: the command palette, Quick Capture, context and format menus,
+# calendar, templates, image preview and the update and close dialogs. Built on flowie-outline,
+# flowie-commands, flowie-services and flowie-ui; it knows nothing of the shell, Settings or share.
+[lib]
+doctest = false
+
+[dependencies]
+gpui.workspace = true
+flowie-ui = { path = "../flowie-ui" }
+flowie-services = { path = "../flowie-services" }
+flowie-commands = { path = "../flowie-commands" }
+flowie-outline = { path = "../flowie-outline" }
+flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
+flowie-doc = { path = "../flowie-doc", default-features = false }
+flowie-editor.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
+flowie-doc = { path = "../flowie-doc", default-features = false, features = ["native"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
+
+# `#[gpui::test]` / `TestAppContext` for overlay tests (no window server needed).
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

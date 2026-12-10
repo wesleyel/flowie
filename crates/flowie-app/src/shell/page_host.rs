@@ -5,22 +5,22 @@ use std::collections::HashMap;
 use flowie_core::{NodeId, Tree, ROOT};
 use gpui::{div, prelude::*, App, Context, Entity, EventEmitter, MouseButton, MouseMoveEvent, MouseUpEvent, Render, Subscription, Window};
 
-use crate::command_schema::{CommandArgs, CommandId};
-use crate::commands::CommandState;
-use crate::config::{ConfigEvent, ConfigStore};
-use crate::pages::node_page::navigation::PageScroll;
-use crate::pages::node_page::NodePage;
-use crate::pages::settings::SettingsPage;
-use crate::pages::trash::TrashPage;
-use crate::pages::whats_new::WhatsNewPage;
-use crate::pages::{Page, PageEvent, PageKeyContext, PageRoute, PageSlot, PageViewState};
-use crate::services::file_service::FileService;
-use crate::services::session::{DocumentSession, SessionEvent};
-use crate::services::updater::UpdateService;
 use crate::shell::outline_sidebar::OutlineSidebar;
-use crate::ui::theme::{set_active_theme, ActiveTheme, Theme, ThemeRegistry};
+use flowie_commands::CommandState;
+use flowie_outline::node_page::navigation::PageScroll;
+use flowie_outline::node_page::NodePage;
+use flowie_outline::trash::TrashPage;
+use flowie_outline::whats_new::WhatsNewPage;
+use flowie_outline::{Page, PageEvent, PageKeyContext, PageRoute, PageSlot, PageViewState};
+use flowie_services::file_service::FileService;
+use flowie_services::session::{DocumentSession, SessionEvent};
+use flowie_services::updater::UpdateService;
+use flowie_settings::SettingsPage;
+use flowie_ui::command_schema::{CommandArgs, CommandId};
+use flowie_ui::config::{ConfigEvent, ConfigStore};
+use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, Theme, ThemeRegistry};
 
-pub use flowie_outline::history::{HistoryEntry, PageHistory};
+use flowie_outline::history::{HistoryEntry, PageHistory};
 
 /// Resolve a `NodeId` target inside `tree`, falling back to its nearest live ancestor or `ROOT`
 /// when the original node was deleted/trashed.
@@ -626,7 +626,7 @@ mod tests {
 
         let (n1, n2, n10) = (NodeId::random(), NodeId::random(), NodeId::random());
         let (_, anchor) = PageScroll::decode(&format!("{n1}:{n10}:12")).unwrap();
-        let edit = crate::pages::SavedEdit { target: flowie_editor::Target::Note(n10), selection: 4..9, reversed: true };
+        let edit = flowie_outline::SavedEdit { target: flowie_editor::Target::Note(n10), selection: 4..9, reversed: true };
         h.push(
             PageRoute::Node(n1),
             PageViewState { scroll_y: 120.0, anchor: Some(anchor.clone()), edit: Some(edit.clone()), ..Default::default() },
@@ -634,16 +634,16 @@ mod tests {
         h.push(PageRoute::Node(n2), PageViewState { scroll_y: 45.0, ..Default::default() });
         h.push(PageRoute::Trash, PageViewState { scroll_y: 80.0, ..Default::default() });
         h.push(
-            PageRoute::Settings(crate::commands::SettingsTabId::Appearance),
-            PageViewState { scroll_y: 20.0, settings_tab: Some(crate::commands::SettingsTabId::Appearance), ..Default::default() },
+            PageRoute::Settings(flowie_commands::SettingsTabId::Appearance),
+            PageViewState { scroll_y: 20.0, settings_tab: Some(flowie_commands::SettingsTabId::Appearance), ..Default::default() },
         );
 
         let cur_route = PageRoute::WhatsNew;
         let cur_state = PageViewState { scroll_y: 10.0, ..Default::default() };
 
         let e1 = h.go_back(cur_route, cur_state).unwrap();
-        assert_eq!(e1.route, PageRoute::Settings(crate::commands::SettingsTabId::Appearance));
-        assert_eq!(e1.view_state.settings_tab, Some(crate::commands::SettingsTabId::Appearance));
+        assert_eq!(e1.route, PageRoute::Settings(flowie_commands::SettingsTabId::Appearance));
+        assert_eq!(e1.view_state.settings_tab, Some(flowie_commands::SettingsTabId::Appearance));
 
         let e2 = h.go_back(e1.route, e1.view_state).unwrap();
         assert_eq!(e2.route, PageRoute::Trash);
@@ -663,7 +663,7 @@ mod tests {
         let f2 = h.go_forward(f1.route, f1.view_state).unwrap();
         assert_eq!(f2.route, PageRoute::Trash);
         let f3 = h.go_forward(f2.route, f2.view_state).unwrap();
-        assert_eq!(f3.route, PageRoute::Settings(crate::commands::SettingsTabId::Appearance));
+        assert_eq!(f3.route, PageRoute::Settings(flowie_commands::SettingsTabId::Appearance));
         let f4 = h.go_forward(f3.route, f3.view_state).unwrap();
         assert_eq!(f4.route, PageRoute::WhatsNew);
         assert!(!h.can_forward());
@@ -682,9 +682,9 @@ mod tests {
 
     #[gpui::test]
     fn outline_sidebar_scopes_to_node_route_and_preserves_local_expansion(cx: &mut gpui::TestAppContext) {
-        use crate::config::AppConfig;
-        use crate::platform;
         use flowie_doc::Workspace;
+        use flowie_ui::config::AppConfig;
+        use flowie_ui::platform;
 
         cx.update(|cx| {
             platform::install_platform(platform::create_host(), cx);
@@ -725,7 +725,7 @@ mod tests {
         });
 
         // Navigating to auxiliary pages leaves node route (no double sidebar) and keeps expansion intact.
-        for aux in [PageRoute::Settings(crate::commands::SettingsTabId::General), PageRoute::Trash, PageRoute::WhatsNew] {
+        for aux in [PageRoute::Settings(flowie_commands::SettingsTabId::General), PageRoute::Trash, PageRoute::WhatsNew] {
             host.update(vcx, |h, cx| h.navigate(aux, None, cx));
             vcx.run_until_parked();
             host.read_with(vcx, |h, cx| {

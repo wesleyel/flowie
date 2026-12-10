@@ -21,29 +21,29 @@ use gpui::{
     prelude::*, AnyWindowHandle, App, Context, Entity, KeyContext, MouseButton, NavigationDirection, Render, Subscription, Task, Window,
 };
 
-use crate::command_schema::BindingTarget;
-use crate::commands::keymap::NativeMenuSignature;
-use crate::commands::{OverlayRequest, PaletteRequest, ShellRoute};
-use crate::components::{Banner, Button, Toast};
-use crate::config::{ConfigEvent, ConfigStore};
-use crate::i18n::t;
-use crate::overlays::context_menu::ContextMenuEvent;
-use crate::overlays::palette::{PaletteChoice, PaletteMode};
-use crate::overlays::quick_capture::{QuickCaptureDraft, SharedCaptureDraft};
-use crate::pages::node_page::navigation::PageScroll;
-use crate::pages::whats_new::{self, OnLaunch};
-use crate::pages::{PageEvent, PageRoute};
-use crate::platform::{self, WindowFrameStyle};
-use crate::services::file_service::{FileEvent, FileService, PreparedPackage};
-use crate::services::session::{DocumentSession, SessionEvent};
-use crate::services::updater::{UpdateEvent, UpdateRelease, UpdateService, UpdateState};
 use crate::shell::menu_bar::{render_menu_bar, MenuBarState};
 use crate::shell::overlay_stack::{OverlayAction, OverlayStack};
 use crate::shell::page_host::PageHost;
 use crate::shell::window::{Place, WindowState};
-use crate::tutorial::insert_tutorial;
-use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{set_active_theme, ThemeRegistry};
+use flowie_commands::keymap::NativeMenuSignature;
+use flowie_commands::tutorial::insert_tutorial;
+use flowie_commands::{OverlayRequest, PaletteRequest, ShellRoute};
+use flowie_outline::node_page::navigation::PageScroll;
+use flowie_outline::whats_new::{self, OnLaunch};
+use flowie_outline::{PageEvent, PageRoute};
+use flowie_overlays::context_menu::ContextMenuEvent;
+use flowie_overlays::palette::{PaletteChoice, PaletteMode};
+use flowie_overlays::quick_capture::{QuickCaptureDraft, SharedCaptureDraft};
+use flowie_services::file_service::{FileEvent, FileService, PreparedPackage};
+use flowie_services::session::{DocumentSession, SessionEvent};
+use flowie_services::updater::{UpdateEvent, UpdateRelease, UpdateService, UpdateState};
+use flowie_ui::command_schema::BindingTarget;
+use flowie_ui::components::{Banner, Button, Toast};
+use flowie_ui::config::{ConfigEvent, ConfigStore};
+use flowie_ui::i18n::t;
+use flowie_ui::platform::{self, WindowFrameStyle};
+use flowie_ui::ui::styled::{h_flex, v_flex};
+use flowie_ui::ui::theme::{set_active_theme, ThemeRegistry};
 
 enum PendingWindowOp {
     Navigate(ShellRoute),
@@ -135,7 +135,7 @@ impl AppShell {
         db_path: Option<PathBuf>,
         meta: Vec<(String, String)>,
         config_path: PathBuf,
-        initial_config: crate::config::AppConfig,
+        initial_config: flowie_ui::config::AppConfig,
         load_error: Option<String>,
         save_status_tx: Option<UnboundedSender<Option<String>>>,
         save_status_rx: futures::channel::mpsc::UnboundedReceiver<Option<String>>,
@@ -443,7 +443,7 @@ impl Render for AppShell {
 
         // Note: let `debug_api` mark frame painted for live screenshot synchronization.
         #[cfg(feature = "debug-api")]
-        crate::ui::probe::drew();
+        flowie_ui::ui::probe::drew();
         plat.wrap_window_frame(content, frame_style, window)
     }
 }

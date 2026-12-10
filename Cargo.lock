@@ -1821,7 +1821,6 @@ name = "flowie-app"
 version = "1.2.2"
 dependencies = [
  "anyhow",
- "chrono",
  "flowie-agent",
  "flowie-bench-support",
  "flowie-cloudkit",
@@ -1830,7 +1829,10 @@ dependencies = [
  "flowie-doc",
  "flowie-editor",
  "flowie-outline",
+ "flowie-overlays",
  "flowie-services",
+ "flowie-settings",
+ "flowie-share",
  "flowie-sync",
  "flowie-ui",
  "futures",
@@ -1841,13 +1843,10 @@ dependencies = [
  "image",
  "interprocess",
  "js-sys",
- "libc",
  "mathglyph",
- "scrollmap",
  "serde",
  "serde_json",
  "sqlite-wasm-rs",
- "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -1968,6 +1967,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowie-overlays"
+version = "1.2.2"
+dependencies = [
+ "chrono",
+ "flowie-commands",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-editor",
+ "flowie-outline",
+ "flowie-services",
+ "flowie-ui",
+ "gpui-pre",
+]
+
+[[package]]
 name = "flowie-server"
 version = "1.2.2"
 dependencies = [
@@ -2009,6 +2023,31 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "flowie-settings"
+version = "1.2.2"
+dependencies = [
+ "flowie-agent",
+ "flowie-commands",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-outline",
+ "flowie-services",
+ "flowie-ui",
+ "gpui-pre",
+]
+
+[[package]]
+name = "flowie-share"
+version = "1.2.2"
+dependencies = [
+ "flowie-core",
+ "flowie-outline",
+ "flowie-services",
+ "flowie-ui",
+ "gpui-pre",
 ]
 
 [[package]]

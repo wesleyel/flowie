@@ -3,19 +3,19 @@
 use flowie_core::{BlockKind, NodeId};
 use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, Pixels, Point, Subscription, Window};
 
-use crate::command_schema::BindingTarget;
-use crate::overlays::calendar::{CalendarEvent, CalendarOverlay};
-use crate::overlays::close_dialog::{CloseDialog, CloseDialogEvent};
-use crate::overlays::context_menu::{BulletContextMenu, ContextMenuEvent};
-use crate::overlays::format_menu::{FormatMenu, FormatMenuEvent};
-use crate::overlays::image_preview::{ImagePreviewEvent, ImagePreviewModal};
-use crate::overlays::palette::{PaletteChoice, PaletteEvent, PaletteModal, PaletteMode};
-use crate::overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel};
-use crate::overlays::templates::{TemplatesEvent, TemplatesModal};
-use crate::overlays::update_dialog::{UpdateDialog, UpdateDialogEvent};
-use crate::services::updater::UpdateRelease;
-use crate::share::export::{PackageExportEvent, PackageExportModal};
-use crate::share::import::{PackageImportEvent, PackageImportModal};
+use flowie_overlays::calendar::{CalendarEvent, CalendarOverlay};
+use flowie_overlays::close_dialog::{CloseDialog, CloseDialogEvent};
+use flowie_overlays::context_menu::{BulletContextMenu, ContextMenuEvent};
+use flowie_overlays::format_menu::{FormatMenu, FormatMenuEvent};
+use flowie_overlays::image_preview::{ImagePreviewEvent, ImagePreviewModal};
+use flowie_overlays::palette::{PaletteChoice, PaletteEvent, PaletteModal, PaletteMode};
+use flowie_overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel};
+use flowie_overlays::templates::{TemplatesEvent, TemplatesModal};
+use flowie_overlays::update_dialog::{UpdateDialog, UpdateDialogEvent};
+use flowie_services::updater::UpdateRelease;
+use flowie_share::export::{PackageExportEvent, PackageExportModal};
+use flowie_share::import::{PackageImportEvent, PackageImportModal};
+use flowie_ui::command_schema::BindingTarget;
 
 #[derive(Clone, Debug)]
 pub enum OverlayAction {

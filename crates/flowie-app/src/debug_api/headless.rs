@@ -18,19 +18,19 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agent::{self, Listener};
-use crate::command_schema::BindingTarget;
-use crate::commands::keymap::KeymapEngine;
-use crate::commands::{builtin::register_builtins, install_commands, CommandDispatcher, CommandRegistry, SettingsTabId};
-use crate::config::{AppConfig, ThemeMode};
-use crate::pages::PageRoute;
-use crate::platform;
-use crate::services::file_service::FileService;
 use crate::shell::agent_tools::image_read;
 use crate::shell::app_shell::AppShell;
-use crate::ui::styled::{h_flex, v_flex};
-use crate::ui::theme::{ActiveTheme, ThemeRegistry};
 use crate::Assets;
+use flowie_agent::{self as agent, Listener};
+use flowie_commands::keymap::KeymapEngine;
+use flowie_commands::{builtin::register_builtins, install_commands, CommandDispatcher, CommandRegistry, SettingsTabId};
+use flowie_outline::PageRoute;
+use flowie_services::file_service::FileService;
+use flowie_ui::command_schema::BindingTarget;
+use flowie_ui::config::{AppConfig, ThemeMode};
+use flowie_ui::platform;
+use flowie_ui::ui::styled::{h_flex, v_flex};
+use flowie_ui::ui::theme::{ActiveTheme, ThemeRegistry};
 
 /// True when running an automated screenshot session (`FLOWIE_SHOT_SOCKET` or `--headless`).
 pub fn is_shot_session() -> bool {
@@ -502,7 +502,7 @@ pub fn capture_headless_scene(ws: Workspace, db_path: Option<PathBuf>, req: &Sho
     let host_platform = platform::create_host();
     let config_path = host_platform.config_path(db_path.as_deref());
     let mut config = FileService::load_config_sync(&config_path);
-    config.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+    config.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
 
     let (def_w, def_h) = parse_window_size();
     let win_w = req.width.unwrap_or(def_w).max(420.0);
@@ -579,7 +579,7 @@ pub fn run_ui_benchmark(nodes: usize, frames: usize) -> Result<BenchReport, Stri
 
     let host_platform = platform::create_host();
     let mut config = AppConfig::default();
-    config.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+    config.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
 
     let mut hcx = HeadlessAppContext::with_platform(headless_text_system(), Arc::new(Assets), gpui_platform::current_headless_renderer);
     let cfg_for_init = config.clone();
@@ -818,11 +818,11 @@ pub fn cmd_shot(args: &[String], db_path: &Path) -> Result<(), String> {
 
     if req.live == Some(true) {
         use interprocess::local_socket::prelude::*;
-        let name = crate::agent::ipc::socket_name(db_path)?;
+        let name = flowie_agent::ipc::socket_name(db_path)?;
         let stream =
             LocalSocketStream::connect(name).map_err(|e| format!("live Flowie window not found on `{}`: {e}", db_path.display()))?;
         let payload = serde_json::to_value(&req).map_err(|e| e.to_string())?;
-        let text = crate::agent::ipc::call(&stream, "flowie_debug_shot", payload)?;
+        let text = flowie_agent::ipc::call(&stream, "flowie_debug_shot", payload)?;
         println!("{text}");
         return Ok(());
     }
@@ -1099,7 +1099,7 @@ mod tests {
         scale: f32,
         with_renderer: bool,
     ) -> (HeadlessAppContext, HeadlessWindowState) {
-        config.seen_version = Some(crate::pages::whats_new::running_version().to_string());
+        config.seen_version = Some(flowie_outline::whats_new::running_version().to_string());
         let host_platform = platform::create_host();
         let mut hcx = if with_renderer {
             HeadlessAppContext::with_platform(headless_text_system(), Arc::new(Assets), || {

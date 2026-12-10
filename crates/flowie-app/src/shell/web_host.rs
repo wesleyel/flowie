@@ -14,17 +14,17 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
-use crate::commands::keymap::KeymapEngine;
-use crate::commands::{builtin::register_builtins, install_commands, CommandHost, CommandRegistry, ShellRoute};
-use crate::i18n::{self, t};
-use crate::pages::node_page::Target;
-use crate::platform::web::{self, images, opfs};
-use crate::platform::{self};
-use crate::services::file_service::FileService;
-use crate::share;
 use crate::shell::app_shell::AppShell;
-use crate::{components, Assets};
+use crate::Assets;
+use flowie_commands::keymap::KeymapEngine;
+use flowie_commands::{builtin::register_builtins, install_commands, CommandHost, CommandRegistry, ShellRoute};
+use flowie_outline::node_page::Target;
+use flowie_services::file_service::FileService;
+use flowie_ui::components;
+use flowie_ui::i18n::{self, t};
 use flowie_ui::image::is_image_path;
+use flowie_ui::platform::web::{self, images, opfs};
+use flowie_ui::platform::{self};
 
 fn extract_font_buffers(array: &js_sys::Array) -> Vec<Cow<'static, [u8]>> {
     let mut fonts = Vec::with_capacity(array.length() as usize);
@@ -96,7 +96,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                     s.page_host.update(cx, |ph, cx| {
                         ph.node_page.update(cx, |np, cx| np.insert_images(bytes, None, None, cx));
                     });
-                } else if items.len() == 1 && share::is_package(Path::new(&items[0].0)) {
+                } else if items.len() == 1 && flowie_share::is_package(Path::new(&items[0].0)) {
                     let (name, bytes) = items.into_iter().next().unwrap();
                     s.open_package_bytes(name, bytes, cx);
                 } else {
@@ -144,7 +144,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
             let _ = shell_hash.update(&mut cx_hash, |s, cx| {
                 s.overlays.update(cx, |ov, cx| ov.clear(None, cx));
                 s.page_host.update(cx, |ph, cx| {
-                    ph.navigate(crate::pages::PageRoute::Node(id), None, cx);
+                    ph.navigate(flowie_outline::PageRoute::Node(id), None, cx);
                 });
                 s.sync_cached_page_state(cx);
                 cx.notify();
@@ -291,7 +291,7 @@ pub fn flush_flowie_db() {
 
 #[wasm_bindgen]
 pub fn start_flowie(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
-    crate::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
+    flowie_ui::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
     let initial_fonts = extract_font_buffers(&boot_fonts);
     drop(boot_fonts);
     gpui_platform::web_init();

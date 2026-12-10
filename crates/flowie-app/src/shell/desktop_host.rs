@@ -13,24 +13,25 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
 };
 
-use crate::command_schema::DispatchTarget;
-use crate::commands::keymap::KeymapEngine;
-use crate::commands::{builtin::register_builtins, install_commands, CommandRegistry};
-use crate::components;
-use crate::config::ConfigEvent;
 #[cfg(feature = "debug-api")]
 use crate::debug_api::shots;
-use crate::i18n::{self, t};
-use crate::overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel, PANEL_H, PANEL_W};
-use crate::platform::desktop::hotkey::{active_display_id, CaptureOrigin, GlobalHotkey, HotkeyEvent};
-use crate::platform::desktop::tray::{Tray, TrayEvent, TrayLabels};
-use crate::platform::{self, desktop, Os};
-use crate::services::file_service::FileService;
-use crate::share::{is_package, path_from_url};
 use crate::shell::agent_tools::start_agent;
 use crate::shell::app_shell::AppShell;
-use crate::ui::theme::ActiveTheme;
-use crate::{agent, Assets};
+use crate::Assets;
+use flowie_agent as agent;
+use flowie_commands::keymap::KeymapEngine;
+use flowie_commands::{builtin::register_builtins, install_commands, CommandRegistry};
+use flowie_overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel, PANEL_H, PANEL_W};
+use flowie_services::file_service::FileService;
+use flowie_share::{is_package, path_from_url};
+use flowie_ui::command_schema::DispatchTarget;
+use flowie_ui::components;
+use flowie_ui::config::ConfigEvent;
+use flowie_ui::i18n::{self, t};
+use flowie_ui::platform::desktop::hotkey::{active_display_id, CaptureOrigin, GlobalHotkey, HotkeyEvent};
+use flowie_ui::platform::desktop::tray::{Tray, TrayEvent, TrayLabels};
+use flowie_ui::platform::{self, desktop, Os};
+use flowie_ui::ui::theme::ActiveTheme;
 
 /// The outline database: `FLOWIE_DB`, or `flowie.sqlite` in the platform's data folder.
 pub fn data_path() -> PathBuf {
@@ -507,7 +508,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
 
 pub fn run_desktop() {
     let t0 = Instant::now();
-    crate::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
+    flowie_ui::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
     agent::mcp::configure(agent::mcp::HostConfig {
         default_db: Some(data_path()),
         #[cfg(feature = "debug-api")]
@@ -849,7 +850,7 @@ struct Opened {
     db_path: Option<PathBuf>,
     meta: Vec<(String, String)>,
     config_path: PathBuf,
-    config: crate::config::AppConfig,
+    config: flowie_ui::config::AppConfig,
     load_error: Option<String>,
 }
 
@@ -864,7 +865,7 @@ impl Opening {
 
     /// Wait for the outline. One that fails to open leaves an empty outline, and settings
     /// read from where they are kept without a database.
-    fn join(self, host: &Rc<dyn platform::PlatformHost>, config_path: PathBuf, config: crate::config::AppConfig) -> Opened {
+    fn join(self, host: &Rc<dyn platform::PlatformHost>, config_path: PathBuf, config: flowie_ui::config::AppConfig) -> Opened {
         let (path, opened) = match self {
             Opening::Ready(ws) => return Opened { ws, db_path: None, meta: Vec::new(), config_path, config, load_error: None },
             Opening::Reading(path, thread) => {

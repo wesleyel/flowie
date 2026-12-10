@@ -28,6 +28,7 @@ debug-api = [
     "flowie-ui/debug-api",
     "flowie-agent/debug-api",
     "flowie-outline/debug-api",
+    "flowie-share/debug-api",
     "gpui/test-support",
     "gpui_platform/test-support",
     "dep:image",
@@ -41,15 +42,15 @@ flowie-ui = { path = "../flowie-ui" }
 flowie-services = { path = "../flowie-services" }
 flowie-commands = { path = "../flowie-commands" }
 flowie-outline = { path = "../flowie-outline" }
+flowie-settings = { path = "../flowie-settings" }
+flowie-overlays = { path = "../flowie-overlays" }
+flowie-share = { path = "../flowie-share" }
 gpui_platform.workspace = true
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 flowie-doc = { path = "../flowie-doc", default-features = false }
 mathglyph = { workspace = true, features = ["gpui"] }
-scrollmap = { workspace = true, features = ["gpui"] }
 flowie-sync.workspace = true
 flowie-editor.workspace = true
-unicode-segmentation = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures = "0.3"
@@ -95,16 +96,12 @@ web-sys = { version = "0.3", features = [
     "History",
     "console",
 ] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "wasmbind"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

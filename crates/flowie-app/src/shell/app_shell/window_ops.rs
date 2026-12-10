@@ -3,23 +3,23 @@
 use gpui::{prelude::*, App, Context, MouseButton, NavigationDirection, Window};
 
 use super::{AppShell, PendingWindowOp};
-use crate::command_schema::DispatchTarget;
-use crate::commands::dispatcher::CommandDispatcher;
-use crate::commands::keymap::{self, KeymapEngine};
-use crate::commands::{commands, CommandHost, ShellRoute};
-use crate::config::{decide_close, CloseDecision};
-use crate::i18n::t;
-use crate::overlays::close_dialog::CloseDialog;
-use crate::overlays::context_menu::BulletContextMenu;
-use crate::overlays::format_menu::FormatMenu;
-use crate::overlays::image_preview::ImagePreviewModal;
-#[cfg(feature = "debug-api")]
-use crate::overlays::palette::PaletteModal;
-use crate::overlays::update_dialog::UpdateDialog;
-use crate::platform;
-use crate::share::export::PackageExportModal;
-use crate::share::import::PackageImportModal;
 use crate::shell::menu_bar::MenuBarAction;
+use flowie_commands::dispatcher::CommandDispatcher;
+use flowie_commands::keymap::{self, KeymapEngine};
+use flowie_commands::{commands, CommandHost, ShellRoute};
+use flowie_overlays::close_dialog::CloseDialog;
+use flowie_overlays::context_menu::BulletContextMenu;
+use flowie_overlays::format_menu::FormatMenu;
+use flowie_overlays::image_preview::ImagePreviewModal;
+#[cfg(feature = "debug-api")]
+use flowie_overlays::palette::PaletteModal;
+use flowie_overlays::update_dialog::UpdateDialog;
+use flowie_share::export::PackageExportModal;
+use flowie_share::import::PackageImportModal;
+use flowie_ui::command_schema::DispatchTarget;
+use flowie_ui::config::{decide_close, CloseDecision};
+use flowie_ui::i18n::t;
+use flowie_ui::platform;
 
 impl AppShell {
     pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -273,7 +273,7 @@ impl AppShell {
                         UpdateDialog::new(
                             self.updater.clone(),
                             release,
-                            crate::pages::whats_new::running_version(),
+                            flowie_outline::whats_new::running_version(),
                             self.config.clone(),
                             window,
                             cx,
@@ -313,8 +313,8 @@ impl AppShell {
             return;
         }
         let mouse_btn = match dir {
-            NavigationDirection::Back => crate::command_schema::MouseNavButton::MouseBack,
-            NavigationDirection::Forward => crate::command_schema::MouseNavButton::MouseForward,
+            NavigationDirection::Back => flowie_ui::command_schema::MouseNavButton::MouseBack,
+            NavigationDirection::Forward => flowie_ui::command_schema::MouseNavButton::MouseForward,
         };
         let snap = self.context_snapshot(window, cx);
         let cfg = self.config.read(cx).config().clone();

@@ -23,48 +23,47 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | `flowie-services` | The app's service layer (GPUI): `DocumentSession`, `FileService` and the sync runtime. Builds on `flowie-ui` and knows nothing of commands, pages or the shell. |
 | `flowie-commands` | Layer 4 (GPUI): command registry and dispatcher, `ACTIONS` metadata, keymap, macro runner, and the tutorial outline. Builds on `flowie-ui` and `flowie-services`; knows nothing of pages or the shell. |
 | `flowie-agent` | The agent interface: local IPC socket, `flowie mcp` stdio bridge and request runtime (desktop only). The host passes its default database and screenshot-session probe to `mcp::configure`. |
-| `flowie-outline` | Layer 5 (GPUI): the outline page `NodePage` (`node_page/`), the `Page` contract (`PageEvent`, `PageRoute`, shared row metrics) and page history. Builds on `flowie-commands`, `flowie-services` and `flowie-ui`; knows nothing of the shell, overlays or Settings. |
-| `flowie-lint` | Static source checks (i18n keys, module layering, store keys) that read files rather than run the app, so `cargo nextest run -p flowie-lint` skips building `flowie-app`. |
-| `flowie-app` | The GPUI app for desktop and browser (binary `flowie`, also `flowie mcp`), on top of the crates above. |
+| `flowie-outline` | Layer 3 (GPUI): the outline page `NodePage` (`node_page/`), the `Page` contract (`PageEvent`, `PageRoute`, shared row metrics), page history, and the pages built directly on it (`whats_new`, `trash`). Builds on `flowie-commands`, `flowie-services` and `flowie-ui`; knows nothing of the shell, overlays or Settings. |
+| `flowie-settings` | Layer 4 (GPUI): the Settings page (`SettingsPage`, one tab per area). |
+| `flowie-overlays` | Layer 4 (GPUI): floating overlays and modals: palette, Quick Capture, context and format menus, calendar, templates, image preview, update and close dialogs. |
+| `flowie-share` | Layer 4 (GPUI): `.flowie` share-package import and export dialogs. |
+| `flowie-lint` | Static checks (i18n keys, crate layering, store keys) that read files rather than run the app, so `cargo nextest run -p flowie-lint` skips building `flowie-app`. |
+| `flowie-app` | The binary: the app shell (`shell/`: `AppShell`, desktop and web hosts, page host, menu bar), the opt-in `debug_api`, and startup. Everything else comes from the crates above, named directly. |
 | `third_party/gpui-pre-*` | Patched GPUI backends (macOS without private APIs, for the App Store; web). Keep the patches when bumping `gpui-kit`; `scripts/ci/check-gpui-patches.sh --check` diffs them against their crates.io sources. |
 
-## `flowie-ui/src`, `flowie-services/src`, `flowie-commands/src`, `flowie-agent/src`, `flowie-outline/src` and `flowie-app/src`
+## Desktop crates
 
-`flowie-app` re-exports the lower crates at its root, so app code still writes `crate::ui::…`, `crate::services::…`, `crate::commands::…`, `crate::tutorial::…`, `crate::agent::…` and `crate::pages::node_page::…`.
+`flowie-app` names the crates below directly (`flowie_ui::ui::…`, `flowie_commands::…`, `flowie_outline::node_page::…`); it re-exports none of them.
 
-- `shell/`: app shell, desktop and web hosts, page navigation, overlays, menu bar.
-- `pages/`: Settings, Trash and What's New; the outline page (`node_page/`) and the `Page` contract come from `flowie-outline`.
+- `shell/` *(flowie-app)*: app shell, desktop and web hosts, page navigation, overlay stack, menu bar.
+- `node_page/`, `whats_new`, `trash` *(flowie-outline)*: the outline page, the `Page` contract, and the pages built on it.
+- `SettingsPage` *(flowie-settings)*; `palette`, `quick_capture`, … *(flowie-overlays)*; package dialogs *(flowie-share)*.
 - `services/` *(flowie-services)*: `DocumentSession` (transactions, undo), file IO, sync runtime.
-- `commands/` *(flowie-commands)*: command execution primitives (`CommandRegistry`), static user action metadata (`ActionId` / `ACTIONS`), and keymap, menu, `/` slash, and palette projections.
+- `commands/`, `tutorial` *(flowie-commands)*: command execution primitives (`CommandRegistry`), static user action metadata (`ActionId` / `ACTIONS`), and keymap, menu, `/` slash, and palette projections.
 - `agent/` *(flowie-agent)*: the MCP server (<https://flowie.org/guide/mcp/>); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
-- `overlays/`, `share/`: floating overlays and modals, `.flowie` import/export.
-- `debug_api/`: headless & live GPUI offscreen screenshot, keystroke simulation, and frame-pacing debug API (opt-in `debug-api` feature; omitted from default, Web, and release builds).
-- `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations. Themes, fonts and sizes are described in [UI Framework](ui-framework.md).
+- `debug_api/` *(flowie-app)*: headless & live GPUI offscreen screenshot, keystroke simulation, and frame-pacing debug API (opt-in `debug-api` feature; omitted from default, Web, and release builds).
+- `config/`, `platform/`, `components/`, `text/`, `ui/`, `i18n.rs`, `image.rs`, `command_schema.rs`, `build_info.rs` *(flowie-ui)*: settings, platform glue, UI building blocks, translations. Themes, fonts and sizes are described in [UI Framework](ui-framework.md).
 
 An edit goes through `DocumentSession` into `Workspace`, which records undo, queues the database write and marks sync state; the page then re-renders.
 
-### Module layering
+### Crate layering
 
-A module may import only modules in its own layer or below. Cargo enforces the `flowie-ui`, `flowie-services`, `flowie-commands`, `flowie-agent` and `flowie-outline` layers; inside `flowie-app`, the `layering.rs` test in `flowie-lint` fails when an import points up (`shell` importing `debug_api` under `debug-api` is the one exception).
+A crate may depend only on crates of a lower layer, and crates on one layer never depend on each other; the `crates_only_depend_downwards` test in `flowie-lint` reads the manifests and fails on any other edge. Editing a layer therefore never rebuilds the ones below it, and each layer's tests build without the ones above (`cargo nextest run -p flowie-outline` needs no shell). `shell` importing `debug_api` under `debug-api` stays inside `flowie-app`.
 
-| Layer | Modules | Crate |
+| Layer | Crates | What |
 |---|---|---|
-| 8 | `debug_api` (`debug-api` feature) | `flowie-app` |
-| 7 | `shell` | `flowie-app` |
-| 6 | `share` | `flowie-app` |
-| 5 | `node_page` (the outline page) | `flowie-outline` |
-| 5 | `pages` (Settings, Trash, What's New), `overlays` | `flowie-app` |
-| 4 | `commands`, `agent`, `tutorial` | `flowie-commands`, `flowie-agent` |
-| 3 | `services` | `flowie-services` |
-| 2 | `components`, `config` | `flowie-ui` |
-| 1 | `ui`, `text` | `flowie-ui` |
-| 0 | `i18n`, `platform`, `command_schema`, `image` | `flowie-ui` |
+| 5 | `flowie-app` | `shell`, `debug_api`, startup |
+| 4 | `flowie-settings`, `flowie-overlays`, `flowie-share` | Settings page, overlays and modals, share dialogs |
+| 3 | `flowie-outline` | `NodePage`, the `Page` contract, What's New, Trash |
+| 2 | `flowie-commands` | commands, keymap, tutorial |
+| 1 | `flowie-services`, `flowie-agent` | `DocumentSession`, file and sync services; agent IPC and MCP |
+| 0 | `flowie-ui` | `i18n`, `platform`, `command_schema`, `image`, `ui`, `text`, `components`, `config`, `build_info` |
 
 A low layer that must call up takes a callback or plain data rather than importing the higher type.
 
 ### Platform seams
 
-Per-target code sits behind one `#[cfg]` at module level: the parent declares `#[path = "native.rs"]` and `#[path = "web.rs"]` (or `unix.rs`/`windows.rs`) versions of the same module, with the same signatures in both, as in `file_service/`, `session_images/`, `shell/window/`, `pages/settings/agent/`, `agent/ipc/` and `services/sync/`. Extend both files together so a change for one target can't silently skip the other.
+Per-target code sits behind one `#[cfg]` at module level: the parent declares `#[path = "native.rs"]` and `#[path = "web.rs"]` (or `unix.rs`/`windows.rs`) versions of the same module, with the same signatures in both, as in `file_service/`, `session_images/`, `shell/window/`, `flowie-settings/src/agent/`, `flowie-agent/src/ipc/` and `services/sync/`. Extend both files together so a change for one target can't silently skip the other.
 
 ## Other directories
 

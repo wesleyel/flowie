@@ -103,7 +103,7 @@ Problems (an unknown token, a bad color, a missing `extends` target) skip that e
 
 ## Settings pages
 
-The Settings page (`flowie-app/src/pages/settings/`) is built from the components in `components/settings.rs`:
+The Settings page (`flowie-settings/src/`) is built from the components in `components/settings.rs`:
 
 - The sidebar is a search field, then `NavSection` category labels (Options, Integrations), each over its `NavItem`s. The search filters the tabs: a tab matches when its name, or any message under its key prefix (`settings.<tab>.`) in the UI language or English, contains every word of the query. Shortcuts also match by command name and key.
 - A tab is a column of `SettingsGroup` cards (`SettingsPage::tab_body`). A group has an optional title, a description above the card and a footer below it, and draws a divider between its rows.
@@ -123,5 +123,5 @@ A few places still use literal pixel sizes and don't follow the interface size y
 
 - the outline's breadcrumb, footer and numbered-list markers (`pages/node_page/header.rs`, `footer.rs`, `rows.rs`);
 - image captions and the image preview (`pages/node_page/images.rs`, `overlays/image_preview.rs`);
-- the About page, the prompt dialog and keyboard shortcut glyphs (`pages/settings/about.rs`, `components/prompt.rs`, `components/controls.rs`);
+- the About page, the prompt dialog and keyboard shortcut glyphs (`flowie-settings/src/about.rs`, `components/prompt.rs`, `components/controls.rs`);
 - toast offsets (`components/toast.rs`).

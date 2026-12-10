@@ -10,17 +10,17 @@ use gpui::{App, Context};
 use super::AppShell;
 #[cfg(feature = "debug-api")]
 use super::PendingWindowOp;
-use crate::commands::ExportKind;
+use flowie_commands::ExportKind;
 #[cfg(feature = "debug-api")]
-use crate::commands::OverlayRequest;
-use crate::i18n::t;
+use flowie_commands::OverlayRequest;
 #[cfg(feature = "debug-api")]
-use crate::overlays::palette::PaletteMode;
-use crate::platform::{self, SaveSpec};
+use flowie_overlays::palette::PaletteMode;
 #[cfg(feature = "debug-api")]
-use crate::services::file_service::PreparedPackage;
-use crate::services::file_service::{FileEvent, FileService};
-use crate::services::session::SessionEvent;
+use flowie_services::file_service::PreparedPackage;
+use flowie_services::file_service::{FileEvent, FileService};
+use flowie_services::session::SessionEvent;
+use flowie_ui::i18n::t;
+use flowie_ui::platform::{self, SaveSpec};
 
 impl AppShell {
     pub fn open_package_file(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -148,7 +148,7 @@ impl AppShell {
     }
 
     #[cfg(feature = "debug-api")]
-    pub(crate) fn shot_dispatch(&mut self, target: crate::command_schema::BindingTarget, cx: &mut Context<Self>) {
+    pub(crate) fn shot_dispatch(&mut self, target: flowie_ui::command_schema::BindingTarget, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::Dispatch(target));
         cx.notify();
     }

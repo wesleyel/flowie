@@ -3,15 +3,15 @@
 
 use gpui::{anchored, deferred, div, prelude::*, px, AnyElement, App, MouseButton, MouseDownEvent, ScrollHandle, SharedString, Window};
 
-use crate::commands::keymap::{self, AppMenuItem};
-use crate::commands::{commands, CommandHost};
-use crate::components::controls::Shortcut;
-use crate::components::menu::{MenuCard, MenuSeparator};
-use crate::config::AppConfig;
-use crate::i18n::t;
-use crate::platform::{self, Os, WindowFrameStyle};
-use crate::ui::styled::h_flex;
-use crate::ui::theme::Theme;
+use flowie_commands::keymap::{self, AppMenuItem};
+use flowie_commands::{commands, CommandHost};
+use flowie_ui::components::controls::Shortcut;
+use flowie_ui::components::menu::{MenuCard, MenuSeparator};
+use flowie_ui::config::AppConfig;
+use flowie_ui::i18n::t;
+use flowie_ui::platform::{self, Os, WindowFrameStyle};
+use flowie_ui::ui::styled::h_flex;
+use flowie_ui::ui::theme::Theme;
 
 const WEBSITE_URL: &str = "https://flowie.org/";
 const MENU_BAR_H: f32 = 28.0;
@@ -38,7 +38,7 @@ pub enum MenuBarAction {
     ToggleMenu(usize),
     HoverMenu(usize),
     CloseMenu,
-    Dispatch(crate::command_schema::BindingTarget),
+    Dispatch(flowie_ui::command_schema::BindingTarget),
     OpenUrl(&'static str),
 }
 
@@ -85,8 +85,8 @@ pub fn render_menu_bar(
                 rows: &mut Vec<AnyElement>,
                 theme: Theme,
                 config: &AppConfig,
-                plat: &dyn crate::platform::PlatformHost,
-                registry: &crate::commands::CommandRegistry,
+                plat: &dyn flowie_ui::platform::PlatformHost,
+                registry: &flowie_commands::CommandRegistry,
                 host: &dyn CommandHost,
                 cx: &App,
                 on_action: &(impl Fn(MenuBarAction, &mut Window, &mut App) + Clone + 'static),
@@ -257,7 +257,7 @@ pub fn render_menu_bar(
             h_flex()
                 .gap(px(2.))
                 .child(mk_link("header-website", t!("common.website").to_string(), WEBSITE_URL, Box::new(on_w)))
-                .child(mk_link("header-github", github_label, crate::platform::REPOSITORY_URL, Box::new(on_g)))
+                .child(mk_link("header-github", github_label, flowie_ui::platform::REPOSITORY_URL, Box::new(on_g)))
         });
 
     let draws_buttons = left_buttons.is_some() || right_buttons.is_some() || web_links.is_some();

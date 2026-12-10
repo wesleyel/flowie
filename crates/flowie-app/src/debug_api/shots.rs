@@ -6,15 +6,15 @@ use flowie_core::{markup, BlockKind, Caret, NodeId, ROOT};
 use gpui::{point, px, Context, SharedString};
 use serde_json::{json, Value};
 
-use crate::command_schema::{BindingTarget, CommandId};
-use crate::commands::SettingsTabId;
-use crate::config::{ContentWidth, LineSpacing, ThemeMode};
-use crate::pages::node_page::popover::PopoverKind;
-use crate::pages::node_page::{BlockSel, Target, HEAD};
-use crate::pages::PageRoute;
 use crate::shell::app_shell::AppShell;
-use crate::text::rich;
-use crate::ui::probe::idle;
+use flowie_commands::SettingsTabId;
+use flowie_outline::node_page::popover::PopoverKind;
+use flowie_outline::node_page::{BlockSel, Target, HEAD};
+use flowie_outline::PageRoute;
+use flowie_ui::command_schema::{BindingTarget, CommandId};
+use flowie_ui::config::{ContentWidth, LineSpacing, ThemeMode};
+use flowie_ui::text::rich;
+use flowie_ui::ui::probe::idle;
 
 fn s<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str)
@@ -472,7 +472,7 @@ impl AppShell {
                 let collapsed = p.get("collapsed").and_then(Value::as_bool).unwrap_or(true);
                 self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
-                        np.set_edit_only(Some(crate::pages::node_page::Edit::new(Target::Text(id), 0)), cx);
+                        np.set_edit_only(Some(flowie_outline::node_page::Edit::new(Target::Text(id), 0)), cx);
                         np.set_fold(collapsed, cx);
                     });
                 });

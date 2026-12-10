@@ -39,6 +39,9 @@ STORE_WRITERS = [
     "crates/flowie-services/src",
     "crates/flowie-commands/src",
     "crates/flowie-outline/src",
+    "crates/flowie-settings/src",
+    "crates/flowie-overlays/src",
+    "crates/flowie-share/src",
     "crates/flowie-agent/src",
 ]
 # These delete the old row and insert a new one, wiping columns from a newer

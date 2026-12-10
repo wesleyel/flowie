@@ -1,5 +1,5 @@
 //! The outline operations exposed to agents, run on `AppShell`. The socket itself,
-//! which sits below the shell, is `crate::agent`.
+//! which sits below the shell, is `flowie_agent`.
 
 use flowie_core::short_id::Lookup;
 use flowie_core::{io, journal, search::today, BlockKind, NodeId, ROOT};
@@ -8,12 +8,12 @@ use std::rc::Rc;
 use gpui::{App, Context, Entity};
 use serde_json::{json, Value};
 
-use crate::agent::{self, Listener};
-use crate::config::AgentMode;
-use crate::pages::node_page::Target;
-use crate::pages::PageRoute;
 use crate::shell::app_shell::AppShell;
-use crate::ui::anim::{self, Channel};
+use flowie_agent::{self as agent, Listener};
+use flowie_outline::node_page::Target;
+use flowie_outline::PageRoute;
+use flowie_ui::config::AgentMode;
+use flowie_ui::ui::anim::{self, Channel};
 
 /// Answer agent requests on `listener` for `shell`; `show` opens or focuses the window,
 /// and `toggle_capture` opens or dismisses Quick Capture (`flowie --capture`).
@@ -38,7 +38,7 @@ pub fn start_agent(
                 show(cx);
                 // Only opens the import dialog: nothing changes until the user says so.
                 if let Some(path) =
-                    req.params.get("path").and_then(Value::as_str).map(std::path::Path::new).filter(|p| crate::share::is_package(p))
+                    req.params.get("path").and_then(Value::as_str).map(std::path::Path::new).filter(|p| flowie_share::is_package(p))
                 {
                     shell.update(cx, |s, cx| s.open_package_file(path, cx));
                 }
@@ -71,7 +71,7 @@ pub(crate) fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &Ap
     Some(Box::new(move || {
         let folder = folder.ok_or(NO_IMAGE_FOLDER)?;
         let root = std::path::PathBuf::from(&folder.path);
-        crate::platform::desktop::folder_access::read_file_in(&root, &folder.bookmark_bytes(), &path, flowie_core::images::MAX_BYTES)
+        flowie_ui::platform::desktop::folder_access::read_file_in(&root, &folder.bookmark_bytes(), &path, flowie_core::images::MAX_BYTES)
     }))
 }
 
@@ -88,7 +88,7 @@ impl AppShell {
             if method == "shot.idle" {
                 return self.handle_shot("idle", p, cx);
             }
-            crate::ui::probe::called();
+            flowie_ui::ui::probe::called();
             if let Some(m) = method.strip_prefix("shot.") {
                 let result = self.handle_shot(m, p, cx);
                 cx.notify();
@@ -209,7 +209,7 @@ impl AppShell {
         let zoom = self.page_host.read(cx).current_zoom(cx);
         let raw_opt = v.as_str().map(|s| s.trim().trim_start_matches("id:").to_string());
         let resolved = self.session.update(cx, |sess, _| {
-            let day = |sess: &mut crate::services::session::DocumentSession, date: &str| {
+            let day = |sess: &mut flowie_services::session::DocumentSession, date: &str| {
                 if create_day {
                     Ok(journal::ensure_day(&mut sess.ws.tree, date, false))
                 } else {

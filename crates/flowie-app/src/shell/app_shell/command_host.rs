@@ -4,22 +4,22 @@ use flowie_core::{BlockKind, Caret, NodeId, ROOT};
 use gpui::{prelude::*, App, Entity, Window};
 
 use super::AppShell;
-use crate::command_schema::{CommandArgs, CommandId, ContextSnapshot};
-use crate::commands::builtin::parse_block_kind;
-use crate::commands::keymap;
-use crate::commands::{ActiveRouteKind, CommandHost, CommandState, ExportKind, OverlayRequest, PaletteRequest, ShellRoute};
-use crate::config::ConfigStore;
-use crate::i18n::t;
-use crate::overlays::calendar::CalendarOverlay;
-use crate::overlays::palette::{PaletteModal, PaletteMode};
-use crate::overlays::quick_capture::QuickCapturePanel;
-use crate::overlays::templates::TemplatesModal;
-use crate::pages::PageRoute;
-use crate::platform::{self, OpenSpec};
-use crate::services::file_service::{FileEvent, FileService};
-use crate::services::session::DocumentSession;
-use crate::share::export::PackageExportModal;
-use crate::tutorial::append_and_commit_tutorial;
+use flowie_commands::builtin::parse_block_kind;
+use flowie_commands::keymap;
+use flowie_commands::tutorial::append_and_commit_tutorial;
+use flowie_commands::{ActiveRouteKind, CommandHost, CommandState, ExportKind, OverlayRequest, PaletteRequest, ShellRoute};
+use flowie_outline::PageRoute;
+use flowie_overlays::calendar::CalendarOverlay;
+use flowie_overlays::palette::{PaletteModal, PaletteMode};
+use flowie_overlays::quick_capture::QuickCapturePanel;
+use flowie_overlays::templates::TemplatesModal;
+use flowie_services::file_service::{FileEvent, FileService};
+use flowie_services::session::DocumentSession;
+use flowie_share::export::PackageExportModal;
+use flowie_ui::command_schema::{CommandArgs, CommandId, ContextSnapshot};
+use flowie_ui::config::ConfigStore;
+use flowie_ui::i18n::t;
+use flowie_ui::platform::{self, OpenSpec};
 
 pub(super) fn to_shell_route(route: PageRoute) -> ShellRoute {
     match route {
@@ -169,8 +169,8 @@ impl CommandHost for AppShell {
         let commands_snapshot = if matches!(request, PaletteRequest::Jump | PaletteRequest::Commands) {
             let os = platform::host(cx).capabilities().shortcut_os;
             let cfg = self.config.read(cx).config().clone();
-            let reg = crate::commands::commands(cx);
-            Some(crate::commands::catalog::build_command_catalog(os, &cfg, |bt| reg.evaluate(bt, self, cx)))
+            let reg = flowie_commands::commands(cx);
+            Some(flowie_commands::catalog::build_command_catalog(os, &cfg, |bt| reg.evaluate(bt, self, cx)))
         } else {
             None
         };
@@ -358,7 +358,7 @@ impl CommandHost for AppShell {
             return;
         }
         self.manual_update_check = true;
-        self.updater.update(cx, |u, cx| u.check(true, crate::pages::whats_new::running_version(), cx));
+        self.updater.update(cx, |u, cx| u.check(true, flowie_outline::whats_new::running_version(), cx));
     }
 
     fn quit(&mut self, window: &mut Window, cx: &mut App) {

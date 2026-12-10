@@ -20,7 +20,7 @@ use flowie_ui::command_schema::{CommandArgs, CommandId};
 use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, Theme, ThemeRegistry};
 
-use flowie_outline::history::{HistoryEntry, PageHistory};
+use flowie_outline::history::PageHistory;
 
 /// Resolve a `NodeId` target inside `tree`, falling back to its nearest live ancestor or `ROOT`
 /// when the original node was deleted/trashed.

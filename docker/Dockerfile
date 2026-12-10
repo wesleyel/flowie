@@ -6,6 +6,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY third_party ./third_party
+COPY xtask ./xtask
 
 RUN cargo build --release --locked -p flowie-server
 

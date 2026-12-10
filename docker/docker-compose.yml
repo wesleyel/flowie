@@ -2,7 +2,9 @@ services:
   flowie-server:
     image: ghcr.io/wesleyel/flowie-server:latest
     # To build from local source instead of pulling from GHCR, uncomment:
-    # build: .
+    # build:
+    #   context: ..
+    #   dockerfile: docker/Dockerfile
     restart: unless-stopped
     ports:
       # Bound to localhost by default for putting behind Caddy / nginx / Traefik with TLS.
@@ -13,7 +15,7 @@ services:
     # Optional: build `web/dist` with `cargo xtask web build` and mount it to serve the browser app too:
     # volumes:
     #   - flowie-data:/data
-    #   - ./web/dist:/web:ro
+    #   - ../web/dist:/web:ro
     # command: ["serve", "--db", "/data/flowie-server.sqlite", "--blobs", "/data/blobs", "--listen", "0.0.0.0:8787", "--web", "/web"]
 
 volumes:

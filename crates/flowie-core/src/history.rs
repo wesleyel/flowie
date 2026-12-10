@@ -1,5 +1,5 @@
 //! Undo/redo over journaled tree changes. Consecutive typing in the same
-//! node coalesces into one step.
+//! node coalesces into one step, and so do back-to-back folds.
 
 use std::time::Duration;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -43,6 +43,9 @@ struct Step {
     imports: Option<(crate::imports::ImportState, crate::imports::ImportState)>,
     changes: Vec<Change>,
     kind: Kind,
+    /// Only expands and collapses, still open to the next one: folding one bullet after
+    /// another undoes as a single step.
+    folds: bool,
     caret_before: Option<Caret>,
     caret_after: Option<Caret>,
     at: Instant,
@@ -156,17 +159,42 @@ impl History {
                 return;
             }
         }
+        let folds = imports.is_none() && changes.iter().all(|c| matches!(c.edit, Edit::Fold { .. }));
+        if let (true, Some(last)) = (folds, self.undo.last_mut()) {
+            if last.folds {
+                let mut all = std::mem::take(&mut last.changes);
+                all.extend(changes);
+                last.changes = compact(all);
+                last.caret_after = caret_after;
+                last.at = Instant::now();
+                if last.changes.is_empty() {
+                    // Folded back to where the run started: nothing left to undo.
+                    self.undo.pop();
+                }
+                return;
+            }
+        }
         let changes = if needs_compact { compact(changes) } else { changes };
-        self.undo.push(Step { imports, changes, kind, caret_before, caret_after, at: Instant::now() });
+        self.undo.push(Step { imports, changes, kind, folds, caret_before, caret_after, at: Instant::now() });
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
         }
     }
 
-    /// Stop the current typing step from absorbing further keystrokes.
+    /// Stop the current typing step from absorbing further keystrokes. A run of folds goes
+    /// on across caret moves, so folding bullet after bullet stays one step.
     pub fn seal(&mut self) {
         if let Some(last) = self.undo.last_mut() {
             last.kind = Kind::Structure;
+        }
+    }
+
+    /// Stop the last step from absorbing anything further, folds included: the outline is
+    /// being left for another page.
+    pub fn seal_all(&mut self) {
+        self.seal();
+        if let Some(last) = self.undo.last_mut() {
+            last.folds = false;
         }
     }
 
@@ -217,7 +245,7 @@ impl History {
         let step = self.undo.pop()?;
         let inverse = tree.revert(&step.changes);
         let caret = step.caret_before;
-        self.redo.push(Step { changes: inverse, kind: Kind::Structure, ..step });
+        self.redo.push(Step { changes: inverse, kind: Kind::Structure, folds: false, ..step });
         Some(caret)
     }
 
@@ -225,7 +253,7 @@ impl History {
         let step = self.redo.pop()?;
         let inverse = tree.revert(&step.changes);
         let caret = step.caret_after;
-        self.undo.push(Step { changes: inverse, kind: Kind::Structure, ..step });
+        self.undo.push(Step { changes: inverse, kind: Kind::Structure, folds: false, ..step });
         Some(caret)
     }
 }
@@ -280,5 +308,48 @@ mod tests {
         h.redo(&mut t).unwrap();
         assert!(!t.contains(a));
         assert_eq!(t.node(b).text, "four");
+    }
+
+    #[test]
+    fn back_to_back_folds_undo_as_one_step() {
+        let mut t = Tree::new();
+        let a = t.create_at(ROOT, 0, "a");
+        let b = t.create_at(ROOT, 1, "b");
+        t.create_at(a, 0, "a1");
+        t.create_at(b, 0, "b1");
+        let mut h = History::new();
+        h.commit(&mut t, Kind::Structure, None, None);
+        t.set_text(a, "edited");
+        h.commit(&mut t, Kind::Structure, None, None);
+
+        t.set_collapsed(a, true);
+        h.commit(&mut t, Kind::Structure, None, Some(Caret::text(a, 0)));
+        t.set_collapsed(b, true);
+        h.commit(&mut t, Kind::Structure, None, Some(Caret::text(b, 0)));
+        assert_eq!(h.undo.len(), 3);
+        h.undo(&mut t).unwrap();
+        assert!(!t.node(a).collapsed && !t.node(b).collapsed, "one undo reopens both");
+        assert_eq!(t.node(a).text, "edited", "the edit before them is a step of its own");
+        h.redo(&mut t).unwrap();
+        assert!(t.node(a).collapsed && t.node(b).collapsed);
+
+        // A caret move (seal) keeps the run; moving to another page (seal_all) ends it.
+        h.seal();
+        t.set_collapsed(a, false);
+        h.commit(&mut t, Kind::Structure, None, None);
+        h.seal_all();
+        t.set_collapsed(b, false);
+        h.commit(&mut t, Kind::Structure, None, None);
+        h.undo(&mut t).unwrap();
+        assert!(!t.node(a).collapsed && t.node(b).collapsed);
+        assert_eq!(h.undo.len(), 4, "a step brought back by redo takes no more folds");
+
+        // Folding back to where the run began leaves no empty step behind.
+        let steps = h.undo.len();
+        t.set_collapsed(b, false);
+        h.commit(&mut t, Kind::Structure, None, None);
+        t.set_collapsed(b, true);
+        h.commit(&mut t, Kind::Structure, None, None);
+        assert_eq!(h.undo.len(), steps);
     }
 }

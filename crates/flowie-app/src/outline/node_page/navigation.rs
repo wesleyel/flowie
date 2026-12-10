@@ -530,7 +530,7 @@ impl NodePage {
         self.anims.clear();
         self.session.update(cx, |s, _| {
             s.see_around(id);
-            s.ws.history.seal();
+            s.ws.history.seal_all();
             s.ws.set_meta("zoom", &id.to_string());
         });
         self.refresh_reset(cx);

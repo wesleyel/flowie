@@ -5112,3 +5112,35 @@ fn breadcrumb_keeps_the_search_but_other_zooms_clear_it(cx: &mut TestAppContext)
     zoom(h.b, false, cx);
     assert_eq!(state(cx), (h.b, String::new(), String::new(), true, true));
 }
+
+#[gpui::test]
+fn folding_several_bullets_in_a_row_undoes_in_one_step(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.create_at(h.a, 0, "a1");
+        s.ws.tree.create_at(h.b, 0, "b1");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    let collapsed =
+        |cx: &mut TestAppContext| h.session.read_with(cx, |s, _| (s.ws.tree.node(h.a).collapsed, s.ws.tree.node(h.b).collapsed));
+    let page = h.page.clone();
+    let fold = |id: NodeId, cx: &mut TestAppContext| {
+        let page = page.clone();
+        h.window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.click_fold_arrow(id, window, cx))).unwrap();
+        cx.run_until_parked();
+    };
+
+    fold(h.a, cx);
+    // Moving the caret between folds keeps them one step.
+    h.edit(cx, Target::Text(h.b), 0..0);
+    fold(h.b, cx);
+    assert_eq!(collapsed(cx), (true, true));
+
+    h.command(cx, "edit.undo");
+    cx.run_until_parked();
+    assert_eq!(collapsed(cx), (false, false));
+    h.command(cx, "edit.redo");
+    cx.run_until_parked();
+    assert_eq!(collapsed(cx), (true, true));
+}

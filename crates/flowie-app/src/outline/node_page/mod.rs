@@ -1151,7 +1151,8 @@ impl Page for NodePage {
         self.drop = None;
         self.drag_state = None;
         self.remember_scroll();
-        self.seal_history(cx);
+        self.session.update(cx, |s, _| s.ws.history.seal_all());
+        self.clear_pending_rename();
     }
 
     fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {

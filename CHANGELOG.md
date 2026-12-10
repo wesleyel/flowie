@@ -22,6 +22,8 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Search**
   - **Breadcrumbs keep the search**: With text in the search field, clicking a breadcrumb moves to that level and keeps filtering by the same search instead of clearing it.
+- **Editor**
+  - **Folds undo together**: Expanding or collapsing several bullets in a row now undoes in one step, so ⌘Z reaches your last edit sooner.
 
 ### Fixed
 

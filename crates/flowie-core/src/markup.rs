@@ -841,6 +841,39 @@ pub fn rewrite_links(s: &str, mut f: impl FnMut(&str) -> LinkEdit) -> String {
     out
 }
 
+/// Byte ranges of every `#tag` or `@mention` in `s` that is `tag` (sigil included), compared
+/// case-insensitively and as a whole tag, as tag search matches it: `#a` is not in `#a/b`.
+pub fn tag_ranges(s: &str, tag: &str) -> Vec<Range<usize>> {
+    let Some(sigil) = tag.bytes().next().filter(|b| matches!(b, b'#' | b'@')) else { return Vec::new() };
+    if memchr::memchr(sigil, s.as_bytes()).is_none() {
+        return Vec::new();
+    }
+    let want = tag.to_lowercase();
+    parse(s)
+        .into_iter()
+        .filter(|r| matches!(r.kind, Kind::Tag | Kind::Mention) && s[r.range.clone()].to_lowercase() == want)
+        .map(|r| r.range)
+        .collect()
+}
+
+/// `s` with every occurrence of `tag` (see [`tag_ranges`]) replaced by `new`, or `None` if
+/// there is none.
+pub fn rewrite_tags(s: &str, tag: &str, new: &str) -> Option<String> {
+    let ranges = tag_ranges(s, tag);
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(s.len() + ranges.len() * new.len());
+    let mut copied = 0;
+    for r in ranges {
+        out.push_str(&s[copied..r.start]);
+        out.push_str(new);
+        copied = r.end;
+    }
+    out.push_str(&s[copied..]);
+    Some(out)
+}
+
 /// Rewrite the display label of any `[label](target_url)` link in `s` for which `f(label)`
 /// returns `Some(new_label)`. Returns `None` when nothing in `s` changed.
 pub fn rewrite_link_labels(s: &str, target_url: &str, mut f: impl FnMut(&str) -> Option<String>) -> Option<String> {

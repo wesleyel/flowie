@@ -1760,3 +1760,30 @@ fn index_in_parent_binary_search_matches_positions_for_many_siblings() {
         assert_eq!(tied_tree.index_in_parent(cid), expected);
     }
 }
+
+#[test]
+fn rename_tag_rewrites_whole_tags_everywhere_case_insensitively() {
+    let mut t = Tree::new();
+    let a = t.create_at(ROOT, 0, "plan #Work and #work/sub, not #workday");
+    let b = t.create_at(ROOT, 1, "`#work` in code stays; email a@work.com stays");
+    t.set_note(b, "note #WORK");
+    let c = t.create_at(ROOT, 2, "@ann meets @Ann");
+    let untouched = t.create_at(ROOT, 3, "nothing here");
+
+    assert_eq!(t.tag_usage("#work"), (2, 2));
+    assert_eq!(t.tag_usage("@ann"), (2, 1));
+
+    let mut changed = t.rename_tag("#work", "#job");
+    changed.sort();
+    let mut want = vec![a, b];
+    want.sort();
+    assert_eq!(changed, want);
+    assert_eq!(t.node(a).text, "plan #job and #work/sub, not #workday");
+    assert_eq!(t.node(b).text, "`#work` in code stays; email a@work.com stays");
+    assert_eq!(t.node(b).note, "note #job");
+    assert_eq!(t.node(untouched).text, "nothing here");
+
+    assert_eq!(t.rename_tag("@ann", "@anna"), vec![c]);
+    assert_eq!(t.node(c).text, "@anna meets @anna");
+    assert!(t.rename_tag("#missing", "#other").is_empty());
+}

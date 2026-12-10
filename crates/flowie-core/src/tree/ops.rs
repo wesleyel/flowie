@@ -480,6 +480,48 @@ impl Tree {
         self.links_to(id).collect()
     }
 
+    /// How many times `tag` (`#tag` or `@mention`, see [`crate::markup::tag_ranges`]) appears
+    /// across the outline's text and notes, and in how many bullets.
+    pub fn tag_usage(&self, tag: &str) -> (usize, usize) {
+        let (mut uses, mut bullets) = (0, 0);
+        for n in self.nodes().filter(|n| n.mirror == ROOT) {
+            let found = crate::markup::tag_ranges(&n.text, tag).len() + crate::markup::tag_ranges(&n.note, tag).len();
+            if found > 0 {
+                uses += found;
+                bullets += 1;
+            }
+        }
+        (uses, bullets)
+    }
+
+    /// Rename `tag` to `new` everywhere in the outline's text and notes; returns the bullets
+    /// that changed. The caller commits them as one undo step.
+    pub fn rename_tag(&mut self, tag: &str, new: &str) -> Vec<NodeId> {
+        if tag == new {
+            return Vec::new();
+        }
+        let changes: Vec<(NodeId, Option<String>, Option<String>)> = self
+            .nodes()
+            .filter(|n| n.mirror == ROOT)
+            .filter_map(|n| {
+                let text = crate::markup::rewrite_tags(&n.text, tag, new);
+                let note = crate::markup::rewrite_tags(&n.note, tag, new);
+                (text.is_some() || note.is_some()).then_some((n.id, text, note))
+            })
+            .collect();
+        let mut updated = Vec::with_capacity(changes.len());
+        for (id, text, note) in changes {
+            if let Some(t) = text {
+                self.set_text(id, &t);
+            }
+            if let Some(n) = note {
+                self.set_note(id, &n);
+            }
+            updated.push(id);
+        }
+        updated
+    }
+
     /// Update unaliased `[label](flowie:target)` links across all backlinkers of `target`
     /// (`text` and `note`) whose current `label` matches `old_stem` (or `old_full` when distinct),
     /// leaving custom aliases untouched. Skips `target` itself so active typing offsets stay valid.

@@ -28,7 +28,10 @@
         - Blockers #standup
     - ## Lab 3: Links, backlinks & live mirrors {{collapsed}}
       - Click [Quick start: zooming](flowie:@zoom) to jump there, even while you're editing this line — this bullet appears at the bottom of that page under Backlinks
-      - Type `[[` (or /link) to link to any bullet; {{mod:alt}}-click a link pill to select it instead. Right-click any link, #tag, @mention, date, or code capsule (or press F2 with the caret on it) to edit it in one panel; renaming a #tag there renames it everywhere
+      - Type `[[` (or /link) to link to any bullet
+        - {{mod:alt}}-click a link to select it instead of opening it
+        - Right-click a link, #tag, date, or other capsule, or press F2 with the caret on it, to edit it in a panel
+        - Renaming a #tag in the panel renames it everywhere
       - Live mirrors (/mirror) show the same bullet in multiple places — try editing either line below:
         - I'm the original — edit me and watch the copy update {{#mirror}}
         - {{mirror mirror}}
@@ -42,7 +45,7 @@
         2. Automatically numbered item two
         - > Quote block — press Shift-Enter for another line inside
         - fn main() { println!("Hello, Flowie!"); } {{code}}
-      - Images: paste or drop an image onto a bullet, or type /image; select the icon below and press Space to preview full size, or right-click it to edit its caption, replace, copy, or save it:
+      - Images: paste or drop an image onto a bullet, or type /image; select the icon below and press Space to preview it, or right-click to edit:
         - Flowie's icon {{image icon}}
   - # Example setups
     Click a bullet's dot to zoom into an example and make it your own.

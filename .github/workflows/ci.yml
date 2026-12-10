@@ -85,13 +85,7 @@ jobs:
               - 'third_party/gpui-pre-macos/**'
               - 'crates/flowie-ui/**'
               - 'crates/flowie-app/**'
-              - 'crates/flowie-services/**'
-              - 'crates/flowie-commands/**'
-              - 'crates/flowie-outline/**'
-              - 'crates/flowie-settings/**'
-              - 'crates/flowie-overlays/**'
-              - 'crates/flowie-share/**'
-              - 'crates/flowie-agent/**'
+              - 'crates/flowie-debug/**'
               - 'crates/flowie-core/**'
               - 'crates/flowie-doc/**'
               - 'crates/flowie-sync/**'
@@ -131,13 +125,6 @@ jobs:
               - 'assets/icon.png'
               - 'crates/flowie-wasm/**'
               - 'crates/flowie-app/**'
-              - 'crates/flowie-services/**'
-              - 'crates/flowie-commands/**'
-              - 'crates/flowie-outline/**'
-              - 'crates/flowie-settings/**'
-              - 'crates/flowie-overlays/**'
-              - 'crates/flowie-share/**'
-              - 'crates/flowie-agent/**'
               - 'crates/flowie-editor/**'
               - 'crates/flowie-server/**'
               - 'crates/flowie-core/**'
@@ -256,14 +243,8 @@ jobs:
           key: linux-full
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --exclude flowie-ffi --all-targets --locked
-      - name: Clippy flowie-app (debug-api)
-        if: needs.lint.outputs.desktop_ui == 'true'
-        run: cargo clippy --locked -p flowie-app --lib --tests --features debug-api
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --workspace --exclude flowie-ffi --locked
-      - name: Test flowie-app (debug-api)
-        if: needs.lint.outputs.desktop_ui == 'true'
-        run: cargo nextest run --locked -p flowie-app --lib --features debug-api -E 'test(/^debug_api::/) | test(/cli_/)'
       - name: Test standalone crates feature matrix and doctests
         if: needs.lint.outputs.crates_io == 'true'
         run: |
@@ -283,9 +264,9 @@ jobs:
         with:
           key: windows-platform
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked -p flowie-ui -p flowie-commands -p flowie-agent -p flowie-outline -p flowie-settings -p flowie-overlays -p flowie-share -p flowie-app -p flowie-core --lib --tests
+      - run: cargo clippy --locked -p flowie-ui -p flowie-app -p flowie-core --lib --tests
       - uses: taiki-e/install-action@nextest
-      - run: cargo nextest run --locked -p flowie-ui -p flowie-commands -p flowie-agent -p flowie-outline -p flowie-settings -p flowie-overlays -p flowie-share -p flowie-app -p flowie-core
+      - run: cargo nextest run --locked -p flowie-ui -p flowie-app -p flowie-core
 
   test-macos:
     name: Test (macOS platform & Apple FFI)
@@ -302,11 +283,11 @@ jobs:
       - name: Clippy and test macOS desktop crates
         if: needs.lint.outputs.desktop_ui == 'true'
         run: |
-          cargo clippy --locked -p flowie-ui -p flowie-commands -p flowie-agent -p flowie-outline -p flowie-settings -p flowie-overlays -p flowie-share -p flowie-app -p flowie-cloudkit --lib --tests
+          cargo clippy --locked -p flowie-ui -p flowie-app -p flowie-cloudkit --lib --tests
       - uses: taiki-e/install-action@nextest
       - name: Run macOS desktop tests
         if: needs.lint.outputs.desktop_ui == 'true'
-        run: cargo nextest run --locked -p flowie-ui -p flowie-commands -p flowie-agent -p flowie-outline -p flowie-settings -p flowie-overlays -p flowie-share -p flowie-app -p flowie-cloudkit
+        run: cargo nextest run --locked -p flowie-ui -p flowie-app -p flowie-cloudkit
       - name: Clippy and test flowie-ffi
         if: needs.lint.outputs.apple == 'true'
         run: |

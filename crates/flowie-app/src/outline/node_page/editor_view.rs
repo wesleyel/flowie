@@ -441,8 +441,14 @@ impl NodePage {
                         };
                         children.push(row.into_any_element());
                     } else {
+                        // A full line tall with the formula at its foot, so `pad` puts the math
+                        // baseline on the text baseline even on a line with no text to set it.
                         let math_hit = div()
                             .id((if note { "note-math" } else { "row-math" }, id.as_usize() ^ raw_range.start))
+                            .min_h(line_h_px)
+                            .flex()
+                            .flex_col()
+                            .justify_end()
                             .pb(pad)
                             .px(px(1.))
                             .on_mouse_down(MouseButton::Left, click_math)

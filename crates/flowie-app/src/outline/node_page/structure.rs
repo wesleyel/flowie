@@ -104,7 +104,7 @@ pub(crate) struct ActiveDragState {
     pub(crate) dragged: std::sync::Arc<[NodeId]>,
     pub(crate) last_pos: gpui::Point<Pixels>,
     pub(crate) last_key: Option<(NodeId, u64, usize, bool, u16)>,
-    pub(crate) last_scroll_tick: Option<std::time::Instant>,
+    pub(crate) last_scroll_tick: Option<flowie_ui::platform::Instant>,
     pub(crate) scroll_blocked: bool,
     pub(crate) saw_active_drag: bool,
 }
@@ -588,7 +588,7 @@ impl NodePage {
             }
             return false;
         };
-        let now = std::time::Instant::now();
+        let now = flowie_ui::platform::Instant::now();
         let dt = self
             .drag_state
             .as_ref()

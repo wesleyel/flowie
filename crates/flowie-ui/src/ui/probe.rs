@@ -1,9 +1,9 @@
 //! Frame and animation counters used by `flowie-debug`'s `shot.idle` probe.
 //! Painting code reports here; `flowie_debug::shots` reads.
 
+use crate::platform::Instant;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
-use std::time::Instant;
 
 static FRAMES: AtomicU64 = AtomicU64::new(0);
 static CALL_FRAME: AtomicU64 = AtomicU64::new(0);

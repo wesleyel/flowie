@@ -7,7 +7,7 @@
     - [ ] Press {{key:complete}} to tick off a to-do; press {{key:collapse}} / {{key:expand}} to fold or unfold ({{key:level-1}}–{{key:level-3}} folds by depth)
     - [ ] Click a bullet's dot (or press {{key:zoom-in}}) to zoom in — every bullet is a page; press {{key:zoom-out}} or click the top path to go back {{#zoom}}
     - [ ] Type / at a bullet's start for headings, to-dos, math, inline search, and templates; press {{key:jump}} to jump (or create a page), {{key:find}} to search, {{key:command-palette}} for all commands
-    - Everything saves automatically on this device; undo anything with {{key:undo}} ({{key:today}} opens today's journal, {{key:sidebar}} toggles the sidebar, where the buttons beside Outline expand or collapse every level)
+    - Everything saves automatically on this device; undo anything with {{key:undo}} ({{key:today}} opens today's journal, {{key:sidebar}} toggles the sidebar, where clicking Starred or Outline folds that section and the buttons beside Outline expand or collapse every level)
   - # Interactive labs
     Try editing, ticking, folding, and clicking directly inside each lab below.
     - ## Lab 1: Live inline search (/query)

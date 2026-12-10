@@ -55,8 +55,29 @@ struct SidebarCache {
     structure_rev: u64,
     content_rev: u64,
     expanded_gen: u64,
+    sections: Sections,
     starred_set: NodeIdSet,
     items: Rc<Vec<SidebarItem>>,
+}
+
+/// Which sections show only their header (kept in settings, so it survives a restart).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sections {
+    pub starred_collapsed: bool,
+    pub outline_collapsed: bool,
+}
+
+impl Sections {
+    pub fn from_config(cfg: &AppConfig) -> Self {
+        Self { starred_collapsed: cfg.sidebar_starred_collapsed, outline_collapsed: cfg.sidebar_outline_collapsed }
+    }
+
+    fn collapsed(self, sec: SidebarSection) -> bool {
+        match sec {
+            SidebarSection::Starred => self.starred_collapsed,
+            SidebarSection::Outline => self.outline_collapsed,
+        }
+    }
 }
 
 /// Whether `id` qualifies to appear in the Outline sidebar:
@@ -205,7 +226,7 @@ impl OutlineSidebar {
         self.cache = None;
     }
 
-    fn ensure_items(&mut self, tree: &Tree, zoom: NodeId) -> Rc<Vec<SidebarItem>> {
+    fn ensure_items(&mut self, tree: &Tree, zoom: NodeId, sections: Sections) -> Rc<Vec<SidebarItem>> {
         self.sync_revealed_zoom(tree, zoom);
         let tree_id = tree.instance_id();
         let structure_rev = tree.structure_rev();
@@ -213,7 +234,11 @@ impl OutlineSidebar {
         let expanded_gen = self.expanded_gen;
 
         if let Some(cache) = &mut self.cache {
-            if cache.tree_id == tree_id && cache.structure_rev == structure_rev && cache.expanded_gen == expanded_gen {
+            if cache.tree_id == tree_id
+                && cache.structure_rev == structure_rev
+                && cache.expanded_gen == expanded_gen
+                && cache.sections == sections
+            {
                 if cache.content_rev == content_rev {
                     return Rc::clone(&cache.items);
                 }
@@ -232,19 +257,23 @@ impl OutlineSidebar {
 
         let starred: Vec<NodeId> = tree.starred().collect();
         let starred_set: NodeIdSet = starred.iter().copied().collect();
-        let outline = visible_outline_rows(tree, &self.expanded);
+        let outline = if sections.outline_collapsed { Vec::new() } else { visible_outline_rows(tree, &self.expanded) };
 
         let mut items = Vec::with_capacity(starred.len() + outline.len() + 3);
         if !starred.is_empty() {
             items.push(SidebarItem::SectionHeader(SidebarSection::Starred));
-            items.extend(starred.into_iter().map(SidebarItem::Starred));
+            if !sections.starred_collapsed {
+                items.extend(starred.into_iter().map(SidebarItem::Starred));
+            }
         }
         items.push(SidebarItem::SectionHeader(SidebarSection::Outline));
-        items.push(SidebarItem::Home);
-        items.extend(outline.into_iter().map(SidebarItem::Outline));
+        if !sections.outline_collapsed {
+            items.push(SidebarItem::Home);
+            items.extend(outline.into_iter().map(SidebarItem::Outline));
+        }
 
         let rc = Rc::new(items);
-        self.cache = Some(SidebarCache { tree_id, structure_rev, content_rev, expanded_gen, starred_set, items: Rc::clone(&rc) });
+        self.cache = Some(SidebarCache { tree_id, structure_rev, content_rev, expanded_gen, sections, starred_set, items: Rc::clone(&rc) });
         rc
     }
 
@@ -292,10 +321,12 @@ impl OutlineSidebar {
         let k = theme.ui_scale;
         let win_w = f32::from(window.viewport_size().width);
         let width_px = self.current_width(config.read(cx).config(), k, win_w);
+        let sections = Sections::from_config(config.read(cx).config());
         let items = {
             let sess = session.read(cx);
-            self.ensure_items(&sess.ws.tree, zoom)
+            self.ensure_items(&sess.ws.tree, zoom, sections)
         };
+        let config_handle = config.clone();
 
         let item_count = items.len();
         let session_handle = session.clone();
@@ -303,6 +334,7 @@ impl OutlineSidebar {
         let item_h = theme.control.large + px(2. * k);
 
         let scroll_list = uniform_list("outline-sidebar-list", item_count, move |range, _window, cx| {
+            let config = config_handle.clone();
             let labels: Vec<String> = {
                 let sess = session_handle.read(cx);
                 range
@@ -324,7 +356,10 @@ impl OutlineSidebar {
                                     SidebarSection::Starred => t!("sidebar.starred"),
                                     SidebarSection::Outline => t!("sidebar.outline"),
                                 };
-                                let actions = matches!(sec, SidebarSection::Outline).then(|| render_outline_actions(theme, cx));
+                                let collapsed = sections.collapsed(*sec);
+                                let actions =
+                                    (matches!(sec, SidebarSection::Outline) && !collapsed).then(|| render_outline_actions(theme, cx));
+                                let title = render_section_title(*sec, title, collapsed, theme, config.clone());
                                 div()
                                     .h(theme.control.large)
                                     .px(px(8. * k))
@@ -419,6 +454,32 @@ impl OutlineSidebar {
 
 /// Expand all / Collapse all for the Outline section: they change only what the sidebar
 /// shows, never the outline's own folds.
+/// A section's name, which folds or unfolds the section when clicked.
+fn render_section_title(
+    sec: SidebarSection,
+    title: impl Into<SharedString>,
+    collapsed: bool,
+    theme: Theme,
+    config: gpui::Entity<flowie_ui::config::ConfigStore>,
+) -> AnyElement {
+    let glyph = if collapsed { "chevron-right" } else { "chevron-down" };
+    h_flex()
+        .id(match sec {
+            SidebarSection::Starred => "outline-sidebar-starred-title",
+            SidebarSection::Outline => "outline-sidebar-outline-title",
+        })
+        .gap(px(2. * theme.ui_scale))
+        .cursor_pointer()
+        .hover(|s| s.text_color(theme.colors.text))
+        .child(title.into())
+        .child(icon(glyph, flowie_ui::ui::icons::KEY, theme.colors.faint))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
+            config.update(cx, |store, cx| store.toggle_sidebar_section(matches!(sec, SidebarSection::Starred), cx));
+        })
+        .into_any_element()
+}
+
 fn render_outline_actions(theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
     let button = |id: &'static str, glyph: &'static str, expand: bool, cx: &mut Context<PageHost>| {
         let host = cx.entity();
@@ -623,17 +684,17 @@ mod tests {
         let b = tree.create_at(ROOT, 1, "Leaf B");
 
         let mut sidebar = OutlineSidebar::new();
-        let first = sidebar.ensure_items(&tree, ROOT);
+        let first = sidebar.ensure_items(&tree, ROOT, Sections::default());
         assert_eq!(first.len(), 3); // Outline header + Home + Project A
 
         // Typing into a node changes content_rev without changing star membership -> reuses Rc.
         tree.set_text(a, "Project A renamed");
-        let second = sidebar.ensure_items(&tree, ROOT);
+        let second = sidebar.ensure_items(&tree, ROOT, Sections::default());
         assert!(Rc::ptr_eq(&first, &second));
 
         // Starring Leaf B changes star membership -> rebuilds cache with Starred section + Leaf B.
         tree.set_star(b, "Leaf B".into());
-        let third = sidebar.ensure_items(&tree, ROOT);
+        let third = sidebar.ensure_items(&tree, ROOT, Sections::default());
         assert!(!Rc::ptr_eq(&second, &third));
         assert_eq!(third.len(), 6); // Starred header + Leaf B + Outline header + Home + Project A + Leaf B
     }
@@ -659,5 +720,34 @@ mod tests {
         let rows = visible_outline_rows(&tree, &sidebar.expanded);
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a, mirror]);
         assert!(tree.node(a).collapsed && !tree.node(b).collapsed, "the outline's own folds stay as they were");
+    }
+
+    #[test]
+    fn each_section_folds_on_its_own() {
+        let mut tree = Tree::new();
+        let page = tree.create_at(ROOT, 0, "Page");
+        tree.create_at(page, 0, "child");
+        tree.set_star(page, "Page".into());
+        let mut sidebar = OutlineSidebar::new();
+        let kinds = |sidebar: &mut OutlineSidebar, sections: Sections| -> Vec<&'static str> {
+            sidebar
+                .ensure_items(&tree, ROOT, sections)
+                .iter()
+                .map(|item| match item {
+                    SidebarItem::SectionHeader(SidebarSection::Starred) => "starred:",
+                    SidebarItem::SectionHeader(SidebarSection::Outline) => "outline:",
+                    SidebarItem::Starred(_) => "star",
+                    SidebarItem::Home => "home",
+                    SidebarItem::Outline(_) => "row",
+                })
+                .collect()
+        };
+        assert_eq!(kinds(&mut sidebar, Sections::default()), ["starred:", "star", "outline:", "home", "row"]);
+        let starred = Sections { starred_collapsed: true, ..Sections::default() };
+        assert_eq!(kinds(&mut sidebar, starred), ["starred:", "outline:", "home", "row"]);
+        let outline = Sections { outline_collapsed: true, ..Sections::default() };
+        assert_eq!(kinds(&mut sidebar, outline), ["starred:", "star", "outline:"]);
+        let both = Sections { starred_collapsed: true, outline_collapsed: true };
+        assert_eq!(kinds(&mut sidebar, both), ["starred:", "outline:"]);
     }
 }

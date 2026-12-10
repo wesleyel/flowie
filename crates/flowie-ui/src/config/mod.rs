@@ -387,6 +387,12 @@ pub struct AppConfig {
     /// Outline sidebar width in unscaled pixels (`0` = [`DEFAULT_SIDEBAR_WIDTH`]).
     #[serde(default)]
     pub sidebar_width: u16,
+    /// The sidebar's Starred section shows only its header.
+    #[serde(default)]
+    pub sidebar_starred_collapsed: bool,
+    /// The sidebar's Outline section shows only its header.
+    #[serde(default)]
+    pub sidebar_outline_collapsed: bool,
     pub language: String,
     pub smooth_scroll: bool,
     pub seen_version: Option<String>,
@@ -423,6 +429,8 @@ impl Default for AppConfig {
             math_align: MathAlign::default(),
             sidebar_open: false,
             sidebar_width: 0,
+            sidebar_starred_collapsed: false,
+            sidebar_outline_collapsed: false,
             language: String::new(),
             smooth_scroll: true,
             seen_version: None,
@@ -684,6 +692,14 @@ impl ConfigStore {
         next
     }
 
+    /// Fold or unfold one section of the sidebar: Starred when `starred`, else Outline.
+    pub fn toggle_sidebar_section(&mut self, starred: bool, cx: &mut Context<Self>) {
+        self.update(cx, |c| {
+            let collapsed = if starred { &mut c.sidebar_starred_collapsed } else { &mut c.sidebar_outline_collapsed };
+            *collapsed = !*collapsed;
+        });
+    }
+
     pub fn set_sidebar_width(&mut self, width: u16, cx: &mut Context<Self>) {
         self.update(cx, |c| c.sidebar_width = width);
     }
@@ -757,6 +773,16 @@ impl ConfigStore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sidebar_sections_stay_folded_across_a_restart() {
+        let cfg = AppConfig { sidebar_starred_collapsed: true, ..AppConfig::default() };
+        let reloaded = AppConfig::from_json_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(reloaded.sidebar_starred_collapsed && !reloaded.sidebar_outline_collapsed);
+        // Settings saved before the sections could fold open with both shown.
+        let old = AppConfig::from_json_str("{}").unwrap();
+        assert!(!old.sidebar_starred_collapsed && !old.sidebar_outline_collapsed);
+    }
+
     use super::*;
 
     #[test]

@@ -19,6 +19,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Settings & channel**: Settings → About lets you check anytime or choose whether to receive candidate builds.
 - **Sidebar**
   - **Expand or collapse all**: Two buttons beside Outline in the sidebar open every level of the sidebar tree or close it back down, without changing the folds in your outline.
+  - **Fold sections**: Click Starred or Outline in the sidebar to fold that section on its own; the sidebar remembers it after a restart.
 
 ### Changed
 

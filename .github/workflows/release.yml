@@ -41,17 +41,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-xtask
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
       - id: version
         run: |
-          marketing=$(bash scripts/release/release-notes.sh --version)
+          marketing=$(cargo xtask check-notes --print-version)
           echo "marketing=$marketing" >> "$GITHUB_OUTPUT"
           echo "build_number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version=${GITHUB_REF_NAME#v}
-            bash scripts/release/release-notes.sh "$version" > /dev/null
-            bash scripts/ci/check-formats.sh "$version"
+            cargo xtask check-notes "$version" > /dev/null
+            cargo xtask check-formats "$version"
           else
-            bash scripts/ci/check-formats.sh
+            cargo xtask check-formats
           fi
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
@@ -98,7 +103,7 @@ jobs:
       - name: Build, package DMG and smoke-test
         run: |
           cargo build --release --locked --no-default-features -p flowie-app --target ${{ matrix.target }}
-          scripts/release/package-macos.sh --dmg "${{ matrix.arch }}" --smoke-test \
+          cargo xtask package --platform "macos-${{ matrix.arch }}" --smoke-test \
             "target/${{ matrix.target }}/release/flowie" dist
       - uses: actions/upload-artifact@v7
         with:
@@ -113,7 +118,7 @@ jobs:
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-latest
     env:
-      VERSION: ${{ needs.prepare.outputs.version }}
+      FLOWIE_VERSION: ${{ needs.prepare.outputs.version }}
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
@@ -130,13 +135,8 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release --locked --no-default-features -p flowie-app --target x86_64-pc-windows-msvc
-          New-Item -ItemType Directory -Force -Path build/Flowie,dist | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/flowie.exe build/Flowie/Flowie.exe
-          Copy-Item LICENSE build/Flowie/LICENSE
-          $zip = "dist/Flowie-$env:VERSION-windows-x64.zip"
-          Compress-Archive -Path build/Flowie -DestinationPath $zip
-          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP/smoke"
-          python scripts/ci/smoke-mcp.py "$env:RUNNER_TEMP/smoke/Flowie/Flowie.exe"
+          cargo xtask package --platform windows-x64 --smoke-test `
+            target/x86_64-pc-windows-msvc/release/flowie.exe dist
       - uses: actions/upload-artifact@v7
         with:
           name: flowie-windows-x64
@@ -170,22 +170,8 @@ jobs:
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum --check
           chmod +x "$tool"
           cargo build --release --locked --no-default-features -p flowie-app
-          desktop-file-validate assets/linux/flowie.spokey.cn.desktop
-          xmllint --noout assets/linux/flowie.spokey.cn.xml
-          APPIMAGETOOL="$tool" FLOWIE_VERSION="$VERSION" scripts/release/bundle-linux.sh target/release/flowie dist
-          base="dist/Flowie-$VERSION-linux-x86_64"
-          mkdir -p "$RUNNER_TEMP/prefix"
-          tar -xzf "$base.tar.gz" -C "$RUNNER_TEMP/prefix" --strip-components=1
-          python3 scripts/ci/smoke-mcp.py "$RUNNER_TEMP/prefix/bin/flowie"
-          APPIMAGE_EXTRACT_AND_RUN=1 python3 scripts/ci/smoke-mcp.py "$base.AppImage"
-          # The bundled xkbcommon libraries must win over the system's (scripts/release/bundle-linux.sh).
-          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$base.AppImage" --appimage-extract >/dev/null)
-          ldd "$RUNNER_TEMP/squashfs-root/usr/bin/flowie" > "$RUNNER_TEMP/ldd.txt"
-          grep -E 'xkbcommon|xcb-xkb' "$RUNNER_TEMP/ldd.txt"
-          # ldd prints them through the rpath, as usr/bin/../lib/<lib>.
-          for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
-            grep -Eq "$lib => .*/squashfs-root/usr/(bin/\.\./)?lib/$lib" "$RUNNER_TEMP/ldd.txt" || { echo "$lib isn't the bundled one"; exit 1; }
-          done
+          APPIMAGETOOL="$tool" FLOWIE_VERSION="$VERSION" cargo xtask \
+            package --platform linux-x64 --smoke-test target/release/flowie dist
       - uses: actions/upload-artifact@v7
         with:
           name: flowie-linux-x86_64
@@ -210,24 +196,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-xtask
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
       - uses: actions/download-artifact@v8
         with:
           pattern: flowie-*
           path: dist
           merge-multiple: true
       - name: Verify the complete asset set and generate checksums
-        working-directory: dist
-        run: |
-          files=()
-          for suffix in macos-arm64.dmg macos-x64.dmg windows-x64.zip linux-x86_64.tar.gz linux-x86_64.AppImage; do
-            file="Flowie-$VERSION-$suffix"
-            test -s "$file"
-            files+=("$file")
-          done
-          sha256sum "${files[@]}" > SHA256SUMS.txt
+        run: cargo xtask checksum --version "$VERSION" dist
       - name: Publish from a draft after all uploads succeed
         run: |
-          bash scripts/release/release-notes.sh "$VERSION" --github > "$RUNNER_TEMP/notes.md"
+          cargo xtask check-notes "$VERSION" --github > "$RUNNER_TEMP/notes.md"
           prerelease=false
           latest_flag=--latest=false
           if [[ "$VERSION" == *-rc.* ]]; then
@@ -290,8 +273,18 @@ jobs:
           echo "checksum=$RUNNER_TEMP/SHA256SUMS.txt" >> "$GITHUB_OUTPUT"
       - name: Update the cask
         if: steps.newest.outputs.checksum != ''
+        run: |
+          rustup toolchain install --profile minimal
+        continue-on-error: false
+      - uses: Swatinem/rust-cache@v2
+        if: steps.newest.outputs.checksum != ''
+        with:
+          key: release-xtask
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+      - name: Push Homebrew cask update
+        if: steps.newest.outputs.checksum != ''
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
           FLOWIE_TAP_REPO: ${{ vars.FLOWIE_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
           CHECKSUM: ${{ steps.newest.outputs.checksum }}
-        run: scripts/release/update-tap-cask.sh "$VERSION" "$CHECKSUM"
+        run: cargo xtask tap-update "$VERSION" "$CHECKSUM"

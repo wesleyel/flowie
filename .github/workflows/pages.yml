@@ -13,8 +13,7 @@ on:
       - 'CHANGELOG.md'
       - 'CHANGELOG.zh-CN.md'
       - 'web/**'
-      - 'scripts/release/build-web.sh'
-      - 'scripts/ci/ensure-web-tools.sh'
+      - 'xtask/**'
       - 'assets/icon.png'
       - 'crates/flowie-app/**'
       - 'crates/flowie-ui/**'
@@ -57,9 +56,9 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Ensure prebuilt web tools (wasm-bindgen, wasm-opt, cargo-about)
-        run: bash scripts/ci/ensure-web-tools.sh wasm-bindgen wasm-opt cargo-about
+        run: cargo xtask web tools wasm-bindgen wasm-opt cargo-about
       - name: Build browser app
-        run: sh scripts/release/build-web.sh
+        run: cargo xtask web build
       - name: Package browser app archive
         if: github.ref == 'refs/heads/main'
         run: tar -czf "${RUNNER_TEMP}/flowie-web-dist.tar.gz" -C web/dist .

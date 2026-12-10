@@ -1,4 +1,4 @@
-//! Run in wasm under Node by scripts/ci/wasm-check.sh: two outlines sync through the bodies the
+//! Run in wasm under Node by `cargo xtask web check`: two outlines sync through the bodies the
 //! server would carry, with an in-memory backend standing in for it.
 #![cfg(target_arch = "wasm32")]
 

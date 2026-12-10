@@ -13,7 +13,7 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | `flowie-server` | Self-hosted sync server (axum + SQLite); can also serve `web/dist`. |
 | `flowie-ffi` | UniFFI bindings for the Apple apps. |
 | `flowie-cloudkit` | iCloud sync on macOS (Swift built by `build.rs`); see [iCloud Sync Internals](icloud.md). |
-| `flowie-wasm` | The first browser client's core; the app no longer uses it, but CI still runs its tests (`scripts/ci/wasm-check.sh`). |
+| `flowie-wasm` | The first browser client's core; the app no longer uses it, but CI still runs its tests (`cargo xtask web check`). |
 | `midrank` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): concurrent-safe base-62 fractional indexing keys with ASCII byte-order sorting. |
 | `mathglyph` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): vector KaTeX math layout (RaTeX) and optional native GPUI element (`gpui` feature). |
 | `outlinemd` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): lossless Markdown, indented plain-text, and OPML 2.0 outline parser and serializer. |
@@ -77,6 +77,7 @@ Per-target code sits behind one `#[cfg]` at module level: the parent declares `#
 - `apple/`: `FlowieKit` (Swift package: CloudKit, iOS UI, share inbox), `FlowieApp` (the iOS app, built with Tuist), and `PrivacyInfo.xcprivacy`.
 - `web/`: Vite shell that runs `flowie-app` on a `<canvas>` via `gpui_web`, with an OPFS storage worker, a PWA service worker and Playwright tests.
 - `scripts/`: build, packaging, benchmark, icon and check scripts (`ci/`, `release/`, `apple/`, `bench/`, `assets/`).
+- `xtask/`: zero-proc-macro Cargo automation CLI (`cargo xtask`) for release note/SQLite format checks, MCP smoke tests, cross-platform desktop packaging, `SHA256SUMS.txt` generation, Homebrew cask updates, standalone crate releases, and web/wasm toolchains.
 - `wiki/`: local clone of the todo wiki, never committed ([Todo Wiki](wiki.md)).
 - External companion repositories (referenced via environment variables in `.env` — see `.env.example`):
   - `$FLOWIE_SITE_DIR`: Astro + Starlight website and bilingual documentation at <https://flowie.org>.

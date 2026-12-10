@@ -5,7 +5,7 @@ All cross-repository commands are controlled via environment variables (`FLOWIE_
 ## Desktop releases and Homebrew
 
 - **Test packages**: run **Desktop Packages** (`.github/workflows/release.yml`) manually on a branch or tag (optionally selecting a single `platform`: `all`, `macos`, `windows`, or `linux`); it uploads workflow artifacts and publishes nothing.
-- **Releases**: push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag that matches `Cargo.toml` and both changelogs. The workflow builds and smoke-tests separate Apple Silicon (`arm64`) and Intel (`x64`) macOS DMGs via `scripts/release/package-macos.sh` and the Windows and Linux preview packages (`scripts/release/bundle-linux.sh`), generates a unified `SHA256SUMS.txt`, then publishes the GitHub release (RCs as prereleases) and updates the Homebrew cask via `FLOWIE_TAP_REPO` (`scripts/release/update-tap-cask.sh`). Hosting the latest desktop archives and update manifests (`updates/latest.json`, `updates/candidate.json`) on Cloudflare R2 (`media.flowie.org`) and `flowie.org/updates/` runs in `$FLOWIE_SITE_DIR` (`scripts/sync-r2.mjs`, `scripts/sync-upstream.mjs`).
+- **Releases**: push a `vX.Y.Z` or `vX.Y.Z-rc.N` tag that matches `Cargo.toml` and both changelogs. The workflow delegates validation, packaging, checksums, and cask updates to `cargo xtask` (see [xtask/README.md](../../xtask/README.md)): it builds and smoke-tests separate Apple Silicon (`arm64`) and Intel (`x64`) macOS DMGs and the Windows and Linux preview packages, generates a unified `SHA256SUMS.txt`, then publishes the GitHub release (RCs as prereleases) and updates the Homebrew cask via `FLOWIE_TAP_REPO`. Hosting the latest desktop archives and update manifests (`updates/latest.json`, `updates/candidate.json`) on Cloudflare R2 (`media.flowie.org`) and `flowie.org/updates/` runs in `$FLOWIE_SITE_DIR` (`scripts/sync-r2.mjs`, `scripts/sync-upstream.mjs`).
 - **macOS signing**: with the `APPLE_DEVELOPER_ID_*` and `APPLE_NOTARY_*` repository secrets set, the app is Developer ID signed and notarized; without them it is ad-hoc signed.
 
 ## Docker image (`flowie-server`)
@@ -20,7 +20,7 @@ All cross-repository commands are controlled via environment variables (`FLOWIE_
 
 The public website and bilingual documentation live in the companion website repository (`$FLOWIE_SITE_DIR`) and deploy on Cloudflare Pages at <https://flowie.org/> (browser preview at <https://flowie.org/app/>).
 
-- `.github/workflows/pages.yml` builds `web/dist` (`scripts/release/build-web.sh`), uploads `flowie-web-dist.tar.gz` to the rolling `web-preview` GitHub prerelease on `main`, deploys legacy GitHub Pages `301` redirects, and triggers `FLOWIE_SITE_DEPLOY_HOOK` (when configured) so Cloudflare Pages rebuilds `flowie.org`.
+- `.github/workflows/pages.yml` builds `web/dist` (`cargo xtask web build`), uploads `flowie-web-dist.tar.gz` to the rolling `web-preview` GitHub prerelease on `main`, deploys legacy GitHub Pages `301` redirects, and triggers `FLOWIE_SITE_DEPLOY_HOOK` (when configured) so Cloudflare Pages rebuilds `flowie.org`.
 - `.github/workflows/release.yml` also triggers `FLOWIE_SITE_DEPLOY_HOOK` after publishing a desktop release so `/download/`, `/changelog/`, and `/dev/performance/` refresh automatically.
 - **Pre-release benchmark snapshots**: before tagging a release, run `just bench-record X.Y.Z` (`scripts/bench/record.py`, see [docs/dev/performance.md](performance.md)) on the reference Apple M4 machine to execute `bench-core` (`scale=5` & `scale=20`), `bench-app` (`super_outline`), and `bench-wiki` (`hyperfine`) and upsert the versioned entry in `docs/dev/benchmarks.json` (validated via `python3 scripts/bench/record.py --check`). `$FLOWIE_SITE_DIR/scripts/sync-upstream.mjs` pulls `docs/dev/benchmarks.json` into the interactive multi-version `/dev/performance/` dashboard at build time.
 - Local website build against this checkout:
@@ -32,15 +32,15 @@ The public website and bilingual documentation live in the companion website rep
 
 Five workspace crates (`midrank`, `mathglyph`, `outlinemd`, `scrollmap`, `treeloom`) are dual-licensed (`MIT OR Apache-2.0`) and released independently to crates.io on their own SemVer cadence:
 
-- **Maintainer CLI** (`scripts/release/crate-release.sh`):
+- **Maintainer CLI** (`cargo xtask crate`):
   - `status`: show each crate's current version, latest `<crate>-v*` tag, and changed files since that tag.
-  - `check [<crate>...]`: run full verification (`scripts/ci/check-crates.sh`).
+  - `check [<crate>...]`: run full verification (`cargo xtask crate check`).
   - `bump <crate> <version>`: update `crates/<crate>/Cargo.toml`, the single-line inline dependency in root `Cargo.toml`, `crates/<crate>/CHANGELOG.md`, and `Cargo.lock`.
   - `notes <crate> [<version>]`: extract release notes from `crates/<crate>/CHANGELOG.md`.
   - `tag <crate>`: verify a clean working tree and passing checks, create an annotated `<crate>-v<version>` tag, and print the `git push` command (never pushes automatically).
   - `publish <crate> [--dry-run]`: run `cargo publish --locked -p <crate> [--dry-run]` locally.
 - **Tags**: standalone crate releases always use `<crate>-vX.Y.Z` (or `<crate>-vX.Y.Z-rc.N`) — never `v*`, which is reserved for Flowie desktop and Docker releases.
-- **Workflow** (`.github/workflows/crates.yml`): triggers on `<crate>-v*` tag pushes or manually via `workflow_dispatch` (select a crate or `all`, optionally enabling `publish` for a single crate on `main`). It verifies the target crate(s) with `scripts/ci/check-crates.sh`, publishes to crates.io using `CRATES_IO_TOKEN` (or `CARGO_REGISTRY_TOKEN`) when set or GitHub OIDC Trusted Publishing (`rust-lang/crates-io-auth-action@v1`) otherwise, and creates a non-latest GitHub Release on tag pushes. Locally, `crate-release.sh publish` also picks up `CRATES_IO_TOKEN` from `.env` when `CARGO_REGISTRY_TOKEN` is unset.
+- **Workflow** (`.github/workflows/crates.yml`): triggers on `<crate>-v*` tag pushes or manually via `workflow_dispatch` (select a crate or `all`, optionally enabling `publish` for a single crate on `main`). It verifies the target crate(s) with `cargo xtask crate check`, publishes to crates.io using `CRATES_IO_TOKEN` (or `CARGO_REGISTRY_TOKEN`) when set or GitHub OIDC Trusted Publishing (`rust-lang/crates-io-auth-action@v1`) otherwise, and creates a non-latest GitHub Release on tag pushes. Locally, `cargo xtask crate publish` also picks up `CRATES_IO_TOKEN` from `.env` when `CARGO_REGISTRY_TOKEN` is unset.
 
 ## App Store, screenshots & media (`$FLOWIE_PRIVATE_DIR`)
 

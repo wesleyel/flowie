@@ -55,9 +55,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
       - name: Install Linux build dependencies
         run: bash scripts/release/linux-deps.sh
       - run: rustup toolchain install --profile minimal
@@ -86,12 +83,12 @@ jobs:
               echo "Malformed crate tag '$GITHUB_REF_NAME' (expected <crate>-v<version>)" >&2
               exit 1
             fi
-            manifest_version=$(python3 -c 'import sys, tomllib; print(tomllib.loads(open(sys.argv[1], encoding="utf-8").read())["package"]["version"])' "crates/$crate/Cargo.toml")
+            manifest_version=$(cargo xtask crate version "$crate")
             if [[ "$version" != "$manifest_version" ]]; then
               echo "Tag '$GITHUB_REF_NAME' version ($version) does not match crates/$crate/Cargo.toml ($manifest_version)" >&2
               exit 1
             fi
-            bash scripts/release/crate-release.sh notes "$crate" "$version" > /dev/null
+            cargo xtask crate notes "$crate" "$version" > /dev/null
             echo "crates=$crate" >> "$GITHUB_OUTPUT"
             echo "crate=$crate" >> "$GITHUB_OUTPUT"
             echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -108,9 +105,9 @@ jobs:
               echo "Publishing via workflow_dispatch is restricted to refs/heads/main (got '$GITHUB_REF')" >&2
               exit 1
             fi
-            manifest_version=$(python3 -c 'import sys, tomllib; print(tomllib.loads(open(sys.argv[1], encoding="utf-8").read())["package"]["version"])' "crates/$INPUT_CRATE/Cargo.toml")
+            manifest_version=$(cargo xtask crate version "$INPUT_CRATE")
             if [[ "$INPUT_PUBLISH" == true ]]; then
-              bash scripts/release/crate-release.sh notes "$INPUT_CRATE" "$manifest_version" > /dev/null
+              cargo xtask crate notes "$INPUT_CRATE" "$manifest_version" > /dev/null
             fi
             echo "crates=$INPUT_CRATE" >> "$GITHUB_OUTPUT"
             echo "crate=$INPUT_CRATE" >> "$GITHUB_OUTPUT"
@@ -121,7 +118,7 @@ jobs:
           TARGET_CRATES: ${{ steps.resolve.outputs.crates }}
         run: |
           read -ra crates <<< "$TARGET_CRATES"
-          bash scripts/ci/check-crates.sh "${crates[@]}"
+          cargo xtask crate check "${crates[@]}"
 
   publish:
     name: Publish ${{ needs.verify.outputs.crate }} to crates.io
@@ -142,9 +139,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
       - name: Install Linux build dependencies
         run: bash scripts/release/linux-deps.sh
       - run: rustup toolchain install --profile minimal
@@ -191,7 +185,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            bash scripts/release/crate-release.sh notes "$CRATE" "$VERSION" > "$RUNNER_TEMP/notes.md"
+            cargo xtask crate notes "$CRATE" "$VERSION" > "$RUNNER_TEMP/notes.md"
             flags=(
               --verify-tag
               --title "$CRATE $VERSION"

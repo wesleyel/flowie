@@ -1,5 +1,5 @@
 // End-to-end tests of the browser version (e2e/): the built page (web/dist, from
-// scripts/release/build-web.sh) as flowie-server serves it, in Chromium. Each test starts with a
+// `cargo xtask web build`) as flowie-server serves it, in Chromium. Each test starts with a
 // browser of its own, so a new outline. `npm run e2e`.
 import { defineConfig, devices } from "@playwright/test";
 

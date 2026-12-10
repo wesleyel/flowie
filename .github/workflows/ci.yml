@@ -64,6 +64,7 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - 'crates/**'
+              - 'xtask/**'
               - 'third_party/**'
               - '.github/workflows/ci.yml'
             linux_all:
@@ -74,6 +75,7 @@ jobs:
               - 'assets/AppIcon.ico'
               - 'third_party/**'
               - 'crates/**'
+              - 'xtask/**'
               - '!crates/flowie-ffi/**'
               - '.github/workflows/ci.yml'
             desktop_ui:
@@ -119,9 +121,10 @@ jobs:
               - 'rust-toolchain.toml'
               - 'third_party/gpui-pre-web/**'
               - 'web/**'
-              - 'scripts/release/build-web.sh'
-              - 'scripts/ci/wasm-check.sh'
-              - 'scripts/ci/ensure-web-tools.sh'
+              - 'xtask/Cargo.toml'
+              - 'xtask/src/lib.rs'
+              - 'xtask/src/checksum.rs'
+              - 'xtask/src/web.rs'
               - 'assets/icon.png'
               - 'crates/flowie-wasm/**'
               - 'crates/flowie-app/**'
@@ -146,23 +149,30 @@ jobs:
               - 'crates/outlinemd/**'
               - 'crates/scrollmap/**'
               - 'crates/treeloom/**'
-              - 'scripts/ci/check-crates.sh'
+              - 'xtask/Cargo.toml'
+              - 'xtask/src/lib.rs'
+              - 'xtask/src/notes.rs'
+              - 'xtask/src/crates_release.rs'
               - '.github/workflows/ci.yml'
             deny:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'deny.toml'
               - 'crates/**/Cargo.toml'
+              - 'xtask/Cargo.toml'
               - '.github/workflows/ci.yml'
-      - name: Check bilingual changelogs
-        run: bash scripts/release/release-notes.sh --check
-      - name: Check database formats
-        run: bash scripts/ci/check-formats.sh
-      - name: Check standalone crates metadata
-        run: bash scripts/ci/check-crates.sh --quick
-      - name: Install Rust toolchain for formatting
-        if: steps.changes.outputs.rust == 'true'
+      - name: Install Rust toolchain
         run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint-xtask
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check bilingual changelogs
+        run: cargo xtask check-notes --check
+      - name: Check database formats
+        run: cargo xtask check-formats
+      - name: Check standalone crates metadata
+        run: cargo xtask crate check --quick
       - name: Check Rust formatting
         if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --all -- --check
@@ -191,14 +201,14 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Ensure prebuilt wasm-bindgen tools
-        run: bash scripts/ci/ensure-web-tools.sh wasm-bindgen
+        run: cargo xtask web tools wasm-bindgen
       - name: Run flowie-wasm tests under Node
-        run: sh scripts/ci/wasm-check.sh
+        run: cargo xtask web check
       # Fast PR/CI wasm build (no thin-LTO / wasm-opt -Os); production optimization runs in pages.yml on main.
       - name: Build browser app (fast CI profile)
         env:
           FLOWIE_WEB_FAST: "1"
-        run: sh scripts/release/build-web.sh
+        run: cargo xtask web build
       - name: Build flowie-server for end-to-end tests
         run: cargo build -p flowie-server --locked
       - name: Cache Playwright browsers

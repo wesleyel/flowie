@@ -31,9 +31,9 @@ cargo nextest run -p flowie-debug --locked      # headless GPUI screenshot & per
 cargo nextest run --workspace --locked          # full CI test suite; add -E 'test(/name/)' to filter
 cargo test --doc --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features  # doctests (nextest skips them)
 cargo check -p flowie-core -p flowie-sync -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
-scripts/ci/check-crates.sh                      # standalone crates (midrank, mathglyph, outlinemd, scrollmap, treeloom) checks
-scripts/ci/check-formats.sh                     # SQLite format snapshot & upsert checks
-scripts/release/release-notes.sh --check        # verify CHANGELOG.md and CHANGELOG.zh-CN.md match
+cargo xtask crate check                         # standalone crates (midrank, mathglyph, outlinemd, scrollmap, treeloom) checks
+cargo xtask check-formats                       # SQLite format snapshot & upsert checks
+cargo xtask check-notes --check                 # verify CHANGELOG.md and CHANGELOG.zh-CN.md match
 python3 scripts/bench/record.py --check         # verify docs/dev/benchmarks.json release snapshots
 scripts/setup-wiki.sh                           # bootstrap local wiki/ clone (todo list), .to, excludes, and `to` CLI
 ```
@@ -69,7 +69,7 @@ packaging, Docker GHCR publishing, and release pipelines.
   `docs/dev/benchmarks.json` and pass `python3 scripts/bench/record.py --check` before tagging `vX.Y.Z`.
 - **Database compatibility**: follow [docs/dev/versioning.md](docs/dev/versioning.md) — keep `BASELINE = 5`,
   never edit released `formats/v*.sql` snapshots or earlier migrations, use column-preserving upserts
-  (`ON CONFLICT … DO UPDATE`), and pass `scripts/ci/check-formats.sh`.
+  (`ON CONFLICT … DO UPDATE`), and pass `cargo xtask check-formats`.
 - **UI text & tutorial**: route strings through `t!(…)` (`crates/flowie-ui/locales/{en,zh-CN}.json`; for iOS,
   `apple/FlowieApp/Resources/Localizable.xcstrings` formatted via `swift scripts/apple/format-xcstrings.swift`),
   validate with `cargo test -p flowie-app --tests --locked`, and add new features to `crates/flowie-app/tutorial/<locale>.md`.

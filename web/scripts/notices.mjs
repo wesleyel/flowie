@@ -1,5 +1,5 @@
 // Append the licenses of the page's npm dependencies to the open-source notices that
-// scripts/release/build-web.sh starts with cargo-about (the Rust crates in flowie-wasm), in the same
+// `cargo xtask web build` starts with cargo-about (the Rust crates in flowie-wasm), in the same
 // layout: an 80-character rule, the license's name, who uses it, a dashed rule, its text.
 // Settings → About → Open-Source Notices shows the file (public/notices.txt).
 // Usage: node scripts/notices.mjs public/notices.txt

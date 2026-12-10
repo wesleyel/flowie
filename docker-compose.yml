@@ -10,7 +10,7 @@ services:
       - "127.0.0.1:8787:8787"
     volumes:
       - flowie-data:/data
-    # Optional: build `web/dist` with `scripts/release/build-web.sh` and mount it to serve the browser app too:
+    # Optional: build `web/dist` with `cargo xtask web build` and mount it to serve the browser app too:
     # volumes:
     #   - flowie-data:/data
     #   - ./web/dist:/web:ro

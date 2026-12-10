@@ -1,4 +1,4 @@
-# cargo-about: third-party notices bundled in the web app (scripts/release/build-web.sh),
+# cargo-about: third-party notices bundled in the web app (cargo xtask web build),
 # the Mac App Store bundle, and the iOS app (Settings → About → Open-Source Notices).
 accepted = [
     "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",

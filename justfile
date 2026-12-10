@@ -19,29 +19,29 @@ clippy:
 test:
     cargo test -p flowie-app --lib --locked
     cargo test -p flowie-app --tests --locked
-    cargo test -p flowie-editor -p flowie-ui --locked
+    cargo test -p flowie-editor -p flowie-ui -p xtask --locked
 
 check-formats:
-    bash scripts/ci/check-formats.sh
+    cargo run -p xtask --locked --quiet -- check-formats
 
 check-notes:
-    bash scripts/release/release-notes.sh --check
+    cargo run -p xtask --locked --quiet -- check-notes --check
 
 check-gpui:
     bash scripts/ci/check-gpui-patches.sh --check
 
 check-crates *args:
-    bash scripts/ci/check-crates.sh {{args}}
+    cargo run -p xtask --locked --quiet -- crate check {{args}}
 
 check-wasm:
     cargo check --locked -p flowie-core -p flowie-sync -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features --target wasm32-unknown-unknown
-    sh scripts/ci/wasm-check.sh
+    cargo run -p xtask --locked --quiet -- web check
 
 check-apple:
     sh scripts/apple/package-check.sh
 
 build-web:
-    sh scripts/release/build-web.sh
+    cargo run -p xtask --locked --quiet -- web build
 
 # Run the flowie-core large-outline benchmark (fetches moby_dick.opml if missing).
 bench-core *args:

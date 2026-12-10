@@ -11,11 +11,6 @@ publish.workspace = true
 [lib]
 doctest = false
 
-[features]
-default = []
-# Screenshot sessions: `PackageImportModal::update_mut`, forwarded from flowie-app's `debug-api`.
-debug-api = []
-
 [dependencies]
 gpui.workspace = true
 flowie-ui = { path = "../flowie-ui" }

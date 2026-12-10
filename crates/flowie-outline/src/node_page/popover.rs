@@ -76,7 +76,6 @@ impl PopoverState {
         self.open.is_some()
     }
 
-    #[cfg(any(test, feature = "debug-api"))]
     pub fn shot_open(&mut self, kind: PopoverKind, at: Point<Pixels>) {
         self.timer = None;
         self.pending = None;

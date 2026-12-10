@@ -12,9 +12,10 @@ use super::{hash_u32, wait_for_owner, Claim};
 /// account (domain and user) as well as the database.
 pub fn socket_name(db: &Path) -> Result<Name<'static>, String> {
     use interprocess::local_socket::GenericNamespaced;
-    #[cfg(feature = "debug-api")]
-    if let Ok(p) = std::env::var("FLOWIE_SHOT_SOCKET") {
-        return p.to_ns_name::<GenericNamespaced>().map(|n| n.into_owned()).map_err(|e| e.to_string());
+    if super::shot_socket_enabled() {
+        if let Ok(p) = std::env::var("FLOWIE_SHOT_SOCKET") {
+            return p.to_ns_name::<GenericNamespaced>().map(|n| n.into_owned()).map_err(|e| e.to_string());
+        }
     }
     let var = |k| std::env::var(k).unwrap_or_default();
     let account = format!("{}\\{}", var("USERDOMAIN"), var("USERNAME"));

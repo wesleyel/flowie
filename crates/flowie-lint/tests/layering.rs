@@ -15,6 +15,8 @@ const LAYERS: &[&[&str]] = &[
     &["flowie-commands"],
     &["flowie-outline"],
     &["flowie-settings", "flowie-overlays", "flowie-share"],
+    &["flowie-shell"],
+    &["flowie-debug"],
     &["flowie-app"],
 ];
 

@@ -26,8 +26,6 @@ mod fixture;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use flowie_app::shell::outline_sidebar::visible_outline_rows;
-use flowie_app::shell::page_host::PageHost;
 use flowie_bench_support::{format_mb as mb, CountingAllocator, Report, Words};
 use flowie_commands::keymap::KeymapEngine;
 use flowie_commands::{builtin::register_builtins, install_commands, CommandRegistry};
@@ -38,6 +36,8 @@ use flowie_outline::{Page, PageRoute};
 use flowie_overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
 use flowie_services::file_service::FileService;
 use flowie_services::session::DocumentSession;
+use flowie_shell::shell::outline_sidebar::visible_outline_rows;
+use flowie_shell::shell::page_host::PageHost;
 use flowie_ui::command_schema::CommandId;
 use flowie_ui::config::{AppConfig, ConfigStore};
 use flowie_ui::ui::theme::ThemeRegistry;

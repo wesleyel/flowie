@@ -48,50 +48,22 @@ use flowie_ui::ui::theme::{set_active_theme, ThemeRegistry};
 enum PendingWindowOp {
     Navigate(ShellRoute),
     OpenPalette(PaletteRequest),
-    #[cfg(feature = "debug-api")]
-    OpenPaletteWithQuery {
-        mode: PaletteMode,
-        query: String,
-    },
-    #[cfg(feature = "debug-api")]
+    OpenPaletteWithQuery { mode: PaletteMode, query: String },
     InlineConfirm,
     OpenOverlay(OverlayRequest),
-    OpenContextMenu {
-        anchor: gpui::Point<gpui::Pixels>,
-        root: NodeId,
-        ids: Vec<NodeId>,
-    },
-    OpenFormatMenu {
-        anchor: gpui::Point<gpui::Pixels>,
-        sel: std::ops::Range<usize>,
-    },
-    ShowImagePreview {
-        key: String,
-        node: Option<NodeId>,
-    },
+    OpenContextMenu { anchor: gpui::Point<gpui::Pixels>, root: NodeId, ids: Vec<NodeId> },
+    OpenFormatMenu { anchor: gpui::Point<gpui::Pixels>, sel: std::ops::Range<usize> },
+    ShowImagePreview { key: String, node: Option<NodeId> },
     OpenPackageImport(PreparedPackage),
     Dispatch(BindingTarget),
-    ApplyPaletteChoice {
-        mode: PaletteMode,
-        choice: PaletteChoice,
-    },
+    ApplyPaletteChoice { mode: PaletteMode, choice: PaletteChoice },
     CalendarOpenDay(String),
     CalendarSearchDate(String),
     JumpToTemplate(NodeId),
     ContextMenu(ContextMenuEvent),
     OpenExportPackage(Vec<NodeId>),
-    #[cfg(feature = "debug-api")]
-    OpenExportPackageConfigured {
-        roots: Vec<NodeId>,
-        description: Option<String>,
-        include_completed: Option<bool>,
-    },
-    PromptSaveExport {
-        file_name: String,
-        mime: &'static str,
-        bytes: Vec<u8>,
-        extra_images: Vec<(PathBuf, String)>,
-    },
+    OpenExportPackageConfigured { roots: Vec<NodeId>, description: Option<String>, include_completed: Option<bool> },
+    PromptSaveExport { file_name: String, mime: &'static str, bytes: Vec<u8>, extra_images: Vec<(PathBuf, String)> },
     OpenUpdateDialog(UpdateRelease),
     RestorePageFocus,
 }
@@ -115,7 +87,7 @@ pub struct AppShell {
     cached_zoom: NodeId,
     cached_can_back: bool,
     cached_can_forward: bool,
-    pub(crate) window_handle: Option<AnyWindowHandle>,
+    pub window_handle: Option<AnyWindowHandle>,
     pub quick_capture_draft: SharedCaptureDraft,
     pub(crate) external_quick_capture: Option<Rc<dyn Fn(&mut App)>>,
     pub(crate) keep_alive_on_close: bool,
@@ -441,8 +413,7 @@ impl Render for AppShell {
             .when_some(self.toast.as_ref(), |this, msg| this.child(Toast::new(msg.clone())))
             .into_any_element();
 
-        // Note: let `debug_api` mark frame painted for live screenshot synchronization.
-        #[cfg(feature = "debug-api")]
+        // Note: let `flowie-debug` mark frame painted for live screenshot synchronization.
         flowie_ui::ui::probe::drew();
         plat.wrap_window_frame(content, frame_style, window)
     }

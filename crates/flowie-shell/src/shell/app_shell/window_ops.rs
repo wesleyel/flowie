@@ -11,7 +11,6 @@ use flowie_overlays::close_dialog::CloseDialog;
 use flowie_overlays::context_menu::BulletContextMenu;
 use flowie_overlays::format_menu::FormatMenu;
 use flowie_overlays::image_preview::ImagePreviewModal;
-#[cfg(feature = "debug-api")]
 use flowie_overlays::palette::PaletteModal;
 use flowie_overlays::update_dialog::UpdateDialog;
 use flowie_share::export::PackageExportModal;
@@ -153,7 +152,6 @@ impl AppShell {
             PendingWindowOp::OpenPalette(req) => {
                 self.open_palette(req, window, cx);
             }
-            #[cfg(feature = "debug-api")]
             PendingWindowOp::OpenPaletteWithQuery { mode, query } => {
                 let modal = cx.new(|cx| PaletteModal::new(mode, self.session.clone(), window, cx));
                 if !query.is_empty() {
@@ -164,7 +162,6 @@ impl AppShell {
                 }
                 self.overlays.update(cx, |ov, cx| ov.push_palette(modal, true, cx));
             }
-            #[cfg(feature = "debug-api")]
             PendingWindowOp::InlineConfirm => {
                 self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
@@ -246,7 +243,6 @@ impl AppShell {
                     self.show_toast(t!("toast.nothing_to_export").to_string(), cx);
                 }
             }
-            #[cfg(feature = "debug-api")]
             PendingWindowOp::OpenExportPackageConfigured { roots, description, include_completed } => {
                 let zoom = self.page_host.read(cx).current_zoom(cx);
                 if let Some(entity) = PackageExportModal::open(roots, zoom, self.session.clone(), self.config.clone(), window, cx) {

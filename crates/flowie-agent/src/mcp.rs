@@ -11,9 +11,15 @@ use serde_json::{json, Value};
 
 const PROTOCOL: &str = "2025-06-18";
 
+static EXTRA_TOOLS: std::sync::OnceLock<fn() -> Vec<Value>> = std::sync::OnceLock::new();
+
+/// Register additional MCP tools exposed by `flowie mcp` (used by `flowie-debug`).
+pub fn register_extra_tools(f: fn() -> Vec<Value>) {
+    let _ = EXTRA_TOOLS.set(f);
+}
+
 fn tools() -> Value {
     let id = json!({"type": "string", "description": "Bullet id as shown by read/search (any unique prefix of 4+ hex digits works), or \"home\" / \"current\" (the page open in Flowie) / \"today\" / a YYYY-MM-DD journal day"});
-    #[allow(unused_mut)]
     let mut list = json!([
         {
             "name": "current",
@@ -86,44 +92,10 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {"id": id}, "required": ["id"]}
         }
     ]);
-    #[cfg(feature = "debug-api")]
-    if let Some(arr) = list.as_array_mut() {
-        arr.push(json!({
-            "name": "flowie_debug_shot",
-            "description": "Render an offscreen GPUI screenshot (PNG) of Flowie's live window or an isolated headless scene, returning image dimensions, draw/render latency, and painted quad count.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Output PNG path (defaults to temp dir)"},
-                    "live": {"type": "boolean", "description": "true to capture the running window, false for isolated headless offscreen render"},
-                    "zoom": {"type": "string", "description": "Bullet id or 'home' to zoom into"},
-                    "search": {"type": "string", "description": "Search query filter"},
-                    "theme": {"type": "string", "description": "light, dark, or theme slug"},
-                    "accent": {"type": "string", "description": "Accent palette key"},
-                    "sidebar": {"type": "boolean", "description": "Show or hide the outline sidebar"},
-                    "settings": {"type": "string", "description": "Open Settings tab (general, appearance, editor, shortcuts, sync, agent, about)"},
-                    "overlay": {"type": "string", "description": "Open overlay (jump, commands, calendar, trash)"},
-                    "keys": {"type": "string", "description": "Space-separated GPUI keystrokes to dispatch before capture"},
-                    "size": {"type": "string", "description": "Logical window size WxH (e.g. 1200x750)"},
-                    "scale_factor": {"type": "number", "description": "HiDPI scale factor (1.0..3.0, default 2.0)"},
-                    "chrome": {"type": "boolean", "description": "Include macOS window titlebar chrome in headless mode"}
-                }
-            },
-            "annotations": {"readOnlyHint": true}
-        }));
-        arr.push(json!({
-            "name": "flowie_debug_perf",
-            "description": "Measure GPUI frame draw latency (p50/p95/max/avg ms) and painted quad counts on the live Flowie window or a headless stress outline.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "frames": {"type": "integer", "default": 20, "minimum": 1, "maximum": 200},
-                    "nodes": {"type": "integer", "description": "Run headless stress benchmark with N synthetic nodes"},
-                    "mode": {"type": "string", "enum": ["auto", "live", "stress"]}
-                }
-            },
-            "annotations": {"readOnlyHint": true}
-        }));
+    if let Some(extra) = EXTRA_TOOLS.get() {
+        if let Some(arr) = list.as_array_mut() {
+            arr.extend(extra());
+        }
     }
     list
 }

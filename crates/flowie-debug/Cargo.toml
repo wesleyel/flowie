@@ -1,0 +1,35 @@
+[package]
+name = "flowie-debug"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The headless & live GPUI screenshot, keystroke & frame-telemetry debug API (`flowie shot`,
+# `flowie bench-ui`, `--headless`, `shot.*` IPC and the `flowie_debug_*` MCP tools). It plugs
+# into flowie-shell through `flowie_shell::debug_hooks`; only flowie-app's `debug-api`
+# feature links it, so release builds skip GPUI's `test-support` dependency tree.
+[lib]
+doctest = false
+
+[dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+flowie-shell = { path = "../flowie-shell" }
+flowie-ui = { path = "../flowie-ui" }
+flowie-services = { path = "../flowie-services" }
+flowie-commands = { path = "../flowie-commands" }
+flowie-outline = { path = "../flowie-outline" }
+flowie-agent = { path = "../flowie-agent" }
+flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
+flowie-doc = { path = "../flowie-doc", default-features = false, features = ["native"] }
+mathglyph = { workspace = true, features = ["gpui"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+interprocess = "2.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true

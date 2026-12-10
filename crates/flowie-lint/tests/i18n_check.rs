@@ -11,6 +11,7 @@ fn source_dirs() -> Vec<PathBuf> {
     let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     [
         "flowie-app",
+        "flowie-shell",
         "flowie-settings",
         "flowie-overlays",
         "flowie-share",

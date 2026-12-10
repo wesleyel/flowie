@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use flowie_core::{images::ImageDir, BlockKind, Item, Tree, ROOT};
 use flowie_doc::Workspace;
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gpui::{
     div, prelude::*, px, rgb, rgba, size, AnyWindowHandle, App, Context, Entity, FontWeight, HeadlessAppContext, Keystroke, Modifiers,
     PlatformTextSystem, Render, Window,
@@ -18,14 +17,15 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::shell::agent_tools::image_read;
-use crate::shell::app_shell::AppShell;
-use crate::Assets;
-use flowie_agent::{self as agent, Listener};
+use flowie_agent::{self as agent};
 use flowie_commands::keymap::KeymapEngine;
 use flowie_commands::{builtin::register_builtins, install_commands, CommandDispatcher, CommandRegistry, SettingsTabId};
 use flowie_outline::PageRoute;
 use flowie_services::file_service::FileService;
+use flowie_shell::debug_hooks::HeadlessStart;
+use flowie_shell::shell::agent_tools::image_read;
+use flowie_shell::shell::app_shell::AppShell;
+use flowie_shell::Assets;
 use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::config::{AppConfig, ThemeMode};
 use flowie_ui::platform;
@@ -34,7 +34,7 @@ use flowie_ui::ui::theme::{ActiveTheme, ThemeRegistry};
 
 /// True when running an automated screenshot session (`FLOWIE_SHOT_SOCKET` or `--headless`).
 pub fn is_shot_session() -> bool {
-    super::shots::is_headless() || std::env::var_os("FLOWIE_SHOT_SOCKET").is_some()
+    crate::shots::is_headless() || std::env::var_os("FLOWIE_SHOT_SOCKET").is_some()
 }
 
 /// Request parameters for capturing either a live or headless Flowie UI screenshot.
@@ -290,10 +290,10 @@ fn apply_shot_request(shell: &Entity<AppShell>, req: &ShotRequest, window: &mut 
         if zoom_q != "home" && zoom_q != "root" && !zoom_q.is_empty() {
             p["id"] = Value::String(zoom_q.clone());
         }
-        shell.update(cx, |s, cx| s.handle_shot("zoom", &p, cx))?;
+        shell.update(cx, |s, cx| crate::shots::handle_shot(s, "zoom", &p, cx))?;
     }
     if let Some(q) = &req.search {
-        shell.update(cx, |s, cx| s.handle_shot("search", &json!({ "query": q }), cx))?;
+        shell.update(cx, |s, cx| crate::shots::handle_shot(s, "search", &json!({ "query": q }), cx))?;
     }
     if let Some(tab) = &req.settings {
         let tab_id = match tab.as_str() {
@@ -318,7 +318,7 @@ fn apply_shot_request(shell: &Entity<AppShell>, req: &ShotRequest, window: &mut 
                 let _ = CommandDispatcher::dispatch(&BindingTarget::simple("app.command_palette"), s, window, cx);
             }
             "calendar" => {
-                let _ = s.handle_shot("calendar", &json!({}), cx);
+                let _ = crate::shots::handle_shot(s, "calendar", &json!({}), cx);
             }
             "trash" => {
                 s.page_host.update(cx, |ph, cx| ph.navigate(PageRoute::Trash, Some(window), cx));
@@ -636,7 +636,7 @@ pub fn run_ui_benchmark(nodes: usize, frames: usize) -> Result<BenchReport, Stri
     hcx.update(|cx| {
         shell.update(cx, |s, cx| {
             s.config.update(cx, |store, cx| store.update_mut(cx, |c| c.sidebar_open = false));
-            let _ = s.handle_shot("search", &json!({ "query": "is:todo #work" }), cx);
+            let _ = crate::shots::handle_shot(s, "search", &json!({ "query": "is:todo #work" }), cx);
         });
     });
     scenes.push(measure_headless_draw_loop(&mut hcx, any_win, &shell, "search_filtered", frames)?);
@@ -948,23 +948,14 @@ fn apply_headless_capture_request(
     capture_headless_window_png(hcx, state.any_win, &state.shell, &out)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn run_headless(
-    ws: Workspace,
-    db_path: Option<PathBuf>,
-    meta: Vec<(String, String)>,
-    config_path: PathBuf,
-    mut config: AppConfig,
-    load_error: Option<String>,
-    save_err_tx: UnboundedSender<Option<String>>,
-    save_err_rx: UnboundedReceiver<Option<String>>,
-    listener: Option<Listener>,
-) {
+/// `flowie --headless`: serve the outline over the agent socket without a window.
+pub fn run_headless(start: HeadlessStart) {
+    let HeadlessStart { ws, db_path, meta, config_path, mut config, load_error, save_err_tx, save_err_rx, listener } = start;
     let Some(listener) = listener else {
         eprintln!("flowie: headless mode requires an active IPC socket (set FLOWIE_DB or FLOWIE_SHOT_SOCKET)");
         std::process::exit(1);
     };
-    super::shots::mark_headless();
+    crate::shots::mark_headless();
 
     if config.theme == ThemeMode::System {
         match std::env::var("FLOWIE_SHOT_APPEARANCE").as_deref() {
@@ -1287,7 +1278,9 @@ mod tests {
 
         // Restore first by full UUID.
         let r1 = hcx
-            .update(|cx| state.shell.update(cx, |s, cx| s.handle_shot("trash_restore", &json!({ "id": first.to_string() }), cx)))
+            .update(|cx| {
+                state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "trash_restore", &json!({ "id": first.to_string() }), cx))
+            })
             .unwrap();
         assert_eq!(r1, first.to_string());
 
@@ -1301,7 +1294,9 @@ mod tests {
         let _ = settle_window(&mut hcx, state.any_win, &state.shell);
 
         let prefix: String = second.to_string().chars().take(8).collect();
-        let r2 = hcx.update(|cx| state.shell.update(cx, |s, cx| s.handle_shot("trash_restore", &json!({ "id": prefix }), cx))).unwrap();
+        let r2 = hcx
+            .update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "trash_restore", &json!({ "id": prefix }), cx)))
+            .unwrap();
         assert_eq!(r2, second.to_string());
 
         // Verify both are restored and no longer trashed.
@@ -1313,8 +1308,9 @@ mod tests {
         });
 
         // Unknown ID returns an error.
-        let err =
-            hcx.update(|cx| state.shell.update(cx, |s, cx| s.handle_shot("trash_restore", &json!({ "id": "deadbeef" }), cx))).unwrap_err();
+        let err = hcx
+            .update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "trash_restore", &json!({ "id": "deadbeef" }), cx)))
+            .unwrap_err();
         assert!(err.contains("no trashed bullet"), "{err}");
     }
 
@@ -1329,7 +1325,7 @@ mod tests {
         let before = hcx.update(|cx| state.shell.read(cx).page_host.read(cx).node_page.read(cx).list.logical_scroll_top());
         assert_eq!(before.item_ix, 0);
 
-        hcx.update(|cx| state.shell.update(cx, |s, cx| s.handle_shot("wheel", &json!({ "dy": 600.0 }), cx))).unwrap();
+        hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "wheel", &json!({ "dy": 600.0 }), cx))).unwrap();
         let _ = settle_window(&mut hcx, state.any_win, &state.shell);
 
         let (after, still_running) = hcx.update(|cx| {

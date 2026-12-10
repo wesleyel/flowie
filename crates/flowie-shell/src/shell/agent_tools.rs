@@ -44,8 +44,7 @@ pub fn start_agent(
                 }
                 Ok("ok".to_string())
             } else {
-                #[cfg(feature = "debug-api")]
-                if let Some(res) = crate::debug_api::handle_live_debug_rpc(&shell, &req.method, &req.params, cx) {
+                if let Some(res) = crate::debug_hooks::hooks().and_then(|h| (h.live_rpc)(&shell, &req.method, &req.params, cx)) {
                     return res;
                 }
                 shell.update(cx, |s, cx| s.handle_agent(&req.method, &req.params, req.file.clone(), cx))
@@ -58,7 +57,7 @@ pub fn start_agent(
 
 /// `attach_image {path}` reads the file before the call runs, off the UI thread, and only
 /// inside the folder the user chose for agents. Other modes leave the refusal to the handler.
-pub(crate) fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &App) -> Option<agent::FileRead> {
+pub fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &App) -> Option<agent::FileRead> {
     if req.method != "attach_image" {
         return None;
     }
@@ -83,14 +82,13 @@ const WRITES: [&str; 8] = ["create", "update", "move", "delete", "journal", "com
 impl AppShell {
     /// `file` is what [`image_read`] read for the request, if anything.
     pub fn handle_agent(&mut self, method: &str, p: &Value, file: Option<Vec<u8>>, cx: &mut Context<Self>) -> Result<String, String> {
-        #[cfg(feature = "debug-api")]
-        {
+        if let Some(handle_shot) = crate::debug_hooks::hooks().map(|h| h.handle_shot) {
             if method == "shot.idle" {
-                return self.handle_shot("idle", p, cx);
+                return handle_shot(self, "idle", p, cx);
             }
             flowie_ui::ui::probe::called();
             if let Some(m) = method.strip_prefix("shot.") {
-                let result = self.handle_shot(m, p, cx);
+                let result = handle_shot(self, m, p, cx);
                 cx.notify();
                 return result;
             }
@@ -195,7 +193,7 @@ impl AppShell {
         short.short(id)
     }
 
-    pub(crate) fn agent_node(&mut self, p: &Value, key: &str, cx: &mut Context<Self>) -> Result<NodeId, String> {
+    pub fn agent_node(&mut self, p: &Value, key: &str, cx: &mut Context<Self>) -> Result<NodeId, String> {
         self.agent_node_with(p, key, true, cx)
     }
 

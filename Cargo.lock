@@ -1820,36 +1820,11 @@ dependencies = [
 name = "flowie-app"
 version = "1.2.2"
 dependencies = [
- "anyhow",
- "flowie-agent",
- "flowie-bench-support",
- "flowie-cloudkit",
- "flowie-commands",
- "flowie-core",
- "flowie-doc",
- "flowie-editor",
- "flowie-outline",
- "flowie-overlays",
- "flowie-services",
- "flowie-settings",
- "flowie-share",
- "flowie-sync",
+ "flowie-debug",
+ "flowie-shell",
  "flowie-ui",
- "futures",
- "gpui-pre",
- "gpui-pre-http-client",
- "gpui-pre-platform",
- "gpui-pre-web",
- "image",
- "interprocess",
  "js-sys",
- "mathglyph",
- "serde",
- "serde_json",
- "sqlite-wasm-rs",
  "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
  "winresource",
 ]
 
@@ -1902,6 +1877,28 @@ dependencies = [
  "treeloom",
  "uuid",
  "web-time",
+]
+
+[[package]]
+name = "flowie-debug"
+version = "1.2.2"
+dependencies = [
+ "flowie-agent",
+ "flowie-commands",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-outline",
+ "flowie-services",
+ "flowie-shell",
+ "flowie-ui",
+ "futures",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "image",
+ "interprocess",
+ "mathglyph",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2050,6 +2047,39 @@ dependencies = [
  "flowie-services",
  "flowie-ui",
  "gpui-pre",
+]
+
+[[package]]
+name = "flowie-shell"
+version = "1.2.2"
+dependencies = [
+ "flowie-agent",
+ "flowie-bench-support",
+ "flowie-cloudkit",
+ "flowie-commands",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-editor",
+ "flowie-outline",
+ "flowie-overlays",
+ "flowie-services",
+ "flowie-settings",
+ "flowie-share",
+ "flowie-sync",
+ "flowie-ui",
+ "futures",
+ "gpui-pre",
+ "gpui-pre-http-client",
+ "gpui-pre-platform",
+ "gpui-pre-web",
+ "js-sys",
+ "mathglyph",
+ "serde",
+ "serde_json",
+ "sqlite-wasm-rs",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

@@ -13,12 +13,6 @@ publish.workspace = true
 [lib]
 doctest = false
 
-[features]
-default = []
-# Screenshot sessions: the `FLOWIE_SHOT_SOCKET` override, the `flowie_debug_*` MCP tools, and the
-# synchronous listener the headless harness drives.
-debug-api = []
-
 [dependencies]
 flowie-ui = { path = "../flowie-ui" }
 

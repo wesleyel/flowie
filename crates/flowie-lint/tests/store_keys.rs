@@ -20,6 +20,8 @@ fn meta_and_pref_keys_are_classified() {
     let mut files = Vec::new();
     for dir in [
         "../flowie-app/src",
+        "../flowie-shell/src",
+        "../flowie-debug/src",
         "../flowie-settings/src",
         "../flowie-overlays/src",
         "../flowie-share/src",

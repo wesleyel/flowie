@@ -1,0 +1,92 @@
+[package]
+name = "flowie-shell"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The app shell: the window around the pages (sidebar, page host, overlay stack, menu bar),
+# the desktop and browser hosts that start it, and the agent's outline tools. The `flowie`
+# binary and the browser build's entry point live in flowie-app; the screenshot and
+# telemetry debug API in flowie-debug, which plugs into the shell through `debug_hooks`.
+[lib]
+# No runnable doctests (the one example is `ignore`); skipping them spares `cargo test` a
+# second, non-test build of this crate.
+doctest = false
+
+[dependencies]
+gpui.workspace = true
+flowie-ui = { path = "../flowie-ui" }
+flowie-services = { path = "../flowie-services" }
+flowie-commands = { path = "../flowie-commands" }
+flowie-outline = { path = "../flowie-outline" }
+flowie-settings = { path = "../flowie-settings" }
+flowie-overlays = { path = "../flowie-overlays" }
+flowie-share = { path = "../flowie-share" }
+gpui_platform.workspace = true
+flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
+flowie-doc = { path = "../flowie-doc", default-features = false }
+mathglyph = { workspace = true, features = ["gpui"] }
+flowie-sync.workspace = true
+flowie-editor.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
+flowie-doc = { path = "../flowie-doc", default-features = false, features = ["native"] }
+# iCloud sync on macOS (a no-op elsewhere: it builds without its Swift bridge).
+flowie-cloudkit = { path = "../flowie-cloudkit" }
+flowie-sync = { workspace = true, features = ["http"] }
+flowie-agent = { path = "../flowie-agent" }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui_web.workspace = true
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlAnchorElement",
+    "File",
+    "FileList",
+    "Blob",
+    "BlobPropertyBag",
+    "Url",
+    "Storage",
+    "Location",
+    "Navigator",
+    "StorageManager",
+    "Event",
+    "EventTarget",
+    "DragEvent",
+    "DataTransfer",
+    "History",
+    "console",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+# `#[gpui::test]` / `TestAppContext` for page and session tests (no window server needed).
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+flowie-bench-support = { path = "../flowie-bench-support" }
+
+[[bench]]
+name = "super_outline"
+harness = false
+
+[lints]
+workspace = true

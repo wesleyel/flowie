@@ -13,8 +13,7 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
 };
 
-#[cfg(feature = "debug-api")]
-use crate::debug_api::shots;
+use crate::debug_hooks::{self, HeadlessStart};
 use crate::shell::agent_tools::start_agent;
 use crate::shell::app_shell::AppShell;
 use crate::Assets;
@@ -73,10 +72,8 @@ impl WindowHost {
             }
             *self.window.borrow_mut() = None;
         }
-        #[cfg(feature = "debug-api")]
-        let ignore_saved_bounds = crate::debug_api::is_shot_session() || std::env::var_os("FLOWIE_WINDOW_SIZE").is_some();
-        #[cfg(not(feature = "debug-api"))]
-        let ignore_saved_bounds = false;
+        let ignore_saved_bounds =
+            debug_hooks::is_shot_session() || (debug_hooks::hooks().is_some() && std::env::var_os("FLOWIE_WINDOW_SIZE").is_some());
         let saved = if ignore_saved_bounds {
             None
         } else {
@@ -391,24 +388,6 @@ fn stress_tree(n: usize) -> Tree {
     t
 }
 
-#[cfg(feature = "debug-api")]
-const CLI_USAGE: &str = r#"Usage: flowie [OPTIONS] [PACKAGE.flowie]
-       flowie <COMMAND> [ARGS...]
-
-Commands:
-  mcp           Run the MCP stdio server against the local outline database
-  shot          Capture a headless or live UI screenshot
-  bench-ui      Run the headless UI frame-pacing benchmark
-
-Options:
-  -h, --help        Print help and exit
-  -V, --version     Print version and exit
-      --background  Start in the background without focusing the window
-      --capture     Open the Quick Capture panel on launch
-      --stress <N>  Launch with an in-memory stress-test outline of N bullets
-      --headless    Run as a headless IPC daemon without opening a desktop window"#;
-
-#[cfg(not(feature = "debug-api"))]
 const CLI_USAGE: &str = r#"Usage: flowie [OPTIONS] [PACKAGE.flowie]
        flowie <COMMAND>
 
@@ -428,7 +407,6 @@ struct LaunchOptions {
     capture: bool,
     open_path: Option<PathBuf>,
     stress: Option<usize>,
-    #[cfg(feature = "debug-api")]
     headless: bool,
 }
 
@@ -437,9 +415,7 @@ enum CliAction {
     Help,
     Version,
     Mcp,
-    #[cfg(feature = "debug-api")]
     Shot(Vec<String>),
-    #[cfg(feature = "debug-api")]
     BenchUi(Vec<String>),
     Launch(LaunchOptions),
 }
@@ -447,9 +423,7 @@ enum CliAction {
 fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
     match args.get(1).map(String::as_str) {
         Some("mcp") => return Ok(CliAction::Mcp),
-        #[cfg(feature = "debug-api")]
         Some("shot") => return Ok(CliAction::Shot(args[2..].to_vec())),
-        #[cfg(feature = "debug-api")]
         Some("bench-ui") => return Ok(CliAction::BenchUi(args[2..].to_vec())),
         _ => {}
     }
@@ -464,7 +438,6 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
             "-V" | "--version" => return Ok(CliAction::Version),
             "--background" => opts.background = true,
             "--capture" => opts.capture = true,
-            #[cfg(feature = "debug-api")]
             "--headless" => opts.headless = true,
             "--stress" => {
                 i += 1;
@@ -508,18 +481,14 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
 
 pub fn run_desktop() {
     let t0 = Instant::now();
-    flowie_ui::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
     agent::mcp::configure(agent::mcp::HostConfig {
         default_db: Some(data_path()),
-        #[cfg(feature = "debug-api")]
-        spoof_exe: Some(crate::debug_api::is_shot_session),
-        #[cfg(not(feature = "debug-api"))]
-        spoof_exe: None,
+        spoof_exe: debug_hooks::hooks().map(|_| debug_hooks::is_shot_session as fn() -> bool),
     });
     let args: Vec<String> = std::env::args().collect();
     let opts = match parse_cli_args(&args) {
         Ok(CliAction::Help) => {
-            println!("{CLI_USAGE}");
+            println!("{}", debug_hooks::hooks().map_or(CLI_USAGE, |h| h.cli_usage));
             std::process::exit(0);
         }
         Ok(CliAction::Version) => {
@@ -530,17 +499,18 @@ pub fn run_desktop() {
             agent::mcp::run(&data_path());
             return;
         }
-        #[cfg(feature = "debug-api")]
         Ok(CliAction::Shot(sub_args)) => {
-            if let Err(e) = crate::debug_api::cmd_shot(&sub_args, &data_path()) {
+            let shot =
+                debug_hooks::hooks().map_or(Err("this build has no debug API".to_string()), |h| (h.cmd_shot)(&sub_args, &data_path()));
+            if let Err(e) = shot {
                 eprintln!("flowie shot: {e}");
                 std::process::exit(1);
             }
             return;
         }
-        #[cfg(feature = "debug-api")]
         Ok(CliAction::BenchUi(sub_args)) => {
-            if let Err(e) = crate::debug_api::cmd_bench_ui(&sub_args) {
+            let bench = debug_hooks::hooks().map_or(Err("this build has no debug API".to_string()), |h| (h.cmd_bench_ui)(&sub_args));
+            if let Err(e) = bench {
                 eprintln!("flowie bench-ui: {e}");
                 std::process::exit(1);
             }
@@ -603,12 +573,15 @@ pub fn run_desktop() {
     let config = FileService::load_config_sync(&config_path);
     i18n::set(&config.language);
 
-    #[cfg(feature = "debug-api")]
     if opts.headless || std::env::var_os("FLOWIE_HEADLESS").is_some_and(|v| v != "0" && !v.is_empty()) {
+        let Some(hooks) = debug_hooks::hooks() else {
+            eprintln!("flowie: --headless requires a build with debug-api");
+            std::process::exit(1);
+        };
         let opened = opening.join(&host_platform, config_path, config);
         let listener = listener.filter(|_| opened.db_path.is_some());
         let Opened { ws, db_path, meta, config_path, config, load_error } = opened;
-        crate::debug_api::run_headless(ws, db_path, meta, config_path, config, load_error, save_err_tx, save_err_rx, listener);
+        (hooks.run_headless)(HeadlessStart { ws, db_path, meta, config_path, config, load_error, save_err_tx, save_err_rx, listener });
         return;
     }
 
@@ -658,15 +631,17 @@ pub fn run_desktop() {
             components::prompt::install(cx);
         }
 
-        #[cfg(feature = "debug-api")]
-        shots::apply_appearance();
-        #[cfg(feature = "debug-api")]
-        let window_size = std::env::var("FLOWIE_WINDOW_SIZE")
-            .ok()
-            .and_then(|v| v.split_once('x').and_then(|(w, h)| Some(size(px(w.parse().ok()?), px(h.parse().ok()?)))))
-            .unwrap_or(size(px(920.), px(760.)));
-        #[cfg(not(feature = "debug-api"))]
-        let window_size = size(px(920.), px(760.));
+        if let Some(h) = debug_hooks::hooks() {
+            (h.apply_appearance)();
+        }
+        let window_size = if debug_hooks::hooks().is_some() {
+            std::env::var("FLOWIE_WINDOW_SIZE")
+                .ok()
+                .and_then(|v| v.split_once('x').and_then(|(w, h)| Some(size(px(w.parse().ok()?), px(h.parse().ok()?)))))
+                .unwrap_or(size(px(920.), px(760.)))
+        } else {
+            size(px(920.), px(760.))
+        };
         let min_size = size(px(420.), px(300.));
 
         platform::install_platform(host_platform.clone(), cx);
@@ -901,36 +876,22 @@ mod tests {
         assert_eq!(parse_cli_args(&argv(&["flowie", "--help"])), Ok(CliAction::Help));
         assert_eq!(parse_cli_args(&argv(&["flowie", "-V"])), Ok(CliAction::Version));
         assert_eq!(parse_cli_args(&argv(&["flowie", "--version"])), Ok(CliAction::Version));
+
         assert!(CLI_USAGE.contains("--help"));
         assert!(CLI_USAGE.contains("--version"));
         assert!(CLI_USAGE.contains("mcp"));
-        #[cfg(feature = "debug-api")]
-        {
-            assert!(CLI_USAGE.contains("--headless"));
-            assert!(CLI_USAGE.contains("shot"));
-            assert!(CLI_USAGE.contains("bench-ui"));
-        }
-        #[cfg(not(feature = "debug-api"))]
-        {
-            assert!(!CLI_USAGE.contains("--headless"));
-            assert!(!CLI_USAGE.contains("bench-ui"));
-        }
+        assert!(!CLI_USAGE.contains("--headless"));
+        assert!(!CLI_USAGE.contains("bench-ui"));
     }
 
     #[test]
     fn cli_subcommands_delegate_cleanly() {
         assert_eq!(parse_cli_args(&argv(&["flowie", "mcp"])), Ok(CliAction::Mcp));
-        #[cfg(feature = "debug-api")]
-        {
-            assert_eq!(
-                parse_cli_args(&argv(&["flowie", "shot", "--theme", "dark", "out.png"])),
-                Ok(CliAction::Shot(argv(&["--theme", "dark", "out.png"])))
-            );
-            assert_eq!(
-                parse_cli_args(&argv(&["flowie", "bench-ui", "--nodes", "1000"])),
-                Ok(CliAction::BenchUi(argv(&["--nodes", "1000"])))
-            );
-        }
+        assert_eq!(
+            parse_cli_args(&argv(&["flowie", "shot", "--theme", "dark", "out.png"])),
+            Ok(CliAction::Shot(argv(&["--theme", "dark", "out.png"])))
+        );
+        assert_eq!(parse_cli_args(&argv(&["flowie", "bench-ui", "--nodes", "1000"])), Ok(CliAction::BenchUi(argv(&["--nodes", "1000"]))));
     }
 
     #[test]
@@ -943,7 +904,6 @@ mod tests {
                 capture: true,
                 open_path: Some(PathBuf::from("notes.flowie")),
                 stress: Some(500),
-                #[cfg(feature = "debug-api")]
                 headless: false,
             }))
         );
@@ -951,7 +911,6 @@ mod tests {
             parse_cli_args(&argv(&["flowie", "--stress=1200"])),
             Ok(CliAction::Launch(LaunchOptions { stress: Some(1200), ..Default::default() }))
         );
-        #[cfg(feature = "debug-api")]
         assert_eq!(
             parse_cli_args(&argv(&["flowie", "--headless"])),
             Ok(CliAction::Launch(LaunchOptions { headless: true, ..Default::default() }))
@@ -990,7 +949,6 @@ mod tests {
                 capture: false,
                 open_path: Some(PathBuf::from("deck.flowie")),
                 stress: None,
-                #[cfg(feature = "debug-api")]
                 headless: false,
             }))
         );

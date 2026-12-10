@@ -99,7 +99,6 @@ pub fn start(listener: Listener, handler: Handler, prepare: Prepare, cx: &mut Ap
 
 /// Spawn socket listener threads that forward incoming IPC jobs onto a synchronous channel
 /// driven directly by the headless `HeadlessAppContext` main-thread loop.
-#[cfg(feature = "debug-api")]
 pub fn start_sync(listener: Listener) -> (std::sync::mpsc::Receiver<Job>, impl Fn() + 'static) {
     let cleanup = listener.socket_cleanup();
     let (sync_tx, sync_rx) = std::sync::mpsc::channel::<Job>();

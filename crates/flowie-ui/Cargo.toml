@@ -13,10 +13,6 @@ publish.workspace = true
 [lib]
 doctest = false
 
-[features]
-# Debug/screenshot telemetry hooks (`ui::probe`); forwarded from flowie-app's `debug-api` feature.
-debug-api = []
-
 [dependencies]
 gpui.workspace = true
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }

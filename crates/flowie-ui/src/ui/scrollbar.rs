@@ -11,10 +11,7 @@ pub use scrollmap::ScrollModel;
 use crate::ui::theme::{ActiveTheme, Theme};
 
 fn scrollbar_style(theme: Theme) -> ScrollbarStyle {
-    let style = ScrollbarStyle::for_dark(theme.dark);
-    #[cfg(feature = "debug-api")]
-    let style = style.with_on_animate(crate::ui::probe::animating);
-    style
+    ScrollbarStyle::for_dark(theme.dark).with_on_animate(crate::ui::probe::animating)
 }
 
 pub fn scrollbar(id: impl Into<ElementId>, source: impl Into<Source>, theme: Theme) -> impl IntoElement {

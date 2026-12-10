@@ -10,9 +10,10 @@ use super::{hash_u32, wait_for_owner, Claim};
 /// Socket file for the database at `db` (short path: Unix sockets allow ~100 bytes).
 pub fn socket_path(db: &Path) -> PathBuf {
     // Screenshot builds: the script picks the socket.
-    #[cfg(feature = "debug-api")]
-    if let Ok(p) = std::env::var("FLOWIE_SHOT_SOCKET") {
-        return PathBuf::from(p);
+    if super::shot_socket_enabled() {
+        if let Ok(p) = std::env::var("FLOWIE_SHOT_SOCKET") {
+            return PathBuf::from(p);
+        }
     }
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };

@@ -284,14 +284,13 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
 }
 
 /// Post the database to the OPFS worker now, rather than once commits pause.
-#[wasm_bindgen]
-pub fn flush_flowie_db() {
+pub fn flush_db() {
     opfs::flush_db_to_opfs();
 }
 
-#[wasm_bindgen]
-pub fn start_flowie(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
-    flowie_ui::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
+/// Starts the browser app with the fonts it needs for the first frame; `deferred_fonts`
+/// resolves to the rest.
+pub fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
     let initial_fonts = extract_font_buffers(&boot_fonts);
     drop(boot_fonts);
     gpui_platform::web_init();

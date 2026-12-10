@@ -19,11 +19,11 @@ CI runs these on macOS, Windows and Linux with warnings as errors, plus the othe
 
 ## Project layout
 
-See [docs/dev/workspace.md](docs/dev/workspace.md). Keep a feature's state, actions and rendering together, and keep GPUI out of `flowie-core` and `flowie-doc`.
+See [docs/dev/workspace.md](../docs/dev/workspace.md). Keep a feature's state, actions and rendering together, and keep GPUI out of `flowie-core` and `flowie-doc`.
 
 ## Licensing of contributions
 
-Flowie is licensed under the GNU General Public License v3.0 or later (`LICENSE`).
+Flowie is licensed under the GNU General Public License v3.0 or later ([`LICENSE`](../LICENSE)).
 The same code is also sold on the Mac App Store, whose terms don't sit well with the
 GPL, so the project needs one extra permission from contributors:
 

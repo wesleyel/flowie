@@ -24,7 +24,7 @@
   <a href="https://flowie.org/">Website</a> ·
   <a href="https://flowie.org/docs/">Docs</a> ·
   <a href="https://flowie.org/changelog/">Changelog</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a>
+  <a href=".github/CONTRIBUTING.md">Contributing</a>
 </p>
 
 ---
@@ -91,7 +91,7 @@ cargo run -p flowie-app
 
 Flowie builds on [GPUI](https://gpui.rs), [RaTeX](https://github.com/erweixin/RaTeX), KaTeX fonts, and [Lucide](https://lucide.dev) icons.
 
-Thanks to the [LINUX DO](https://linux.do) community for feedback and support. Security reports: [`SECURITY.md`](SECURITY.md).
+Thanks to the [LINUX DO](https://linux.do) community for feedback and support. Security reports: [`.github/SECURITY.md`](.github/SECURITY.md).
 
 © 2026 Wesley Yang. Flowie is licensed under the [GNU General Public License v3.0 or later](LICENSE); the app bundle lists every third-party license.
 

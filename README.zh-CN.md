@@ -24,7 +24,7 @@
   <a href="https://flowie.org/zh-cn/">官网</a> ·
   <a href="https://flowie.org/zh-cn/docs/">文档</a> ·
   <a href="https://flowie.org/zh-cn/changelog/">更新日志</a> ·
-  <a href="CONTRIBUTING.md">参与贡献</a>
+  <a href=".github/CONTRIBUTING.md">参与贡献</a>
 </p>
 
 ---
@@ -91,7 +91,7 @@ cargo run -p flowie-app
 
 Flowie 基于 [GPUI](https://gpui.rs)、[RaTeX](https://github.com/erweixin/RaTeX), KaTeX 字体和 [Lucide](https://lucide.dev) 图标构建。
 
-感谢 [LINUX DO](https://linux.do) 社区的反馈与支持。安全漏洞报告请见 [`SECURITY.md`](SECURITY.md)。
+感谢 [LINUX DO](https://linux.do) 社区的反馈与支持。安全漏洞报告请见 [`.github/SECURITY.md`](.github/SECURITY.md)。
 
 © 2026 Wesley Yang。Flowie 以 [GNU 通用公共许可证 v3.0 或更高版本](LICENSE) 授权；应用包内附有全部第三方许可证。
 

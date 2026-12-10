@@ -550,6 +550,12 @@ fn nav_sections(caps: &platform::PlatformCapabilities) -> Vec<(&'static str, Vec
 }
 
 impl SettingsPage {
+    /// Open the dropdown `id` as if clicked, for scripted screenshots.
+    pub fn open_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.open_select = Some(id);
+        cx.notify();
+    }
+
     /// A dropdown wired to this page: it opens and closes through `open_select`,
     /// and a pick runs `apply` and closes it.
     fn select(

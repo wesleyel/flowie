@@ -273,10 +273,7 @@ impl PageHost {
     #[cfg(feature = "debug-api")]
     pub fn shot_open_settings_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
         if let Some(settings) = self.active.as_any().downcast_ref::<Entity<SettingsPage>>() {
-            settings.update(cx, |s, cx| {
-                s.open_select = Some(id);
-                cx.notify();
-            });
+            settings.update(cx, |s, cx| s.open_select(id, cx));
         }
     }
 

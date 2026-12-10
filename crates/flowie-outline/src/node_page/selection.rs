@@ -341,7 +341,8 @@ impl NodePage {
             && !id.is_virtual()
             && tree.get(self.zoom).is_none_or(|n| n.mirror == ROOT);
         if exact_tree_order {
-            return super::display::find_live_row_in_search(&self.rows, tree, self.zoom, id).map(|r_ix| self.row_to_display_index(r_ix));
+            return flowie_editor::row_find::find_live_row_in_search(&self.rows, tree, self.zoom, id)
+                .map(|r_ix| self.row_to_display_index(r_ix));
         }
         self.display_index(id)
     }
@@ -366,7 +367,7 @@ impl NodePage {
             && !id.is_virtual()
             && tree.get(self.zoom).is_none_or(|n| n.mirror == ROOT);
         if exact_tree_order {
-            return super::display::find_live_row_in_search(&self.rows, tree, self.zoom, id);
+            return flowie_editor::row_find::find_live_row_in_search(&self.rows, tree, self.zoom, id);
         }
         self.row_index(id)
     }

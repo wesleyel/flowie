@@ -4983,6 +4983,12 @@ fn enter_inside_mirror_keeps_caret_on_the_mirrored_row(cx: &mut TestAppContext) 
     assert!(editing.is_virtual(), "caret should stay inside the mirror");
     assert_eq!(resolve(cx, editing), created);
     assert_eq!(all.iter().position(|&r| r == editing), all.iter().position(|&r| r == mirrored_child).map(|i| i + 1));
+    {
+        let snap = page.update_in(cx, |p, window, cx| p.debug_edit_snapshot(window, cx));
+        assert_eq!(snap["edit"]["shown"], true);
+        assert_eq!(snap["edit"]["target"]["real"], created.to_string());
+        assert_eq!(snap["trace"][0]["kind"], "remapped");
+    }
 
     // Return inside the mirrored source itself (real rows) keeps the caret on the source's copy.
     let child_len = session.read_with(cx, |s, _| s.ws.tree.content(child).text.len());

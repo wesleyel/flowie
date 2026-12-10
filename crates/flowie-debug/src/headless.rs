@@ -1,5 +1,5 @@
 //! Headless & Live GPUI debug API (`flowie shot`, `flowie bench-ui`, `--headless` IPC daemon,
-//! and `flowie_debug_shot` / `flowie_debug_perf` MCP tools) powered by `gpui/test-support`
+//! and `flowie_debug_shot` / `flowie_debug_perf` / `flowie_debug_edit` MCP tools) powered by `gpui/test-support`
 //! (`HeadlessAppContext` + offscreen `MetalHeadlessRenderer` / `WgpuHeadlessRenderer`).
 
 use std::fs;
@@ -644,7 +644,7 @@ pub fn run_ui_benchmark(nodes: usize, frames: usize) -> Result<BenchReport, Stri
     Ok(BenchReport { node_count: total_nodes, root_count, seed_ms, scenes })
 }
 
-/// Handles `flowie_debug_shot` / `flowie_debug_perf` / `shot.capture` on a live desktop `AppShell`.
+/// Handles `flowie_debug_shot` / `flowie_debug_perf` / `flowie_debug_edit` / `shot.capture` on a live desktop `AppShell`.
 pub fn handle_live_debug_rpc(shell: &Entity<AppShell>, method: &str, p: &Value, cx: &mut App) -> Option<Result<String, String>> {
     match method {
         "shot.capture" | "flowie_debug_shot" => {
@@ -750,6 +750,17 @@ pub fn handle_live_debug_rpc(shell: &Entity<AppShell>, method: &str, p: &Value, 
                 );
             }
             Some(run_ui_benchmark(5000, frames).and_then(|rep| serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())))
+        }
+        "edit.state" | "flowie_debug_edit" => {
+            let Some(any_win) = shell.read(cx).window_handle else { return Some(Err("no live window".into())) };
+            let Some(page) = shell.read(cx).page_host.read(cx).active_node_page(cx) else {
+                return Some(Err("the window is not showing an outline page".into()));
+            };
+            let res = cx
+                .update_window(any_win, |_, window, cx| page.read(cx).debug_edit_snapshot(window, cx))
+                .map_err(|e| format!("live window update failed: {e}"))
+                .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()));
+            Some(res)
         }
         _ => None,
     }

@@ -46,6 +46,12 @@ fn debug_mcp_tools() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": true}
         }),
+        json!({
+            "name": "flowie_debug_edit",
+            "description": "Inspect the live Flowie window's caret: the edited bullet (virtual mirror rows resolved to their real node), whether a row shows it, keyboard focus, the rows around it, and the recent moments the caret was dropped, left on a bullet the page does not show, or moved onto a mirror's row (with the call site).",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true}
+        }),
     ]
 }
 

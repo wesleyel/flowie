@@ -6,6 +6,7 @@ pub mod blocks;
 pub mod capsule;
 pub mod clipboard;
 pub mod display;
+pub mod edit_trace;
 pub mod editing;
 pub mod editor_view;
 pub mod footer;
@@ -133,6 +134,7 @@ pub struct NodePage {
     /// What the page shows, apart from how it draws it.
     pub model: PageModel,
     pub page_scrolls: HashMap<NodeId, PageScroll>,
+    pub(crate) edit_trace: edit_trace::EditTrace,
     prepared_zoom: Option<navigation::PreparedZoom>,
     zoom_origin: Option<std::rc::Rc<crate::page::ZoomOrigin>>,
     child_placement: Option<navigation::ChildPlacement>,
@@ -366,6 +368,7 @@ impl NodePage {
             focus,
             model: PageModel::new(initial_zoom),
             page_scrolls: initial_scrolls,
+            edit_trace: Default::default(),
             prepared_zoom: None,
             zoom_origin: None,
             child_placement: None,
@@ -527,6 +530,9 @@ impl NodePage {
             self.seed_pending_rename(next, cx);
         }
         self.session.update(cx, |s, _| s.set_editing_node(node));
+        if node.is_none() {
+            self.trace_edit(prev.map(|t| t.node()), cx);
+        }
     }
 
     pub(super) fn seed_pending_rename(&mut self, target: Option<Target>, cx: &App) {
@@ -610,6 +616,7 @@ impl NodePage {
             self.refresh(true, cx);
         }
         self.settle_edit_on_row(before.map(|c| c.node), cx);
+        self.trace_edit(before.map(|c| c.node), cx);
         if follow {
             self.follow_edit();
             if self.edit.is_some() {
@@ -654,6 +661,7 @@ impl NodePage {
         );
         moved.sel = e.sel.clone();
         moved.reversed = e.reversed;
+        self.trace_remap(id, row);
         self.set_edit_only(Some(moved), cx);
     }
 

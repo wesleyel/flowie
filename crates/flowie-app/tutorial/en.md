@@ -27,8 +27,8 @@
           Note: keep this short and actionable.
         - Blockers #standup
     - ## Lab 3: Links, backlinks & live mirrors {{collapsed}}
-      - Click [Quick start: zooming](flowie:@zoom) (or ⌘-click / Ctrl-click while editing) to jump there — this bullet appears at the bottom of that page under Backlinks
-      - Type `[[` (or /link) to link to any bullet; double-click a link pill (or press F2) to customize its display name, or right-click any link, #tag, @mention, or date capsule for quick actions
+      - Click [Quick start: zooming](flowie:@zoom) to jump there, even while you're editing this line — this bullet appears at the bottom of that page under Backlinks
+      - Type `[[` (or /link) to link to any bullet; {{mod:alt}}-click a link pill to select it instead, then press F2 (or {{mod:alt}}-double-click it) to customize its display name, or right-click any link, #tag, @mention, or date capsule for quick actions
       - Live mirrors (/mirror) show the same bullet in multiple places — try editing either line below:
         - I'm the original — edit me and watch the copy update {{#mirror}}
         - {{mirror mirror}}

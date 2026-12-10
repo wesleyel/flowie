@@ -5144,3 +5144,72 @@ fn folding_several_bullets_in_a_row_undoes_in_one_step(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(collapsed(cx), (true, true));
 }
+
+#[gpui::test]
+fn click_on_a_capsule_in_the_edited_line_opens_it(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, Modifiers, MouseButton};
+
+    let mut tree = Tree::new();
+    let target = tree.create_at(ROOT, 0, "Target");
+    tree.create_at(target, 0, "inside");
+    let link = format!("[Target](flowie:{target})");
+    let raw = format!("go {link} then #tag");
+    let row = tree.create_at(ROOT, 1, &raw);
+    let link_start = "go ".len();
+    let tag_start = raw.len() - "#tag".len();
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(600.)));
+    cx.run_until_parked();
+
+    let edit_at = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, caret: usize| {
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), caret, window, cx));
+        cx.run_until_parked();
+    };
+    let point_at = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, raw_ix: usize| {
+        page.read_with(cx, |p, app| {
+            let e = p.edit.as_ref().expect("editing the row");
+            let (pt, lh) = e.layout.as_ref().unwrap().position_for_raw(raw_ix, &p.edit_map(app)).expect("glyph position");
+            point(pt.x + px(1.), pt.y + lh * 0.5)
+        })
+    };
+    let click = |cx: &mut gpui::VisualTestContext, at, modifiers: Modifiers| {
+        cx.simulate_mouse_down(at, MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(at, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+    };
+
+    // ⌥-click selects the whole link instead of opening it.
+    edit_at(&page, cx, 0);
+    let on_link = point_at(&page, cx, link_start + 2);
+    click(cx, on_link, Modifiers::alt());
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.model.zoom, ROOT);
+        assert_eq!(p.edit.as_ref().map(|e| e.sel.clone()), Some(link_start..link_start + link.len()));
+    });
+
+    // A tag the caret touches is being typed, so a click there edits it.
+    edit_at(&page, cx, raw.len());
+    let on_tag = point_at(&page, cx, tag_start + 2);
+    click(cx, on_tag, Modifiers::none());
+    page.read_with(cx, |p, _| {
+        assert!(p.model.query.is_empty(), "a click inside the tag being typed must not search");
+        assert_eq!(p.edit_target(), Some(Target::Text(row)));
+    });
+
+    // A plain click on the link opens its page, even though the caret is in this line.
+    edit_at(&page, cx, 0);
+    let on_link = point_at(&page, cx, link_start + 2);
+    click(cx, on_link, Modifiers::none());
+    page.read_with(cx, |p, _| assert_eq!(p.model.zoom, target));
+
+    // Back home, with the caret elsewhere in the line, a click on the tag searches it.
+    page.update_in(cx, |p, window, cx| p.zoom_to(ROOT, window, cx));
+    cx.run_until_parked();
+    edit_at(&page, cx, 0);
+    let on_tag = point_at(&page, cx, tag_start + 2);
+    click(cx, on_tag, Modifiers::none());
+    page.read_with(cx, |p, _| assert_eq!(p.model.query, "#tag"));
+}

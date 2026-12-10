@@ -14,6 +14,8 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Shortcuts**
   - **Easier fold levels**: On Mac and iPad, show 1–3 levels with `⌃1`–`⌃3` and expand everything with `⌃0`, instead of the three-key `⌘⌥` versions.
+- **Editor**
+  - **Capsules open on click**: Clicking a link, `#tag`, `@mention`, or date capsule opens or searches it whether or not you're editing that line; `⌥`-click selects a link instead, and `⌥`-double-click renames it.
 
 ### Fixed
 

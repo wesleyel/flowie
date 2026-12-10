@@ -571,59 +571,38 @@ impl NodePage {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     let cap = this.capsule_at_edit_point(ev.position, cx);
-                    if ev.modifiers.secondary(cx) && cap.as_ref().is_some_and(|c| this.can_activate_capsule(c)) {
-                        this.activate_capsule(cap.as_ref().unwrap(), window, cx);
-                        cx.stop_propagation();
-                        return;
-                    }
-                    if let Some(cap) = cap {
-                        if !ev.modifiers.shift {
-                            if matches!(cap.kind, super::capsule::CapsuleKind::InternalLink { .. }) {
-                                this.popover_hover_at(None, ev.position, cx);
-                                this.capsule_menu = None;
-                                this.alias_editor = None;
-                                if ev.click_count >= 2 {
-                                    this.open_alias_editor(cap, ev.position, window, cx);
-                                } else if let Some(e) = this.edit.as_mut() {
-                                    e.sel = cap.raw_range.clone();
-                                    e.reversed = false;
-                                    e.marked = None;
-                                    e.selecting_with_mouse = true;
-                                    e.mouse_anchor = Some(cap.raw_range.start);
-                                    e.selected_atom_on_press = Some(cap.raw_range);
-                                }
-                                this.close_inline();
-                                this.reveal_input_caret = true;
-                                cx.stop_propagation();
-                                cx.notify();
-                                return;
-                            }
-                            if ev.click_count == 2 && matches!(cap.kind, super::capsule::CapsuleKind::ExternalLink { bare: false, .. }) {
-                                this.popover_hover_at(None, ev.position, cx);
-                                this.capsule_menu = None;
+                    if let Some(cap) = cap.filter(|_| !ev.modifiers.shift) {
+                        // A click opens a capsule, as on a line that is not being edited; ⌥-click
+                        // selects it instead (⌥-double-click renames a link). One whose markup the
+                        // caret touches is being typed or shows its source, so the click edits it.
+                        let internal = matches!(cap.kind, super::capsule::CapsuleKind::InternalLink { .. });
+                        let touched = !internal
+                            && this.edit.as_ref().is_some_and(|e| e.sel.start <= cap.raw_range.end && cap.raw_range.start <= e.sel.end);
+                        if !ev.modifiers.alt && !touched && this.can_activate_capsule(&cap) {
+                            this.activate_capsule(&cap, window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        let renamable = cap.is_link() && !matches!(cap.kind, super::capsule::CapsuleKind::ExternalLink { bare: true, .. });
+                        if ev.modifiers.alt || (!touched && (internal || ev.click_count >= 2)) {
+                            this.popover_hover_at(None, ev.position, cx);
+                            this.capsule_menu = None;
+                            this.alias_editor = None;
+                            if ev.click_count >= 2 && renamable {
                                 this.open_alias_editor(cap, ev.position, window, cx);
-                                this.close_inline();
-                                cx.stop_propagation();
-                                cx.notify();
-                                return;
+                            } else if let Some(e) = this.edit.as_mut() {
+                                e.sel = cap.raw_range.clone();
+                                e.reversed = false;
+                                e.marked = None;
+                                e.selecting_with_mouse = true;
+                                e.mouse_anchor = Some(cap.raw_range.start);
+                                e.selected_atom_on_press = internal.then_some(cap.raw_range);
                             }
-                            if ev.click_count == 2 {
-                                if let Some(e) = this.edit.as_mut() {
-                                    e.sel = cap.raw_range.clone();
-                                    e.reversed = false;
-                                    e.marked = None;
-                                    e.selecting_with_mouse = true;
-                                    e.mouse_anchor = Some(cap.raw_range.start);
-                                    e.selected_atom_on_press = None;
-                                }
-                                this.capsule_menu = None;
-                                this.alias_editor = None;
-                                this.close_inline();
-                                this.reveal_input_caret = true;
-                                cx.stop_propagation();
-                                cx.notify();
-                                return;
-                            }
+                            this.close_inline();
+                            this.reveal_input_caret = true;
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
                         }
                     }
                     if let Some(ix) = this.index_for_point(ev.position, cx) {

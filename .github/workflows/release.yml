@@ -61,42 +61,23 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  build-macos:
-    name: Build macOS slice (${{ matrix.target }})
+  package-macos:
+    name: Package (macOS ${{ matrix.arch }})
     needs: prepare
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
-    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - aarch64-apple-darwin
-          - x86_64-apple-darwin
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+            runner: macos-latest
+          - target: x86_64-apple-darwin
+            arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: desktop-release-macos-${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
-      - run: cargo build --release --locked --no-default-features -p flowie-app --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: flowie-slice-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/flowie
-          if-no-files-found: error
-          retention-days: 1
-
-  package-macos:
-    name: Package (macOS universal)
-    needs: [prepare, build-macos]
-    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
-    runs-on: macos-latest
-    env:
       VERSION: ${{ needs.prepare.outputs.version }}
       MARKETING_VERSION: ${{ needs.prepare.outputs.marketing }}
       BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
@@ -109,26 +90,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
         with:
-          pattern: flowie-slice-*
-          path: build/slices
-      - name: Assemble universal app, sign, notarize and smoke-test
+          key: desktop-release-macos-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+      - name: Build, sign, notarize, package DMG and smoke-test
         run: |
-          mkdir -p build dist
-          chmod +x build/slices/flowie-slice-*/flowie
-          lipo -create -output build/flowie \
-            build/slices/flowie-slice-aarch64-apple-darwin/flowie \
-            build/slices/flowie-slice-x86_64-apple-darwin/flowie
-          chmod +x build/flowie
-          architectures=$(lipo -archs build/flowie)
-          for architecture in arm64 x86_64; do
-            if ! grep -qw "$architecture" <<< "$architectures"; then
-              echo "Missing $architecture slice in build/flowie (found: $architectures)" >&2
-              exit 1
-            fi
-          done
-          app=$(FLOWIE_VERSION="$MARKETING_VERSION" scripts/release/bundle-macos.sh build/flowie Flowie flowie.spokey.cn)
+          mkdir -p dist
+          cargo build --release --locked --no-default-features -p flowie-app --target ${{ matrix.target }}
+          bin="target/${{ matrix.target }}/release/flowie"
+          app=$(FLOWIE_VERSION="$MARKETING_VERSION" scripts/release/bundle-macos.sh "$bin" Flowie flowie.spokey.cn)
           plist="$app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$plist"
           /usr/libexec/PlistBuddy -c "Add :LSApplicationCategoryType string public.app-category.productivity" "$plist"
@@ -136,15 +108,26 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:0 string en" "$plist"
           /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:1 string zh-Hans" "$plist"
           plutil -lint "$plist"
-          zip="dist/Flowie-$VERSION-macos.zip"
-          scripts/release/sign-macos.sh "$app" "$zip"
-          ditto -x -k "$zip" "$RUNNER_TEMP/smoke"
-          executable="$RUNNER_TEMP/smoke/Flowie.app/Contents/MacOS/Flowie"
+          dmg="dist/Flowie-$VERSION-macos-${{ matrix.arch }}.dmg"
+          scripts/release/sign-macos.sh "$app" "$dmg"
+          mount_dir="$RUNNER_TEMP/smoke-mnt"
+          smoke_app="$RUNNER_TEMP/smoke/Flowie.app"
+          mkdir -p "$mount_dir" "$RUNNER_TEMP/smoke"
+          pid=""
+          cleanup() {
+            [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+            hdiutil detach "$mount_dir" -force 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mount_dir" "$dmg"
+          ditto "$mount_dir/Flowie.app" "$smoke_app"
+          hdiutil detach "$mount_dir"
+          codesign --verify --deep --strict "$smoke_app"
+          executable="$smoke_app/Contents/MacOS/Flowie"
           python3 scripts/ci/smoke-mcp.py "$executable"
           export FLOWIE_DB="$RUNNER_TEMP/smoke.sqlite"
           "$executable" &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
           sleep 10
           kill -0 "$pid"
           test -s "$FLOWIE_DB"
@@ -152,7 +135,7 @@ jobs:
           kill -0 "$pid"
       - uses: actions/upload-artifact@v7
         with:
-          name: flowie-macos
+          name: flowie-macos-${{ matrix.arch }}
           path: dist/Flowie-*
           if-no-files-found: error
           retention-days: 7
@@ -268,11 +251,13 @@ jobs:
       - name: Verify the complete asset set and generate checksums
         working-directory: dist
         run: |
-          for suffix in macos.zip windows-x64.zip linux-x86_64.tar.gz linux-x86_64.AppImage; do
+          files=()
+          for suffix in macos-arm64.dmg macos-x64.dmg windows-x64.zip linux-x86_64.tar.gz linux-x86_64.AppImage; do
             file="Flowie-$VERSION-$suffix"
             test -s "$file"
-            sha256sum "$file" > "$file.sha256"
+            files+=("$file")
           done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
       - name: Publish from a draft after all uploads succeed
         run: |
           bash scripts/release/release-notes.sh "$VERSION" --github > "$RUNNER_TEMP/notes.md"
@@ -294,7 +279,7 @@ jobs:
             draft=true
           fi
           if [[ "$draft" == true ]]; then
-            gh release upload "$GITHUB_REF_NAME" dist/Flowie-* --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/Flowie-* dist/SHA256SUMS.txt --clobber
             gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease="$prerelease" \
               --notes-file "$RUNNER_TEMP/notes.md" "$latest_flag"
           fi
@@ -334,9 +319,8 @@ jobs:
             --jq '.[] | select(.draft == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?$"))) | .tag_name' \
             | sed 's/-rc\./~rc./' | sort -V | tail -n 1 | sed 's/~rc\./-rc./')
           if [[ "$latest" != "$GITHUB_REF_NAME" ]]; then exit 0; fi
-          checksum="Flowie-$VERSION-macos.zip.sha256"
-          gh release download "$GITHUB_REF_NAME" --pattern "$checksum" --dir "$RUNNER_TEMP"
-          echo "checksum=$RUNNER_TEMP/$checksum" >> "$GITHUB_OUTPUT"
+          gh release download "$GITHUB_REF_NAME" --pattern "SHA256SUMS.txt" --dir "$RUNNER_TEMP"
+          echo "checksum=$RUNNER_TEMP/SHA256SUMS.txt" >> "$GITHUB_OUTPUT"
       - name: Update the cask
         if: steps.newest.outputs.checksum != ''
         env:

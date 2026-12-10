@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Sign and notarize a macOS .app bundle into a distributable .zip archive.
+# Sign and notarize a macOS .app bundle into a distributable .dmg (or .zip).
 #
 # Usage:
-#   scripts/release/sign-macos.sh <app-path> <output-zip>
+#   scripts/release/sign-macos.sh <app-path> <output-path>
 #
 # Modes:
 #   1. CI secrets: when APPLE_DEVELOPER_ID_CERTIFICATE_P12, APPLE_NOTARY_KEY_ID,
@@ -13,11 +13,11 @@
 #   3. Fallback: ad-hoc signs without notarization when no signing credentials are set.
 set -euo pipefail
 
-APP="${1:?Usage: scripts/release/sign-macos.sh <app-path> <output-zip>}"
-ZIP="${2:?Usage: scripts/release/sign-macos.sh <app-path> <output-zip>}"
+APP="${1:?Usage: scripts/release/sign-macos.sh <app-path> <output-path>}"
+OUT="${2:?Usage: scripts/release/sign-macos.sh <app-path> <output-path>}"
 
 [ -d "$APP" ] || { echo "sign-macos: app bundle not found: $APP" >&2; exit 1; }
-mkdir -p "$(dirname "$ZIP")"
+mkdir -p "$(dirname "$OUT")"
 
 notice() {
   if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
@@ -27,16 +27,63 @@ notice() {
   fi
 }
 
+create_dmg() {
+  local app="$1" dmg="$2"
+  local stage
+  stage=$(mktemp -d "${RUNNER_TEMP:-/tmp}/flowie-dmg.XXXXXX")
+  ditto "$app" "$stage/$(basename "$app")"
+  ln -s /Applications "$stage/Applications"
+  rm -f "$dmg"
+  hdiutil create -volname "Flowie" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
+  rm -rf "$stage"
+}
+
+package_output() {
+  local app="$1" out="$2" identity="${3:-}"
+  case "$out" in
+    *.dmg)
+      create_dmg "$app" "$out"
+      if [ -n "$identity" ]; then
+        codesign --force --timestamp --sign "$identity" "$out"
+      fi
+      ;;
+    *.zip)
+      rm -f "$out"
+      ditto -c -k --keepParent "$app" "$out"
+      ;;
+    *)
+      echo "sign-macos: unsupported output extension (expected .dmg or .zip): $out" >&2
+      exit 1
+      ;;
+  esac
+}
+
 notarize_with_api_key() {
-  local workdir="$1"
+  local target="$1" workdir="$2"
   local key_file="$workdir/AuthKey.p8"
   printf '%s' "$APPLE_NOTARY_API_KEY" > "$key_file"
   chmod 600 "$key_file"
-  xcrun notarytool submit "$ZIP" \
+  xcrun notarytool submit "$target" \
     --key "$key_file" \
     --key-id "$APPLE_NOTARY_KEY_ID" \
     --issuer "$APPLE_NOTARY_ISSUER_ID" \
     --wait
+}
+
+staple_after_notarization() {
+  local app="$1" out="$2"
+  case "$out" in
+    *.dmg)
+      xcrun stapler staple "$out"
+      xcrun stapler validate "$out"
+      ;;
+    *.zip)
+      xcrun stapler staple "$app"
+      xcrun stapler validate "$app"
+      rm -f "$out"
+      ditto -c -k --keepParent "$app" "$out"
+      ;;
+  esac
 }
 
 if [[ -n "${APPLE_DEVELOPER_ID_CERTIFICATE_P12:-}" && -n "${APPLE_NOTARY_KEY_ID:-}" && -n "${APPLE_NOTARY_ISSUER_ID:-}" && -n "${APPLE_NOTARY_API_KEY:-}" ]]; then
@@ -76,39 +123,27 @@ if [[ -n "${APPLE_DEVELOPER_ID_CERTIFICATE_P12:-}" && -n "${APPLE_NOTARY_KEY_ID:
   test -n "$identity"
   codesign --force --options runtime --timestamp --sign "$identity" "$APP"
   codesign --verify --strict --verbose=2 "$APP"
-  rm -f "$ZIP"
-  ditto -c -k --keepParent "$APP" "$ZIP"
+  package_output "$APP" "$OUT" "$identity"
 
-  notarize_with_api_key "$workdir"
-  xcrun stapler staple "$APP"
-  xcrun stapler validate "$APP"
-  rm -f "$ZIP"
-  ditto -c -k --keepParent "$APP" "$ZIP"
+  notarize_with_api_key "$OUT" "$workdir"
+  staple_after_notarization "$APP" "$OUT"
 elif [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
   codesign --force --options runtime --timestamp --sign "$APPLE_SIGN_IDENTITY" "$APP"
   codesign --verify --strict --verbose=2 "$APP"
-  rm -f "$ZIP"
-  ditto -c -k --keepParent "$APP" "$ZIP"
+  package_output "$APP" "$OUT" "$APPLE_SIGN_IDENTITY"
 
   if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
-    xcrun notarytool submit "$ZIP" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
-    xcrun stapler staple "$APP"
-    xcrun stapler validate "$APP"
-    rm -f "$ZIP"
-    ditto -c -k --keepParent "$APP" "$ZIP"
+    xcrun notarytool submit "$OUT" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+    staple_after_notarization "$APP" "$OUT"
   elif [[ -n "${APPLE_NOTARY_KEY_ID:-}" && -n "${APPLE_NOTARY_ISSUER_ID:-}" && -n "${APPLE_NOTARY_API_KEY:-}" ]]; then
     workdir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/flowie-sign.XXXXXX")
     trap 'rm -rf "$workdir"' EXIT
-    notarize_with_api_key "$workdir"
-    xcrun stapler staple "$APP"
-    xcrun stapler validate "$APP"
-    rm -f "$ZIP"
-    ditto -c -k --keepParent "$APP" "$ZIP"
+    notarize_with_api_key "$OUT" "$workdir"
+    staple_after_notarization "$APP" "$OUT"
   fi
 else
   notice "APPLE_DEVELOPER_ID_CERTIFICATE_P12 / APPLE_NOTARY_API_KEY not set; signing ad-hoc without notarization."
   codesign --force --sign - "$APP"
   codesign --verify --strict "$APP"
-  rm -f "$ZIP"
-  ditto -c -k --keepParent "$APP" "$ZIP"
+  package_output "$APP" "$OUT"
 fi

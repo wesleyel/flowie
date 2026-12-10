@@ -44,15 +44,16 @@ if [[ ${1:-} == --check ]]; then exit 0; fi
 printf '%s\n\n---\n\n## 中文更新日志\n\n%s\n' "$english" "$chinese"
 if [[ ${2:-} == --github ]]; then
   base="https://github.com/${GITHUB_REPOSITORY:-wesleyel/flowie}/releases/download/v$version"
-  # One row per package: the file links to its download, and its checksum next to it.
+  # One row per package: the file links to its download; checksums live in SHA256SUMS.txt.
   row() {
     local platform=$1 file="Flowie-$version-$2" extra=${3:-}
-    printf '| %s | [%s](%s/%s)%s | [sha256](%s/%s.sha256) |\n' "$platform" "$file" "$base" "$file" "$extra" "$base" "$file"
+    printf '| %s | [%s](%s/%s)%s |\n' "$platform" "$file" "$base" "$file" "$extra"
   }
-  printf '\n## Downloads / 下载\n\n| Platform / 平台 | Download / 下载 | Checksum / 校验 |\n|---|---|---|\n'
-  row "macOS 13+ (Apple silicon and Intel)" macos.zip " · [Mac App Store](https://apps.apple.com/app/id6835913837)"
+  printf '\n## Downloads / 下载\n\n| Platform / 平台 | Download / 下载 |\n|---|---|\n'
+  row "macOS 13+ (Apple silicon)" macos-arm64.dmg " · [Mac App Store](https://apps.apple.com/app/id6835913837)"
+  row "macOS 13+ (Intel)" macos-x64.dmg
   row "Windows 10/11 x64 (preview / 预览)" windows-x64.zip
   row "Linux x86_64, AppImage (preview / 预览; glibc 2.35+)" linux-x86_64.AppImage
   row "Linux x86_64, tar.gz (preview / 预览; glibc 2.35+)" linux-x86_64.tar.gz
-  printf '\n[Installation and upgrading from a release candidate / 安装与候选版升级说明](https://flowie.org/download/) · [All versions / 全部版本](https://flowie.org/download/#versions)\n'
+  printf '\n[Checksums / 校验文件 (SHA256SUMS.txt)](%s/SHA256SUMS.txt) · [Installation and upgrading from a release candidate / 安装与候选版升级说明](https://flowie.org/download/) · [All versions / 全部版本](https://flowie.org/download/#versions)\n' "$base"
 fi

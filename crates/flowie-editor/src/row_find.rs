@@ -19,7 +19,7 @@ pub fn changed_ranges<T, U>(old: &[T], new: &[U], same: impl Fn(&T, &U) -> bool)
 }
 
 #[inline]
-pub fn child_at_depth(tree: &Tree, row: Row, target_depth: usize) -> NodeId {
+pub(crate) fn child_at_depth(tree: &Tree, row: Row, target_depth: usize) -> NodeId {
     let mut cur = row.id;
     for _ in target_depth..(row.depth as usize) {
         if cur == ROOT || cur.is_virtual() {
@@ -30,7 +30,7 @@ pub fn child_at_depth(tree: &Tree, row: Row, target_depth: usize) -> NodeId {
     cur
 }
 
-pub fn ancestor_chain_below(tree: &Tree, zoom: NodeId, id: NodeId) -> Option<Vec<NodeId>> {
+pub(crate) fn ancestor_chain_below(tree: &Tree, zoom: NodeId, id: NodeId) -> Option<Vec<NodeId>> {
     if id.is_virtual() || zoom.is_virtual() || !tree.contains(id) {
         return None;
     }
@@ -50,7 +50,7 @@ pub fn ancestor_chain_below(tree: &Tree, zoom: NodeId, id: NodeId) -> Option<Vec
     Some(chain)
 }
 
-pub fn find_live_row_in_search(rows: &[Row], tree: &Tree, zoom: NodeId, id: NodeId) -> Option<usize> {
+pub(crate) fn find_live_row_in_search(rows: &[Row], tree: &Tree, zoom: NodeId, id: NodeId) -> Option<usize> {
     if id.is_virtual() || zoom.is_virtual() {
         return None;
     }
@@ -134,9 +134,9 @@ fn old_ancestor_chain_below(
 /// The pre-edit positions don't cover a bullet on the path being searched, so the old order
 /// can't be replayed and the caller has to fall back to a full scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OldPositionsIncomplete;
+pub(crate) struct OldPositionsIncomplete;
 
-pub fn find_live_row_by_old_pos(
+pub(crate) fn find_live_row_by_old_pos(
     rows: &[Row],
     tree: &Tree,
     zoom: NodeId,
@@ -191,7 +191,7 @@ pub fn find_live_row_by_old_pos(
     Ok(None)
 }
 
-pub fn visible_chain_under_zoom(tree: &Tree, zoom: NodeId, id: NodeId, hide_completed: bool) -> Option<Vec<NodeId>> {
+pub(crate) fn visible_chain_under_zoom(tree: &Tree, zoom: NodeId, id: NodeId, hide_completed: bool) -> Option<Vec<NodeId>> {
     if id == zoom || id.is_virtual() || zoom.is_virtual() || !tree.contains(id) {
         return None;
     }
@@ -216,7 +216,7 @@ pub fn visible_chain_under_zoom(tree: &Tree, zoom: NodeId, id: NodeId, hide_comp
     Some(chain)
 }
 
-pub fn collect_visible_children_capped(
+pub(crate) fn collect_visible_children_capped(
     tree: &Tree,
     parent: NodeId,
     start_depth: u16,
@@ -303,7 +303,7 @@ pub fn find_insert_pos_excluding(rows: &[Row], excluded: &Range<usize>, tree: &T
     None
 }
 
-pub fn build_row_index_map(rows: &[Row]) -> NodeIdMap<usize> {
+pub(crate) fn build_row_index_map(rows: &[Row]) -> NodeIdMap<usize> {
     let mut map = NodeIdMap::with_capacity_and_hasher(rows.len(), Default::default());
     for (ix, r) in rows.iter().enumerate() {
         map.insert(r.id, ix);
@@ -312,7 +312,7 @@ pub fn build_row_index_map(rows: &[Row]) -> NodeIdMap<usize> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn collect_filtered_subtree(
+pub(crate) fn collect_filtered_subtree(
     tree: &Tree,
     root_id: NodeId,
     root_depth: u16,

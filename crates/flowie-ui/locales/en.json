@@ -909,23 +909,21 @@
   "capsule": {
     "copied": "Copied",
     "reset_title": "Use page title",
-    "hint": "↩ Apply · Esc Cancel",
     "field": {
       "label": "Text",
       "url": "URL",
       "tag": "Name",
       "date": "Date",
       "code": "Code",
-      "caption": "Caption",
-      "title": "Page"
+      "caption": "Caption"
     },
     "action": {
       "copy_url": "Copy URL",
       "copy_link": "Copy link",
-      "copy_code": "Copy with backticks",
-      "copy_text": "Copy text",
+      "copy_code": "Copy as code",
+      "copy_text": "Copy",
       "unlink": "Unlink",
-      "unwrap": "Remove code style",
+      "unwrap": "Plain text",
       "today": "Today",
       "replace_image": "Replace…",
       "copy_image": "Copy image",

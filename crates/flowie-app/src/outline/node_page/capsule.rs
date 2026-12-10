@@ -306,7 +306,6 @@ impl NodePage {
                     .with_id(format!("capsule-field-{i}"))
                     .with_text(value)
                     .with_placeholder(placeholder)
-                    .with_width(240.)
                     .on_submit(move |_, window, cx| {
                         // Deferred: committing reads every field, this one included.
                         let weak = submit.clone();
@@ -631,7 +630,9 @@ impl NodePage {
         cx.notify();
     }
 
-    fn render_month_grid(&self, (year, month): (i32, u32), selected: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// The date field's month calendar, `width` wide: the month and its arrows on top, with
+    /// Today beside them.
+    fn render_month_grid(&self, (year, month): (i32, u32), selected: &str, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let first = NaiveDate::from_ymd_opt(year, month, 1);
         let next = if month == 12 { NaiveDate::from_ymd_opt(year + 1, 1, 1) } else { NaiveDate::from_ymd_opt(year, month + 1, 1) };
@@ -654,8 +655,10 @@ impl NodePage {
             t!("calendar.month.dec"),
         ];
         let title: SharedString = t!("calendar.title", month = months[month as usize - 1], year = year).into();
-        let cell = (28. * theme.ui_scale).round();
-        let mut cells: Vec<AnyElement> = (0..lead).map(|_| div().size(px(cell)).into_any_element()).collect();
+        let col = (width / 7.).floor();
+        let row_h = (28. * theme.ui_scale).round();
+        let dot = row_h.min(col);
+        let mut cells: Vec<AnyElement> = (0..lead).map(|_| div().w(px(col)).h(px(row_h)).into_any_element()).collect();
         for d in 1..=days {
             let date = format!("{year:04}-{month:02}-{d:02}");
             let is_selected = date == selected.trim();
@@ -663,24 +666,34 @@ impl NodePage {
             let pick = date.clone();
             cells.push(
                 div()
-                    .id(SharedString::from(format!("capsule-day-{date}")))
-                    .size(px(cell))
+                    .w(px(col))
+                    .h(px(row_h))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(theme.radius.md)
-                    .text_size(theme.font_size.caption)
-                    .cursor_pointer()
-                    .when(is_selected, |s| s.bg(theme.colors.accent).text_color(theme.colors.on_accent).font_weight(FontWeight::BOLD))
-                    .when(!is_selected && is_today, |s| s.text_color(theme.colors.accent).font_weight(FontWeight::BOLD))
-                    .when(!is_selected, |s| s.hover(|h| h.bg(theme.colors.hover)))
-                    .child(d.to_string())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.pick_panel_date(pick.clone(), window, cx);
-                        }),
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("capsule-day-{date}")))
+                            .size(px(dot))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .text_size(theme.font_size.caption)
+                            .cursor_pointer()
+                            .when(is_selected, |s| {
+                                s.bg(theme.colors.accent).text_color(theme.colors.on_accent).font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .when(!is_selected && is_today, |s| s.text_color(theme.colors.accent).font_weight(FontWeight::SEMIBOLD))
+                            .when(!is_selected, |s| s.hover(|h| h.bg(theme.colors.hover)))
+                            .child(d.to_string())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.pick_panel_date(pick.clone(), window, cx);
+                                }),
+                            ),
                     )
                     .into_any_element(),
             );
@@ -695,21 +708,25 @@ impl NodePage {
             t!("calendar.weekday.sun"),
         ]
         .into_iter()
-        .map(|w| div().w(px(cell)).flex().justify_center().text_size(theme.font_size.xs).text_color(theme.colors.muted).child(w));
+        .map(|w| div().w(px(col)).flex().justify_center().text_size(theme.font_size.xs).text_color(theme.colors.muted).child(w));
         let nav = |icon: &'static str, delta: i32, cx: &mut Context<Self>| {
             IconButton::new(icon, icon).color(theme.colors.muted).on_left_mouse_down(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.shift_panel_month(delta, cx);
             }))
         };
+        let today_btn = Button::plain("capsule-today", t!("capsule.action.today"))
+            .control_size(ControlSize::Small)
+            .on_click(cx.listener(|this, _, window, cx| this.run_capsule_action(CapsuleAction::Today, window, cx)));
         v_flex()
-            .w(px(cell * 7.))
+            .w(px(col * 7.))
+            .gap_1()
             .child(
                 h_flex()
-                    .justify_between()
                     .items_center()
+                    .child(div().flex_1().pl_1().text_size(theme.font_size.sub).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(today_btn)
                     .child(nav("chevron-left", -1, cx))
-                    .child(div().text_size(theme.font_size.caption).font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(nav("chevron-right", 1, cx)),
             )
             .child(div().flex().children(head))
@@ -721,62 +738,60 @@ impl NodePage {
         let panel = self.capsule_panel.as_ref()?;
         let theme = cx.theme();
         let cap = panel.capsule.clone();
-        let label_w = px((64. * theme.ui_scale).round());
+        let pad = (12. * theme.ui_scale).round();
+        let width = (320. * theme.ui_scale).round();
+        let inner = width - pad * 2.;
         let caption = theme.font_size.caption;
         let (muted, faint, danger) = (theme.colors.muted, theme.colors.faint, theme.colors.danger);
+        let note = |text: SharedString, color| div().text_size(caption).text_color(color).child(text);
 
-        let row = |label: SharedString, content: AnyElement| {
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().w(label_w).flex_none().text_size(caption).text_color(muted).child(label))
-                .child(div().flex_1().min_w_0().child(content))
-        };
-
-        let mut body = v_flex().gap_1();
+        let mut body = v_flex().gap_3();
         let mut date_value = String::new();
         for (field, input) in &panel.fields {
             let value = input.read(cx).text().to_string();
             if *field == CapsuleField::Date {
                 date_value = value.clone();
             }
-            let content = if panel.read_only {
+            // Label above the field, with the field's own shortcut (a reset) on its right.
+            let mut label_row = h_flex().items_center().justify_between().min_h(px(20.)).child(note(field_label(*field), muted));
+            if let (CapsuleField::Label, CapsuleKind::InternalLink { .. }) = (field, &cap.kind) {
+                if let Some(reset) = self.render_title_reset(panel, &value, cx) {
+                    label_row = label_row.child(reset);
+                }
+            }
+            let mut group = v_flex().gap_1().child(label_row).child(if panel.read_only {
                 div().text_size(theme.font_size.sub).child(value.clone()).into_any_element()
             } else {
                 input.clone().into_any_element()
-            };
-            body = body.child(row(field_label(*field), content));
+            });
             if let Some((_, error)) = panel.error.filter(|(f, _)| f == field) {
-                body = body.child(div().pl(label_w).ml_2().text_size(caption).text_color(danger).child(error_text(error)));
+                group = group.child(note(error_text(error), danger));
+            } else if *field == CapsuleField::Label && matches!(cap.kind, CapsuleKind::InternalLink { .. }) {
+                group = group.child(match &panel.target_title {
+                    Some(title) => h_flex()
+                        .gap_1()
+                        .items_center()
+                        .text_size(caption)
+                        .text_color(faint)
+                        .child(flowie_ui::ui::icons::icon("corner-down-right", 12., faint))
+                        .child(div().flex_1().min_w_0().truncate().child(title.replace(['[', ']'], "")))
+                        .into_any_element(),
+                    None => note(t!("capsule.target_deleted").into(), danger).into_any_element(),
+                });
+            } else if let (CapsuleField::Tag, Some((uses, _))) = (field, panel.tag_usage) {
+                group = group.child(note(t!("capsule.tag_uses", count = uses).into(), faint));
+            } else if *field == CapsuleField::Code && !panel.read_only && value.is_empty() {
+                group = group.child(note(t!("capsule.code_empty").into(), faint));
             }
-            if *field == CapsuleField::Label {
-                if let CapsuleKind::InternalLink { .. } = &cap.kind {
-                    body = body.child(self.render_target_title_row(panel, &value, label_w, cx));
-                }
-            }
-            if *field == CapsuleField::Tag {
-                if let Some((uses, _)) = panel.tag_usage {
-                    body = body.child(
-                        div()
-                            .pl(label_w)
-                            .ml_2()
-                            .text_size(caption)
-                            .text_color(faint)
-                            .child(SharedString::from(t!("capsule.tag_uses", count = uses))),
-                    );
-                }
-            }
-            if *field == CapsuleField::Code && !panel.read_only && value.is_empty() {
-                body = body.child(div().pl(label_w).ml_2().text_size(caption).text_color(faint).child(t!("capsule.code_empty")));
-            }
+            body = body.child(group);
         }
         if let (Some(month), false) = (panel.month, panel.read_only) {
-            body = body.child(div().pl(label_w).ml_2().pt_1().child(self.render_month_grid(month, &date_value, cx)));
+            body = body.child(self.render_month_grid(month, &date_value, inner, cx));
         }
 
         let mut actions = h_flex().gap_1().flex_wrap().items_center();
         for (i, action) in cap.kind.actions().into_iter().enumerate() {
-            if panel.read_only && !reads_only(action) {
+            if (panel.read_only && !reads_only(action)) || action == CapsuleAction::Today {
                 continue;
             }
             let (icon, label) = action_label(&cap.kind, action);
@@ -787,60 +802,42 @@ impl NodePage {
                     .on_click(cx.listener(move |this, _, window, cx| this.run_capsule_action(action, window, cx))),
             );
         }
+        // Icons line up with the fields' left edge.
+        let footer = actions.ml(px(-6.));
 
-        let mut card = v_flex().gap_2().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body).child(actions);
-        if !panel.read_only {
-            card = card.child(div().text_size(theme.font_size.xs).text_color(faint).child(t!("capsule.hint")));
-        }
         let popover = Popover::new("capsule-panel")
-            .p_2()
+            .w(px(width))
+            .p(px(pad))
+            .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                 this.commit_capsule_panel(false, window, cx);
             }))
-            .child(card);
+            .child(v_flex().gap_3().child(body).child(footer));
         Some(deferred(anchored().position(panel.at).snap_to_window_with_margin(px(8.)).child(popover)).with_priority(3).into_any_element())
     }
 
-    /// An internal link's target title, with a reset when the label differs from it; or a
-    /// warning when the target is gone.
-    fn render_target_title_row(&self, panel: &CapsulePanel, label: &str, label_w: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let caption = theme.font_size.caption;
-        let Some(title) = panel.target_title.clone() else {
-            return div()
-                .pl(label_w)
-                .ml_2()
-                .text_size(caption)
-                .text_color(theme.colors.danger)
-                .child(t!("capsule.target_deleted"))
-                .into_any_element();
-        };
+    /// "Use page title" beside an internal link's text, while the text differs from the title.
+    fn render_title_reset(&self, panel: &CapsulePanel, label: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let title = panel.target_title.as_ref().filter(|_| !panel.read_only)?;
         let full = title.replace(['[', ']'], "");
         let stem = markup::default_link_label(&full);
-        let cur = label.trim().to_string();
-        let differs = cur != full && cur != stem;
-        let field = panel.fields.first().map(|(_, e)| e.clone());
-        let mut row = h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().w(label_w).flex_none().text_size(caption).text_color(theme.colors.muted).child(t!("capsule.field.title")))
-            .child(div().flex_1().min_w_0().truncate().text_size(caption).text_color(theme.colors.muted).child(full.clone()));
-        if differs && !panel.read_only {
-            row = row.child(
-                Button::plain("capsule-reset-title", t!("capsule.reset_title"))
-                    .control_size(ControlSize::Small)
-                    .icon("rotate-ccw")
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let next = if !stem.is_empty() { stem.clone() } else { full.clone() };
-                        if let Some(field) = field.as_ref() {
-                            field.update(cx, |f, cx| {
-                                f.set_text(next, true, cx);
-                                f.focus(window, cx);
-                            });
-                        }
-                    })),
-            );
+        let cur = label.trim();
+        if cur == full || cur == stem {
+            return None;
         }
-        row.into_any_element()
+        let field = panel.fields.first().map(|(_, e)| e.clone())?;
+        let next = if stem.is_empty() { full } else { stem };
+        Some(
+            Button::link("capsule-reset-title", t!("capsule.reset_title"))
+                .control_size(ControlSize::Small)
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let next = next.clone();
+                    field.update(cx, |f, cx| {
+                        f.set_text(next, true, cx);
+                        f.focus(window, cx);
+                    });
+                }))
+                .into_any_element(),
+        )
     }
 }

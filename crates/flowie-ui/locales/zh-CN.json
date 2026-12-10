@@ -846,23 +846,21 @@
   "capsule": {
     "copied": "已拷贝",
     "reset_title": "恢复条目标题",
-    "hint": "↩ 应用 · Esc 取消",
     "field": {
       "label": "显示文字",
       "url": "网址",
       "tag": "名称",
       "date": "日期",
       "code": "代码",
-      "caption": "说明",
-      "title": "条目"
+      "caption": "说明"
     },
     "action": {
       "copy_url": "拷贝网址",
       "copy_link": "拷贝链接",
-      "copy_code": "连反引号拷贝",
-      "copy_text": "拷贝文字",
+      "copy_code": "拷贝为代码",
+      "copy_text": "拷贝",
       "unlink": "取消链接",
-      "unwrap": "去掉代码样式",
+      "unwrap": "转为纯文字",
       "today": "今天",
       "replace_image": "替换…",
       "copy_image": "拷贝图片",

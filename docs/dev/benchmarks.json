@@ -9,11 +9,271 @@
   },
   "releases": [
     {
+      "version": "1.2.3",
+      "tag": "v1.2.3",
+      "date": "2026-12-10",
+      "commit": "fc507417",
+      "isLatest": true,
+      "summary": {
+        "en": "No changes on the measured paths; results match 1.2.2 within run-to-run noise. Saving a first sync's records varies between about 60 and 95 ms on this machine for both versions.",
+        "zh": "本版未改动测量路径，结果与 1.2.2 在多次运行的波动范围内一致；首次同步后保存记录一步在本机两个版本上都在约 60–95 ms 之间波动。"
+      },
+      "core": {
+        "parse_wiki_md": {
+          "s5": 9.8,
+          "s20": 24.1,
+          "noteS5": "26.2 MB heap",
+          "noteS20": "104.6 MB heap"
+        },
+        "parse_opml": {
+          "s5": 4.4,
+          "s20": 3.2,
+          "noteS5": "3.1 MB heap"
+        },
+        "import_tree": {
+          "s5": 7.7,
+          "s20": 28.1,
+          "noteS5": "10.9 MB Tree",
+          "noteS20": "49.0 MB Tree"
+        },
+        "record_undo": {
+          "s5": 0.6,
+          "s20": 2.1,
+          "noteS5": "+0.6 MB delta",
+          "noteS20": "+2.6 MB delta"
+        },
+        "flatten": {
+          "s5": 0.2,
+          "s20": 1.0
+        },
+        "save_sqlite": {
+          "s5": 71.7,
+          "s20": 293.3,
+          "noteS5": "15.9 MB DB",
+          "noteS20": "63.3 MB DB"
+        },
+        "trash_all": {
+          "s5": 1.7,
+          "s20": 7.9
+        },
+        "purge_all": {
+          "s5": 2.7,
+          "s20": 14.4
+        },
+        "reclaim_pages": {
+          "s5": 3.1,
+          "s20": 11.8,
+          "noteS5": "15.9 MB → 0.9 MB",
+          "noteS20": "63.3 MB → 3.5 MB"
+        }
+      },
+      "app": {
+        "cold_open": {
+          "engine": 253.0,
+          "render": 3.1,
+          "total": 256.1,
+          "detail": "175.3 DB + 77.7 flatten · 175.1 MB heap"
+        },
+        "warm_render": {
+          "engine": null,
+          "render": 5.1,
+          "total": 5.1
+        },
+        "zoom_in_wiki": {
+          "engine": 28.9,
+          "render": 2.6,
+          "total": 31.5
+        },
+        "zoom_out_home": {
+          "engine": 27.0,
+          "render": 2.6,
+          "total": 29.6
+        },
+        "zoom_in_article": {
+          "engine": null,
+          "render": null,
+          "total": 7.9
+        },
+        "collapse_wiki": {
+          "engine": 1.6,
+          "render": 0.1,
+          "total": 1.7
+        },
+        "expand_wiki": {
+          "engine": 25.2,
+          "render": 1.3,
+          "total": 26.5
+        },
+        "collapse_all": {
+          "engine": 10.6,
+          "render": 0.1,
+          "total": 10.7
+        },
+        "expand_all": {
+          "engine": 33.7,
+          "render": 1.3,
+          "total": 35.0
+        },
+        "cmd_f_zh": {
+          "engine": 2.4,
+          "render": 52.8,
+          "total": 55.2
+        },
+        "cmd_f_en": {
+          "engine": 1.1,
+          "render": 20.6,
+          "total": 21.7
+        },
+        "cmd_k_zh": {
+          "engine": 0.2,
+          "render": 6.9,
+          "total": 7.1,
+          "detail": "0.2 ms input + 6.9 ms async"
+        },
+        "cmd_k_en": {
+          "engine": 0.1,
+          "render": 8.1,
+          "total": 8.2,
+          "detail": "0.1 ms input + 8.1 ms async"
+        },
+        "edit_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 10.3
+        },
+        "create_in_search": {
+          "engine": null,
+          "render": null,
+          "total": 3.9
+        },
+        "clear_search": {
+          "engine": null,
+          "render": null,
+          "total": 30.2
+        },
+        "create_node": {
+          "engine": 5.9,
+          "render": 1.5,
+          "total": 7.4
+        },
+        "move_down_node": {
+          "engine": 1.0,
+          "render": 2.1,
+          "total": 3.1
+        },
+        "delete_node": {
+          "engine": 0.8,
+          "render": 1.2,
+          "total": 2.0
+        }
+      },
+      "appExtended": {
+        "undo_content": 1.7,
+        "redo_content": 1.7,
+        "undo_structural": 1.8,
+        "select_all_247k": 5.2,
+        "link_keystroke": 0.6,
+        "link_async_settle": 17.5,
+        "inline_query_warm": 5.9,
+        "inline_query_typing": 4.5,
+        "inline_query_create": 4.3,
+        "deep_locate_246k": 12.5,
+        "deep_zoom_out_chain": 2.6,
+        "math_aligned_display": 6.8,
+        "math_aligned_live": 7.9,
+        "math_aligned_tolerant": 4.2,
+        "sidebar_19k_open": 47.5,
+        "sidebar_19k_warm": 4.7,
+        "sidebar_19k_typing": 6.8,
+        "outside_edit_1_in_search": 3.5,
+        "outside_edit_200_in_search": 24.5,
+        "wide_parent_create": 5.3,
+        "wide_parent_move_down": 2.9,
+        "wide_parent_delete": 2.6,
+        "mirror_50_create": 26.3,
+        "mirror_50_typing": 4.6
+      },
+      "sync": {
+        "records": 20200,
+        "first_sync_send": 367.1,
+        "first_sync_receive": 249.0,
+        "save_received": 73.5,
+        "open_synced": 20.6,
+        "send_1k": 20.0,
+        "receive_1k": 12.5,
+        "send_one": 0.1,
+        "receive_one": 0.0,
+        "idle_round": 0.0,
+        "heapUnsyncedMb": 17.6,
+        "heapSyncedMb": 42.6
+      },
+      "wikiPublic": {
+        "zh": {
+          "dataset": "wiki-zh.md",
+          "sizeMib": 100.0,
+          "nodes": 740141,
+          "roots": 1,
+          "openMedian": 736.6,
+          "openP95": 792.5,
+          "collapseMedian": 9.7,
+          "collapseP95": 11.6,
+          "expandMedian": 67.3,
+          "expandP95": 77.8,
+          "wallMedianS": 0.85,
+          "rssMib": 926
+        },
+        "en": {
+          "dataset": "wiki-en.md",
+          "sizeMib": 100.0,
+          "nodes": 643088,
+          "roots": 1,
+          "openMedian": 574.4,
+          "openP95": 608.6,
+          "collapseMedian": 9.0,
+          "collapseP95": 11.5,
+          "expandMedian": 57.4,
+          "expandP95": 66.1,
+          "wallMedianS": 0.68,
+          "rssMib": 835
+        }
+      },
+      "wikiDiscussion": {
+        "zh": {
+          "dataset": "维基语料.md",
+          "sizeMib": 96.5,
+          "nodes": 270337,
+          "roots": 1,
+          "openMedian": 396.7,
+          "openP95": 431.2,
+          "collapseMedian": 6.2,
+          "collapseP95": 7.4,
+          "expandMedian": 28.6,
+          "expandP95": 32.2,
+          "wallMedianS": 0.45,
+          "rssMib": 478
+        },
+        "en": {
+          "dataset": "goodwiki_all.md",
+          "sizeMib": 94.6,
+          "nodes": 248316,
+          "roots": 6000,
+          "openMedian": 320.7,
+          "openP95": 341.4,
+          "collapseMedian": 24.0,
+          "collapseP95": 25.6,
+          "expandMedian": 41.4,
+          "expandP95": 45.9,
+          "wallMedianS": 0.41,
+          "rssMib": 453
+        }
+      }
+    },
+    {
       "version": "1.2.2",
       "tag": "v1.2.2",
       "date": "2026-12-09",
       "commit": "c181767c",
-      "isLatest": true,
+      "isLatest": false,
       "summary": {
         "en": "Search results update row by row for outside edits and folds, Go To and [[ searches run in the background, sync saves metadata with its records and fetches while merging, the outline opens off the main thread, and date: searches are over ten times faster.",
         "zh": "外部改动与折叠时搜索结果逐行更新，Go To 与 [[ 搜索移至后台，同步元数据随记录同一事务保存并边合并边拉取，大纲在主线程外打开，date: 搜索提速十倍以上。"

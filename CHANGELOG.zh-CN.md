@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-10
+
 ### 新增
 
 - **更新**
@@ -628,7 +630,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.3...HEAD
+[1.2.3]: https://github.com/wesleyel/flowie/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/wesleyel/flowie/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/wesleyel/flowie/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/wesleyel/flowie/compare/v1.2.0-rc.1...v1.2.0

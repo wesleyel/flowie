@@ -12,7 +12,6 @@ use crate::{row_metrics_with, INDENT, PAD_X};
 use flowie_ui::ui::anim::{self, Channel};
 use flowie_ui::ui::theme::ActiveTheme;
 
-pub(crate) use flowie_editor::display_pos::DisplayPos;
 use flowie_editor::display_pos::LAZY_DISPLAY_POS_THRESHOLD;
 use flowie_editor::row_find::{
     ancestor_chain_below, build_row_index_map, changed_ranges, child_at_depth, collect_filtered_subtree, collect_visible_children_capped,
@@ -48,31 +47,32 @@ impl NodePage {
         self.search_task = None;
         let zoom_missing = {
             let s = self.session.read(cx);
-            self.zoom != ROOT && !s.ws.tree.contains(self.zoom)
+            self.model.zoom != ROOT && !s.ws.tree.contains(self.model.zoom)
         };
         if zoom_missing {
-            self.zoom = ROOT;
-            self.search_expanded.clear();
-            self.search_sticky_nodes.clear();
+            self.model.zoom = ROOT;
+            self.model.search_expanded.clear();
+            self.model.search_sticky_nodes.clear();
             reset_list = true;
         }
         let opts = self.view_options(cx);
-        self.highlight_terms = opts.query.as_ref().map(|q| q.highlight_terms()).unwrap_or_default();
-        let sticky: std::sync::Arc<std::collections::HashSet<NodeId>> = if opts.query.is_some() && !self.search_sticky_nodes.is_empty() {
-            std::sync::Arc::new(self.search_sticky_nodes.iter().copied().collect())
-        } else {
-            std::sync::Arc::default()
-        };
+        self.model.highlight_terms = opts.query.as_ref().map(|q| q.highlight_terms()).unwrap_or_default();
+        let sticky: std::sync::Arc<std::collections::HashSet<NodeId>> =
+            if opts.query.is_some() && !self.model.search_sticky_nodes.is_empty() {
+                std::sync::Arc::new(self.model.search_sticky_nodes.iter().copied().collect())
+            } else {
+                std::sync::Arc::default()
+            };
         let new_rows = self.session.update(cx, |s, _| {
             let (rows, virtuals) = match &opts.query {
                 Some(q) if !q.is_empty() => {
-                    let mut scan = flowie_core::flatten::FilterRows::new(&s.ws.tree, self.zoom, q.clone(), opts.hide_completed)
+                    let mut scan = flowie_core::flatten::FilterRows::new(&s.ws.tree, self.model.zoom, q.clone(), opts.hide_completed)
                         .with_expansion(opts.search_expanded.clone(), opts.keep_visible)
                         .with_sticky(sticky);
                     scan.advance(&s.ws.tree, usize::MAX);
                     scan.finish()
                 }
-                _ => flowie_core::flatten_mapped(&s.ws.tree, self.zoom, &opts),
+                _ => flowie_core::flatten_mapped(&s.ws.tree, self.model.zoom, &opts),
             };
             s.ws.tree.add_virtuals(virtuals);
             rows
@@ -81,7 +81,7 @@ impl NodePage {
         self.apply_rows(new_rows, animate, reset_list, cx);
     }
 
-    /// Update `self.rows` incrementally for local structural edits when a search filter is active,
+    /// Update `self.model.rows` incrementally for local structural edits when a search filter is active,
     /// avoiding a synchronous full-outline rescan on the UI thread while keeping newly created or
     /// edited bullets visible.
     /// `texts` are rows whose content changed (or that a fold in the results opened or
@@ -98,7 +98,7 @@ impl NodePage {
         let new_rows_opt = {
             let s = self.session.read(cx);
             let tree = &s.ws.tree;
-            if self.zoom.is_virtual() || !tree.contains(self.zoom) || tree.node(self.zoom).mirror != ROOT {
+            if self.model.zoom.is_virtual() || !tree.contains(self.model.zoom) || tree.node(self.model.zoom).mirror != ROOT {
                 return false;
             }
             if texts.is_empty() && changes.iter().all(|c| matches!(c.edit, TreeEdit::Fold { .. })) {
@@ -114,7 +114,7 @@ impl NodePage {
                 }
             }
             let mut created_in_tx: NodeIdSet = NodeIdSet::default();
-            let mut sticky: NodeIdSet = self.search_sticky_nodes.clone();
+            let mut sticky: NodeIdSet = self.model.search_sticky_nodes.clone();
             for c in changes {
                 if c.id.is_virtual() {
                     return false;
@@ -126,7 +126,7 @@ impl NodePage {
                             return false;
                         }
                         created_in_tx.insert(c.id);
-                        if keep_edited && tree.contains(c.id) && tree.is_ancestor(self.zoom, c.id) {
+                        if keep_edited && tree.contains(c.id) && tree.is_ancestor(self.model.zoom, c.id) {
                             sticky.insert(c.id);
                         }
                         if !affected.contains(&c.id) {
@@ -148,7 +148,7 @@ impl NodePage {
                         if keep_edited
                             && matches!(patch.after.field(), Field::Text | Field::Note | Field::Position | Field::Kind)
                             && tree.contains(c.id)
-                            && tree.is_ancestor(self.zoom, c.id)
+                            && tree.is_ancestor(self.model.zoom, c.id)
                         {
                             sticky.insert(c.id);
                         }
@@ -159,14 +159,17 @@ impl NodePage {
                 }
             }
 
-            let live_candidates: Vec<NodeId> =
-                affected.iter().copied().filter(|&id| id != self.zoom && tree.contains(id) && tree.is_ancestor(self.zoom, id)).collect();
+            let live_candidates: Vec<NodeId> = affected
+                .iter()
+                .copied()
+                .filter(|&id| id != self.model.zoom && tree.contains(id) && tree.is_ancestor(self.model.zoom, id))
+                .collect();
             let mut live_roots: Vec<(Vec<NodeId>, NodeId)> = Vec::new();
             for &id in &live_candidates {
                 if live_candidates.iter().any(|&other| other != id && tree.is_ancestor(other, id)) {
                     continue;
                 }
-                let Some(chain) = ancestor_chain_below(tree, self.zoom, id) else { return false };
+                let Some(chain) = ancestor_chain_below(tree, self.model.zoom, id) else { return false };
                 live_roots.push((chain, id));
             }
             let mut total_nodes = 0usize;
@@ -184,7 +187,7 @@ impl NodePage {
             }
 
             // Phase 1: remove stale subtrees of modified/moved/deleted nodes from `new_rows`.
-            let mut new_rows = self.rows.clone();
+            let mut new_rows = self.model.rows.clone();
             let mut check_ancestors: Vec<(u16, NodeId)> = Vec::new();
             let mut phase1_map: Option<NodeIdMap<usize>> = None;
             let mut phase1_drained: usize = 0;
@@ -193,6 +196,7 @@ impl NodePage {
                     continue;
                 }
                 let old_ix = self
+                    .model
                     .row_index(id)
                     .and_then(|ix| {
                         if new_rows.get(ix).is_some_and(|r| r.id == id) {
@@ -201,7 +205,7 @@ impl NodePage {
                             ix.checked_sub(phase1_drained).filter(|&adj| new_rows.get(adj).is_some_and(|r| r.id == id))
                         }
                     })
-                    .or_else(|| find_live_row_in_search(&new_rows, tree, self.zoom, id))
+                    .or_else(|| find_live_row_in_search(&new_rows, tree, self.model.zoom, id))
                     .or_else(|| {
                         if new_rows.len() <= 256 {
                             new_rows.iter().position(|r| r.id == id)
@@ -250,7 +254,7 @@ impl NodePage {
                 }
                 let parent_expanded = k > 0 && {
                     let pid = chain[k - 1];
-                    self.search_expanded.contains(&pid) || self.search_expanded.contains(&tree.source(pid))
+                    self.model.search_expanded.contains(&pid) || self.model.search_expanded.contains(&tree.source(pid))
                 };
                 let sub_rows = collect_filtered_subtree(
                     tree,
@@ -258,7 +262,7 @@ impl NodePage {
                     k as u16,
                     &query,
                     hide_completed,
-                    &self.search_expanded,
+                    &self.model.search_expanded,
                     parent_expanded,
                     now,
                     &sticky,
@@ -300,7 +304,7 @@ impl NodePage {
             check_ancestors.sort_by_key(|a| std::cmp::Reverse(a.0));
             let mut phase3_map: Option<NodeIdMap<usize>> = None;
             for (_, anc) in check_ancestors {
-                if !tree.contains(anc) || !tree.is_ancestor(self.zoom, anc) {
+                if !tree.contains(anc) || !tree.is_ancestor(self.model.zoom, anc) {
                     let anc_ix = if new_rows.len() <= 256 {
                         new_rows.iter().position(|r| r.id == anc)
                     } else {
@@ -313,7 +317,7 @@ impl NodePage {
                     }
                     continue;
                 }
-                let Some(anc_ix) = find_live_row_in_search(&new_rows, tree, self.zoom, anc) else { continue };
+                let Some(anc_ix) = find_live_row_in_search(&new_rows, tree, self.model.zoom, anc) else { continue };
                 let d = new_rows[anc_ix].depth;
                 let has_visible_child = new_rows.get(anc_ix + 1).is_some_and(|next| next.depth > d);
                 if !has_visible_child {
@@ -331,7 +335,7 @@ impl NodePage {
         };
 
         let Some((highlights, new_rows)) = new_rows_opt else { return false };
-        self.highlight_terms = highlights;
+        self.model.highlight_terms = highlights;
         self.apply_rows(new_rows, true, false, cx);
         true
     }
@@ -347,23 +351,23 @@ impl NodePage {
     /// Read the page again: search results across idle slices on a large outline, keeping
     /// the list where it is, instead of one synchronous scan.
     pub(super) fn refilter(&mut self, animate: bool, cx: &mut gpui::Context<Self>) {
-        if !self.query.is_empty() && self.session.read(cx).ws.tree.len() >= crate::search_work::LARGE_OUTLINE {
+        if !self.model.query.is_empty() && self.session.read(cx).ws.tree.len() >= crate::search_work::LARGE_OUTLINE {
             self.filter_rows_keeping(false, cx);
         } else {
             self.refresh(animate, cx);
         }
     }
 
-    /// Incrementally splice `self.rows` and `self.display` for local structural or fold edits in
+    /// Incrementally splice `self.model.rows` and `self.model.display` for local structural or fold edits in
     /// unfiltered pages showing no mirror rows, avoiding O(N) `flatten_mapped` + `changed_ranges`.
     /// A mirror elsewhere in the outline (the tutorial has one) doesn't matter: only one that
     /// rows the edit brings in could show.
     pub(super) fn try_incremental_outline_refresh(&mut self, changes: &[Change], animate: bool, cx: &mut App) -> bool {
-        if !self.query.is_empty()
+        if !self.model.query.is_empty()
             || self.search_task.is_some()
-            || !self.virtual_rows.is_empty()
-            || self.zoom.is_virtual()
-            || self.rows_had_uncommitted_journal
+            || !self.model.virtual_rows.is_empty()
+            || self.model.zoom.is_virtual()
+            || self.model.rows_had_uncommitted_journal
         {
             return false;
         }
@@ -384,7 +388,10 @@ impl NodePage {
             let s = self.session.read(cx);
             let tree = &s.ws.tree;
             let hide_completed = s.hide_completed;
-            if !tree.contains(self.zoom) || tree.node(self.zoom).mirror != ROOT || changes.iter().any(|c| tree.has_mirror_within(c.id)) {
+            if !tree.contains(self.model.zoom)
+                || tree.node(self.model.zoom).mirror != ROOT
+                || changes.iter().any(|c| tree.has_mirror_within(c.id))
+            {
                 return false;
             }
 
@@ -397,7 +404,7 @@ impl NodePage {
             let mut removed_ghosts: Vec<flowie_core::Node> = Vec::new();
 
             for c in changes {
-                if c.id.is_virtual() || c.id == self.zoom {
+                if c.id.is_virtual() || c.id == self.model.zoom {
                     return false;
                 }
                 match &c.edit {
@@ -478,14 +485,14 @@ impl NodePage {
             } else if structural_ids.is_empty() && fold_ids.len() == 1 {
                 // Single-branch fold / unfold fast path.
                 let id = fold_ids[0];
-                if let Some(row_ix) = self.resolve_row_index_in(id, tree) {
+                if let Some(row_ix) = self.model.resolve_row_index_in(id, tree) {
                     if !tree.contains(id) {
                         return false;
                     }
                     let collapsed = tree.node(id).collapsed;
-                    let base_depth = self.rows[row_ix].depth;
+                    let base_depth = self.model.rows[row_ix].depth;
                     if collapsed {
-                        let row_end = row_ix + 1 + self.rows[row_ix + 1..].iter().take_while(|r| r.depth > base_depth).count();
+                        let row_end = row_ix + 1 + self.model.rows[row_ix + 1..].iter().take_while(|r| r.depth > base_depth).count();
                         let count = row_end - (row_ix + 1);
                         if count == 0 {
                             Some((Plan::NoOp, removed_ghosts))
@@ -495,7 +502,7 @@ impl NodePage {
                             Some((Plan::LocalSplice { row_removed: (row_ix + 1)..row_end, new_rows: Vec::new() }, removed_ghosts))
                         }
                     } else {
-                        if self.rows.get(row_ix + 1).is_some_and(|r| r.depth > base_depth) {
+                        if self.model.rows.get(row_ix + 1).is_some_and(|r| r.depth > base_depth) {
                             return false;
                         }
                         let Some(next_d) = base_depth.checked_add(1) else {
@@ -524,30 +531,30 @@ impl NodePage {
                     }
                 }
 
-                // Phase 1: locate pre-transaction row spans to remove without mutating `self.rows`.
+                // Phase 1: locate pre-transaction row spans to remove without mutating `self.model.rows`.
                 let mut remove_spans: Vec<Range<usize>> = Vec::new();
                 for &id in &affected {
                     if created_in_tx.contains(&id) {
-                        // A truly new node cannot already exist in `self.rows`; bail if the journal
-                        // included pre-existing entries already reflected in `self.rows`.
-                        if self.resolve_row_index_in(id, tree).is_some() {
+                        // A truly new node cannot already exist in `self.model.rows`; bail if the journal
+                        // included pre-existing entries already reflected in `self.model.rows`.
+                        if self.model.resolve_row_index_in(id, tree).is_some() {
                             return false;
                         }
                         continue;
                     }
-                    let old_ix = if let Some(d_ix) = self.display_pos.fast_window_lookup(&self.display, id) {
-                        Some(d_ix - self.leaving_indices.partition_point(|&l| l < d_ix))
-                    } else if self.display_pos.is_ready() {
+                    let old_ix = if let Some(d_ix) = self.model.display_pos.fast_window_lookup(&self.model.display, id) {
+                        Some(d_ix - self.model.leaving_indices.partition_point(|&l| l < d_ix))
+                    } else if self.model.display_pos.is_ready() {
                         None
                     } else {
-                        match find_live_row_by_old_pos(&self.rows, tree, self.zoom, id, &old_positions) {
+                        match find_live_row_by_old_pos(&self.model.rows, tree, self.model.zoom, id, &old_positions) {
                             Ok(ix) => ix,
                             Err(_) => return false,
                         }
                     };
                     let Some(ix) = old_ix else { continue };
-                    let base_depth = self.rows[ix].depth;
-                    let end = ix + 1 + self.rows[ix + 1..].iter().take_while(|r| r.depth > base_depth).count();
+                    let base_depth = self.model.rows[ix].depth;
+                    let end = ix + 1 + self.model.rows[ix + 1..].iter().take_while(|r| r.depth > base_depth).count();
                     if end - ix > LAZY_DISPLAY_POS_THRESHOLD {
                         return false;
                     }
@@ -576,7 +583,7 @@ impl NodePage {
                 // Phase 2: collect post-transaction visible subtrees to insert.
                 let mut live_candidates: Vec<(Vec<NodeId>, NodeId)> = Vec::new();
                 for &id in &affected {
-                    if let Some(chain) = visible_chain_under_zoom(tree, self.zoom, id, hide_completed) {
+                    if let Some(chain) = visible_chain_under_zoom(tree, self.model.zoom, id, hide_completed) {
                         live_candidates.push((chain, id));
                     }
                 }
@@ -623,14 +630,14 @@ impl NodePage {
                     Some((Plan::LocalSplice { row_removed: merged_removes.pop().unwrap(), new_rows: Vec::new() }, removed_ghosts))
                 } else if merged_removes.is_empty() && insertions.len() == 1 {
                     let (chain, sub_rows) = insertions.pop().unwrap();
-                    let Some(pos) = find_insert_pos_excluding(&self.rows, &(0..0), tree, &chain) else {
+                    let Some(pos) = find_insert_pos_excluding(&self.model.rows, &(0..0), tree, &chain) else {
                         return false;
                     };
                     Some((Plan::LocalSplice { row_removed: pos..pos, new_rows: sub_rows }, removed_ghosts))
                 } else if merged_removes.len() == 1 && insertions.len() == 1 {
                     let rem_r = merged_removes.pop().unwrap();
                     let (chain, sub_rows) = insertions.pop().unwrap();
-                    let Some(ins_v) = find_insert_pos_excluding(&self.rows, &rem_r, tree, &chain) else {
+                    let Some(ins_v) = find_insert_pos_excluding(&self.model.rows, &rem_r, tree, &chain) else {
                         return false;
                     };
                     let orig_ins = if ins_v <= rem_r.start { ins_v } else { ins_v + rem_r.len() };
@@ -641,7 +648,7 @@ impl NodePage {
                         let mut env_rows = Vec::with_capacity(kept_len + sub_rows.len());
                         let split_v = ins_v - env_lo;
                         let mut emitted = 0usize;
-                        for (ix, &row) in self.rows[env_lo..env_hi].iter().enumerate() {
+                        for (ix, &row) in self.model.rows[env_lo..env_hi].iter().enumerate() {
                             let phys_ix = env_lo + ix;
                             if phys_ix >= rem_r.start && phys_ix < rem_r.end {
                                 continue;
@@ -669,14 +676,14 @@ impl NodePage {
             return false;
         };
         for ghost in removed_ghosts {
-            self.ghosts.insert(ghost.id, ghost);
+            self.model.ghosts.insert(ghost.id, ghost);
         }
 
         match plan {
             Plan::NoOp => {
-                let display = std::mem::take(&mut self.display);
+                let display = std::mem::take(&mut self.model.display);
                 self.splice_height_estimates(&display, 0..0, 0..0, cx);
-                self.display = display;
+                self.model.display = display;
             }
             Plan::LocalSplice { row_removed, new_rows } => {
                 self.apply_local_row_splice(row_removed, new_rows, animate, cx);
@@ -690,7 +697,7 @@ impl NodePage {
                 // one splice, last first so the earlier positions stay put.
                 let positions: Option<Vec<usize>> = {
                     let tree = &self.session.read(cx).ws.tree;
-                    insertions.iter().map(|(chain, _)| find_insert_pos_excluding(&self.rows, &(0..0), tree, chain)).collect()
+                    insertions.iter().map(|(chain, _)| find_insert_pos_excluding(&self.model.rows, &(0..0), tree, chain)).collect()
                 };
                 let Some(positions) = positions.filter(|p| p.is_sorted()) else {
                     self.refresh(animate, cx);
@@ -716,29 +723,25 @@ impl NodePage {
     }
 
     fn apply_local_row_splice(&mut self, row_removed: Range<usize>, new_rows: Vec<Row>, animate: bool, cx: &App) {
-        let old_display = std::mem::take(&mut self.display);
-        let d_start = if row_removed.start == 0 { 0 } else { self.row_to_display_index(row_removed.start - 1) + 1 };
-        let d_end = if row_removed.end < self.rows.len() { self.row_to_display_index(row_removed.end) } else { old_display.len() };
+        let old_display = std::mem::take(&mut self.model.display);
+        let d_start = if row_removed.start == 0 { 0 } else { self.model.row_to_display_index(row_removed.start - 1) + 1 };
+        let d_end =
+            if row_removed.end < self.model.rows.len() { self.model.row_to_display_index(row_removed.end) } else { old_display.len() };
         let removed = d_start..d_end;
         let replacement = if animate && removed.len().max(new_rows.len()) <= MAX_ANIMATED_ROWS {
             self.animate_splice(&old_display[removed.clone()], &new_rows, cx)
         } else {
             new_rows.iter().map(|&row| DisplayRow { row, leaving: false }).collect()
         };
-        self.rows.splice(row_removed, new_rows);
-        self.rows_gen = self.rows_gen.wrapping_add(1);
+        self.model.rows.splice(row_removed, new_rows);
+        self.model.rows_gen = self.model.rows_gen.wrapping_add(1);
         self.install_splice(old_display, removed, replacement, false, cx);
-        if let Some(b) = self.block {
-            let tree = &self.session.read(cx).ws.tree;
-            if self.resolve_row_index_in(b.anchor, tree).is_none() || self.resolve_row_index_in(b.head, tree).is_none() {
-                self.block = None;
-            }
-        }
+        self.model.drop_stale_block(&self.session.read(cx).ws.tree);
     }
 
     pub(super) fn apply_rows(&mut self, new_rows: Vec<Row>, animate: bool, reset_list: bool, cx: &App) {
         // Unchanged rows on either side need no animation or hash table updates.
-        let old_display = std::mem::take(&mut self.display);
+        let old_display = std::mem::take(&mut self.model.display);
         let (removed, inserted) = changed_ranges(&old_display, &new_rows, |a, b| !a.leaving && a.row == *b);
         let middle = &new_rows[inserted.clone()];
         let replacement = if animate && removed.len().max(inserted.len()) <= MAX_ANIMATED_ROWS {
@@ -746,21 +749,16 @@ impl NodePage {
         } else {
             middle.iter().map(|&row| DisplayRow { row, leaving: false }).collect()
         };
-        self.rows = new_rows;
-        self.rows_gen = self.rows_gen.wrapping_add(1);
-        self.rows_had_uncommitted_journal = !self.session.read(cx).ws.tree.journal().is_empty();
+        self.model.rows = new_rows;
+        self.model.rows_gen = self.model.rows_gen.wrapping_add(1);
+        self.model.rows_had_uncommitted_journal = !self.session.read(cx).ws.tree.journal().is_empty();
         self.install_splice(old_display, removed, replacement, reset_list, cx);
-        if let Some(b) = self.block {
-            let tree = &self.session.read(cx).ws.tree;
-            if self.resolve_row_index_in(b.anchor, tree).is_none() || self.resolve_row_index_in(b.head, tree).is_none() {
-                self.block = None;
-            }
-        }
+        self.model.drop_stale_block(&self.session.read(cx).ws.tree);
     }
 
     fn animate_splice(&mut self, old: &[DisplayRow], new: &[Row], cx: &App) -> Vec<DisplayRow> {
         let tree = &self.session.read(cx).ws.tree;
-        let can_render = |id| tree.contains(id) || self.ghosts.contains_key(&tree.resolve(id));
+        let can_render = |id| tree.contains(id) || self.model.ghosts.contains_key(&tree.resolve(id));
         let previous: Vec<Row> =
             old.iter().filter(|d| (!d.leaving || !self.anims.is_leaving_done(d.row.id)) && can_render(d.row.id)).map(|d| d.row).collect();
         let old_ids: NodeIdSet = old.iter().filter(|d| !d.leaving).map(|d| d.row.id).collect();
@@ -782,76 +780,26 @@ impl NodePage {
 
     fn install_splice(
         &mut self,
-        mut display: Vec<DisplayRow>,
+        display: Vec<DisplayRow>,
         removed: Range<usize>,
         replacement: Vec<DisplayRow>,
         reset_list: bool,
         cx: &App,
     ) {
-        let inserted = removed.start..removed.start + replacement.len();
         let new_len = display.len() - removed.len() + replacement.len();
-        self.display_pos.update_splice(&display, &removed, &replacement, new_len);
-        // A live row never shares its display ID with another row. Real mirrors have their own
-        // ID and each projected child is keyed by its occurrence. Only track exceptional rows.
-        // Drop leave tweens for rows a reset or a bulk edit removes before their animation ends.
-        let has_leaving_in_replacement = replacement.iter().any(|d| d.leaving);
-        let delta = replacement.len() as isize - removed.len() as isize;
-        let mut next_leaving =
-            Vec::with_capacity(self.leaving_indices.len() + if has_leaving_in_replacement { replacement.len() } else { 0 });
-        let mut repl_inserted = false;
-        let push_repl = |out: &mut Vec<usize>| {
-            if has_leaving_in_replacement {
-                for (d, i) in replacement.iter().zip(inserted.clone()) {
-                    if d.leaving {
-                        out.push(i);
-                    }
-                }
-            }
-        };
-        for &ix in &self.leaving_indices {
-            if ix < removed.start {
-                next_leaving.push(ix);
-            } else if ix < removed.end {
-                let id = display[ix].row.id;
-                if !has_leaving_in_replacement || !replacement.iter().any(|d| d.leaving && d.row.id == id) {
-                    self.anims.clear_leave(id);
-                }
-            } else {
-                if !repl_inserted {
-                    push_repl(&mut next_leaving);
-                    repl_inserted = true;
-                }
-                next_leaving.push(ix.checked_add_signed(delta).expect("leaving index underflow"));
-            }
-        }
-        if !repl_inserted {
-            push_repl(&mut next_leaving);
-        }
-        if !self.virtual_rows.is_empty() {
-            if removed.len() == display.len() {
-                self.virtual_rows.clear();
-            } else if !removed.is_empty() {
-                let dropped: NodeIdSet = display[removed.clone()].iter().filter(|d| d.row.id.is_virtual()).map(|d| d.row.id).collect();
-                if !dropped.is_empty() {
-                    self.virtual_rows.retain(|id| !dropped.contains(id));
-                }
-            }
-        }
-        self.virtual_rows.extend(replacement.iter().filter(|d| !d.leaving && d.row.id.is_virtual()).map(|d| d.row.id));
-        self.leaving_indices = next_leaving;
-        let changed = !removed.is_empty() || !inserted.is_empty();
+        let changed = !removed.is_empty() || !replacement.is_empty();
         let anchor = if changed && !reset_list { self.splice_anchor(&display, &removed, &replacement, new_len) } else { None };
-        let old_len = display.len();
-        if removed == (0..old_len) {
-            display = replacement;
-        } else if changed {
-            display.splice(removed.clone(), replacement);
+        let splice = self.model.splice_display(display, removed, replacement);
+        // Drop leave tweens for rows a reset or a bulk edit removes before their animation ends.
+        for &id in &splice.dropped_leaving {
+            self.anims.clear_leave(id);
         }
+        let (removed, inserted, old_len) = (splice.removed, splice.inserted, splice.old_len);
         let skip_reset = reset_list && !changed && self.list.item_count() == old_len + HEAD + 1;
         if skip_reset {
             self.list.scroll_to(gpui::ListOffset::default());
         } else if reset_list || self.list.item_count() != old_len + HEAD + 1 || inserted.len() > BULK_ROWS {
-            self.list.reset_with_uniform_height(new_len + HEAD + 1, self.row_height_hint(&display, cx));
+            self.list.reset_with_uniform_height(new_len + HEAD + 1, self.row_height_hint(&self.model.display, cx));
         } else if changed {
             self.list.splice(removed.start + HEAD..removed.end + HEAD, inserted.len());
         }
@@ -861,10 +809,10 @@ impl NodePage {
         if reset_list && !skip_reset {
             self.heights.invalidate();
         } else {
+            let display = std::mem::take(&mut self.model.display);
             self.splice_height_estimates(&display, removed, inserted, cx);
+            self.model.display = display;
         }
-        self.display = display;
-        self.display_gen = self.display_gen.wrapping_add(1);
         self.sync_scroll_top_row();
     }
 
@@ -963,11 +911,11 @@ impl NodePage {
     }
 
     pub fn tick(&mut self, cx: &App) {
-        if self.leaving_indices.iter().any(|&ix| self.anims.is_leaving_done(self.display[ix].row.id)) {
-            let first = self.leaving_indices[0];
-            let last = self.leaving_indices.last().copied().unwrap();
+        if self.model.leaving_indices.iter().any(|&ix| self.anims.is_leaving_done(self.model.display[ix].row.id)) {
+            let first = self.model.leaving_indices[0];
+            let last = self.model.leaving_indices.last().copied().unwrap();
             if last - first <= 256 {
-                let display = std::mem::take(&mut self.display);
+                let display = std::mem::take(&mut self.model.display);
                 let range = first..last + 1;
                 let tree = &self.session.read(cx).ws.tree;
                 let new = display[range.clone()]
@@ -980,7 +928,7 @@ impl NodePage {
                         self.anims.clear_leave(d.row.id);
                         let real = tree.resolve(d.row.id);
                         if !tree.contains(real) {
-                            self.ghosts.remove(&real);
+                            self.model.ghosts.remove(&real);
                         }
                         false
                     })
@@ -990,8 +938,8 @@ impl NodePage {
                 // Distant leaving rows (e.g. consecutive deletes in different regions): remove
                 // finished runs from right to left so each splice stays O(1) without spanning the gap.
                 let mut finished_runs: Vec<Range<usize>> = Vec::new();
-                for &ix in &self.leaving_indices {
-                    if self.anims.is_leaving_done(self.display[ix].row.id) {
+                for &ix in &self.model.leaving_indices {
+                    if self.anims.is_leaving_done(self.model.display[ix].row.id) {
                         if let Some(last_run) = finished_runs.last_mut() {
                             if ix == last_run.end {
                                 last_run.end = ix + 1;
@@ -1002,14 +950,14 @@ impl NodePage {
                     }
                 }
                 for run in finished_runs.into_iter().rev() {
-                    let display = std::mem::take(&mut self.display);
+                    let display = std::mem::take(&mut self.model.display);
                     {
                         let tree = &self.session.read(cx).ws.tree;
                         for d in &display[run.clone()] {
                             self.anims.clear_leave(d.row.id);
                             let real = tree.resolve(d.row.id);
                             if !tree.contains(real) {
-                                self.ghosts.remove(&real);
+                                self.model.ghosts.remove(&real);
                             }
                         }
                     }
@@ -1018,8 +966,8 @@ impl NodePage {
             }
         }
         self.anims.gc();
-        if !self.ghosts.is_empty() && self.leaving_indices.is_empty() {
-            self.ghosts.clear();
+        if !self.model.ghosts.is_empty() && self.model.leaving_indices.is_empty() {
+            self.model.ghosts.clear();
         }
         if self.zoom_tween.is_some_and(|t| t.done()) {
             self.zoom_tween = None;
@@ -1033,30 +981,21 @@ impl NodePage {
         self.anims.any_running()
             || self.zoom_tween.is_some()
             || self.search_tween.is_some()
-            || !self.leaving_indices.is_empty()
+            || !self.model.leaving_indices.is_empty()
             || self.wheel.running()
             || self.follow_edit > 0
             || self.follow_row.is_some()
     }
 
-    pub fn row_index(&self, id: NodeId) -> Option<usize> {
-        let ix = self.display_index(id)?;
-        Some(ix - self.leaving_indices.partition_point(|&leaving| leaving < ix))
-    }
-
     pub(super) fn sync_scroll_top_row(&self) {
-        self.display_pos.set_scroll_top_row(self.list.logical_scroll_top().item_ix.saturating_sub(HEAD));
-    }
-
-    pub fn display_index(&self, id: NodeId) -> Option<usize> {
-        self.display_pos.lookup(&self.display, id)
+        self.model.display_pos.set_scroll_top_row(self.list.logical_scroll_top().item_ix.saturating_sub(HEAD));
     }
 
     pub(super) fn list_item(&self, id: NodeId) -> Option<usize> {
-        if id == self.zoom && id != ROOT {
+        if id == self.model.zoom && id != ROOT {
             return Some(0);
         }
-        self.display_index(id).map(|ix| ix + HEAD)
+        self.model.display_index(id).map(|ix| ix + HEAD)
     }
 
     pub fn row_on_screen(&self, id: NodeId) -> bool {
@@ -1124,7 +1063,7 @@ impl NodePage {
     /// Scrolls the least that shows item `ix` by the height map; false while the map is out
     /// of date (it's synced at the start of each frame).
     fn reveal_list_item_by_map(&self, ix: usize) -> bool {
-        let Some(top) = self.heights.scroll_top(&self.list, self.zoom) else { return false };
+        let Some(top) = self.heights.scroll_top(&self.list, self.model.zoom) else { return false };
         let Some((row_top, row_h)) = self.heights.item_span(ix) else { return false };
         let view = super::heights::Heights::viewport_height(&self.list);
         if view <= 0. {

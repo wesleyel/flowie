@@ -235,14 +235,14 @@ impl NodePage {
         let (has_references, starred, saved, sync_enabled, sync_status) = {
             let s = self.session.read(cx);
             let cfg = self.config.read(cx).config();
-            let refs = (collapse > 0.).then(|| s.ws.tree.link_count(s.ws.tree.source(self.zoom))).filter(|&c| c > 0);
-            let starred = !ephemeral && self.zoom != ROOT && s.ws.tree.is_starred(self.zoom);
-            let saved = !ephemeral && !self.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.query.trim());
+            let refs = (collapse > 0.).then(|| s.ws.tree.link_count(s.ws.tree.source(self.model.zoom))).filter(|&c| c > 0);
+            let starred = !ephemeral && self.model.zoom != ROOT && s.ws.tree.is_starred(self.model.zoom);
+            let saved = !ephemeral && !self.model.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.model.query.trim());
             let sync_enabled = !ephemeral && cfg.sync.enabled;
             let sync_status = sync_enabled.then(|| s.sync_status(&cfg.sync));
             (refs, starred, saved, sync_enabled, sync_status)
         };
-        let references = (collapse > 0.).then(|| self.render_reference_count(self.zoom, cx)).flatten();
+        let references = (collapse > 0.).then(|| self.render_reference_count(self.model.zoom, cx)).flatten();
         let reading_pill = self.reading_mode.then(|| {
             div()
                 .id("reading-mode-pill")
@@ -280,10 +280,10 @@ impl NodePage {
             .gap_1()
             .children(reading_pill)
             .children(references.map(|r| div().opacity(collapse).child(r)))
-            .when(!ephemeral && self.zoom != ROOT, |d| {
+            .when(!ephemeral && self.model.zoom != ROOT, |d| {
                 d.child(tool("star", "star", if starred { theme.colors.star } else { theme.colors.muted }).on_click(cx.listener(
                     |this, _, _, cx| {
-                        let z = this.zoom;
+                        let z = this.model.zoom;
                         let shortcut = flowie_commands::keymap::shortcut_text("jump", this.config.read(cx).config()).unwrap_or_default();
                         this.session.update(cx, |s, cx| {
                             let next = !s.ws.tree.is_starred(z);
@@ -292,7 +292,7 @@ impl NodePage {
                     },
                 )))
             })
-            .when(!ephemeral && !self.query.trim().is_empty(), |d| {
+            .when(!ephemeral && !self.model.query.trim().is_empty(), |d| {
                 d.child(
                     tool(
                         "save-search",
@@ -337,10 +337,10 @@ impl NodePage {
             if sync_enabled {
                 widths.push(tool_w);
             }
-            if !ephemeral && self.zoom != ROOT {
+            if !ephemeral && self.model.zoom != ROOT {
                 widths.push(tool_w);
             }
-            if !ephemeral && !self.query.trim().is_empty() {
+            if !ephemeral && !self.model.query.trim().is_empty() {
                 widths.push(tool_w);
             }
             if self.reading_mode {
@@ -395,13 +395,13 @@ impl NodePage {
                     .map(|t| div().px(px(PAD_X)).child(crate::render_auxiliary_title(t.clone(), &theme)).into_any_element())
             })
             .or_else(|| Some(div().h(px(8.)).into_any_element()));
-        let empty_hint = (self.rows.is_empty() && !self.query.is_empty())
-            .then(|| div().px(px(PAD_X)).py_4().text_color(theme.colors.muted).child(t!("outline.no_match", query = self.query)));
+        let empty_hint = (self.model.rows.is_empty() && !self.model.query.is_empty())
+            .then(|| div().px(px(PAD_X)).py_4().text_color(theme.colors.muted).child(t!("outline.no_match", query = self.model.query)));
         div().children(title).children(empty_hint).into_any_element()
     }
 
     pub(super) fn title_collapse(&self, cx: &App) -> f32 {
-        if self.zoom == ROOT {
+        if self.model.zoom == ROOT {
             return 0.;
         }
         (self.scroll_px(cx) / TITLE_COLLAPSE).clamp(0., 1.)
@@ -429,7 +429,9 @@ impl NodePage {
 
     pub(super) fn scroll_px(&self, cx: &App) -> f32 {
         let _ = cx;
-        self.heights.scroll_top(&self.list, self.zoom).unwrap_or_else(|| f32::from(-self.list.scroll_px_offset_for_scrollbar().y).max(0.))
+        self.heights
+            .scroll_top(&self.list, self.model.zoom)
+            .unwrap_or_else(|| f32::from(-self.list.scroll_px_offset_for_scrollbar().y).max(0.))
     }
 
     pub(super) fn watch_title_scroll(&mut self, cx: &mut Context<Self>) {
@@ -448,7 +450,7 @@ impl NodePage {
             return;
         }
         self.title_scroll = s;
-        if self.zoom == ROOT || s <= 0. || s >= TITLE_COLLAPSE {
+        if self.model.zoom == ROOT || s <= 0. || s >= TITLE_COLLAPSE {
             self.title_settle = None;
             return;
         }
@@ -461,7 +463,7 @@ impl NodePage {
     pub(super) fn settle_title(&mut self, cx: &mut Context<Self>) {
         self.title_settle = None;
         let s = self.scroll_px(cx);
-        if self.zoom == ROOT || self.wheel.running() || s <= 0. || s >= TITLE_COLLAPSE {
+        if self.model.zoom == ROOT || self.wheel.running() || s <= 0. || s >= TITLE_COLLAPSE {
             return;
         }
         let target = if s < TITLE_COLLAPSE / 2. { 0. } else { TITLE_COLLAPSE };
@@ -477,10 +479,10 @@ impl NodePage {
         let color = cx.theme().colors.text;
         let home_icon = self.root_title.is_none();
         let mut levels = vec![ROOT];
-        levels.extend(self.session.read(cx).ws.tree.ancestors(self.zoom));
+        levels.extend(self.session.read(cx).ws.tree.ancestors(self.model.zoom));
         let full = (collapse < 1.).then(|| self.render_crumbs(&levels, "path-part", color, width, true, home_icon, window, cx));
         let collapsed = (collapse > 0.).then(|| {
-            levels.push(self.zoom);
+            levels.push(self.model.zoom);
             levels.extend(self.top_row_path(cx));
             self.render_crumbs(&levels, "title-path-part", color, width, true, home_icon, window, cx)
         });
@@ -506,23 +508,23 @@ impl NodePage {
         let view = self.list.viewport_bounds();
         let first = self.list.logical_scroll_top().item_ix.saturating_sub(HEAD);
         let s = self.session.read(cx);
-        let top_row = (first..self.display.len().min(first + 8))
+        let top_row = (first..self.model.display.len().min(first + 8))
             .find(|&ix| self.list.bounds_for_item(ix + HEAD).is_some_and(|b| b.bottom() > view.top()))
-            .map(|ix| s.ws.tree.resolve(self.display[ix].row.id))
+            .map(|ix| s.ws.tree.resolve(self.model.display[ix].row.id))
             .filter(|r| s.ws.tree.contains(*r));
         let Some(row) = top_row else { return Vec::new() };
         let chain = s.ws.tree.ancestors(row);
-        match chain.iter().position(|&a| a == self.zoom) {
+        match chain.iter().position(|&a| a == self.model.zoom) {
             Some(at) => chain[at + 1..].to_vec(),
             None => Vec::new(),
         }
     }
 
     pub(super) fn render_title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.zoom == ROOT {
+        if self.model.zoom == ROOT {
             return None;
         }
-        let id = self.zoom;
+        let id = self.model.zoom;
         let theme = cx.theme();
         let spacing = self.config.read(cx).config().line_spacing;
         let (kind, has_note) = {

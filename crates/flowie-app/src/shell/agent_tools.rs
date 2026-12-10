@@ -402,14 +402,14 @@ impl AppShell {
         let ph = self.page_host.read(cx);
         let np = ph.node_page.read(cx);
         let mut out = String::new();
-        if np.zoom == ROOT {
+        if np.model.zoom == ROOT {
             out.push_str("Page: Home  [id:home]\n");
         } else {
-            out.push_str(&format!("Path: {}\n", self.path_of(np.zoom, cx)));
-            out.push_str(&format!("Page: {}\n", self.line_for(np.zoom, cx)));
+            out.push_str(&format!("Path: {}\n", self.path_of(np.model.zoom, cx)));
+            out.push_str(&format!("Page: {}\n", self.line_for(np.model.zoom, cx)));
         }
-        if !np.query.is_empty() {
-            out.push_str(&format!("Search: {}\n", np.query));
+        if !np.model.query.is_empty() {
+            out.push_str(&format!("Search: {}\n", np.model.query));
         }
         match ph.active_route(cx) {
             PageRoute::Trash => out.push_str("View: Trash\n"),
@@ -530,10 +530,10 @@ impl AppShell {
                 ph.node_page.update(cx, |np, cx| {
                     // The commit already spliced the agent's rows in; read the page again only
                     // for what it didn't see: branches unfolded here, or search results left.
-                    if !np.query.is_empty() && np.display_index(target).is_none() {
-                        np.query.clear();
+                    if !np.model.query.is_empty() && np.model.display_index(target).is_none() {
+                        np.model.query.clear();
                         np.refresh_reset(cx);
-                    } else if expanded || np.display_index(target).is_none() {
+                    } else if expanded || np.model.display_index(target).is_none() {
                         np.refresh(false, cx);
                     }
                     np.reveal_followed(target);

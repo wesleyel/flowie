@@ -283,7 +283,7 @@ fn main() {
         });
         r.note(&format!("  {name}: through first draw"), format!("{:.1} ms", first_draw.as_secs_f64() * 1e3));
         let expected = if levels == 1 { 1 } else { 1 + articles * 13 };
-        assert_eq!(page.read_with(&cx, |p, _| p.rows.len()), expected);
+        assert_eq!(page.read_with(&cx, |p, _| p.model.rows.len()), expected);
     }
 
     // 4. Search (Problem 2): Ctrl+F incremental typing + Ctrl+P quick_find.
@@ -293,7 +293,7 @@ fn main() {
         });
         r.step(&format!("Ctrl+F set_query(\"{q}\") render"), || draw_frame(&mut cx));
     }
-    let matched_hits = page.read_with(&cx, |p, _| p.rows.len());
+    let matched_hits = page.read_with(&cx, |p, _| p.model.rows.len());
     r.note("  Ctrl+F hits for \"whale\"", matched_hits.to_string());
 
     let (modal, vcx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session.clone(), window, cx));
@@ -317,7 +317,7 @@ fn main() {
     }
 
     // 5. Editing inside search results (Problem 3).
-    let first_hit: NodeId = page.read_with(&cx, |p, _| p.rows.last().map(|r| r.id).unwrap_or(mid_leaf));
+    let first_hit: NodeId = page.read_with(&cx, |p, _| p.model.rows.last().map(|r| r.id).unwrap_or(mid_leaf));
     r.step("edit typing inside search results + render", || {
         page.update(&mut cx, |p, cx| {
             p.set_edit_only(Some(flowie_outline::node_page::Edit::new(Target::Text(first_hit), 0)), cx);
@@ -762,12 +762,12 @@ fn main() {
             Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
             _ => f32::from(view.left()),
         };
-        let row_end = p.display.len() + HEAD;
+        let row_end = p.model.display.len() + HEAD;
         let mut ix = p.list.logical_scroll_top().item_ix.max(HEAD);
         let mut mounted = Vec::new();
         while ix < row_end {
             let Some(bounds) = p.list.bounds_for_item(ix) else { break };
-            let dr = &p.display[ix - HEAD];
+            let dr = &p.model.display[ix - HEAD];
             if !dr.leaving {
                 mounted.push((dr.row.id, bounds, dr.row.depth));
             }

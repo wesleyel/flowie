@@ -92,7 +92,7 @@ fn search_latest_input_and_submit_share_the_same_results(cx: &mut TestAppContext
     session.update(cx, |s, _| s.ws.tree.set_text(NodeId(10), "item 4096 updated"));
     cx.run_until_parked();
     page.read_with(cx, |p, _| {
-        assert_eq!(p.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [NodeId(10), NodeId(4096)]);
+        assert_eq!(p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [NodeId(10), NodeId(4096)]);
         assert_eq!(p.editing_node(), Some(NodeId(10)));
         assert!(p.search_task.is_none());
     });
@@ -109,10 +109,10 @@ fn undoing_the_zoomed_page_returns_home_without_crashing(cx: &mut TestAppContext
     cx.run_until_parked();
 
     h.page.read_with(cx, |p, cx| {
-        assert_eq!(p.zoom, ROOT);
+        assert_eq!(p.model.zoom, ROOT);
         assert!(p.edit.is_none());
         assert_eq!(h.session.read(cx).editing_node(), None);
-        assert!(p.rows.iter().all(|r| r.id != h.a), "rows no longer list removed bullets");
+        assert!(p.model.rows.iter().all(|r| r.id != h.a), "rows no longer list removed bullets");
     });
 
     h.command(cx, "edit.redo");
@@ -129,7 +129,7 @@ fn queries_between_an_undo_and_its_event_do_not_panic(cx: &mut TestAppContext) {
         let h = Harness::new(cx);
         h.edit(cx, Target::Text(h.a), 0..0);
         if with_block {
-            h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.b }));
+            h.page.update(cx, |p, _| p.model.block = Some(BlockSel { anchor: h.a, head: h.b }));
         }
 
         cx.update(|cx| {
@@ -138,8 +138,8 @@ fn queries_between_an_undo_and_its_event_do_not_panic(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         h.page.read_with(cx, |p, _| {
-            assert_eq!(p.zoom, ROOT);
-            assert!(p.block.is_none() && p.edit.is_none());
+            assert_eq!(p.model.zoom, ROOT);
+            assert!(p.model.block.is_none() && p.edit.is_none());
         });
     }
 }
@@ -148,7 +148,7 @@ fn queries_between_an_undo_and_its_event_do_not_panic(cx: &mut TestAppContext) {
 #[gpui::test]
 fn outside_removals_clear_the_selection_and_then_the_zoom(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
-    h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.b }));
+    h.page.update(cx, |p, _| p.model.block = Some(BlockSel { anchor: h.a, head: h.b }));
 
     h.session.update(cx, |s, cx| {
         s.ws.tree.trash(h.b);
@@ -156,8 +156,8 @@ fn outside_removals_clear_the_selection_and_then_the_zoom(cx: &mut TestAppContex
     });
     cx.run_until_parked();
     h.page.read_with(cx, |p, _| {
-        assert!(p.block.is_none());
-        assert_eq!(p.zoom, h.zoomed);
+        assert!(p.model.block.is_none());
+        assert_eq!(p.model.zoom, h.zoomed);
     });
 
     h.edit(cx, Target::Text(h.a), 1..1);
@@ -167,7 +167,7 @@ fn outside_removals_clear_the_selection_and_then_the_zoom(cx: &mut TestAppContex
     });
     cx.run_until_parked();
     h.page.read_with(cx, |p, cx| {
-        assert_eq!(p.zoom, ROOT);
+        assert_eq!(p.model.zoom, ROOT);
         assert!(p.edit.is_none());
         assert_eq!(h.session.read(cx).editing_node(), None);
     });
@@ -214,17 +214,17 @@ fn folding_selected_subtrees_refreshes_each_page_once(cx: &mut TestAppContext) {
         kids
     });
     cx.run_until_parked();
-    let before = [h.page.clone(), other.clone()].map(|p| p.read_with(cx, |p, _| p.rows_gen));
+    let before = [h.page.clone(), other.clone()].map(|p| p.read_with(cx, |p, _| p.model.rows_gen));
     h.page.update(cx, |p, cx| p.show_subtree_levels(&[h.a], 1, cx));
     cx.run_until_parked();
     for (p, old) in [h.page.clone(), other].into_iter().zip(before) {
         p.read_with(cx, |p, _| {
-            assert_eq!(p.rows_gen, old + 1);
-            assert!(p.row_index(kids[0]).is_none() && p.row_index(kids[1]).is_some());
+            assert_eq!(p.model.rows_gen, old + 1);
+            assert!(p.model.row_index(kids[0]).is_none() && p.model.row_index(kids[1]).is_some());
         });
     }
     h.command(cx, "edit.undo");
-    assert!(h.page.read_with(cx, |p, _| p.row_index(kids[0]).is_some()));
+    assert!(h.page.read_with(cx, |p, _| p.model.row_index(kids[0]).is_some()));
 }
 
 /// "Move to → new page" creates the page only when something moves into it, and the page plus
@@ -277,14 +277,14 @@ fn menu_checkmarks_follow_the_tree_and_the_selection(cx: &mut TestAppContext) {
         h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("format.color"), &json!({ "color": "red" }), cx).checked)
     };
 
-    h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.b }));
+    h.page.update(cx, |p, _| p.model.block = Some(BlockSel { anchor: h.a, head: h.b }));
     assert!(!h1(cx));
     h.session.update(cx, |s, _| s.ws.tree.set_kind(h.a, flowie_core::BlockKind::H1));
     assert!(!h1(cx), "only one of the two selected bullets is a heading");
     h.session.update(cx, |s, _| s.ws.tree.set_kind(h.b, flowie_core::BlockKind::H1));
     assert!(h1(cx), "a tree edit alone refreshes the cached answer");
 
-    h.page.update(cx, |p, _| p.block = Some(BlockSel { anchor: h.a, head: h.a }));
+    h.page.update(cx, |p, _| p.model.block = Some(BlockSel { anchor: h.a, head: h.a }));
     assert!(h1(cx));
     assert!(!red(cx));
     h.session.update(cx, |s, _| s.ws.tree.set_text(h.a, "{red}all red{/}"));
@@ -293,7 +293,7 @@ fn menu_checkmarks_follow_the_tree_and_the_selection(cx: &mut TestAppContext) {
     assert!(!red(cx), "partly colored text is not checked");
 
     // From a block selection to editing `b`: the target follows the edit.
-    h.page.update(cx, |p, _| p.block = None);
+    h.page.update(cx, |p, _| p.model.block = None);
     h.session.update(cx, |s, _| s.ws.tree.set_kind(h.b, flowie_core::BlockKind::Bullet));
     h.edit(cx, Target::Text(h.b), 0..0);
     assert_eq!(h.page.read_with(cx, |p, cx| p.targets(cx)), vec![h.b]);
@@ -316,7 +316,7 @@ fn typing_in_one_row_leaves_other_row_heights_and_scroll_alone(cx: &mut TestAppC
     sync(cx);
     let cached = |cx: &mut TestAppContext, id: NodeId| h.page.read_with(cx, |p, _| p.heights.cached_height(id, 0));
     let total =
-        |cx: &mut TestAppContext| h.page.read_with(cx, |p, _| p.heights.item_span(p.display.len() + super::HEAD).map(|(top, _)| top));
+        |cx: &mut TestAppContext| h.page.read_with(cx, |p, _| p.heights.item_span(p.model.display.len() + super::HEAD).map(|(top, _)| top));
     let before_other = cached(cx, kids[150]);
     let before_total = total(cx);
     assert!(before_other.is_some());
@@ -618,10 +618,10 @@ fn navigation_zoom_out_keeps_the_child_at_its_measured_height(cx: &mut TestAppCo
     assert!(before > gpui::px(400.));
     cx.update(|window, cx| {
         page.update(cx, |p, cx| {
-            let generation = p.rows_gen;
+            let generation = p.model.rows_gen;
             p.prepare_zoom(target, cx);
             p.open_zoom(target, true, window, cx);
-            assert_eq!(p.rows_gen, generation + 1);
+            assert_eq!(p.model.rows_gen, generation + 1);
         });
     });
     cx.run_until_parked();
@@ -790,7 +790,7 @@ fn navigation_keyboard_zoom_out_reveals_an_offscreen_occurrence_inside_a_mirror(
     let (page, cx) =
         cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, mirror, Default::default(), cx).with_ephemeral("Home"));
     cx.simulate_resize(gpui::size(px(640.), px(400.)));
-    let occurrence = page.read_with(cx, |p, _| p.rows[20].id);
+    let occurrence = page.read_with(cx, |p, _| p.model.rows[20].id);
     assert_ne!(occurrence, real);
     let reading = ListOffset { item_ix: 200 + super::HEAD, offset_in_item: px(3.) };
     page.update(cx, |p, cx| {
@@ -803,7 +803,7 @@ fn navigation_keyboard_zoom_out_reveals_an_offscreen_occurrence_inside_a_mirror(
     cx.update(|window, cx| {
         page.update(cx, |p, cx| {
             p.zoom_in(window, cx);
-            assert_eq!(p.zoom, occurrence);
+            assert_eq!(p.model.zoom, occurrence);
             p.open_zoom(mirror, false, window, cx);
             p.restore_view_state(&visit, window, cx);
         })
@@ -818,7 +818,7 @@ fn navigation_keyboard_zoom_out_reveals_an_offscreen_occurrence_inside_a_mirror(
     });
     cx.run_until_parked();
     page.read_with(cx, |p, _| {
-        assert_eq!(p.zoom, mirror);
+        assert_eq!(p.model.zoom, mirror);
         assert!(p.row_on_screen(occurrence));
         let bounds = p.list.bounds_for_item(p.list_item(occurrence).unwrap()).unwrap();
         let view = p.list.viewport_bounds();
@@ -897,7 +897,7 @@ fn navigation_breadcrumb_zoom_out_across_levels_preserves_outer_origins(cx: &mut
     cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(a, true, w, cx)));
     cx.run_until_parked();
     page.read_with(cx, |p, _| {
-        assert_eq!(p.zoom, a);
+        assert_eq!(p.model.zoom, a);
         assert_eq!(p.editing_node(), Some(b));
         let after_b = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap().top() - p.list.viewport_bounds().top();
         assert!((after_b - y_b).abs() < px(1.), "B moved from {y_b:?} to {after_b:?}");
@@ -907,7 +907,7 @@ fn navigation_breadcrumb_zoom_out_across_levels_preserves_outer_origins(cx: &mut
     cx.update(|w, cx| page.update(cx, |p, cx| p.zoom_out(w, cx)));
     cx.run_until_parked();
     page.read_with(cx, |p, _| {
-        assert_eq!(p.zoom, ROOT);
+        assert_eq!(p.model.zoom, ROOT);
         assert_eq!(p.editing_node(), Some(a));
         let after_a = p.list.bounds_for_item(p.list_item(a).unwrap()).unwrap().top() - p.list.viewport_bounds().top();
         assert!((after_a - y_a).abs() < px(1.), "A moved from {y_a:?} to {after_a:?}");
@@ -955,7 +955,7 @@ fn navigation_zoom_out_through_unvisited_intermediate_ancestor_keeps_outer_origi
     cx.update(|w, cx| page.update(cx, |p, cx| p.zoom_out(w, cx)));
     cx.run_until_parked();
     page.read_with(cx, |p, _| {
-        assert_eq!(p.zoom, wiki);
+        assert_eq!(p.model.zoom, wiki);
         let bounds = p.list.bounds_for_item(p.list_item(article).unwrap()).unwrap();
         let view = p.list.viewport_bounds();
         assert!((bounds.top() - view.top() - view.size.height / 3.).abs() < px(1.));
@@ -965,7 +965,7 @@ fn navigation_zoom_out_through_unvisited_intermediate_ancestor_keeps_outer_origi
     cx.update(|w, cx| page.update(cx, |p, cx| p.zoom_out(w, cx)));
     cx.run_until_parked();
     page.read_with(cx, |p, _| {
-        assert_eq!(p.zoom, ROOT);
+        assert_eq!(p.model.zoom, ROOT);
         let after = p.list.bounds_for_item(p.list_item(article).unwrap()).unwrap().top() - p.list.viewport_bounds().top();
         assert!((after - y_in_root).abs() < px(1.), "article moved from {y_in_root:?} to {after:?}");
     });
@@ -999,7 +999,7 @@ fn navigation_unvisited_zoom_out_normalizes_collapsed_branch_and_keeps_visible_s
     cx.update(|w, cx| page.update(cx, |p, cx| p.open_zoom(a, true, w, cx)));
     cx.run_until_parked();
     page.read_with(cx, |p, _| {
-        assert_eq!(p.zoom, a);
+        assert_eq!(p.model.zoom, a);
         assert_eq!(p.editing_node(), Some(b));
         let bounds = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap();
         let view = p.list.viewport_bounds();
@@ -1105,7 +1105,7 @@ fn upward_scroll_across_unmeasured_nonuniform_rows_moves_exact_distance(cx: &mut
     page.update(cx, |p, cx| {
         let ix = p.list_item(anchor).unwrap();
         p.heights = super::heights::Heights::default();
-        p.list.reset_with_uniform_height(p.display.len() + super::HEAD + 1, px(40.));
+        p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
         p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
         cx.notify();
     });
@@ -1146,8 +1146,8 @@ fn local_structural_edits_update_active_search_incrementally_and_keep_new_rows(c
     h.page.update(cx, |p, cx| p.set_query("needle".into(), cx));
     cx.run_until_parked();
     h.page.read_with(cx, |p, _| {
-        assert_eq!(p.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1)]);
-        assert!(!p.rows.iter().any(|r| r.id == sibling));
+        assert_eq!(p.model.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1)]);
+        assert!(!p.model.rows.iter().any(|r| r.id == sibling));
     });
 
     // Pressing Enter at the end of `hit` creates an empty bullet that stays visible under active search.
@@ -1157,17 +1157,17 @@ fn local_structural_edits_update_active_search_incrementally_and_keep_new_rows(c
     let created = h.page.read_with(cx, |p, _| p.editing_node().unwrap());
     assert_ne!(created, hit);
     h.page.read_with(cx, |p, _| {
-        assert_eq!(p.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1), (created, 1)]);
+        assert_eq!(p.model.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1), (created, 1)]);
     });
 
     // Indenting and outdenting the newly created empty bullet updates its depth without losing it.
     h.command(cx, "edit.indent");
     h.page.read_with(cx, |p, _| {
-        assert_eq!(p.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1), (created, 2)]);
+        assert_eq!(p.model.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1), (created, 2)]);
     });
     h.command(cx, "edit.outdent");
     h.page.read_with(cx, |p, _| {
-        assert_eq!(p.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1), (created, 1)]);
+        assert_eq!(p.model.rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(), [(folder, 0), (hit, 1), (created, 1)]);
     });
 
     // Deleting both `created` and `hit` also prunes the non-matching `folder` ancestor from search results.
@@ -1175,7 +1175,7 @@ fn local_structural_edits_update_active_search_incrementally_and_keep_new_rows(c
     h.edit(cx, Target::Text(hit), 0..0);
     h.command(cx, "outline.delete");
     h.page.read_with(cx, |p, _| {
-        assert!(p.rows.is_empty(), "expected folder to prune once its last match was deleted: {:?}", p.rows);
+        assert!(p.model.rows.is_empty(), "expected folder to prune once its last match was deleted: {:?}", p.model.rows);
     });
 }
 
@@ -1631,9 +1631,9 @@ fn open_and_locate_expands_collapsed_ancestors_and_flashes_target(cx: &mut TestA
     cx.run_until_parked();
 
     page.read_with(cx, |p, cx| {
-        assert_eq!(p.zoom, folder);
+        assert_eq!(p.model.zoom, folder);
         assert!(!session.read(cx).ws.tree.node(mid).collapsed, "collapsed ancestor must be expanded");
-        assert!(p.display_index(leaf).is_some(), "located leaf must be visible in display rows");
+        assert!(p.model.display_index(leaf).is_some(), "located leaf must be visible in display rows");
         assert_eq!(p.editing_node(), Some(leaf));
         assert!(p.anims.t(leaf, Channel::Flash).is_some(), "located leaf must pulse with Channel::Flash");
     });
@@ -1660,7 +1660,10 @@ fn search_inline_expansion_does_not_mutate_collapsed_and_clears_on_query_clear_o
 
     page.update(cx, |p, cx| p.set_query("target".into(), cx));
     page.read_with(cx, |p, _| {
-        assert_eq!(p.rows.iter().map(|r| (r.id, r.role)).collect::<Vec<_>>(), vec![(proj, SearchRole::Ancestor), (hit, SearchRole::Match)]);
+        assert_eq!(
+            p.model.rows.iter().map(|r| (r.id, r.role)).collect::<Vec<_>>(),
+            vec![(proj, SearchRole::Ancestor), (hit, SearchRole::Match)]
+        );
     });
 
     // Expanding in search reveals children inline without touching persistent collapsed state.
@@ -1668,7 +1671,7 @@ fn search_inline_expansion_does_not_mutate_collapsed_and_clears_on_query_clear_o
     assert!(session.read_with(cx, |s, _| s.ws.tree.node(hit).collapsed));
     page.read_with(cx, |p, _| {
         assert_eq!(
-            p.rows.iter().map(|r| (r.id, r.role)).collect::<Vec<_>>(),
+            p.model.rows.iter().map(|r| (r.id, r.role)).collect::<Vec<_>>(),
             vec![
                 (proj, SearchRole::Ancestor),
                 (hit, SearchRole::Match),
@@ -1682,16 +1685,16 @@ fn search_inline_expansion_does_not_mutate_collapsed_and_clears_on_query_clear_o
     page.update(cx, |p, cx| p.toggle_fold(hit, cx));
     assert!(session.read_with(cx, |s, _| s.ws.tree.node(hit).collapsed));
     page.read_with(cx, |p, _| {
-        assert_eq!(p.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![proj, hit]);
+        assert_eq!(p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![proj, hit]);
     });
 
     // Clearing query clears search_expanded and restores normal outline collapsed view.
     page.update(cx, |p, cx| p.toggle_fold(hit, cx));
-    assert!(!page.read_with(cx, |p, _| p.search_expanded.is_empty()));
+    assert!(!page.read_with(cx, |p, _| p.model.search_expanded.is_empty()));
     page.update(cx, |p, cx| p.set_query(String::new(), cx));
     page.read_with(cx, |p, _| {
-        assert!(p.search_expanded.is_empty());
-        assert_eq!(p.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![proj, hit]);
+        assert!(p.model.search_expanded.is_empty());
+        assert_eq!(p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![proj, hit]);
     });
 
     // Changing zoom clears search_expanded.
@@ -1699,11 +1702,11 @@ fn search_inline_expansion_does_not_mutate_collapsed_and_clears_on_query_clear_o
         p.set_query("target".into(), cx);
         p.toggle_fold(hit, cx);
     });
-    assert!(!page.read_with(cx, |p, _| p.search_expanded.is_empty()));
+    assert!(!page.read_with(cx, |p, _| p.model.search_expanded.is_empty()));
     window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.open_zoom(proj, false, window, cx))).unwrap();
     page.read_with(cx, |p, _| {
-        assert!(p.search_expanded.is_empty());
-        assert_eq!(p.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![hit]);
+        assert!(p.model.search_expanded.is_empty());
+        assert_eq!(p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![hit]);
     });
 }
 
@@ -1908,7 +1911,7 @@ fn reading_mode_locks_edits_while_keeping_folding_todos_links_and_search_working
     h.page.read_with(cx, |p, cx| {
         assert!(p.reading_mode);
         assert!(p.edit.is_none(), "reading mode must clear active edit");
-        assert!(p.block.is_none(), "reading mode must clear block selection");
+        assert!(p.model.block.is_none(), "reading mode must clear block selection");
         assert!(p.inline.is_none(), "reading mode must clear inline popup");
 
         let rm_state = p.command_state(&CommandId::new("outline.reading_mode"), &json!({}), cx);
@@ -2009,7 +2012,7 @@ fn a_new_search_leaves_out_the_bullet_the_caret_was_in_unless_it_matches(cx: &mu
     let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
     let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
     cx.run_until_parked();
-    let rows = |cx: &mut TestAppContext| page.read_with(cx, |p, _| p.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+    let rows = |cx: &mut TestAppContext| page.read_with(cx, |p, _| p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>());
 
     // The caret sits in a bullet that doesn't match: the search leaves it out, and the edit ends.
     page.update(cx, |p, cx| {
@@ -2064,8 +2067,8 @@ fn search_keeps_edited_row_visible_and_expands_parent_on_newline_and_indent(cx: 
     session.update(cx, |s, _| s.ws.tree.set_text(hit, "renamed item"));
     page.update(cx, |p, cx| p.refresh(false, cx));
     page.read_with(cx, |p, _| {
-        assert!(p.rows.iter().any(|r| r.id == hit), "active edited row must stay visible during search");
-        assert!(p.rows.iter().any(|r| r.id == proj), "ancestor of active edited row must stay visible");
+        assert!(p.model.rows.iter().any(|r| r.id == hit), "active edited row must stay visible during search");
+        assert!(p.model.rows.iter().any(|r| r.id == proj), "ancestor of active edited row must stay visible");
     });
 
     // Indenting `sib` under `hit` while searching adds `hit` to search_expanded so `sib` stays visible.
@@ -2076,13 +2079,13 @@ fn search_keeps_edited_row_visible_and_expands_parent_on_newline_and_indent(cx: 
     });
     window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.indent(window, cx))).unwrap();
     page.read_with(cx, |p, _| {
-        assert!(p.search_expanded.contains(&hit));
-        assert!(p.rows.iter().any(|r| r.id == sib));
+        assert!(p.model.search_expanded.contains(&hit));
+        assert!(p.model.rows.iter().any(|r| r.id == sib));
     });
 
     // Newline at the end of `sib` creates a new sibling under `hit`; `hit` is expanded and the new child stays visible.
     page.update(cx, |p, cx| {
-        p.search_expanded.clear();
+        p.model.search_expanded.clear();
         p.refresh(false, cx);
         p.set_edit_only(Some(Edit::new(Target::Text(sib), "target beta".len())), cx);
     });
@@ -2094,8 +2097,8 @@ fn search_keeps_edited_row_visible_and_expands_parent_on_newline_and_indent(cx: 
         p.refresh(false, cx);
     });
     page.read_with(cx, |p, _| {
-        assert!(p.search_expanded.contains(&hit));
-        assert!(p.rows.iter().any(|r| r.id == created), "newly added child should remain visible via search_expanded");
+        assert!(p.model.search_expanded.contains(&hit));
+        assert!(p.model.rows.iter().any(|r| r.id == created), "newly added child should remain visible via search_expanded");
     });
 }
 
@@ -2414,7 +2417,7 @@ fn journal_date_title_image_caption_heights_and_proportional_scaling(cx: &mut Te
         page.update(cx, |p, cx| {
             p.heights = super::heights::Heights::default();
             p.sync_heights(800., window, cx);
-            let footer_ix = p.display.len() + super::HEAD;
+            let footer_ix = p.model.display.len() + super::HEAD;
             let (_, footer_seed) = p.heights.item_span(footer_ix).unwrap();
             assert!(footer_seed >= 300., "expected typewriter footer seed >= 300px, got {footer_seed}");
 
@@ -2777,7 +2780,7 @@ fn large_outline_block_selection_and_search_never_reenter_list_state_or_dangle(c
         p.escape(window, cx);
     });
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |p, _| p.block), Some(BlockSel { anchor: ids[0], head: ids[0] }));
+    assert_eq!(page.read_with(cx, |p, _| p.model.block), Some(BlockSel { anchor: ids[0], head: ids[0] }));
 
     // 2. Multi-hundred-row selection (offscreen anchor + scrolled head) & select-all draw cleanly.
     page.update(cx, |p, cx| {
@@ -2789,12 +2792,12 @@ fn large_outline_block_selection_and_search_never_reenter_list_state_or_dangle(c
 
     page.update(cx, |p, cx| p.select_all(cx));
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |p, _| p.block), Some(BlockSel { anchor: ids[0], head: ids[4999] }));
+    assert_eq!(page.read_with(cx, |p, _| p.model.block), Some(BlockSel { anchor: ids[0], head: ids[4999] }));
 
     // 3. Filtering via set_query immediately clears stale BlockSel without crashing.
     page.update(cx, |p, cx| p.set_query("Row 42".into(), cx));
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |p, _| p.block), None);
+    assert_eq!(page.read_with(cx, |p, _| p.model.block), None);
 }
 
 #[gpui::test]
@@ -2998,13 +3001,13 @@ fn template_custom_name_abbr_slash_trigger_and_is_template_search_work(cx: &mut 
     // 2. Page search `is:template` and `-is:template` filter rows accurately.
     page.update(cx, |p, cx| p.set_query("is:template".into(), cx));
     page.read_with(cx, |p, _| {
-        let ids: Vec<NodeId> = p.rows.iter().map(|r| r.id).collect();
+        let ids: Vec<NodeId> = p.model.rows.iter().map(|r| r.id).collect();
         assert_eq!(ids, vec![eq_tpl]);
     });
     page.update(cx, |p, cx| p.set_query("-is:template".into(), cx));
     page.read_with(cx, |p, _| {
-        assert!(!p.rows.iter().any(|r| r.id == eq_tpl));
-        assert!(p.rows.iter().any(|r| r.id == plain_row));
+        assert!(!p.model.rows.iter().any(|r| r.id == eq_tpl));
+        assert!(p.model.rows.iter().any(|r| r.id == plain_row));
     });
     page.update(cx, |p, cx| p.set_query(String::new(), cx));
 
@@ -3092,7 +3095,7 @@ fn undo_fast_path_note_caret_virtual_id_and_none_caret_focus_preservation(cx: &m
         s.commit_structure(None, None, None, false, false, cx);
     });
     cx.run_until_parked();
-    let gen_before = h.page.read_with(cx, |p, _| p.rows_gen);
+    let gen_before = h.page.read_with(cx, |p, _| p.model.rows_gen);
     h.window
         .update(cx, |_, window, cx| {
             h.page.update(cx, |p, cx| {
@@ -3103,7 +3106,7 @@ fn undo_fast_path_note_caret_virtual_id_and_none_caret_focus_preservation(cx: &m
         .unwrap();
     h.command(cx, "edit.undo");
     h.page.read_with(cx, |p, cx| {
-        assert_eq!(p.rows_gen, gen_before, "content-only undo must skip full row refresh");
+        assert_eq!(p.model.rows_gen, gen_before, "content-only undo must skip full row refresh");
         assert_eq!(p.edit_target(), Some(Target::Note(h.a)));
         assert_eq!(p.edit.as_ref().unwrap().caret(), 7);
         assert_eq!(h.session.read(cx).ws.tree.node(h.a).note, "initial");
@@ -3143,7 +3146,7 @@ fn undo_fast_path_note_caret_virtual_id_and_none_caret_focus_preservation(cx: &m
     h.window.update(cx, |_, window, cx| h.page.update(cx, |p, cx| p.open_zoom(mirror, false, window, cx))).unwrap();
     let v_child = h.page.read_with(cx, |p, cx| {
         let tree = &h.session.read(cx).ws.tree;
-        p.rows.iter().find(|r| tree.resolve(r.id) == src_child).unwrap().id
+        p.model.rows.iter().find(|r| tree.resolve(r.id) == src_child).unwrap().id
     });
     assert!(v_child.is_virtual());
     h.session.update(cx, |s, cx| {
@@ -3160,7 +3163,7 @@ fn undo_fast_path_note_caret_virtual_id_and_none_caret_focus_preservation(cx: &m
     cx.run_until_parked();
     h.command(cx, "edit.undo");
     h.page.read_with(cx, |p, _| {
-        assert_eq!(p.zoom, mirror, "must stay zoomed into the mirror");
+        assert_eq!(p.model.zoom, mirror, "must stay zoomed into the mirror");
         assert_eq!(p.edit_target(), Some(Target::Text(v_child)), "real caret must resolve to visible virtual row");
     });
 
@@ -3342,7 +3345,7 @@ fn mirror_content_kind_block_roots_iso_date_and_image_preview_caption(cx: &mut T
     // Block selection spanning a mirror and its projected child yields only `[mirror]` as root.
     let v_child = h.page.read_with(cx, |p, cx| {
         let tree = &h.session.read(cx).ws.tree;
-        p.rows.iter().find(|r| r.id.is_virtual() && tree.resolve(r.id) == child).unwrap().id
+        p.model.rows.iter().find(|r| r.id.is_virtual() && tree.resolve(r.id) == child).unwrap().id
     });
     h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: mirror, head: v_child }), cx));
     assert_eq!(h.page.read_with(cx, |p, cx| p.block_roots(cx)), Some(vec![mirror]));
@@ -3583,19 +3586,19 @@ fn zoom_clears_search_sticky_outdent_and_hide_completed_consistency(cx: &mut Tes
         p.refresh(false, cx);
     });
     h.page.read_with(cx, |p, _| {
-        assert!(p.search_sticky_nodes.contains(&child));
-        assert!(p.rows.iter().any(|r| r.id == child && r.depth == 0), "sticky outdented child stays visible");
+        assert!(p.model.search_sticky_nodes.contains(&child));
+        assert!(p.model.rows.iter().any(|r| r.id == child && r.depth == 0), "sticky outdented child stays visible");
     });
 
     // 2. Switching zoom clears query, search_field, highlight_terms, search_expanded, and search_sticky_nodes.
     h.window.update(cx, |_, window, cx| h.page.update(cx, |p, cx| p.open_zoom(parent, false, window, cx))).unwrap();
     h.page.read_with(cx, |p, cx| {
-        assert!(p.query.is_empty());
+        assert!(p.model.query.is_empty());
         assert!(p.search_field.read(cx).text().is_empty());
         assert!(!p.search_open);
-        assert!(p.highlight_terms.is_empty());
-        assert!(p.search_expanded.is_empty());
-        assert!(p.search_sticky_nodes.is_empty());
+        assert!(p.model.highlight_terms.is_empty());
+        assert!(p.model.search_expanded.is_empty());
+        assert!(p.model.search_sticky_nodes.is_empty());
     });
 
     // 3. `toggle_complete` with `hide_completed = true` handles Target::Note and skips expanded children.
@@ -3786,7 +3789,7 @@ fn compact_capture_bridges_tags_links_and_templates_from_reference_session(cx: &
         assert!(p.render_popover(window, cx).is_some());
         p.open_internal_link(project_node, window, cx);
         assert!(!p.popover.any_open());
-        assert_eq!(p.zoom, ROOT);
+        assert_eq!(p.model.zoom, ROOT);
     });
     let expected_link = format!("#work [Project Alpha #work #rust](flowie:{project_node})");
     assert_eq!(scratch_session.read_with(cx, |s, _| s.ws.tree.node(draft).text.clone()), expected_link);
@@ -4021,8 +4024,8 @@ fn drag_move_after_bulk_expand_on_large_outline_stays_viewport_bounded(cx: &mut 
     });
 
     let (first_bounds, dragged_bounds) = page.read_with(cx, |p, _| {
-        assert!(p.display.len() > 6_000);
-        assert!(p.heights.refined_count < p.display.len(), "off-screen heights must still be mid-refinement");
+        assert!(p.model.display.len() > 6_000);
+        assert!(p.heights.refined_count < p.model.display.len(), "off-screen heights must still be mid-refinement");
         let f_ix = p.list_item(first).expect("trailing visible row resolves in O(1) viewport window");
         let d_ix = p.list_item(dragged).expect("trailing dragged row resolves in O(1) viewport window");
         (p.list.bounds_for_item(f_ix).expect("first row mounted"), p.list.bounds_for_item(d_ix).expect("dragged row mounted"))
@@ -4093,21 +4096,21 @@ fn note_shift_vertical_selection_reaches_note_boundaries_without_block_escalatio
         assert!(e.sel.start > 0 && e.sel.start < 15, "first Shift+Up lands on line 1 column: {:?}", e.sel);
         assert_eq!(e.sel.end, 20);
         assert!(e.reversed);
-        assert!(p.block.is_none());
+        assert!(p.model.block.is_none());
     });
 
     page.update(cx, |p, cx| p.select_up(cx));
     page.read_with(cx, |p, _| {
         let e = p.edit.as_ref().expect("still editing note");
         assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Note(a), 0..20, true));
-        assert!(p.block.is_none());
+        assert!(p.model.block.is_none());
     });
 
     page.update(cx, |p, cx| p.select_up(cx));
     page.read_with(cx, |p, _| {
         let e = p.edit.as_ref().expect("third Shift+Up stays in note");
         assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Note(a), 0..20, true));
-        assert!(p.block.is_none());
+        assert!(p.model.block.is_none());
     });
 
     // 2. Symmetrically from line 1, Shift+Down moves to line 2, a second Shift+Down extends to
@@ -4121,21 +4124,21 @@ fn note_shift_vertical_selection_reaches_note_boundaries_without_block_escalatio
         assert_eq!(e.sel.start, 4);
         assert!(e.sel.end > 16 && e.sel.end < note_text.len(), "first Shift+Down lands on line 2 column: {:?}", e.sel);
         assert!(!e.reversed);
-        assert!(p.block.is_none());
+        assert!(p.model.block.is_none());
     });
 
     page.update(cx, |p, cx| p.select_down(cx));
     page.read_with(cx, |p, _| {
         let e = p.edit.as_ref().expect("still editing note");
         assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Note(a), 4..note_text.len(), false));
-        assert!(p.block.is_none());
+        assert!(p.model.block.is_none());
     });
 
     page.update(cx, |p, cx| p.select_down(cx));
     page.read_with(cx, |p, _| {
         let e = p.edit.as_ref().expect("third Shift+Down stays in note");
         assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Note(a), 4..note_text.len(), false));
-        assert!(p.block.is_none());
+        assert!(p.model.block.is_none());
     });
 
     // 3. Mouse-dragging from inside a note across onto a neighbor bullet stays isolated inside the note.
@@ -4150,7 +4153,7 @@ fn note_shift_vertical_selection_reaches_note_boundaries_without_block_escalatio
     cx.simulate_mouse_up(b_center, MouseButton::Left, Default::default());
     page.read_with(cx, |p, _| {
         assert_eq!(p.edit_target(), Some(Target::Note(a)));
-        assert!(p.block.is_none(), "mouse drag originating in a note must not escalate to multi-row BlockSel");
+        assert!(p.model.block.is_none(), "mouse drag originating in a note must not escalate to multi-row BlockSel");
     });
 }
 
@@ -4239,7 +4242,7 @@ fn drag_multi_row_block_sel_and_unselected_drag_preserve_invariants(cx: &mut Tes
     cx.run_until_parked();
 
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(ROOT).to_vec()), vec![b1, b2, b3, a, c, target]);
-    assert_eq!(page.read_with(cx, |p, _| p.block), Some(BlockSel { anchor: b1, head: b3 }));
+    assert_eq!(page.read_with(cx, |p, _| p.model.block), Some(BlockSel { anchor: b1, head: b3 }));
 
     // Single undo step reverts all 3 moved bullets together.
     cx.update(|window, cx| {
@@ -4266,7 +4269,7 @@ fn drag_multi_row_block_sel_and_unselected_drag_preserve_invariants(cx: &mut Tes
     cx.run_until_parked();
 
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(ROOT).to_vec()), vec![c, a, b1, b2, b3, target]);
-    assert_eq!(page.read_with(cx, |p, _| p.block), None);
+    assert_eq!(page.read_with(cx, |p, _| p.model.block), None);
 }
 
 #[gpui::test]
@@ -4386,12 +4389,12 @@ fn external_typing_takes_content_fast_path_and_structural_edit_refreshes(cx: &mu
     win_b
         .update(cx, |p, w, cx| {
             p.sync_heights(600., w, cx);
-            while p.heights.refined_count < p.display.len() {
+            while p.heights.refined_count < p.model.display.len() {
                 p.sync_heights(600., w, cx);
             }
         })
         .unwrap();
-    let rows_gen_before = page_b.read_with(cx, |p, _| p.rows_gen);
+    let rows_gen_before = page_b.read_with(cx, |p, _| p.model.rows_gen);
     let height_a_before = page_b.read_with(cx, |p, _| p.heights.cached_height(a, 0).expect("a height cached"));
     let height_b_before = page_b.read_with(cx, |p, _| p.heights.cached_height(b, 0).expect("b height cached"));
 
@@ -4404,7 +4407,7 @@ fn external_typing_takes_content_fast_path_and_structural_edit_refreshes(cx: &mu
     cx.run_until_parked();
 
     page_b.read_with(cx, |p, _| {
-        assert_eq!(p.rows_gen, rows_gen_before, "pure content edit must skip full flatten on peer NodePage");
+        assert_eq!(p.model.rows_gen, rows_gen_before, "pure content edit must skip full flatten on peer NodePage");
         assert!(!p.heights.dirty, "pure content edit must not invalidate full height table");
     });
     win_b.update(cx, |p, w, cx| p.sync_heights(600., w, cx)).unwrap();
@@ -4423,8 +4426,8 @@ fn external_typing_takes_content_fast_path_and_structural_edit_refreshes(cx: &mu
     cx.run_until_parked();
 
     page_b.read_with(cx, |p, _| {
-        assert!(p.rows_gen > rows_gen_before, "structural edit must refresh rows on peer NodePage");
-        assert!(p.row_index(c).is_some(), "newly created sibling must appear in peer NodePage");
+        assert!(p.model.rows_gen > rows_gen_before, "structural edit must refresh rows on peer NodePage");
+        assert!(p.model.row_index(c).is_some(), "newly created sibling must appear in peer NodePage");
         assert!(p.heights.refined_count >= 2, "local structural splice must keep existing rows refined");
     });
 }
@@ -4452,7 +4455,7 @@ fn a_mirror_away_from_the_edit_keeps_structural_edits_incremental(cx: &mut TestA
     let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
     cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
     cx.run_until_parked();
-    assert!(page.read_with(cx, |p, _| p.virtual_rows.is_empty()));
+    assert!(page.read_with(cx, |p, _| p.model.virtual_rows.is_empty()));
 
     let edit = |cx: &mut gpui::VisualTestContext, change: &dyn Fn(&mut Tree)| {
         session.update(cx, |s, _| {
@@ -4466,7 +4469,7 @@ fn a_mirror_away_from_the_edit_keeps_structural_edits_incremental(cx: &mut TestA
         page.read_with(cx, |p, cx| {
             let s = p.session.read(cx);
             let opts = ViewOptions { hide_completed: s.hide_completed, ..Default::default() };
-            p.rows == flatten_mapped(&s.ws.tree, p.zoom, &opts).0
+            p.model.rows == flatten_mapped(&s.ws.tree, p.model.zoom, &opts).0
         })
     };
 
@@ -4513,7 +4516,7 @@ fn edits_from_outside_the_page_splice_its_rows(cx: &mut TestAppContext) {
         page.read_with(cx, |p, cx| {
             let s = p.session.read(cx);
             let opts = ViewOptions { hide_completed: s.hide_completed, ..Default::default() };
-            assert_eq!(p.rows, flatten_mapped(&s.ws.tree, p.zoom, &opts).0, "{label}: rows diverged from a fresh flatten");
+            assert_eq!(p.model.rows, flatten_mapped(&s.ws.tree, p.model.zoom, &opts).0, "{label}: rows diverged from a fresh flatten");
             assert_eq!(p.full_refreshes, before, "{label}: spliced, not read again");
         });
     };
@@ -4557,15 +4560,15 @@ fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants
         page.read_with(cx, |p, cx| {
             let s = p.session.read(cx);
             let opts = ViewOptions { hide_completed: s.hide_completed, ..Default::default() };
-            let (expected, _) = flatten_mapped(&s.ws.tree, p.zoom, &opts);
-            assert_eq!(p.rows, expected, "{label}: rows diverged from fresh flatten_mapped");
+            let (expected, _) = flatten_mapped(&s.ws.tree, p.model.zoom, &opts);
+            assert_eq!(p.model.rows, expected, "{label}: rows diverged from fresh flatten_mapped");
 
-            let live_display: Vec<_> = p.display.iter().filter(|d| !d.leaving).map(|d| d.row).collect();
-            assert_eq!(live_display, p.rows, "{label}: live display rows diverged from rows");
+            let live_display: Vec<_> = p.model.display.iter().filter(|d| !d.leaving).map(|d| d.row).collect();
+            assert_eq!(live_display, p.model.rows, "{label}: live display rows diverged from rows");
 
-            let actual_leaving: Vec<usize> = p.display.iter().enumerate().filter(|(_, d)| d.leaving).map(|(i, _)| i).collect();
-            assert_eq!(p.leaving_indices, actual_leaving, "{label}: leaving_indices out of sync");
-            assert_eq!(p.list.item_count(), p.display.len() + super::HEAD + 1, "{label}: ListState count mismatch");
+            let actual_leaving: Vec<usize> = p.model.display.iter().enumerate().filter(|(_, d)| d.leaving).map(|(i, _)| i).collect();
+            assert_eq!(p.model.leaving_indices, actual_leaving, "{label}: leaving_indices out of sync");
+            assert_eq!(p.list.item_count(), p.model.display.len() + super::HEAD + 1, "{label}: ListState count mismatch");
         });
     };
 
@@ -4607,13 +4610,13 @@ fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants
         p.set_fold(true, cx);
     });
     assert_invariants(cx, "collapse mid");
-    assert!(page.read_with(cx, |p, _| !p.leaving_indices.is_empty()), "collapse should start leave animations");
+    assert!(page.read_with(cx, |p, _| !p.model.leaving_indices.is_empty()), "collapse should start leave animations");
     page.update(cx, |p, cx| {
         p.set_edit_only(Some(Edit::new(Target::Text(mid), 0)), cx);
         p.set_fold(false, cx);
     });
     assert_invariants(cx, "rapid expand mid while leaving");
-    assert!(page.read_with(cx, |p, _| p.leaving_indices.is_empty()), "rapid expand must absorb leaving rows without duplicates");
+    assert!(page.read_with(cx, |p, _| p.model.leaving_indices.is_empty()), "rapid expand must absorb leaving rows without duplicates");
 
     // 5. Consecutive deletes in distant regions while earlier leaving rows are still active.
     let first_del = articles[6];
@@ -4628,7 +4631,7 @@ fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants
         p.delete_node(cx);
     });
     assert_invariants(cx, "second distant delete");
-    assert_eq!(page.read_with(cx, |p, _| p.leaving_indices.len()), 2, "both distant leave animations must remain tracked");
+    assert_eq!(page.read_with(cx, |p, _| p.model.leaving_indices.len()), 2, "both distant leave animations must remain tracked");
 
     // Also collapse two distant surviving articles to create multi-row leaving runs across a wide gap.
     let far_collapse_a = articles[5];
@@ -4640,7 +4643,7 @@ fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants
         p.set_fold(true, cx);
     });
     assert_invariants(cx, "two distant multi-row collapses while delete leaves active");
-    assert_eq!(page.read_with(cx, |p, _| p.leaving_indices.len()), 8, "all distant leaving rows must stay tracked across splices");
+    assert_eq!(page.read_with(cx, |p, _| p.model.leaving_indices.len()), 8, "all distant leaving rows must stay tracked across splices");
 
     // Expire leaving animations via tick and verify clean removal across distant runs.
     page.update(cx, |p, cx| {
@@ -4648,7 +4651,7 @@ fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants
         p.tick(cx);
     });
     assert_invariants(cx, "post-tick cleanup");
-    assert!(page.read_with(cx, |p, _| p.leaving_indices.is_empty()));
+    assert!(page.read_with(cx, |p, _| p.model.leaving_indices.is_empty()));
 
     // Restore collapsed articles before testing undo/redo of the deletes.
     page.update(cx, |p, cx| {
@@ -4681,7 +4684,7 @@ fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants
     // 8. Lazy DragNode stays unresolved across Cmd+A render and resolves on demand.
     page.update(cx, |p, cx| {
         p.select_all(cx);
-        if p.block.is_none() {
+        if p.model.block.is_none() {
             p.select_all(cx);
         }
     });
@@ -4690,7 +4693,7 @@ fn incremental_outline_splice_matches_fresh_flatten_and_keeps_leaving_invariants
         window.draw(cx).clear(cx);
     });
     page.read_with(cx, |p, cx| {
-        assert!(p.block.is_some(), "Cmd+A must enter BlockSel");
+        assert!(p.model.block.is_some(), "Cmd+A must enter BlockSel");
         assert!(p.targets_cache.borrow().is_none(), "rendering selected rows must not eagerly scan block_roots");
         let lazy = p.make_lazy_drag_node(articles[0], true);
         assert!(lazy.ids().is_empty(), "lazy DragNode must start unresolved");
@@ -4731,7 +4734,7 @@ fn offscreen_jump_and_typing_does_not_build_pos_index(cx: &mut TestAppContext) {
     });
 
     page.read_with(cx, |p, _| {
-        assert!(!p.display_pos.is_ready(), "single off-screen edit must not allocate full 250k PosIndex");
+        assert!(!p.model.display_pos.is_ready(), "single off-screen edit must not allocate full 250k PosIndex");
     });
 }
 
@@ -4792,19 +4795,19 @@ fn a_large_page_refines_its_heights_between_frames(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
     cx.run_until_parked();
     page.read_with(cx, |p, cx| {
-        assert!(p.heights.refined_count < p.display.len(), "a large page isn't refined in its first frame");
+        assert!(p.heights.refined_count < p.model.display.len(), "a large page isn't refined in its first frame");
         assert!(!p.is_animating(), "refinement asks for no frames");
         assert!(p.needs_height_refinement(cx));
     });
     for _ in 0..400 {
         cx.executor().advance_clock(std::time::Duration::from_millis(16));
         cx.run_until_parked();
-        if page.read_with(cx, |p, _| p.heights.refined_count >= p.display.len()) {
+        if page.read_with(cx, |p, _| p.heights.refined_count >= p.model.display.len()) {
             break;
         }
     }
     page.read_with(cx, |p, _| {
-        assert_eq!(p.heights.refined_count, p.display.len(), "refined between frames");
+        assert_eq!(p.heights.refined_count, p.model.display.len(), "refined between frames");
         assert!(p.refine_task.is_none(), "the task ends with the work");
     });
 }
@@ -4834,10 +4837,10 @@ fn search_results_take_edits_from_outside_the_page_and_folds_row_by_row(cx: &mut
         page.read_with(cx, |p, cx| {
             let s = p.session.read(cx);
             let opts = p.view_options(cx);
-            let mut scan = FilterRows::new(&s.ws.tree, p.zoom, opts.query.clone().unwrap(), opts.hide_completed)
+            let mut scan = FilterRows::new(&s.ws.tree, p.model.zoom, opts.query.clone().unwrap(), opts.hide_completed)
                 .with_expansion(opts.search_expanded.clone(), opts.keep_visible);
             scan.advance(&s.ws.tree, usize::MAX);
-            assert_eq!(p.rows, scan.finish().0, "{label}: rows differ from a fresh scan");
+            assert_eq!(p.model.rows, scan.finish().0, "{label}: rows differ from a fresh scan");
         });
     };
     let external = |cx: &mut gpui::VisualTestContext, label: &str, change: &dyn Fn(&mut Tree)| {
@@ -4895,7 +4898,7 @@ fn edits_of_hundreds_of_bullets_splice_the_rows(cx: &mut TestAppContext) {
         page.read_with(cx, |p, cx| {
             let s = p.session.read(cx);
             let opts = ViewOptions { hide_completed: s.hide_completed, ..Default::default() };
-            assert_eq!(p.rows, flatten_mapped(&s.ws.tree, p.zoom, &opts).0, "{label}: rows diverged from a fresh flatten");
+            assert_eq!(p.model.rows, flatten_mapped(&s.ws.tree, p.model.zoom, &opts).0, "{label}: rows diverged from a fresh flatten");
             assert_eq!(p.full_refreshes, before, "{label}: spliced, not read again");
         });
     };

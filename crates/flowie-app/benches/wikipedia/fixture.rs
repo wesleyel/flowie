@@ -46,7 +46,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             })
             .unwrap();
             let open_ms = start.elapsed().as_secs_f64() * 1e3;
-            assert_eq!(page.read_with(&cx, |p, _| p.rows.len()), total);
+            assert_eq!(page.read_with(&cx, |p, _| p.model.rows.len()), total);
             let mut fold = |levels, expected| {
                 let start = Instant::now();
                 cx.update_window(window.into(), |_, w, cx| {
@@ -56,7 +56,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
                 })
                 .unwrap();
                 let ms = start.elapsed().as_secs_f64() * 1e3;
-                assert_eq!(page.read_with(&cx, |p, _| p.rows.len()), expected);
+                assert_eq!(page.read_with(&cx, |p, _| p.model.rows.len()), expected);
                 ms
             };
             let collapse_ms = fold(1, roots);

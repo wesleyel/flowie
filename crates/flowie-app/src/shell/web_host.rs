@@ -109,7 +109,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                     if count > 0 {
                         s.page_host.update(cx, |ph, cx| {
                             ph.node_page.update(cx, |np, cx| {
-                                let zoom = np.zoom;
+                                let zoom = np.model.zoom;
                                 let editing = np.editing_node().filter(|id| *id != zoom);
                                 np.session.update(cx, |sess, cx| {
                                     let (parent, index) = match editing {
@@ -220,7 +220,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                 let cfg = s.config.read(cx).config();
                 let ph = s.page_host.read(cx);
                 let np = ph.node_page.read(cx);
-                let flat = flowie_core::flatten(&sess.ws.tree, np.zoom, &np.view_options(cx));
+                let flat = flowie_core::flatten(&sess.ws.tree, np.model.zoom, &np.view_options(cx));
                 let tutorial_count = sess
                     .ws
                     .tree
@@ -268,7 +268,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
                     has_opfs: opfs::js_has_opfs(),
                     mac_like: platform::create_host().capabilities().shortcut_os == platform::Os::Mac,
                     node_count: sess.ws.tree.len(),
-                    zoom_id: np.zoom.to_string(),
+                    zoom_id: np.model.zoom.to_string(),
                     sync_title: sess.sync_status(&cfg.sync).title,
                     tutorial_count,
                     edit_target,

@@ -14,10 +14,10 @@ fn is_inline_query_node(tree: &flowie_core::Tree, id: NodeId) -> bool {
 impl NodePage {
     pub fn show_levels(&mut self, levels: usize, cx: &mut Context<Self>) {
         let before = self.caret();
-        let zoom = self.zoom;
+        let zoom = self.model.zoom;
         if self.session.update(cx, |s, _| s.ws.tree.expand_to_level(zoom, levels)) {
             self.commit_structure(before, false, cx);
-            if self.editing_node().is_some_and(|id| id != self.zoom && self.row_index(id).is_none()) {
+            if self.editing_node().is_some_and(|id| id != self.model.zoom && self.model.row_index(id).is_none()) {
                 self.set_edit_only(None, cx);
             }
         }
@@ -29,7 +29,7 @@ impl NodePage {
             // A bulk fold changes the view around the reader. Keep the reading anchor even
             // when the old caret is now hidden or was already far outside the viewport.
             self.commit_structure(before, false, cx);
-            if self.editing_node().is_some_and(|id| id != self.zoom && self.row_index(id).is_none()) {
+            if self.editing_node().is_some_and(|id| id != self.model.zoom && self.model.row_index(id).is_none()) {
                 self.set_edit_only(None, cx);
             }
         }
@@ -37,8 +37,8 @@ impl NodePage {
 
     pub fn set_fold(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         let ids = self.block_roots(cx).or_else(|| self.editing_node().map(|id| vec![id])).unwrap_or_default();
-        let zoom = self.zoom;
-        if !self.query.is_empty() {
+        let zoom = self.model.zoom;
+        if !self.model.query.is_empty() {
             let mut changed = Vec::new();
             {
                 let s = self.session.read(cx);
@@ -46,9 +46,9 @@ impl NodePage {
                     let src = s.ws.tree.source(id);
                     if id != zoom && s.ws.tree.has_children(src) {
                         let flipped = if collapsed {
-                            self.search_expanded.remove(&id) | self.search_expanded.remove(&src)
+                            self.model.search_expanded.remove(&id) | self.model.search_expanded.remove(&src)
                         } else {
-                            self.search_expanded.insert(id)
+                            self.model.search_expanded.insert(id)
                         };
                         if flipped {
                             changed.push(id);
@@ -83,7 +83,7 @@ impl NodePage {
     }
 
     pub fn toggle_fold(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        if !self.query.is_empty() {
+        if !self.model.query.is_empty() {
             let (has_kids, src) = {
                 let s = self.session.read(cx);
                 let src = s.ws.tree.source(id);
@@ -92,9 +92,9 @@ impl NodePage {
             if !has_kids {
                 return;
             }
-            let was_expanded = self.search_expanded.remove(&id) | self.search_expanded.remove(&src);
+            let was_expanded = self.model.search_expanded.remove(&id) | self.model.search_expanded.remove(&src);
             if !was_expanded {
-                self.search_expanded.insert(id);
+                self.model.search_expanded.insert(id);
             }
             self.refresh_search_rows(&[id], true, cx);
             cx.notify();
@@ -170,7 +170,7 @@ impl NodePage {
             self.replace_edit_text_sealed(0..text.len(), &r.text, Some(final_sel), false, cx);
             self.close_inline();
             if let Target::Text(id) = target {
-                if sel.is_empty() && id != self.zoom {
+                if sel.is_empty() && id != self.model.zoom {
                     self.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
                     cx.notify();
                     return;
@@ -230,8 +230,8 @@ impl NodePage {
             (done, src)
         });
         if done {
-            self.search_sticky_nodes.remove(&id);
-            self.search_sticky_nodes.remove(&src);
+            self.model.search_sticky_nodes.remove(&id);
+            self.model.search_sticky_nodes.remove(&src);
         }
         self.anims.start(id, Channel::Complete, anim::FLAG);
         self.commit_structure(None, false, cx);
@@ -256,27 +256,27 @@ impl NodePage {
         });
         if done {
             for id in &ids {
-                self.search_sticky_nodes.remove(id);
+                self.model.search_sticky_nodes.remove(id);
             }
             for src in &completed_sources {
-                self.search_sticky_nodes.remove(src);
+                self.model.search_sticky_nodes.remove(src);
             }
         }
         for id in &ids {
             self.anims.start(*id, Channel::Complete, anim::FLAG);
         }
-        let hiding = hide_completed && (self.query.is_empty() || !self.parse_query(&self.query, cx).wants_completed());
+        let hiding = hide_completed && (self.model.query.is_empty() || !self.parse_query(&self.model.query, cx).wants_completed());
         if done && hiding {
             if let Some(Target::Text(id) | Target::Note(id)) = self.edit_target() {
-                if id != self.zoom {
+                if id != self.model.zoom {
                     let next = {
                         let s = self.session.read(cx);
                         let tree = &s.ws.tree;
-                        let after = self.row_index(id).and_then(|ix| {
-                            let base_depth = self.rows[ix].depth;
+                        let after = self.model.row_index(id).and_then(|ix| {
+                            let base_depth = self.model.rows[ix].depth;
                             let mut j = ix + 1;
-                            while j < self.rows.len() {
-                                let row = self.rows[j];
+                            while j < self.model.rows.len() {
+                                let row = self.model.rows[j];
                                 if row.depth > base_depth {
                                     j += 1;
                                     continue;
@@ -284,7 +284,7 @@ impl NodePage {
                                 if completed_sources.contains(&tree.source(row.id)) {
                                     let skip_depth = row.depth;
                                     j += 1;
-                                    while j < self.rows.len() && self.rows[j].depth > skip_depth {
+                                    while j < self.model.rows.len() && self.model.rows[j].depth > skip_depth {
                                         j += 1;
                                     }
                                     continue;
@@ -316,7 +316,7 @@ impl NodePage {
                     self.set_edit_only(next.map(|n| Edit::new(Target::Text(n), 0)), cx);
                 }
             }
-            self.block = None;
+            self.model.block = None;
         }
         self.commit_structure(before, false, cx);
     }

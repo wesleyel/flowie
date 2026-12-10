@@ -61,7 +61,7 @@ impl AppShell {
                 });
                 self.page_host.update(cx, |ph, cx| {
                     ph.sidebar.clear_expanded();
-                    ph.node_page.update(cx, |np, _| np.search_expanded.clear());
+                    ph.node_page.update(cx, |np, _| np.model.search_expanded.clear());
                     ph.navigate(PageRoute::Node(ROOT), None, cx);
                 });
                 self.session.update(cx, |sess, cx| {
@@ -93,11 +93,11 @@ impl AppShell {
                 self.page_host.update(cx, |ph, cx| {
                     ph.sidebar.clear_expanded();
                     ph.node_page.update(cx, |np, cx| {
-                        np.query.clear();
-                        np.search_expanded.clear();
+                        np.model.query.clear();
+                        np.model.search_expanded.clear();
                         np.refresh_reset(cx);
                         np.edit = None;
-                        np.block = None;
+                        np.model.block = None;
                         np.anims.clear();
                         cx.notify();
                     });
@@ -150,7 +150,7 @@ impl AppShell {
                 let id = self.agent_node(p, "id", cx)?;
                 self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
-                        if np.search_expanded.insert(id) {
+                        if np.model.search_expanded.insert(id) {
                             np.refresh(true, cx);
                             cx.notify();
                         }
@@ -212,7 +212,7 @@ impl AppShell {
                 let id = self.agent_node(p, "id", cx)?;
                 let ok = self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
-                        let Some(row) = np.display_index(id) else {
+                        let Some(row) = np.model.display_index(id) else {
                             return false;
                         };
                         np.list.scroll_to(gpui::ListOffset { item_ix: row + HEAD, offset_in_item: px(0.) });
@@ -421,10 +421,10 @@ impl AppShell {
             "row_bounds" => {
                 let id = self.agent_node(p, "id", cx)?;
                 let info = self.page_host.read(cx).node_page.read(cx);
-                let Some(row) = info.display_index(id) else {
+                let Some(row) = info.model.display_index(id) else {
                     return Err("bullet not visible on this page".into());
                 };
-                let depth = info.display.get(row).map_or(0, |r| r.row.depth);
+                let depth = info.model.display.get(row).map_or(0, |r| r.row.depth);
                 let Some(b) = info.list.bounds_for_item(row + HEAD) else {
                     return Err("bullet row not laid out yet".into());
                 };

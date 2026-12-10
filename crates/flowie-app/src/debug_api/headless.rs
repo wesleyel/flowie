@@ -379,7 +379,7 @@ fn settle_window(hcx: &mut HeadlessAppContext, any_win: AnyWindowHandle, shell: 
                     np.wheel.stop();
                     np.follow_edit = 0;
                     np.follow_row = None;
-                    if !np.leaving_indices.is_empty() {
+                    if !np.model.leaving_indices.is_empty() {
                         np.refresh(false, cx);
                     }
                     cx.notify();

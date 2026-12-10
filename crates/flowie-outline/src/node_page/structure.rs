@@ -122,7 +122,7 @@ impl NodePage {
             }
         }
         if self.search_field.read(cx).is_focused(window) {
-            if let Some(first) = self.rows.first().map(|r| r.id) {
+            if let Some(first) = self.model.rows.first().map(|r| r.id) {
                 let len = self.session.read(cx).ws.tree.content(first).text.len();
                 self.start_edit(Target::Text(first), len, window, cx);
             }
@@ -131,17 +131,17 @@ impl NodePage {
         match self.edit.as_ref().map(|e| (e.target, e.sel.clone())) {
             Some((Target::Text(id), sel)) => {
                 let before = self.caret();
-                let zoom = self.zoom;
+                let zoom = self.model.zoom;
                 let para_enter = self.config.read(cx).config().paragraph_enter;
                 let caret = self.session.update(cx, |s, _| flowie_doc::keys::enter_with(&mut s.ws.tree, id, sel, zoom, para_enter));
-                if !self.query.is_empty() {
+                if !self.model.query.is_empty() {
                     let parent = self.session.read(cx).ws.tree.parent(caret.node);
                     if parent != ROOT && parent != zoom {
-                        self.search_expanded.insert(parent);
+                        self.model.search_expanded.insert(parent);
                     }
-                    self.search_sticky_nodes.insert(caret.node);
+                    self.model.search_sticky_nodes.insert(caret.node);
                     if id != zoom {
-                        self.search_sticky_nodes.insert(id);
+                        self.model.search_sticky_nodes.insert(id);
                     }
                 }
                 self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
@@ -149,18 +149,18 @@ impl NodePage {
             }
             Some((Target::Note(id), sel)) => {
                 let before = self.caret();
-                let zoom = self.zoom;
+                let zoom = self.model.zoom;
                 let left = sel
                     .is_empty()
                     .then(|| self.session.update(cx, |s, _| flowie_doc::keys::note_enter(&mut s.ws.tree, id, sel.start, zoom)));
                 match left.flatten() {
                     Some(caret) => {
-                        if !self.query.is_empty() {
+                        if !self.model.query.is_empty() {
                             let parent = self.session.read(cx).ws.tree.parent(caret.node);
                             if parent != ROOT && parent != zoom {
-                                self.search_expanded.insert(parent);
+                                self.model.search_expanded.insert(parent);
                             }
-                            self.search_sticky_nodes.insert(caret.node);
+                            self.model.search_sticky_nodes.insert(caret.node);
                         }
                         self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
                         self.commit_structure(before, false, cx);
@@ -176,10 +176,10 @@ impl NodePage {
         if self.reading_mode {
             return;
         }
-        if let Some(b) = self.block {
+        if let Some(b) = self.model.block {
             let len = self.session.read(cx).ws.tree.content(b.head).text.len();
             self.start_edit(Target::Text(b.head), len, window, cx);
-        } else if let Some(first) = self.rows.first().map(|r| r.id) {
+        } else if let Some(first) = self.model.rows.first().map(|r| r.id) {
             self.start_edit(Target::Text(first), 0, window, cx);
         } else {
             self.append_child_and_edit(window, cx);
@@ -192,7 +192,7 @@ impl NodePage {
         }
         let reuse = {
             let s = self.session.read(cx);
-            s.ws.tree.children(self.zoom).last().copied().filter(|&last| {
+            s.ws.tree.children(self.model.zoom).last().copied().filter(|&last| {
                 let n = s.ws.tree.node(last);
                 n.mirror == ROOT && n.text.is_empty() && !s.ws.tree.has_children(last)
             })
@@ -202,7 +202,7 @@ impl NodePage {
             return;
         }
         let before = self.caret();
-        let zoom = self.zoom;
+        let zoom = self.model.zoom;
         let id = self.session.update(cx, |s, _| {
             let n = s.ws.tree.children(zoom).len();
             s.ws.tree.create_at(zoom, n, "")
@@ -218,7 +218,7 @@ impl NodePage {
         }
         let before = self.caret();
         if let Some(ids) = self.block_roots(cx) {
-            let zoom = self.zoom;
+            let zoom = self.model.zoom;
             let parents: Vec<NodeId> = self.session.update(cx, |s, _| {
                 if ids.is_empty() || ids[0] == zoom || s.ws.tree.prev_sibling(ids[0]).is_none() {
                     return Vec::new();
@@ -235,14 +235,14 @@ impl NodePage {
                 parents
             });
             if !parents.is_empty() {
-                if !self.query.is_empty() {
+                if !self.model.query.is_empty() {
                     for parent in parents {
                         if parent != ROOT && parent != zoom {
-                            self.search_expanded.insert(parent);
+                            self.model.search_expanded.insert(parent);
                         }
                     }
                     for &id in &ids {
-                        self.search_sticky_nodes.insert(id);
+                        self.model.search_sticky_nodes.insert(id);
                     }
                 }
                 self.commit_structure(before, false, cx);
@@ -250,13 +250,13 @@ impl NodePage {
             return;
         }
         if let Some(Target::Text(id) | Target::Note(id)) = self.edit_target() {
-            if id != self.zoom && self.session.update(cx, |s, _| s.ws.tree.indent(id)) {
-                if !self.query.is_empty() {
+            if id != self.model.zoom && self.session.update(cx, |s, _| s.ws.tree.indent(id)) {
+                if !self.model.query.is_empty() {
                     let parent = self.session.read(cx).ws.tree.parent(id);
-                    if parent != ROOT && parent != self.zoom {
-                        self.search_expanded.insert(parent);
+                    if parent != ROOT && parent != self.model.zoom {
+                        self.model.search_expanded.insert(parent);
                     }
-                    self.search_sticky_nodes.insert(id);
+                    self.model.search_sticky_nodes.insert(id);
                 }
                 self.commit_structure(before, false, cx);
             }
@@ -265,7 +265,7 @@ impl NodePage {
 
     pub fn outdent(&mut self, cx: &mut Context<Self>) {
         let before = self.caret();
-        let zoom = self.zoom;
+        let zoom = self.model.zoom;
         if let Some(ids) = self.block_roots(cx) {
             let ok = self.session.update(cx, |s, _| {
                 let zoom_src = if zoom == ROOT { ROOT } else { s.ws.tree.source(zoom) };
@@ -287,9 +287,9 @@ impl NodePage {
                 true
             });
             if ok {
-                if !self.query.is_empty() {
+                if !self.model.query.is_empty() {
                     for &id in &ids {
-                        self.search_sticky_nodes.insert(id);
+                        self.model.search_sticky_nodes.insert(id);
                     }
                 }
                 self.commit_structure(before, false, cx);
@@ -303,8 +303,8 @@ impl NodePage {
                     s.ws.tree.outdent(id, zoom_src)
                 })
             {
-                if !self.query.is_empty() {
-                    self.search_sticky_nodes.insert(id);
+                if !self.model.query.is_empty() {
+                    self.model.search_sticky_nodes.insert(id);
                 }
                 self.commit_structure(before, false, cx);
             }
@@ -315,8 +315,8 @@ impl NodePage {
     /// move, nothing changes (a new page is not created either).
     pub fn move_nodes_to(&mut self, ids: &[NodeId], target: MoveTarget, cx: &mut Context<Self>) -> usize {
         let fallback = ids.first().and_then(|f| {
-            let ix = self.row_index(*f)?;
-            ix.checked_sub(1).and_then(|i| self.rows.get(i)).map(|r| r.id)
+            let ix = self.model.row_index(*f)?;
+            ix.checked_sub(1).and_then(|i| self.model.rows.get(i)).map(|r| r.id)
         });
         let (moved, target_label, fallback_ok) = self.session.update(cx, |s, _| {
             let mark = s.ws.tree.journal_mark();
@@ -341,7 +341,7 @@ impl NodePage {
             (moved, s.node_label(target), fb)
         });
         if moved > 0 {
-            self.block = None;
+            self.model.block = None;
             self.set_edit_only(fallback_ok.map(|f| Edit::new(Target::Text(f), 0)), cx);
             cx.emit(PageEvent::Toast(t!("toast.moved", count = moved, target = target_label)));
             self.commit_structure(None, false, cx);
@@ -350,7 +350,7 @@ impl NodePage {
     }
 
     pub fn insert_mirror(&mut self, after: NodeId, source: NodeId, cx: &mut Context<Self>) {
-        let zoom = self.zoom;
+        let zoom = self.model.zoom;
         let res = self.session.update(cx, |s, _| {
             let (parent, index) = if after == zoom {
                 (zoom, s.ws.tree.children(zoom).len())
@@ -382,7 +382,7 @@ impl NodePage {
 
     pub fn move_up(&mut self, cx: &mut Context<Self>) {
         let before = self.caret();
-        let zoom = self.zoom;
+        let zoom = self.model.zoom;
         let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
         let ok = self.session.update(cx, |s, _| {
             if ids.is_empty() {
@@ -414,7 +414,7 @@ impl NodePage {
 
     pub fn move_down(&mut self, cx: &mut Context<Self>) {
         let before = self.caret();
-        let zoom = self.zoom;
+        let zoom = self.model.zoom;
         let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
         let ok = self.session.update(cx, |s, _| {
             if ids.is_empty() {
@@ -448,7 +448,7 @@ impl NodePage {
 
     pub fn delete_node(&mut self, cx: &mut Context<Self>) {
         let before = self.caret();
-        let zoom = self.zoom;
+        let zoom = self.model.zoom;
         let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
         let Some(&first) = ids.first() else { return };
         let fallback = self.neighbor(first, -1).or_else(|| {
@@ -479,9 +479,9 @@ impl NodePage {
             cx.emit(PageEvent::Toast(t!("toast.deleted_hidden", count = hidden)));
         }
         for id in &ids {
-            self.search_sticky_nodes.remove(id);
+            self.model.search_sticky_nodes.remove(id);
         }
-        self.block = None;
+        self.model.block = None;
         self.set_edit_only(fallback_edit, cx);
         self.commit_structure(before, false, cx);
     }
@@ -490,8 +490,8 @@ impl NodePage {
     /// included, and moves the selection or the caret onto the copies.
     pub fn duplicate_nodes(&mut self, cx: &mut Context<Self>) {
         let before = self.caret();
-        let zoom = self.zoom;
-        let selecting = self.block.is_some();
+        let zoom = self.model.zoom;
+        let selecting = self.model.block.is_some();
         let ids = self.block_roots(cx).or_else(|| self.editing_node().filter(|id| *id != zoom).map(|id| vec![id])).unwrap_or_default();
         if ids.is_empty() {
             return;
@@ -541,7 +541,12 @@ impl NodePage {
 
     fn drag_edge_scroll_velocity(&self) -> Option<f32> {
         let state = self.drag_state.as_ref()?;
-        if self.reading_mode || !self.query.is_empty() || self.search_task.is_some() || self.rows.is_empty() || state.scroll_blocked {
+        if self.reading_mode
+            || !self.model.query.is_empty()
+            || self.search_task.is_some()
+            || self.model.rows.is_empty()
+            || state.scroll_blocked
+        {
             return None;
         }
         let view = self.list.viewport_bounds();
@@ -633,7 +638,12 @@ impl NodePage {
     }
 
     pub(super) fn sync_drop_at_point(&mut self, pos: gpui::Point<Pixels>, dragged: &[NodeId], cx: &gpui::App) -> bool {
-        if self.reading_mode || !self.query.is_empty() || self.search_task.is_some() || self.rows.is_empty() || dragged.is_empty() {
+        if self.reading_mode
+            || !self.model.query.is_empty()
+            || self.search_task.is_some()
+            || self.model.rows.is_empty()
+            || dragged.is_empty()
+        {
             self.drag_state = None;
             return self.drop.take().is_some();
         }
@@ -678,18 +688,18 @@ impl NodePage {
         let want = ((f32::from(pos.x) - col_left - PAD_X) / INDENT).floor().max(0.0) as u16;
 
         let start_ix = self.list.logical_scroll_top().item_ix.max(super::HEAD);
-        let row_end = (super::HEAD + self.display.len()).min(self.list.item_count());
-        let mut leaving_cur = self.leaving_indices.partition_point(|&l| l < start_ix - super::HEAD);
+        let row_end = (super::HEAD + self.model.display.len()).min(self.list.item_count());
+        let mut leaving_cur = self.model.leaving_indices.partition_point(|&l| l < start_ix - super::HEAD);
         let mut first_live: Option<(usize, Bounds<Pixels>)> = None;
         let mut last_live: Option<(usize, Bounds<Pixels>)> = None;
         let mut hit: Option<(usize, bool)> = None;
 
         for ix in start_ix..row_end {
             let d_ix = ix - super::HEAD;
-            while leaving_cur < self.leaving_indices.len() && self.leaving_indices[leaving_cur] < d_ix {
+            while leaving_cur < self.model.leaving_indices.len() && self.model.leaving_indices[leaving_cur] < d_ix {
                 leaving_cur += 1;
             }
-            if leaving_cur < self.leaving_indices.len() && self.leaving_indices[leaving_cur] == d_ix {
+            if leaving_cur < self.model.leaving_indices.len() && self.model.leaving_indices[leaving_cur] == d_ix {
                 leaving_cur += 1;
                 continue;
             }
@@ -717,7 +727,7 @@ impl NodePage {
         }
         if hit.is_none() {
             if let Some((last_row_ix, lb)) = last_live {
-                if last_row_ix + 1 == self.rows.len() && pos.y > lb.bottom() && pos.y <= lb.bottom() + gpui::px(EDGE_DROP_SNAP_BAND) {
+                if last_row_ix + 1 == self.model.rows.len() && pos.y > lb.bottom() && pos.y <= lb.bottom() + gpui::px(EDGE_DROP_SNAP_BAND) {
                     hit = Some((last_row_ix, true));
                 }
             }
@@ -730,7 +740,7 @@ impl NodePage {
             return self.drop.take().is_some();
         };
 
-        let key = (self.zoom, self.rows_gen, row_ix, below_half, want);
+        let key = (self.model.zoom, self.model.rows_gen, row_ix, below_half, want);
         if self.drag_state.as_ref().is_some_and(|s| s.last_key == Some(key)) {
             return false;
         }
@@ -739,13 +749,13 @@ impl NodePage {
         }
 
         let gap = if below_half { row_ix + 1 } else { row_ix };
-        let above = gap.checked_sub(1).and_then(|i| self.rows.get(i)).copied();
-        let below = self.rows.get(gap).copied();
+        let above = gap.checked_sub(1).and_then(|i| self.model.rows.get(i)).copied();
+        let below = self.model.rows.get(gap).copied();
         let place = {
             let s = self.session.read(cx);
-            flowie_doc::drop::place_in_rows(&s.ws.tree, self.zoom, &self.rows, gap, want, dragged)
+            flowie_doc::drop::place_in_rows(&s.ws.tree, self.model.zoom, &self.model.rows, gap, want, dragged)
         };
-        let over = self.rows[row_ix].id;
+        let over = self.model.rows[row_ix].id;
         let target = place.map(|p| match below {
             Some(b) if !below_half || above.is_none() => {
                 DropTarget { node: b.id, below: false, depth: p.depth, parent: p.parent, index: p.index }
@@ -767,7 +777,7 @@ impl NodePage {
     pub fn perform_drop_nodes(&mut self, session: Option<gpui::EntityId>, dragged: &[NodeId], cx: &mut Context<Self>) {
         self.drag_state = None;
         if self.reading_mode
-            || !self.query.is_empty()
+            || !self.model.query.is_empty()
             || self.search_task.is_some()
             || dragged.is_empty()
             || session.is_some_and(|sid| sid != self.session.entity_id())
@@ -783,8 +793,8 @@ impl NodePage {
             cx.notify();
             return;
         }
-        let was_block_drag = dragged.len() > 1 || self.block.is_some_and(|_| dragged.iter().all(|&id| self.is_block_selected(id)));
-        if !was_block_drag && self.block.is_some() {
+        let was_block_drag = dragged.len() > 1 || self.model.block.is_some_and(|_| dragged.iter().all(|&id| self.is_block_selected(id)));
+        if !was_block_drag && self.model.block.is_some() {
             self.set_block_only(None, cx);
         }
         let old_edit_target = self.edit.as_mut().map(|e| {
@@ -819,11 +829,11 @@ impl NodePage {
             self.commit_structure(before, false, cx);
             if let Some(old_target) = old_edit_target {
                 let old_id = old_target.node();
-                if old_id != self.zoom && self.row_index(old_id).is_none() {
+                if old_id != self.model.zoom && self.model.row_index(old_id).is_none() {
                     let remapped = {
                         let tree = &self.session.read(cx).ws.tree;
                         let real = tree.resolve(old_id);
-                        self.rows.iter().find(|r| tree.resolve(r.id) == real).map(|r| match old_target {
+                        self.model.rows.iter().find(|r| tree.resolve(r.id) == real).map(|r| match old_target {
                             Target::Text(_) => Target::Text(r.id),
                             Target::Note(_) => Target::Note(r.id),
                         })
@@ -841,9 +851,9 @@ impl NodePage {
                     }
                 }
             }
-            if moved_real.len() <= 20 && (t.parent.is_virtual() || self.zoom.is_virtual()) {
+            if moved_real.len() <= 20 && (t.parent.is_virtual() || self.model.zoom.is_virtual()) {
                 let tree = &self.session.read(cx).ws.tree;
-                for &vid in &self.virtual_rows {
+                for &vid in &self.model.virtual_rows {
                     if moved_real.contains(&tree.resolve(vid)) {
                         self.anims.start(vid, Channel::Enter, anim::ROW_IN);
                     }
@@ -852,12 +862,12 @@ impl NodePage {
             if was_block_drag {
                 let mut min_ix: Option<usize> = None;
                 let mut max_ix: Option<usize> = None;
-                if t.parent.is_virtual() || self.zoom.is_virtual() {
+                if t.parent.is_virtual() || self.model.zoom.is_virtual() {
                     let tree = &self.session.read(cx).ws.tree;
-                    let min_row = if t.parent == self.zoom { 0 } else { self.row_index(t.parent).unwrap_or(0) };
-                    for &vid in &self.virtual_rows {
+                    let min_row = if t.parent == self.model.zoom { 0 } else { self.model.row_index(t.parent).unwrap_or(0) };
+                    for &vid in &self.model.virtual_rows {
                         if moved_real.contains(&tree.resolve(vid)) {
-                            if let Some(ix) = self.row_index(vid) {
+                            if let Some(ix) = self.model.row_index(vid) {
                                 if ix >= min_row {
                                     min_ix = Some(min_ix.map_or(ix, |m| m.min(ix)));
                                     max_ix = Some(max_ix.map_or(ix, |m| m.max(ix)));
@@ -868,15 +878,15 @@ impl NodePage {
                 }
                 if min_ix.is_none() {
                     for &id in &moved_real {
-                        if let Some(ix) = self.row_index(id) {
+                        if let Some(ix) = self.model.row_index(id) {
                             min_ix = Some(min_ix.map_or(ix, |m| m.min(ix)));
                             max_ix = Some(max_ix.map_or(ix, |m| m.max(ix)));
                         }
                     }
                 }
                 if let (Some(lo), Some(hi)) = (min_ix, max_ix) {
-                    let first = self.rows[lo].id;
-                    let last = self.rows[hi].id;
+                    let first = self.model.rows[lo].id;
+                    let last = self.model.rows[hi].id;
                     self.set_block_only(Some(super::BlockSel { anchor: first, head: last }), cx);
                 }
             }

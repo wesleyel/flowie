@@ -237,7 +237,7 @@ impl NodePage {
                 ROOT
             }
         };
-        if id != self.zoom {
+        if id != self.model.zoom {
             if self.ephemeral {
                 self.open_zoom(id, true, window, cx);
             } else {
@@ -291,13 +291,13 @@ impl NodePage {
         self.popover.close();
         self.wheel.stop();
         let expanded = self.expand_ancestors_between(parent, focus_node, cx);
-        let already_on_page = self.zoom == parent && self.prepared_zoom.is_none();
+        let already_on_page = self.model.zoom == parent && self.prepared_zoom.is_none();
         if !already_on_page {
             self.open_zoom(parent, false, window, cx);
         } else if expanded {
             self.refresh(false, cx);
         }
-        if !self.query.is_empty() && self.list_item(focus_node).is_none() {
+        if !self.model.query.is_empty() && self.list_item(focus_node).is_none() {
             self.set_query(String::new(), cx);
         }
         let contains = self.session.read(cx).ws.tree.contains(focus_node);
@@ -338,7 +338,7 @@ impl NodePage {
             cx.notify();
             return;
         };
-        if self.zoom == parent || self.ephemeral {
+        if self.model.zoom == parent || self.ephemeral {
             self.open_and_locate(parent, id, window, cx);
         } else {
             cx.emit(PageEvent::FocusRestoreAndOpen { parent, focus_node: id });
@@ -369,10 +369,10 @@ impl NodePage {
     }
 
     pub fn remember_scroll(&mut self) {
-        if !self.query.is_empty() {
+        if !self.model.query.is_empty() {
             return;
         }
-        self.page_scrolls.insert(self.zoom, self.scroll_anchor());
+        self.page_scrolls.insert(self.model.zoom, self.scroll_anchor());
     }
 
     /// Keep occurrence IDs, including virtual rows inside a mirror. Capture the old path
@@ -381,7 +381,7 @@ impl NodePage {
         let mut scroll = self.list.logical_scroll_top();
         // At an exact row boundary GPUI may report the end of the preceding row.
         while let Some(bounds) = self.list.bounds_for_item(scroll.item_ix) {
-            if scroll.offset_in_item < bounds.size.height || scroll.item_ix >= self.display.len() + HEAD {
+            if scroll.offset_in_item < bounds.size.height || scroll.item_ix >= self.model.display.len() + HEAD {
                 break;
             }
             scroll.offset_in_item -= bounds.size.height;
@@ -391,9 +391,9 @@ impl NodePage {
         let mut nearby = Vec::new();
         let row = if scroll.item_ix < HEAD {
             ScrollRow::Header
-        } else if let Some(d) = self.display.get(ix) {
+        } else if let Some(d) = self.model.display.get(ix) {
             let mut depth = d.row.depth;
-            for prev in self.display[..ix].iter().rev() {
+            for prev in self.model.display[..ix].iter().rev() {
                 if depth == 0 {
                     break;
                 }
@@ -402,8 +402,8 @@ impl NodePage {
                     depth = prev.row.depth;
                 }
             }
-            nearby.extend(self.display[ix + 1..].iter().find(|d| !d.leaving).map(|d| d.row.id));
-            nearby.extend(self.display[..ix].iter().rev().find(|d| !d.leaving).map(|d| d.row.id));
+            nearby.extend(self.model.display[ix + 1..].iter().find(|d| !d.leaving).map(|d| d.row.id));
+            nearby.extend(self.model.display[..ix].iter().rev().find(|d| !d.leaving).map(|d| d.row.id));
             ScrollRow::Bullet(d.row.id)
         } else {
             ScrollRow::Footer
@@ -414,16 +414,16 @@ impl NodePage {
     pub(super) fn resolve_anchor(&self, anchor: &PageScroll) -> gpui::ListOffset {
         let ix = match anchor.row {
             ScrollRow::Header => Some(0),
-            ScrollRow::Footer => Some(self.display.len() + HEAD),
-            ScrollRow::Bullet(id) => self.display_index(id).map(|ix| ix + HEAD),
+            ScrollRow::Footer => Some(self.model.display.len() + HEAD),
+            ScrollRow::Bullet(id) => self.model.display_index(id).map(|ix| ix + HEAD),
         };
         if let Some(item_ix) = ix {
             return gpui::ListOffset { item_ix, offset_in_item: anchor.offset };
         }
-        let row = anchor.nearby.iter().find_map(|&id| self.display_index(id)).or_else(|| {
-            (!self.rows.is_empty()).then(|| {
-                let ix = anchor.index.min(self.rows.len() - 1);
-                self.row_to_display_index(ix)
+        let row = anchor.nearby.iter().find_map(|&id| self.model.display_index(id)).or_else(|| {
+            (!self.model.rows.is_empty()).then(|| {
+                let ix = anchor.index.min(self.model.rows.len() - 1);
+                self.model.row_to_display_index(ix)
             })
         });
         gpui::ListOffset { item_ix: row.map_or(0, |ix| ix + HEAD), offset_in_item: px(0.) }
@@ -477,31 +477,32 @@ impl NodePage {
     }
 
     pub fn restore_scroll(&mut self) -> Option<NodeId> {
-        if !self.query.is_empty() {
+        if !self.model.query.is_empty() {
             return None;
         }
-        let anchor = self.page_scrolls.get(&self.zoom)?;
+        let anchor = self.page_scrolls.get(&self.model.zoom)?;
         let top = self.resolve_anchor(anchor);
         self.restore_top(top);
-        top.item_ix.checked_sub(HEAD).and_then(|ix| self.display.get(ix)).map(|d| d.row.id)
+        top.item_ix.checked_sub(HEAD).and_then(|ix| self.model.display.get(ix)).map(|d| d.row.id)
     }
 
     fn visible_return_target(&self, candidate: NodeId, cx: &App) -> Option<NodeId> {
         let tree = &self.session.read(cx).ws.tree;
-        if self.resolve_display_index_in(candidate, tree).is_some() {
+        if self.model.resolve_display_index_in(candidate, tree).is_some() {
             return Some(candidate);
         }
         let mut cur = tree.resolve(candidate);
-        while cur != ROOT && cur != self.zoom && tree.contains(cur) {
+        while cur != ROOT && cur != self.model.zoom && tree.contains(cur) {
             cur = tree.parent(cur);
-            if cur == self.zoom {
+            if cur == self.model.zoom {
                 break;
             }
-            if self.resolve_display_index_in(cur, tree).is_some() {
+            if self.model.resolve_display_index_in(cur, tree).is_some() {
                 return Some(cur);
             }
-            if self.zoom.is_virtual() || tree.node(self.zoom).mirror != ROOT {
-                if let Some(&v) = self.virtual_rows.iter().find(|&&v| tree.resolve(v) == cur && self.display_index(v).is_some()) {
+            if self.model.zoom.is_virtual() || tree.node(self.model.zoom).mirror != ROOT {
+                if let Some(&v) = self.model.virtual_rows.iter().find(|&&v| tree.resolve(v) == cur && self.model.display_index(v).is_some())
+                {
                     return Some(v);
                 }
             }
@@ -511,7 +512,7 @@ impl NodePage {
 
     fn switch_zoom(&mut self, id: NodeId, cx: &mut Context<Self>) -> PreparedZoom {
         self.remember_scroll();
-        let from = self.zoom;
+        let from = self.model.zoom;
         let origin = self.zoom_origin.clone();
         let mut returning = false;
         let mut return_child = None;
@@ -526,14 +527,14 @@ impl NodePage {
         } else if self.session.read(cx).ws.tree.is_ancestor(id, from) {
             self.zoom_origin = find_ancestor_origin(&origin, id, &self.session.read(cx).ws.tree);
             returning = true;
-        } else if let Some(ix) = self.display_index(id) {
+        } else if let Some(ix) = self.model.display_index(id) {
             // Inside a mirror the stored tree parent belongs to the source. Keep the parent
             // occurrence from the displayed path so Up goes back through this same mirror.
-            let depth = self.display[ix].row.depth;
+            let depth = self.model.display[ix].row.depth;
             let up = if depth == 0 {
                 from
             } else {
-                self.display[..ix].iter().rev().find(|d| !d.leaving && d.row.depth < depth).map_or(from, |d| d.row.id)
+                self.model.display[..ix].iter().rev().find(|d| !d.leaving && d.row.depth < depth).map_or(from, |d| d.row.id)
             };
             let view = self.list.viewport_bounds();
             let screen_y = self
@@ -552,12 +553,12 @@ impl NodePage {
         self.follow_edit = 0;
         self.follow_row = None;
         self.wheel.stop();
-        self.zoom = id;
+        self.model.zoom = id;
         if id != from {
             self.expanded_backlinks.clear();
             self.footer_shown = super::footer::FOOTER_PAGE;
             self.expanded_backlink_texts.clear();
-            self.query.clear();
+            self.model.query.clear();
             self.search_field.update(cx, |f, cx| {
                 if !f.text().is_empty() {
                     f.set_text("", false, cx);
@@ -567,12 +568,12 @@ impl NodePage {
             self.search_tween = None;
             self.search_task = None;
             self.submit_search_when_ready = false;
-            self.highlight_terms.clear();
-            self.search_expanded.clear();
-            self.search_sticky_nodes.clear();
+            self.model.highlight_terms.clear();
+            self.model.search_expanded.clear();
+            self.model.search_sticky_nodes.clear();
         }
         self.set_edit_only(None, cx);
-        self.block = None;
+        self.model.block = None;
         self.close_inline();
         self.capsule_menu = None;
         self.alias_editor = None;
@@ -589,7 +590,7 @@ impl NodePage {
     /// The host needs the new route and rows before it has a window. Finish the same switch
     /// in open_zoom once the window is available.
     pub fn prepare_zoom(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        if id != self.zoom {
+        if id != self.model.zoom {
             self.prepared_zoom = Some(self.switch_zoom(id, cx));
         }
     }
@@ -597,7 +598,7 @@ impl NodePage {
     pub fn open_zoom(&mut self, id: NodeId, pick_default_caret: bool, window: &mut Window, cx: &mut Context<Self>) {
         let id = if self.session.read(cx).ws.tree.contains(id) { id } else { ROOT };
         self.popover.close();
-        let transition = match self.prepared_zoom.take().filter(|p| p.id == id && self.zoom == id) {
+        let transition = match self.prepared_zoom.take().filter(|p| p.id == id && self.model.zoom == id) {
             Some(p) => {
                 if p.revision != self.session.read(cx).ws.tree.revision() {
                     self.refresh_reset(cx);
@@ -607,7 +608,7 @@ impl NodePage {
             None => self.switch_zoom(id, cx),
         };
         self.zoom_tween = Some(Tween::new(anim::ZOOM));
-        let has_saved_scroll = self.query.is_empty() && self.page_scrolls.contains_key(&self.zoom);
+        let has_saved_scroll = self.model.query.is_empty() && self.page_scrolls.contains_key(&self.model.zoom);
         let top = self.restore_scroll();
         if pick_default_caret {
             let candidate = transition.return_child.unwrap_or(transition.from);
@@ -617,7 +618,7 @@ impl NodePage {
                     Some(ChildPlacement { child, screen_y: transition.child_y, start: self.list.logical_scroll_top(), has_saved_scroll });
                 Some(child)
             } else {
-                top.or_else(|| self.rows.first().map(|r| r.id)).or_else(|| (id != ROOT).then_some(id))
+                top.or_else(|| self.model.rows.first().map(|r| r.id)).or_else(|| (id != ROOT).then_some(id))
             };
             let edit = target.map(|node| {
                 let tree = &self.session.read(cx).ws.tree;
@@ -682,9 +683,9 @@ impl NodePage {
             }
             return;
         }
-        let id = self.block.map(|b| b.head).or_else(|| self.editing_node());
+        let id = self.model.block.map(|b| b.head).or_else(|| self.editing_node());
         if let Some(id) = id {
-            if id != self.zoom {
+            if id != self.model.zoom {
                 self.zoom_to(id, window, cx);
             }
         }
@@ -697,15 +698,15 @@ impl NodePage {
             }
             return;
         }
-        if self.zoom != ROOT {
+        if self.model.zoom != ROOT {
             let tree = &self.session.read(cx).ws.tree;
             let parent = self
                 .zoom_origin
                 .as_ref()
-                .filter(|o| o.entry == self.zoom)
+                .filter(|o| o.entry == self.model.zoom)
                 .map(|o| o.up)
-                .filter(|&p| self.zoom.is_virtual() && tree.contains(p))
-                .unwrap_or_else(|| tree.parent(self.zoom));
+                .filter(|&p| self.model.zoom.is_virtual() && tree.contains(p))
+                .unwrap_or_else(|| tree.parent(self.model.zoom));
             self.zoom_to(parent, window, cx);
         }
     }
@@ -715,14 +716,14 @@ impl NodePage {
     }
 
     pub fn view_options(&self, cx: &App) -> ViewOptions {
-        let q = self.parse_query(&self.query, cx);
+        let q = self.parse_query(&self.model.query, cx);
         let hide_completed = self.session.read(cx).hide_completed;
         let has_query = !q.is_empty();
         ViewOptions {
             hide_completed,
             query: has_query.then_some(q),
-            search_expanded: if has_query && !self.search_expanded.is_empty() {
-                std::sync::Arc::new(self.search_expanded.clone())
+            search_expanded: if has_query && !self.model.search_expanded.is_empty() {
+                std::sync::Arc::new(self.model.search_expanded.clone())
             } else {
                 std::sync::Arc::default()
             },
@@ -742,15 +743,15 @@ impl NodePage {
     }
 
     pub fn set_query(&mut self, q: String, cx: &mut Context<Self>) {
-        if q == self.query {
+        if q == self.model.query {
             return;
         }
-        if self.query.is_empty() {
+        if self.model.query.is_empty() {
             self.remember_scroll();
         }
         self.set_block_only(None, cx);
-        self.query = q.clone();
-        self.search_sticky_nodes.clear();
+        self.model.query = q.clone();
+        self.model.search_sticky_nodes.clear();
         // A new query shows what matches it. The bullet being edited stays only if it matches:
         // an edit can't go on in a bullet the results leave out.
         self.search_keep = None;
@@ -763,8 +764,8 @@ impl NodePage {
                 self.set_edit_only(None, cx);
             }
         }
-        if self.query.is_empty() {
-            self.search_expanded.clear();
+        if self.model.query.is_empty() {
+            self.model.search_expanded.clear();
         }
         self.search_field.update(cx, |f, cx| {
             if f.text() != q {
@@ -787,19 +788,19 @@ impl NodePage {
         self.search_task = None;
         let opts = self.view_options(cx);
         let tree = &self.session.read(cx).ws.tree;
-        if let Some(query) = opts.query.filter(|_| tree.len() >= search_work::LARGE_OUTLINE && tree.contains(self.zoom)) {
+        if let Some(query) = opts.query.filter(|_| tree.len() >= search_work::LARGE_OUTLINE && tree.contains(self.model.zoom)) {
             let revision = tree.revision();
             let tree_id = tree.instance_id();
             let content_rev = tree.content_rev();
-            let zoom = self.zoom;
+            let zoom = self.model.zoom;
             let hide_completed = opts.hide_completed;
             let keep_visible = opts.keep_visible;
-            let clean_search = opts.search_expanded.is_empty() && self.search_sticky_nodes.is_empty();
+            let clean_search = opts.search_expanded.is_empty() && self.model.search_sticky_nodes.is_empty();
             let highlights = query.highlight_terms();
 
             if clean_search {
                 if let Some(prev) = self.last_completed_search.as_ref().filter(|prev| {
-                    prev.rows_gen == self.rows_gen
+                    prev.rows_gen == self.model.rows_gen
                         && prev.zoom == zoom
                         && prev.tree_id == tree_id
                         && prev.content_rev == content_rev
@@ -808,19 +809,19 @@ impl NodePage {
                         && query.is_refinement_of(&prev.query, hide_completed)
                 }) {
                     let prev_query = prev.query.clone();
-                    let base_rows_gen = self.rows_gen;
+                    let base_rows_gen = self.model.rows_gen;
                     let completed_query = query.clone();
                     self.search_task = Some(search_work::schedule(cx, move |this, cx| {
                         let tree = &this.session.read(cx).ws.tree;
-                        if tree.revision() != revision || this.rows_gen != base_rows_gen {
+                        if tree.revision() != revision || this.model.rows_gen != base_rows_gen {
                             this.filter_rows_keeping(reset_list, cx);
                             return true;
                         }
-                        let rows = flowie_core::flatten::refine_filtered_rows(tree, &this.rows, &query, &prev_query, keep_visible);
-                        this.highlight_terms = highlights.clone();
+                        let rows = flowie_core::flatten::refine_filtered_rows(tree, &this.model.rows, &query, &prev_query, keep_visible);
+                        this.model.highlight_terms = highlights.clone();
                         this.apply_rows(rows, false, reset_list, cx);
                         this.last_completed_search = Some(CompletedSearch {
-                            rows_gen: this.rows_gen,
+                            rows_gen: this.model.rows_gen,
                             zoom,
                             tree_id,
                             content_rev,
@@ -839,14 +840,14 @@ impl NodePage {
                 }
             }
 
-            let sticky: std::sync::Arc<std::collections::HashSet<NodeId>> = if !self.search_sticky_nodes.is_empty() {
-                std::sync::Arc::new(self.search_sticky_nodes.iter().copied().collect())
+            let sticky: std::sync::Arc<std::collections::HashSet<NodeId>> = if !self.model.search_sticky_nodes.is_empty() {
+                std::sync::Arc::new(self.model.search_sticky_nodes.iter().copied().collect())
             } else {
                 std::sync::Arc::default()
             };
             let completed_query = query.clone();
             let mut scan = Some(
-                flowie_core::flatten::FilterRows::new(tree, self.zoom, query, opts.hide_completed)
+                flowie_core::flatten::FilterRows::new(tree, self.model.zoom, query, opts.hide_completed)
                     .with_expansion(opts.search_expanded.clone(), opts.keep_visible)
                     .with_sticky(sticky),
             );
@@ -861,10 +862,10 @@ impl NodePage {
                 }
                 let (rows, virtuals) = scan.take().unwrap().finish();
                 this.session.update(cx, |s, _| s.ws.tree.add_virtuals(virtuals));
-                this.highlight_terms = highlights.clone();
+                this.model.highlight_terms = highlights.clone();
                 this.apply_rows(rows, false, reset_list, cx);
                 this.last_completed_search = clean_search.then(|| CompletedSearch {
-                    rows_gen: this.rows_gen,
+                    rows_gen: this.model.rows_gen,
                     zoom,
                     tree_id,
                     content_rev,
@@ -889,7 +890,7 @@ impl NodePage {
     pub(super) fn submit_search(&mut self, cx: &mut Context<Self>) {
         if self.search_task.is_some() {
             self.submit_search_when_ready = true;
-        } else if let Some(first) = self.rows.first().map(|r| r.id) {
+        } else if let Some(first) = self.model.rows.first().map(|r| r.id) {
             if self.reading_mode {
                 self.reveal(first);
                 self.flash_nodes([first], cx);
@@ -915,7 +916,7 @@ impl NodePage {
     }
 
     pub fn save_search(&mut self, cx: &mut Context<Self>) {
-        let q = self.query.trim().to_string();
+        let q = self.model.query.trim().to_string();
         if q.is_empty() {
             return;
         }
@@ -929,7 +930,7 @@ impl NodePage {
     }
 
     pub fn jump_match(&mut self, dir: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let q = self.parse_query(&self.query, cx);
+        let q = self.parse_query(&self.model.query, cx);
         if q.is_empty() {
             return;
         }
@@ -939,7 +940,7 @@ impl NodePage {
         }
         let hits: Vec<NodeId> = {
             let s = self.session.read(cx);
-            self.rows.iter().map(|r| r.id).filter(|id| q.matches(s.ws.tree.node(s.ws.tree.source(*id)))).collect()
+            self.model.rows.iter().map(|r| r.id).filter(|id| q.matches(s.ws.tree.node(s.ws.tree.source(*id)))).collect()
         };
         if hits.is_empty() {
             return;
@@ -966,7 +967,7 @@ impl NodePage {
     }
 
     pub(super) fn search_openness(&mut self, window: &Window, cx: &App) -> f32 {
-        let open = !self.query.is_empty() || self.search_field.read(cx).is_focused(window);
+        let open = !self.model.query.is_empty() || self.search_field.read(cx).is_focused(window);
         if open != self.search_open {
             let from = self.current_search_openness();
             self.search_open = open;
@@ -1027,7 +1028,7 @@ impl NodePage {
         if step <= 0. {
             return;
         }
-        if let Some(top) = self.heights.scroll_top(&self.list, self.zoom) {
+        if let Some(top) = self.heights.scroll_top(&self.list, self.model.zoom) {
             if self.heights.scroll_to_px(&self.list, (top + dir as f32 * step).max(0.)) {
                 return;
             }
@@ -1037,7 +1038,7 @@ impl NodePage {
     }
 
     pub(super) fn page_target_row(&self, from: NodeId, dir: isize) -> Option<NodeId> {
-        if self.rows.is_empty() {
+        if self.model.rows.is_empty() {
             return None;
         }
         let step = self.outline_page_step();
@@ -1046,10 +1047,10 @@ impl NodePage {
                 return Some(target);
             }
         }
-        let cur = self.row_index(from)?;
+        let cur = self.model.row_index(from)?;
         let count = (f32::from(self.list.viewport_bounds().size.height) / 30.).floor().max(1.) as isize;
-        let ix = (cur as isize + dir * count).clamp(0, self.rows.len().saturating_sub(1) as isize) as usize;
-        Some(self.rows[ix].id)
+        let ix = (cur as isize + dir * count).clamp(0, self.model.rows.len().saturating_sub(1) as isize) as usize;
+        Some(self.model.rows[ix].id)
     }
 
     fn page_row_by_height(&self, from: NodeId, dir: isize, step: f32) -> Option<NodeId> {
@@ -1058,18 +1059,18 @@ impl NodePage {
         let edge = (top + h * 0.5 + dir as f32 * step).max(0.);
         let mut target_ix = self.heights.item_at_px(edge)?;
         let first_row = HEAD;
-        let last_row = self.display.len().checked_sub(1)? + HEAD;
+        let last_row = self.model.display.len().checked_sub(1)? + HEAD;
         target_ix = target_ix.clamp(first_row, last_row);
         if dir > 0 {
-            while target_ix < last_row && self.display.get(target_ix - HEAD).is_some_and(|d| d.leaving) {
+            while target_ix < last_row && self.model.display.get(target_ix - HEAD).is_some_and(|d| d.leaving) {
                 target_ix += 1;
             }
         } else {
-            while target_ix > first_row && self.display.get(target_ix - HEAD).is_some_and(|d| d.leaving) {
+            while target_ix > first_row && self.model.display.get(target_ix - HEAD).is_some_and(|d| d.leaving) {
                 target_ix -= 1;
             }
         }
-        let d = self.display.get(target_ix - HEAD)?;
+        let d = self.model.display.get(target_ix - HEAD)?;
         (!d.leaving).then_some(d.row.id)
     }
 
@@ -1091,7 +1092,7 @@ impl NodePage {
 
     pub(super) fn top_visible_row(&self) -> Option<NodeId> {
         let ix = self.list.logical_scroll_top().item_ix.saturating_sub(HEAD);
-        (ix..self.display.len()).find(|&i| !self.display[i].leaving).map(|i| self.display[i].row.id)
+        (ix..self.model.display.len()).find(|&i| !self.model.display[i].leaving).map(|i| self.model.display[i].row.id)
     }
 
     pub(super) fn pane_width(&self, window: &Window, cx: &App) -> f32 {

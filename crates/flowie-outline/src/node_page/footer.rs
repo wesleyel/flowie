@@ -39,10 +39,10 @@ impl NodePage {
     /// outline revision rather than every frame.
     fn footer_refs(&mut self, cx: &Context<Self>) -> (NodeId, Rc<FooterRefs>) {
         let tree = &self.session.read(cx).ws.tree;
-        if self.zoom == ROOT {
+        if self.model.zoom == ROOT {
             return (ROOT, Rc::default());
         }
-        let src = tree.source(self.zoom);
+        let src = tree.source(self.model.zoom);
         let key = FooterKey { src, tree: tree.instance_id(), structure_rev: tree.structure_rev(), content_rev: tree.content_rev() };
         if let Some((cached, refs)) = &self.footer_refs {
             if *cached == key {
@@ -210,7 +210,7 @@ impl NodePage {
             }
         }
         let typewriter = self.config.read(cx).config().typewriter_mode;
-        let min_h = footer_min_height(f32::from(window.viewport_size().height), self.display.is_empty(), typewriter);
+        let min_h = footer_min_height(f32::from(window.viewport_size().height), self.model.display.is_empty(), typewriter);
         let backlinks_block = (!section.is_empty()).then(|| {
             div().px(px(PAD_X)).child(
                 div()

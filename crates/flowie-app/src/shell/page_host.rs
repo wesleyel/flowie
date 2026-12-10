@@ -146,7 +146,7 @@ impl PageHost {
     }
 
     pub fn current_zoom(&self, cx: &App) -> NodeId {
-        self.node_page.read(cx).zoom
+        self.node_page.read(cx).model.zoom
     }
 
     pub fn active_node_page(&self, cx: &App) -> Option<Entity<NodePage>> {
@@ -166,7 +166,7 @@ impl PageHost {
     }
 
     pub fn active_zoom(&self, cx: &App) -> NodeId {
-        self.active_node_page(cx).map_or(ROOT, |np| np.read(cx).zoom)
+        self.active_node_page(cx).map_or(ROOT, |np| np.read(cx).model.zoom)
     }
 
     pub fn is_node_active(&self, cx: &App) -> bool {
@@ -311,11 +311,11 @@ impl PageHost {
         if resolved == current {
             if let PageRoute::Node(id) = resolved {
                 self.node_page.update(cx, |np, cx| {
-                    if np.zoom != id {
+                    if np.model.zoom != id {
                         if let Some(w) = window.as_deref() {
                             let _ = w;
                         }
-                        np.zoom = id;
+                        np.model.zoom = id;
                     }
                     let _ = cx;
                 });

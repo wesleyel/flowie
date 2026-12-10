@@ -83,8 +83,8 @@ impl TargetSummary {
 
 impl NodePage {
     pub(super) fn neighbor(&self, id: NodeId, delta: isize) -> Option<NodeId> {
-        let ix = self.row_index(id)? as isize + delta;
-        (ix >= 0).then(|| self.rows.get(ix as usize).map(|r| r.id)).flatten()
+        let ix = self.model.row_index(id)? as isize + delta;
+        (ix >= 0).then(|| self.model.rows.get(ix as usize).map(|r| r.id)).flatten()
     }
 
     pub(super) fn char_col(&self, cx: &App) -> usize {
@@ -105,7 +105,7 @@ impl NodePage {
         let len = self.edit_text(cx).len();
         if let Some(e) = self.edit.as_mut() {
             if e.sel == (0..len) && matches!(e.target, Target::Text(_)) {
-                if let (Some(first), Some(last)) = (self.rows.first(), self.rows.last()) {
+                if let (Some(first), Some(last)) = (self.model.rows.first(), self.model.rows.last()) {
                     self.set_block_only(Some(BlockSel { anchor: first.id, head: last.id }), cx);
                 }
             } else {
@@ -113,7 +113,7 @@ impl NodePage {
                 e.reversed = false;
             }
             cx.notify();
-        } else if let (Some(first), Some(last)) = (self.rows.first(), self.rows.last()) {
+        } else if let (Some(first), Some(last)) = (self.model.rows.first(), self.model.rows.last()) {
             self.set_block_only(Some(BlockSel { anchor: first.id, head: last.id }), cx);
             cx.notify();
         }
@@ -123,9 +123,9 @@ impl NodePage {
         if self.inline_move(-1, cx) {
             return;
         }
-        if let Some(b) = self.block {
+        if let Some(b) = self.model.block {
             if let Some(prev) = self.neighbor(b.head, -1) {
-                self.block = Some(BlockSel { anchor: prev, head: prev });
+                self.model.block = Some(BlockSel { anchor: prev, head: prev });
                 self.reveal(prev);
                 cx.notify();
             }
@@ -139,7 +139,7 @@ impl NodePage {
             Some(Target::Text(id)) => {
                 let prev = self
                     .neighbor(id, -1)
-                    .or_else(|| (self.zoom != ROOT && self.rows.first().map(|r| r.id) == Some(id)).then_some(self.zoom));
+                    .or_else(|| (self.model.zoom != ROOT && self.model.rows.first().map(|r| r.id) == Some(id)).then_some(self.model.zoom));
                 if let Some(prev) = prev {
                     let off = self.offset_for_col(prev, col, cx);
                     self.start_edit(Target::Text(prev), off, window, cx);
@@ -154,9 +154,9 @@ impl NodePage {
         if self.inline_move(1, cx) {
             return;
         }
-        if let Some(b) = self.block {
+        if let Some(b) = self.model.block {
             if let Some(next) = self.neighbor(b.head, 1) {
-                self.block = Some(BlockSel { anchor: next, head: next });
+                self.model.block = Some(BlockSel { anchor: next, head: next });
                 self.reveal(next);
                 cx.notify();
             }
@@ -168,14 +168,14 @@ impl NodePage {
         let col = self.char_col(cx);
         match self.edit_target() {
             Some(Target::Text(id)) => {
-                let next = if id == self.zoom { self.rows.first().map(|r| r.id) } else { self.neighbor(id, 1) };
+                let next = if id == self.model.zoom { self.model.rows.first().map(|r| r.id) } else { self.neighbor(id, 1) };
                 if let Some(next) = next {
                     let off = self.offset_for_col(next, col, cx);
                     self.start_edit(Target::Text(next), off, window, cx);
                 }
             }
             Some(Target::Note(id)) => {
-                let next = if id == self.zoom { self.rows.first().map(|r| r.id) } else { self.neighbor(id, 1) };
+                let next = if id == self.model.zoom { self.model.rows.first().map(|r| r.id) } else { self.neighbor(id, 1) };
                 if let Some(next) = next {
                     self.start_edit(Target::Text(next), 0, window, cx);
                 }
@@ -196,10 +196,10 @@ impl NodePage {
         if !select && self.inline_page(dir, cx) {
             return;
         }
-        if let Some(b) = self.block {
+        if let Some(b) = self.model.block {
             let Some(target) = self.page_target_row(b.head, dir) else { return };
             let anchor = if select { b.anchor } else { target };
-            self.block = Some(BlockSel { anchor, head: target });
+            self.model.block = Some(BlockSel { anchor, head: target });
             self.scroll_page_to_row(dir, target);
             cx.notify();
             return;
@@ -215,7 +215,7 @@ impl NodePage {
             if select {
                 if let Some(anchor) = self.top_visible_row() {
                     let head = self.page_target_row(anchor, dir).unwrap_or(anchor);
-                    self.block = Some(BlockSel { anchor, head });
+                    self.model.block = Some(BlockSel { anchor, head });
                     self.scroll_page_to_row(dir, head);
                     cx.notify();
                     return;
@@ -227,13 +227,13 @@ impl NodePage {
         };
         match target {
             Target::Note(id) => {
-                if id == self.zoom {
+                if id == self.model.zoom {
                     if select || dir < 0 {
                         let to = if dir < 0 { 0 } else { self.edit_text(cx).len() };
                         self.move_caret(to, select, cx);
                         return;
                     }
-                    let Some(first) = self.rows.first().map(|r| r.id) else { return };
+                    let Some(first) = self.model.rows.first().map(|r| r.id) else { return };
                     let target = self.page_target_row(first, dir).unwrap_or(first);
                     self.scroll_page_to_row(dir, target);
                     self.begin_edit(Target::Text(target), 0, false, cx);
@@ -249,13 +249,13 @@ impl NodePage {
                 self.begin_edit(Target::Text(target), 0, false, cx);
             }
             Target::Text(id) => {
-                if id == self.zoom {
+                if id == self.model.zoom {
                     if select || dir < 0 {
                         let to = if dir < 0 { 0 } else { self.edit_text(cx).len() };
                         self.move_caret(to, select, cx);
                         return;
                     }
-                    let Some(first) = self.rows.first().map(|r| r.id) else { return };
+                    let Some(first) = self.model.rows.first().map(|r| r.id) else { return };
                     let target = self.page_target_row(first, dir).unwrap_or(first);
                     let off = self.offset_for_col(target, self.char_col(cx), cx);
                     self.scroll_page_to_row(dir, target);
@@ -264,10 +264,10 @@ impl NodePage {
                 }
                 let target_row = self.page_target_row(id, dir);
                 if target_row.is_none() || target_row == Some(id) {
-                    if !select && dir < 0 && self.zoom != ROOT {
-                        let off = self.offset_for_col(self.zoom, self.char_col(cx), cx);
-                        self.scroll_page_to_row(dir, self.zoom);
-                        self.begin_edit(Target::Text(self.zoom), off, false, cx);
+                    if !select && dir < 0 && self.model.zoom != ROOT {
+                        let off = self.offset_for_col(self.model.zoom, self.char_col(cx), cx);
+                        self.scroll_page_to_row(dir, self.model.zoom);
+                        self.begin_edit(Target::Text(self.model.zoom), off, false, cx);
                     } else {
                         let to = if dir < 0 { 0 } else { self.edit_text(cx).len() };
                         self.move_caret(to, select, cx);
@@ -289,19 +289,19 @@ impl NodePage {
     }
 
     pub(super) fn select_block_edge(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
-        let Some(target) = (if forward { self.rows.last() } else { self.rows.first() }).map(|r| r.id) else {
+        let Some(target) = (if forward { self.model.rows.last() } else { self.model.rows.first() }).map(|r| r.id) else {
             return;
         };
-        let anchor = if extend { self.block.map(|b| b.anchor).or_else(|| self.top_visible_row()).unwrap_or(target) } else { target };
+        let anchor = if extend { self.model.block.map(|b| b.anchor).or_else(|| self.top_visible_row()).unwrap_or(target) } else { target };
         self.set_block_only(Some(BlockSel { anchor, head: target }), cx);
         self.reveal(target);
         cx.notify();
     }
 
     fn extend_block(&mut self, dir: isize, cx: &mut Context<Self>) {
-        if let Some(b) = self.block {
+        if let Some(b) = self.model.block {
             if let Some(n) = self.neighbor(b.head, dir) {
-                self.block = Some(BlockSel { anchor: b.anchor, head: n });
+                self.model.block = Some(BlockSel { anchor: b.anchor, head: n });
                 self.reveal(n);
                 cx.notify();
             }
@@ -320,7 +320,7 @@ impl NodePage {
             return;
         }
         let Target::Text(id) = target else { return };
-        if id == self.zoom {
+        if id == self.model.zoom {
             return;
         }
         let head = self.neighbor(id, dir).unwrap_or(id);
@@ -328,70 +328,18 @@ impl NodePage {
         cx.notify();
     }
 
-    pub(super) fn resolve_display_index_in(&self, id: NodeId, tree: &Tree) -> Option<usize> {
-        if let Some(d_ix) = self.display_pos.fast_window_lookup(&self.display, id) {
-            return Some(d_ix);
-        }
-        if self.display_pos.is_ready() {
-            return None;
-        }
-        let exact_tree_order = self.query.is_empty()
-            && self.virtual_rows.is_empty()
-            && !self.zoom.is_virtual()
-            && !id.is_virtual()
-            && tree.get(self.zoom).is_none_or(|n| n.mirror == ROOT);
-        if exact_tree_order {
-            return flowie_editor::row_find::find_live_row_in_search(&self.rows, tree, self.zoom, id)
-                .map(|r_ix| self.row_to_display_index(r_ix));
-        }
-        self.display_index(id)
-    }
-
     pub(super) fn list_item_in(&self, id: NodeId, tree: &Tree) -> Option<usize> {
-        if id == self.zoom && id != ROOT {
+        if id == self.model.zoom && id != ROOT {
             return Some(0);
         }
-        self.resolve_display_index_in(id, tree).map(|ix| ix + super::HEAD)
-    }
-
-    pub(super) fn resolve_row_index_in(&self, id: NodeId, tree: &Tree) -> Option<usize> {
-        if let Some(d_ix) = self.display_pos.fast_window_lookup(&self.display, id) {
-            return Some(d_ix - self.leaving_indices.partition_point(|&leaving| leaving < d_ix));
-        }
-        if self.display_pos.is_ready() {
-            return None;
-        }
-        let exact_tree_order = self.query.is_empty()
-            && self.virtual_rows.is_empty()
-            && !self.zoom.is_virtual()
-            && !id.is_virtual()
-            && tree.get(self.zoom).is_none_or(|n| n.mirror == ROOT);
-        if exact_tree_order {
-            return flowie_editor::row_find::find_live_row_in_search(&self.rows, tree, self.zoom, id);
-        }
-        self.row_index(id)
-    }
-
-    pub(super) fn row_to_display_index(&self, row_ix: usize) -> usize {
-        if self.leaving_indices.is_empty() {
-            return row_ix;
-        }
-        let mut d = row_ix;
-        for &leaving in &self.leaving_indices {
-            if leaving <= d {
-                d += 1;
-            } else {
-                break;
-            }
-        }
-        d
+        self.model.resolve_display_index_in(id, tree).map(|ix| ix + super::HEAD)
     }
 
     fn resolve_block_ranges_in(&self, tree: &Tree) -> (Option<RangeInclusive<usize>>, Option<RangeInclusive<usize>>) {
-        let Some(b) = self.block else {
+        let Some(b) = self.model.block else {
             return (None, None);
         };
-        let key = BlockRangeKey { rows_gen: self.rows_gen, display_gen: self.display_gen, block: b };
+        let key = BlockRangeKey { rows_gen: self.model.rows_gen, display_gen: self.model.display_gen, block: b };
         if let Some((k, row_r, disp_r)) = &self.block_range_cache.borrow().memo {
             if *k == key {
                 return (row_r.clone(), disp_r.clone());
@@ -402,12 +350,12 @@ impl NodePage {
                 .block_range_cache
                 .borrow()
                 .anchor_memo
-                .and_then(|(rg, aid, ix)| (rg == self.rows_gen && aid == b.anchor).then_some(ix));
+                .and_then(|(rg, aid, ix)| (rg == self.model.rows_gen && aid == b.anchor).then_some(ix));
             match cached {
                 Some(ix) => ix,
                 None => {
-                    let ix = self.resolve_row_index_in(b.anchor, tree);
-                    self.block_range_cache.borrow_mut().anchor_memo = Some((self.rows_gen, b.anchor, ix));
+                    let ix = self.model.resolve_row_index_in(b.anchor, tree);
+                    self.block_range_cache.borrow_mut().anchor_memo = Some((self.model.rows_gen, b.anchor, ix));
                     ix
                 }
             }
@@ -415,13 +363,16 @@ impl NodePage {
         let head_row = if b.head == b.anchor {
             anchor_row
         } else {
-            let cached =
-                self.block_range_cache.borrow().head_memo.and_then(|(rg, hid, ix)| (rg == self.rows_gen && hid == b.head).then_some(ix));
+            let cached = self
+                .block_range_cache
+                .borrow()
+                .head_memo
+                .and_then(|(rg, hid, ix)| (rg == self.model.rows_gen && hid == b.head).then_some(ix));
             match cached {
                 Some(ix) => ix,
                 None => {
-                    let ix = self.resolve_row_index_in(b.head, tree);
-                    self.block_range_cache.borrow_mut().head_memo = Some((self.rows_gen, b.head, ix));
+                    let ix = self.model.resolve_row_index_in(b.head, tree);
+                    self.block_range_cache.borrow_mut().head_memo = Some((self.model.rows_gen, b.head, ix));
                     ix
                 }
             }
@@ -429,7 +380,7 @@ impl NodePage {
         let (row_range, display_range) = match (anchor_row, head_row) {
             (Some(a), Some(h)) => {
                 let (lo, hi) = (a.min(h), a.max(h));
-                let (d_lo, d_hi) = (self.row_to_display_index(lo), self.row_to_display_index(hi));
+                let (d_lo, d_hi) = (self.model.row_to_display_index(lo), self.model.row_to_display_index(hi));
                 (Some(lo..=hi), Some(d_lo..=d_hi))
             }
             _ => (None, None),
@@ -439,14 +390,14 @@ impl NodePage {
     }
 
     pub(super) fn warm_block_selection(&self, cx: &App) {
-        if self.block.is_some() {
+        if self.model.block.is_some() {
             let tree = &self.session.read(cx).ws.tree;
             let _ = self.resolve_block_ranges_in(tree);
         }
     }
 
     pub(super) fn is_display_row_block_selected(&self, display_ix: usize, cx: &App) -> bool {
-        if self.block.is_none() {
+        if self.model.block.is_none() {
             return false;
         }
         let tree = &self.session.read(cx).ws.tree;
@@ -454,32 +405,32 @@ impl NodePage {
     }
 
     pub fn is_block_selected(&self, id: NodeId) -> bool {
-        let Some(b) = self.block else { return false };
-        let key = BlockRangeKey { rows_gen: self.rows_gen, display_gen: self.display_gen, block: b };
+        let Some(b) = self.model.block else { return false };
+        let key = BlockRangeKey { rows_gen: self.model.rows_gen, display_gen: self.model.display_gen, block: b };
         if let Some((k, Some(row_r), _)) = &self.block_range_cache.borrow().memo {
             if *k == key {
-                return self.row_index(id).is_some_and(|i| row_r.contains(&i));
+                return self.model.row_index(id).is_some_and(|i| row_r.contains(&i));
             }
         }
-        let (Some(a), Some(h), Some(i)) = (self.row_index(b.anchor), self.row_index(b.head), self.row_index(id)) else {
+        let (Some(a), Some(h), Some(i)) = (self.model.row_index(b.anchor), self.model.row_index(b.head), self.model.row_index(id)) else {
             return false;
         };
         a.min(h) <= i && i <= a.max(h)
     }
 
     pub fn block_ids(&self) -> Vec<NodeId> {
-        let Some(b) = self.block else { return Vec::new() };
-        let key = BlockRangeKey { rows_gen: self.rows_gen, display_gen: self.display_gen, block: b };
+        let Some(b) = self.model.block else { return Vec::new() };
+        let key = BlockRangeKey { rows_gen: self.model.rows_gen, display_gen: self.model.display_gen, block: b };
         if let Some((k, Some(row_r), _)) = &self.block_range_cache.borrow().memo {
             if *k == key {
-                return self.rows[row_r.clone()].iter().map(|r| r.id).collect();
+                return self.model.rows[row_r.clone()].iter().map(|r| r.id).collect();
             }
         }
-        let (Some(a), Some(h)) = (self.row_index(b.anchor), self.row_index(b.head)) else {
+        let (Some(a), Some(h)) = (self.model.row_index(b.anchor), self.model.row_index(b.head)) else {
             return Vec::new();
         };
         let (lo, hi) = (a.min(h), a.max(h));
-        self.rows[lo..=hi].iter().map(|r| r.id).collect()
+        self.model.rows[lo..=hi].iter().map(|r| r.id).collect()
     }
 
     pub fn block_roots(&self, cx: &App) -> Option<Vec<NodeId>> {
@@ -487,7 +438,7 @@ impl NodePage {
     }
 
     pub(crate) fn block_roots_arc(&self, cx: &App) -> Option<std::sync::Arc<[NodeId]>> {
-        self.block?;
+        self.model.block?;
         let s = self.session.read(cx);
         Some(std::sync::Arc::clone(&self.targets_memo(&s.ws.tree).ids))
     }
@@ -499,7 +450,7 @@ impl NodePage {
         let mut roots = Vec::new();
         let mut active_depth: Option<u16> = None;
         let mut seen_real = NodeIdSet::default();
-        for r in &self.rows[row_r] {
+        for r in &self.model.rows[row_r] {
             if !tree.contains(r.id) {
                 continue;
             }
@@ -515,8 +466,8 @@ impl NodePage {
     }
 
     pub fn shift_click(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        let anchor = self.block.map(|b| b.anchor).or_else(|| self.editing_node()).unwrap_or(id);
-        if anchor == self.zoom {
+        let anchor = self.model.block.map(|b| b.anchor).or_else(|| self.editing_node()).unwrap_or(id);
+        if anchor == self.model.zoom {
             return;
         }
         self.set_block_only(Some(BlockSel { anchor, head: id }), cx);
@@ -539,9 +490,9 @@ impl NodePage {
     fn targets_memo(&self, tree: &Tree) -> std::cell::Ref<'_, TargetsMemo> {
         let key = TargetsKey {
             revision: tree.revision(),
-            rows_gen: self.rows_gen,
-            zoom: self.zoom,
-            block: self.block,
+            rows_gen: self.model.rows_gen,
+            zoom: self.model.zoom,
+            block: self.model.block,
             editing: self.editing_node(),
         };
         if !self.targets_cache.borrow().as_ref().is_some_and(|m| m.key == key) {
@@ -552,9 +503,9 @@ impl NodePage {
     }
 
     pub(super) fn targets_in_tree(&self, tree: &Tree) -> Vec<NodeId> {
-        if self.block.is_some() {
+        if self.model.block.is_some() {
             return self.block_roots_in_tree(tree);
         }
-        self.editing_node().filter(|id| *id != self.zoom && tree.contains(*id)).into_iter().collect()
+        self.editing_node().filter(|id| *id != self.model.zoom && tree.contains(*id)).into_iter().collect()
     }
 }

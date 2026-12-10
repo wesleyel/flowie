@@ -619,8 +619,8 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let searching = !self.query.is_empty();
-        let can_drag = !self.reading_mode && self.query.is_empty() && self.search_task.is_none() && !leaving;
+        let searching = !self.model.query.is_empty();
+        let can_drag = !self.reading_mode && self.model.query.is_empty() && self.search_task.is_none() && !leaving;
         let ancestor = role == SearchRole::Ancestor;
         let (kind, is_mirror, completed, has_kids, collapsed, number, unread) = {
             let s = self.session.read(cx);
@@ -750,9 +750,9 @@ impl NodePage {
     }
 
     fn render_ghost(&self, ix: usize, cx: &App) -> AnyElement {
-        let d = self.display[ix];
+        let d = self.model.display[ix];
         let real = self.session.read(cx).ws.tree.resolve(d.row.id);
-        let Some(node) = self.ghosts.get(&real) else { return div().into_any_element() };
+        let Some(node) = self.model.ghosts.get(&real) else { return div().into_any_element() };
         let theme = cx.theme();
         let spacing = self.config.read(cx).config().line_spacing;
         let p = 1.0 - ease_out(self.anims.t(d.row.id, Channel::Leave).unwrap_or(1.0));
@@ -788,10 +788,10 @@ impl NodePage {
 
     pub(super) fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(ix) = ix.checked_sub(HEAD) else { return self.render_page_header(window, cx) };
-        if ix >= self.display.len() {
+        if ix >= self.model.display.len() {
             return self.render_footer(window, cx);
         }
-        let d = self.display[ix];
+        let d = self.model.display[ix];
         let id = d.row.id;
         let Some((src_id, kind, collapsed, has_kids, completed, has_note, text_len, inline_query)) = ({
             let s = self.session.read(cx);
@@ -835,8 +835,8 @@ impl NodePage {
         let angle = if collapsed { 90.0 * (1.0 - fold_p) } else { 90.0 * fold_p };
 
         let left = PAD_X + depth * INDENT;
-        let searching = !self.query.is_empty();
-        let is_expanded_in_search = searching && (self.search_expanded.contains(&id) || self.search_expanded.contains(&src_id));
+        let searching = !self.model.query.is_empty();
+        let is_expanded_in_search = searching && (self.model.search_expanded.contains(&id) || self.model.search_expanded.contains(&src_id));
         let foldable = has_kids || inline_query.is_some();
         let picture = self.render_row_image(id, d.row.depth, window, cx);
         let has_picture = picture.is_some();
@@ -1003,7 +1003,7 @@ impl NodePage {
                 if let Some(e) = this.edit.as_ref() {
                     if e.selecting_with_mouse {
                         if let Target::Text(from) = e.target {
-                            if from != id && from != this.zoom && this.row_index(from).is_some() {
+                            if from != id && from != this.model.zoom && this.model.row_index(from).is_some() {
                                 this.set_block_only(Some(BlockSel { anchor: from, head: id }), cx);
                                 this.mouse_block = true;
                                 cx.notify();
@@ -1011,7 +1011,7 @@ impl NodePage {
                         }
                     }
                 } else if this.mouse_block {
-                    if let Some(b) = this.block.as_mut() {
+                    if let Some(b) = this.model.block.as_mut() {
                         if b.head != id {
                             b.head = id;
                             cx.notify();

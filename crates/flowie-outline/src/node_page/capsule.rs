@@ -55,7 +55,7 @@ fn target_raw_state(s: &DocumentSession, zoom: NodeId, target: Target) -> Option
 impl NodePage {
     pub fn capsule_for_raw(&self, target: Target, raw_ix: usize, cx: &App) -> Option<CapsuleSpan> {
         let s = self.session.read(cx);
-        let (_, raw, code_block, journal_title) = target_raw_state(s, self.zoom, target)?;
+        let (_, raw, code_block, journal_title) = target_raw_state(s, self.model.zoom, target)?;
         capsule_at_raw(&raw, target, raw_ix, code_block, journal_title)
     }
 
@@ -72,7 +72,7 @@ impl NodePage {
             return None;
         }
         let s = self.session.read(cx);
-        let (_, raw, code_block, journal_title) = target_raw_state(s, self.zoom, e.target)?;
+        let (_, raw, code_block, journal_title) = target_raw_state(s, self.model.zoom, e.target)?;
         let cap = capsule_at_raw(&raw, e.target, e.sel.start, code_block, journal_title)?;
         (cap.raw_range == e.sel).then_some(cap)
     }
@@ -147,7 +147,7 @@ impl NodePage {
 
     pub fn copy_capsule(&mut self, cap: &CapsuleSpan, cx: &mut Context<Self>) {
         let s = self.session.read(cx);
-        let Some((_, raw, _, _)) = target_raw_state(s, self.zoom, cap.target) else { return };
+        let Some((_, raw, _, _)) = target_raw_state(s, self.model.zoom, cap.target) else { return };
         let Some(slice) = raw.get(cap.raw_range.clone()) else { return };
         platform::host(cx).write_clipboard(ClipboardItem::new_string(slice.to_string()), cx);
         cx.emit(PageEvent::Toast(t!("capsule.copied").into()));

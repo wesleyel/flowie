@@ -414,7 +414,7 @@ impl flowie_ui::ui::scrollbar::ScrollModel for MappedScroll {
 
 impl NodePage {
     pub(super) fn needs_height_refinement(&self, cx: &App) -> bool {
-        self.heights.refined_count < self.display.len()
+        self.heights.refined_count < self.model.display.len()
             && !self.heights.map.borrow().is_frozen()
             && !cx.has_active_drag()
             && !self.wheel.running()
@@ -427,7 +427,7 @@ impl NodePage {
             window.request_animation_frame();
         }
         if self.needs_height_refinement(cx) {
-            if self.display.len() <= EAGER_ROWS {
+            if self.model.display.len() <= EAGER_ROWS {
                 window.request_animation_frame();
             } else {
                 self.refine_when_idle(window, cx);
@@ -448,7 +448,7 @@ impl NodePage {
             loop {
                 cx.background_executor().timer(Duration::from_millis(8)).await;
                 let more = page.update_in(cx, |p, window, cx| {
-                    if p.heights.refined_count >= p.display.len() {
+                    if p.heights.refined_count >= p.model.display.len() {
                         return false;
                     }
                     // A frame is due to sync the map with new rows first; dragging and wheel
@@ -456,7 +456,7 @@ impl NodePage {
                     if !p.heights.dirty && p.heights.dirty_sources.is_empty() && p.needs_height_refinement(cx) {
                         let spacing = p.config.read(cx).config().line_spacing;
                         p.refine_estimates(spacing, window, cx);
-                        let done = p.heights.refined_count >= p.display.len();
+                        let done = p.heights.refined_count >= p.model.display.len();
                         if done || shown.elapsed() >= Duration::from_millis(250) {
                             shown = Instant::now();
                             cx.notify();
@@ -483,8 +483,9 @@ impl NodePage {
             (cfg.content_width.max_px(), cfg.line_spacing)
         };
         let column = max_width.map_or(list_w, |max| list_w.min(max));
-        let has_header = (self.rows.is_empty() && !self.query.is_empty()) || (self.zoom == ROOT && self.root_title.is_some());
-        self.heights.sync_zoom(self.zoom, has_header);
+        let has_header =
+            (self.model.rows.is_empty() && !self.model.query.is_empty()) || (self.model.zoom == ROOT && self.root_title.is_some());
+        self.heights.sync_zoom(self.model.zoom, has_header);
         let theme = cx.theme();
         let typography = Some((theme.content, theme.fonts));
         if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != line_spacing || self.heights.typography != typography
@@ -498,14 +499,14 @@ impl NodePage {
             self.heights.dirty = false;
             {
                 let tree = &self.session.read(cx).ws.tree;
-                self.heights.prune(tree, self.display.len(), &self.virtual_rows);
+                self.heights.prune(tree, self.model.display.len(), &self.model.virtual_rows);
             }
-            let mut values = Vec::with_capacity(self.display.len() + HEAD + 1);
-            values.push(self.heights.header_height(self.zoom, has_header));
-            self.seed_heights_into(&self.display, 0..self.display.len(), &mut values, cx);
+            let mut values = Vec::with_capacity(self.model.display.len() + HEAD + 1);
+            values.push(self.heights.header_height(self.model.zoom, has_header));
+            self.seed_heights_into(&self.model.display, 0..self.model.display.len(), &mut values, cx);
             values.push(self.heights.edges.1.unwrap_or_else(|| self.default_footer_height(window, cx)));
             self.heights.map.borrow_mut().reset(values);
-            self.heights.reset_refinement(self.display.len());
+            self.heights.reset_refinement(self.model.display.len());
             self.heights.inserted = 0..0;
             {
                 let tree = &self.session.read(cx).ws.tree;
@@ -525,7 +526,7 @@ impl NodePage {
         if had_dirty_sources {
             self.refresh_dirty_rows(line_spacing, window, cx);
         }
-        if !had_dirty_sources || self.display.len() <= EAGER_ROWS {
+        if !had_dirty_sources || self.model.display.len() <= EAGER_ROWS {
             self.refine_estimates(line_spacing, window, cx);
         }
         stale
@@ -587,7 +588,7 @@ impl NodePage {
         if !fast_per_row && self.heights.rows.len().saturating_mul(16) < rows.len() {
             let out_base = out.len();
             out.resize(out_base + rows.len(), fallback);
-            for &ix in &self.leaving_indices {
+            for &ix in &self.model.leaving_indices {
                 if ix >= range.start && ix < range.end {
                     out[out_base + (ix - range.start)] = 0.;
                 }
@@ -595,9 +596,9 @@ impl NodePage {
             if !has_cached && !has_queries {
                 return;
             }
-            if self.display_pos.is_ready() {
+            if self.model.display_pos.is_ready() {
                 for (&id, cached) in &self.heights.rows {
-                    let Some(d_ix) = self.display_pos.fast_window_lookup(full_display, id) else {
+                    let Some(d_ix) = self.model.display_pos.fast_window_lookup(full_display, id) else {
                         continue;
                     };
                     if d_ix < range.start || d_ix >= range.end {
@@ -623,7 +624,7 @@ impl NodePage {
                         tree.inline_query_sources().flat_map(|qid| std::iter::once(qid).chain(tree.mirrors_of(qid))).collect()
                     };
                     for qid in query_ids {
-                        if let Some(d_ix) = self.display_pos.fast_window_lookup(full_display, qid) {
+                        if let Some(d_ix) = self.model.display_pos.fast_window_lookup(full_display, qid) {
                             if d_ix >= range.start && d_ix < range.end && !self.heights.rows.contains_key(&qid) {
                                 let d = full_display[d_ix];
                                 if !d.leaving {
@@ -778,7 +779,7 @@ impl NodePage {
     }
 
     fn refine_row(&mut self, ix: usize, spacing: LineSpacing, window: &Window, cx: &App) -> bool {
-        if ix >= self.display.len() || self.heights.refined.get(ix).copied().unwrap_or(true) {
+        if ix >= self.model.display.len() || self.heights.refined.get(ix).copied().unwrap_or(true) {
             return false;
         }
         let height = self.row_height(ix, spacing, window, cx);
@@ -791,7 +792,7 @@ impl NodePage {
         if self.heights.dirty || self.heights.map.borrow().is_frozen() {
             return;
         }
-        let n = self.display.len();
+        let n = self.model.display.len();
         if n == 0 || self.heights.refined_count >= n {
             return;
         }
@@ -813,7 +814,7 @@ impl NodePage {
         if self.heights.map.borrow().is_frozen() || cx.has_active_drag() || self.wheel.running() {
             return;
         }
-        let n = self.display.len();
+        let n = self.model.display.len();
         if n == 0 {
             return;
         }
@@ -909,12 +910,12 @@ impl NodePage {
     }
 
     fn record_measured_item(&mut self, ix: usize, h: f64, cx: &App) {
-        let count = self.display.len() + HEAD + 1;
+        let count = self.model.display.len() + HEAD + 1;
         if ix == 0 {
             self.heights.edges.0 = Some(h);
         } else if ix + 1 == count {
             self.heights.edges.1 = Some(h);
-        } else if let Some(&d) = self.display.get(ix.saturating_sub(HEAD)) {
+        } else if let Some(&d) = self.model.display.get(ix.saturating_sub(HEAD)) {
             let moving = d.leaving || self.anims.t(d.row.id, Channel::Enter).is_some_and(|t| t < 1.);
             if moving {
                 return;
@@ -930,14 +931,14 @@ impl NodePage {
     }
 
     fn measured_item_height(&self, ix: usize, cx: &App) -> Option<f64> {
-        let count = self.display.len() + HEAD + 1;
+        let count = self.model.display.len() + HEAD + 1;
         if ix == 0 {
             return self.heights.edges.0;
         }
         if ix + 1 == count {
             return self.heights.edges.1;
         }
-        let d = self.display.get(ix.checked_sub(HEAD)?)?;
+        let d = self.model.display.get(ix.checked_sub(HEAD)?)?;
         if d.leaving {
             return Some(0.);
         }
@@ -950,7 +951,7 @@ impl NodePage {
             return;
         }
         const ABOVE_PREMEASURE: usize = 16;
-        let top_ix = self.list.logical_scroll_top().item_ix.min(self.display.len() + HEAD);
+        let top_ix = self.list.logical_scroll_top().item_ix.min(self.model.display.len() + HEAD);
         let start_ix = top_ix.saturating_sub(ABOVE_PREMEASURE);
         for ix in (start_ix..top_ix).rev() {
             if self.measured_item_height(ix, cx).is_none() {
@@ -974,10 +975,11 @@ impl NodePage {
             return h;
         }
         if ix == 0 {
-            let has_header = (self.rows.is_empty() && !self.query.is_empty()) || (self.zoom == ROOT && self.root_title.is_some());
-            return self.heights.header_height(self.zoom, has_header);
+            let has_header =
+                (self.model.rows.is_empty() && !self.model.query.is_empty()) || (self.model.zoom == ROOT && self.root_title.is_some());
+            return self.heights.header_height(self.model.zoom, has_header);
         }
-        if ix >= self.display.len() + HEAD {
+        if ix >= self.model.display.len() + HEAD {
             return self.heights.edges.1.unwrap_or_else(|| self.default_footer_height(window, cx));
         }
         let spacing = self.config.read(cx).config().line_spacing;
@@ -1001,7 +1003,7 @@ impl NodePage {
         }
         if delta < Pixels::ZERO {
             let top = self.list.logical_scroll_top();
-            let count = self.display.len() + HEAD + 1;
+            let count = self.model.display.len() + HEAD + 1;
             if top.item_ix < count {
                 let mut ix = top.item_ix;
                 let mut remaining = f64::from(-delta);
@@ -1029,13 +1031,13 @@ impl NodePage {
                     self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: Pixels::ZERO });
                     return false;
                 }
-                let Some(map) = self.heights.current_map(self.zoom) else { return false };
+                let Some(map) = self.heights.current_map(self.model.zoom) else { return false };
                 let target = (map.sums.prefix(ix) - remaining).max(0.);
                 scroll_list_to(&map, &self.list, target);
                 return target > 0.;
             }
         }
-        let Some(map) = self.heights.current_map(self.zoom) else { return false };
+        let Some(map) = self.heights.current_map(self.model.zoom) else { return false };
         scroll_by(&map, &self.list, delta)
     }
 
@@ -1047,28 +1049,29 @@ impl NodePage {
         {
             let tree = &self.session.read(cx).ws.tree;
             for &src in &sources {
-                hits.extend(self.resolve_display_index_in(src, tree));
-                hits.extend(tree.mirrors_of(src).into_iter().filter_map(|id| self.resolve_display_index_in(id, tree)));
+                hits.extend(self.model.resolve_display_index_in(src, tree));
+                hits.extend(tree.mirrors_of(src).into_iter().filter_map(|id| self.model.resolve_display_index_in(id, tree)));
             }
             hits.extend(
-                self.virtual_rows
+                self.model
+                    .virtual_rows
                     .iter()
                     .filter(|&&id| sources.contains(&tree.source(id)))
-                    .filter_map(|&id| self.resolve_display_index_in(id, tree)),
+                    .filter_map(|&id| self.model.resolve_display_index_in(id, tree)),
             );
             if tree.has_inline_queries() {
                 for qid in tree.inline_query_sources() {
                     if tree.kind(qid) != BlockKind::Code {
-                        hits.extend(self.resolve_display_index_in(qid, tree));
+                        hits.extend(self.model.resolve_display_index_in(qid, tree));
                     }
                     for m in tree.mirrors_of(qid) {
                         if tree.kind(m) != BlockKind::Code {
-                            hits.extend(self.resolve_display_index_in(m, tree));
+                            hits.extend(self.model.resolve_display_index_in(m, tree));
                         }
                     }
-                    for &vid in &self.virtual_rows {
+                    for &vid in &self.model.virtual_rows {
                         if tree.source(vid) == qid && tree.kind(vid) != BlockKind::Code {
-                            hits.extend(self.resolve_display_index_in(vid, tree));
+                            hits.extend(self.model.resolve_display_index_in(vid, tree));
                         }
                     }
                 }
@@ -1084,7 +1087,7 @@ impl NodePage {
     }
 
     fn measure_drawn_items(&mut self, cx: &App) {
-        let count = self.display.len() + HEAD + 1;
+        let count = self.model.display.len() + HEAD + 1;
         let mut ix = self.list.logical_scroll_top().item_ix;
         let bottom = self.list.viewport_bounds().bottom();
         while ix < count {
@@ -1098,7 +1101,7 @@ impl NodePage {
             } else if ix == count - 1 {
                 self.heights.edges.1 = Some(h);
             } else {
-                let d = self.display[ix - HEAD];
+                let d = self.model.display[ix - HEAD];
                 let moving = d.leaving || self.anims.t(d.row.id, Channel::Enter).is_some_and(|t| t < 1.);
                 if moving {
                     ix += 1;
@@ -1150,7 +1153,7 @@ impl NodePage {
     }
 
     fn row_height(&mut self, ix: usize, spacing: LineSpacing, window: &Window, cx: &App) -> f64 {
-        let d = self.display[ix];
+        let d = self.model.display[ix];
         if d.leaving {
             return 0.;
         }
@@ -1263,15 +1266,15 @@ mod tests {
             // Pin the starting state independent of any paint the test window performed.
             p.heights = Heights::default();
             p.sync_heights(600., w, cx);
-            assert_eq!(p.heights.map.borrow().sums.len(), p.display.len() + HEAD + 1);
-            assert!(p.heights.refined_count < p.display.len());
+            assert_eq!(p.heights.map.borrow().sums.len(), p.model.display.len() + HEAD + 1);
+            assert!(p.heights.refined_count < p.model.display.len());
             assert!(p.heights.cached_height(last, 0).is_none());
-            while p.heights.refined_count < p.display.len() {
+            while p.heights.refined_count < p.model.display.len() {
                 let before = p.heights.refined_count;
                 p.sync_heights(600., w, cx);
                 assert!(p.heights.refined_count > before);
             }
-            let height = |p: &NodePage, id| p.heights.map.borrow().sums.get(p.display_index(id).unwrap() + HEAD);
+            let height = |p: &NodePage, id| p.heights.map.borrow().sums.get(p.model.display_index(id).unwrap() + HEAD);
             let short = height(p, last);
             assert_eq!(p.heights.cached_height(last, 0).map(f64::from), Some(short));
             let long = "wrapping word ".repeat(100);
@@ -1288,13 +1291,13 @@ mod tests {
             p.refresh(true, cx);
             // Leave rows remain in the display for the shrink animation, but logical row indices
             // immediately match the flattened tree. Force its completion deterministically.
-            assert_eq!(p.row_index(child), None);
-            assert_eq!(p.row_index(mirror).map(|i| p.rows[i].id), Some(mirror));
+            assert_eq!(p.model.row_index(child), None);
+            assert_eq!(p.model.row_index(mirror).map(|i| p.model.rows[i].id), Some(mirror));
             p.anims.clear();
             p.tick(cx);
             assert_eq!(p.list.logical_scroll_top().item_ix, p.list_item(folder).unwrap());
             assert_eq!(height(p, last), short);
-            assert_eq!(p.heights.map.borrow().sums.len(), p.display.len() + HEAD + 1);
+            assert_eq!(p.heights.map.borrow().sums.len(), p.model.display.len() + HEAD + 1);
         })
         .unwrap();
     }

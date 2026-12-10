@@ -22,7 +22,7 @@ fn items_to_clipboard(items: Vec<Item>, host: &dyn platform::PlatformHost) -> Cl
 impl NodePage {
     pub fn filter_shown(&self, cx: &App) -> Option<HashSet<NodeId>> {
         let s = self.session.read(cx);
-        self.view_options(cx).query.is_some().then(|| self.rows.iter().map(|r| s.ws.tree.resolve(r.id)).collect())
+        self.view_options(cx).query.is_some().then(|| self.model.rows.iter().map(|r| s.ws.tree.resolve(r.id)).collect())
     }
 
     fn selected_items(&self, ids: &[NodeId], cx: &App) -> Vec<Item> {
@@ -133,7 +133,7 @@ impl NodePage {
 
         let edit = self.edit.as_ref().map(|e| (e.target, e.sel.clone()));
         if let (None, Some((target, sel))) = (&copied, &edit) {
-            if text.contains(['\n', '\r']) && *target != Target::Text(self.zoom) {
+            if text.contains(['\n', '\r']) && *target != Target::Text(self.model.zoom) {
                 let body_kind = self.edit_body_kind(cx);
                 let cur_text = self.edit_text(cx);
                 let is_code = body_kind == Some(BlockKind::Code);
@@ -167,7 +167,7 @@ impl NodePage {
         self.resolve_item_images(&mut items, None, cx);
         let multiline = !items.is_empty();
         match edit {
-            Some((Target::Text(id), _)) if multiline && id != self.zoom => {
+            Some((Target::Text(id), _)) if multiline && id != self.model.zoom => {
                 let before = self.caret();
                 let last = self.session.update(cx, |s, _| {
                     let parent = s.ws.tree.parent(id);
@@ -200,7 +200,7 @@ impl NodePage {
             }
             Some((_, sel)) => self.replace_edit_text_sealed(sel, &text, None, false, cx),
             None => {
-                if let Some(b) = self.block {
+                if let Some(b) = self.model.block {
                     let before = self.caret();
                     let new_block = self.session.update(cx, |s, _| {
                         let parent = s.ws.tree.parent(b.head);

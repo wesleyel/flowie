@@ -258,7 +258,7 @@ impl Page for WhatsNewPage {
 
     fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let np = self.node_page.read(cx);
-        if np.zoom == ROOT && !np.search_open {
+        if np.model.zoom == ROOT && !np.search_open {
             let max_width = self.config.read(cx).config().content_width.max_px();
             let side_pad = header_side_pad(max_width, window);
             render_auxiliary_header(t!("whats_new.title"), side_pad, side_pad, max_width, cx)
@@ -309,8 +309,8 @@ impl Page for WhatsNewPage {
                     && np.inline.is_none()
                     && !np.search_field.read(cx).is_focused(window)
                     && np.edit.is_none()
-                    && np.block.is_none()
-                    && np.query.is_empty()
+                    && np.model.block.is_none()
+                    && np.model.query.is_empty()
             };
             if idle {
                 cx.emit(PageEvent::GoBack);

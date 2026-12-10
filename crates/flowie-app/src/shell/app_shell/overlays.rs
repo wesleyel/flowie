@@ -425,7 +425,7 @@ mod tests {
         vcx.run_until_parked();
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
-        assert_eq!(np.read_with(vcx, |p, _| p.query.clone()), "");
+        assert_eq!(np.read_with(vcx, |p, _| p.model.query.clone()), "");
 
         // 4. Settings search: 1st Escape clears query; 2nd Escape unfocuses search box; 3rd Escape exits Settings.
         shell.update_in(vcx, |s, window, cx| {
@@ -512,7 +512,7 @@ mod tests {
             assert_eq!(t.kind(a), BlockKind::Todo);
             assert_eq!(t.kind(b), BlockKind::Todo);
         });
-        assert_eq!(np.read_with(vcx, |p, _| p.block), Some(BlockSel { anchor: a, head: b }));
+        assert_eq!(np.read_with(vcx, |p, _| p.model.block), Some(BlockSel { anchor: a, head: b }));
 
         // 2. format.link and format.link_to_bullet are disabled on Code Target::Text, enabled on Code Target::Note.
         np.update_in(vcx, |p, window, cx| p.start_edit(Target::Text(code), 0, window, cx));

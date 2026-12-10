@@ -273,14 +273,14 @@ impl CommandHost for AppShell {
         let np = np_entity.read(cx);
         let mut roots = np.targets(cx);
         if roots.is_empty() {
-            let z = np.zoom;
+            let z = np.model.zoom;
             if z != ROOT {
                 roots = vec![z];
             } else {
                 roots = sess.read(cx).ws.tree.children(ROOT).to_vec();
             }
         }
-        let zoom = np.zoom;
+        let zoom = np.model.zoom;
         let _ = np;
         if let Some(entity) = PackageExportModal::open(roots, zoom, sess, self.config.clone(), window, cx) {
             self.overlays.update(cx, |ov, cx| ov.push_export_package(entity, cx));
@@ -326,7 +326,7 @@ impl CommandHost for AppShell {
         if np.read(cx).ephemeral {
             return;
         }
-        let query = np.read(cx).query.clone();
+        let query = np.read(cx).model.query.clone();
         if query.trim().is_empty() {
             return;
         }

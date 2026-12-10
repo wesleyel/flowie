@@ -794,7 +794,7 @@ impl NodePage {
         self.close_inline();
 
         if let InlineExec::InsertTemplate(template_id) = entry.exec {
-            let zoom = self.zoom;
+            let zoom = self.model.zoom;
             let vars = local_template_vars();
             let start = self.session.update(cx, |s, _| {
                 if !s.ws.tree.contains(i.node) {
@@ -825,10 +825,10 @@ impl NodePage {
                 _ => None,
             };
             if let Some(c) = new_caret {
-                if !self.query.is_empty() {
+                if !self.model.query.is_empty() {
                     let parent = self.session.read(cx).ws.tree.parent(c.node);
                     if parent != ROOT && parent != zoom {
-                        self.search_expanded.insert(parent);
+                        self.model.search_expanded.insert(parent);
                     }
                 }
                 self.set_edit_only(Some(super::Edit::new(Target::Text(c.node), c.offset)), cx);

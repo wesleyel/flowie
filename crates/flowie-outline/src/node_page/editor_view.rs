@@ -64,7 +64,7 @@ impl NodePage {
             let raw = if note { node.note.clone() } else { node.text.clone() };
             (s.ws.tree.revision(), kind, raw, node.completed)
         };
-        let is_title = !note && id == self.zoom;
+        let is_title = !note && id == self.model.zoom;
         let is_image_caption = !note && !is_title && kind == BlockKind::Image;
         let is_journal_date_title = is_title && is_standalone_iso_date(&raw);
         let (mut font, mut color) = self.base_style(window, completed, cx);
@@ -90,7 +90,7 @@ impl NodePage {
             (fs, lh)
         };
         let editing_sel = self.edit.as_ref().filter(|e| e.target == target).map(|e| e.sel.clone());
-        let terms = self.highlight_terms.clone();
+        let terms = self.model.highlight_terms.clone();
         let code = !note && kind == BlockKind::Code;
         let today = (!note && kind == BlockKind::Todo && !completed).then(flowie_core::search::today);
         let style = Style {
@@ -103,7 +103,7 @@ impl NodePage {
             overdue_before: today.as_deref(),
         };
 
-        let show_capture_placeholder = self.compact_capture && !note && raw.is_empty() && self.rows.len() <= 1;
+        let show_capture_placeholder = self.compact_capture && !note && raw.is_empty() && self.model.rows.len() <= 1;
         let capture_placeholder = || {
             div()
                 .absolute()

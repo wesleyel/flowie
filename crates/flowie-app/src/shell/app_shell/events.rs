@@ -67,7 +67,7 @@ impl AppShell {
                 let mut first_inserted = None;
                 self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
-                        let zoom = np.zoom;
+                        let zoom = np.model.zoom;
                         let editing = np.editing_node().filter(|id| *id != zoom);
                         np.session.update(cx, |s, cx| {
                             let (parent, index) = match editing {
@@ -186,9 +186,9 @@ impl AppShell {
                     let matches_key = |nid: flowie_core::NodeId| tree.contains(nid) && tree.node(tree.source(nid)).image == *key;
                     explicit
                         .filter(|&nid| matches_key(nid))
-                        .or_else(|| np.read(cx).block.map(|b| b.head).filter(|&nid| matches_key(nid)))
+                        .or_else(|| np.read(cx).model.block.map(|b| b.head).filter(|&nid| matches_key(nid)))
                         .or_else(|| np.read(cx).edit.as_ref().map(|e| e.target.node()).filter(|&nid| matches_key(nid)))
-                        .or_else(|| np.read(cx).rows.iter().map(|r| r.id).find(|&nid| matches_key(nid)))
+                        .or_else(|| np.read(cx).model.rows.iter().map(|r| r.id).find(|&nid| matches_key(nid)))
                         .map(|nid| tree.source(nid))
                 };
                 self.pending_ops.push(PendingWindowOp::ShowImagePreview { key: key.clone(), node });

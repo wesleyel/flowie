@@ -208,7 +208,8 @@ impl QuickCapturePanel {
                 s.editing_node().filter(|&id| id != ROOT && s.ws.tree.contains(id)).unwrap_or(first_id)
             };
             capture_page.update(cx, |p, cx| {
-                let edit_id = if p.rows.iter().any(|r| r.id == target_id) { Some(target_id) } else { p.rows.first().map(|r| r.id) };
+                let edit_id =
+                    if p.model.rows.iter().any(|r| r.id == target_id) { Some(target_id) } else { p.model.rows.first().map(|r| r.id) };
                 if let Some(id) = edit_id {
                     let len = scratch_session.read(cx).ws.tree.content(id).text.len();
                     p.begin_edit(Target::Text(id), len, false, cx);
@@ -332,10 +333,10 @@ impl QuickCapturePanel {
         }
         let first = ensure_root_bullet(&self.scratch_session, cx);
         self.capture_page.update(cx, |p, cx| {
-            if p.rows.is_empty() {
+            if p.model.rows.is_empty() {
                 p.refresh_reset(cx);
             }
-            let target_id = p.rows.first().map_or(first, |r| r.id);
+            let target_id = p.model.rows.first().map_or(first, |r| r.id);
             let len = self.scratch_session.read(cx).ws.tree.content(target_id).text.len();
             p.begin_edit(Target::Text(target_id), len, false, cx);
         });
@@ -469,7 +470,7 @@ impl QuickCapturePanel {
                 cx.notify();
                 return;
             }
-            if page.block.is_some() {
+            if page.model.block.is_some() {
                 self.capture_page.update(cx, |p, cx| {
                     p.clear_block_to_edit(cx);
                     p.focus_in(window, cx);

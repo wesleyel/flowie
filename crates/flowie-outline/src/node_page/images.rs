@@ -32,10 +32,10 @@ impl NodePage {
         (inner_w + 4., inner_h + 4.)
     }
     fn image_slot(&self, cx: &App) -> (NodeId, usize, Option<NodeId>) {
-        let editing = self.editing_node().filter(|id| *id != self.zoom && !id.is_virtual());
+        let editing = self.editing_node().filter(|id| *id != self.model.zoom && !id.is_virtual());
         let last_selected = self.block_ids().last().copied();
         let s = self.session.read(cx);
-        image_slot_for(&s.ws.tree, editing, last_selected, self.zoom)
+        image_slot_for(&s.ws.tree, editing, last_selected, self.model.zoom)
     }
 
     pub fn insert_images(
@@ -77,7 +77,7 @@ impl NodePage {
                 Some(Caret { node, offset, .. }) if was_editing_text && node == last => offset.min(len),
                 _ => len,
             };
-            self.block = None;
+            self.model.block = None;
             self.close_inline();
             self.set_edit_only(Some(Edit::new(Target::Text(last), offset)), cx);
             self.commit_structure(before, false, cx);

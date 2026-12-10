@@ -26,7 +26,7 @@ impl NodePage {
     /// Kind of the outline row being edited. Page titles and notes have their own editing rules.
     pub(super) fn edit_body_kind(&self, cx: &App) -> Option<BlockKind> {
         let Target::Text(id) = self.edit_target()? else { return None };
-        if id == self.zoom {
+        if id == self.model.zoom {
             return None;
         }
         let tree = &self.session.read(cx).ws.tree;
@@ -98,7 +98,7 @@ impl NodePage {
     /// one line, since it names the page in the path and the window title.
     pub fn line_break(&mut self, cx: &mut Context<Self>) {
         let Some((target, sel)) = self.edit.as_ref().map(|e| (e.target, e.sel.clone())) else { return };
-        if target == Target::Text(self.zoom) {
+        if target == Target::Text(self.model.zoom) {
             return;
         }
         self.replace_edit_text_with(sel, "\n", false, true, cx);
@@ -243,7 +243,7 @@ impl NodePage {
         let id = match target {
             Target::Text(id) | Target::Note(id) => Some(id),
         };
-        self.block = None;
+        self.model.block = None;
         self.close_inline();
         self.capsule_menu = None;
         self.alias_editor = None;
@@ -429,7 +429,7 @@ impl NodePage {
 
     pub fn toggle_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.edit.as_ref().map(|e| (e.target, e.caret())) {
-            Some((Target::Text(id), caret)) if id != self.zoom || self.zoom != ROOT => {
+            Some((Target::Text(id), caret)) if id != self.model.zoom || self.model.zoom != ROOT => {
                 let before = self.caret();
                 let split = self.session.update(cx, |s, _| {
                     let ok = flowie_doc::keys::split_to_note(&mut s.ws.tree, id, caret);
@@ -456,7 +456,7 @@ impl NodePage {
     }
 
     pub fn backspace(&mut self, cx: &mut Context<Self>) {
-        if self.block.is_some() {
+        if self.model.block.is_some() {
             self.delete_node(cx);
             return;
         }
@@ -486,7 +486,7 @@ impl NodePage {
             Some(Target::Text(id)) => {
                 let before = self.caret();
                 let prev = self.neighbor(id, -1);
-                let zoom = self.zoom;
+                let zoom = self.model.zoom;
                 let merged = self.session.update(cx, |s, _| flowie_doc::keys::backspace_at_start(&mut s.ws.tree, id, prev, zoom));
                 if let Some(caret) = merged {
                     self.set_edit_only(Some(Edit::new(Target::Text(caret.node), caret.offset)), cx);
@@ -508,7 +508,7 @@ impl NodePage {
     }
 
     pub fn delete(&mut self, cx: &mut Context<Self>) {
-        if self.block.is_some() {
+        if self.model.block.is_some() {
             self.delete_node(cx);
             return;
         }
@@ -746,7 +746,7 @@ impl NodePage {
             self.move_caret(to, select, cx);
             return;
         }
-        if self.block.is_some() {
+        if self.model.block.is_some() {
             self.select_block_edge(forward, select, cx);
             return;
         }
@@ -841,7 +841,7 @@ impl NodePage {
             self.set_query(String::new(), cx);
             window.focus(&self.focus, cx);
             if !self.reading_mode {
-                if let Some(first) = self.rows.first().map(|r| r.id) {
+                if let Some(first) = self.model.rows.first().map(|r| r.id) {
                     self.set_edit_only(Some(Edit::new(Target::Text(first), 0)), cx);
                 }
             }
@@ -855,15 +855,15 @@ impl NodePage {
                 self.begin_edit(Target::Text(id), len, true, cx);
             }
             Some(Target::Text(id)) => {
-                if id != self.zoom {
+                if id != self.model.zoom {
                     self.seal_history(cx);
                     self.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
-                } else if !self.query.is_empty() {
+                } else if !self.model.query.is_empty() {
                     self.set_query(String::new(), cx);
                 }
             }
             None => {
-                if self.block.take().is_none() && !self.query.is_empty() {
+                if self.model.block.take().is_none() && !self.model.query.is_empty() {
                     self.set_query(String::new(), cx);
                 }
             }

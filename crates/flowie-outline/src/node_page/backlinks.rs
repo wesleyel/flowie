@@ -123,7 +123,7 @@ impl NodePage {
     pub(super) fn invalidate_footer_height(&mut self) {
         self.heights.edges.1 = None;
         self.heights.bounds_stale = true;
-        let footer_ix = self.display.len() + HEAD;
+        let footer_ix = self.model.display.len() + HEAD;
         if footer_ix < self.list.item_count() {
             self.list.remeasure_items(footer_ix..footer_ix + 1);
         }
@@ -150,7 +150,7 @@ impl NodePage {
         let mut font = window.text_style().font();
         font.family = theme.fonts.content.into();
         let color = if completed { theme.colors.muted } else { theme.colors.text };
-        let terms = self.highlight_terms.clone();
+        let terms = self.model.highlight_terms.clone();
         let style = rich::Style { theme: &theme, font: font.clone(), color, completed, highlights: &terms, code, overdue_before: None };
         let (mut pieces, _) = rich::build_display(raw, &style);
 

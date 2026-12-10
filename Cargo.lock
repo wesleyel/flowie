@@ -1804,16 +1804,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
+name = "flowie-agent"
+version = "1.2.2"
+dependencies = [
+ "flowie-ui",
+ "futures",
+ "gpui-pre",
+ "interprocess",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "flowie-app"
 version = "1.2.2"
 dependencies = [
  "anyhow",
  "chrono",
+ "flowie-agent",
  "flowie-bench-support",
  "flowie-cloudkit",
+ "flowie-commands",
  "flowie-core",
  "flowie-doc",
  "flowie-editor",
+ "flowie-outline",
  "flowie-services",
  "flowie-sync",
  "flowie-ui",
@@ -1847,6 +1863,20 @@ name = "flowie-cloudkit"
 version = "1.2.2"
 dependencies = [
  "flowie-doc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "flowie-commands"
+version = "1.2.2"
+dependencies = [
+ "flowie-agent",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-services",
+ "flowie-ui",
+ "gpui-pre",
  "serde",
  "serde_json",
 ]
@@ -1909,6 +1939,32 @@ dependencies = [
  "serde_json",
  "tempfile",
  "uniffi",
+]
+
+[[package]]
+name = "flowie-lint"
+version = "1.2.2"
+dependencies = [
+ "flowie-commands",
+ "flowie-core",
+ "flowie-ui",
+]
+
+[[package]]
+name = "flowie-outline"
+version = "1.2.2"
+dependencies = [
+ "flowie-commands",
+ "flowie-core",
+ "flowie-doc",
+ "flowie-editor",
+ "flowie-services",
+ "flowie-ui",
+ "gpui-pre",
+ "mathglyph",
+ "scrollmap",
+ "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

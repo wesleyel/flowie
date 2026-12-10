@@ -11,7 +11,7 @@ Releases follow [Semantic Versioning](https://semver.org/) (`X.Y.Z`, with `-rc.N
 | SQLite database | `FORMAT = 6`, `MIN_READER = 6`, `BASELINE = 5` | `crates/flowie-core/src/store/mod.rs`, `formats/v*.sql` | Upgraded in place with a backup; an older build opens a newer database only if `min_reader <= FORMAT`. |
 | `.flowie` package | `VERSION = 1` | `crates/flowie-core/src/package/mod.rs` | Newer major versions are refused; unknown optional fields are ignored. |
 | Sync protocol | `VERSION = 1`, `/v1/…` | `crates/flowie-sync/src/wire.rs`, `crates/flowie-server/src/lib.rs` | Unknown fields and kinds are kept; breaking changes bump the version or add `/v2/`. |
-| MCP | protocol `2025-06-18` | `crates/flowie-app/src/agent/mcp.rs` | Additive in minor releases; tools are marked **Deprecated** before removal. |
+| MCP | protocol `2025-06-18` | `crates/flowie-agent/src/mcp.rs` | Additive in minor releases; tools are marked **Deprecated** before removal. |
 
 ## Release rules
 

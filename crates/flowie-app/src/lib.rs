@@ -3,23 +3,20 @@ pub mod debug_api;
 
 // The lower layers live in `flowie-ui` and `flowie-services`; re-exported so `crate::ui::…` paths keep working.
 pub use flowie_services as services;
-pub(crate) use flowie_ui::image;
 pub use flowie_ui::{command_schema, components, config, i18n, platform, text, ui};
 
-mod agent;
-pub mod commands;
-#[cfg(test)]
-mod i18n_check;
-#[cfg(test)]
-mod layering;
+// Layer 4 lives in `flowie-commands` (commands, keymap, tutorial) and `flowie-agent` (IPC and MCP);
+// re-exported so `crate::commands::…`, `crate::tutorial::…` and `crate::agent::…` paths keep working.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use flowie_agent as agent;
+pub use flowie_commands as commands;
+pub use flowie_commands::tutorial;
+
 pub mod overlays;
 pub mod pages;
-mod search_work;
+pub(crate) use flowie_outline::search_work;
 pub mod share;
 pub mod shell;
-#[cfg(test)]
-mod store_keys;
-pub mod tutorial;
 
 use std::borrow::Cow;
 

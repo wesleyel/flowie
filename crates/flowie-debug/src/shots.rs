@@ -1,4 +1,4 @@
-//! Debug & screenshot IPC handlers (`debug-api` feature, used by `$FLOWIE_PRIVATE_DIR/scripts/macos.py` and `flowie shot`).
+//! Debug & screenshot IPC handlers (`flowie-debug` binary, used by `$FLOWIE_PRIVATE_DIR/scripts/macos.py` and `flowie-debug shot`).
 
 use std::path::PathBuf;
 
@@ -6,10 +6,10 @@ use flowie_core::{markup, BlockKind, Caret, NodeId, ROOT};
 use gpui::{point, px, Context, SharedString};
 use serde_json::{json, Value};
 
-use flowie_outline::node_page::popover::PopoverKind;
-use flowie_outline::node_page::{BlockSel, Target, HEAD};
-use flowie_page::PageRoute;
-use flowie_shell::shell::app_shell::AppShell;
+use flowie_app::outline::node_page::popover::PopoverKind;
+use flowie_app::outline::node_page::{BlockSel, Target, HEAD};
+use flowie_app::page::PageRoute;
+use flowie_app::shell::app_shell::AppShell;
 use flowie_ui::command_schema::{BindingTarget, CommandId, SettingsTabId};
 use flowie_ui::config::{ContentWidth, LineSpacing, ThemeMode};
 use flowie_ui::text::rich;
@@ -471,7 +471,7 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
             let collapsed = p.get("collapsed").and_then(Value::as_bool).unwrap_or(true);
             shell.page_host.update(cx, |ph, cx| {
                 ph.node_page.update(cx, |np, cx| {
-                    np.set_edit_only(Some(flowie_outline::node_page::Edit::new(Target::Text(id), 0)), cx);
+                    np.set_edit_only(Some(flowie_app::outline::node_page::Edit::new(Target::Text(id), 0)), cx);
                     np.set_fold(collapsed, cx);
                 });
             });

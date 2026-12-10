@@ -17,15 +17,15 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use flowie_actions::keymap::KeymapEngine;
-use flowie_agent::{self as agent};
-use flowie_commands::{builtin::register_builtins, install_commands, CommandDispatcher, CommandRegistry};
-use flowie_page::PageRoute;
-use flowie_services::file_service::FileService;
-use flowie_shell::debug_hooks::HeadlessStart;
-use flowie_shell::shell::agent_tools::image_read;
-use flowie_shell::shell::app_shell::AppShell;
-use flowie_shell::Assets;
+use flowie_app::actions::keymap::KeymapEngine;
+use flowie_app::agent::{self as agent};
+use flowie_app::commands::{builtin::register_builtins, install_commands, CommandDispatcher, CommandRegistry};
+use flowie_app::debug_hooks::HeadlessStart;
+use flowie_app::page::PageRoute;
+use flowie_app::services::file_service::FileService;
+use flowie_app::shell::agent_tools::image_read;
+use flowie_app::shell::app_shell::AppShell;
+use flowie_app::Assets;
 use flowie_ui::command_schema::{BindingTarget, SettingsTabId};
 use flowie_ui::config::{AppConfig, ThemeMode};
 use flowie_ui::platform;
@@ -818,11 +818,11 @@ pub fn cmd_shot(args: &[String], db_path: &Path) -> Result<(), String> {
 
     if req.live == Some(true) {
         use interprocess::local_socket::prelude::*;
-        let name = flowie_agent::ipc::socket_name(db_path)?;
+        let name = flowie_app::agent::ipc::socket_name(db_path)?;
         let stream =
             LocalSocketStream::connect(name).map_err(|e| format!("live Flowie window not found on `{}`: {e}", db_path.display()))?;
         let payload = serde_json::to_value(&req).map_err(|e| e.to_string())?;
-        let text = flowie_agent::ipc::call(&stream, "flowie_debug_shot", payload)?;
+        let text = flowie_app::agent::ipc::call(&stream, "flowie_debug_shot", payload)?;
         println!("{text}");
         return Ok(());
     }

@@ -6,24 +6,23 @@ repository.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# The headless & live GPUI screenshot, keystroke & frame-telemetry debug API (`flowie shot`,
-# `flowie bench-ui`, `--headless`, `shot.*` IPC and the `flowie_debug_*` MCP tools). It plugs
-# into flowie-shell through `flowie_shell::debug_hooks`; only flowie-app's `debug-api`
-# feature links it, so release builds skip GPUI's `test-support` dependency tree.
+# Standalone debug & screenshot binary (`flowie-debug`) and library (`flowie shot`,
+# `flowie bench-ui`, `--headless`, `shot.*` IPC and `flowie_debug_*` MCP tools). Plugs into
+# `flowie-app` through `flowie_app::debug_hooks`, keeping `gpui/test-support` and `image` out
+# of the shipped `flowie` binary.
 [lib]
 doctest = false
+
+[[bin]]
+name = "flowie-debug"
+path = "src/main.rs"
+test = false
 
 [dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
-flowie-shell = { path = "../flowie-shell" }
+flowie-app = { path = "../flowie-app" }
 flowie-ui = { path = "../flowie-ui" }
-flowie-services = { path = "../flowie-services" }
-flowie-actions = { path = "../flowie-actions" }
-flowie-page = { path = "../flowie-page" }
-flowie-commands = { path = "../flowie-commands" }
-flowie-outline = { path = "../flowie-outline" }
-flowie-agent = { path = "../flowie-agent" }
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
 flowie-doc = { path = "../flowie-doc", default-features = false, features = ["native"] }
 mathglyph = { workspace = true, features = ["gpui"] }

@@ -1,11 +1,11 @@
-//! Headless & live GPUI screenshot, keystroke & frame-telemetry debug API: `flowie shot`,
-//! `flowie bench-ui`, `flowie --headless`, `shot.*` IPC and the `flowie_debug_*` MCP tools.
-//! The binary calls [`install`] at startup when built with flowie-app's `debug-api` feature.
+//! Headless & live GPUI screenshot, keystroke & frame-telemetry debug API (`flowie shot`,
+//! `flowie bench-ui`, `flowie --headless`, `shot.*` IPC and the `flowie_debug_*` MCP tools).
+//! The `flowie-debug` binary calls [`install`] at startup.
 
 pub mod headless;
 pub mod shots;
 
-use flowie_shell::debug_hooks::{self, DebugHooks};
+use flowie_app::debug_hooks::{self, DebugHooks};
 use serde_json::{json, Value};
 
 fn debug_mcp_tools() -> Vec<Value> {
@@ -67,8 +67,8 @@ Options:
 
 /// Plugs the debug API into the shell and agent runtime.
 pub fn install() {
-    flowie_agent::ipc::enable_shot_socket();
-    flowie_agent::mcp::register_extra_tools(debug_mcp_tools);
+    flowie_app::agent::ipc::enable_shot_socket();
+    flowie_app::agent::mcp::register_extra_tools(debug_mcp_tools);
     debug_hooks::install(DebugHooks {
         cli_usage: CLI_USAGE_DEBUG,
         is_shot_session: headless::is_shot_session,

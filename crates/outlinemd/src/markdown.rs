@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use std::fmt::Display;
+
 use crate::{BlockKind, Document, Item, Mode, Tags};
 
 const COLOR_NAMES: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
@@ -12,7 +14,7 @@ const COLOR_NAMES: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "pur
 /// Notes are emitted as indented continuation lines without a list marker; multi-line item bodies
 /// use CommonMark hard line breaks (`\` or two trailing spaces), except inside fenced code blocks,
 /// multi-line blockquotes, and left-aligned fenced display math (`$$…$$`).
-pub fn to_markdown<Id>(items: &[Item<Id>]) -> String {
+pub fn to_markdown<Id: Display>(items: &[Item<Id>]) -> String {
     let mut out = String::new();
     for item in items {
         write_md(item, 0, &mut out);
@@ -297,7 +299,7 @@ fn fenced_math_line_spans(lines: &[&str]) -> Vec<Range<usize>> {
     spans
 }
 
-fn write_md<Id>(it: &Item<Id>, depth: usize, out: &mut String) {
+fn write_md<Id: Display>(it: &Item<Id>, depth: usize, out: &mut String) {
     let pad = "  ".repeat(depth);
     // A fence holds all the lines of one code node, including an empty final line.
     // A node with notes, children or a completion marker needs the list-item form below.
@@ -316,7 +318,10 @@ fn write_md<Id>(it: &Item<Id>, depth: usize, out: &mut String) {
         return;
     }
     out.push_str(&pad);
-    let mut suffix = tags_suffix(&it.tags, it.kind, it.text.is_empty());
+    // A mirror that arrived through OPML only lives in `mirror_of`; write it as a tag so the
+    // Markdown export (and a re-import) keeps it.
+    let mirror = it.tags.mirror.clone().or_else(|| it.mirror_of.as_ref().map(|id| id.to_string()));
+    let mut suffix = tags_suffix(&it.tags, mirror, it.kind, it.text.is_empty());
     // A body line ending in an odd number of backslashes uses a two-space hard break, which the
     // tag block would swallow; drop the tags rather than corrupt the body.
     if !suffix.is_empty() && it.text.split('\n').next().is_some_and(|first| trailing_backslashes(first) % 2 == 1) {
@@ -1467,7 +1472,7 @@ fn escape_text_tags(s: &str) -> Cow<'_, str> {
 }
 
 /// Render [`Tags`] back as the canonical trailing `[…]` block (with its two-space separator).
-fn tags_suffix(tags: &Tags, kind: BlockKind, body_empty: bool) -> String {
+fn tags_suffix(tags: &Tags, mirror: Option<String>, kind: BlockKind, body_empty: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(v) = &tags.label {
         parts.push(format!("id:{v}"));
@@ -1480,7 +1485,7 @@ fn tags_suffix(tags: &Tags, kind: BlockKind, body_empty: bool) -> String {
     if let Some(i) = tags.index {
         parts.push(format!("index:{i}"));
     }
-    if let Some(v) = &tags.mirror {
+    if let Some(v) = &mirror {
         parts.push(format!("mirror:{v}"));
     }
     // H1–H3, todo, quote, numbered and code already show in the body marker; only a paragraph
@@ -1729,6 +1734,15 @@ mod tests {
         let items: Vec<Item> = parse_text("- 标题  [kind:h2]\n");
         assert_eq!(items[0].kind, BlockKind::H2);
         assert_eq!(to_markdown(&items), "- ## 标题\n");
+    }
+
+    #[test]
+    fn a_mirror_from_opml_survives_the_markdown_export() {
+        let items = vec![Item::<String> { mirror_of: Some("0123456789abcdef0123456789abcdef".into()), ..Default::default() }];
+        let md = to_markdown(&items);
+        assert_eq!(md, "- [mirror:0123456789abcdef0123456789abcdef]\n");
+        let parsed: Vec<Item> = parse_text(&md);
+        assert_eq!(parsed[0].tags.mirror.as_deref(), Some("0123456789abcdef0123456789abcdef"));
     }
 
     #[test]

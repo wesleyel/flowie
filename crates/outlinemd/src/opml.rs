@@ -59,6 +59,9 @@ pub fn to_opml_with_namespace<Id: Display>(title: &str, items: &[Item<Id>], ns: 
             }
             if let Some(source) = &it.mirror_of {
                 out.push_str(&format!(" {p}:mirrorOf=\"{source}\""));
+            } else if let Some(source) = &it.tags.mirror {
+                // A mirror that arrived as Markdown `[mirror:…]` keeps its target here too.
+                out.push_str(&format!(" {p}:mirrorOf=\"{source}\""));
             }
             if !it.note.is_empty() {
                 out.push_str(&format!(" {p}:note=\"{}\"", xml_escape(&it.note)));
@@ -248,6 +251,32 @@ pub fn parse_opml_with_namespace<Id>(xml: &str, ns: Option<&OpmlNamespace<'_, Id
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_markdown_mirror_keeps_its_target_in_opml() {
+        let items: Vec<Item<String>> = crate::parse_text("- 镜像某条  [mirror:abc123]\n");
+        let xml = to_opml_with_namespace(
+            "Outline",
+            &items,
+            Some(&OpmlNamespace {
+                prefix: "flowie",
+                uri: "https://example.invalid/ns",
+                legacy_kind_attr: None,
+                parse_id: |s| Some(s.to_string()),
+            }),
+        );
+        assert!(xml.contains("flowie:mirrorOf=\"abc123\""), "{xml}");
+        let parsed: Vec<Item<String>> = parse_opml_with_namespace(
+            &xml,
+            Some(&OpmlNamespace {
+                prefix: "flowie",
+                uri: "https://example.invalid/ns",
+                legacy_kind_attr: None,
+                parse_id: |s| Some(s.to_string()),
+            }),
+        );
+        assert_eq!(parsed[0].mirror_of.as_deref(), Some("abc123"));
+    }
 
     #[test]
     fn standard_opml_and_workflowy_html_round_trip() {

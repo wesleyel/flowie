@@ -295,9 +295,12 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
             Ok("scrolled".into())
         }
         "sidebar_scroll" => {
+            if !shell.config.read(cx).config().sidebar_open {
+                return Err("the sidebar is closed".into());
+            }
             let ratio = f(p, "ratio")?.clamp(0.0, 1.0);
             shell.page_host.update(cx, |ph, cx| {
-                let handle = ph.sidebar.scroll.0.borrow().base_handle.clone();
+                let handle = ph.sidebar.scroll_handle().0.borrow().base_handle.clone();
                 let max_y = f32::from(handle.max_offset().y).max(0.0);
                 handle.set_offset(point(handle.offset().x, px(-(max_y * ratio))));
                 cx.notify();
@@ -309,17 +312,25 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
             let req_page = p.get("page").and_then(Value::as_u64).map(|n| n as usize);
             let expr = {
                 let sess = shell.session.read(cx);
+                // Code blocks never render query results, so pages set for them would be invisible.
+                if sess.ws.tree.kind(id) == BlockKind::Code {
+                    return Err("code blocks do not show inline queries".into());
+                }
                 let src = sess.ws.tree.node(sess.ws.tree.source(id));
                 markup::parse_inline_query(&src.text).ok_or("bullet is not an inline query")?.to_string()
             };
+            let eval = |shell: &AppShell, cx: &gpui::App| shell.page_host.read(cx).node_page.read(cx).eval_inline_query_page(id, &expr, cx);
+            let mut view = eval(shell, cx);
             if let Some(page) = req_page {
+                // Store only a page that exists, like the footer's own buttons do.
+                let page = page.min(view.page_count - 1);
                 shell.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, cx| {
                         np.set_inline_query_page(id, page, cx);
                     });
                 });
+                view = eval(shell, cx);
             }
-            let view = shell.page_host.read(cx).node_page.read(cx).eval_inline_query_page(id, &expr, cx);
             Ok(json!({ "page": view.page, "page_count": view.page_count, "total": view.all.len() }).to_string())
         }
         "caret" => {

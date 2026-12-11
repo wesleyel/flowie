@@ -136,7 +136,7 @@ struct ResizeDrag {
 pub struct OutlineSidebar {
     expanded: HashSet<NodeId>,
     expanded_gen: u64,
-    pub scroll: UniformListScrollHandle,
+    scroll: UniformListScrollHandle,
     resize_drag: Option<ResizeDrag>,
     last_revealed_zoom: NodeId,
     cache: Option<SidebarCache>,
@@ -158,6 +158,11 @@ impl OutlineSidebar {
             last_revealed_zoom: ROOT,
             cache: None,
         }
+    }
+
+    /// The sidebar list's scroll handle, e.g. for debug tooling that scrolls it.
+    pub fn scroll_handle(&self) -> &UniformListScrollHandle {
+        &self.scroll
     }
 
     pub fn is_expanded(&self, id: NodeId) -> bool {

@@ -1464,4 +1464,38 @@ mod tests {
         let err = scroll(&mut hcx, json!({ "px": "top" })).unwrap_err();
         assert!(err.contains("`px` must be a number"), "{err}");
     }
+
+    #[test]
+    fn headless_shot_inline_query_rejects_code_blocks() {
+        let mut tree = Tree::new();
+        let code = tree.create_at(ROOT, 0, "{{query \"#paged\"}}");
+        tree.set_kind(code, BlockKind::Code);
+        tree.create_at(ROOT, 1, "Item #paged");
+
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 800.0, 600.0, 1.0, false);
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let err = hcx
+            .update(|cx| {
+                state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "inline_query", &json!({ "id": code.to_string() }), cx))
+            })
+            .unwrap_err();
+        assert!(err.contains("code blocks"), "{err}");
+    }
+
+    #[test]
+    fn headless_shot_sidebar_scroll_needs_an_open_sidebar() {
+        let mut tree = Tree::new();
+        tree.create_at(ROOT, 0, "Only root");
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = false;
+
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), cfg, 800.0, 600.0, 1.0, false);
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let err = hcx
+            .update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "sidebar_scroll", &json!({ "ratio": 0.5 }), cx)))
+            .unwrap_err();
+        assert!(err.contains("sidebar is closed"), "{err}");
+    }
 }

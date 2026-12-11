@@ -243,7 +243,10 @@ impl NodePage {
             self.model.search_sticky_nodes.remove(&src);
         }
         self.anims.start(id, Channel::Complete, anim::FLAG);
-        self.commit_structure(None, false, cx);
+        // A click on a checkbox leaves the caret where it is: pass it as `before` so the commit
+        // doesn't treat it as moved and scroll back to it.
+        let caret = self.caret();
+        self.commit_structure(caret, false, cx);
     }
 
     pub fn toggle_complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {

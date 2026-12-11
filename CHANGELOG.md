@@ -21,6 +21,8 @@ Homebrew cask follows the newest version, including candidates.
   - **macOS auto-update**: In-app updates on Mac now pick the package matching your chip architecture and install directly from the `.dmg` disk image.
 - **Browser**
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
+- **Editor**
+  - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
 
 ## [1.2.3] - 2026-12-10
 

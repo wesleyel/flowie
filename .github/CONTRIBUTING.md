@@ -32,5 +32,5 @@ GPL, so the project needs one extra permission from contributors:
 > distribute it, as part of Flowie, through the Mac App Store and other app stores
 > under their terms.
 
-Add a `Signed-off-by:` line to your commits (`git commit -s`) to confirm that you wrote
-the change, or have the right to submit it, and agree to the above.
+Tick the licensing box in the pull request template to confirm that you wrote the change,
+or have the right to submit it, and agree to the above.

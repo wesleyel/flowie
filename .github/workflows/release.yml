@@ -70,6 +70,8 @@ jobs:
     name: Package (macOS ${{ matrix.arch }})
     needs: prepare
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
+    # Signing and notarization secrets live in this environment; each run waits for the maintainer's approval.
+    environment: release
     strategy:
       fail-fast: false
       matrix:
@@ -251,6 +253,8 @@ jobs:
     name: Update Homebrew for the newest release
     needs: [prepare, publish]
     runs-on: ubuntu-latest
+    # The tap token lives in this environment, which only release tags can use.
+    environment: homebrew
     concurrency:
       group: flowie-homebrew
       cancel-in-progress: false

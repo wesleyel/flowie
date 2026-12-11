@@ -381,6 +381,39 @@ impl NodePage {
         self.heights.note_scroll();
     }
 
+    /// Jump to an absolute pixel offset, the way a scrollbar drag does: wheel momentum, follow
+    /// state and any restored position are dropped first, so a later frame cannot pull the list
+    /// back or keep the title from settling.
+    pub fn scroll_to_px(&mut self, top_px: f64, drag: Option<bool>, cx: &mut Context<Self>) {
+        self.jump_scroll(|max| top_px.clamp(0.0, max), drag, cx);
+    }
+
+    /// Jump to `ratio` of the page's scrollable range: see [`NodePage::scroll_to_px`].
+    pub fn scroll_to_ratio(&mut self, ratio: f64, drag: Option<bool>, cx: &mut Context<Self>) {
+        let ratio = ratio.clamp(0.0, 1.0);
+        self.jump_scroll(|max| max * ratio, drag, cx);
+    }
+
+    fn jump_scroll(&mut self, target: impl FnOnce(f64) -> f64, drag: Option<bool>, cx: &mut Context<Self>) {
+        self.wheel.stop();
+        self.follow_edit = 0;
+        self.on_user_scroll();
+        let model = self.heights.scroll_model(&self.list, self.title_settle_suppressed.clone());
+        let target = target(model.max());
+        // A drag freezes the height map for its duration only; it is released in this same call so
+        // height refinement never stays paused after a one-shot jump.
+        let frozen = drag == Some(true);
+        if frozen {
+            model.drag(true);
+        }
+        model.set_top(target);
+        if frozen {
+            model.drag(false);
+        }
+        self.sync_scroll_top_row();
+        cx.notify();
+    }
+
     /// Scroll the list so the caret's visual line sits at 45% of the viewport height.
     pub(super) fn align_caret_typewriter(&mut self, caret_center_y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.list.viewport_bounds();

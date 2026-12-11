@@ -23,6 +23,14 @@ fn f(p: &Value, k: &str) -> Result<f32, String> {
     p.get(k).and_then(Value::as_f64).map(|v| v as f32).ok_or_else(|| format!("missing `{k}`"))
 }
 
+/// A parameter that may be absent, but must be a number when present.
+fn opt_f64(p: &Value, k: &str) -> Result<Option<f64>, String> {
+    match p.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| format!("`{k}` must be a number")),
+    }
+}
+
 fn resolve_trashed_id(trashed: &[NodeId], raw: &str) -> Result<NodeId, String> {
     let trimmed = raw.trim().trim_start_matches("id:");
     if let Ok(full) = trimmed.parse::<NodeId>() {
@@ -258,24 +266,14 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
         }
         "scroll" => {
             if p.get("px").is_some() || p.get("ratio").is_some() {
-                let top_px = p.get("px").and_then(Value::as_f64);
-                let ratio = p.get("ratio").and_then(Value::as_f64);
+                let top_px = opt_f64(p, "px")?;
+                let ratio = opt_f64(p, "ratio")?;
                 let drag = p.get("drag").and_then(Value::as_bool);
                 shell.page_host.update(cx, |ph, cx| {
-                    ph.node_page.update(cx, |np, cx| {
-                        np.wheel.stop();
-                        np.follow_edit = 0;
-                        let model = np.heights.scroll_model(&np.list, std::rc::Rc::new(std::cell::Cell::new(false)));
-                        if let Some(d) = drag {
-                            model.drag(d);
-                        }
-                        let target = match (top_px, ratio) {
-                            (Some(px_val), _) => px_val.clamp(0.0, model.max()),
-                            (_, Some(r)) => model.max() * r.clamp(0.0, 1.0),
-                            _ => 0.0,
-                        };
-                        model.set_top(target);
-                        cx.notify();
+                    ph.node_page.update(cx, |np, cx| match (top_px, ratio) {
+                        (Some(top), _) => np.scroll_to_px(top, drag, cx),
+                        (_, Some(r)) => np.scroll_to_ratio(r, drag, cx),
+                        _ => np.scroll_to_px(0.0, drag, cx),
                     });
                 });
                 return Ok("scrolled".into());

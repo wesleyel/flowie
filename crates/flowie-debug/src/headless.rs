@@ -1430,4 +1430,38 @@ mod tests {
         assert_eq!(q_clamped["page_count"], 3);
         assert_eq!(q_clamped["total"], 45);
     }
+
+    #[test]
+    fn headless_shot_offset_scroll_matches_user_scroll() {
+        let mut tree = Tree::new();
+        for i in 0..80 {
+            tree.create_at(ROOT, i, &format!("Scrollable bullet row {i} with enough content to measure"));
+        }
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 700.0, 400.0, 1.0, false);
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let scroll = |hcx: &mut HeadlessAppContext, params: Value| -> Result<String, String> {
+            hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "scroll", &params, cx)))
+        };
+        let top = |hcx: &mut HeadlessAppContext| {
+            hcx.update(|cx| state.shell.read(cx).page_host.read(cx).node_page.read(cx).list.logical_scroll_top())
+        };
+
+        assert_eq!(scroll(&mut hcx, json!({ "ratio": 1.0 })).unwrap(), "scrolled");
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert!(top(&mut hcx).item_ix > 0, "a ratio scroll should reach the bottom");
+
+        // A pixel jump with `drag` must release the height map in the same call: otherwise the
+        // smooth wheel below could not move the list at all.
+        assert_eq!(scroll(&mut hcx, json!({ "px": 0.0, "drag": true })).unwrap(), "scrolled");
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert_eq!(top(&mut hcx).item_ix, 0, "px scroll should land back at the top");
+
+        hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "wheel", &json!({ "dy": 600.0 }), cx))).unwrap();
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert!(top(&mut hcx).item_ix > 0, "a drag jump must not leave the height map frozen");
+
+        let err = scroll(&mut hcx, json!({ "px": "top" })).unwrap_err();
+        assert!(err.contains("`px` must be a number"), "{err}");
+    }
 }

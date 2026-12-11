@@ -186,3 +186,103 @@ mode: insert
 --- in
 - 第一行\
   第二行
+
+=== tag block: a fenced code block keeps brackets verbatim
+mode: insert
+--- in
+```
+- text  [star]
+```
+--- out
+```
+- text  [star]
+```
+
+=== tag block: mid-text brackets stay text
+mode: insert
+--- in
+- 见 [star] 与 [id:x] 在句子中间
+
+=== tag block: empty or malformed values stay literal
+mode: insert
+--- in
+- 见 [at:]
+- 见 [mirror:]
+- 见 [kind:nope]
+- 见 [index:x]
+
+=== math: a display block with a note under it
+mode: insert
+--- in
+- $$
+  x = 1
+  $$
+  备注一
+
+=== image: caption and a path with subfolders
+mode: insert
+--- in
+- 细杆与质点  [image:真题/数二-1991-10-1.png]
+--- out
+- ![细杆与质点](真题/数二-1991-10-1.png)
+
+=== patch: find and replace inside the note
+mode: patch
+--- in
+---
+mode: patch
+---
+- [at:3f9a1c]
+  - field: note
+  - find: 旧
+  - replace: 新
+--- out
+- [at:3f9a1c]
+  - field: note
+  - find: 旧
+  - replace: 新
+
+=== patch: move with parent and index
+mode: patch
+--- in
+---
+mode: patch
+---
+- [at:3f9a1c, parent:778899, index:0]
+--- out
+- [at:3f9a1c, parent:778899, index:0]
+
+=== patch: delete wins over the body
+mode: patch
+--- in
+---
+mode: patch
+---
+- [at:3f9a1c, delete] 这段正文会被忽略
+--- out
+- 这段正文会被忽略  [at:3f9a1c, delete]
+
+=== patch: unmirror and unstar
+mode: patch
+--- in
+---
+mode: patch
+---
+- [at:3f9a1c, unstar, unmirror]
+--- out
+- [at:3f9a1c, unstar, unmirror]
+
+=== front matter: mode must be the first key block
+mode: insert
+--- in
+- 普通
+---
+mode: patch
+---
+- 这也只是正文
+--- out
+- 普通
+  ---
+  mode: patch
+  ---
+- 这也只是正文

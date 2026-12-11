@@ -363,10 +363,22 @@ x 引入 cargo-xtask 统一工程检查与跨平台发布脚本 +release @now @a
   x Phase 3: 迁移独立 crate 发布工具与 Web/Wasm 工具链到 xtask @now @added(2026-12-10) @done(2026-12-10) @id(200)
   x 将 xtask 公共模块收口至 lib.rs、移除被替代的 sh 脚本并补充 xtask/README.md @now @added(2026-12-10) @done(2026-12-10) @id(201)
 x 整理仓库根目录：迁移 CONTRIBUTING/SECURITY 至 .github、Docker 配置至 docker/ 并移除 justfile +release @now @added(2026-12-10) @done(2026-12-10) @id(202)
-- MCP 显式暴露图片文件夹是否已设置及具体路径 +agent @later @added(2026-12-11) @id(203)
+x MCP 显式暴露图片文件夹是否已设置及具体路径 +agent @later @added(2026-12-11) @done(2026-12-11) @id(203)
+  2026-12-11 现在 current 返回 "Images: …" 一行：已设置时给出文件夹路径，未设置时说明需要用户在 设置 → Agent 选择。
   2026-12-11 Why: Agent 无法从 MCP 工具中提前得知是否已配置图片文件夹及其路径（沙盒容器目录受系统权限保护也无法读取 settings.json），导致插图前只能猜测或反复询问用户。可在 MCP instructions、工具描述或只读状态中显式返回是否已设置及当前路径。
-- MCP batch 操作支持传入 attach_image +agent @later @added(2026-12-11) @id(204)
+x MCP batch 操作支持传入 attach_image +agent @later @added(2026-12-11) @done(2026-12-11) @id(204)
+  2026-12-11 现在 create/patch 文档可直接写 [image:相对路径] 或 ![说明](相对路径)，批量插图、换图、删除可以合进同一 batch 与同一次撤销，不再需要逐条 attach_image。
   2026-12-11 Why: 当前 batch 仅支持 create/journal/update/complete/move/delete，批量插图替换笔记时无法把 attach_image 与 delete 合并进同一事务，只能逐条插图产生大量零散撤销步；支持在 batch 中传入 attach_image（并支持 $key 引用）即可原子提交、一次撤销。
 x 修复在内联查询结果里勾选待办后，页面跳回被编辑条目原位置的问题 +nav @later @added(2026-12-11) @done(2026-12-11) @id(205)
   2026-12-11 在节点下方的内联查询结果中点击某条待办的复选框，页面会意外滚动到这条待办在大纲里的原始位置；勾选应留在原地，视图不动。
 x 修复含行内公式的行从右向左拖选时选不中第一个中文字符 +editor @added(2026-12-11) @done(2026-12-11) @id(206)
+x Outline MD v1：Markdown 标签块与 patch 文档 +agent @added(2026-12-11) @done(2026-12-11) @id(207)
+  2026-12-11 Why: MCP 之前只能整棵子树插入，镜像/星标/折叠/图片都没有表达方式，批量分散修改只能逐条调用。定下 Outline MD v1：行尾 […] 标签块（id/at/after/mirror/star/collapsed/kind/image）、锚点插入、front matter 声明的 patch 文档；解析进 outlinemd，create/patch 复用 Markdown 通道。规格见 crates/outlinemd/SPEC.md，一致性用例在 spec_test/。
+  - 教程与站点文档改用 Outline MD 语法 +agent @later @added(2026-12-11) @id(208)
+    2026-12-11 Why: 教程仍用 flowie-doc 私有的 {{collapsed}}/{{mirror}}/{{image}} 方言，与新标准重复；应改成先翻译成 Outline MD 再走 insert_outline，顺手删掉一个解析器并让教程也能进 spec_test。
+  - OPML 与 Markdown 的身份/镜像表达统一 +agent @later @added(2026-12-11) @id(209)
+    2026-12-11 Why: OPML 用 flowie:id / flowie:mirrorOf，Markdown 用 […] 标签块，两条导出路径语义一致但代码各写一份。应让 to_opml 从同一套 Tags 生成，导入时也走同一套解析，避免两边规则漂移。
+  - spec_test 扩充：混合 math/笔记/图片与错误回退 +agent @later @added(2026-12-11) @id(210)
+    2026-12-11 Why: 一致性用例目前 19 条，覆盖标签块、锚点、patch、笔记与要点，但缺 32837 公式与笔记交织、图片路径含中文、以及不合规标签块按字面量保留的边界组合。
+x MCP current 报告图片文件夹状态 +agent @added(2026-12-11) @done(2026-12-11) @id(211)
+  2026-12-11 Why: Agent 无法从工具里得知是否已配置图片文件夹及路径，插图前只能猜或反复问用户。现在 current 会返回 'Images: …' 一行（已设置则给出路径，未设置则说明需要在 设置 → Agent 选择）。

@@ -267,6 +267,18 @@ pub struct OutlineInsert {
     pub applied: usize,
 }
 
+/// Resolve a tag reference: a label defined earlier in the same document, else the resolver.
+fn ref_or_label(
+    reference: &str,
+    labels: &[(String, NodeId)],
+    resolve: &mut dyn FnMut(&str) -> Result<NodeId, String>,
+) -> Result<NodeId, String> {
+    match labels.iter().rev().find(|(label, _)| label == reference) {
+        Some((_, id)) => Ok(*id),
+        None => resolve(reference),
+    }
+}
+
 fn preorder(item: &Item) -> Vec<&Item> {
     let mut out = vec![item];
     for child in &item.children {
@@ -289,6 +301,9 @@ impl Tree {
         resolve: &mut dyn FnMut(&str) -> Result<NodeId, String>,
     ) -> Result<OutlineInsert, String> {
         let mut out = OutlineInsert::default();
+        // Mirrors are applied after the whole document lands, so one may point at a label that
+        // only appears later (or deeper) in the same document.
+        let mut mirrors: Vec<(NodeId, String)> = Vec::new();
         let mut cursor = (self.source(parent), index);
         for item in items {
             let anchored = item.tags.at.is_some() || item.tags.after.is_some() || item.tags.parent.is_some();
@@ -299,7 +314,7 @@ impl Tree {
                         item.text
                     ));
                 }
-                let (p, i) = self.anchor_place(&item.tags, resolve)?;
+                let (p, i) = self.anchor_place(&item.tags, &out.labels, resolve)?;
                 let sub = self.insert_outline(p, i, &item.children, resolve)?;
                 out.applied += sub.applied;
                 out.anchored.extend(sub.roots.iter().copied());
@@ -308,8 +323,10 @@ impl Tree {
                 cursor = (p, i + sub.roots.len());
                 continue;
             }
-            let mut item = item.clone();
-            self.resolve_mirrors(&mut item, resolve)?;
+            if item.tags.mirror.is_some() && !item.children.is_empty() {
+                return Err("a mirror can't carry children; its source's children are shown".into());
+            }
+            let item = item.clone();
             let (p, i) = cursor;
             let ids = self.insert_items(p, i, std::slice::from_ref(&item));
             out.roots.extend(ids.iter().copied());
@@ -321,8 +338,17 @@ impl Tree {
                 if it.tags.star {
                     self.star_at(node, usize::MAX);
                 }
+                if let Some(reference) = &it.tags.mirror {
+                    mirrors.push((node, reference.clone()));
+                }
             }
             cursor = (p, i + ids.len());
+        }
+        for (node, reference) in mirrors {
+            let source = self.source(ref_or_label(&reference, &out.labels, resolve)?);
+            if source == ROOT || !self.set_mirror(node, source) {
+                return Err(format!("can't mirror {reference}: it is Home, inside this bullet, or this bullet has children"));
+            }
         }
         Ok(out)
     }
@@ -331,41 +357,24 @@ impl Tree {
     fn anchor_place(
         &mut self,
         tags: &outlinemd::Tags,
+        labels: &[(String, NodeId)],
         resolve: &mut dyn FnMut(&str) -> Result<NodeId, String>,
     ) -> Result<(NodeId, usize), String> {
         if let Some(after) = &tags.after {
-            let at = resolve(after)?;
+            let at = ref_or_label(after, labels, resolve)?;
             if at == ROOT {
                 return Err("can't place bullets after Home; use `at:` instead".into());
             }
             return Ok((self.parent(at), self.index_in_parent(at) + 1));
         }
         let anchor = match (&tags.at, &tags.parent) {
-            (Some(at), _) => resolve(at)?,
-            (None, Some(parent)) => resolve(parent)?,
+            (Some(at), _) => ref_or_label(at, labels, resolve)?,
+            (None, Some(parent)) => ref_or_label(parent, labels, resolve)?,
             (None, None) => return Err("missing `at:`, `after:` or `parent:`".into()),
         };
         let anchor = self.source(anchor);
         let len = self.children(anchor).len();
         Ok((anchor, tags.index.map_or(len, |i| i.min(len))))
-    }
-
-    /// Resolve `mirror:` tags in `item`'s subtree to concrete mirror targets.
-    fn resolve_mirrors(&mut self, item: &mut Item, resolve: &mut dyn FnMut(&str) -> Result<NodeId, String>) -> Result<(), String> {
-        if let Some(reference) = item.tags.mirror.take() {
-            if !item.children.is_empty() {
-                return Err("a mirror can't carry children; its source's children are shown".into());
-            }
-            let source = self.source(resolve(&reference)?);
-            if source == ROOT {
-                return Err("Home can't be mirrored".into());
-            }
-            item.mirror_of = Some(source);
-        }
-        for child in &mut item.children {
-            self.resolve_mirrors(child, resolve)?;
-        }
-        Ok(())
     }
 
     /// Apply an Outline MD patch list: each top-level item names its target with `at:` and changes
@@ -556,6 +565,16 @@ mod outline_md_tests {
         let a = tree.create_at(ROOT, 0, "A");
         let b = tree.create_at(ROOT, 1, "B");
         (tree, a, b)
+    }
+
+    #[test]
+    fn insert_outline_takes_mirror_targets_from_opml_items_too() {
+        let (mut tree, a, _) = two_bullets();
+        let pairs = vec![("a".to_string(), a)];
+        let mut resolve = resolver(&pairs);
+        let items = vec![Item { mirror_of: Some(a), tags: Default::default(), ..Item::default() }];
+        let out = tree.insert_outline(ROOT, 0, &items, &mut resolve).unwrap();
+        assert_eq!(tree.node(out.roots[0]).mirror, a, "one document path handles OPML mirrors as well");
     }
 
     #[test]

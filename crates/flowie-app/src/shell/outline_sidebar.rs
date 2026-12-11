@@ -160,6 +160,11 @@ impl OutlineSidebar {
         }
     }
 
+    /// The sidebar list's scroll handle, e.g. for debug tooling that scrolls it.
+    pub fn scroll_handle(&self) -> &UniformListScrollHandle {
+        &self.scroll
+    }
+
     pub fn is_expanded(&self, id: NodeId) -> bool {
         self.expanded.contains(&id)
     }

@@ -1346,4 +1346,156 @@ mod tests {
         assert!(!still_running, "smooth wheel should be fully drained after settle_window");
         assert!(after.item_ix > 0, "expected wheel scroll to advance list top, got {after:?}");
     }
+
+    #[test]
+    fn headless_shot_state_returns_flat_o1_fields() {
+        let mut tree = Tree::new();
+        let r1 = tree.create_at(ROOT, 0, "Root one");
+        let _c1 = tree.create_at(r1, 0, "Child one");
+        let _r2 = tree.create_at(ROOT, 1, "Root two");
+        let cfg = AppConfig::default();
+        let default_sidebar_open = cfg.sidebar_open;
+        let default_sidebar_width = cfg.sidebar_width;
+
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), cfg, 800.0, 600.0, 1.0, false);
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let raw = hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "state", &json!({}), cx))).unwrap();
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["nodes"], 3);
+        assert_eq!(v["roots"], 2);
+        assert_eq!(v["saved_searches"], 0);
+        assert_eq!(v["templates"], 0);
+        assert_eq!(v["hide_completed"], false);
+        assert_eq!(v["route"], "node");
+        assert_eq!(v["zoom"], "home");
+        assert_eq!(v["display_rows"], 3);
+        assert_eq!(v["query"], "");
+        assert_eq!(v["sidebar_open"], default_sidebar_open);
+        assert_eq!(v["sidebar_width"], default_sidebar_width);
+        assert_eq!(v["reading_mode"], false);
+        assert!(v["toast"].is_null());
+        assert!(v.get("idle").is_none());
+
+        hcx.update(|cx| {
+            state.shell.update(cx, |s, cx| {
+                crate::shots::handle_shot(s, "zoom", &json!({ "id": r1.to_string() }), cx).unwrap();
+                crate::shots::handle_shot(s, "sidebar", &json!({ "open": true, "width": 260 }), cx).unwrap();
+            });
+        });
+        let raw2 = hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "state", &json!({}), cx))).unwrap();
+        let v2: Value = serde_json::from_str(&raw2).unwrap();
+        assert_eq!(v2["zoom"], r1.to_string());
+        assert_eq!(v2["display_rows"], 1);
+        assert_eq!(v2["sidebar_open"], true);
+        assert_eq!(v2["sidebar_width"], 260);
+    }
+
+    #[test]
+    fn headless_shot_inline_query_sets_preserves_and_clamps() {
+        let mut tree = Tree::new();
+        let qid = tree.create_at(ROOT, 0, "{{query \"#paged\"}}");
+        for i in 0..45 {
+            tree.create_at(ROOT, i + 1, &format!("Item {i} #paged"));
+        }
+
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 800.0, 600.0, 1.0, false);
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let call_qp = |hcx: &mut HeadlessAppContext, params: Value| -> Value {
+            let raw = hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "inline_query", &params, cx))).unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+
+        let q0 = call_qp(&mut hcx, json!({ "id": qid.to_string() }));
+        assert_eq!(q0["page"], 0);
+        assert_eq!(q0["page_count"], 3);
+        assert_eq!(q0["total"], 45);
+        assert!(q0.get("tree_nodes").is_none());
+
+        let q1 = call_qp(&mut hcx, json!({ "id": qid.to_string(), "page": 1 }));
+        assert_eq!(q1["page"], 1);
+        assert_eq!(q1["page_count"], 3);
+        assert_eq!(q1["total"], 45);
+
+        // Omitting `page` keeps the current page instead of resetting to 0.
+        let q_kept = call_qp(&mut hcx, json!({ "id": qid.to_string() }));
+        assert_eq!(q_kept["page"], 1);
+        assert_eq!(q_kept["page_count"], 3);
+        assert_eq!(q_kept["total"], 45);
+
+        // Out-of-range page is clamped to the last page in the returned view.
+        let q_clamped = call_qp(&mut hcx, json!({ "id": qid.to_string(), "page": 99 }));
+        assert_eq!(q_clamped["page"], 2);
+        assert_eq!(q_clamped["page_count"], 3);
+        assert_eq!(q_clamped["total"], 45);
+    }
+
+    #[test]
+    fn headless_shot_offset_scroll_matches_user_scroll() {
+        let mut tree = Tree::new();
+        for i in 0..80 {
+            tree.create_at(ROOT, i, &format!("Scrollable bullet row {i} with enough content to measure"));
+        }
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 700.0, 400.0, 1.0, false);
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let scroll = |hcx: &mut HeadlessAppContext, params: Value| -> Result<String, String> {
+            hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "scroll", &params, cx)))
+        };
+        let top = |hcx: &mut HeadlessAppContext| {
+            hcx.update(|cx| state.shell.read(cx).page_host.read(cx).node_page.read(cx).list.logical_scroll_top())
+        };
+
+        assert_eq!(scroll(&mut hcx, json!({ "ratio": 1.0 })).unwrap(), "scrolled");
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert!(top(&mut hcx).item_ix > 0, "a ratio scroll should reach the bottom");
+
+        // A pixel jump with `drag` must release the height map in the same call: otherwise the
+        // smooth wheel below could not move the list at all.
+        assert_eq!(scroll(&mut hcx, json!({ "px": 0.0, "drag": true })).unwrap(), "scrolled");
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert_eq!(top(&mut hcx).item_ix, 0, "px scroll should land back at the top");
+
+        hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "wheel", &json!({ "dy": 600.0 }), cx))).unwrap();
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert!(top(&mut hcx).item_ix > 0, "a drag jump must not leave the height map frozen");
+
+        let err = scroll(&mut hcx, json!({ "px": "top" })).unwrap_err();
+        assert!(err.contains("`px` must be a number"), "{err}");
+    }
+
+    #[test]
+    fn headless_shot_inline_query_rejects_code_blocks() {
+        let mut tree = Tree::new();
+        let code = tree.create_at(ROOT, 0, "{{query \"#paged\"}}");
+        tree.set_kind(code, BlockKind::Code);
+        tree.create_at(ROOT, 1, "Item #paged");
+
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 800.0, 600.0, 1.0, false);
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let err = hcx
+            .update(|cx| {
+                state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "inline_query", &json!({ "id": code.to_string() }), cx))
+            })
+            .unwrap_err();
+        assert!(err.contains("code blocks"), "{err}");
+    }
+
+    #[test]
+    fn headless_shot_sidebar_scroll_needs_an_open_sidebar() {
+        let mut tree = Tree::new();
+        tree.create_at(ROOT, 0, "Only root");
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = false;
+
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), cfg, 800.0, 600.0, 1.0, false);
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let err = hcx
+            .update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "sidebar_scroll", &json!({ "ratio": 0.5 }), cx)))
+            .unwrap_err();
+        assert!(err.contains("sidebar is closed"), "{err}");
+    }
 }

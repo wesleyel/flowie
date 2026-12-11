@@ -894,7 +894,7 @@ func checkTutorial() async throws {
         let rows = try docs.outline.page(root: seededID)
         let combined = rows.map(\.text).joined(separator: "\n")
         check(combined.contains("{{date}}") && combined.contains("{{time}}"), "\(locale): preserves template placeholders")
-        for directive in ["{{collapsed}}", "{{star}}", "{{#", "{{mirror ", "(flowie:@"] {
+        for directive in ["[collapsed]", "[star]", "[id:", "[mirror:", "(flowie:@"] {
             check(!combined.contains(directive), "\(locale): stripped directive \(directive)")
         }
         check(rows.contains(where: \.isMirror), "\(locale): includes live mirror row")

@@ -526,7 +526,7 @@ impl Outline {
     }
 
     /// Add the tutorial (`text`, its placeholders filled; see [`crate::tutorial`]), its
-    /// `{{image icon}}` showing the stored file `icon` when given, and save the search its
+    /// `[image:icon]` showing the stored file `icon` when given, and save the search its
     /// lesson points at. `seed`: the first launch's, at the top of Home and not an undo step;
     /// else Help's, at the end of Home, one undo step. Returns its top bullet.
     pub fn insert_tutorial(&mut self, text: &str, icon: Option<&str>, seed: bool) -> String {

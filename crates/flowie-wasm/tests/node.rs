@@ -346,7 +346,7 @@ fn images_are_staged_inserted_synced_and_packaged() {
 fn the_tutorial_seeds_and_stays_out_of_a_joined_outline() {
     let page = |o: &mut Outline| -> serde_json::Value { serde_json::from_str(&o.page(None, None).unwrap()).unwrap() };
     let mut o = Outline::open("tutorial.sqlite", None).unwrap();
-    let text = "- Start here {{#start}} {{star}}\n  - See [the start](flowie:@start)\n  - Folded {{collapsed}}\n    - inside\n  - Logo {{image icon}}\n";
+    let text = "- Start here  [id:start, star]\n  - See [the start](flowie:@start)\n  - Folded  [collapsed]\n    - inside\n  - Logo  [image:icon]\n";
     let icon = o.stage_image(PNG).unwrap();
     let root = o.insert_tutorial(text, Some(icon.clone()), true);
     let rows = page(&mut o);

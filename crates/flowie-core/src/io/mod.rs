@@ -9,7 +9,7 @@ use outlinemd::OpmlNamespace;
 use crate::markup::{plain_text_cow, rewrite_links, LinkEdit};
 use crate::tree::{BlockKind, Node, NodeId, NodeSync, Tree, ROOT};
 
-pub use outlinemd::{image_path, is_fenced_display_math_block};
+pub use outlinemd::{image_path, is_fenced_display_math_block, Document, Mode, Tags};
 
 pub type Item = outlinemd::Item<NodeId>;
 
@@ -90,6 +90,7 @@ impl Tree {
                 collapsed: node.collapsed,
                 children: tree.children(id).iter().map(|&child| build(tree, child)).collect(),
                 image: String::new(),
+                tags: Default::default(),
             }
         }
         let selected: HashSet<_> = ids.iter().map(|&id| self.resolve(id)).collect();
@@ -240,5 +241,430 @@ pub fn parse_any(content: &str) -> Vec<Item> {
         parse_opml(content)
     } else {
         parse_text(content)
+    }
+}
+
+/// Guess the format and the Outline MD mode of the content.
+pub fn parse_document(content: &str) -> outlinemd::Document<NodeId> {
+    let head = content.trim_start();
+    if head.starts_with("<?xml") || head.starts_with("<opml") {
+        outlinemd::Document { mode: outlinemd::Mode::Insert, items: parse_opml(content) }
+    } else {
+        outlinemd::parse_document(content)
+    }
+}
+
+/// What [`Tree::insert_outline`] produced.
+#[derive(Default)]
+pub struct OutlineInsert {
+    /// New bullets at the document's own `parent`, in document order.
+    pub roots: Vec<NodeId>,
+    /// New bullets created under `at:` / `after:` anchors, in document order.
+    pub anchored: Vec<NodeId>,
+    /// `id:` labels declared in the document, mapped to the bullets they created.
+    pub labels: Vec<(String, NodeId)>,
+    /// How many bullets the document asked for (anchors excluded).
+    pub applied: usize,
+}
+
+fn preorder(item: &Item) -> Vec<&Item> {
+    let mut out = vec![item];
+    for child in &item.children {
+        out.extend(preorder(child));
+    }
+    out
+}
+
+impl Tree {
+    /// Insert an Outline MD tree, honouring `at:` / `after:` / `parent:` anchors, `id:` labels,
+    /// `mirror:` and `star` tags.
+    ///
+    /// `resolve` turns a tag reference (short id, label, or default like `home`) into a node.
+    /// Anchors only place their children; an anchor line carrying text is rejected.
+    pub fn insert_outline(
+        &mut self,
+        parent: NodeId,
+        index: usize,
+        items: &[Item],
+        resolve: &mut dyn FnMut(&str) -> Result<NodeId, String>,
+    ) -> Result<OutlineInsert, String> {
+        let mut out = OutlineInsert::default();
+        let mut cursor = (self.source(parent), index);
+        for item in items {
+            let anchored = item.tags.at.is_some() || item.tags.after.is_some() || item.tags.parent.is_some();
+            if anchored {
+                if !item.text.trim().is_empty() {
+                    return Err(format!(
+                        "an `at:`/`after:`/`parent:` line only places its children; it can't carry text ({:?})",
+                        item.text
+                    ));
+                }
+                let (p, i) = self.anchor_place(&item.tags, resolve)?;
+                let sub = self.insert_outline(p, i, &item.children, resolve)?;
+                out.applied += sub.applied;
+                out.anchored.extend(sub.roots.iter().copied());
+                out.anchored.extend(sub.anchored.iter().copied());
+                out.labels.extend(sub.labels);
+                cursor = (p, i + sub.roots.len());
+                continue;
+            }
+            let mut item = item.clone();
+            self.resolve_mirrors(&mut item, resolve)?;
+            let (p, i) = cursor;
+            let ids = self.insert_items(p, i, std::slice::from_ref(&item));
+            out.roots.extend(ids.iter().copied());
+            out.applied += 1;
+            for (node, it) in std::iter::once(ids[0]).chain(self.descendants(ids[0])).zip(preorder(&item)) {
+                if let Some(label) = &it.tags.label {
+                    out.labels.push((label.clone(), node));
+                }
+                if it.tags.star {
+                    self.star_at(node, usize::MAX);
+                }
+            }
+            cursor = (p, i + ids.len());
+        }
+        Ok(out)
+    }
+
+    /// Where an anchor line puts its children.
+    fn anchor_place(
+        &mut self,
+        tags: &outlinemd::Tags,
+        resolve: &mut dyn FnMut(&str) -> Result<NodeId, String>,
+    ) -> Result<(NodeId, usize), String> {
+        if let Some(after) = &tags.after {
+            let at = resolve(after)?;
+            if at == ROOT {
+                return Err("can't place bullets after Home; use `at:` instead".into());
+            }
+            return Ok((self.parent(at), self.index_in_parent(at) + 1));
+        }
+        let anchor = match (&tags.at, &tags.parent) {
+            (Some(at), _) => resolve(at)?,
+            (None, Some(parent)) => resolve(parent)?,
+            (None, None) => return Err("missing `at:`, `after:` or `parent:`".into()),
+        };
+        let anchor = self.source(anchor);
+        let len = self.children(anchor).len();
+        Ok((anchor, tags.index.map_or(len, |i| i.min(len))))
+    }
+
+    /// Resolve `mirror:` tags in `item`'s subtree to concrete mirror targets.
+    fn resolve_mirrors(&mut self, item: &mut Item, resolve: &mut dyn FnMut(&str) -> Result<NodeId, String>) -> Result<(), String> {
+        if let Some(reference) = item.tags.mirror.take() {
+            if !item.children.is_empty() {
+                return Err("a mirror can't carry children; its source's children are shown".into());
+            }
+            let source = self.source(resolve(&reference)?);
+            if source == ROOT {
+                return Err("Home can't be mirrored".into());
+            }
+            item.mirror_of = Some(source);
+        }
+        for child in &mut item.children {
+            self.resolve_mirrors(child, resolve)?;
+        }
+        Ok(())
+    }
+
+    /// Apply an Outline MD patch list: each top-level item names its target with `at:` and changes
+    /// only the fields it sets. Returns one human-readable line per applied edit.
+    pub fn apply_edits(
+        &mut self,
+        items: &[Item],
+        resolve: &mut dyn FnMut(&str) -> Result<NodeId, String>,
+    ) -> Result<Vec<(NodeId, String)>, String> {
+        let mut done: Vec<(NodeId, String)> = Vec::new();
+        for item in items {
+            // `at:` names the target; `id:` does too, so `read` with `format: "outline"` can be
+            // fed straight back (in patch mode a label has no meaning of its own).
+            let Some(reference) = item.tags.at.as_ref().or(item.tags.label.as_ref()) else {
+                return Err("every patch bullet needs an `at:` target".into());
+            };
+            let target = resolve(reference)?;
+            if target == ROOT {
+                return Err("Home can't be edited".into());
+            }
+            if !self.contains(target) {
+                return Err(format!("no bullet with id {reference}"));
+            }
+            if item.tags.delete {
+                self.delete(target);
+                done.push((target, format!("deleted {reference}")));
+                continue;
+            }
+            let src = self.source(target);
+            let mut changes: Vec<&str> = Vec::new();
+            if !item.text.is_empty() {
+                self.set_text_syncing_labels(src, &item.text);
+                changes.push("text");
+            }
+            if !item.note.is_empty() {
+                self.set_note(src, &item.note);
+                changes.push("note");
+            }
+            if let Some(kind) = item.tags.kind {
+                self.set_kind(target, kind);
+                changes.push("kind");
+            }
+            if item.kind == BlockKind::Image && !item.image.is_empty() && self.node(src).image != item.image {
+                let mut node = self.node(src).clone();
+                node.kind = BlockKind::Image;
+                node.image = item.image.clone();
+                self.put(node);
+                changes.push("image");
+            }
+            if item.tags.done || item.tags.open {
+                self.set_completed(src, item.tags.done);
+                changes.push(if item.tags.done { "done" } else { "open" });
+            }
+            if let Some(collapsed) = item.tags.collapsed {
+                self.set_collapsed(target, collapsed);
+                changes.push(if collapsed { "collapsed" } else { "expanded" });
+            }
+            if item.tags.star {
+                self.star_at(target, usize::MAX);
+                changes.push("star");
+            }
+            if item.tags.unstar {
+                self.unstar(target);
+                changes.push("unstar");
+            }
+            if let Some(reference) = &item.tags.mirror {
+                let source = self.source(resolve(reference)?);
+                if !self.set_mirror(target, source) {
+                    return Err(format!("can't mirror {reference}: it is Home, inside this bullet, or this bullet has children"));
+                }
+                changes.push("mirror");
+            }
+            if item.tags.unmirror {
+                if !self.clear_mirror(target) {
+                    return Err(format!("{reference} is not a mirror"));
+                }
+                changes.push("unmirror");
+            }
+            if item.tags.after.is_some() || item.tags.parent.is_some() || item.tags.index.is_some() {
+                let (parent, index) = self.move_place(&item.tags, resolve)?;
+                if !self.move_to(target, parent, index) {
+                    return Err(format!("can't move {reference} there"));
+                }
+                changes.push("moved");
+            }
+            if !item.children.is_empty() {
+                self.apply_field_edits(target, src, &item.children)?;
+                changes.push("field edit");
+            }
+            if changes.is_empty() {
+                return Err(format!("nothing to change for {reference}; name a field or a flag"));
+            }
+            done.push((target, format!("{reference}: {}", changes.join(", "))));
+        }
+        Ok(done)
+    }
+
+    /// Where a patch bullet with `after:` / `parent:` / `index:` moves its target.
+    fn move_place(
+        &mut self,
+        tags: &outlinemd::Tags,
+        resolve: &mut dyn FnMut(&str) -> Result<NodeId, String>,
+    ) -> Result<(NodeId, usize), String> {
+        if let Some(after) = &tags.after {
+            let at = resolve(after)?;
+            if at == ROOT {
+                return Err("can't move bullets after Home".into());
+            }
+            return Ok((self.parent(at), self.index_in_parent(at) + 1));
+        }
+        let parent = match &tags.parent {
+            Some(parent) => self.source(resolve(parent)?),
+            None => return Err("moving needs `parent:` or `after:`".into()),
+        };
+        let len = self.children(parent).len();
+        Ok((parent, tags.index.map_or(len, |i| i.min(len))))
+    }
+
+    /// Replace `src`'s text, keeping default link labels on backlinkers in sync.
+    fn set_text_syncing_labels(&mut self, src: NodeId, text: &str) {
+        let (old_stem, old_full) = crate::markup::default_link_labels_for_text(&self.node(src).text);
+        self.set_text(src, text);
+        let (new_stem, new_full) = crate::markup::default_link_labels_for_text(text);
+        self.sync_default_link_labels(src, &old_stem, &old_full, &new_stem, &new_full);
+    }
+
+    /// Apply `find:` / `replace:` / `all` / `field:` child bullets to `src`.
+    fn apply_field_edits(&mut self, target: NodeId, src: NodeId, fields: &[Item]) -> Result<(), String> {
+        let (mut find, mut replace, mut all, mut field) = (None, None, false, "text".to_string());
+        for child in fields {
+            let text = child.text.trim();
+            if text == "all" {
+                all = true;
+                continue;
+            }
+            let Some((key, value)) = text.split_once(':') else {
+                return Err(format!("patch field bullets read `key: value`; found {text:?}"));
+            };
+            match key.trim() {
+                "find" => find = Some(value.trim_start().to_string()),
+                "replace" => replace = Some(value.trim_start().to_string()),
+                "all" => all = true,
+                "field" => field = value.trim().to_string(),
+                other => return Err(format!("unknown patch field {other:?}; use find, replace, all or field")),
+            }
+        }
+        let (Some(find), Some(replace)) = (find, replace) else {
+            return Err("`find:` and `replace:` go together".into());
+        };
+        let current = match field.as_str() {
+            "text" => self.node(src).text.clone(),
+            "note" => self.node(src).note.clone(),
+            other => return Err(format!("`field:` must be `text` or `note`, not {other:?}")),
+        };
+        let hits = current.matches(&find).count();
+        if hits == 0 {
+            return Err(format!("`find: {find}` matched nothing in this bullet"));
+        }
+        if hits > 1 && !all {
+            return Err(format!("`find: {find}` matched {hits} places; pass `all` or a longer find"));
+        }
+        let next = if all { current.replace(&find, &replace) } else { current.replacen(&find, &replace, 1) };
+        match field.as_str() {
+            "note" => self.set_note(src, &next),
+            _ => self.set_text_syncing_labels(src, &next),
+        }
+        let _ = target;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod outline_md_tests {
+    use super::*;
+
+    /// Friendly refs for tests: `a`/`b` are existing bullets, anything else must parse as an id.
+    fn resolver<'a>(pairs: &'a [(String, NodeId)]) -> impl FnMut(&str) -> Result<NodeId, String> + 'a {
+        move |reference: &str| {
+            if let Some((_, id)) = pairs.iter().find(|(name, _)| name == reference) {
+                return Ok(*id);
+            }
+            reference.parse::<NodeId>().map_err(|_| format!("no bullet with id {reference}"))
+        }
+    }
+
+    fn two_bullets() -> (Tree, NodeId, NodeId) {
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "A");
+        let b = tree.create_at(ROOT, 1, "B");
+        (tree, a, b)
+    }
+
+    #[test]
+    fn insert_outline_places_children_under_an_anchor_and_after_a_sibling() {
+        let (mut tree, a, b) = two_bullets();
+        let pairs = vec![("a".to_string(), a), ("b".to_string(), b)];
+        let mut resolve = resolver(&pairs);
+        let md = "- [at:a]\n  - 子 1\n  - 子 2\n- [after:b]\n  - 末尾\n";
+        let items: Vec<Item> = parse_text(md);
+        let out = tree.insert_outline(ROOT, 0, &items, &mut resolve).unwrap();
+        assert_eq!(out.applied, 3);
+        let kids: Vec<String> = tree.children(a).iter().map(|&id| tree.node(id).text.clone()).collect();
+        assert_eq!(kids, vec!["子 1", "子 2"]);
+        let top: Vec<String> = tree.children(ROOT).iter().map(|&id| tree.node(id).text.clone()).collect();
+        assert_eq!(top, vec!["A", "B", "末尾"]);
+        assert!(out.roots.is_empty(), "both top-level lines are anchors, so nothing lands at Home");
+        assert_eq!(out.anchored.len(), 3, "子 1, 子 2 and 末尾");
+    }
+
+    #[test]
+    fn insert_outline_rejects_an_anchor_line_carrying_text() {
+        let (mut tree, a, _) = two_bullets();
+        let pairs = vec![("a".to_string(), a)];
+        let mut resolve = resolver(&pairs);
+        let items: Vec<Item> = parse_text("- [at:a] 不该有的正文\n  - 子\n");
+        assert!(tree.insert_outline(ROOT, 0, &items, &mut resolve).is_err());
+    }
+
+    #[test]
+    fn insert_outline_builds_mirrors_and_stars_and_labels() {
+        let (mut tree, a, _) = two_bullets();
+        let pairs = vec![("a".to_string(), a)];
+        let mut resolve = resolver(&pairs);
+        let items: Vec<Item> = parse_text("- 镜像某条  [mirror:a, star, id:m1]\n- 普通  [id:p1, collapsed]\n  - 子\n");
+        let out = tree.insert_outline(ROOT, 0, &items, &mut resolve).unwrap();
+        let mirror = out.labels.iter().find(|(l, _)| l == "m1").unwrap().1;
+        assert_eq!(tree.node(mirror).mirror, a);
+        assert!(tree.is_starred(mirror));
+        let plain = out.labels.iter().find(|(l, _)| l == "p1").unwrap().1;
+        assert!(tree.node(plain).collapsed);
+        assert!(!tree.is_starred(plain));
+    }
+
+    #[test]
+    fn apply_edits_changes_only_named_fields() {
+        let (mut tree, a, b) = two_bullets();
+        tree.set_note(a, "旧备注");
+        let pairs = vec![("a".to_string(), a), ("b".to_string(), b)];
+        let mut resolve = resolver(&pairs);
+        let items: Vec<Item> = parse_text("- [at:a, star] 新正文\n- [at:b, collapsed, done]\n");
+        let done = tree.apply_edits(&items, &mut resolve).unwrap();
+        assert_eq!(done.len(), 2);
+        assert_eq!(tree.node(a).text, "新正文");
+        assert_eq!(tree.node(a).note, "旧备注", "an unnamed field must not change");
+        assert!(tree.is_starred(a));
+        assert!(tree.node(b).collapsed && tree.node(b).completed);
+    }
+
+    #[test]
+    fn apply_edits_supports_find_replace_delete_move_and_unmirror() {
+        let (mut tree, a, b) = two_bullets();
+        let c = tree.create_at(ROOT, 2, "C");
+        tree.set_text(a, "连续函数连续可导");
+        let pairs = vec![("a".to_string(), a), ("b".to_string(), b), ("c".to_string(), c)];
+        let mut resolve = resolver(&pairs);
+        let patch = "- [at:a]\n  - find: 函数\n  - replace: **函数**\n";
+        tree.apply_edits(&parse_text(patch), &mut resolve).unwrap();
+        assert_eq!(tree.node(a).text, "连续**函数**连续可导");
+
+        let ambiguous = "- [at:a]\n  - find: 连续\n  - replace: x\n";
+        assert!(tree.apply_edits(&parse_text(ambiguous), &mut resolve).is_err());
+        let all = "- [at:a]\n  - find: 连续\n  - replace: 光滑\n  - all\n";
+        tree.apply_edits(&parse_text(all), &mut resolve).unwrap();
+        assert_eq!(tree.node(a).text, "光滑**函数**光滑可导");
+
+        let move_it = "- [at:a, after:b]\n";
+        tree.apply_edits(&parse_text(move_it), &mut resolve).unwrap();
+        let top: Vec<NodeId> = tree.children(ROOT).to_vec();
+        assert_eq!(top, vec![b, a, c]);
+
+        tree.apply_edits(&parse_text("- [at:c, delete]\n"), &mut resolve).unwrap();
+        assert!(!tree.contains(c));
+
+        let mirror_it = "- [at:a, mirror:b]\n";
+        tree.apply_edits(&parse_text(mirror_it), &mut resolve).unwrap();
+        assert_eq!(tree.node(a).mirror, b);
+        tree.apply_edits(&parse_text("- [at:a, unmirror]\n"), &mut resolve).unwrap();
+        assert_eq!(tree.node(a).mirror, ROOT);
+    }
+
+    #[test]
+    fn apply_edits_rejects_lines_without_a_target_or_changes() {
+        let (mut tree, a, _) = two_bullets();
+        let pairs = vec![("a".to_string(), a)];
+        let mut resolve = resolver(&pairs);
+        assert!(tree.apply_edits(&parse_text("- 没有目标\n"), &mut resolve).is_err());
+        assert!(tree.apply_edits(&parse_text("- [at:a]\n"), &mut resolve).is_err());
+
+        // An image bullet swaps in a stored image, so batches can attach pictures.
+        let image_item: Vec<Item> = parse_text("- 说明  [id:a, image:abc.png]\n");
+        assert_eq!(image_item[0].kind, BlockKind::Image);
+        tree.apply_edits(&image_item, &mut resolve).unwrap();
+        assert_eq!(tree.node(a).kind, BlockKind::Image);
+        assert_eq!(tree.node(a).image, "abc.png");
+
+        // `read --format outline` output can be patched as is: `id:` doubles as the target.
+        let items: Vec<Item> = parse_text("- 改后  [id:a, star]\n");
+        tree.apply_edits(&items, &mut resolve).unwrap();
+        assert_eq!(tree.node(a).text, "改后");
+        assert!(tree.is_starred(a));
     }
 }

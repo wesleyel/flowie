@@ -1,11 +1,12 @@
-- Flowie 教程——从这里开始 {{#tutorial}} {{star}}
+<!-- Outline MD——条目以 […] 标签块结尾，见 crates/outlinemd/SPEC.md；快捷键占位符与日期类模板变量稍后填入。 -->
+- Flowie 教程——从这里开始  [id:tutorial, star]
   四部分结构：「快速上手」五分钟掌握核心操作；「动手实验场」把常用与最新功能做成可交互示例；「实战场景示例」可直接点圆点进入改成自己的页面；「参考与完整文档」独立列出速查与官网手册链接。带箭头的条目是折叠的（按 {{key:expand}} 展开）。学完后删掉这一页即可，「帮助 → Flowie 教程」可随时找回。
   - # 快速上手
     - [ ] 点击这一行末尾按 Enter 新建条目；Tab 缩进，Shift-Tab 取消缩进
     - [ ] 按 {{key:note}} 在条目下写备注（Shift-Enter 换行，再按 {{key:note}} 回到条目）
       就像这条备注。备注适合放长段文字；在末尾空行再按一次 Enter 会新建下一条。
     - [ ] 按 {{key:complete}} 勾选待办；按 {{key:collapse}} / {{key:expand}} 折叠或展开（{{key:level-1}}–{{key:level-3}} 按层级折叠整页）
-    - [ ] 点击条目圆点（或按 {{key:zoom-in}}）进入它——每个条目都是一页；按 {{key:zoom-out}} 或点顶部路径返回 {{#zoom}}
+    - [ ] 点击条目圆点（或按 {{key:zoom-in}}）进入它——每个条目都是一页；按 {{key:zoom-out}} 或点顶部路径返回  [id:zoom]
     - [ ] 在条目开头输入 /（中文输入法下按 、 也可）插入标题、待办、公式、内联搜索和模板；按 {{key:jump}} 跳转或新建页面，{{key:find}} 搜索，{{key:command-palette}} 打开命令面板
     - 所有内容自动保存在本机；任何操作都能用 {{key:undo}} 撤销（{{key:today}} 打开今日日记，{{key:sidebar}} 开关大纲侧栏，点侧栏的「收藏」或「大纲」可收起该分组，「大纲」旁的按钮可一键全部展开或折叠）
   - # 动手实验场
@@ -20,40 +21,40 @@
     - ## 实验 2：可复用模板（/）
       - 把任意条目及子项保存为模板：右键下面的「每日站会模板」→「保存为模板」，之后在任意空行输入 / 即可插入全新副本并自动展开日期时间变量
       - 输入 /templates（或「大纲 → 管理模板…」）可跳转源模板、设置自定义名称与 /缩写（如 /standup），或搜索 `is:template` 列出所有模板
-      - 每日站会模板——右键我选择「保存为模板」 {{collapsed}}
+      - 每日站会模板——右键我选择「保存为模板」  [collapsed]
         - {{date}}（{{weekday}}）· 开始 {{time}} · 记录 {{datetime}} · 下次复盘 {{tomorrow}}
         - 昨日进展
         - 今日重点
           备注：保持简短、可执行。
         - 阻塞问题 #standup
-    - ## 实验 3：双向链接、反向链接与实时镜像 {{collapsed}}
+    - ## 实验 3：双向链接、反向链接与实时镜像  [collapsed]
       - 点击 [快速上手：进入页面](flowie:@zoom)跳转过去（正在编辑这一行时也一样）——页面底部会在「反向链接」里列出这一条
       - 输入 `[[`（中文输入法下 `【【` 也可）链接到任意条目
         - 按住 {{mod:alt}} 点击链接，会选中它而不是打开
         - 右键链接、#标签、日期等胶囊，或光标停在上面按 F2，打开编辑面板
         - 在面板里改 #标签，所有用到它的地方会一起改
       - 实时镜像（/mirror）让同一个条目出现在多个地方——试着修改下面任意一条：
-        - 我是原件——编辑我，下面的副本会实时同步 {{#mirror}}
-        - {{mirror mirror}}
-    - ## 实验 4：富文本、数学公式、块类型与图片 {{collapsed}}
+        - 我是原件——编辑我，下面的副本会实时同步  [id:mirror]
+        -  [mirror:mirror]
+    - ## 实验 4：富文本、数学公式、块类型与图片  [collapsed]
       - 点击任意带样式的文字，Markdown 标记只会在光标处展开：**加粗**（{{key:bold}}）、*斜体*（{{key:italic}}）、~~删除线~~、`行内代码`（{{key:code}}）、==高亮==（`/highlight`），以及 {red}红{/} {orange}橙{/} {yellow}黄{/} {green}绿{/} {blue}蓝{/} {purple}紫{/} {gray}灰{/}
       - 原生 LaTeX 公式：点击 $e^{i\pi}+1=0$ 或下面的独立公式即可在行下方实时预览并编辑（像 $5 和 $6 这样的价格保持普通文字）：
         - $$\int_0^1 x^2\,dx = \frac{1}{3}$$
       - 块类型（在条目开头输入 / 切换）：
-        - 不带圆点的纯正文段落 {{text}}
+        - 不带圆点的纯正文段落  [kind:paragraph]
         1. 编号列表第一条
         2. 会自动延续编号的第二条
         - > 引用块——按 Shift-Enter 在引用内换行
-        - fn main() { println!("Hello, Flowie!"); } {{code}}
+        - fn main() { println!("Hello, Flowie!"); }  [kind:code]
       - 图片：粘贴或拖入图片到条目上，或输入 /image；选中下面的图标按空格看大图，右键可编辑：
-        - Flowie 的图标 {{image icon}}
+        - Flowie 的图标  [image:icon]
   - # 实战场景示例
     点击任意示例左侧的圆点即可进入，直接改成你自己的页面。
-    - 项目中枢：网站改版上线 {{collapsed}} {{#project}}
+    - 项目中枢：网站改版上线  [collapsed, id:project]
       目标：本月上线新首页。任务、动态查询与会议记录集中在一页。
       - ## 任务
         - [x] 确定字体与配色令牌 #上线
-        - [ ] 首页重做与上线 @小林 {{tomorrow}} {{#task}}
+        - [ ] 首页重做与上线 @小林 {{tomorrow}}  [id:task]
           - [ ] 头图与标语
           - [ ] 移动端适配
         - [ ] 接入数据统计 #上线
@@ -61,7 +62,7 @@
         - {{query #上线}}
       - ## 会议记录
         - {{today}} 周会——进度直接关联 [首页重做与上线](flowie:@task)；==周五前定稿文案==
-    - 读书笔记：《原则》 {{collapsed}}
+    - 读书笔记：《原则》  [collapsed]
       作者：瑞·达利欧。章节作条目，摘录与思考逐层缩进。
       - ## 摘录
         - > 痛苦 + 反思 = 进步
@@ -70,7 +71,7 @@
         - 每次失误后写一条复盘 #想法
           可以用 /mirror 把行动项同步放进 [网站改版上线](flowie:@project)，两边修改实时一致。
   - # 参考与完整文档
-    - ## 常用速查 {{collapsed}}
+    - ## 常用速查  [collapsed]
       - 导航与专注：{{key:page-back}} / {{key:page-forward}} 历史后退/前进，{{key:home-page}} 回主页，{{key:scroll-top}} / {{key:scroll-bottom}} 滚到顶部/末尾，{{key:typewriter-mode}} 打字机模式，{{key:reading-mode}} 阅读模式
       - 编辑与整理：{{key:move-up}} / {{key:move-down}} 上下移动条目，Esc 后 Shift-↑/↓ 多选，{{key:move-to}} 移动到页面，{{key:duplicate}} 复制子树，{{key:copy-plain}} 复制纯文本，{{key:redo}} 重做，{{key:delete-bullet}} 移入废纸篓（保留 30 天）
       - 快捷录入与设置：桌面端任意位置按 {{global-capture}} 呼出快捷录入；{{key:settings}} 打开设置（主题、字体、栏宽、快捷键、同步与 MCP）

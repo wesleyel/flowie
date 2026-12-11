@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::{BlockKind, Item};
+use crate::{BlockKind, Document, Item, Mode, Tags};
 
 const COLOR_NAMES: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
 
@@ -316,8 +316,14 @@ fn write_md<Id>(it: &Item<Id>, depth: usize, out: &mut String) {
         return;
     }
     out.push_str(&pad);
+    let mut suffix = tags_suffix(&it.tags, it.kind, it.text.is_empty());
+    // A body line ending in an odd number of backslashes uses a two-space hard break, which the
+    // tag block would swallow; drop the tags rather than corrupt the body.
+    if !suffix.is_empty() && it.text.split('\n').next().is_some_and(|first| trailing_backslashes(first) % 2 == 1) {
+        suffix.clear();
+    }
     if it.kind == BlockKind::Image {
-        out.push_str(&format!("- ![{}]({})\n", it.text.replace(['[', ']'], "").replace('\n', " "), image_path(&it.image)));
+        out.push_str(&format!("- ![{}]({}){suffix}\n", it.text.replace(['[', ']'], "").replace('\n', " "), image_path(&it.image)));
     } else {
         let lines: Vec<&str> = it.text.split('\n').collect();
         let math_line_spans = if it.kind != BlockKind::Code && lines.len() > 1 && it.text.contains("$$") {
@@ -325,7 +331,8 @@ fn write_md<Id>(it: &Item<Id>, depth: usize, out: &mut String) {
         } else {
             Vec::new()
         };
-        let first = lines[0];
+        let escaped = escape_text_tags(lines[0]);
+        let first = escaped.as_ref();
         match it.kind {
             BlockKind::H1 => out.push_str(&format!("- # {first}")),
             BlockKind::H2 => out.push_str(&format!("- ## {first}")),
@@ -336,6 +343,10 @@ fn write_md<Id>(it: &Item<Id>, depth: usize, out: &mut String) {
             _ if it.completed && !first.is_empty() => out.push_str(&format!("- ~~{first}~~")),
             _ => out.push_str(&format!("- {first}")),
         }
+        if first.is_empty() {
+            out.pop();
+        }
+        out.push_str(&suffix);
         for i in 0..lines.len() - 1 {
             let in_math = math_line_spans.iter().any(|r| r.contains(&i));
             if it.kind == BlockKind::Quote || in_math {
@@ -733,6 +744,49 @@ enum MathScope {
 /// - **Plain indented text**: when no list markers or headings appear anywhere in the document,
 ///   every non-code line is an item and indentation alone defines the hierarchy.
 pub fn parse_text<Id>(text: &str) -> Vec<Item<Id>> {
+    parse_document(text).items
+}
+
+/// Front matter keys that turn a leading `---` block into Outline MD front matter rather than
+/// an ordinary paragraph.
+const FRONT_MATTER_KEYS: [&str; 2] = ["outline-md", "mode"];
+
+/// Parse an Outline MD document: optional `---` front matter (`outline-md: 1`, `mode: patch`)
+/// followed by items. Without front matter this is an insert document and `parse_text` behaviour.
+pub fn parse_document<Id>(text: &str) -> Document<Id> {
+    let (mode, body) = split_front_matter(text);
+    Document { mode, items: parse_body(body) }
+}
+
+/// Split leading `---` front matter, when it declares an Outline MD key.
+fn split_front_matter(text: &str) -> (Mode, &str) {
+    let rest = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n"));
+    let Some(rest) = rest else { return (Mode::Insert, text) };
+    let mut offset = 0usize;
+    let mut mode = Mode::Insert;
+    let mut ours = false;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+        offset += line.len();
+        if trimmed == "---" {
+            if !ours {
+                return (Mode::Insert, text);
+            }
+            return (mode, &rest[offset..]);
+        }
+        let Some((key, value)) = trimmed.split_once(':') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        if FRONT_MATTER_KEYS.contains(&key) {
+            ours = true;
+        }
+        if key == "mode" && value.eq_ignore_ascii_case("patch") {
+            mode = Mode::Patch;
+        }
+    }
+    (Mode::Insert, text)
+}
+
+fn parse_body<Id>(text: &str) -> Vec<Item<Id>> {
     let mut entries: Vec<Entry<'_>> = Vec::new();
     let mut blank = 0usize;
     let mut fence: Option<Fence> = None;
@@ -1100,6 +1154,12 @@ pub fn parse_text<Id>(text: &str) -> Vec<Item<Id>> {
                                     item.note.push('\n');
                                 }
                             }
+                            // `read` renders notes as `> line`; accept that marker so its output is
+                            // valid input. A quote bullet keeps `>` for its own continuation lines.
+                            if item.kind != BlockKind::Quote {
+                                item.note.push_str(line.strip_prefix("> ").unwrap_or(line));
+                                continue;
+                            }
                             item.note.push_str(line);
                             if indent == item_indent + 2 || indent == item_indent {
                                 if let Some(pure_open) = check_open_display_math(line) {
@@ -1177,7 +1237,295 @@ pub fn parse_text<Id>(text: &str) -> Vec<Item<Id>> {
     roots
 }
 
+/// Split a `[…]` tag block off a bullet's first line.
+///
+/// Returns the body without the block and the parsed [`Tags`]. Anything that is not a
+/// well-formed block from the closed vocabulary is left verbatim, so ordinary text ending in
+/// `[1]`, `[note]`, `[id:见上]` or a link never loses characters. `\\[star]` escapes a block.
+fn split_tags(s: &str) -> (Cow<'_, str>, Tags) {
+    if let Some((body, tags)) = trailing_tags(s) {
+        return (Cow::Borrowed(body), tags);
+    }
+    if let Some((body, tags)) = leading_tags(s) {
+        return (Cow::Borrowed(body), tags);
+    }
+    if let Some(body) = escaped_block(s) {
+        return (Cow::Owned(body), Tags::default());
+    }
+    (Cow::Borrowed(s), Tags::default())
+}
+
+/// A `[…]` block at the end of the line (canonical form).
+fn trailing_tags(s: &str) -> Option<(&str, Tags)> {
+    let body = s.strip_suffix(']')?;
+    let open = body.rfind('[')?;
+    let before = &body[..open];
+    if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let block = &body[open + 1..];
+    if block.contains(['[', ']']) || is_protected_at(s, open) {
+        return None;
+    }
+    Some((before.trim_end(), parse_tag_block(block)?))
+}
+
+/// A `[…]` block at the start of the line, followed by whitespace or nothing (patch-friendly form).
+fn leading_tags(s: &str) -> Option<(&str, Tags)> {
+    let rest = s.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    let after = &rest[close + 1..];
+    if !after.is_empty() && !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let block = &rest[..close];
+    if block.contains(['[', ']']) {
+        return None;
+    }
+    Some((after.trim_start(), parse_tag_block(block)?))
+}
+
+/// `\\[star]` keeps a tag-shaped group as text: the backslash goes, everything else stays.
+fn escaped_block(s: &str) -> Option<String> {
+    let blocked = |at: usize, block: &str| s[..at].ends_with('\\') && !s[..at].ends_with("\\\\") && parse_tag_block(block).is_some();
+    let drop_escape = |at: usize| {
+        let mut out = String::with_capacity(s.len() - 1);
+        out.push_str(&s[..at - 1]);
+        out.push_str(&s[at..]);
+        out
+    };
+    if let Some(body) = s.strip_suffix(']') {
+        if let Some(open) = body.rfind('[') {
+            if !body[open + 1..].contains(['[', ']']) && blocked(open, &body[open + 1..]) {
+                return Some(drop_escape(open));
+            }
+        }
+    }
+    if let Some(rest) = s.strip_prefix("\\[") {
+        if let Some(close) = rest.find(']') {
+            if !rest[..close].contains(['[', ']']) && blocked(1, &rest[..close]) {
+                return Some(drop_escape(1));
+            }
+        }
+    }
+    None
+}
+
+/// Whether byte `at` falls inside code, math or a link target, where a `[` is not a tag block.
+fn is_protected_at(s: &str, at: usize) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i < at && i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'`' => {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != b'`' {
+                    j += 1;
+                }
+                if j >= at {
+                    return true;
+                }
+                i = j + 1;
+            }
+            b'$' => {
+                let delim = if b.get(i + 1) == Some(&b'$') { 2 } else { 1 };
+                let mut j = i + delim;
+                while j < b.len() {
+                    if b[j] == b'\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if b[j] == b'$' && (delim == 1 || b.get(j + 1) == Some(&b'$')) {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j >= at {
+                    return true;
+                }
+                i = j + delim;
+            }
+            b'[' => {
+                // `[label](url)`: the bracket group belongs to a link, not to a tag block.
+                let mut j = i + 1;
+                while j < b.len() && b[j] != b']' {
+                    j += 1;
+                }
+                if j < b.len() && b.get(j + 1) == Some(&b'(') {
+                    let mut k = j + 2;
+                    while k < b.len() && b[k] != b')' {
+                        k += 1;
+                    }
+                    if k >= at {
+                        return true;
+                    }
+                    i = k + 1;
+                    continue;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+fn valid_label(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn valid_ref(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Parse the inside of a `[…]` block into [`Tags`]. `None` means "not a tag block": the caller
+/// keeps the brackets as text.
+fn parse_tag_block(block: &str) -> Option<Tags> {
+    let mut tags = Tags::default();
+    for entry in block.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return None;
+        }
+        match entry.split_once(':') {
+            Some((key, value)) => {
+                let value = value.trim();
+                match key.trim() {
+                    "id" => {
+                        if !valid_label(value) {
+                            return None;
+                        }
+                        tags.label = Some(value.to_string());
+                    }
+                    "at" | "after" | "parent" | "mirror" => {
+                        if !valid_ref(value) {
+                            return None;
+                        }
+                        let v = Some(value.to_string());
+                        match key.trim() {
+                            "at" => tags.at = v,
+                            "after" => tags.after = v,
+                            "parent" => tags.parent = v,
+                            _ => tags.mirror = v,
+                        }
+                    }
+                    "index" => tags.index = Some(value.parse::<usize>().ok()?),
+                    "kind" => tags.kind = Some(BlockKind::from_name(value)?),
+                    "image" => {
+                        if value.is_empty() || value.contains(['[', ']', ',']) {
+                            return None;
+                        }
+                        tags.image = Some(value.to_string());
+                    }
+                    _ => return None,
+                }
+            }
+            None => match entry {
+                "star" => tags.star = true,
+                "unstar" => tags.unstar = true,
+                "collapsed" => tags.collapsed = Some(true),
+                "expanded" => tags.collapsed = Some(false),
+                "done" => tags.done = true,
+                "open" => tags.open = true,
+                "unmirror" => tags.unmirror = true,
+                "delete" => tags.delete = true,
+                _ => return None,
+            },
+        }
+    }
+    Some(tags)
+}
+
+/// Escape body text that would otherwise be read back as a tag block (`[star]` → `\\[star]`).
+fn escape_text_tags(s: &str) -> Cow<'_, str> {
+    if let Some(body) = s.strip_suffix(']') {
+        if let Some(open) = body.rfind('[') {
+            let before = &body[..open];
+            let block = &body[open + 1..];
+            if (before.is_empty() || before.ends_with(char::is_whitespace))
+                && !block.contains(['[', ']'])
+                && parse_tag_block(block).is_some()
+            {
+                return Cow::Owned(format!("{}\\[{}", &s[..open], &s[open + 1..]));
+            }
+        }
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        if let Some(close) = rest.find(']') {
+            let after = &rest[close + 1..];
+            let block = &rest[..close];
+            if (after.is_empty() || after.starts_with(char::is_whitespace))
+                && !block.contains(['[', ']'])
+                && parse_tag_block(block).is_some()
+            {
+                return Cow::Owned(format!("\\[{}", &s[1..]));
+            }
+        }
+    }
+    Cow::Borrowed(s)
+}
+
+/// Render [`Tags`] back as the canonical trailing `[…]` block (with its two-space separator).
+fn tags_suffix(tags: &Tags, kind: BlockKind, body_empty: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(v) = &tags.label {
+        parts.push(format!("id:{v}"));
+    }
+    for (name, value) in [("at", &tags.at), ("after", &tags.after), ("parent", &tags.parent)] {
+        if let Some(v) = value {
+            parts.push(format!("{name}:{v}"));
+        }
+    }
+    if let Some(i) = tags.index {
+        parts.push(format!("index:{i}"));
+    }
+    if let Some(v) = &tags.mirror {
+        parts.push(format!("mirror:{v}"));
+    }
+    // H1–H3, todo, quote, numbered and code already show in the body marker; only a paragraph
+    // needs a tag to survive.
+    if kind == BlockKind::Paragraph {
+        parts.push("kind:paragraph".into());
+    }
+    if let Some(v) = &tags.image {
+        if kind != BlockKind::Image {
+            parts.push(format!("image:{v}"));
+        }
+    }
+    if tags.star {
+        parts.push("star".into());
+    }
+    if tags.unstar {
+        parts.push("unstar".into());
+    }
+    match tags.collapsed {
+        Some(true) => parts.push("collapsed".into()),
+        Some(false) => parts.push("expanded".into()),
+        None => {}
+    }
+    if tags.unmirror {
+        parts.push("unmirror".into());
+    }
+    if tags.done {
+        parts.push("done".into());
+    }
+    if tags.open {
+        parts.push("open".into());
+    }
+    if tags.delete {
+        parts.push("delete".into());
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{}[{}]", if body_empty { " " } else { "  " }, parts.join(", "))
+    }
+}
+
 fn parse_line<Id>(s: &str) -> Item<Id> {
+    let (s, tags) = split_tags(s);
+    let s = s.as_ref();
     let mut it = Item::default();
     if let Some(rest) = s.strip_prefix("![") {
         if let Some((caption, after)) = rest.split_once("](") {
@@ -1185,6 +1533,7 @@ fn parse_line<Id>(s: &str) -> Item<Id> {
                 it.kind = BlockKind::Image;
                 it.text = caption.to_string();
                 it.image = path.to_string();
+                it.tags = tags;
                 return it;
             }
         }
@@ -1222,13 +1571,25 @@ fn parse_line<Id>(s: &str) -> Item<Id> {
         s = &s[2..s.len() - 2];
     }
     it.text = s.to_string();
+    if let Some(kind) = tags.kind {
+        it.kind = kind;
+    }
+    if let Some(collapsed) = tags.collapsed {
+        it.collapsed = collapsed;
+    }
+    if let Some(path) = &tags.image {
+        it.kind = BlockKind::Image;
+        it.image = path.clone();
+    }
+    let mut tags = tags;
+    tags.image = None;
+    it.tags = tags;
     it
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn option_1_fenced_display_math_handles_pure_fences_compact_blocks_and_rejects_midline_or_list_leaks() {
         // 1. Pure left-aligned `$$` fences allow internal blank lines AND `- x` lines.
@@ -1311,5 +1672,97 @@ mod tests {
             Item { text: "let a = *b*;".into(), kind: BlockKind::Code, ..Default::default() },
         ];
         assert_eq!(to_plain_text(&items), "Hello bold site hot mark $x^2$\nlet a = *b*;\n");
+    }
+
+    #[test]
+    fn tag_block_parses_every_field_and_round_trips() {
+        let md =
+            "- 正文  [id:q5, at:3f9a1c, after:4aa07b, parent:556677, index:2, mirror:778899, kind:paragraph, star, unstar, collapsed, delete]\n";
+        let items: Vec<Item> = parse_text(md);
+        let it = &items[0];
+        assert_eq!(it.text, "正文");
+        assert_eq!(it.tags.label.as_deref(), Some("q5"));
+        assert_eq!(it.tags.at.as_deref(), Some("3f9a1c"));
+        assert_eq!(it.tags.after.as_deref(), Some("4aa07b"));
+        assert_eq!(it.tags.parent.as_deref(), Some("556677"));
+        assert_eq!(it.tags.index, Some(2));
+        assert_eq!(it.tags.mirror.as_deref(), Some("778899"));
+        assert_eq!(it.tags.kind, Some(BlockKind::Paragraph));
+        assert_eq!(it.kind, BlockKind::Paragraph);
+        assert!(it.tags.star && it.tags.unstar && it.tags.delete);
+        assert_eq!(it.tags.collapsed, Some(true));
+        assert!(it.collapsed);
+        assert_eq!(parse_text::<String>(&to_markdown(&items)), items);
+    }
+
+    #[test]
+    fn tag_block_keeps_unknown_blocks_literal() {
+        for text in ["见 [1]", "见 [note]", "见 [id:见上]", "见 [a, b]", "见 [star", "见 ]star["] {
+            let items: Vec<Item> = parse_text(&format!("- {text}\n"));
+            assert_eq!(items[0].text, text, "{text} should stay literal");
+            assert!(items[0].tags.is_empty());
+        }
+    }
+
+    #[test]
+    fn tag_block_does_not_steal_links_code_or_math() {
+        let items: Vec<Item> = parse_text("- 见 [文档](flowie:3f9a1c)\n- `[star]`\n- $[a,b]$\n");
+        assert_eq!(items[0].text, "见 [文档](flowie:3f9a1c)");
+        assert_eq!(items[1].text, "`[star]`");
+        assert_eq!(items[2].text, "$[a,b]$");
+        assert!(items.iter().all(|i| i.tags.is_empty()));
+    }
+
+    #[test]
+    fn tag_block_flags_collapsed_expanded_and_image() {
+        let items: Vec<Item> = parse_text("- 折  [collapsed]\n- 展  [expanded]\n- 细杆示意  [image:真题/x.png]\n");
+        assert!(items[0].collapsed);
+        assert!(!items[1].collapsed);
+        assert_eq!(items[2].kind, BlockKind::Image);
+        assert_eq!(items[2].image, "真题/x.png");
+        assert_eq!(items[2].text, "细杆示意");
+        assert_eq!(parse_text::<String>(&to_markdown(&items)), items);
+    }
+
+    #[test]
+    fn kind_tag_shows_in_the_body_marker_instead_of_the_tag_block() {
+        let items: Vec<Item> = parse_text("- 标题  [kind:h2]\n");
+        assert_eq!(items[0].kind, BlockKind::H2);
+        assert_eq!(to_markdown(&items), "- ## 标题\n");
+    }
+
+    #[test]
+    fn escaped_tag_block_stays_text() {
+        let items: Vec<Item> = parse_text("- 见 \\[star]\n- \\[at:3f9a1c] 正文\n");
+        assert_eq!(items[0].text, "见 [star]");
+        assert!(items[0].tags.is_empty());
+        assert_eq!(items[1].text, "[at:3f9a1c] 正文");
+        assert!(items[1].tags.is_empty());
+    }
+
+    #[test]
+    fn read_style_note_lines_lose_their_marker() {
+        let items: Vec<Item> = parse_text("- 正文\n  > 备注一\n  > 备注二\n- > 引用\n  > 引用的第二行\n");
+        assert_eq!(items[0].note, "备注一\n备注二");
+        assert_eq!(items[1].kind, BlockKind::Quote);
+        assert_eq!(items[1].text, "引用\n引用的第二行", "a quote keeps `>` for its own continuation");
+        assert!(items[1].note.is_empty());
+    }
+
+    #[test]
+    fn document_mode_comes_from_front_matter() {
+        let patch = "---\noutline-md: 1\nmode: patch\n---\n\n- [at:3f9a1c] 新正文\n";
+        let doc: Document = parse_document(patch);
+        assert_eq!(doc.mode, Mode::Patch);
+        assert_eq!(doc.items.len(), 1);
+        assert_eq!(doc.items[0].text, "新正文");
+        assert_eq!(doc.items[0].tags.at.as_deref(), Some("3f9a1c"));
+
+        let insert: Document = parse_document("- 普通\n");
+        assert_eq!(insert.mode, Mode::Insert);
+
+        // A `---` block without Outline MD keys stays ordinary content.
+        let plain: Vec<Item> = parse_text("---\ntitle: x\n---\n");
+        assert_eq!(plain.len(), 3);
     }
 }

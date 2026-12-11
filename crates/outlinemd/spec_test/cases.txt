@@ -1,0 +1,188 @@
+# Outline MD v1 conformance cases.
+#
+# Every case parses the `--- in` text, checks the document mode and compares
+# `to_markdown` output with `--- out` (defaults to the input when omitted).
+# See ../SPEC.md for the normative rules.
+
+=== tag block: every field round-trips
+mode: insert
+--- in
+- 正文  [id:q5, at:3f9a1c, after:4aa07b, parent:556677, index:2, mirror:778899, kind:paragraph, star, unstar, collapsed, delete]
+
+=== tag block: a kind shows in the body marker
+mode: insert
+--- in
+- 标题  [kind:h2]
+- 待办  [kind:todo]
+--- out
+- ## 标题
+- [ ] 待办
+
+=== tag block: flags keep their line
+mode: insert
+--- in
+- 折  [collapsed]
+- 展  [expanded]
+- 已做  [done]
+
+=== tag block: anchors only place children
+mode: insert
+--- in
+- [at:3f9a1c]
+  - 子条目  [star]
+- [after:778899]
+  - 后面一条
+
+=== tag block: unknown entries stay literal
+mode: insert
+--- in
+- 见 [1]
+- 见 [note]
+- 见 [id:见上]
+- 见 [a, b]
+- 见 [star
+
+=== tag block: links, code and math are never tags
+mode: insert
+--- in
+- 见 [文档](flowie:3f9a1c)
+- `[star]`
+- $[a,b]$
+
+=== tag block: a bracket group without space stays text
+mode: insert
+--- in
+- 见[star]
+
+=== tag block: escape keeps the brackets
+mode: insert
+--- in
+- 见 \[star]
+- \[at:3f9a1c] 正文
+
+=== tag block: leading form normalises to trailing
+mode: patch
+--- in
+---
+outline-md: 1
+mode: patch
+---
+- [at:3f9a1c] 改后的正文
+--- out
+- 改后的正文  [at:3f9a1c]
+
+=== tag block: image caption bullet
+mode: insert
+--- in
+- 细杆示意  [image:真题/x.png]
+--- out
+- ![细杆示意](真题/x.png)
+
+=== patch: flags, mirror, note and field edit
+mode: patch
+--- in
+---
+outline-md: 1
+mode: patch
+---
+- [at:3f9a1c, star, collapsed, mirror:778899]
+- [at:4aa07b] 新正文
+  > 新备注
+- [at:556677]
+  - find: 连续
+  - replace: **连续**
+  - all
+--- out
+- [at:3f9a1c, mirror:778899, star, collapsed]
+- 新正文  [at:4aa07b]
+  新备注
+- [at:556677]
+  - find: 连续
+  - replace: **连续**
+  - all
+
+=== patch: front matter with only mode
+mode: patch
+--- in
+---
+mode: patch
+---
+- [at:3f9a1c, delete]
+--- out
+- [at:3f9a1c, delete]
+
+=== front matter: outline-md alone is an insert document
+mode: insert
+--- in
+---
+outline-md: 1
+---
+- 普通  [star]
+--- out
+- 普通  [star]
+
+=== front matter: unrelated keys stay content
+mode: insert
+--- in
+---
+title: x
+---
+- 普通
+--- out
+- --- title: x ---  [kind:paragraph]
+- 普通
+
+=== notes: bare indented lines and read-style markers agree
+mode: insert
+--- in
+- 甲
+  备注一
+  备注二
+- 乙
+  > 备注一
+  > 备注二
+--- out
+- 甲
+  备注一
+  备注二
+- 乙
+  备注一
+  备注二
+
+=== notes: a quote keeps its own continuation lines
+mode: insert
+--- in
+- > 引用第一行
+  > 引用第二行
+
+=== kinds: markdown markers survive
+mode: insert
+--- in
+- # 一级
+- ## 二级
+- ### 三级
+- [ ] 待办
+- [x] 已完成
+- > 引用
+1. 编号
+- 正文  [kind:paragraph]
+
+=== code: fenced block is one node
+mode: insert
+--- in
+```
+fn main() {}
+```
+
+=== math: display block stays in the body
+mode: insert
+--- in
+- $$
+  \int_0^1 x\,dx = \frac{1}{2}
+  $$
+
+=== body: hard break continues the body, not the note
+mode: insert
+--- in
+- 第一行\
+  第二行

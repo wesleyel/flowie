@@ -7,11 +7,17 @@ repository.workspace = true
 publish = false
 
 # Maintainer and CI automation CLI (`cargo xtask <command>`).
-# Deliberately avoids proc-macros and parser stacks (clap/toml/serde) to keep cold builds near-instant.
+# Parser crates here are deliberately tiny and proc-macro-free (`clap`/`serde`/`toml_edit` would pull
+# syn and friends into every cold build): `lexopt` for arguments, `tinyjson` for MCP replies, and
+# `toml-span` for reading manifests — writing a manifest keeps the existing byte-level splice so
+# comments and formatting survive.
 [dependencies]
 anyhow = "1"
 hex = "0.4"
+lexopt = "0.3.2"
 sha2 = "0.10"
+tinyjson = "2.5.1"
+toml-span = "0.7.2"
 
 [lints]
 workspace = true

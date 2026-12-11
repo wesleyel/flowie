@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::{bail, Result};
+use lexopt::{Arg, Parser};
 use xtask::{checksum, crates_release, formats, notes, package, smoke, tap_update, web};
 
 const HELP_ROOT: &str = "\
@@ -24,6 +25,15 @@ Commands:
   web            Install prebuilt wasm tools, run `flowie-wasm` tests, and build `web/dist`
 ";
 
+const HELP_WEB: &str = "\
+Usage: cargo xtask web <subcommand> [args...]
+
+Subcommands:
+  tools [wasm-bindgen|wasm-opt|cargo-about]...  Ensure prebuilt web tools in target/wasm-tools/
+  check                                         Run flowie-wasm tests under Node
+  build                                         Compile flowie-app wasm and build web/dist
+";
+
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Help(String),
@@ -43,8 +53,7 @@ enum Command {
 }
 
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = parse_args(&args)?;
+    let command = parse(Parser::from_env())?;
     let root = xtask::repo_root();
     match command {
         Command::Help(text) => {
@@ -52,14 +61,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::CheckNotes { print_version, check, github, version } => {
-            let mode = if print_version {
-                notes::NotesMode::PrintVersion
-            } else if check {
-                notes::NotesMode::Check
-            } else if let Some(version) = version {
-                notes::NotesMode::Render { version, github }
-            } else {
-                bail!("expected --print-version, --check, or a release version (e.g. 1.2.3)");
+            let mode = match (print_version, check, version) {
+                (true, _, _) => notes::NotesMode::PrintVersion,
+                (_, true, _) => notes::NotesMode::Check,
+                (_, _, Some(version)) => notes::NotesMode::Render { version, github },
+                _ => bail!("expected --print-version, --check, or a release version (e.g. 1.2.3)"),
             };
             notes::run(&root, mode)
         }
@@ -82,403 +88,300 @@ fn main() -> Result<()> {
     }
 }
 
-fn parse_args(args: &[String]) -> Result<Command> {
-    let Some((sub, rest)) = args.split_first() else {
+fn parse(mut parser: Parser) -> Result<Command> {
+    let Some(sub) = subcommand(&mut parser)? else {
         return Ok(Command::Help(HELP_ROOT.to_owned()));
     };
-    if matches!(sub.as_str(), "-h" | "--help" | "help") {
-        return Ok(Command::Help(HELP_ROOT.to_owned()));
-    }
     match sub.as_str() {
-        "check-notes" => parse_check_notes(rest),
-        "check-formats" => parse_check_formats(rest),
-        "smoke-mcp" => parse_smoke_mcp(rest),
-        "package" => parse_package(rest),
-        "bundle-macos" => parse_bundle_macos(rest),
-        "sign-macos" => parse_sign_macos(rest),
-        "bundle-linux" => parse_bundle_linux(rest),
-        "checksum" => parse_checksum(rest),
-        "tap-update" => parse_tap_update(rest),
-        "crate" => parse_crate(rest),
-        "web" => parse_web(rest),
+        "check-notes" => {
+            let (mut print_version, mut check, mut github) = (false, false, false);
+            let free = scan(&mut parser, |flag, _| {
+                match flag {
+                    "--print-version" => print_version = true,
+                    "--check" => check = true,
+                    "--github" => github = true,
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            })?;
+            let version = at_most_one(free, "check-notes")?.into_iter().next();
+            if print_version && (check || github || version.is_some()) {
+                bail!("--print-version cannot be combined with --check, --github, or <version>");
+            }
+            if check && (github || version.is_some()) {
+                bail!("--check cannot be combined with --github or <version>");
+            }
+            Ok(Command::CheckNotes { print_version, check, github, version })
+        }
+        "check-formats" => {
+            let free = scan(&mut parser, |_, _| Ok(false))?;
+            Ok(Command::CheckFormats { version: at_most_one(free, "check-formats")?.into_iter().next() })
+        }
+        "smoke-mcp" => {
+            let free = scan(&mut parser, |_, _| Ok(false))?;
+            Ok(Command::SmokeMcp { binary: PathBuf::from(exactly(free, 1, "smoke-mcp <binary>")?[0].clone()) })
+        }
+        "package" => {
+            let mut platform: Option<package::Platform> = None;
+            let mut smoke_test = false;
+            let free = scan(&mut parser, |flag, parser| {
+                match flag {
+                    "--platform" => platform = Some(package::Platform::parse(&value(parser)?)?),
+                    "--smoke-test" => smoke_test = true,
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            })?;
+            let Some(platform) = platform else {
+                bail!("package requires --platform <macos-arm64|macos-x64|windows-x64|linux-x64>");
+            };
+            let free = between(free, 1, 2, "package --platform <platform> [--smoke-test] <binary> [outdir]")?;
+            Ok(Command::Package { platform, smoke_test, binary: PathBuf::from(free[0].clone()), outdir: free.get(1).map(PathBuf::from) })
+        }
+        "bundle-macos" => {
+            let free = scan(&mut parser, |_, _| Ok(false))?;
+            let free = between(free, 3, 4, "bundle-macos <binary> <app-name> <bundle-id> [outdir]")?;
+            Ok(Command::BundleMacos {
+                binary: PathBuf::from(free[0].clone()),
+                app_name: free[1].clone(),
+                bundle_id: free[2].clone(),
+                outdir: free.get(3).map(PathBuf::from),
+            })
+        }
+        "sign-macos" => {
+            let free = scan(&mut parser, |_, _| Ok(false))?;
+            let free = exactly(free, 2, "sign-macos <app> <output>")?;
+            Ok(Command::SignMacos { app: PathBuf::from(free[0].clone()), output: PathBuf::from(free[1].clone()) })
+        }
+        "bundle-linux" => {
+            let free = scan(&mut parser, |_, _| Ok(false))?;
+            let free = between(free, 1, 2, "bundle-linux <binary> [outdir]")?;
+            Ok(Command::BundleLinux { binary: PathBuf::from(free[0].clone()), outdir: free.get(1).map(PathBuf::from) })
+        }
+        "checksum" => {
+            let mut version: Option<String> = None;
+            let free = scan(&mut parser, |flag, parser| {
+                match flag {
+                    "--version" => version = Some(value(parser)?),
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            })?;
+            let Some(version) = version else { bail!("checksum requires --version <version>") };
+            let free = exactly(free, 1, "checksum --version <version> <dir>")?;
+            Ok(Command::Checksum { version, dir: PathBuf::from(free[0].clone()) })
+        }
+        "tap-update" => {
+            let free = scan(&mut parser, |_, _| Ok(false))?;
+            let free = between(free, 2, 3, "tap-update <version> <sums-file> [cask]")?;
+            Ok(Command::TapUpdate {
+                version: free[0].clone(),
+                sums_file: PathBuf::from(free[1].clone()),
+                cask: free.get(2).cloned().unwrap_or_else(|| "flowie".to_owned()),
+            })
+        }
+        "crate" => parse_crate(&mut parser).map(Command::Crate),
+        "web" => parse_web(&mut parser),
         other => bail!("unknown xtask command '{other}'; run `cargo xtask --help`"),
     }
 }
 
-fn wants_help(args: &[String]) -> bool {
-    args.iter().any(|a| a == "-h" || a == "--help")
-}
-
-fn next_flag_value<'a>(args: &'a [String], idx: &mut usize, flag: &str) -> Result<&'a str> {
-    *idx += 1;
-    args.get(*idx).map(String::as_str).ok_or_else(|| anyhow::anyhow!("missing value for {flag}"))
-}
-
-fn collect_positionals<'a>(
-    args: &'a [String],
-    mut on_flag: impl FnMut(&str, &'a [String], &mut usize) -> Result<bool>,
-) -> Result<Vec<&'a str>> {
-    let mut positionals = Vec::new();
-    let mut after_dashdash = false;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if !after_dashdash && arg == "--" {
-            after_dashdash = true;
-            i += 1;
-            continue;
-        }
-        if !after_dashdash && arg.starts_with('-') {
-            if !on_flag(arg, args, &mut i)? {
-                bail!("unknown option '{arg}'");
-            }
-            i += 1;
-            continue;
-        }
-        positionals.push(arg);
-        i += 1;
-    }
-    Ok(positionals)
-}
-
-fn parse_check_notes(args: &[String]) -> Result<Command> {
-    if wants_help(args) {
-        return Ok(Command::Help("Usage: cargo xtask check-notes [--print-version | --check | <version> [--github]]\n".to_owned()));
-    }
-    let mut print_version = false;
-    let mut check = false;
-    let mut github = false;
-    let pos = collect_positionals(args, |flag, _, _| {
-        match flag {
-            "--print-version" => print_version = true,
-            "--check" => check = true,
-            "--github" => github = true,
-            _ => return Ok(false),
-        }
-        Ok(true)
-    })?;
-    if pos.len() > 1 {
-        bail!("check-notes accepts at most one <version> argument");
-    }
-    let version = pos.first().map(|s| (*s).to_owned());
-    if print_version && (check || github || version.is_some()) {
-        bail!("--print-version cannot be combined with --check, --github, or <version>");
-    }
-    if check && (github || version.is_some()) {
-        bail!("--check cannot be combined with --github or <version>");
-    }
-    Ok(Command::CheckNotes { print_version, check, github, version })
-}
-
-fn parse_check_formats(args: &[String]) -> Result<Command> {
-    if wants_help(args) {
-        return Ok(Command::Help("Usage: cargo xtask check-formats [version]\n".to_owned()));
-    }
-    let pos = collect_positionals(args, |_, _, _| Ok(false))?;
-    if pos.len() > 1 {
-        bail!("check-formats accepts at most one [version] argument");
-    }
-    Ok(Command::CheckFormats { version: pos.first().map(|s| (*s).to_owned()) })
-}
-
-fn parse_smoke_mcp(args: &[String]) -> Result<Command> {
-    if wants_help(args) {
-        return Ok(Command::Help("Usage: cargo xtask smoke-mcp <binary>\n".to_owned()));
-    }
-    let pos = collect_positionals(args, |_, _, _| Ok(false))?;
-    if pos.len() != 1 {
-        bail!("Usage: cargo xtask smoke-mcp <binary>");
-    }
-    Ok(Command::SmokeMcp { binary: PathBuf::from(pos[0]) })
-}
-
-fn parse_package(args: &[String]) -> Result<Command> {
-    if wants_help(args) {
-        return Ok(Command::Help(
-            "Usage: cargo xtask package --platform <macos-arm64|macos-x64|windows-x64|linux-x64> [--smoke-test] <binary> [outdir]\n"
-                .to_owned(),
-        ));
-    }
-    let mut platform: Option<package::Platform> = None;
-    let mut smoke_test = false;
-    let pos = collect_positionals(args, |flag, all, idx| {
-        if let Some(val) = flag.strip_prefix("--platform=") {
-            platform = Some(package::Platform::parse(val)?);
-            return Ok(true);
-        }
-        match flag {
-            "--platform" => {
-                let val = next_flag_value(all, idx, "--platform")?;
-                platform = Some(package::Platform::parse(val)?);
-            }
-            "--smoke-test" => smoke_test = true,
-            _ => return Ok(false),
-        }
-        Ok(true)
-    })?;
-    let Some(platform) = platform else {
-        bail!("package requires --platform <macos-arm64|macos-x64|windows-x64|linux-x64>");
+fn parse_crate(parser: &mut Parser) -> Result<crates_release::CrateCommand> {
+    let Some(sub) = subcommand(parser)? else {
+        return Ok(crates_release::CrateCommand::Help);
     };
-    if !(1..=2).contains(&pos.len()) {
-        bail!("Usage: cargo xtask package --platform <platform> [--smoke-test] <binary> [outdir]");
-    }
-    Ok(Command::Package { platform, smoke_test, binary: PathBuf::from(pos[0]), outdir: pos.get(1).map(PathBuf::from) })
-}
-
-fn parse_bundle_macos(args: &[String]) -> Result<Command> {
-    if wants_help(args) {
-        return Ok(Command::Help("Usage: cargo xtask bundle-macos <binary> <app-name> <bundle-id> [outdir]\n".to_owned()));
-    }
-    let pos = collect_positionals(args, |_, _, _| Ok(false))?;
-    if !(3..=4).contains(&pos.len()) {
-        bail!("Usage: cargo xtask bundle-macos <binary> <app-name> <bundle-id> [outdir]");
-    }
-    Ok(Command::BundleMacos {
-        binary: PathBuf::from(pos[0]),
-        app_name: pos[1].to_owned(),
-        bundle_id: pos[2].to_owned(),
-        outdir: pos.get(3).map(PathBuf::from),
-    })
-}
-
-fn parse_sign_macos(args: &[String]) -> Result<Command> {
-    if wants_help(args) {
-        return Ok(Command::Help("Usage: cargo xtask sign-macos <app> <output>\n".to_owned()));
-    }
-    let pos = collect_positionals(args, |_, _, _| Ok(false))?;
-    if pos.len() != 2 {
-        bail!("Usage: cargo xtask sign-macos <app> <output>");
-    }
-    Ok(Command::SignMacos { app: PathBuf::from(pos[0]), output: PathBuf::from(pos[1]) })
-}
-
-fn parse_bundle_linux(args: &[String]) -> Result<Command> {
-    if wants_help(args) {
-        return Ok(Command::Help("Usage: cargo xtask bundle-linux <binary> [outdir]\n".to_owned()));
-    }
-    let pos = collect_positionals(args, |_, _, _| Ok(false))?;
-    if !(1..=2).contains(&pos.len()) {
-        bail!("Usage: cargo xtask bundle-linux <binary> [outdir]");
-    }
-    Ok(Command::BundleLinux { binary: PathBuf::from(pos[0]), outdir: pos.get(1).map(PathBuf::from) })
-}
-
-fn parse_checksum(args: &[String]) -> Result<Command> {
-    if wants_help(args) {
-        return Ok(Command::Help("Usage: cargo xtask checksum --version <version> <dir>\n".to_owned()));
-    }
-    let mut version: Option<String> = None;
-    let pos = collect_positionals(args, |flag, all, idx| {
-        if let Some(val) = flag.strip_prefix("--version=") {
-            version = Some(val.to_owned());
-            return Ok(true);
-        }
-        if flag == "--version" {
-            version = Some(next_flag_value(all, idx, "--version")?.to_owned());
-            return Ok(true);
-        }
-        Ok(false)
-    })?;
-    let Some(version) = version else {
-        bail!("checksum requires --version <version>");
-    };
-    if pos.len() != 1 {
-        bail!("Usage: cargo xtask checksum --version <version> <dir>");
-    }
-    Ok(Command::Checksum { version, dir: PathBuf::from(pos[0]) })
-}
-
-fn parse_tap_update(args: &[String]) -> Result<Command> {
-    if wants_help(args) {
-        return Ok(Command::Help("Usage: cargo xtask tap-update <version> <sums-file> [cask]\n".to_owned()));
-    }
-    let pos = collect_positionals(args, |_, _, _| Ok(false))?;
-    if !(2..=3).contains(&pos.len()) {
-        bail!("Usage: cargo xtask tap-update <version> <sums-file> [cask]");
-    }
-    Ok(Command::TapUpdate {
-        version: pos[0].to_owned(),
-        sums_file: PathBuf::from(pos[1]),
-        cask: pos.get(2).copied().unwrap_or("flowie").to_owned(),
-    })
-}
-
-fn parse_crate(args: &[String]) -> Result<Command> {
-    const HELP: &str = "\
-Usage: cargo xtask crate <subcommand> [args...]
-
-Subcommands:
-  status                        Show version, latest <crate>-v* tag, and changed files per crate
-  check [--quick] [<crate>...]  Verify metadata, packaging, tests, doctests, wasm, and docs
-  bump <crate> <version>        Bump crate Cargo.toml, root Cargo.toml, CHANGELOG.md, and Cargo.lock
-  notes <crate> [<version>]     Print release notes for <version> (default: crate Cargo.toml version)
-  version <crate>               Print <crate> version from crates/<crate>/Cargo.toml
-  tag <crate>                   Verify clean tree & checks, then create <crate>-v<version> tag
-  publish <crate> [--dry-run]   Run cargo publish --locked -p <crate> [--dry-run]
-";
-    let Some((sub, rest)) = args.split_first() else {
-        return Ok(Command::Help(HELP.to_owned()));
-    };
-    if matches!(sub.as_str(), "-h" | "--help" | "help") {
-        return Ok(Command::Help(HELP.to_owned()));
-    }
-    if wants_help(rest) {
-        return Ok(Command::Help(HELP.to_owned()));
-    }
     let cmd = match sub.as_str() {
         "status" => {
-            let pos = collect_positionals(rest, |_, _, _| Ok(false))?;
-            if !pos.is_empty() {
-                bail!("crate status takes no arguments");
-            }
+            no_args(scan(parser, |_, _| Ok(false))?, "crate status")?;
             crates_release::CrateCommand::Status
         }
         "check" => {
             let mut quick = false;
-            let pos = collect_positionals(rest, |flag, _, _| {
-                if flag == "--quick" {
-                    quick = true;
-                    return Ok(true);
+            let free = scan(parser, |flag, _| {
+                match flag {
+                    "--quick" => quick = true,
+                    _ => return Ok(false),
                 }
-                Ok(false)
+                Ok(true)
             })?;
-            crates_release::CrateCommand::Check { quick, crates: pos.into_iter().map(ToOwned::to_owned).collect() }
+            crates_release::CrateCommand::Check { quick, crates: free }
         }
         "bump" => {
-            let pos = collect_positionals(rest, |_, _, _| Ok(false))?;
-            if pos.len() != 2 {
-                bail!("Usage: cargo xtask crate bump <crate> <version>");
-            }
-            crates_release::CrateCommand::Bump { crate_name: pos[0].to_owned(), version: pos[1].to_owned() }
+            let free = exactly(scan(parser, |_, _| Ok(false))?, 2, "crate bump <crate> <version>")?;
+            crates_release::CrateCommand::Bump { crate_name: free[0].clone(), version: free[1].clone() }
         }
         "notes" => {
-            let pos = collect_positionals(rest, |_, _, _| Ok(false))?;
-            if !(1..=2).contains(&pos.len()) {
-                bail!("Usage: cargo xtask crate notes <crate> [<version>]");
-            }
-            crates_release::CrateCommand::Notes { crate_name: pos[0].to_owned(), version: pos.get(1).map(|s| (*s).to_owned()) }
+            let free = between(scan(parser, |_, _| Ok(false))?, 1, 2, "crate notes <crate> [<version>]")?;
+            crates_release::CrateCommand::Notes { crate_name: free[0].clone(), version: free.get(1).cloned() }
         }
         "version" => {
-            let pos = collect_positionals(rest, |_, _, _| Ok(false))?;
-            if pos.len() != 1 {
-                bail!("Usage: cargo xtask crate version <crate>");
-            }
-            crates_release::CrateCommand::Version { crate_name: pos[0].to_owned() }
+            let free = exactly(scan(parser, |_, _| Ok(false))?, 1, "crate version <crate>")?;
+            crates_release::CrateCommand::Version { crate_name: free[0].clone() }
         }
         "tag" => {
-            let pos = collect_positionals(rest, |_, _, _| Ok(false))?;
-            if pos.len() != 1 {
-                bail!("Usage: cargo xtask crate tag <crate>");
-            }
-            crates_release::CrateCommand::Tag { crate_name: pos[0].to_owned() }
+            let free = exactly(scan(parser, |_, _| Ok(false))?, 1, "crate tag <crate>")?;
+            crates_release::CrateCommand::Tag { crate_name: free[0].clone() }
         }
         "publish" => {
             let mut dry_run = false;
-            let pos = collect_positionals(rest, |flag, _, _| {
-                if flag == "--dry-run" {
-                    dry_run = true;
-                    return Ok(true);
+            let free = scan(parser, |flag, _| {
+                match flag {
+                    "--dry-run" => dry_run = true,
+                    _ => return Ok(false),
                 }
-                Ok(false)
+                Ok(true)
             })?;
-            if pos.len() != 1 {
-                bail!("Usage: cargo xtask crate publish <crate> [--dry-run]");
-            }
-            crates_release::CrateCommand::Publish { crate_name: pos[0].to_owned(), dry_run }
+            let free = exactly(free, 1, "crate publish <crate> [--dry-run]")?;
+            crates_release::CrateCommand::Publish { crate_name: free[0].clone(), dry_run }
         }
         other => bail!("unknown crate subcommand '{other}'"),
     };
-    Ok(Command::Crate(cmd))
+    Ok(cmd)
 }
 
-fn parse_web(args: &[String]) -> Result<Command> {
-    const HELP: &str = "\
-Usage: cargo xtask web <subcommand> [args...]
-
-Subcommands:
-  tools [wasm-bindgen|wasm-opt|cargo-about]...  Ensure prebuilt web tools in target/wasm-tools/
-  check                                         Run flowie-wasm tests under Node
-  build                                         Compile flowie-app wasm and build web/dist
-";
-    let Some((sub, rest)) = args.split_first() else {
-        return Ok(Command::Help(HELP.to_owned()));
+fn parse_web(parser: &mut Parser) -> Result<Command> {
+    let Some(sub) = subcommand(parser)? else {
+        return Ok(Command::Help(HELP_WEB.to_owned()));
     };
-    if matches!(sub.as_str(), "-h" | "--help" | "help") || wants_help(rest) {
-        return Ok(Command::Help(HELP.to_owned()));
-    }
     match sub.as_str() {
         "tools" => {
-            let pos = collect_positionals(rest, |_, _, _| Ok(false))?;
-            let mut tools = Vec::with_capacity(pos.len());
-            for raw in pos {
-                tools.push(web::WebTool::parse(raw)?);
+            let free = scan(parser, |_, _| Ok(false))?;
+            let mut tools = Vec::with_capacity(free.len());
+            for raw in free {
+                tools.push(web::WebTool::parse(&raw)?);
             }
             Ok(Command::WebTools(tools))
         }
         "check" => {
-            let pos = collect_positionals(rest, |_, _, _| Ok(false))?;
-            if !pos.is_empty() {
-                bail!("web check takes no arguments");
-            }
+            no_args(scan(parser, |_, _| Ok(false))?, "web check")?;
             Ok(Command::WebCheck)
         }
         "build" => {
-            let pos = collect_positionals(rest, |_, _, _| Ok(false))?;
-            if !pos.is_empty() {
-                bail!("web build takes no arguments");
-            }
+            no_args(scan(parser, |_, _| Ok(false))?, "web build")?;
             Ok(Command::WebBuild)
         }
         other => bail!("unknown web subcommand '{other}'"),
     }
 }
 
+/// The subcommand name, or `None` for help.
+fn subcommand(parser: &mut Parser) -> Result<Option<String>> {
+    let Some(arg) = parser.next()? else { return Ok(None) };
+    match arg {
+        Arg::Value(v) => Ok(Some(v.into_string().map_err(|_| anyhow::anyhow!("arguments must be valid UTF-8"))?)),
+        Arg::Long("help") | Arg::Long("version") | Arg::Short('h') | Arg::Short('V') => Ok(None),
+        Arg::Long(name) => bail!("unknown option '--{name}'"),
+        Arg::Short(c) => bail!("unknown option '-{c}'"),
+    }
+}
+
+fn value(parser: &mut Parser) -> Result<String> {
+    match parser.value()?.into_string() {
+        Ok(v) => Ok(v),
+        Err(_) => bail!("option values must be valid UTF-8"),
+    }
+}
+
+/// Positionals of a subcommand, with flags handled by `on_flag`.
+fn scan(parser: &mut Parser, mut on_flag: impl FnMut(&str, &mut Parser) -> Result<bool>) -> Result<Vec<String>> {
+    enum Next {
+        Flag(String),
+        Free(String),
+    }
+    let mut free = Vec::new();
+    while let Some(arg) = parser.next()? {
+        let next = match arg {
+            Arg::Long(name) => Next::Flag(format!("--{name}")),
+            Arg::Short(c) => Next::Flag(format!("-{c}")),
+            Arg::Value(v) => Next::Free(v.into_string().map_err(|_| anyhow::anyhow!("arguments must be valid UTF-8"))?),
+        };
+        match next {
+            Next::Flag(flag) => {
+                let known = on_flag(&flag, parser)?;
+                if !known {
+                    bail!("unknown option '{flag}'");
+                }
+            }
+            Next::Free(value) => free.push(value),
+        }
+    }
+    Ok(free)
+}
+
+fn no_args(free: Vec<String>, usage: &str) -> Result<()> {
+    between(free, 0, 0, usage).map(|_| ())
+}
+
+fn at_most_one(free: Vec<String>, usage: &str) -> Result<Vec<String>> {
+    between(free, 0, 1, usage)
+}
+
+fn exactly(free: Vec<String>, n: usize, usage: &str) -> Result<Vec<String>> {
+    between(free, n, n, usage)
+}
+
+fn between(free: Vec<String>, min: usize, max: usize, usage: &str) -> Result<Vec<String>> {
+    if free.len() < min || free.len() > max {
+        bail!("Usage: cargo xtask {usage}");
+    }
+    Ok(free)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn s(items: &[&str]) -> Vec<String> {
-        items.iter().map(|x| (*x).to_owned()).collect()
+    fn parse_args(args: &[&str]) -> Result<Command> {
+        let argv: Vec<std::ffi::OsString> = std::iter::once("xtask".into()).chain(args.iter().map(Into::into)).collect();
+        parse(Parser::from_iter(argv))
     }
 
     #[test]
     fn parses_all_subcommands_cleanly() {
         assert_eq!(
-            parse_args(&s(&["check-notes", "1.2.3", "--github"])).unwrap(),
+            parse_args(&["check-notes", "1.2.3", "--github"]).unwrap(),
             Command::CheckNotes { print_version: false, check: false, github: true, version: Some("1.2.3".to_owned()) }
         );
         assert_eq!(
-            parse_args(&s(&["package", "--platform", "macos-arm64", "--smoke-test", "bin/flowie", "dist"])).unwrap(),
+            parse_args(&["package", "--platform", "macos-arm64", "--smoke-test", "bin/flowie"]).unwrap(),
             Command::Package {
                 platform: package::Platform::MacosArm64,
                 smoke_test: true,
                 binary: PathBuf::from("bin/flowie"),
-                outdir: Some(PathBuf::from("dist")),
+                outdir: None,
             }
         );
         assert_eq!(
-            parse_args(&s(&["checksum", "--version=1.2.4", "dist"])).unwrap(),
+            parse_args(&["checksum", "--version=1.2.4", "dist"]).unwrap(),
             Command::Checksum { version: "1.2.4".to_owned(), dir: PathBuf::from("dist") }
         );
         assert_eq!(
-            parse_args(&s(&["tap-update", "1.2.4", "dist/SHA256SUMS.txt"])).unwrap(),
+            parse_args(&["tap-update", "1.2.4", "dist/SHA256SUMS.txt"]).unwrap(),
             Command::TapUpdate { version: "1.2.4".to_owned(), sums_file: PathBuf::from("dist/SHA256SUMS.txt"), cask: "flowie".to_owned() }
         );
         assert_eq!(
-            parse_args(&s(&["crate", "check", "--quick", "midrank"])).unwrap(),
+            parse_args(&["crate", "check", "--quick", "midrank"]).unwrap(),
             Command::Crate(crates_release::CrateCommand::Check { quick: true, crates: vec!["midrank".to_owned()] })
         );
         assert_eq!(
-            parse_args(&s(&["web", "tools", "wasm-bindgen", "wasm-opt"])).unwrap(),
+            parse_args(&["web", "tools", "wasm-bindgen", "wasm-opt"]).unwrap(),
             Command::WebTools(vec![web::WebTool::WasmBindgen, web::WebTool::WasmOpt])
         );
+        assert!(matches!(parse_args(&[]).unwrap(), Command::Help(text) if text == HELP_ROOT));
+        assert!(matches!(parse_args(&["--help"]).unwrap(), Command::Help(text) if text == HELP_ROOT));
+        assert!(matches!(parse_args(&["crate"]).unwrap(), Command::Crate(crates_release::CrateCommand::Help)));
+        assert!(matches!(parse_args(&["crate", "--help"]).unwrap(), Command::Crate(crates_release::CrateCommand::Help)));
     }
 
     #[test]
     fn rejects_conflicting_or_unknown_flags() {
-        assert!(parse_args(&s(&["check-notes", "--check", "--github"])).is_err());
-        assert!(parse_args(&s(&["package", "--platform", "freebsd", "bin"])).is_err());
-        assert!(parse_args(&s(&["web", "tools", "nope"])).is_err());
-        assert!(parse_args(&s(&["unknown"])).is_err());
+        assert!(parse_args(&["check-notes", "--check", "--github"]).is_err());
+        assert!(parse_args(&["package", "--platform", "freebsd", "bin"]).is_err());
+        assert!(parse_args(&["package", "bin"]).is_err());
+        assert!(parse_args(&["web", "tools", "nope"]).is_err());
+        assert!(parse_args(&["unknown"]).is_err());
+        assert!(parse_args(&["smoke-mcp"]).is_err());
+        assert!(parse_args(&["smoke-mcp", "a", "b"]).is_err());
+        assert!(parse_args(&["crate", "bump", "midrank"]).is_err());
     }
 }

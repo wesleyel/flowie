@@ -386,3 +386,6 @@ x Outline MD v1：Markdown 标签块与 patch 文档 +agent @added(2026-12-11) @
     2026-12-11 Why: 一致性用例目前 19 条，覆盖标签块、锚点、patch、笔记与要点，但缺公式与笔记交织、图片路径含中文、以及不合规标签块按字面量保留的边界组合。
 x MCP current 报告图片文件夹状态 +agent @added(2026-12-11) @done(2026-12-11) @id(211)
   2026-12-11 Why: Agent 无法从工具里得知是否已配置图片文件夹及路径，插图前只能猜或反复问用户。现在 current 会返回 'Images: …' 一行（已设置则给出路径，未设置则说明需要在 设置 → Agent 选择）。
+x xtask 用轻量解析库替换手写解析 +agent @added(2026-12-11) @done(2026-12-11) @id(212)
+  2026-12-11 lexopt 管参数，tinyjson 管 MCP 回复，toml-span 读 Cargo.toml；写回仍是原文字节替换，注释与列宽不变。
+  2026-12-11 Why: xtask 手写了参数解析、JSON 递归下降和行级 TOML 解析（约 450 行可直接删掉的脚手架），容易在 --flag=value、转义、内联表上出错。改用 lexopt（零依赖）、tinyjson（零依赖）、toml-span（仅 smallvec），全部无过程宏；写回 Cargo.toml 仍按原始字节切片替换以保留注释与排版。净减约 450 行。

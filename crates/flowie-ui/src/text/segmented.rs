@@ -104,6 +104,21 @@ enum PreItem {
     },
 }
 
+/// Caret boundary nearest `x` in `shaped`. GPUI's `closest_index_for_x` returns the
+/// line's end for any `x` past the first glyph of a one-glyph multi-byte line (a lone
+/// CJK token here), which pushed the caret one character to the right.
+fn closest_caret_index(shaped: &ShapedLine, x: Pixels) -> usize {
+    let glyphs = shaped.runs.iter().flat_map(|r| r.glyphs.iter()).map(|g| (g.index, g.position.x));
+    let mut best = (0, x.abs());
+    for (ix, gx) in glyphs.chain(std::iter::once((shaped.len, shaped.width))) {
+        let d = (gx - x).abs();
+        if d < best.1 {
+            best = (ix, d);
+        }
+    }
+    best.0
+}
+
 fn slice_raw_map(map: &[(usize, usize, usize)], range: &Range<usize>) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     for &(d, r, len) in map {
@@ -541,7 +556,7 @@ impl SegmentedLayout {
                     LineSeg::Text { x, shaped, raw_map, .. } => {
                         let sx = (rel_x - *x).max(px(0.));
                         let local =
-                            if caret_snap { shaped.closest_index_for_x(sx) } else { shaped.index_for_x(sx).unwrap_or(shaped.len()) };
+                            if caret_snap { closest_caret_index(shaped, sx) } else { shaped.index_for_x(sx).unwrap_or(shaped.len()) };
                         map.snap_nearest(rich::display_to_raw(raw_map, local).min(raw_len))
                     }
                 };

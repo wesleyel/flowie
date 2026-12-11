@@ -5366,3 +5366,45 @@ fn capsule_panel_edits_dates_code_and_image_captions(cx: &mut TestAppContext) {
         assert_eq!(s.ws.tree.node(pic).image, "abc.png");
     });
 }
+
+#[gpui::test]
+fn right_to_left_drag_on_a_math_row_reaches_the_first_character(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, MouseButton};
+
+    let mut tree = Tree::new();
+    let raw = "比较的极限形式：$\\lim \\frac{a_n}{b_n} = l$。";
+    let row = tree.create_at(ROOT, 0, raw);
+    let end_of_jixian = "比较的极限".len();
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(600.)));
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), raw.len(), window, cx));
+    cx.run_until_parked();
+    let (from, left_edge, y) = page.read_with(cx, |p, app| {
+        let layout = p.edit.as_ref().and_then(|e| e.layout.as_ref()).expect("edit layout");
+        let map = p.edit_map(app);
+        let (a, lh) = layout.position_for_raw(end_of_jixian, &map).unwrap();
+        let (z, _) = layout.position_for_raw(0, &map).unwrap();
+        // Each CJK character is its own one-glyph token: the left half of 比 is offset 0.
+        assert_eq!(p.index_for_point(point(z.x + px(1.), a.y + lh * 0.5), app), Some(0));
+        (a.x, z.x, a.y + lh * 0.5)
+    });
+
+    cx.simulate_mouse_down(point(from, y), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    for dx in [40., 20., 8., 2., 0.5, -1., -4., -12.] {
+        cx.simulate_mouse_move(point(left_edge + px(dx), y), MouseButton::Left, Default::default());
+        cx.run_until_parked();
+    }
+    cx.simulate_mouse_up(point(left_edge - px(12.), y), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().expect("editing the row");
+        assert_eq!(e.sel, 0..end_of_jixian, "dragging left past 比 selects from the first character");
+        assert!(e.reversed);
+    });
+}

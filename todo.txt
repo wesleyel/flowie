@@ -369,3 +369,4 @@ x 整理仓库根目录：迁移 CONTRIBUTING/SECURITY 至 .github、Docker 配�
   2026-12-11 Why: 当前 batch 仅支持 create/journal/update/complete/move/delete，批量插图替换笔记时无法把 attach_image 与 delete 合并进同一事务，只能逐条插图产生大量零散撤销步；支持在 batch 中传入 attach_image（并支持 $key 引用）即可原子提交、一次撤销。
 x 修复在内联查询结果里勾选待办后，页面跳回被编辑条目原位置的问题 +nav @later @added(2026-12-11) @done(2026-12-11) @id(205)
   2026-12-11 在节点下方的内联查询结果中点击某条待办的复选框，页面会意外滚动到这条待办在大纲里的原始位置；勾选应留在原地，视图不动。
+x 修复含行内公式的行从右向左拖选时选不中第一个中文字符 +editor @added(2026-12-11) @done(2026-12-11) @id(206)

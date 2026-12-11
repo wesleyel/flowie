@@ -234,6 +234,7 @@ x 公式容错渲染：写错的公式原地标红渲染，不再整段退回源
   2026-12-08 实时输入时公式几乎总是不完整，严格解析一出错预览就整段空白或整行红字；改用 RaTeX 单遍 throwOnError: false 容错解析，只把出错片段标红、其余照常排版，并保证严格模式能过的公式不被改动。
 - RaTeX 合入 throwOnError 后切回 crates.io 并发布 mathglyph +platform @later @added(2026-12-08) @id(130)
   2026-12-08 mathglyph 目前通过 [patch.crates-io] 依赖 wesleyel/RaTeX fork（feat/throw-on-error），git 依赖进不了发布包，发布后会依赖没有 parse_tolerant 的 ratex-parser 0.1.16；等上游 PR erweixin/RaTeX#200 合并发版后去掉 patch、抬高依赖版本再发布。
+  2026-12-11 注意：在 [patch.crates-io] 覆写 ratex-* 期间，cargo package 的独立解包校验不会应用根 Cargo.toml 的 patch，会回退解析 crates.io 官方 0.1.16 从而因缺少 ParseOptions / RecoveryKind / parse_tolerant 编译失败；目前 cargo xtask crate check 对存在直接依赖被 patch 的 crate 自动改用 --no-verify 放行打包阶段检查，并拦截 tag/publish；待上游 PR erweixin/RaTeX#200 合入发版并移除 patch 后即可恢复完整校验与发布。
 x flowie-ffi 的公式排版与校验接入容错渲染 +platform #ios @now @added(2026-12-08) @done(2026-12-08) @id(131)
   2026-12-08 flowie-ffi 的 layout_math / validate_math 仍走严格排版，iOS 端写错的公式仍整段失败；桌面端已接入容错渲染，需决定 validate_math 是否仍报告语法错误。
 x RaTeX 容错解析：分组内的错误应在 & \\ \end 处就地恢复，不能整段退化为红色字面量 +editor @now @added(2026-12-08) @done(2026-12-08) @id(132)

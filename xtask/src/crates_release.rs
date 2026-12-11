@@ -118,7 +118,16 @@ fn cmd_check(root: &Path, quick: bool, requested: &[String]) -> Result<()> {
             &["doc", "--locked", "--no-deps", "--all-features", "-p", crate_name],
             &[("RUSTDOCFLAGS", "-D warnings --cfg docsrs")],
         )?;
-        run_cargo(root, &["package", "--locked", "--allow-dirty", "-p", crate_name], &[])?;
+        let patched = patched_direct_deps(root, crate_name)?;
+        if patched.is_empty() {
+            run_cargo(root, &["package", "--locked", "--allow-dirty", "-p", crate_name], &[])?;
+        } else {
+            eprintln!(
+                "warning: running `cargo package --no-verify` for {crate_name}; direct dependencies overridden in root [patch.crates-io]: {}",
+                patched.join(", ")
+            );
+            run_cargo(root, &["package", "--locked", "--allow-dirty", "--no-verify", "-p", crate_name], &[])?;
+        }
     }
 
     println!("check-crates: all checks passed ({})", crates.join(" "));
@@ -305,6 +314,7 @@ fn cmd_notes(root: &Path, crate_name: &str, version_arg: Option<&str>) -> Result
 
 fn cmd_tag(root: &Path, crate_name: &str) -> Result<()> {
     require_crate(crate_name)?;
+    reject_if_patched(root, crate_name, "tag")?;
     let dirty = git_checked(root, &["status", "--porcelain"])?;
     if !dirty.is_empty() {
         bail!("working tree is not clean; commit or stash changes before tagging");
@@ -331,6 +341,7 @@ fn cmd_tag(root: &Path, crate_name: &str) -> Result<()> {
 
 fn cmd_publish(root: &Path, crate_name: &str, dry_run: bool) -> Result<()> {
     require_crate(crate_name)?;
+    reject_if_patched(root, crate_name, "publish")?;
     let mut extra_env: Vec<(&str, String)> = Vec::new();
     if std::env::var("CARGO_REGISTRY_TOKEN").ok().filter(|s| !s.is_empty()).is_none() {
         if let Some(tok) = std::env::var("CRATES_IO_TOKEN").ok().filter(|s| !s.is_empty()) {
@@ -526,11 +537,15 @@ fn parse_workspace_dep_versions(root_manifest: &str) -> std::collections::HashMa
 }
 
 fn extract_inline_table_version(inner: &str) -> Option<&str> {
+    extract_inline_table_str(inner, "version")
+}
+
+fn extract_inline_table_str<'a>(inner: &'a str, field: &str) -> Option<&'a str> {
     for part in inner.split(',') {
         let Some((k, v)) = part.split_once('=') else {
             continue;
         };
-        if k.trim() == "version" {
+        if k.trim() == field {
             let v = v.trim();
             if let Some(s) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
                 return Some(s);
@@ -538,6 +553,149 @@ fn extract_inline_table_version(inner: &str) -> Option<&str> {
         }
     }
     None
+}
+
+fn reject_if_patched(root: &Path, crate_name: &str, action: &str) -> Result<()> {
+    let patched = patched_direct_deps(root, crate_name)?;
+    if !patched.is_empty() {
+        bail!(
+            "cannot {action} '{crate_name}' while direct dependencies are overridden in root [patch.crates-io]: {}; remove the patch after upstream releases",
+            patched.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn patched_direct_deps(root: &Path, crate_name: &str) -> Result<Vec<String>> {
+    let root_path = root.join("Cargo.toml");
+    let root_text = fs::read_to_string(&root_path).with_context(|| format!("reading {}", root_path.display()))?;
+    let patched = parse_patched_crates_io(&root_text);
+    if patched.is_empty() {
+        return Ok(Vec::new());
+    }
+    let crate_path = root.join("crates").join(crate_name).join("Cargo.toml");
+    let crate_text = fs::read_to_string(&crate_path).with_context(|| format!("reading {}", crate_path.display()))?;
+    let mut found = Vec::new();
+    for pkg in parse_direct_dep_packages(&crate_text) {
+        if patched.contains(&pkg) && !found.contains(&pkg) {
+            found.push(pkg);
+        }
+    }
+    Ok(found)
+}
+
+fn parse_patched_crates_io(root_manifest: &str) -> HashSet<String> {
+    let mut patched = HashSet::new();
+    let mut in_patch_table = false;
+    let mut brace_depth = 0usize;
+    for raw in root_manifest.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let code = strip_toml_comment(trimmed).trim();
+        if brace_depth == 0 && code.starts_with('[') && !code.starts_with("[[") {
+            in_patch_table = code == "[patch.crates-io]";
+            if let Some(sub) = code.strip_prefix("[patch.crates-io.").and_then(|s| s.strip_suffix(']')) {
+                let pkg = unquote_toml_string(sub).unwrap_or_else(|| sub.trim().to_owned());
+                if !pkg.is_empty() {
+                    patched.insert(pkg);
+                }
+            }
+            continue;
+        }
+        if !in_patch_table {
+            continue;
+        }
+        if brace_depth == 0 {
+            if let Some((lhs, _rhs)) = code.split_once('=') {
+                let pkg = unquote_toml_string(lhs).unwrap_or_else(|| lhs.trim().to_owned());
+                if !pkg.is_empty() {
+                    patched.insert(pkg);
+                }
+            }
+        }
+        brace_depth = update_brace_depth(brace_depth, code);
+    }
+    patched
+}
+
+fn parse_direct_dep_packages(crate_manifest: &str) -> Vec<String> {
+    let mut deps = Vec::new();
+    let mut in_dep_table = false;
+    let mut brace_depth = 0usize;
+    for raw in crate_manifest.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let code = strip_toml_comment(trimmed).trim();
+        if brace_depth == 0 && code.starts_with('[') && !code.starts_with("[[") {
+            in_dep_table = is_dep_section(code);
+            continue;
+        }
+        if !in_dep_table {
+            continue;
+        }
+        if brace_depth == 0 {
+            if let Some((lhs, rhs)) = code.split_once('=') {
+                let rhs = rhs.trim();
+                let pkg = rhs
+                    .strip_prefix('{')
+                    .and_then(|s| s.strip_suffix('}'))
+                    .and_then(|inner| extract_inline_table_str(inner, "package"))
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| unquote_toml_string(lhs).unwrap_or_else(|| lhs.trim().to_owned()));
+                if !pkg.is_empty() {
+                    deps.push(pkg);
+                }
+            }
+        }
+        brace_depth = update_brace_depth(brace_depth, code);
+    }
+    deps
+}
+
+fn is_dep_section(section: &str) -> bool {
+    matches!(section, "[dependencies]" | "[dev-dependencies]" | "[build-dependencies]")
+        || (section.starts_with("[target.")
+            && (section.ends_with(".dependencies]")
+                || section.ends_with(".dev-dependencies]")
+                || section.ends_with(".build-dependencies]")))
+}
+
+fn update_brace_depth(mut depth: usize, code: &str) -> usize {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for ch in code.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth
 }
 
 pub fn replace_package_version(manifest: &str, new_version: &str) -> Result<String> {
@@ -790,5 +948,35 @@ mod tests {
 
         let empty_cl = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0]\n\n- Initial.\n";
         assert!(promote_crate_changelog(empty_cl, "0.2.0", "2026-12-10", "midrank").is_err());
+    }
+
+    #[test]
+    fn detects_patched_direct_dependencies_only() {
+        let root_toml = "\
+[patch.crates-io]
+gpui-pre-macos = { path = \"third_party/gpui-pre-macos\" }
+ratex-parser = { git = \"https://github.com/wesleyel/RaTeX.git\", branch = \"feat/throw-on-error\" }
+";
+        let patched = parse_patched_crates_io(root_toml);
+        assert!(patched.contains("gpui-pre-macos"));
+        assert!(patched.contains("ratex-parser"));
+
+        let scrollmap_toml = "\
+[dependencies]
+gpui = { package = \"gpui-pre\", version = \"=0.3.14\" }
+[target.'cfg(target_family = \"wasm\")'.dependencies]
+web-time = \"1\"
+";
+        let scrollmap_deps = parse_direct_dep_packages(scrollmap_toml);
+        assert_eq!(scrollmap_deps, vec!["gpui-pre", "web-time"]);
+        assert!(scrollmap_deps.iter().all(|d| !patched.contains(d)));
+
+        let mathglyph_toml = "\
+[dependencies]
+ratex-parser = { version = \"0.1.16\", default-features = false }
+ttf-parser = \"0.25\"
+";
+        let mathglyph_deps = parse_direct_dep_packages(mathglyph_toml);
+        assert!(mathglyph_deps.iter().any(|d| patched.contains(d)));
     }
 }

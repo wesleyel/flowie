@@ -374,11 +374,14 @@ x 修复在内联查询结果里勾选待办后，页面跳回被编辑条目原
 x 修复含行内公式的行从右向左拖选时选不中第一个中文字符 +editor @added(2026-12-11) @done(2026-12-11) @id(206)
 x Outline MD v1：Markdown 标签块与 patch 文档 +agent @added(2026-12-11) @done(2026-12-11) @id(207)
   2026-12-11 Why: MCP 之前只能整棵子树插入，镜像/星标/折叠/图片都没有表达方式，批量分散修改只能逐条调用。定下 Outline MD v1：行尾 […] 标签块（id/at/after/mirror/star/collapsed/kind/image）、锚点插入、front matter 声明的 patch 文档；解析进 outlinemd，create/patch 复用 Markdown 通道。规格见 crates/outlinemd/SPEC.md，一致性用例在 spec_test/。
-  - 教程与站点文档改用 Outline MD 语法 +agent @later @added(2026-12-11) @id(208)
+  x 教程与站点文档改用 Outline MD 语法 +agent @later @added(2026-12-11) @done(2026-12-11) @id(208)
+    2026-12-11 教程 md 直接写成 Outline MD（首行注释指向 SPEC），flowie-doc 里的 {{…}} 方言解析器已删除；只保留链接名与图片资源的解析。站点文档待随发版同步。
     2026-12-11 Why: 教程仍用 flowie-doc 私有的 {{collapsed}}/{{mirror}}/{{image}} 方言，与新标准重复；应改成先翻译成 Outline MD 再走 insert_outline，顺手删掉一个解析器并让教程也能进 spec_test。
-  - OPML 与 Markdown 的身份/镜像表达统一 +agent @later @added(2026-12-11) @id(209)
+  x OPML 与 Markdown 的身份/镜像表达统一 +agent @later @added(2026-12-11) @done(2026-12-11) @id(209)
+    2026-12-11 镜像不再只活在一种格式里：OPML 导入的 mirrorOf 会写成 Markdown 的 [mirror:…]，Markdown 的 [mirror:…] 导出 OPML 时也写出 mirrorOf；insert_outline 同时接受两种来源，并在整篇落盘后统一解析镜像目标，因此可以指向本文档后面才出现的标签。
     2026-12-11 Why: OPML 用 flowie:id / flowie:mirrorOf，Markdown 用 […] 标签块，两条导出路径语义一致但代码各写一份。应让 to_opml 从同一套 Tags 生成，导入时也走同一套解析，避免两边规则漂移。
-  - spec_test 扩充：混合 math/笔记/图片与错误回退 +agent @later @added(2026-12-11) @id(210)
-    2026-12-11 Why: 一致性用例目前 19 条，覆盖标签块、锚点、patch、笔记与要点，但缺 32837 公式与笔记交织、图片路径含中文、以及不合规标签块按字面量保留的边界组合。
+  x spec_test 扩充：混合 math/笔记/图片与错误回退 +agent @later @added(2026-12-11) @done(2026-12-11) @id(210)
+    2026-12-11 用例增至 30 条：公式块与备注并存、代码块内的方括号保持原样、中文与多级图片路径、空值与非法值按字面量保留、patch 的 field/find、移动、delete 优先、unmirror 与取消星标、以及「front matter 必须位于开头」。
+    2026-12-11 Why: 一致性用例目前 19 条，覆盖标签块、锚点、patch、笔记与要点，但缺公式与笔记交织、图片路径含中文、以及不合规标签块按字面量保留的边界组合。
 x MCP current 报告图片文件夹状态 +agent @added(2026-12-11) @done(2026-12-11) @id(211)
   2026-12-11 Why: Agent 无法从工具里得知是否已配置图片文件夹及路径，插图前只能猜或反复问用户。现在 current 会返回 'Images: …' 一行（已设置则给出路径，未设置则说明需要在 设置 → Agent 选择）。

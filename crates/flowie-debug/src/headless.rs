@@ -1348,6 +1348,29 @@ mod tests {
     }
 
     #[test]
+    fn headless_shot_toast_sets_and_clears() {
+        let (mut hcx, state) = open_test_headless(Workspace::new(Tree::new()), AppConfig::default(), 800.0, 600.0, 1.0, false);
+
+        let call_shot = |hcx: &mut HeadlessAppContext, method: &str, params: Value| -> String {
+            hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, method, &params, cx))).unwrap()
+        };
+
+        let (_, base_quads) = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        assert_eq!(call_shot(&mut hcx, "toast", json!({ "text": "Ctrl+K · Quick Jump" })), "toast");
+        let (_, shown_quads) = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert!(shown_quads > base_quads, "expected toast to paint extra quads ({shown_quads} > {base_quads})");
+        let st_shown: Value = serde_json::from_str(&call_shot(&mut hcx, "state", json!({}))).unwrap();
+        assert_eq!(st_shown["toast"], "Ctrl+K · Quick Jump");
+
+        assert_eq!(call_shot(&mut hcx, "toast", json!({})), "cleared");
+        let (_, cleared_quads) = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert!(cleared_quads < shown_quads, "expected fewer quads after clearing toast ({cleared_quads} < {shown_quads})");
+        let st_cleared: Value = serde_json::from_str(&call_shot(&mut hcx, "state", json!({}))).unwrap();
+        assert!(st_cleared["toast"].is_null());
+    }
+
+    #[test]
     fn headless_shot_state_returns_flat_o1_fields() {
         let mut tree = Tree::new();
         let r1 = tree.create_at(ROOT, 0, "Root one");

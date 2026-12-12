@@ -536,6 +536,15 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
             })
             .to_string())
         }
+        "toast" => {
+            shell.shot_clear_toast(cx);
+            if let Some(text) = s(p, "text").map(str::trim).filter(|t| !t.is_empty()) {
+                shell.toast = Some(text.to_string());
+                cx.notify();
+                return Ok("toast".into());
+            }
+            Ok("cleared".into())
+        }
         "clear_toast" => {
             shell.shot_clear_toast(cx);
             Ok("cleared".into())

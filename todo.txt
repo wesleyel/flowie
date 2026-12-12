@@ -414,3 +414,14 @@ x xtask 用轻量解析库替换手写解析 +agent @added(2026-12-11) @done(202
   2026-12-11 在命令面板里选择「快捷录入…」打开面板后应用直接闪退；用全局快捷键呼出则正常，问题只出在命令面板这条入口（托盘菜单待确认）。
 - 支持层级标签分隔符（如 #父/子） +editor @later @added(2026-12-12) @id(221)
   2026-12-12 当前标签字符已允许 /，但仅作精确整词匹配（搜 #父 不会命中 #父/子）。需以 / 等分隔符识别标签层级：搜索或点击父标签可匹配其子标签，同时同步考虑标签补全与重命名等交互语义。
+- MCP 协议升到 2025-11-25 并为 serverInfo 提供 icons +agent @now @added(2026-12-12) @id(222)
+  2026-12-12 Why: Gemini 等客户端把 Flowie 的 MCP 连接器显示成 broken icon，而规范 2025-11-25（SEP-973）已给 Implementation（initialize 的 serverInfo）、Tool、Prompt、Resource、ResourceTemplate 加了 icons（src 可为 http(s) 或 data: URI，mimeType/sizes/theme 可选，客户端必须支持 PNG/JPEG）。当前 mcp.rs 固定 PROTOCOL=2025-06-18 且 initialize 回显客户端版本，serverInfo 只有 name/title/version，没有任何 icons；远程 bridge 对 /favicon.ico 一律 401，客户端按 favicon 探测时也拿不到图。验收：协议版本与能力表对齐 2025-11-25；serverInfo.icons 用内置 data: URI PNG（多尺寸，不额外托管）；tools/list 不需要逐工具图标；客户端不再显示 broken icon。
+  2026-12-12 参考：schema/2025-11-25/schema.ts 的 Icon/Icons；assets/icon.png 可直接做 base64 源。
+- MCP 支持 SSE / Streamable HTTP 传输（服务端与客户端，含安全限制） +agent @later @added(2026-12-12) @id(223)
+  2026-12-12 Why: 现在 Flowie 的 MCP 只有 stdio（flowie mcp），HTTP 入口靠用户自建的 bridge.mjs + cloudflared，鉴权、Origin 校验、连接生命周期都得自己写，远程客户端（claude.ai、Gemini 等）只能连这个手搭的中转。需要应用内直接提供 HTTP 传输：服务端支持 Streamable HTTP（POST/GET/DELETE /mcp，可选 SSE 流与 Last-Event-ID 恢复）并兼容旧版 HTTP+SSE（2024-11-05）客户端；客户端侧（远程连接/内置 Agent）能连远端 SSE 与 Streamable HTTP 服务器，含会话与重连。
+  2026-12-12 安全限制（必须写进实现与文档）：默认只绑 127.0.0.1，对外暴露需显式开启并强制 Bearer token（常量时间比较）；Origin 非法返回 403，校验 Host 防 DNS rebinding；限制请求体大小与并发连接、限制 SSE 空闲超时；不代理任意 URL（客户端侧防 SSRF，只允许用户显式添加的端点）；日志不落 token；关闭时清理会话。
+  2026-12-12 验收：设置页可开关 HTTP 传输并显示端口与 token；stdio 行为不变；旧 bridge 方案可下线；docs/guide/mcp.md（站点双语版）同步更新。
+- 允许用户在 Settings → Agent 手写一段「改前须知」prompt，供 Agent 修改前读取 +agent @later @added(2026-12-12) @id(224)
+  2026-12-12 Why: 现在 initialize 的 instructions 与工具描述全是硬编码（mcp.rs:254），用户没法告诉 Agent「先读哪页、用什么命名、哪些子树别动、写入前要不要确认」这类自家规则，只能每次在对话里重复。需要一个用户可编辑的多行文本，存在 AppConfig（随 settings.json 持久化，同 agent_image_folder 的位置），在 MCP 初始化与实际写入前提供给 Agent。
+  2026-12-12 落地要点：Settings → Agent 加一个多行编辑框（空则完全不出现，行为与今天一致）；内容追加到 initialize 的 instructions 尾部，并让 current 回一次（或在首个写调用返回里带上），确保 Agent 在动手前能看到；文案走 t!()（en/zh-CN），docs/guide/mcp.md 双语版同步；长度设上限并裁剪，避免撑爆 tools/list 与 instructions。
+  2026-12-12 验收：只读模式下也能读到；Off 模式不暴露；内容改动后新会话立即生效；纯文本（不做 Markdown 渲染以外的解析），不参与 Outline MD 语法。

@@ -22,6 +22,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Changed
 
 - **Search**
+  - **A gentler command palette entrance**: the backdrop fades in briefly without moving the panel or delaying typing, and stays still with reduced motion.
   - **A steadier command palette**: switch between bullets and commands without the search box shifting sideways. On narrow windows, results give the label and shortcut priority.
   - **Match count at a glance**: the in-page search box shows how many bullets match, and tells you when it is still searching.
 - **macOS**

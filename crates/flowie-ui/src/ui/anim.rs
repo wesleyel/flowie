@@ -14,6 +14,13 @@ pub const ZOOM: Duration = Duration::from_millis(230);
 /// The search icon widening into the search box, and back.
 pub const SEARCH: Duration = Duration::from_millis(200);
 pub const FLAG: Duration = Duration::from_millis(200);
+/// A backdrop fade only: panel content and hit targets start in their final positions.
+pub const PANEL_ENTER: Duration = Duration::from_millis(120);
+
+pub fn panel_scrim_fraction(t: f32) -> f32 {
+    // Keep a legible separation from the document even on the first frame.
+    0.36 + 0.64 * ease_out(t)
+}
 /// Highlight on rows an agent just changed.
 pub const FLASH: Duration = Duration::from_millis(1600);
 
@@ -102,5 +109,18 @@ impl Anims {
 
     pub fn clear(&mut self) {
         self.tweens.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_scrim_settles_monotonically() {
+        assert_eq!(panel_scrim_fraction(-1.), 0.36);
+        assert!(panel_scrim_fraction(0.2) < panel_scrim_fraction(0.5));
+        assert_eq!(panel_scrim_fraction(1.), 1.);
+        assert_eq!(panel_scrim_fraction(2.), 1.);
     }
 }

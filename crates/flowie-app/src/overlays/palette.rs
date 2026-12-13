@@ -14,6 +14,8 @@ use flowie_ui::components::{
     Button, Icon, ListRow, Overline, Scrim, ScrollArea, Sheet, ShortcutCaps, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
 };
 use flowie_ui::i18n::t;
+use flowie_ui::platform::prefers_reduced_motion;
+use flowie_ui::ui::anim::{self, Tween};
 use flowie_ui::ui::icons::{MD, SM};
 use flowie_ui::ui::styled::{h_flex, StyledExt};
 use flowie_ui::ui::theme::{ActiveTheme, ControlSize};
@@ -73,6 +75,7 @@ pub struct PaletteModal {
     pub scroll: ScrollHandle,
     search_task: Option<gpui::Task<()>>,
     confirm_when_ready: bool,
+    entrance: Option<Tween>,
     focus: FocusHandle,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -175,10 +178,12 @@ impl PaletteModal {
             scroll: ScrollHandle::new(),
             search_task: None,
             confirm_when_ready: false,
+            entrance: None,
             focus,
             _subscriptions: vec![sub, reset_sub, bounds_sub],
         };
         modal.refresh(cx);
+        modal.entrance = (!prefers_reduced_motion(cx)).then(|| Tween::new(anim::PANEL_ENTER));
         modal
     }
 
@@ -610,7 +615,15 @@ impl Render for PaletteModal {
             rows.len()
         };
 
+        let scrim_tint = if let Some(tween) = self.entrance.filter(|tween| !tween.done() && !cx.reduce_motion()) {
+            window.request_animation_frame();
+            theme.colors.scrim.opacity(anim::panel_scrim_fraction(tween.t()))
+        } else {
+            self.entrance = None;
+            theme.colors.scrim
+        };
         Scrim::new()
+            .bg(scrim_tint)
             .track_focus(&self.focus)
             .items_start()
             .on_left_mouse_down(cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Closed)))
@@ -694,6 +707,16 @@ mod tests {
                 row.top() + offset >= view.top() && row.bottom() + offset <= view.bottom(),
                 "row {expected}: {row:?}, viewport {view:?}, offset {offset:?}"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn reduced_motion_opens_palette_without_an_entrance_tween(cx: &mut TestAppContext) {
+        cx.update(|app| app.set_reduce_motion(true));
+        let (modal, cx) = open_palette_with_starred(2, cx);
+        modal.read_with(cx, |m, _| {
+            assert!(m.entrance.is_none());
+            assert!(!m.entries.is_empty());
         });
     }
 

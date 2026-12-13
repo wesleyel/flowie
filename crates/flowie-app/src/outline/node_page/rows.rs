@@ -16,13 +16,20 @@ use flowie_ui::components::Checkbox;
 use flowie_ui::i18n::t;
 use flowie_ui::ui::anim::{ease_in_out, ease_out, Channel};
 use flowie_ui::ui::icons::{icon, SM};
-use flowie_ui::ui::theme::{ActiveTheme, Theme};
+use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Theme};
 
 use super::popover::PopoverKind;
 use super::{BlockSel, NodePage, Target, HEAD};
 
 pub(super) const INLINE_QUERY_LIMIT: usize = 20;
 const INLINE_QUERY_CACHE_CAP: usize = 64;
+
+/// The hit target stays in the gutter, with a 2px gap before the marker.
+/// Only the glyph scales: moving the target can steal clicks from a checkbox.
+fn fold_chevron_geometry(marker_left: f32, content: &ContentMetrics) -> (f32, f32, f32) {
+    let hit_width = 18.;
+    (marker_left - hit_width - 2., hit_width, content.len(10.))
+}
 
 #[derive(Default)]
 pub(super) struct InlineQueryCache {
@@ -887,12 +894,13 @@ impl NodePage {
         });
 
         let gutter_offset = if kind == BlockKind::Code { 4. } else { 0. };
+        let (chevron_left, hit_width, glyph_size) = fold_chevron_geometry(left, &theme.content);
         let chevron = div()
             .id(("chevron", id.as_usize()))
             .absolute()
-            .left(px(left - 20. + (outline_marker_width(&theme.content) - 18.) / 2.))
+            .left(px(chevron_left))
             .top(px(top_pad + gutter_offset))
-            .w(px(18.))
+            .w(px(hit_width))
             .h(px(line_h))
             .flex()
             .items_center()
@@ -903,12 +911,12 @@ impl NodePage {
             .child(if searching {
                 svg()
                     .path(flowie_ui::ui::icons::path(if is_expanded_in_search { "chevron-down" } else { "chevron-right" }))
-                    .size(px(theme.content.len(10.)))
+                    .size(px(glyph_size))
                     .text_color(theme.colors.muted)
             } else {
                 svg()
                     .path(flowie_ui::ui::icons::path("chevron-right"))
-                    .size(px(theme.content.len(10.)))
+                    .size(px(glyph_size))
                     .text_color(theme.colors.muted)
                     .with_transformation(Transformation::rotate(radians(angle.to_radians())))
             })
@@ -1031,5 +1039,25 @@ impl NodePage {
 
         let row = if p < 1.0 { row.opacity(p).max_h(px(est_h * p)).overflow_hidden() } else { row };
         row.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowie_ui::ui::theme::CONTENT_SIZES;
+
+    #[test]
+    fn fold_target_stays_in_the_gutter_at_every_outline_size() {
+        for size in CONTENT_SIZES {
+            let content = ContentMetrics::from_base(f32::from(size));
+            for depth in [0., 1., 8.] {
+                let marker_left = PAD_X + depth * INDENT;
+                let (left, width, glyph) = fold_chevron_geometry(marker_left, &content);
+                assert!(left >= 0., "clipped at {size}px, depth {depth}");
+                assert_eq!(marker_left - (left + width), 2., "gap at {size}px, depth {depth}");
+                assert!(glyph <= width, "glyph overflows at {size}px");
+            }
+        }
     }
 }

@@ -118,6 +118,7 @@
     },
     "placeholder": "输入以搜索条目…",
     "placeholder_commands": "输入命令…",
+    "bullets": "条目",
     "no_commands": "没有匹配的命令",
     "group": {
       "custom": "自定义"

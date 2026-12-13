@@ -18,6 +18,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Many small edits in one go**: send scattered changes across the outline (text, notes, stars, folds, moves, deletes, turning a bullet into a mirror) and either all of them land or none do — one undo restores everything. Inside a bullet you can also replace just a few words instead of rewriting it.
   - **Pictures included**: bullets can point at images in the image folder, and adding, swapping or deleting pictures can ship in the same batch.
   - **Read, edit, write back**: reading a subtree to the agent can carry bullet identity, mirrors, folds and stars, so writing it back keeps them.
+- **Reading**
+  - **Resize outline text from the keyboard**: increase, decrease or reset the outline text size while keeping your place, without scaling the rest of the interface.
 
 ### Changed
 

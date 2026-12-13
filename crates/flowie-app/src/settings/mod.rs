@@ -12,8 +12,8 @@ mod sync;
 use std::collections::HashMap;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, KeyDownEvent, Render, ScrollHandle, SharedString,
-    Window,
+    div, prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Render, ScrollHandle,
+    SharedString, Window,
 };
 
 use crate::actions::{icons, keymap};
@@ -25,12 +25,13 @@ use crate::services::file_service::FileService;
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::services::updater::{UpdateEvent, UpdateService};
 use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState, SettingsTabId};
-use flowie_ui::components::{Badge, Choice, EscapePolicy, NavItem, NavSection, ScrollArea, Select, TextField, TextFieldEvent};
+use flowie_ui::components::{Badge, Button, Choice, EscapePolicy, NavItem, NavSection, ScrollArea, Select, TextField, TextFieldEvent};
 use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform;
 use flowie_ui::text::selectable::SelectableText;
-use flowie_ui::ui::styled::v_flex;
+use flowie_ui::ui::icons::icon;
+use flowie_ui::ui::styled::{h_flex, v_flex};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use shortcuts::RecordTarget;
@@ -51,6 +52,7 @@ pub struct SettingsPage {
     shortcut_search_field: Entity<TextField>,
     /// Filters the sidebar to the tabs whose text matches.
     search_field: Entity<TextField>,
+    compact_navigation_open: bool,
     /// The dropdown (`Select`) that is open, by id.
     pub(crate) open_select: Option<&'static str>,
     font_search_field: Entity<TextField>,
@@ -120,24 +122,37 @@ impl SettingsPage {
                 .with_escape_policy(EscapePolicy::ClearThenPropagate)
         });
 
-        let search_field = cx.new(|cx| {
+        let page = cx.entity().downgrade();
+        let search_field = cx.new(move |cx| {
             TextField::new(cx)
                 .with_placeholder_fn(|| t!("settings.search.placeholder").into())
                 .with_leading_icon("search")
                 .with_clear_button(true)
                 .with_escape_policy(EscapePolicy::ClearThenPropagate)
+                .on_key_intercept(move |event, window, cx| {
+                    let stroke = &event.keystroke;
+                    let m = &stroke.modifiers;
+                    if m.platform || m.control || m.alt || m.shift || m.function {
+                        return false;
+                    }
+                    let backwards = match stroke.key.as_str() {
+                        "up" => Some(true),
+                        "down" => Some(false),
+                        "enter" => None,
+                        _ => return false,
+                    };
+                    // The field is still borrowed during its key callback.
+                    let page = page.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = page.update(cx, |this, cx| this.navigate_search_results(backwards, window, cx));
+                    });
+                    true
+                })
         });
         let sub_settings_search = cx.subscribe(&search_field, |this, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed(_) | TextFieldEvent::Submitted(_) => {
                 // Keep the open tab among the matches, so typing shows a matching page.
-                let caps = platform::host(cx).capabilities().clone();
-                let query = this.search_field.read(cx).text().to_string();
-                let matches: Vec<SettingsTabId> = nav_sections(&caps)
-                    .into_iter()
-                    .flat_map(|(_, tabs)| tabs)
-                    .filter(|t| t.matches(&query, this, cx))
-                    .map(|t| t.id)
-                    .collect();
+                let matches = this.matching_tabs(cx);
                 if !matches.contains(&this.tab) {
                     if let Some(first) = matches.first() {
                         this.set_tab(*first, cx);
@@ -236,6 +251,7 @@ impl SettingsPage {
             sync_token_field,
             shortcut_search_field,
             search_field,
+            compact_navigation_open: false,
             open_select: None,
             font_search_field,
             font_names: None,
@@ -423,6 +439,8 @@ impl Page for SettingsPage {
 
     fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.recording = None;
+        self.compact_navigation_open = false;
+        self.search_field.update(cx, |f, cx| f.set_text("", false, cx));
         self.apply_sync_config(cx);
     }
 
@@ -438,7 +456,16 @@ impl Page for SettingsPage {
     fn handle_command(&mut self, id: &CommandId, _args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
         match id.as_str() {
             "search.find" => {
-                let target = if self.tab == SettingsTabId::Shortcuts { &self.shortcut_search_field } else { &self.search_field };
+                let compact = Self::is_compact(window, cx);
+                let target = if self.tab == SettingsTabId::Shortcuts && !(compact && self.compact_navigation_open) {
+                    &self.shortcut_search_field
+                } else {
+                    if compact {
+                        self.compact_navigation_open = true;
+                        self.open_select = None;
+                    }
+                    &self.search_field
+                };
                 target.update(cx, |f, cx| {
                     f.focus(window, cx);
                     f.select_all_text(cx);
@@ -457,10 +484,17 @@ impl Page for SettingsPage {
                     cx.notify();
                     return Ok(true);
                 }
-                let active_search = if self.tab == SettingsTabId::Shortcuts { &self.shortcut_search_field } else { &self.search_field };
+                let navigating =
+                    self.search_field.read(cx).is_focused(window) || (Self::is_compact(window, cx) && self.compact_navigation_open);
+                let active_search =
+                    if self.tab == SettingsTabId::Shortcuts && !navigating { &self.shortcut_search_field } else { &self.search_field };
                 if !active_search.read(cx).text().is_empty() {
                     active_search.update(cx, |f, cx| f.set_text("", false, cx));
                     cx.notify();
+                    return Ok(true);
+                }
+                if Self::is_compact(window, cx) && self.compact_navigation_open {
+                    self.close_compact_navigation(window, cx);
                     return Ok(true);
                 }
                 if self.search_field.read(cx).is_focused(window) || self.shortcut_search_field.read(cx).is_focused(window) {
@@ -549,7 +583,62 @@ fn nav_sections(caps: &platform::PlatformCapabilities) -> Vec<(&'static str, Vec
     vec![(t!("settings.nav.options"), options), (t!("settings.nav.integrations"), integrations)]
 }
 
+/// Below this width, giving the sidebar a permanent column would squeeze the form.
+fn compact_settings_layout(width: f32, scale: f32) -> bool {
+    width < 720. * scale
+}
+
+fn stepped_tab(matches: &[SettingsTabId], current: SettingsTabId, backwards: bool) -> Option<SettingsTabId> {
+    if matches.is_empty() {
+        return None;
+    }
+    let next = match matches.iter().position(|&id| id == current) {
+        Some(i) if backwards => i.saturating_sub(1),
+        Some(i) => (i + 1).min(matches.len() - 1),
+        None if backwards => matches.len() - 1,
+        None => 0,
+    };
+    Some(matches[next])
+}
+
 impl SettingsPage {
+    fn is_compact(window: &Window, cx: &App) -> bool {
+        compact_settings_layout(f32::from(window.viewport_size().width), cx.theme().ui_scale)
+    }
+
+    fn matching_tabs(&self, cx: &App) -> Vec<SettingsTabId> {
+        let query = self.search_field.read(cx).text();
+        nav_sections(platform::host(cx).capabilities())
+            .into_iter()
+            .flat_map(|(_, tabs)| tabs)
+            .filter(|tab| tab.matches(query, self, cx))
+            .map(|tab| tab.id)
+            .collect()
+    }
+
+    fn close_compact_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.compact_navigation_open = false;
+        self.search_field.update(cx, |f, cx| f.set_text("", false, cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn navigate_search_results(&mut self, backwards: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        let matches = self.matching_tabs(cx);
+        if let Some(backwards) = backwards {
+            if let Some(tab) = stepped_tab(&matches, self.tab, backwards) {
+                self.set_tab(tab, cx);
+            }
+        } else if matches.contains(&self.tab) {
+            if Self::is_compact(window, cx) {
+                self.close_compact_navigation(window, cx);
+            } else {
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+        }
+    }
+
     /// Open the dropdown `id` as if clicked, for scripted screenshots.
     pub fn open_select(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.open_select = Some(id);
@@ -616,7 +705,7 @@ impl SettingsPage {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(px(32. * k))
+            .px(px(20. * k))
             .pt(px(20. * k))
             .text_size(theme.font_size.body)
             .child(v_flex().w_full().max_w(px(760. * k)).pb(px(40. * k)).gap(px(28. * k)).children(groups))
@@ -630,10 +719,14 @@ impl Render for SettingsPage {
         let k = theme.ui_scale;
         let caps = platform::host(cx).capabilities().clone();
         let tab = self.tab;
+        let compact = Self::is_compact(window, cx);
+        let navigation_open = compact && self.compact_navigation_open;
         let query = self.search_field.read(cx).text().to_string();
 
+        let sections = nav_sections(&caps);
+        let selected = sections.iter().flat_map(|(_, tabs)| tabs).find(|entry| entry.id == tab).copied();
         let mut nav: Vec<AnyElement> = Vec::new();
-        for (section, tabs) in nav_sections(&caps) {
+        for (section, tabs) in sections {
             let tabs: Vec<NavTab> = tabs.into_iter().filter(|t| t.matches(&query, self, cx)).collect();
             if tabs.is_empty() {
                 continue;
@@ -645,7 +738,14 @@ impl Render for SettingsPage {
                     NavItem::new(SharedString::from(format!("settings-tab-{}", t.prefix)), t.icon, t.label)
                         .selected(t_id == tab)
                         .when(t_id == SettingsTabId::Sync, |d| d.trailing(Badge::new(t!("settings.sync.beta"))))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_tab(t_id, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.set_tab(t_id, cx);
+                            if Self::is_compact(window, cx) {
+                                this.close_compact_navigation(window, cx);
+                            } else {
+                                window.focus(&this.focus, cx);
+                            }
+                        }))
                         .into_any_element(),
                 );
             }
@@ -665,39 +765,92 @@ impl Render for SettingsPage {
         let max_width = Some((1040. * k).round());
         let side_pad = header_side_pad(max_width, window);
         let sidebar = v_flex()
-            .w(px(side_pad + 220. * k))
-            .flex_none()
-            .h_full()
-            .pl(px(side_pad))
-            .border_r_1()
-            .border_color(theme.colors.divider)
-            .child(div().pr(px(12. * k)).pt(px(16. * k)).pb(px(4. * k)).child(self.search_field.clone()))
+            .when(compact, |d| d.w_full().flex_1().min_h_0().px(px(20. * k)))
+            .when(!compact, |d| {
+                d.w(px(side_pad + 220. * k)).flex_none().h_full().pl(px(side_pad)).border_r_1().border_color(theme.colors.divider)
+            })
+            .child(div().when(!compact, |d| d.pr(px(12. * k))).pt(px(16. * k)).pb(px(6. * k)).child(self.search_field.clone()))
             .child(
                 div()
                     .id("settings-nav")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .pr(px(12. * k))
+                    .when(!compact, |d| d.pr(px(12. * k)))
                     .pb(px(12. * k))
                     .child(v_flex().gap(px(2. * k)).children(nav)),
             );
 
+        let compact_bar = compact.then(|| {
+            let label = if navigation_open { t!("settings.nav.browse") } else { selected.map_or(t!("settings.heading"), |s| s.label) };
+            h_flex().flex_none().w_full().px(px(20. * k)).py(px(7. * k)).border_b_1().border_color(theme.colors.divider).child(
+                Button::plain("settings-compact-sections", label)
+                    .w_full()
+                    .justify_between()
+                    .child(icon(if navigation_open { "chevron-up" } else { "chevron-down" }, 13. * k, theme.colors.muted))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.compact_navigation_open {
+                            this.close_compact_navigation(window, cx);
+                        } else {
+                            this.compact_navigation_open = true;
+                            this.open_select = None;
+                            this.recording = None;
+                            this.search_field.update(cx, |f, cx| f.focus(window, cx));
+                            cx.notify();
+                        }
+                    })),
+            )
+        });
+
         let scroll = self.scroll.clone();
-        let content = match tab {
-            SettingsTabId::General => self.render_general(window, cx),
-            SettingsTabId::Editor => self.render_editor(cx),
-            SettingsTabId::Shortcuts => self.render_shortcuts(window, cx),
-            SettingsTabId::Appearance => self.render_appearance(window, cx),
-            SettingsTabId::Agent => self.render_agent(cx),
-            SettingsTabId::Sync => self.render_sync(window, cx),
-            SettingsTabId::About => self.render_about(cx),
-        };
-        let content = if tab == SettingsTabId::Shortcuts {
-            content
-        } else {
-            ScrollArea::new("settings-bar", &scroll, content).size_full().into_any_element()
-        };
+        let content = (!navigation_open)
+            .then(|| match tab {
+                SettingsTabId::General => self.render_general(window, cx),
+                SettingsTabId::Editor => self.render_editor(cx),
+                SettingsTabId::Shortcuts => self.render_shortcuts(window, cx),
+                SettingsTabId::Appearance => self.render_appearance(window, cx),
+                SettingsTabId::Agent => self.render_agent(cx),
+                SettingsTabId::Sync => self.render_sync(window, cx),
+                SettingsTabId::About => self.render_about(cx),
+            })
+            .map(|content| {
+                if tab == SettingsTabId::Shortcuts {
+                    content
+                } else {
+                    ScrollArea::new("settings-bar", &scroll, content).size_full().into_any_element()
+                }
+            });
+        let body = div()
+            .w_full()
+            .when_some(max_width, |d, max| d.max_w(px(max)))
+            .h_full()
+            .flex()
+            .when(compact, |d| d.flex_col())
+            .when_some(compact_bar, |d, bar| d.child(bar))
+            .when(!compact || navigation_open, |d| d.child(sidebar))
+            .when_some(content, |d, content| {
+                d.child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .when(!compact, |d| d.h_full())
+                        .when_some(selected.filter(|_| !compact), |d, selected| {
+                            d.child(
+                                h_flex()
+                                    .flex_none()
+                                    .px(px(20. * k))
+                                    .pt(px(20. * k))
+                                    .gap(px(8. * k))
+                                    .text_size(theme.font_size.title)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.colors.text)
+                                    .child(selected.label),
+                            )
+                        })
+                        .child(v_flex().relative().flex_1().min_h_0().child(content)),
+                )
+            });
 
         div()
             .id("settings-page")
@@ -707,15 +860,7 @@ impl Render for SettingsPage {
             .justify_center()
             .bg(theme.colors.bg)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .child(
-                div()
-                    .w_full()
-                    .when_some(max_width, |d, max| d.max_w(px(max)))
-                    .h_full()
-                    .flex()
-                    .child(sidebar)
-                    .child(v_flex().flex_1().min_w_0().h_full().child(content)),
-            )
+            .child(body)
     }
 }
 
@@ -730,6 +875,58 @@ mod tests {
 
     use super::*;
     use flowie_ui::config::{AppConfig, ConfigStore};
+
+    #[test]
+    fn compact_navigation_keeps_room_for_the_form_and_respects_scale() {
+        assert!(compact_settings_layout(390., 1.));
+        assert!(!compact_settings_layout(720., 1.));
+        assert!(compact_settings_layout(850., 1.25));
+        assert!(!compact_settings_layout(900., 1.25));
+    }
+
+    #[test]
+    fn keyboard_navigation_uses_only_visible_settings_and_stops_at_the_edges() {
+        use SettingsTabId::{Appearance, Editor, General, Sync};
+        let tabs = [General, Editor, Sync];
+        assert_eq!(stepped_tab(&tabs, General, true), Some(General));
+        assert_eq!(stepped_tab(&tabs, General, false), Some(Editor));
+        assert_eq!(stepped_tab(&tabs, Editor, false), Some(Sync));
+        assert_eq!(stepped_tab(&tabs, Sync, false), Some(Sync));
+        assert_eq!(stepped_tab(&tabs, Appearance, false), Some(General));
+        assert_eq!(stepped_tab(&[], General, false), None);
+    }
+
+    #[gpui::test]
+    fn compact_settings_search_keeps_keyboard_focus_until_the_choice_is_confirmed(cx: &mut TestAppContext) {
+        cx.update(|cx| platform::install_platform(platform::create_host(), cx));
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let cfg = config.clone();
+        let file_service = cx.new(|cx| FileService::new(std::path::PathBuf::from("/tmp/flowie-settings-compact.json"), None, cfg, rx, cx));
+        let (page, vcx) = cx.add_window_view(|_, cx| SettingsPage::new(SettingsTabId::General, session, config, file_service, false, cx));
+        vcx.simulate_resize(gpui::size(px(390.), px(680.)));
+        vcx.run_until_parked();
+        page.update_in(vcx, |p, window, cx| {
+            p.handle_command(&CommandId::new("search.find"), &CommandArgs::default(), window, cx).unwrap();
+            assert!(p.compact_navigation_open);
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("down");
+        vcx.run_until_parked();
+        page.update_in(vcx, |p, window, cx| {
+            assert_eq!(p.tab, SettingsTabId::Appearance);
+            assert!(p.search_field.read(cx).is_focused(window));
+        });
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        page.update_in(vcx, |p, window, _| {
+            assert_eq!(p.tab, SettingsTabId::Appearance);
+            assert!(!p.compact_navigation_open);
+            assert!(p.focus.is_focused(window));
+            assert!(p.scroll.bounds().size.width > px(300.));
+        });
+    }
 
     #[gpui::test]
     fn settings_escape_respects_priority_and_recording_excludes_page_context(cx: &mut TestAppContext) {

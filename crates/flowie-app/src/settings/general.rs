@@ -75,7 +75,7 @@ impl SettingsPage {
             .child(
                 SettingRow::new(t!("settings.general.author_name.label"))
                     .description(t!("settings.general.author_name.hint", os = caps.os_display_name))
-                    .control(div().w(gpui::px(240. * theme.ui_scale)).child(self.author_name_field.clone())),
+                    .control(div().w(gpui::px(240. * theme.ui_scale)).max_w(gpui::relative(1.)).child(self.author_name_field.clone())),
             )
             .child(SettingRow::new(t!("settings.general.author_id.label")).description(t!("settings.general.author_id.hint")).child(id_row))
             .when_some(close_action_field, |d, f| d.child(f))

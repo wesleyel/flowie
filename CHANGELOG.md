@@ -21,6 +21,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Changed
 
+- **Settings**
+  - **More room on narrow screens**: use the section picker to give forms the full width. In settings search, use the arrow keys to move through matching sections and Enter to open your choice.
 - **Search**
   - **A gentler command palette entrance**: the backdrop fades in briefly without moving the panel or delaying typing, and stays still with reduced motion.
   - **A steadier command palette**: switch between bullets and commands without the search box shifting sideways. On narrow windows, results give the label and shortcut priority.

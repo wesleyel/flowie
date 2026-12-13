@@ -103,7 +103,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    pub(super) fn render_shortcuts(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let scroll = self.scroll.clone();
         let recording = self.recording;
@@ -113,6 +113,7 @@ impl SettingsPage {
         let search = self.shortcut_search_field.clone();
 
         let k = theme.ui_scale;
+        let narrow_form = f32::from(window.viewport_size().width) < 560. * k;
         let caps = platform::host(cx).capabilities().clone();
         let mut sections: Vec<AnyElement> = Vec::new();
         if caps.supports_global_hotkey && matches_global_query(&query, &cfg) {
@@ -336,8 +337,9 @@ impl SettingsPage {
             .size_full()
             .child(
                 h_flex()
+                    .when(narrow_form, |d| d.flex_col().items_start())
                     .justify_between()
-                    .px(px(32. * k))
+                    .px(px(20. * k))
                     .pt(px(16. * k))
                     .pb(px(12. * k))
                     .gap_3()
@@ -345,7 +347,8 @@ impl SettingsPage {
                     .child(div().flex_1().min_w_0().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(hint))
                     .child(
                         h_flex()
-                            .gap_3()
+                            .when(narrow_form, |d| d.w_full().flex_wrap())
+                            .gap_2()
                             .when(any_custom, |d| {
                                 d.child(Button::link("reset-all", t!("settings.shortcuts.reset_all")).on_click(cx.listener(
                                     |this, _, _, cx| {

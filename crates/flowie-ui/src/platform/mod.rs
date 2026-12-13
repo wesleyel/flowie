@@ -32,6 +32,38 @@ pub enum Os {
     Web,
 }
 
+/// Decorative animations never override an explicit reduced-motion preference.
+pub fn prefers_reduced_motion(cx: &App) -> bool {
+    if cx.reduce_motion() {
+        return true;
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        web_sys::window()
+            .and_then(|window| window.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+            .is_some_and(|query| query.matches())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        // NSWorkspace returns an Objective-C BOOL from this AppKit accessibility property.
+        let reduced: objc2::runtime::Bool = unsafe { objc2::msg_send![&*workspace, accessibilityDisplayShouldReduceMotion] };
+        reduced.as_bool()
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+        let mut enabled = 1i32;
+        // Win32 documents a BOOL (i32) out parameter for this read-only query.
+        let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut enabled as *mut i32).cast(), 0) };
+        ok != 0 && enabled == 0
+    }
+    #[cfg(not(any(target_family = "wasm", target_os = "macos", windows)))]
+    {
+        false
+    }
+}
+
 pub const OS: Os = if cfg!(target_family = "wasm") {
     Os::Web
 } else if cfg!(target_os = "macos") {

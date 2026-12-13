@@ -49,7 +49,7 @@ Sizes come from two bases, and everything else is a ratio of one of them:
 - **Interface size** (`fonts.ui_size`, 11–18 px, default 13): `theme.font_size` (`xs`, `caption`, `sub`, `body`, `heading`, `title`, `display`), control heights, icon glyphs and `ui_scale`. The root also sets the rem size to `16px × ui_scale`, so rem-based spacing follows.
 - **Outline size** (`fonts.content_size`, 12–24 px, default 15): `theme.content` holds size, line height and top padding for body text, notes, H1–H3, code and the page title. Row height prediction (`pages/node_page/heights.rs`) measures with the same metrics and families, so scrolling stays exact at any size.
 
-Indentation (`INDENT`) and page padding (`PAD_X`) stay fixed so the outline's structure doesn't shift when text grows.
+Indentation (`INDENT`) and page padding (`PAD_X`) stay fixed so the outline's structure doesn't shift when text grows. The marker column, bullet and checkbox sizes follow the outline type scale; painting, measured text width and image sizing all reserve the same marker width.
 
 ## Metrics
 
@@ -121,7 +121,7 @@ To add a setting, add a row to the right group; to add a tab, add it to `nav_sec
 
 A few places still use literal pixel sizes and don't follow the interface size yet, though they read colors and radii from the theme:
 
-- the outline's breadcrumb, footer and numbered-list markers (`pages/node_page/header.rs`, `footer.rs`, `rows.rs`);
+- the outline's breadcrumb and footer (`pages/node_page/header.rs`, `footer.rs`, `rows.rs`);
 - image captions and the image preview (`pages/node_page/images.rs`, `overlays/image_preview.rs`);
 - the About page, the prompt dialog and keyboard shortcut glyphs (`flowie-settings/src/about.rs`, `components/prompt.rs`, `components/controls.rs`);
 - toast offsets (`components/toast.rs`).

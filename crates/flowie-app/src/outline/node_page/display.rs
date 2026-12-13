@@ -7,13 +7,14 @@ use flowie_core::tree::Change;
 use flowie_core::{merge_leaving, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Row, ROOT};
 use gpui::{px, App};
 
-use crate::page::{row_metrics_with, INDENT, PAD_X};
+use crate::page::row_metrics_with;
 use flowie_ui::ui::anim::{self, Channel};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use flowie_editor::page_refresh::{RowPlan, SearchRefresh, MAX_SPLICES};
 use flowie_editor::row_find::{changed_ranges, find_insert_pos_excluding, sample_indices};
 
+use super::heights::row_text_width;
 use super::{NodePage, HEAD};
 
 const MAX_ANIMATED_ROWS: usize = 150;
@@ -369,7 +370,7 @@ impl NodePage {
             }
             let src = tree.content(d.row.id);
             let (font_size, line_h, top_pad) = row_metrics_with(src.kind, spacing, &theme.content);
-            let text_w = column - 2. * PAD_X - d.row.depth as f32 * INDENT - 24.;
+            let text_w = row_text_width(column, d.row.depth, src.kind, &theme.content);
             let per_line = (text_w / (font_size * 0.5)).max(20.);
             let lines = (src.text.chars().count() as f32 / per_line).ceil().max(1.);
             let note = if src.note.is_empty() { 0.0 } else { note_line_h };

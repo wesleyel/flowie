@@ -11,7 +11,7 @@ use flowie_editor::heights::RowKey;
 use gpui::{px, App, Context, ListOffset, ListState, Pixels, Window};
 use scrollmap::{wrap_lines, HeightMap};
 
-use crate::page::{in_content_column, row_metrics_with, INDENT, PAD_X};
+use crate::page::{in_content_column, outline_marker_width, row_metrics_with, INDENT, OUTLINE_MARKER_GAP, PAD_X};
 use flowie_ui::config::LineSpacing;
 use flowie_ui::platform::Instant;
 use flowie_ui::ui::anim::Channel;
@@ -41,13 +41,13 @@ fn fast_line_count(text: &str, width: f32, font_size: f32, mono: bool) -> usize 
     }
 }
 
-pub(super) fn row_text_width(column: f32, depth: u16, kind: BlockKind) -> f32 {
+pub(super) fn row_text_width(column: f32, depth: u16, kind: BlockKind, content: &ContentMetrics) -> f32 {
     let extra = match kind {
         BlockKind::Quote => 12.,
         BlockKind::Code => 16.,
         _ => 0.,
     };
-    (column - 2. * PAD_X - depth as f32 * INDENT - 24. - extra).max(MIN_TEXT_WIDTH)
+    (column - 2. * PAD_X - depth as f32 * INDENT - outline_marker_width(content) - OUTLINE_MARKER_GAP - extra).max(MIN_TEXT_WIDTH)
 }
 
 struct Cached {
@@ -674,9 +674,9 @@ impl NodePage {
         let bottom_pad = 3.0 + spacing.extra_row_pad();
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let code = kind == BlockKind::Code;
-        let width = row_text_width(column, depth, kind);
+        let width = row_text_width(column, depth, kind, &theme.content);
         let image_box = if kind == BlockKind::Image && !src.image.is_empty() {
-            self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, column, depth))
+            self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, column, depth, &theme.content))
         } else {
             None
         };
@@ -1128,7 +1128,7 @@ impl NodePage {
             let src = tree.content(id);
             let kind = src.kind;
             let image_box = if kind == BlockKind::Image && !src.image.is_empty() {
-                self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, self.heights.column, depth))
+                self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, self.heights.column, depth, &cx.theme().content))
             } else {
                 None
             };
@@ -1186,7 +1186,7 @@ impl NodePage {
             let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
             let bottom_pad = 3.0 + spacing.extra_row_pad();
             let code = kind == BlockKind::Code;
-            let width = row_text_width(self.heights.column, depth, kind);
+            let width = row_text_width(self.heights.column, depth, kind, &theme.content);
             let body_h = if let Some((_, img_h)) = image_box {
                 let caption_h = if src.text.is_empty() && !editing_text {
                     0.
@@ -1376,10 +1376,23 @@ mod tests {
     }
 
     #[test]
+    fn outline_marker_width_is_reserved_at_all_content_sizes() {
+        let small = ContentMetrics::from_base(12.);
+        let default = ContentMetrics::from_base(15.);
+        let large = ContentMetrics::from_base(24.);
+        assert_eq!(outline_marker_width(&default), 18.);
+        for metrics in [&small, &default, &large] {
+            let w = row_text_width(360., 2, BlockKind::Bullet, metrics);
+            assert_eq!(w + outline_marker_width(metrics) + OUTLINE_MARKER_GAP + 2. * PAD_X + 2. * INDENT, 360.);
+        }
+        assert!(row_text_width(360., 2, BlockKind::Todo, &large) < row_text_width(360., 2, BlockKind::Todo, &small));
+    }
+
+    #[test]
     fn deep_rows_keep_a_minimum_text_width() {
-        let deep_w = row_text_width(300., 30, BlockKind::Bullet);
+        let deep_w = row_text_width(300., 30, BlockKind::Bullet, &ContentMetrics::from_base(15.));
         assert!(deep_w >= MIN_TEXT_WIDTH);
-        assert!(row_text_width(100., 0, BlockKind::Code) >= MIN_TEXT_WIDTH);
+        assert!(row_text_width(100., 0, BlockKind::Code, &ContentMetrics::from_base(15.)) >= MIN_TEXT_WIDTH);
         assert!(wrap_lines("deeply nested paragraph text", deep_w, |_| 8.) > 1);
     }
 

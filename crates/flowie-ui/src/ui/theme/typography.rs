@@ -96,7 +96,7 @@ pub struct TextMetric {
 /// Outline text metrics, all scaled from the content size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContentMetrics {
-    /// `content size / 15`: also scales indents, bullets and gutters.
+    /// `content size / 15`: also scales outline bullets and their marker column.
     pub scale: f32,
     pub body: TextMetric,
     pub note: TextMetric,
@@ -130,7 +130,7 @@ impl ContentMetrics {
         }
     }
 
-    /// A length in the outline (indent, gutter, bullet) scaled with the content size.
+    /// A length in the outline (marker column, bullet, or checkbox) scaled with the content size.
     pub fn len(&self, at_default: f32) -> f32 {
         (at_default * self.scale).round()
     }

@@ -322,6 +322,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn outline_size_shortcuts_keep_the_caret_document_and_interface_size(cx: &mut TestAppContext) {
+        use crate::actions::keymap::KeymapEngine;
+        use crate::outline::node_page::Target;
+        let mut cfg = AppConfig::default();
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().into());
+        cfg.fonts.ui_size = 17;
+        let host = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+            KeymapEngine::install(&cfg, host.as_ref(), cx);
+        });
+        let mut tree = Tree::new();
+        let row = tree.create_at(ROOT, 0, "Preserve this line");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut shell = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/flowie-outline-type-test.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            shell.attach_window(window, cx);
+            shell
+        });
+        vcx.run_until_parked();
+        let page = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
+        page.update_in(vcx, |p, window, cx| p.start_edit(Target::Text(row), 8, window, cx));
+        vcx.run_until_parked();
+        let primary = if platform::is_mac_like() { "cmd" } else { "ctrl" };
+        for (key, expected) in [("=", 16), ("-", 15), ("0", 0)] {
+            vcx.simulate_keystrokes(&format!("{primary}-{key}"));
+            vcx.run_until_parked();
+            shell.read_with(vcx, |s, cx| {
+                let config = s.config.read(cx).config();
+                assert_eq!(config.fonts.ui_size, 17);
+                assert_eq!(config.fonts.content_size, expected);
+                assert_eq!(s.session.read(cx).ws.tree.node(row).text, "Preserve this line");
+            });
+        }
+        vcx.simulate_input("!");
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| assert_eq!(s.session.read(cx).ws.tree.node(row).text, "Preserve! this line"));
+    }
+
+    #[gpui::test]
     fn enter_and_escape_keystrokes_in_palette_jump_search_and_settings_never_leak_to_outline(cx: &mut TestAppContext) {
         use crate::actions::keymap::KeymapEngine;
         use crate::outline::node_page::Target;

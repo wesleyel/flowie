@@ -148,6 +148,7 @@ pub struct NodePage {
     /// Numbers of the numbered-list rows drawn at this revision.
     numbering: flowie_doc::numbering::Numbering,
     last_completed_search: Option<navigation::CompletedSearch>,
+    search_count: navigation::SearchCountCache,
     submit_search_when_ready: bool,
     /// A breadcrumb asked to keep the search when the page zooms to this node.
     keep_search_for: Option<NodeId>,
@@ -379,6 +380,7 @@ impl NodePage {
             refine_task: None,
             numbering: Default::default(),
             last_completed_search: None,
+            search_count: navigation::SearchCountCache::default(),
             submit_search_when_ready: false,
             keep_search_for: None,
             search_open: false,

@@ -9,18 +9,27 @@ use gpui::{
     SharedString, Transformation, Window,
 };
 
-use crate::page::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, PageEvent, INDENT, PAD_X};
+use crate::page::{
+    bullet_dot, bullet_row_with, indent_guides, outline_marker_width, row_metrics_with, PageEvent, INDENT, OUTLINE_MARKER_GAP, PAD_X,
+};
 use flowie_ui::components::Checkbox;
 use flowie_ui::i18n::t;
 use flowie_ui::ui::anim::{ease_in_out, ease_out, Channel};
 use flowie_ui::ui::icons::{icon, SM};
-use flowie_ui::ui::theme::{ActiveTheme, Theme};
+use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Theme};
 
 use super::popover::PopoverKind;
 use super::{BlockSel, NodePage, Target, HEAD};
 
 pub(super) const INLINE_QUERY_LIMIT: usize = 20;
 const INLINE_QUERY_CACHE_CAP: usize = 64;
+
+/// The hit target stays in the gutter, with a 2px gap before the marker.
+/// Only the glyph scales: moving the target can steal clicks from a checkbox.
+fn fold_chevron_geometry(marker_left: f32, content: &ContentMetrics) -> (f32, f32, f32) {
+    let hit_width = 18.;
+    (marker_left - hit_width - 2., hit_width, content.len(10.))
+}
 
 #[derive(Default)]
 pub(super) struct InlineQueryCache {
@@ -635,7 +644,7 @@ impl NodePage {
         let base = div()
             .id(("bullet", id.as_usize()))
             .flex_none()
-            .w(px(18.))
+            .w(px(outline_marker_width(&theme.content)))
             .h(px(line_h))
             .when(kind == BlockKind::Code, |d| d.mt(px(4.)))
             .flex()
@@ -645,7 +654,7 @@ impl NodePage {
             .cursor_pointer();
         if kind == BlockKind::Todo {
             let todo = base
-                .child(Checkbox::new(completed))
+                .child(Checkbox::new(completed).size(theme.content.len(16.)))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_checkbox(id, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -683,9 +692,15 @@ impl NodePage {
                 .child(format!("{n}."))
                 .into_any_element()
         } else if kind == BlockKind::Paragraph {
-            div().size(px(5.)).rounded_full().bg(theme.colors.faint).opacity(0.).group_hover("row", |s| s.opacity(1.)).into_any_element()
+            div()
+                .size(px(theme.content.len(5.)))
+                .rounded_full()
+                .bg(theme.colors.faint)
+                .opacity(0.)
+                .group_hover("row", |s| s.opacity(1.))
+                .into_any_element()
         } else {
-            let dot = bullet_dot(theme, folded_dot, is_mirror, completed || ancestor);
+            let dot = bullet_dot(theme, &theme.content, folded_dot, is_mirror, completed || ancestor);
             let dot = if kind == BlockKind::Quote && !folded_dot && !is_mirror {
                 dot.opacity(0.).group_hover("row", |s| s.opacity(1.))
             } else {
@@ -774,14 +789,14 @@ impl NodePage {
                     .py(px(pad_v))
                     .child(
                         div()
-                            .w(px(18.))
+                            .w(px(outline_marker_width(&theme.content)))
                             .h(px(line_h))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().size(px(6.)).rounded_full().bg(theme.colors.faint)),
+                            .child(div().size(px(theme.content.len(6.))).rounded_full().bg(theme.colors.faint)),
                     )
-                    .child(div().pl(px(6.)).text_color(theme.colors.muted).child(markup::plain_text(&node.text))),
+                    .child(div().pl(px(OUTLINE_MARKER_GAP)).text_color(theme.colors.muted).child(markup::plain_text(&node.text))),
             )
             .into_any_element()
     }
@@ -825,8 +840,9 @@ impl NodePage {
             p = ease_out(t);
         }
         let est_lines = 1.0 + (text_len as f32 / 90.0).floor();
-        let image_h =
-            self.row_image(id, cx).map_or(0., |(_, info)| Self::scaled_image_frame(info, self.heights.column, d.row.depth).1 + 6.);
+        let image_h = self
+            .row_image(id, cx)
+            .map_or(0., |(_, info)| Self::scaled_image_frame(info, self.heights.column, d.row.depth, &theme.content).1 + 6.);
         let est_h = line_h * est_lines + top_pad + bottom_pad + if has_note { note_line_h + 2.0 } else { 0.0 } + image_h;
 
         let done_p = self.anims.t(id, Channel::Complete).map(ease_out).unwrap_or(1.0);
@@ -878,12 +894,13 @@ impl NodePage {
         });
 
         let gutter_offset = if kind == BlockKind::Code { 4. } else { 0. };
+        let (chevron_left, hit_width, glyph_size) = fold_chevron_geometry(left, &theme.content);
         let chevron = div()
             .id(("chevron", id.as_usize()))
             .absolute()
-            .left(px(left - 20.))
+            .left(px(chevron_left))
             .top(px(top_pad + gutter_offset))
-            .w(px(18.))
+            .w(px(hit_width))
             .h(px(line_h))
             .flex()
             .items_center()
@@ -894,12 +911,12 @@ impl NodePage {
             .child(if searching {
                 svg()
                     .path(flowie_ui::ui::icons::path(if is_expanded_in_search { "chevron-down" } else { "chevron-right" }))
-                    .size(px(10.))
+                    .size(px(glyph_size))
                     .text_color(theme.colors.muted)
             } else {
                 svg()
                     .path(flowie_ui::ui::icons::path("chevron-right"))
-                    .size(px(10.))
+                    .size(px(glyph_size))
                     .text_color(theme.colors.muted)
                     .with_transformation(Transformation::rotate(radians(angle.to_radians())))
             })
@@ -933,7 +950,7 @@ impl NodePage {
         let content = div()
             .flex_1()
             .min_w_0()
-            .pl(px(6.))
+            .pl(px(OUTLINE_MARKER_GAP))
             .opacity(text_opacity)
             .flex()
             .flex_col()
@@ -1022,5 +1039,25 @@ impl NodePage {
 
         let row = if p < 1.0 { row.opacity(p).max_h(px(est_h * p)).overflow_hidden() } else { row };
         row.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flowie_ui::ui::theme::CONTENT_SIZES;
+
+    #[test]
+    fn fold_target_stays_in_the_gutter_at_every_outline_size() {
+        for size in CONTENT_SIZES {
+            let content = ContentMetrics::from_base(f32::from(size));
+            for depth in [0., 1., 8.] {
+                let marker_left = PAD_X + depth * INDENT;
+                let (left, width, glyph) = fold_chevron_geometry(marker_left, &content);
+                assert!(left >= 0., "clipped at {size}px, depth {depth}");
+                assert_eq!(marker_left - (left + width), 2., "gap at {size}px, depth {depth}");
+                assert!(glyph <= width, "glyph overflows at {size}px");
+            }
+        }
     }
 }

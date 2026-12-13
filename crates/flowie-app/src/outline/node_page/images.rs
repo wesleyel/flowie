@@ -10,7 +10,7 @@ use crate::page::PageEvent;
 use flowie_ui::i18n::t;
 use flowie_ui::image::{image_box, image_slot_for, insert_image_nodes, is_image_path};
 use flowie_ui::platform::{self, OpenSpec, PickedFile};
-use flowie_ui::ui::theme::ActiveTheme;
+use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics};
 
 use super::{BlockSel, Edit, NodePage, Target};
 
@@ -19,12 +19,12 @@ pub struct PreviewTargetNode(pub Option<NodeId>);
 impl gpui::Global for PreviewTargetNode {}
 
 impl NodePage {
-    pub(super) fn scaled_image_frame(info: Option<&BlobInfo>, col_w: f32, depth: u16) -> (f32, f32) {
+    pub(super) fn scaled_image_frame(info: Option<&BlobInfo>, col_w: f32, depth: u16, content: &ContentMetrics) -> (f32, f32) {
         let (base_w, base_h) = image_box(info);
         if col_w <= 0. {
             return (base_w + 4., base_h + 4.);
         }
-        let avail_w = super::heights::row_text_width(col_w, depth, BlockKind::Image);
+        let avail_w = super::heights::row_text_width(col_w, depth, BlockKind::Image, content);
         let max_inner_w = (avail_w - 4.).max(1.);
         let scale = (max_inner_w / base_w.max(1.)).min(1.);
         let inner_w = (base_w * scale).round().max(1.);
@@ -189,7 +189,7 @@ impl NodePage {
             }
             let info = s.ws.blobs.get(&n.image);
             let src = s.image_source(&n.image)?;
-            (src, Self::scaled_image_frame(info, col_w, depth), n.image.clone(), src_id)
+            (src, Self::scaled_image_frame(info, col_w, depth, &cx.theme().content), n.image.clone(), src_id)
         };
         let theme = cx.theme();
         let inner_radius = flowie_ui::ui::theme::Radii::inner(theme.radius.md);

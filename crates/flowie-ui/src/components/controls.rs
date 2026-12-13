@@ -14,11 +14,18 @@ use crate::ui::theme::{ActiveTheme, Theme};
 #[derive(IntoElement)]
 pub struct Checkbox {
     checked: bool,
+    size: f32,
 }
 
 impl Checkbox {
     pub fn new(checked: bool) -> Self {
-        Self { checked }
+        Self { checked, size: 16. }
+    }
+
+    /// Size for markers anchored to content, rather than standard UI controls.
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
     }
 }
 
@@ -27,10 +34,10 @@ impl RenderOnce for Checkbox {
         let theme = cx.theme();
         h_flex()
             .flex_none()
-            .size(px(16.))
+            .size(px(self.size))
             .rounded(theme.radius.sm)
             .justify_center()
-            .when(self.checked, |d| d.bg(theme.colors.accent).child(icon("check", 12., theme.colors.on_accent)))
+            .when(self.checked, |d| d.bg(theme.colors.accent).child(icon("check", self.size * 0.75, theme.colors.on_accent)))
             .when(!self.checked, |d| d.bg(theme.colors.input_bg).border_1().border_color(theme.colors.border))
     }
 }

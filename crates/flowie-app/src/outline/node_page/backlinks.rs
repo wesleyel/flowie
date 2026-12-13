@@ -12,7 +12,7 @@ use flowie_ui::i18n::t;
 use flowie_ui::text::editor::PilledText;
 use flowie_ui::text::rich::{self, Click, Piece, MATH_SCALE};
 use flowie_ui::ui::styled::v_flex;
-use flowie_ui::ui::theme::{ActiveTheme, Theme};
+use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Theme, DEFAULT_CONTENT_SIZE};
 
 use super::popover::PopoverKind;
 use super::{NodePage, HEAD};
@@ -358,7 +358,7 @@ impl NodePage {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(crate::page::bullet_dot(theme, folded_kids, is_mirror, completed))
+            .child(crate::page::bullet_dot(theme, &ContentMetrics::from_base(DEFAULT_CONTENT_SIZE), folded_kids, is_mirror, completed))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();

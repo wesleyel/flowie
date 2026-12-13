@@ -12,6 +12,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Added
 
+- **Outline**
+  - **Markers keep pace with text**: bullets, checkboxes and the marker column scale with the outline font without changing indentation. Fold arrows stay clear of checkboxes at every size.
 - **Agent**
   - **Write in several places at once**: hand the agent one outline and say whether it goes under an existing bullet, right after one, or at a position — no more counting depths and indexes.
   - **Mirrors, stars and folds on creation**: a new bullet can be a live mirror of another, join the starred list, start folded, or be created as a heading, todo or quote.

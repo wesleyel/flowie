@@ -17,10 +17,15 @@ use flowie_ui::ui::styled::h_flex;
 use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Theme};
 
 // Outline layout. Text sizes and line heights come from `theme.content`, which follows
-// the content font size; the gutters stay fixed so indentation reads the same at any size.
+// the content font size; page padding and indentation stay fixed.
 pub const HEADER_H: f32 = 44.0;
 pub const PAD_X: f32 = 20.0;
 pub const INDENT: f32 = 24.0;
+pub const OUTLINE_MARKER_GAP: f32 = 6.0;
+
+pub fn outline_marker_width(content: &ContentMetrics) -> f32 {
+    content.len(18.)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollRow {
@@ -330,14 +335,15 @@ pub fn bullet_row_with(depth: u16, top_pad: f32, bottom_pad: f32) -> Div {
 }
 
 pub fn indent_guides(depth: u16, theme: Theme) -> impl Iterator<Item = Div> {
+    let center = (outline_marker_width(&theme.content) - 1.) / 2.;
     (0..depth).map(move |level| {
-        div().absolute().top_0().bottom_0().left(px(PAD_X + level as f32 * INDENT + 8.5)).w(px(1.)).bg(theme.colors.guide)
+        div().absolute().top_0().bottom_0().left(px(PAD_X + level as f32 * INDENT + center)).w(px(1.)).bg(theme.colors.guide)
     })
 }
 
-pub fn bullet_dot(theme: Theme, folded: bool, mirror: bool, completed: bool) -> Div {
+pub fn bullet_dot(theme: Theme, content: &ContentMetrics, folded: bool, mirror: bool, completed: bool) -> Div {
     div()
-        .size(px(17.))
+        .size(px(content.len(17.)))
         .rounded_full()
         .flex()
         .items_center()
@@ -345,7 +351,7 @@ pub fn bullet_dot(theme: Theme, folded: bool, mirror: bool, completed: bool) -> 
         .when(folded, |dot| dot.bg(theme.colors.bullet_ring))
         .when(mirror, |dot| dot.border_1().border_color(theme.colors.accent.opacity(0.7)))
         .hover(|style| style.bg(theme.colors.bullet_ring))
-        .child(div().size(px(6.)).rounded_full().bg(if completed { theme.colors.faint } else { theme.colors.bullet }))
+        .child(div().size(px(content.len(6.))).rounded_full().bg(if completed { theme.colors.faint } else { theme.colors.bullet }))
 }
 
 pub fn in_content_column(max_width_px: Option<f32>, item: AnyElement) -> AnyElement {

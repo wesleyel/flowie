@@ -2439,11 +2439,15 @@ fn journal_date_title_image_caption_heights_and_proportional_scaling(cx: &mut Te
     assert!(!super::editor_view::is_standalone_iso_date("abcd-ef-gh"));
 
     let info = BlobInfo { name: "wide.png".into(), mime: "image/png".into(), width: 1120, height: 560, size: 1024 };
-    let (wide_w, wide_h) = NodePage::scaled_image_frame(Some(&info), 800., 0);
+    let default = flowie_ui::ui::theme::ContentMetrics::from_base(15.);
+    let (wide_w, wide_h) = NodePage::scaled_image_frame(Some(&info), 800., 0, &default);
     assert_eq!((wide_w, wide_h), (564., 284.));
-    let (narrow_w, narrow_h) = NodePage::scaled_image_frame(Some(&info), 368., 0);
+    let (narrow_w, narrow_h) = NodePage::scaled_image_frame(Some(&info), 368., 0, &default);
     // avail_w = 368 - 40 - 24 = 304 -> max_inner_w = 300 -> 300x150 inner + 4px frame = 304x154
     assert_eq!((narrow_w, narrow_h), (304., 154.));
+    let large = flowie_ui::ui::theme::ContentMetrics::from_base(24.);
+    let (large_type_w, large_type_h) = NodePage::scaled_image_frame(Some(&info), 368., 0, &large);
+    assert_eq!((large_type_w, large_type_h), (293., 149.));
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let img_node = session.update(cx, |s, cx| {

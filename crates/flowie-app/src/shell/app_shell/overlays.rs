@@ -457,6 +457,102 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mcp_outline_md_creates_mirrors_anchors_and_applies_a_patch(cx: &mut TestAppContext) {
+        use flowie_core::{BlockKind, ROOT};
+
+        let mut cfg = AppConfig::default();
+        cfg.agent = flowie_ui::config::AgentMode::ReadWrite;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        let host_plat = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host_plat.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "Alpha");
+        tree.take_journal();
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/settings-outline-md.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+
+        // create: a mirror, an anchored child and a labelled starred bullet in one document.
+        let markdown = format!("- 镜像  [mirror:{a}, id:m1]\n- [at:{a}]\n  - 新子条目  [star]\n");
+        shell.update(vcx, |s, cx| {
+            let params = serde_json::json!({ "markdown": markdown, "parent": "home" });
+            let reply = s.handle_agent("create", &params, None, cx).unwrap();
+            assert!(reply.contains("$m1"), "labels come back: {reply}");
+        });
+        let (mirror, child) = shell.read_with(vcx, |s, cx| {
+            let t = &s.session.read(cx).ws.tree;
+            let kids: Vec<_> = t.children(ROOT).to_vec();
+            assert_eq!(kids.len(), 2, "Alpha and the mirror; the anchored child went under Alpha: {kids:?}");
+            (kids[1], t.children(a)[0])
+        });
+        shell.read_with(vcx, |s, cx| {
+            let t = &s.session.read(cx).ws.tree;
+            assert_eq!(t.node(mirror).mirror, a);
+            assert!(t.is_starred(child));
+        });
+
+        // patch: rename, star and reparent in one atomic edit, addressed by short id.
+        shell.update(vcx, |s, cx| {
+            let markdown =
+                format!("---\noutline-md: 1\nmode: patch\n---\n\n- [at:{mirror}] 改后的镜像\n- [at:{child}, star, collapsed, kind:h2]\n");
+            let params = serde_json::json!({ "markdown": markdown });
+            let reply = s.handle_agent("patch", &params, None, cx).unwrap();
+            assert!(reply.contains("Applied 2 edits"), "{reply}");
+        });
+        shell.read_with(vcx, |s, cx| {
+            let t = &s.session.read(cx).ws.tree;
+            assert_eq!(t.node(a).text, "改后的镜像", "patch text lands on the mirror's source");
+            assert_eq!(t.kind(child), BlockKind::H2);
+            assert!(t.node(child).collapsed);
+        });
+
+        // A patch whose target is missing changes nothing at all.
+        shell.update(vcx, |s, cx| {
+            let before = s.session.read(cx).ws.tree.node(a).text.clone();
+            let markdown = "---\nmode: patch\n---\n\n- [at:ffffff] 不该生效\n";
+            let params = serde_json::json!({ "markdown": markdown });
+            assert!(s.handle_agent("patch", &params, None, cx).is_err());
+            assert_eq!(s.session.read(cx).ws.tree.node(a).text, before);
+        });
+
+        // current reports whether the agent may read images from a folder.
+        shell.update(vcx, |s, cx| {
+            let reply = s.handle_agent("current", &serde_json::json!({}), None, cx).unwrap();
+            assert!(reply.contains("Images: no folder set"), "{reply}");
+        });
+
+        // read(format: "outline") round-trips the tags.
+        shell.update(vcx, |s, cx| {
+            let params = serde_json::json!({ "id": a.to_string(), "format": "outline", "depth": 2 });
+            let out = s.handle_agent("read", &params, None, cx).unwrap();
+            assert!(out.contains("[id:"), "{out}");
+            assert!(out.contains("star"), "{out}");
+            assert!(out.contains("# 改后的镜像"), "kinds stay visible in the body: {out}");
+        });
+    }
+
+    #[gpui::test]
     fn context_menu_set_kind_preserves_multi_selection_code_links_disabled_and_mcp_syncs_links(cx: &mut TestAppContext) {
         use crate::outline::node_page::{BlockSel, Target};
         use flowie_core::BlockKind;

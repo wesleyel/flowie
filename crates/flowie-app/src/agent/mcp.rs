@@ -23,7 +23,7 @@ fn tools() -> Value {
     let mut list = json!([
         {
             "name": "current",
-            "description": "Report where the user currently is in Flowie: the zoomed page, any active search filter, and the focused or selected bullet(s).",
+            "description": "Report where the user currently is in Flowie: the zoomed page, any active search filter, the focused or selected bullet(s), and whether an image folder is set (the only place attach_image and `[image:…]` may read from).",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true}
         },
@@ -35,8 +35,8 @@ fn tools() -> Value {
         },
         {
             "name": "read",
-            "description": "Read an outline as Markdown with [id:…] after every bullet (a short id; any unique prefix of 4+ hex digits works as input). Without `id`, reads Home; pass `ids` to read several subtrees in one call. Deeper levels are summarized; read that id to expand.",
-            "inputSchema": {"type": "object", "properties": {"id": id, "ids": {"type": "array", "items": id}, "depth": {"type": "integer", "default": 3, "minimum": 1, "maximum": 20}}},
+            "description": "Read an outline as Markdown with [id:…] after every bullet (a short id; any unique prefix of 4+ hex digits works as input). Without `id`, reads Home; pass `ids` to read several subtrees in one call. Deeper levels are summarized; read that id to expand. `format: \"outline\"` emits Outline MD (`[…]` tag blocks with id, mirror, collapsed and star) that can be fed straight back to `create` or `patch`.",
+            "inputSchema": {"type": "object", "properties": {"id": id, "ids": {"type": "array", "items": id}, "depth": {"type": "integer", "default": 3, "minimum": 1, "maximum": 20}, "format": {"type": "string", "enum": ["read", "outline"], "default": "read"}}},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -47,8 +47,13 @@ fn tools() -> Value {
         },
         {
             "name": "create",
-            "description": "Insert bullets written as a Markdown list (nesting by 2-space indent; supports '- [ ] todo', '- # heading', '- > quote', notes as indented non-list lines, and Flowie markup like **bold**, #tags, 2026-11-20 dates, $math$). Place them under `parent` (default Home) at `index` (default end), or right after the bullet `after`. One undo step in Flowie.",
+            "description": "Insert bullets written as Outline MD: a Markdown list (nesting by 2-space indent; '- [ ] todo', '- # heading', '- > quote', notes as indented non-list lines, Flowie markup like **bold**, #tags, 2026-11-20 dates, $math$) where a bullet may end with a `[…]` tag block: `[id:q5]` names a new bullet for `$q5`, `[mirror:3f9a1c]` makes it a live mirror, plus `[star]`, `[collapsed]`, `[kind:h2]`, `[image:pic/x.png]` (read from the image folder). Anchor lines `[at:3f9a1c]` / `[after:778899]` only place their children, so one document can write in several places at once. Front matter `mode: patch` turns the document into an edit list. Place the rest under `parent` (default Home) at `index` (default end), or right after the bullet `after`. One undo step in Flowie.",
             "inputSchema": {"type": "object", "properties": {"markdown": {"type": "string"}, "parent": id, "index": {"type": "integer"}, "after": id}, "required": ["markdown"]}
+        },
+        {
+            "name": "patch",
+            "description": "Edit many bullets in one atomic step. The document starts with front matter (`---`, `outline-md: 1`, `mode: patch`, `---`) and every top-level bullet names its target with `at:`: `- [at:3f9a1c] new text` replaces the text, `- [at:3f9a1c, star, collapsed]` changes only those flags, `- [at:3f9a1c, delete]` trashes it, `- [at:3f9a1c, after:778899]` moves it, and `[mirror:…]`, `[unmirror]`, `[kind:…]`, `[done]`, `[open]` work the same way. An indented `> ` line replaces the note. Child bullets `find:` + `replace:` (with optional `all`, `field: note`) edit inside the text instead of replacing it. Every target resolves before anything changes: one bad id changes nothing. One undo step.",
+            "inputSchema": {"type": "object", "properties": {"markdown": {"type": "string"}}, "required": ["markdown"]}
         },
         {
             "name": "update",
@@ -74,7 +79,7 @@ fn tools() -> Value {
         {
             "name": "batch",
             "description": "Apply several writes in one call: an array of ops, each {\"op\": \"create\" | \"journal\" | \"update\" | \"complete\" | \"move\" | \"delete\", ...the same arguments as that tool}. All or nothing: if any op fails, nothing changes and the error names the op. The whole batch is one undo step for the user. A create or journal op may carry a `key`; later ops can then name its first new bullet as \"$key\" in id, ids, parent or after. Prefer one batch over many single calls whenever you change more than one bullet.",
-            "inputSchema": {"type": "object", "properties": {"ops": {"type": "array", "maxItems": 500, "items": {"type": "object", "properties": {"op": {"type": "string", "enum": ["create", "journal", "update", "complete", "move", "delete"]}, "key": {"type": "string"}}, "required": ["op"]}}}, "required": ["ops"]}
+            "inputSchema": {"type": "object", "properties": {"ops": {"type": "array", "maxItems": 500, "items": {"type": "object", "properties": {"op": {"type": "string", "enum": ["create", "patch", "journal", "update", "complete", "move", "delete"]}, "key": {"type": "string"}}, "required": ["op"]}}}, "required": ["ops"]}
         },
         {
             "name": "attach_image",
@@ -246,7 +251,7 @@ pub fn run(db: &Path) {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "flowie", "title": "Flowie outliner", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "Flowie is the user's outliner. Use `current` to see the page and bullet the user is currently looking at (and pass `id: \"current\"` to read or write there), `read` (no id = Home) and `search` to find bullets; every bullet is shown with a short id like [id:3f9a1c], which any tool takes as `id`; link to a bullet with [label](flowie:3f9a1c). Write with `create` (Markdown lists), `update`, `move`, `complete`, `delete` (to Trash) and `journal`, and navigate the window with `open`. Each write call is one undo step for the user, so when a change touches more than one bullet, send all of it as one `batch` (all or nothing, one undo step) instead of many single calls; `read` and `move` also take `ids`. Writing needs the user to allow it in Flowie → Settings → Agent."
+                    "instructions": "Flowie is the user's outliner. Use `current` to see the page and bullet the user is currently looking at (and pass `id: \"current\"` to read or write there), `read` (no id = Home) and `search` to find bullets; every bullet is shown with a short id like [id:3f9a1c], which any tool takes as `id`; link to a bullet with [label](flowie:3f9a1c). Write with `create` (Outline MD: Markdown lists plus `[…]` tag blocks), `patch` (one document editing many bullets), `update`, `move`, `complete`, `delete` (to Trash) and `journal`, and navigate the window with `open`. `current` also reports whether an image folder is set, so `attach_image` and `[image:…]` are usable. Each write call is one undo step for the user, so when a change touches more than one bullet, send all of it as one `batch` (all or nothing, one undo step) instead of many single calls; `read` and `move` also take `ids`. Writing needs the user to allow it in Flowie → Settings → Agent."
                 }))
             }
             "ping" => Ok(json!({})),
@@ -271,5 +276,30 @@ pub fn run(db: &Path) {
             break;
         }
         let _ = stdout.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(name: &str) -> Value {
+        let list = tools();
+        let arr = list.as_array().expect("tool list is an array");
+        arr.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("tool {name} is listed")).clone()
+    }
+
+    #[test]
+    fn outline_md_tools_and_schema_are_exposed() {
+        for name in ["create", "patch", "read", "update", "batch"] {
+            let t = tool(name);
+            assert_eq!(t["inputSchema"]["type"], "object", "{name} has an object schema");
+        }
+        assert_eq!(tool("patch")["inputSchema"]["required"][0], "markdown");
+        let formats = &tool("read")["inputSchema"]["properties"]["format"]["enum"];
+        assert!(formats.as_array().is_some_and(|f| f.iter().any(|v| v == "outline")), "read has an outline format");
+        let ops = &tool("batch")["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"];
+        assert!(ops.as_array().is_some_and(|o| o.iter().any(|v| v == "patch")), "batch accepts a patch op");
+        assert!(tool("create")["description"].as_str().unwrap().contains("[mirror:"));
     }
 }

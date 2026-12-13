@@ -460,7 +460,7 @@ impl Outline {
     }
 
     /// Add the tutorial: `text` is `tutorial/<locale>.md` with its placeholders filled by the
-    /// page, `icon` the stored image file its `{{image icon}}` shows. `seed`: the first
+    /// page, `icon` the stored image file its `[image:icon]` shows. `seed`: the first
     /// launch's (top of Home, no undo step), else Help's (end of Home, one undo step).
     /// Returns its top bullet.
     pub fn insert_tutorial(&mut self, text: &str, icon: Option<String>, seed: bool) -> String {

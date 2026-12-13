@@ -1,7 +1,6 @@
 //! The tutorial outline: seeded on first launch and reopened from
-//! Help -> Flowie Tutorial. Written as Markdown lists in `tutorial/<locale>.md`
-//! with a few directives in `{{...}}` at the end of a line (`flowie_doc::tutorial`)
-//! and placeholders filled in before parsing:
+//! Help -> Flowie Tutorial. Written in Outline MD (`crates/outlinemd/SPEC.md`) in
+//! `tutorial/<locale>.md`, with placeholders filled in before parsing:
 //!
 //! - `{{key:<shortcut id>}}`: that shortcut's current keys, as this platform writes them
 //! - `{{mod:<modifier>}}`: a modifier's name ("⌥" on macOS, "Alt" elsewhere)
@@ -20,7 +19,7 @@ use flowie_ui::platform;
 
 const TUTORIALS: &[(&str, &str)] = &[("en", include_str!("../../tutorial/en.md")), ("zh-CN", include_str!("../../tutorial/zh-CN.md"))];
 
-/// Pictures the tutorial shows, by `{{image <name>}}` name.
+/// Pictures the tutorial shows, by `[image:<name>]`.
 const IMAGES: &[(&str, &[u8])] = &[("icon", include_bytes!("../../../../assets/icon.png"))];
 
 fn source() -> &'static str {
@@ -92,7 +91,7 @@ pub fn insert_tutorial(session: &mut DocumentSession, config: &AppConfig, index:
     let text = render(source(), config, &mcp_command);
     let stored: HashMap<&str, String> = IMAGES
         .iter()
-        .filter(|(name, _)| text.contains(&format!("{{{{image {name}}}}}")))
+        .filter(|(name, _)| text.contains(&format!("[image:{name}]")))
         .filter_map(|(name, bytes)| Some((*name, session.store_image_bytes(bytes).ok()?)))
         .collect();
     let root = flowie_doc::tutorial::insert(&mut session.ws, index, &text, |name| stored.get(name).cloned());
@@ -120,22 +119,31 @@ mod tests {
     #[test]
     fn tutorials_are_well_formed() {
         for (code, md) in TUTORIALS {
-            let items = flowie_core::io::parse_text(md);
+            let items = flowie_doc::tutorial::parse_source(md).items;
             assert_eq!(items.len(), 1, "{code}: one top bullet");
-            let names: Vec<&str> = md.match_indices("{{#").map(|(i, _)| &md[i + 3..i + 3 + md[i + 3..].find("}}").unwrap()]).collect();
+            let names: Vec<&str> = md
+                .match_indices("id:")
+                .map(|(i, _)| {
+                    let rest = &md[i + 3..];
+                    let end = rest.find([',', ']']).unwrap_or(rest.len());
+                    rest[..end].trim()
+                })
+                .collect();
             for (i, _) in md.match_indices("(flowie:@") {
                 let rest = &md[i + 9..];
                 let name = &rest[..rest.find(')').unwrap()];
                 assert!(names.contains(&name), "{code}: link to unknown {name}");
             }
-            for (i, _) in md.match_indices("{{image ") {
-                let rest = &md[i + 8..];
-                let name = &rest[..rest.find("}}").unwrap()];
+            for (i, _) in md.match_indices("image:") {
+                let rest = &md[i + 6..];
+                let end = rest.find([',', ']']).unwrap_or(rest.len());
+                let name = rest[..end].trim();
                 assert!(super::IMAGES.iter().any(|(n, _)| *n == name), "{code}: unknown image {name}");
             }
-            for (i, _) in md.match_indices("{{mirror ") {
-                let rest = &md[i + 9..];
-                let name = &rest[..rest.find("}}").unwrap()];
+            for (i, _) in md.match_indices("mirror:") {
+                let rest = &md[i + 7..];
+                let end = rest.find([',', ']']).unwrap_or(rest.len());
+                let name = rest[..end].trim();
                 assert!(names.contains(&name), "{code}: mirror of unknown {name}");
             }
         }
@@ -183,7 +191,7 @@ mod tests {
             for var in ["{{date}}", "{{time}}", "{{datetime}}", "{{tomorrow}}", "{{weekday}}"] {
                 assert!(combined.contains(var), "{code}: tutorial lost template variable {var}");
             }
-            for directive in ["{{collapsed}}", "{{text}}", "{{code}}", "{{star}}", "{{#", "{{mirror ", "{{image ", "(flowie:@"] {
+            for directive in ["[collapsed]", "[kind:", "[star]", "[id:", "[mirror:", "[image:", "(flowie:@"] {
                 assert!(!combined.contains(directive), "{code}: tutorial left directive {directive} unstripped");
             }
             assert!(ws.tree.is_starred(root), "{code}: tutorial root should be starred");

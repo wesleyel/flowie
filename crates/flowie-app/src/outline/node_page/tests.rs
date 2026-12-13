@@ -2340,6 +2340,56 @@ fn inline_query_height_cache_invalidates_on_distant_edits_and_fold_and_slash_wra
 }
 
 #[gpui::test]
+fn checking_a_todo_keeps_the_view_when_the_caret_is_scrolled_away(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+    use gpui::{px, size, ListOffset};
+
+    // The caret sits on the first row; the user scrolls down to an inline query and checks off one
+    // of its results. The page must stay where the user is looking, not jump back to the caret.
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (editing, q_node, todo) = session.update(cx, |s, cx| {
+        let editing = s.ws.tree.create_at(ROOT, 0, "Editing here");
+        for i in 1..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("row {i}"));
+        }
+        let q_node = s.ws.tree.create_at(ROOT, 80, "{{query is:todo is:open}}");
+        let backlog = s.ws.tree.create_at(ROOT, 81, "Backlog");
+        let todo = s.ws.tree.create_at(backlog, 0, "Ship feature");
+        s.ws.tree.set_kind(todo, BlockKind::Todo);
+        s.commit_structure(None, None, None, false, false, cx);
+        (editing, q_node, todo)
+    });
+    let config = cx.new(|_| {
+        let mut config = AppConfig::default();
+        config.smooth_scroll = false;
+        ConfigStore::new(config)
+    });
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| p.begin_edit(Target::Text(editing), 0, false, cx));
+    cx.run_until_parked();
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(q_node).unwrap();
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let before = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+    assert!(before.item_ix > 40, "the caret row must be scrolled out of view");
+
+    page.update(cx, |p, cx| p.toggle_checkbox(todo, cx));
+    cx.run_until_parked();
+
+    session.read_with(cx, |s, _| assert!(s.ws.tree.node(todo).completed));
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.list.logical_scroll_top(), before, "checking a todo must not scroll back to the caret");
+        assert_eq!(p.caret(), Some(flowie_core::Caret::text(editing, 0)), "the caret stays where it was");
+    });
+}
+
+#[gpui::test]
 fn inline_query_locate_match_navigates_or_restores_focus_in_parent(cx: &mut TestAppContext) {
     use crate::page::{PageEvent, PageRoute};
     use std::cell::RefCell;
@@ -5314,5 +5364,47 @@ fn capsule_panel_edits_dates_code_and_image_captions(cx: &mut TestAppContext) {
     session.read_with(cx, |s, _| {
         assert_eq!(s.ws.tree.node(pic).text, "new caption");
         assert_eq!(s.ws.tree.node(pic).image, "abc.png");
+    });
+}
+
+#[gpui::test]
+fn right_to_left_drag_on_a_math_row_reaches_the_first_character(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, MouseButton};
+
+    let mut tree = Tree::new();
+    let raw = "比较的极限形式：$\\lim \\frac{a_n}{b_n} = l$。";
+    let row = tree.create_at(ROOT, 0, raw);
+    let end_of_jixian = "比较的极限".len();
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(600.)));
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), raw.len(), window, cx));
+    cx.run_until_parked();
+    let (from, left_edge, y) = page.read_with(cx, |p, app| {
+        let layout = p.edit.as_ref().and_then(|e| e.layout.as_ref()).expect("edit layout");
+        let map = p.edit_map(app);
+        let (a, lh) = layout.position_for_raw(end_of_jixian, &map).unwrap();
+        let (z, _) = layout.position_for_raw(0, &map).unwrap();
+        // Each CJK character is its own one-glyph token: the left half of 比 is offset 0.
+        assert_eq!(p.index_for_point(point(z.x + px(1.), a.y + lh * 0.5), app), Some(0));
+        (a.x, z.x, a.y + lh * 0.5)
+    });
+
+    cx.simulate_mouse_down(point(from, y), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    for dx in [40., 20., 8., 2., 0.5, -1., -4., -12.] {
+        cx.simulate_mouse_move(point(left_edge + px(dx), y), MouseButton::Left, Default::default());
+        cx.run_until_parked();
+    }
+    cx.simulate_mouse_up(point(left_edge - px(12.), y), MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().expect("editing the row");
+        assert_eq!(e.sel, 0..end_of_jixian, "dragging left past 比 selects from the first character");
+        assert!(e.reversed);
     });
 }

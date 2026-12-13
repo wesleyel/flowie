@@ -2,7 +2,8 @@
 //! which sits below the shell, is `crate::agent`.
 
 use flowie_core::short_id::Lookup;
-use flowie_core::{io, journal, search::today, BlockKind, NodeId, ROOT};
+use flowie_core::{io, journal, search::today, BlockKind, NodeId, ShortIds, ROOT};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity};
@@ -74,10 +75,9 @@ pub fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &App) -> O
     }))
 }
 
-const NO_IMAGE_FOLDER: &str =
-    "No image folder is set. The user can choose one in Flowie → Settings → Agent → Image folder; attach_image reads files only from there.";
+const NO_IMAGE_FOLDER: &str = "No image folder is set. The user can choose one in Flowie → Settings → Agent → Image folder; attach_image reads files only from there.";
 
-const WRITES: [&str; 8] = ["create", "update", "move", "delete", "journal", "complete", "attach_image", "batch"];
+const WRITES: [&str; 9] = ["create", "patch", "update", "move", "delete", "journal", "complete", "attach_image", "batch"];
 
 impl AppShell {
     /// `file` is what [`image_read`] read for the request, if anything.
@@ -96,7 +96,7 @@ impl AppShell {
         match self.config.read(cx).config().agent {
             AgentMode::Off => return Err("Agent access is turned off in Flowie → Settings → Agent.".into()),
             AgentMode::ReadOnly if WRITES.contains(&method) => {
-                return Err("Flowie is in read-only mode for agents. The user can allow edits in Flowie → Settings → Agent.".into())
+                return Err("Flowie is in read-only mode for agents. The user can allow edits in Flowie → Settings → Agent.".into());
             }
             _ => {}
         }
@@ -107,6 +107,7 @@ impl AppShell {
             "starred" => Ok(self.agent_starred(cx)),
             "open" => self.agent_open(p, cx),
             "create" => self.agent_create(p, cx),
+            "patch" => self.agent_patch(p, cx),
             "update" => self.agent_update(p, cx),
             "complete" => self.agent_complete(p, cx),
             "move" => self.agent_move(p, cx),
@@ -127,6 +128,75 @@ fn s<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
 
 fn n(p: &Value, k: &str) -> Option<u64> {
     p.get(k).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+}
+
+/// Reference lookup taken before a write, so `[…]` tags resolve without borrowing the tree.
+struct RefScope {
+    short: ShortIds,
+    ids: HashSet<NodeId>,
+    special: HashMap<String, NodeId>,
+}
+
+/// Resolve an Outline MD tag reference: short id, full id, `home`, `current`, `today` or a date.
+fn resolve_ref(scope: &RefScope, reference: &str) -> Result<NodeId, String> {
+    if let Some(id) = scope.special.get(reference) {
+        return Ok(*id);
+    }
+    if let Ok(id) = reference.parse::<NodeId>() {
+        if scope.ids.contains(&id) {
+            return Ok(id);
+        }
+    }
+    match scope.short.resolve(reference) {
+        Ok(id) => Ok(id),
+        Err(Lookup::Invalid) => {
+            Err(format!("`{reference}` is not a bullet id; use an id from read/search, home, current, today or a YYYY-MM-DD page"))
+        }
+        Err(Lookup::NotFound) => Err(format!("no bullet with id {reference}")),
+        Err(Lookup::Ambiguous(ids)) => Err(format!(
+            "id {reference} is ambiguous; it could be {}",
+            ids.iter().map(|id| scope.short.short(*id)).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// Every `at:` / `after:` / `parent:` / `mirror:` reference in a document.
+fn outline_refs(items: &[io::Item]) -> Vec<String> {
+    fn walk(item: &io::Item, out: &mut Vec<String>) {
+        for reference in [&item.tags.at, &item.tags.after, &item.tags.parent, &item.tags.mirror].into_iter().flatten() {
+            out.push(reference.clone());
+        }
+        for child in &item.children {
+            walk(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    for item in items {
+        walk(item, &mut out);
+    }
+    out
+}
+
+/// Image paths a document asks for.
+fn collect_images(items: &[io::Item], out: &mut Vec<String>) {
+    for item in items {
+        if item.kind == BlockKind::Image && !item.image.is_empty() {
+            out.push(item.image.clone());
+        }
+        collect_images(&item.children, out);
+    }
+}
+
+/// Swap requested image paths for the stored image names they resolved to.
+fn apply_images(items: &mut [io::Item], stored: &HashMap<String, String>) {
+    for item in items {
+        if item.kind == BlockKind::Image {
+            if let Some(name) = stored.get(&item.image) {
+                item.image = name.clone();
+            }
+        }
+        apply_images(&mut item.children, stored);
+    }
 }
 
 impl AppShell {
@@ -258,6 +328,12 @@ impl AppShell {
     }
 
     fn line_for(&self, id: NodeId, cx: &App) -> String {
+        self.line_for_with(id, false, cx)
+    }
+
+    /// `outline` appends the canonical Outline MD `[…]` tag block so the line can be fed back to
+    /// `create` or `patch` without losing identity, mirror, star or fold state.
+    fn line_for_with(&self, id: NodeId, outline: bool, cx: &App) -> String {
         let sess = self.session.read(cx);
         let node = sess.ws.tree.node(id);
         let src = sess.ws.tree.node(sess.ws.tree.source(id));
@@ -283,13 +359,34 @@ impl AppShell {
         ) {
             tags.push(kind.name().to_string());
         }
+        if outline {
+            let short = |id: NodeId| self.sid(id, cx);
+            let mut block = vec![format!("id:{}", short(id))];
+            if node.mirror != ROOT {
+                block.push(format!("mirror:{}", short(node.mirror)));
+            }
+            if node.collapsed && !sess.ws.tree.children(id).is_empty() {
+                block.push("collapsed".into());
+            }
+            if sess.ws.tree.is_starred(id) {
+                block.push("star".into());
+            }
+            if kind == BlockKind::Paragraph {
+                block.push("kind:paragraph".into());
+            }
+            return format!("{body}  [{}]", block.join(", "));
+        }
         format!("{body}  [{}]", tags.join(", "))
     }
 
     fn write_tree(&self, id: NodeId, depth: usize, max: usize, out: &mut String, cx: &App) {
+        self.write_tree_as(id, depth, max, out, false, cx)
+    }
+
+    fn write_tree_as(&self, id: NodeId, depth: usize, max: usize, out: &mut String, outline: bool, cx: &App) {
         let sess = self.session.read(cx);
         let pad = "  ".repeat(depth);
-        out.push_str(&format!("{pad}- {}\n", self.line_for(id, cx)));
+        out.push_str(&format!("{pad}- {}\n", self.line_for_with(id, outline, cx)));
         let src = sess.ws.tree.source(id);
         let note = &sess.ws.tree.node(src).note;
         for l in self.shorten_links(note, cx).lines() {
@@ -304,7 +401,7 @@ impl AppShell {
             return;
         }
         for &k in kids {
-            self.write_tree(k, depth + 1, max, out, cx);
+            self.write_tree_as(k, depth + 1, max, out, outline, cx);
         }
     }
 
@@ -324,12 +421,13 @@ impl AppShell {
         }
         let id = if p.get("id").is_some() { self.agent_existing_node(p, "id", cx)? } else { ROOT };
         let depth = n(p, "depth").unwrap_or(3).clamp(1, 20) as usize;
+        let outline = matches!(s(p, "format"), Some("outline"));
         let sess = self.session.read(cx);
         let mut out = String::new();
         if id == ROOT {
             out.push_str("# Home  [id:home]\n");
             for &k in sess.ws.tree.children(ROOT) {
-                self.write_tree(k, 0, depth, &mut out, cx);
+                self.write_tree_as(k, 0, depth, &mut out, outline, cx);
             }
         } else {
             out.push_str(&format!("Path: {}\n", self.path_of(id, cx)));
@@ -339,7 +437,7 @@ impl AppShell {
                 out.push_str(&format!("> {l}\n"));
             }
             for &k in sess.ws.tree.children(src) {
-                self.write_tree(k, 0, depth, &mut out, cx);
+                self.write_tree_as(k, 0, depth, &mut out, outline, cx);
             }
             let links = sess.ws.tree.backlinks(src);
             if !links.is_empty() {
@@ -442,7 +540,18 @@ impl AppShell {
                 }
             }
         }
+        out.push_str(&self.image_folder_line(cx));
         out
+    }
+
+    /// One line telling the agent whether it can attach images, and from where.
+    fn image_folder_line(&self, cx: &App) -> String {
+        let cfg = self.config.read(cx).config();
+        match &cfg.agent_image_folder {
+            Some(folder) => format!("Images: reading from {}\n", folder.path),
+            None => "Images: no folder set; attach_image and image tags are unavailable until the user picks one in Settings → Agent.\n"
+                .to_string(),
+        }
     }
 
     pub(super) fn agent_open(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
@@ -623,14 +732,49 @@ impl AppShell {
         self.agent_write(cx, |this, cx| this.apply_create(p, cx))
     }
 
+    /// A reference snapshot taken before mutating the tree, so `[…]` tag values (short ids,
+    /// `home`, `current`, `today`, a journal date) resolve without borrowing the tree.
+    fn ref_scope(&mut self, items: &[io::Item], cx: &mut Context<Self>) -> RefScope {
+        let zoom = self.page_host.read(cx).current_zoom(cx);
+        let mut special: HashMap<String, NodeId> = HashMap::new();
+        let mut days: Vec<String> = Vec::new();
+        for reference in outline_refs(items) {
+            match reference.as_str() {
+                "home" | "root" => drop(special.insert(reference, ROOT)),
+                "current" => drop(special.insert(reference, zoom)),
+                "today" => days.push(today()),
+                _ if journal::is_date(&reference) => days.push(reference),
+                _ => {}
+            }
+        }
+        if !days.is_empty() {
+            self.session.update(cx, |sess, _| {
+                for day in days {
+                    let id = journal::ensure_day(&mut sess.ws.tree, &day, false);
+                    special.insert(day, id);
+                }
+            });
+            special.insert("today".into(), special[&today()]);
+        }
+        let sess = self.session.read(cx);
+        let short = ShortIds::new(&sess.ws.tree);
+        let ids: HashSet<NodeId> = sess.ws.tree.nodes().map(|n| n.id).collect();
+        RefScope { short, ids, special }
+    }
+
     fn apply_create(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<Applied, String> {
-        let items = self.agent_items(p, cx)?;
-        let (parent, index) = self.agent_place(p, true, cx)?;
+        let doc = self.agent_document(p, cx)?;
+        if doc.mode == io::Mode::Patch {
+            return self.apply_patch_document(doc, cx);
+        }
         let editing = self.page_host.read(cx).node_page.read(cx).editing_node();
-        let top = self.session.update(cx, |sess, _| {
+        let (parent, index) = self.agent_place(p, true, cx)?;
+        let scope = self.ref_scope(&doc.items, cx);
+        let mut resolve = |reference: &str| resolve_ref(&scope, reference);
+        let out = self.session.update(cx, |sess, _| {
             let kids = sess.ws.tree.children(parent).to_vec();
             let placeholder = (kids.len() == 1 && journal::is_blank_placeholder(&sess.ws.tree, kids[0])).then(|| kids[0]);
-            let top = sess.ws.tree.insert_items(parent, index, &items);
+            let out = sess.ws.tree.insert_outline(parent, index, &doc.items, &mut resolve)?;
             if let Some(ph) = placeholder {
                 if editing != Some(ph) {
                     sess.ws.tree.delete(ph);
@@ -639,17 +783,90 @@ impl AppShell {
             if parent != ROOT && sess.ws.tree.node(parent).collapsed {
                 sess.ws.tree.set_collapsed(parent, false);
             }
-            top
+            Ok::<_, String>(out)
+        })?;
+        let mut applied = self.created_all(parent, &out.roots, &out.anchored, cx);
+        if !out.labels.is_empty() {
+            let list: Vec<String> = out.labels.iter().map(|(label, id)| format!("${label} = id:{}", self.sid(*id, cx))).collect();
+            applied.msg.push_str(&format!("\nLabels: {}", list.join(", ")));
+        }
+        Ok(applied)
+    }
+
+    pub(super) fn agent_patch(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
+        self.agent_write(cx, |this, cx| {
+            let doc = this.agent_document(p, cx)?;
+            if doc.mode != io::Mode::Patch {
+                return Err("a patch document starts with front matter:\n---\noutline-md: 1\nmode: patch\n---".into());
+            }
+            this.apply_patch_document(doc, cx)
+        })
+    }
+
+    fn apply_patch_document(&mut self, doc: io::Document<NodeId>, cx: &mut Context<Self>) -> Result<Applied, String> {
+        if doc.items.is_empty() {
+            return Err("the patch document has no bullets".into());
+        }
+        let scope = self.ref_scope(&doc.items, cx);
+        let mut resolve = |reference: &str| resolve_ref(&scope, reference);
+        let done = self.session.update(cx, |sess, _| sess.ws.tree.apply_edits(&doc.items, &mut resolve))?;
+        let touched: Vec<NodeId> = done.iter().map(|(id, _)| *id).filter(|id| self.session.read(cx).ws.tree.contains(*id)).collect();
+        let msg = format!(
+            "Applied {} edit{} (one undo step):\n- {}",
+            done.len(),
+            if done.len() == 1 { "" } else { "s" },
+            done.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n- ")
+        );
+        Ok(Applied { msg, touched, ..Applied::default() })
+    }
+
+    fn agent_document(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<io::Document<NodeId>, String> {
+        let markdown = self.expand_links(s(p, "markdown").ok_or("missing `markdown`")?, cx)?;
+        let doc = io::parse_document(&markdown);
+        if doc.items.is_empty() {
+            return Err("`markdown` contained no bullets".into());
+        }
+        Ok(io::Document { mode: doc.mode, items: self.resolve_agent_images(doc.items, cx) })
+    }
+
+    /// Turn `[image:…]` and `![caption](…)` bullets into stored images, reading from the folder the
+    /// user chose in Settings → Agent.
+    fn resolve_agent_images(&mut self, mut items: Vec<io::Item>, cx: &mut Context<Self>) -> Vec<io::Item> {
+        let folder = self.config.read(cx).config().agent_image_folder.clone();
+        let mut wanted: Vec<String> = Vec::new();
+        collect_images(&items, &mut wanted);
+        if !wanted.is_empty() {
+            if let Some(folder) = folder {
+                let root = std::path::PathBuf::from(&folder.path);
+                let bookmark = folder.bookmark_bytes();
+                let mut stored: HashMap<String, String> = HashMap::new();
+                for path in wanted {
+                    if self.session.read(cx).has_image(&path) {
+                        continue;
+                    }
+                    let Ok(bytes) =
+                        flowie_ui::platform::desktop::folder_access::read_file_in(&root, &bookmark, &path, flowie_core::images::MAX_BYTES)
+                    else {
+                        continue;
+                    };
+                    if let Ok(name) = self.session.update(cx, |sess, _| sess.store_image_bytes(&bytes)) {
+                        stored.insert(path, name);
+                    }
+                }
+                if !stored.is_empty() {
+                    apply_images(&mut items, &stored);
+                }
+            }
+        }
+        self.page_host.update(cx, |ph, cx| {
+            ph.node_page.update(cx, |np, cx| np.resolve_item_images(&mut items, None, cx));
         });
-        Ok(self.created(parent, top, cx))
+        items
     }
 
     fn agent_items(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<Vec<io::Item>, String> {
         let markdown = self.expand_links(s(p, "markdown").ok_or("missing `markdown`")?, cx)?;
-        let mut items = io::parse_any(&markdown);
-        self.page_host.update(cx, |ph, cx| {
-            ph.node_page.update(cx, |np, cx| np.resolve_item_images(&mut items, None, cx));
-        });
+        let items = self.resolve_agent_images(io::parse_any(&markdown), cx);
         if items.is_empty() {
             return Err("`markdown` contained no bullets".into());
         }
@@ -657,9 +874,13 @@ impl AppShell {
     }
 
     fn created(&self, parent: NodeId, top: Vec<NodeId>, cx: &App) -> Applied {
+        self.created_all(parent, &top, &[], cx)
+    }
+
+    fn created_all(&self, parent: NodeId, top: &[NodeId], also: &[NodeId], cx: &App) -> Applied {
         let sess = self.session.read(cx);
         let mut all = Vec::new();
-        for &t in &top {
+        for &t in top.iter().chain(also.iter()) {
             all.push(t);
             all.extend(sess.ws.tree.descendants(t));
         }
@@ -669,10 +890,10 @@ impl AppShell {
             if all.len() == 1 { "" } else { "s" },
             if parent == ROOT { "Home".to_string() } else { format!("id:{}", self.sid(parent, cx)) }
         );
-        for &t in &top {
+        for &t in top {
             self.write_tree(t, 0, 20, &mut msg, cx);
         }
-        Applied { msg: msg.trim_end().to_string(), touched: all, created: top, ..Applied::default() }
+        Applied { msg: msg.trim_end().to_string(), touched: all, created: top.to_vec(), ..Applied::default() }
     }
 
     pub(super) fn agent_update(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
@@ -696,33 +917,42 @@ impl AppShell {
         }
         let text = s(p, "text").map(|t| self.expand_links(&t.replace('\n', " "), cx)).transpose()?;
         let note = s(p, "note").map(|n| self.expand_links(n, cx)).transpose()?;
-        let changed = self.session.update(cx, |sess, _| {
-            let mark = sess.ws.tree.journal_mark();
-            let src = sess.ws.tree.source(id);
-            if let Some(t) = text {
-                let (old_stem, old_full) = flowie_core::markup::default_link_labels_for_text(&sess.ws.tree.node(src).text);
-                sess.ws.tree.set_text(src, &t);
-                let (new_stem, new_full) = flowie_core::markup::default_link_labels_for_text(&t);
-                sess.ws.tree.sync_default_link_labels(src, &old_stem, &old_full, &new_stem, &new_full);
-            }
-            if let Some(note) = note {
-                sess.ws.tree.set_note(src, &note);
-            }
-            if let Some(done) = p.get("completed").and_then(Value::as_bool) {
-                sess.ws.tree.set_completed(src, done);
-            }
-            if let Some(kind) = kind {
-                sess.ws.tree.set_kind(id, kind);
-            }
-            if let Some(c) = p.get("collapsed").and_then(Value::as_bool) {
-                sess.ws.tree.set_collapsed(id, c);
-            }
-            sess.ws.tree.journal_mark() != mark
-        });
-        if !changed {
+        let mut edit = self.edit_of(id);
+        edit.text = text.unwrap_or_default();
+        edit.note = note.unwrap_or_default();
+        edit.tags.kind = kind;
+        match p.get("completed").and_then(Value::as_bool) {
+            Some(true) => edit.tags.done = true,
+            Some(false) => edit.tags.open = true,
+            None => {}
+        }
+        if let Some(c) = p.get("collapsed").and_then(Value::as_bool) {
+            edit.tags.collapsed = Some(c);
+        }
+        if edit.tags == Default::default() && edit.text.is_empty() && edit.note.is_empty() {
             return Ok(Applied { msg: format!("Nothing changed: {}", self.line_for(id, cx)), ..Applied::default() });
         }
-        Ok(Applied { msg: format!("Updated: {}", self.line_for(id, cx)), touched: vec![id], ..Applied::default() })
+        let before = self.line_for(id, cx);
+        self.run_edits(vec![edit], cx)?;
+        let after = self.line_for(id, cx);
+        if before == after {
+            return Ok(Applied { msg: format!("Nothing changed: {after}"), ..Applied::default() });
+        }
+        Ok(Applied { msg: format!("Updated: {after}"), touched: vec![id], ..Applied::default() })
+    }
+
+    /// A one-bullet patch item targeting `id` (the sugar every single-bullet edit uses).
+    fn edit_of(&self, id: NodeId) -> io::Item {
+        let mut item = io::Item::default();
+        item.tags.at = Some(id.to_string());
+        item
+    }
+
+    /// Apply a patch list as one atomic write.
+    fn run_edits(&mut self, items: Vec<io::Item>, cx: &mut Context<Self>) -> Result<Vec<(NodeId, String)>, String> {
+        let scope = self.ref_scope(&items, cx);
+        let mut resolve = |reference: &str| resolve_ref(&scope, reference);
+        self.session.update(cx, |sess, _| sess.ws.tree.apply_edits(&items, &mut resolve))
     }
 
     pub(super) fn agent_complete(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
@@ -735,10 +965,10 @@ impl AppShell {
             return Err("Home can't be completed".into());
         }
         let done = p.get("completed").and_then(Value::as_bool).unwrap_or(true);
-        self.session.update(cx, |sess, _| {
-            let src = sess.ws.tree.source(id);
-            sess.ws.tree.set_completed(src, done);
-        });
+        let mut edit = self.edit_of(id);
+        edit.tags.done = done;
+        edit.tags.open = !done;
+        self.run_edits(vec![edit], cx)?;
         let msg = format!("{}: {}", if done { "Completed" } else { "Reopened" }, self.line_for(id, cx));
         Ok(Applied { msg, touched: vec![id], completed: vec![id], ..Applied::default() })
     }
@@ -762,25 +992,23 @@ impl AppShell {
             return Err("Home can't be moved".into());
         }
         let (parent, index) = self.agent_place(p, false, cx)?;
-        let moved = self.session.update(cx, |sess, _| {
-            let mut prev: Option<NodeId> = None;
-            for &id in &ids {
-                let (to, at) = match prev {
-                    None => (parent, index),
-                    Some(prev) => (sess.ws.tree.parent(prev), sess.ws.tree.index_in_parent(prev) + 1),
-                };
-                if !sess.ws.tree.move_to(id, to, at) {
-                    return Err(id);
+        let mut prev: Option<NodeId> = None;
+        for &id in &ids {
+            let mut edit = self.edit_of(id);
+            match prev {
+                None => {
+                    edit.tags.parent = Some(parent.to_string());
+                    edit.tags.index = Some(index);
                 }
-                prev = Some(id);
+                Some(prev) => edit.tags.after = Some(prev.to_string()),
             }
-            if parent != ROOT {
-                sess.ws.tree.set_collapsed(parent, false);
+            if self.run_edits(vec![edit], cx).is_err() {
+                return Err(format!("can't move id:{} into itself", self.sid(id, cx)));
             }
-            Ok(())
-        });
-        if let Err(bad_id) = moved {
-            return Err(format!("can't move id:{} into itself", self.sid(bad_id, cx)));
+            prev = Some(id);
+        }
+        if parent != ROOT {
+            self.session.update(cx, |sess, _| sess.ws.tree.set_collapsed(parent, false));
         }
         let msg = match ids.as_slice() {
             [id] => format!("Moved {} to {}", self.line_for(*id, cx), self.path_of(*id, cx)),
@@ -853,13 +1081,18 @@ impl AppShell {
                 let args = substitute_keys(op, &keys).map_err(fail)?;
                 let done = match name {
                     "create" => this.apply_create(&args, cx),
+                    "patch" => match this.agent_document(&args, cx) {
+                        Ok(doc) if doc.mode == io::Mode::Patch => this.apply_patch_document(doc, cx),
+                        Ok(_) => Err("a patch document starts with front matter: ---, outline-md: 1, mode: patch, ---".to_string()),
+                        Err(e) => Err(e),
+                    },
                     "journal" => this.apply_journal(&args, cx),
                     "update" => this.apply_update(&args, cx),
                     "complete" => this.apply_complete(&args, cx),
                     "move" => this.apply_move(&args, cx),
                     "delete" => this.apply_delete(&args, cx),
                     "" => Err("missing `op`".into()),
-                    other => Err(format!("unknown op {other:?}; use create, journal, update, complete, move or delete")),
+                    other => Err(format!("unknown op {other:?}; use create, patch, journal, update, complete, move or delete")),
                 }
                 .map_err(fail)?;
                 if let Some(key) = s(op, "key") {

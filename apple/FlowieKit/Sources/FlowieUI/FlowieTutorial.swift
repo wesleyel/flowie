@@ -12,7 +12,7 @@ public enum FlowieTutorial {
            let text = try? String(contentsOf: url, encoding: .utf8) {
             return text
         }
-        return "- Welcome to Flowie {{#tutorial}} {{star}}\n"
+        return "- Welcome to Flowie  [id:tutorial, star]\n"
     }
 
     public static func resolvedLocale(_ explicit: String? = nil) -> String {

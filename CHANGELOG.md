@@ -10,6 +10,15 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Agent**
+  - **Write in several places at once**: hand the agent one outline and say whether it goes under an existing bullet, right after one, or at a position — no more counting depths and indexes.
+  - **Mirrors, stars and folds on creation**: a new bullet can be a live mirror of another, join the starred list, start folded, or be created as a heading, todo or quote.
+  - **Many small edits in one go**: send scattered changes across the outline (text, notes, stars, folds, moves, deletes, turning a bullet into a mirror) and either all of them land or none do — one undo restores everything. Inside a bullet you can also replace just a few words instead of rewriting it.
+  - **Pictures included**: bullets can point at images in the image folder, and adding, swapping or deleting pictures can ship in the same batch.
+  - **Read, edit, write back**: reading a subtree to the agent can carry bullet identity, mirrors, folds and stars, so writing it back keeps them.
+
 ### Changed
 
 - **macOS**
@@ -21,6 +30,9 @@ Homebrew cask follows the newest version, including candidates.
   - **macOS auto-update**: In-app updates on Mac now pick the package matching your chip architecture and install directly from the `.dmg` disk image.
 - **Browser**
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
+- **Editor**
+  - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
+  - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
 
 ## [1.2.3] - 2026-12-10
 

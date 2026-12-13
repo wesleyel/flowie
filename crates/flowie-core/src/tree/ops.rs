@@ -400,6 +400,51 @@ impl Tree {
         Some(id)
     }
 
+    /// Turn the existing bullet `id` into a live mirror of `source`.
+    ///
+    /// Fails when `source` is Home, when `id` is Home or missing, when `id` already sits inside
+    /// `source`, or when `id` has children of its own (a mirror shows its source's children).
+    pub fn set_mirror(&mut self, id: NodeId, source: NodeId) -> bool {
+        let id = self.resolve(id);
+        let source = self.source(source);
+        if id == ROOT
+            || source == ROOT
+            || !self.contains(id)
+            || !self.contains(source)
+            || id == source
+            || !self.children(id).is_empty()
+            || self.is_ancestor(source, id)
+        {
+            return false;
+        }
+        let mut node = self.node(id).clone();
+        node.mirror = source;
+        node.text.clear();
+        node.note.clear();
+        node.image.clear();
+        node.kind = self.node(source).kind;
+        self.put(node);
+        true
+    }
+
+    /// Turn `id` (a mirror) back into an ordinary bullet keeping the content it showed.
+    pub fn clear_mirror(&mut self, id: NodeId) -> bool {
+        let id = self.resolve(id);
+        let Some(node) = self.get(id) else { return false };
+        if node.mirror == ROOT {
+            return false;
+        }
+        let shown = self.node(node.mirror).clone();
+        let mut node = node.clone();
+        node.mirror = ROOT;
+        node.text = shown.text;
+        node.note = shown.note;
+        node.image = shown.image;
+        node.kind = shown.kind;
+        self.put(node);
+        true
+    }
+
     /// Show `levels` levels below `root`: deeper nodes with children are
     /// collapsed, shallower ones expanded. `usize::MAX` expands everything.
     pub fn expand_to_level(&mut self, root: NodeId, levels: usize) -> bool {

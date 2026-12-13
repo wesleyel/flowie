@@ -1108,7 +1108,8 @@ impl NodePage {
 
     pub(super) fn pane_width(&self, window: &Window, cx: &App) -> f32 {
         let win = f32::from(window.viewport_size().width);
-        if self.ephemeral {
+        // Match PageHost: an overlaid directory takes no space from text or hit testing.
+        if self.ephemeral || flowie_ui::config::sidebar_drawer_width(cx.theme().ui_scale, win).is_some() {
             return win;
         }
         let sidebar = if let Some(w) = self.sidebar_inset_override {

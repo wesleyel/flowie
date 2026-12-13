@@ -5,8 +5,7 @@ use gpui::{anchored, deferred, div, prelude::*, px, AnyElement, App, MouseButton
 
 use crate::actions::keymap::{self, AppMenuItem};
 use crate::commands::{commands, CommandHost};
-use flowie_ui::components::controls::Shortcut;
-use flowie_ui::components::menu::{MenuCard, MenuSeparator};
+use flowie_ui::components::menu::{MenuCard, MenuHeading, MenuItem, MenuSeparator};
 use flowie_ui::config::AppConfig;
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, Os, WindowFrameStyle};
@@ -15,7 +14,6 @@ use flowie_ui::ui::theme::Theme;
 
 const WEBSITE_URL: &str = "https://flowie.org/";
 const MENU_BAR_H: f32 = 28.0;
-const ROW: &str = "app-menu-row";
 
 pub struct MenuBarState {
     pub open: Option<usize>,
@@ -62,6 +60,8 @@ pub fn render_menu_bar(
 
     let os = plat.capabilities().os;
     let menus = keymap::app_menus(os);
+    let compact = os == Os::Web && window.viewport_size().width < px(540. * theme.ui_scale);
+    let inset = px(if compact { 4. } else { 8. * theme.ui_scale });
     let registry = commands(cx);
     let max_h = (window.viewport_size().height - px(MENU_BAR_H + 16.)).max(px(120.));
     let bar_bottom = MENU_BAR_H + plat.content_top(window);
@@ -83,7 +83,6 @@ pub fn render_menu_bar(
                 ix: usize,
                 item_seq: &mut usize,
                 rows: &mut Vec<AnyElement>,
-                theme: Theme,
                 config: &AppConfig,
                 plat: &dyn flowie_ui::platform::PlatformHost,
                 registry: &crate::commands::CommandRegistry,
@@ -98,18 +97,8 @@ pub fn render_menu_bar(
                         }
                         AppMenuItem::Submenu { label, items, .. } => {
                             rows.push(MenuSeparator::new().into_any_element());
-                            rows.push(
-                                div()
-                                    .flex_none()
-                                    .px_2()
-                                    .pt_1()
-                                    .pb(px(2.))
-                                    .text_size(theme.font_size.xs)
-                                    .text_color(theme.colors.muted)
-                                    .child(label)
-                                    .into_any_element(),
-                            );
-                            push_menu_rows(items, ix, item_seq, rows, theme, config, plat, registry, host, cx, on_action);
+                            rows.push(MenuHeading::new(label).into_any_element());
+                            push_menu_rows(items, ix, item_seq, rows, config, plat, registry, host, cx, on_action);
                         }
                         AppMenuItem::Action(act) => {
                             let item_ix = *item_seq;
@@ -117,44 +106,15 @@ pub fn render_menu_bar(
                             let bt = act.target();
                             let cmd_state = registry.evaluate(&bt, host, cx);
                             let shortcut = keymap::primary_key_for_action_on(plat.capabilities().shortcut_os, act, config);
-                            let on = theme.colors.on_accent;
                             let on_act = on_action.clone();
                             let display_label = cmd_state.label_override.unwrap_or_else(|| act.menu_label().to_string());
-                            let prefix = if cmd_state.checked { "✓ " } else { "" };
                             rows.push(
-                                div()
-                                    .id(("app-menu-item", ix * 1000 + item_ix))
-                                    .group(ROW)
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_4()
-                                    .px_2()
-                                    .h(px(26.))
-                                    .rounded(theme.radius.md)
-                                    .when(cmd_state.enabled, |d| {
-                                        d.cursor_pointer().text_color(theme.colors.text).hover(|s| s.bg(theme.colors.accent).text_color(on))
-                                    })
-                                    .when(!cmd_state.enabled, |d| d.text_color(theme.colors.muted.opacity(0.45)))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(format!("{prefix}{display_label}")),
-                                    )
-                                    .when_some(shortcut, |d, k| {
-                                        d.child(Shortcut::new(k, theme.colors.muted.opacity(0.75)).hover_in(ROW, on.opacity(0.85)))
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .when(cmd_state.enabled, |d| {
-                                        d.on_click(move |_, window, cx| {
-                                            on_act(MenuBarAction::CloseMenu, window, cx);
-                                            on_act(MenuBarAction::Dispatch(bt.clone()), window, cx);
-                                        })
+                                MenuItem::command(("app-menu-item", ix * 1000 + item_ix), display_label, cmd_state.checked)
+                                    .disabled(!cmd_state.enabled)
+                                    .shortcut(shortcut)
+                                    .on_click(move |_, window, cx| {
+                                        on_act(MenuBarAction::CloseMenu, window, cx);
+                                        on_act(MenuBarAction::Dispatch(bt.clone()), window, cx);
                                     })
                                     .into_any_element(),
                             );
@@ -165,10 +125,10 @@ pub fn render_menu_bar(
 
             let mut rows: Vec<AnyElement> = Vec::with_capacity(menu.items.len());
             let mut item_seq = 0usize;
-            push_menu_rows(menu.items, ix, &mut item_seq, &mut rows, theme, config, plat.as_ref(), &registry, host, cx, &on_action);
+            push_menu_rows(menu.items, ix, &mut item_seq, &mut rows, config, plat.as_ref(), &registry, host, cx, &on_action);
             let on_out = on_action.clone();
             let card = MenuCard::new(SharedString::from(format!("app-menu-card-{ix}")))
-                .w(px(250.))
+                .w(px(292. * theme.ui_scale).min((window.viewport_size().width - px(16.)).max(px(0.))))
                 .scrollable("app-menu-scroll-bar", &state.scroll, max_h)
                 .on_mouse_down_out(move |ev: &MouseDownEvent, window, cx| {
                     if f32::from(ev.position.y) < bar_bottom {
@@ -194,13 +154,14 @@ pub fn render_menu_bar(
                     div()
                         .id(("app-menu-btn", ix))
                         .h(px(22.))
-                        .px_2()
-                        .rounded(theme.radius.sm)
+                        .px(inset)
+                        .whitespace_nowrap()
+                        .rounded(theme.radius.md)
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .when(is_open, |d| d.bg(theme.colors.hover))
-                        .hover(|s| s.bg(theme.colors.hover))
+                        .when(is_open, |d| d.bg(theme.colors.row_selected).font_weight(gpui::FontWeight::SEMIBOLD))
+                        .when(!is_open, |d| d.hover(|s| s.bg(theme.colors.hover)))
                         .child(menu.name)
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
@@ -221,12 +182,12 @@ pub fn render_menu_bar(
         .id("app-menu-bar")
         .flex_none()
         .h(px(MENU_BAR_H))
-        .px(px(10.))
+        .px(px(if compact { 5. } else { 10. }))
         .gap(px(2.))
         .bg(theme.colors.bg)
         .border_b_1()
         .border_color(theme.colors.divider)
-        .text_size(theme.font_size.sub)
+        .text_size(if compact { theme.font_size.sub.min(px(12.)) } else { theme.font_size.sub })
         .text_color(theme.colors.text);
 
     let left_buttons = plat.window_buttons(true, frame_style, window, cx);
@@ -234,7 +195,7 @@ pub fn render_menu_bar(
 
     let web_links =
         (os == Os::Web).then(|| {
-            let stars = plat.github_stars_text();
+            let stars = plat.github_stars_text().filter(|_| !compact);
             let github_label = match stars {
                 Some(count) => format!("{} ★ {count}", t!("common.github")),
                 None => t!("common.github").to_string(),
@@ -243,8 +204,9 @@ pub fn render_menu_bar(
                 h_flex()
                     .id(id)
                     .h(px(22.))
-                    .px_2()
-                    .rounded(theme.radius.sm)
+                    .px(inset)
+                    .whitespace_nowrap()
+                    .rounded(theme.radius.md)
                     .cursor_pointer()
                     .text_color(theme.colors.muted)
                     .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))

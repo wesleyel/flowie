@@ -11,7 +11,7 @@ use flowie_editor::heights::RowKey;
 use gpui::{px, App, Context, ListOffset, ListState, Pixels, Window};
 use scrollmap::{wrap_lines, HeightMap};
 
-use crate::page::{in_content_column, outline_marker_width, row_metrics_with, INDENT, OUTLINE_MARKER_GAP, PAD_X};
+use crate::page::{in_content_column, outline_marker_width, row_metrics_with, OutlineGrid, OUTLINE_MARKER_GAP, PAD_X};
 use flowie_ui::config::LineSpacing;
 use flowie_ui::platform::Instant;
 use flowie_ui::ui::anim::Channel;
@@ -47,7 +47,8 @@ pub(super) fn row_text_width(column: f32, depth: u16, kind: BlockKind, content: 
         BlockKind::Code => 16.,
         _ => 0.,
     };
-    (column - 2. * PAD_X - depth as f32 * INDENT - outline_marker_width(content) - OUTLINE_MARKER_GAP - extra).max(MIN_TEXT_WIDTH)
+    let left = OutlineGrid::new(column, content).left(depth);
+    (column - left - PAD_X - outline_marker_width(content) - OUTLINE_MARKER_GAP - extra).max(MIN_TEXT_WIDTH)
 }
 
 struct Cached {
@@ -1240,6 +1241,7 @@ impl NodePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::INDENT;
 
     /// A cold page has a complete offset map immediately. Settling, folding and editing a
     /// mirrored row must all retain the association between a display occurrence and its height.
@@ -1386,6 +1388,30 @@ mod tests {
             assert_eq!(w + outline_marker_width(metrics) + OUTLINE_MARKER_GAP + 2. * PAD_X + 2. * INDENT, 360.);
         }
         assert!(row_text_width(360., 2, BlockKind::Todo, &large) < row_text_width(360., 2, BlockKind::Todo, &small));
+    }
+
+    #[test]
+    fn tight_columns_recover_date_width_and_keep_the_drop_grid_in_sync() {
+        for size in flowie_ui::ui::theme::CONTENT_SIZES {
+            let content = ContentMetrics::from_base(f32::from(size));
+            for column in [320., 340., 360., 390., 960.] {
+                let grid = OutlineGrid::new(column, &content);
+                let pitch = grid.left(1) - grid.left(0);
+                assert!((18.0..=INDENT).contains(&pitch));
+                if size <= 15 || column >= 360. {
+                    assert_eq!(pitch, INDENT);
+                }
+                for depth in 0..=6 {
+                    let x = grid.left(depth);
+                    let width = row_text_width(column, depth, BlockKind::Todo, &content);
+                    assert_eq!(x + outline_marker_width(&content) + OUTLINE_MARKER_GAP + width + PAD_X, column);
+                    assert!(width >= content.len(85.), "ISO date at {size}px, column {column}, depth {depth}");
+                    assert_eq!(grid.drop_depth(x), depth);
+                    assert_eq!(grid.drop_depth(x + outline_marker_width(&content) * 0.5), depth);
+                    assert_eq!(grid.drop_depth(grid.left(depth + 1) - 0.5), depth);
+                }
+            }
+        }
     }
 
     #[test]

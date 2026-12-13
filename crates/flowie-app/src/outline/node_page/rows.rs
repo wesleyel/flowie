@@ -10,7 +10,8 @@ use gpui::{
 };
 
 use crate::page::{
-    bullet_dot, bullet_row_with, indent_guides, outline_marker_width, row_metrics_with, PageEvent, INDENT, OUTLINE_MARKER_GAP, PAD_X,
+    bullet_dot, bullet_row_with, indent_guides, outline_marker_width, row_metrics_with, section_gap, OutlineGrid, PageEvent,
+    OUTLINE_MARKER_GAP, PAD_X,
 };
 use flowie_ui::components::Checkbox;
 use flowie_ui::i18n::t;
@@ -28,7 +29,12 @@ const INLINE_QUERY_CACHE_CAP: usize = 64;
 /// Only the glyph scales: moving the target can steal clicks from a checkbox.
 fn fold_chevron_geometry(marker_left: f32, content: &ContentMetrics) -> (f32, f32, f32) {
     let hit_width = 18.;
-    (marker_left - hit_width - 2., hit_width, content.len(10.))
+    (marker_left - hit_width - 2., hit_width, content.len(15.).min(hit_width))
+}
+
+fn disclosure_gap(top: f32, line_height: f32, glyph: f32) -> (f32, f32) {
+    let center = top + line_height * 0.5;
+    (center - glyph * 0.5, center + glyph * 0.5)
 }
 
 #[derive(Default)]
@@ -460,6 +466,9 @@ impl NodePage {
                     let marker = if hit_kind == BlockKind::Todo {
                         div()
                             .id(("query-hit-cb", id.as_usize() ^ hit_id.as_usize()))
+                            .role(gpui::Role::CheckBox)
+                            .aria_label(t!("menu.format.todo"))
+                            .aria_toggled(hit_done.into())
                             .flex_none()
                             .w(px(16.))
                             .h(px(res_line_h))
@@ -467,7 +476,7 @@ impl NodePage {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .child(Checkbox::new(hit_done))
+                            .child(Checkbox::new(hit_done).outline())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -510,17 +519,21 @@ impl NodePage {
                                 .text_color(if hit_done { theme.colors.muted } else { theme.colors.text })
                                 .child(snippet),
                         )
+                        // Size against this row during layout, not last frame's
+                        // column measurement. Keep the desktop cap on the label.
                         .child(
-                            div()
-                                .flex_none()
-                                .max_w(px(140.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(theme.font_size.xs)
-                                .line_height(px(res_line_h))
-                                .text_color(theme.colors.muted)
-                                .child(crumb),
+                            div().flex_none().flex().justify_end().min_w_0().max_w(gpui::relative(1. / 3.)).child(
+                                div()
+                                    .min_w_0()
+                                    .max_w(px(140.))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(theme.font_size.xs)
+                                    .line_height(px(res_line_h))
+                                    .text_color(theme.colors.muted)
+                                    .child(crumb),
+                            ),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -654,7 +667,10 @@ impl NodePage {
             .cursor_pointer();
         if kind == BlockKind::Todo {
             let todo = base
-                .child(Checkbox::new(completed).size(theme.content.len(16.)))
+                .role(gpui::Role::CheckBox)
+                .aria_label(t!("menu.format.todo"))
+                .aria_toggled(completed.into())
+                .child(Checkbox::new(completed).outline().size(theme.content.len(16.)))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_checkbox(id, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -764,14 +780,13 @@ impl NodePage {
         }
     }
 
-    fn render_ghost(&self, ix: usize, cx: &App) -> AnyElement {
+    fn render_ghost(&self, ix: usize, left: f32, cx: &App) -> AnyElement {
         let d = self.model.display[ix];
         let real = self.session.read(cx).ws.tree.resolve(d.row.id);
         let Some(node) = self.model.ghosts.get(&real) else { return div().into_any_element() };
         let theme = cx.theme();
         let spacing = self.config.read(cx).config().line_spacing;
         let p = 1.0 - ease_out(self.anims.t(d.row.id, Channel::Leave).unwrap_or(1.0));
-        let left = PAD_X + d.row.depth as f32 * INDENT;
         let line_h = spacing.line_h();
         let pad_v = 3.0 + spacing.extra_row_pad();
         let est_h = line_h * (1.0 + (node.text.len() as f32 / 90.0).floor()) + 2.0 * pad_v;
@@ -808,6 +823,11 @@ impl NodePage {
         }
         let d = self.model.display[ix];
         let id = d.row.id;
+        let theme = cx.theme();
+        // A resize must reflow before the first click; the height cache still
+        // describes the previous paint at the start of this frame.
+        let grid = OutlineGrid::new(self.content_width(window, cx), &theme.content);
+        let left = grid.left(d.row.depth);
         let Some((src_id, kind, collapsed, has_kids, completed, has_note, text_len, inline_query)) = ({
             let s = self.session.read(cx);
             s.ws.tree.get(id).map(|node| {
@@ -819,11 +839,9 @@ impl NodePage {
                 (src_id, kind, node.collapsed, has_kids, src.completed, !src.note.is_empty(), src.text.len(), inline_query)
             })
         }) else {
-            return self.render_ghost(ix, cx);
+            return self.render_ghost(ix, left, cx);
         };
 
-        let theme = cx.theme();
-        let depth = d.row.depth as f32;
         let editing_text = self.edit.as_ref().is_some_and(|e| e.target == Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
         let selected = !d.leaving && self.is_display_row_block_selected(ix, cx);
@@ -850,7 +868,6 @@ impl NodePage {
         let fold_p = self.anims.t(id, Channel::Fold).map(ease_in_out).unwrap_or(1.0);
         let angle = if collapsed { 90.0 * (1.0 - fold_p) } else { 90.0 * fold_p };
 
-        let left = PAD_X + depth * INDENT;
         let searching = !self.model.query.is_empty();
         let is_expanded_in_search = searching && (self.model.search_expanded.contains(&id) || self.model.search_expanded.contains(&src_id));
         let foldable = has_kids || inline_query.is_some();
@@ -879,13 +896,7 @@ impl NodePage {
         let references = self.render_reference_count(id, cx);
 
         let drop_line = (!d.leaving).then(|| self.drop.filter(|t| t.node == id)).flatten().map(|t| {
-            let el = div()
-                .absolute()
-                .left(px(PAD_X + t.depth as f32 * INDENT))
-                .right(px(PAD_X))
-                .h(px(2.))
-                .rounded_full()
-                .bg(theme.colors.accent);
+            let el = div().absolute().left(px(grid.left(t.depth))).right(px(PAD_X)).h(px(2.)).rounded_full().bg(theme.colors.accent);
             if t.below {
                 el.bottom(px(-1.))
             } else {
@@ -895,38 +906,50 @@ impl NodePage {
 
         let gutter_offset = if kind == BlockKind::Code { 4. } else { 0. };
         let (chevron_left, hit_width, glyph_size) = fold_chevron_geometry(left, &theme.content);
-        let chevron = div()
-            .id(("chevron", id.as_usize()))
-            .absolute()
-            .left(px(chevron_left))
-            .top(px(top_pad + gutter_offset))
-            .w(px(hit_width))
-            .h(px(line_h))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .when(!searching, |d| d.opacity(0.).when(foldable, |d| d.group_hover("row", |s| s.opacity(1.))))
-            .when(searching && !has_kids, |d| d.opacity(0.))
-            .child(if searching {
-                svg()
-                    .path(flowie_ui::ui::icons::path(if is_expanded_in_search { "chevron-down" } else { "chevron-right" }))
-                    .size(px(glyph_size))
-                    .text_color(theme.colors.muted)
-            } else {
-                svg()
-                    .path(flowie_ui::ui::icons::path("chevron-right"))
-                    .size(px(glyph_size))
-                    .text_color(theme.colors.muted)
-                    .with_transformation(Transformation::rotate(radians(angle.to_radians())))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.click_fold_arrow(id, window, cx);
-                }),
-            );
+        // Use the visible projection, not the document: a folded or filtered
+        // branch must not leave a dangling line beside its note.
+        let note_start = (has_note
+            && !d.leaving
+            && !matches!(kind, BlockKind::Paragraph | BlockKind::Quote)
+            && self.model.display.get(ix + 1).is_some_and(|next| !next.leaving && next.row.depth > d.row.depth))
+        .then(|| top_pad + gutter_offset + line_h * 0.5 + theme.content.len(10.));
+        let can_fold = if searching { has_kids } else { foldable };
+        let expanded = if searching { is_expanded_in_search } else { !collapsed };
+        let gap = can_fold.then(|| disclosure_gap(top_pad + gutter_offset, line_h, glyph_size));
+        // A real branch must be discoverable without hover. Leaves neither
+        // draw a chevron nor intercept clicks in the parent guide.
+        let chevron = can_fold.then(|| {
+            let glyph = svg().path(flowie_ui::ui::icons::path("chevron-right")).size(px(glyph_size)).text_color(theme.colors.muted);
+            let angle = match (searching, expanded) {
+                (true, true) => 90.,
+                (true, false) => 0.,
+                _ => angle,
+            };
+            div()
+                .id(("chevron", id.as_usize()))
+                .role(gpui::Role::Button)
+                .aria_expanded(expanded)
+                .aria_label(if expanded { t!("menu.outline.collapse") } else { t!("menu.outline.expand") })
+                .absolute()
+                .left(px(chevron_left))
+                .top(px(top_pad + gutter_offset))
+                .w(px(hit_width))
+                .h(px(line_h))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius.sm)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.colors.hover))
+                .child(glyph.with_transformation(Transformation::rotate(radians(angle.to_radians()))))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.click_fold_arrow(id, window, cx);
+                    }),
+                )
+        });
 
         let is_caption_style = has_picture && inline_query.is_none();
         let text_row = if let Some(text_el) = text_el {
@@ -987,17 +1010,28 @@ impl NodePage {
             }
             None => rest_bg,
         };
-        let highlight_underlay =
-            row_bg.map(|bg| div().absolute().top_0().bottom_0().left(px(8.)).right(px(8.)).rounded(theme.radius.sm).bg(bg));
+        // Keep the original full-row wash for editing and selection. Hover
+        // still starts at the marker so it does not cover ancestor guides.
+        let (inset_left, inset_right, radius) =
+            if selected || editing_row { (8., 8., theme.radius.sm) } else { (left - 2., PAD_X - 4., theme.radius.md) };
+        let highlight_underlay = div()
+            .absolute()
+            .top(px(section_gap(kind, &theme.content)))
+            .bottom_0()
+            .left(px(inset_left))
+            .right(px(inset_right))
+            .rounded(radius)
+            .when_some(row_bg, |el, bg| el.bg(bg))
+            .when(row_bg.is_none() && !self.reading_mode && !d.leaving, |el| el.group_hover("row", |s| s.bg(theme.colors.hover)));
 
         let row = div()
             .id(("row", id.as_usize()))
             .group("row")
             .relative()
             .w_full()
-            .children(highlight_underlay)
-            .children(indent_guides(d.row.depth, theme))
-            .child(bullet_row_with(d.row.depth, top_pad, bottom_pad).child(chevron).child(marker).child(content))
+            .child(highlight_underlay)
+            .children(indent_guides(d.row.depth, grid, theme, gap, note_start))
+            .child(bullet_row_with(left, top_pad, bottom_pad).children(chevron).child(marker).child(content))
             .children(drop_line)
             .when(!d.leaving, |el| {
                 el.on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
@@ -1048,11 +1082,51 @@ mod tests {
     use flowie_ui::ui::theme::CONTENT_SIZES;
 
     #[test]
+    fn section_breaks_keep_the_original_heading_highlight_and_body_rhythm() {
+        use flowie_ui::config::LineSpacing;
+        for size in CONTENT_SIZES {
+            let c = ContentMetrics::from_base(f32::from(size));
+            let headings = [(BlockKind::H1, c.h1), (BlockKind::H2, c.h2), (BlockKind::H3, c.h3)];
+            let gaps = headings.map(|(kind, _)| section_gap(kind, &c));
+            assert!(gaps[0] > gaps[1] && gaps[1] > gaps[2] && gaps[2] > 0.);
+            for spacing in LineSpacing::ALL {
+                for (kind, metric) in headings.into_iter().chain([(BlockKind::Bullet, c.body), (BlockKind::Todo, c.body)]) {
+                    let (_, _, top) = row_metrics_with(kind, spacing, &c);
+                    assert_eq!(top - section_gap(kind, &c), metric.top_pad + spacing.extra_row_pad());
+                }
+            }
+            assert_eq!(section_gap(BlockKind::Bullet, &c), 0.);
+            assert_eq!(section_gap(BlockKind::Todo, &c), 0.);
+        }
+    }
+
+    #[test]
+    fn disclosure_interrupts_only_the_nearest_spine_inside_the_first_line() {
+        let mut theme = Theme::light();
+        for size in CONTENT_SIZES {
+            theme.content = ContentMetrics::from_base(f32::from(size));
+            let (_, _, glyph) = fold_chevron_geometry(PAD_X, &theme.content);
+            for metric in [theme.content.body, theme.content.h1, theme.content.code] {
+                let (start, end) = disclosure_gap(metric.top_pad, metric.line_height, glyph);
+                assert!(start >= metric.top_pad && end <= metric.top_pad + metric.line_height);
+                assert_eq!(start + end, 2. * metric.top_pad + metric.line_height);
+                let gap = Some((start, end));
+                let grid = OutlineGrid::new(320., &theme.content);
+                assert_eq!(indent_guides(0, grid, theme, gap, None).count(), 0);
+                assert_eq!(indent_guides(3, grid, theme, None, None).count(), 3);
+                assert_eq!(indent_guides(3, grid, theme, gap, None).count(), 4);
+                assert_eq!(indent_guides(3, grid, theme, gap, Some(end)).count(), 5);
+            }
+        }
+    }
+
+    #[test]
     fn fold_target_stays_in_the_gutter_at_every_outline_size() {
         for size in CONTENT_SIZES {
             let content = ContentMetrics::from_base(f32::from(size));
-            for depth in [0., 1., 8.] {
-                let marker_left = PAD_X + depth * INDENT;
+            let grid = OutlineGrid::new(320., &content);
+            for depth in [0, 1, 8] {
+                let marker_left = grid.left(depth);
                 let (left, width, glyph) = fold_chevron_geometry(marker_left, &content);
                 assert!(left >= 0., "clipped at {size}px, depth {depth}");
                 assert_eq!(marker_left - (left + width), 2., "gap at {size}px, depth {depth}");

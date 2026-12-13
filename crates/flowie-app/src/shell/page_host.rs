@@ -16,7 +16,7 @@ use crate::services::updater::UpdateService;
 use crate::settings::SettingsPage;
 use crate::shell::outline_sidebar::OutlineSidebar;
 use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState};
-use flowie_ui::config::{ConfigEvent, ConfigStore};
+use flowie_ui::config::{sidebar_drawer_width, ConfigEvent, ConfigStore};
 use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, Theme, ThemeRegistry};
 
 /// Resolve a `NodeId` target inside `tree`, falling back to its nearest live ancestor or `ROOT`
@@ -203,6 +203,24 @@ impl PageHost {
             }
             false
         })
+    }
+
+    pub(crate) fn dismiss_sidebar_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.sidebar.release_drawer(window, cx) {
+            return false;
+        }
+        self.config.update(cx, |store, cx| {
+            if store.config().sidebar_open {
+                store.toggle_sidebar(cx);
+            }
+        });
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn open_sidebar_page(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_sidebar_drawer(window, cx);
+        self.navigate(PageRoute::Node(id), Some(window), cx);
     }
 
     pub(crate) fn toggle_sidebar_node(&mut self, id: NodeId, cx: &mut Context<Self>) {
@@ -420,6 +438,7 @@ impl PageHost {
         cx: &mut Context<Self>,
     ) {
         if let Some(w) = window.as_deref_mut() {
+            self.dismiss_sidebar_drawer(w, cx);
             self.active.on_deactivate(w, cx);
         }
         self.aux_sub = None;
@@ -560,9 +579,18 @@ impl Render for PageHost {
         set_active_theme(scoped, cx);
 
         let show_sidebar = self.is_node_active(cx) && self.config.read(cx).config().sidebar_open;
+        let drawer_width = sidebar_drawer_width(scoped.ui_scale, f32::from(window.viewport_size().width)).filter(|_| show_sidebar);
+        if drawer_width.is_none() {
+            self.sidebar.release_drawer(window, cx);
+        } else if self.sidebar.is_resizing() {
+            // Crossing the breakpoint mid-drag must not commit the narrow width.
+            self.sidebar.cancel_resize();
+            self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+        }
         let zoom = self.current_zoom(cx);
-        let sidebar = show_sidebar.then(|| self.sidebar.render(&self.session, &self.config, zoom, window, cx));
-        let resize_handle = show_sidebar.then(|| self.sidebar.render_resize_handle(&self.config, window, cx));
+        let mut sidebar = show_sidebar.then(|| self.sidebar.render(&self.session, &self.config, zoom, window, cx));
+        let drawer = drawer_width.and_then(|_| sidebar.take());
+        let resize_handle = sidebar.is_some().then(|| self.sidebar.render_resize_handle(&self.config, window, cx));
         let header = self.active.render_header(self.can_back(), self.can_forward(), window, cx);
         let body = self.active.render_body();
         let main_pane = div()
@@ -613,6 +641,7 @@ impl Render for PageHost {
             .children(sidebar)
             .child(main_pane)
             .children(resize_handle)
+            .children(drawer)
     }
 }
 

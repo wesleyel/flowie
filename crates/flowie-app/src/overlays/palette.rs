@@ -9,9 +9,8 @@ use crate::actions::icons;
 use crate::commands::catalog::{filter_command_items, CommandPaletteItem};
 use crate::services::session::{DocumentSession, SessionEvent};
 use flowie_ui::command_schema::BindingTarget;
-use flowie_ui::components::list::{detail_color, icon_color};
 use flowie_ui::components::{
-    Button, Icon, ListRow, Overline, Scrim, ScrollArea, Sheet, ShortcutCaps, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
+    Button, Icon, Overline, PaperRow, Scrim, ScrollArea, Sheet, ShortcutCaps, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::platform::prefers_reduced_motion;
@@ -501,7 +500,11 @@ impl Render for PaletteModal {
         let max_height = (viewport.height - top - px(8.)).clamp(px(0.), px(470.));
         let q = self.query(cx);
         let in_commands = self.command_query(&q).is_some();
-        let show_command_groups = viewport.width >= px(460.);
+        let row_height = px(ROW_HEIGHT).max(theme.control.row());
+        let command_width = viewport.width.min(px(PALETTE_W));
+        let show_command_groups = command_width >= px(460. * theme.ui_scale);
+        // A path is secondary; do not let it squeeze a destination out of a phone-sized card.
+        let detail_width = command_width * 0.36;
         let show_mode_switch = self.mode == PaletteMode::Jump && !self.commands.is_empty();
         let title = if in_commands {
             t!("palette.title.commands")
@@ -522,80 +525,49 @@ impl Render for PaletteModal {
             .iter()
             .enumerate()
             .map(|(i, e)| {
-                let on = i == selected;
-                if e.disabled {
-                    let fg = theme.colors.faint;
-                    return h_flex()
-                        .id(("palette", i))
-                        .flex_none()
-                        .gap_2()
-                        .px_2()
-                        .h(px(ROW_HEIGHT))
-                        .rounded(theme.radius.md)
-                        .cursor_default()
-                        .text_color(fg)
-                        .when(on, |d| d.bg(theme.colors.hover))
-                        .child(VisualIconSlot::new(e.icon).size(MD).dimmed(true))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_2()
-                                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
-                                .when(in_commands && show_command_groups && !e.detail.is_empty(), |d| {
-                                    d.child(div().flex_none().text_size(theme.font_size.xs).text_color(fg).child(e.detail.clone()))
-                                })
-                                .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(fg))),
-                        )
-                        .when(!in_commands && !e.detail.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .max_w(px(220.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(theme.font_size.caption)
-                                    .text_color(fg)
-                                    .child(e.detail.clone()),
-                            )
-                        })
-                        .when_some(e.shortcut.clone(), |d, keys| d.child(ShortcutCaps::new(keys, false).dimmed(true)))
-                        .into_any_element();
-                }
-                let star_tint = (e.icon == icons::STAR && !on && !in_commands).then_some(theme.colors.star);
-                let detail_fg = detail_color(theme, on);
-                let group_fg = if on { theme.colors.on_accent.opacity(0.72) } else { theme.colors.faint };
-                ListRow::new(("palette", i), on)
-                    .h(px(ROW_HEIGHT))
-                    .child(VisualIconSlot::new(e.icon).size(MD).selected(on).when_some(star_tint, |s, c| s.color(c)))
+                let current = i == selected;
+                let icon_ink = if e.disabled {
+                    theme.colors.faint
+                } else if current {
+                    theme.colors.accent
+                } else if e.icon == icons::STAR && !in_commands {
+                    theme.colors.star
+                } else {
+                    theme.colors.muted
+                };
+                let detail_ink = if e.disabled { theme.colors.faint } else { theme.colors.muted };
+                PaperRow::new(("palette", i), current)
+                    .disabled(e.disabled)
+                    .h(row_height)
+                    .child(VisualIconSlot::new(e.icon).size(MD).dimmed(e.disabled).color(icon_ink))
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_2()
-                            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
+                            .child(div().min_w_0().truncate().child(e.label.clone()))
                             .when(in_commands && show_command_groups && !e.detail.is_empty(), |d| {
-                                d.child(div().flex_none().text_size(theme.font_size.xs).text_color(group_fg).child(e.detail.clone()))
+                                d.child(div().flex_none().text_size(theme.font_size.xs).text_color(detail_ink).child(e.detail.clone()))
                             })
-                            .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(icon_color(theme, on)))),
+                            .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(icon_ink))),
                     )
                     .when(!in_commands && !e.detail.is_empty(), |d| {
                         d.child(
                             div()
-                                .max_w(px(220.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
+                                .max_w(detail_width)
+                                .truncate()
                                 .text_size(theme.font_size.caption)
-                                .text_color(detail_fg)
+                                .text_color(detail_ink)
                                 .child(e.detail.clone()),
                         )
                     })
-                    .when_some(e.shortcut.clone(), |d, keys| d.child(ShortcutCaps::new(keys, on)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = i;
-                        this.confirm(cx);
-                    }))
+                    .when_some(e.shortcut.clone(), |d, keys| d.child(ShortcutCaps::new(keys, false).dimmed(e.disabled)))
+                    .when(!e.disabled, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected = i;
+                            this.confirm(cx);
+                        }))
+                    })
                     .into_any_element()
             })
             .collect();
@@ -603,7 +575,7 @@ impl Render for PaletteModal {
         let row_count = if rows.is_empty() && in_commands {
             rows.push(
                 h_flex()
-                    .h(px(ROW_HEIGHT))
+                    .h(row_height)
                     .px_3()
                     .text_size(theme.font_size.caption)
                     .text_color(theme.colors.muted)
@@ -636,8 +608,10 @@ impl Render for PaletteModal {
                     .v_flex()
                     .child(
                         div()
-                            .px(px(6.))
-                            .pt(px(6.))
+                            .px_2()
+                            .pt_2()
+                            .pb_2()
+                            .gap_1()
                             .v_flex()
                             .child(h_flex().h(theme.control.row()).justify_between().px_2().child(Overline::new(title)).when(
                                 show_mode_switch,
@@ -655,20 +629,21 @@ impl Render for PaletteModal {
                                     .px_2()
                                     .py_2()
                                     .gap_2()
+                                    .rounded(theme.radius.md)
+                                    .bg(theme.colors.input_bg)
                                     .child(VisualIconSlot::new(VisualIcon::Svg(if in_commands { "command" } else { "search" })).size(MD))
                                     .child(div().flex_1().min_w_0().child(self.query_field.clone())),
                             ),
                     )
-                    .child(div().w_full().h(px(1.)).bg(theme.colors.divider))
                     .child(
-                        div().v_flex().min_h_0().px(px(6.)).pt(px(4.)).pb(px(6.)).child(
+                        div().v_flex().min_h_0().px_2().pb_2().child(
                             ScrollArea::new(
                                 "palette-bar",
                                 &self.scroll,
                                 div().id("palette-list").absolute().inset_0().overflow_y_scroll().track_scroll(&self.scroll).children(rows),
                             )
                             // Short lists fit their rows. Longer lists shrink to the space below the query field.
-                            .h(px(ROW_HEIGHT * row_count as f32))
+                            .h(row_height * row_count as f32)
                             .min_h_0(),
                         ),
                     ),

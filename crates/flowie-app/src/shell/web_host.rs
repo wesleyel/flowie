@@ -154,22 +154,30 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
 
     let shell_hide = shell.clone();
     let mut cx_hide = cx.clone();
+    let doc_hide = doc.clone();
     let pagehide = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
-        let _ = shell_hide.update(&mut cx_hide, |s, cx| {
-            let _ = s.flush(cx);
-        });
-        opfs::flush_db_to_opfs();
+        let saved = shell_hide.update(&mut cx_hide, |s, cx| s.flush(cx));
+        if matches!(saved, Ok(Ok(()))) && !doc_hide.hidden() {
+            opfs::flush_for(opfs::FlushReason::VisiblePageHide);
+        } else {
+            opfs::flush_db_to_opfs();
+        }
     });
+    let pageshow = Closure::<dyn FnMut(web_sys::Event)>::new(|_: web_sys::Event| opfs::clear_leave_copy());
 
     let shell_vis = shell.clone();
     let mut cx_vis = cx.clone();
     let doc_vis = doc.clone();
     let vischange = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
         if doc_vis.hidden() {
-            let _ = shell_vis.update(&mut cx_vis, |s, cx| {
-                let _ = s.flush(cx);
-            });
-            opfs::flush_db_to_opfs();
+            let saved = shell_vis.update(&mut cx_vis, |s, cx| s.flush(cx));
+            if matches!(saved, Ok(Ok(()))) {
+                opfs::flush_for(opfs::FlushReason::Hidden);
+            } else {
+                opfs::flush_db_to_opfs();
+            }
+        } else {
+            opfs::clear_leave_copy();
         }
     });
 
@@ -177,12 +185,14 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
     let _ = doc.add_event_listener_with_callback("drop", drop.as_ref().unchecked_ref());
     let _ = window.add_event_listener_with_callback("hashchange", hashchange.as_ref().unchecked_ref());
     let _ = window.add_event_listener_with_callback("pagehide", pagehide.as_ref().unchecked_ref());
+    let _ = window.add_event_listener_with_callback("pageshow", pageshow.as_ref().unchecked_ref());
     let _ = doc.add_event_listener_with_callback("visibilitychange", vischange.as_ref().unchecked_ref());
 
     dragover.forget();
     drop.forget();
     hashchange.forget();
     pagehide.forget();
+    pageshow.forget();
     vischange.forget();
 
     let inspect = Closure::<dyn Fn() -> String>::new(move || {

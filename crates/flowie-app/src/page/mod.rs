@@ -17,7 +17,7 @@ use flowie_ui::ui::styled::h_flex;
 use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Theme};
 
 // Outline layout. Text sizes and line heights come from `theme.content`, which follows
-// the content font size; page padding and indentation stay fixed.
+// the content font size. The outer paper inset stays fixed at every depth.
 pub const HEADER_H: f32 = 44.0;
 pub const PAD_X: f32 = 20.0;
 pub const INDENT: f32 = 24.0;
@@ -25,6 +25,31 @@ pub const OUTLINE_MARKER_GAP: f32 = 6.0;
 
 pub fn outline_marker_width(content: &ContentMetrics) -> f32 {
     content.len(18.)
+}
+
+/// A single grid for the visible hierarchy, its guides and drag targets.
+/// A default-font phone or a wider page retains the original 24 px pitch.
+/// In a tight column, leave roughly six em for an ISO date six levels in.
+/// Never squeeze a level below the 18 px disclosure hit area.
+#[derive(Clone, Copy)]
+pub(crate) struct OutlineGrid {
+    pitch: f32,
+}
+
+impl OutlineGrid {
+    pub(crate) fn new(column: f32, content: &ContentMetrics) -> Self {
+        let available = column - 2. * PAD_X - outline_marker_width(content) - OUTLINE_MARKER_GAP;
+        let pitch = ((available - 6. * content.body.size) / 6.).round().clamp(18., INDENT);
+        Self { pitch }
+    }
+
+    pub(crate) fn left(self, depth: u16) -> f32 {
+        PAD_X + f32::from(depth) * self.pitch
+    }
+
+    pub(crate) fn drop_depth(self, x: f32) -> u16 {
+        ((x - PAD_X) / self.pitch).floor().max(0.) as u16
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -313,6 +338,16 @@ impl<P: Page> PageSlot for Entity<P> {
 
 // ------------------------------------------------------------------ shared UI helpers for pages
 
+/// Section breaks belong to the page, not to the highlight behind the heading.
+pub(crate) fn section_gap(kind: BlockKind, content: &ContentMetrics) -> f32 {
+    match kind {
+        BlockKind::H1 => content.len(6.),
+        BlockKind::H2 => content.len(3.),
+        BlockKind::H3 => content.len(1.),
+        _ => 0.,
+    }
+}
+
 /// Font size, line height and top pad of an outline row of `kind`.
 pub fn row_metrics_with(kind: BlockKind, spacing: LineSpacing, content: &ContentMetrics) -> (f32, f32, f32) {
     let m = match kind {
@@ -322,7 +357,7 @@ pub fn row_metrics_with(kind: BlockKind, spacing: LineSpacing, content: &Content
         BlockKind::Code => content.code,
         _ => content.body,
     };
-    (m.size, spacing.scale_line_h(m.line_height), m.top_pad + spacing.extra_row_pad())
+    (m.size, spacing.scale_line_h(m.line_height), m.top_pad + spacing.extra_row_pad() + section_gap(kind, content))
 }
 
 /// Font size and line height of a row's note.
@@ -330,28 +365,54 @@ pub fn note_metrics(spacing: LineSpacing, content: &ContentMetrics) -> (f32, f32
     (content.note.size, spacing.scale_line_h(content.note.line_height))
 }
 
-pub fn bullet_row_with(depth: u16, top_pad: f32, bottom_pad: f32) -> Div {
-    div().relative().flex().items_start().pl(px(PAD_X + depth as f32 * INDENT)).pr(px(PAD_X)).pt(px(top_pad)).pb(px(bottom_pad))
+pub fn bullet_row_with(left: f32, top_pad: f32, bottom_pad: f32) -> Div {
+    div().relative().flex().items_start().pl(px(left)).pr(px(PAD_X)).pt(px(top_pad)).pb(px(bottom_pad))
 }
 
-pub fn indent_guides(depth: u16, theme: Theme) -> impl Iterator<Item = Div> {
+/// Each ancestor owns a continuous spine through wrapped text, notes and
+/// pictures. Only split the immediate parent's line behind a disclosure.
+/// A note may lead into a visible child; start its spine under the marker
+/// so that it joins the child's guide at the same pixel.
+pub(crate) fn indent_guides(
+    depth: u16,
+    grid: OutlineGrid,
+    theme: Theme,
+    disclosure: Option<(f32, f32)>,
+    note_start: Option<f32>,
+) -> impl Iterator<Item = Div> {
     let center = (outline_marker_width(&theme.content) - 1.) / 2.;
-    (0..depth).map(move |level| {
-        div().absolute().top_0().bottom_0().left(px(PAD_X + level as f32 * INDENT + center)).w(px(1.)).bg(theme.colors.guide)
-    })
+    let ink = theme.colors.guide;
+    let guide = move |level: u16| div().absolute().left(px(grid.left(level) + center)).w(px(1.)).bg(ink);
+    let gap = disclosure.filter(|_| depth > 0);
+    let tail = gap.map(|(_, end)| guide(depth - 1).top(px(end)).bottom_0());
+    (0..depth)
+        .map(move |level| {
+            let line = guide(level).top_0();
+            match gap {
+                Some((start, _)) if level + 1 == depth => line.h(px(start)),
+                _ => line.bottom_0(),
+            }
+        })
+        .chain(tail)
+        .chain(note_start.map(|start| guide(depth).top(px(start)).bottom_0()))
 }
 
 pub fn bullet_dot(theme: Theme, content: &ContentMetrics, folded: bool, mirror: bool, completed: bool) -> Div {
+    let marker = div().rounded_full().size(px(content.len(if mirror { 8. } else { 6. })));
+    let marker = if mirror {
+        marker.border_1().border_color(if completed { theme.colors.muted } else { theme.colors.accent })
+    } else {
+        marker.bg(if completed { theme.colors.faint } else { theme.colors.bullet })
+    };
     div()
         .size(px(content.len(17.)))
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
-        .when(folded, |dot| dot.bg(theme.colors.bullet_ring))
-        .when(mirror, |dot| dot.border_1().border_color(theme.colors.accent.opacity(0.7)))
+        .when(folded, |dot| dot.bg(theme.colors.row_selected))
         .hover(|style| style.bg(theme.colors.bullet_ring))
-        .child(div().size(px(content.len(6.))).rounded_full().bg(if completed { theme.colors.faint } else { theme.colors.bullet }))
+        .child(marker)
 }
 
 pub fn in_content_column(max_width_px: Option<f32>, item: AnyElement) -> AnyElement {

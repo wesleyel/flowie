@@ -5,6 +5,8 @@
 //! section when non-empty. Expansion state is purely local (`HashSet<NodeId>`) and never
 //! mutates `node.collapsed`, undo history, or sync state.
 
+mod drawer;
+
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -14,10 +16,9 @@ use gpui::{
     Window,
 };
 
-use crate::page::PageRoute;
 use crate::services::session::DocumentSession;
 use crate::shell::page_host::PageHost;
-use flowie_ui::components::{IconButton, ScrollArea};
+use flowie_ui::components::{IconButton, PaperRow, ScrollArea};
 use flowie_ui::config::{clamp_sidebar_width, AppConfig, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
 use flowie_ui::i18n::t;
 use flowie_ui::ui::icons::icon;
@@ -140,6 +141,7 @@ pub struct OutlineSidebar {
     resize_drag: Option<ResizeDrag>,
     last_revealed_zoom: NodeId,
     cache: Option<SidebarCache>,
+    drawer: Option<drawer::Drawer>,
 }
 
 impl Default for OutlineSidebar {
@@ -157,6 +159,7 @@ impl OutlineSidebar {
             resize_drag: None,
             last_revealed_zoom: ROOT,
             cache: None,
+            drawer: None,
         }
     }
 
@@ -325,12 +328,14 @@ impl OutlineSidebar {
         let theme = cx.theme();
         let k = theme.ui_scale;
         let win_w = f32::from(window.viewport_size().width);
-        let width_px = self.current_width(config.read(cx).config(), k, win_w);
+        let overlay = flowie_ui::config::sidebar_drawer_width(k, win_w);
+        let width_px = overlay.unwrap_or_else(|| self.current_width(config.read(cx).config(), k, win_w));
         let sections = Sections::from_config(config.read(cx).config());
         let items = {
             let sess = session.read(cx);
             self.ensure_items(&sess.ws.tree, zoom, sections)
         };
+        let cursor = overlay.and_then(|_| self.prepare_drawer(&items, zoom, config, window, cx));
         let config_handle = config.clone();
 
         let item_count = items.len();
@@ -381,9 +386,18 @@ impl OutlineSidebar {
                             }
                             SidebarItem::Starred(id) => render_starred_row(ix, *id, label, zoom == *id, theme, cx),
                             SidebarItem::Home => render_home_row(zoom == ROOT, theme, cx),
-                            SidebarItem::Outline(row) => render_outline_row(ix, row.clone(), label, zoom == row.id, theme, cx),
+                            SidebarItem::Outline(row) => render_outline_row(ix, row.clone(), label, zoom == row.id, width_px, theme, cx),
                         };
-                        div().w_full().h(item_h).py(px(1. * k)).child(inner).into_any_element()
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(item_h)
+                            .py(px(1. * k))
+                            .child(inner)
+                            .when(cursor == Some(ix), |d| {
+                                d.child(div().absolute().inset_0().rounded(theme.radius.md).border_1().border_color(theme.colors.accent))
+                            })
+                            .into_any_element()
                     })
                     .collect::<Vec<AnyElement>>()
             })
@@ -396,7 +410,7 @@ impl OutlineSidebar {
 
         let base_scroll = self.scroll.0.borrow().base_handle.clone();
 
-        div()
+        let panel = div()
             .id("outline-sidebar")
             .relative()
             .flex_none()
@@ -411,7 +425,12 @@ impl OutlineSidebar {
             .text_size(theme.font_size.body)
             .text_color(theme.colors.text)
             .child(ScrollArea::new("outline-sidebar-bar", &base_scroll, scroll_list).flex_1().min_h_0())
-            .into_any_element()
+            .into_any_element();
+        if let Some(drawer) = self.drawer.as_ref() {
+            drawer.wrap(panel, theme, cx)
+        } else {
+            panel
+        }
     }
 
     pub fn render_resize_handle(
@@ -504,20 +523,13 @@ fn render_outline_actions(theme: Theme, cx: &mut Context<PageHost>) -> AnyElemen
 fn render_starred_row(ix: usize, id: NodeId, label: String, active: bool, theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
     let k = theme.ui_scale;
     let icon_sz = 14. * k;
-    h_flex()
-        .id(("sidebar-starred", ix))
-        .flex_none()
-        .h(theme.control.large)
+    PaperRow::new(("sidebar-starred", ix), active)
         .px(px(8. * k))
         .gap(px(6. * k))
-        .rounded(theme.radius.md)
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme.colors.row_selected).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.hover(|s| s.bg(theme.colors.hover)))
         .child(h_flex().flex_none().size(px(16. * k)).justify_center().child(icon("star", icon_sz, theme.colors.star)))
         .child(div().flex_1().min_w_0().truncate().child(label))
         .on_click(cx.listener(move |host, _, window, cx| {
-            host.navigate(PageRoute::Node(id), Some(window), cx);
+            host.open_sidebar_page(id, window, cx);
         }))
         .into_any_element()
 }
@@ -526,28 +538,39 @@ fn render_home_row(active: bool, theme: Theme, cx: &mut Context<PageHost>) -> An
     let k = theme.ui_scale;
     let icon_sz = 14. * k;
     let icon_color = if active { theme.colors.accent } else { theme.colors.muted };
-    h_flex()
-        .id("sidebar-home")
-        .flex_none()
-        .h(theme.control.large)
+    PaperRow::new("sidebar-home", active)
         .px(px(8. * k))
         .gap(px(6. * k))
-        .rounded(theme.radius.md)
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme.colors.row_selected).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.hover(|s| s.bg(theme.colors.hover)))
         .child(h_flex().flex_none().size(px(16. * k)).justify_center().child(icon("house", icon_sz, icon_color)))
         .child(div().flex_1().min_w_0().truncate().child(t!("common.home")))
         .on_click(cx.listener(|host, _, window, cx| {
-            host.navigate(PageRoute::Node(ROOT), Some(window), cx);
+            host.open_sidebar_page(ROOT, window, cx);
         }))
         .into_any_element()
 }
 
-fn render_outline_row(ix: usize, row: SidebarRow, label: String, active: bool, theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
+// A deeply nested branch must leave room for its name, including the star
+// after a disclosure. Keep the usual step until the pane runs out of room.
+fn sidebar_indent(depth: usize, width: f32, scale: f32, trailing_star: bool) -> f32 {
+    // Outer insets + leading icon + gap + right pad, plus five em for the title.
+    let reserve = (16. + 16. + 6. + 8. + 65. + if trailing_star { 20. } else { 0. }) * scale;
+    let first = 8. * scale;
+    let preferred = first + depth.min(MAX_VISUAL_DEPTH) as f32 * 16. * scale;
+    preferred.min((width - reserve).max(first))
+}
+
+fn render_outline_row(
+    ix: usize,
+    row: SidebarRow,
+    label: String,
+    active: bool,
+    width: f32,
+    theme: Theme,
+    cx: &mut Context<PageHost>,
+) -> AnyElement {
     let k = theme.ui_scale;
     let id = row.id;
-    let indent = px((8. + row.depth.min(MAX_VISUAL_DEPTH) as f32 * 16.) * k);
+    let indent = px(sidebar_indent(row.depth, width, k, row.has_qualifying_children && row.starred));
     let chevron_sz = f32::from(theme.control.icon_small);
 
     let leading: AnyElement = if row.has_qualifying_children {
@@ -578,24 +601,17 @@ fn render_outline_row(ix: usize, row: SidebarRow, label: String, active: bool, t
             .into_any_element()
     };
 
-    h_flex()
-        .id(SharedString::from(format!("sidebar-node-{ix}")))
-        .flex_none()
-        .h(theme.control.large)
+    PaperRow::new(SharedString::from(format!("sidebar-node-{ix}")), active)
         .pl(indent)
         .pr(px(8. * k))
         .gap(px(6. * k))
-        .rounded(theme.radius.md)
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme.colors.row_selected).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.hover(|s| s.bg(theme.colors.hover)))
         .child(leading)
         .child(div().flex_1().min_w_0().truncate().child(label))
         .when(row.has_qualifying_children && row.starred, |d| {
             d.child(h_flex().flex_none().size(px(14. * k)).justify_center().child(icon("star", chevron_sz, theme.colors.star)))
         })
         .on_click(cx.listener(move |host, _, window, cx| {
-            host.navigate(PageRoute::Node(id), Some(window), cx);
+            host.open_sidebar_page(id, window, cx);
         }))
         .into_any_element()
 }
@@ -603,6 +619,18 @@ fn render_outline_row(ix: usize, row: SidebarRow, label: String, active: bool, t
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_keeps_titles_visible_in_the_narrowest_tree() {
+        for scale in [11. / 13., 1., 18. / 13.] {
+            let pane = MIN_SIDEBAR_WIDTH * scale;
+            assert_eq!(sidebar_indent(0, pane, scale, true), 8. * scale);
+            assert!((sidebar_indent(1, pane, scale, true) - 24. * scale).abs() < 0.001);
+            let inset = sidebar_indent(80, pane, scale, true);
+            assert!(inset + (16. + 16. + 6. + 8. + 20. + 65.) * scale <= pane + 0.001);
+            assert!(inset < sidebar_indent(80, pane, scale, false));
+        }
+    }
 
     #[test]
     fn lists_only_children_or_starred_in_home_order_with_one_level_expanded_by_default() {

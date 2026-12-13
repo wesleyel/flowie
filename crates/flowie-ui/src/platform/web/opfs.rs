@@ -18,7 +18,9 @@ extern "C" {
     #[wasm_bindgen(js_namespace = ["globalThis", "__flowieStorage"], js_name = "takeImages")]
     pub fn js_take_images() -> js_sys::Array;
     #[wasm_bindgen(js_namespace = ["globalThis", "__flowieStorage"], js_name = "saveDb")]
-    pub fn js_save_db(bytes: &[u8]);
+    fn js_save_db(bytes: &[u8]) -> bool;
+    #[wasm_bindgen(catch, js_namespace = ["globalThis", "__flowieStorage"], js_name = "flushOnLeave")]
+    fn js_flush_on_leave() -> Result<bool, JsValue>;
     #[wasm_bindgen(js_namespace = ["globalThis", "__flowieStorage"], js_name = "saveSnapshot")]
     pub fn js_save_snapshot(name: &str, bytes: &[u8]);
     #[wasm_bindgen(js_namespace = ["globalThis", "__flowieStorage"], js_name = "saveImage")]
@@ -32,7 +34,11 @@ const FLUSH_IDLE_MS: i32 = 300;
 /// The longest a commit waits for its export while commits keep coming.
 const FLUSH_MAX_WAIT_MS: f64 = 2000.;
 
+/// Limit the one-shot comparison to small exports. Larger outlines still save twice.
+const MAX_LEAVE_COPY: usize = 4 * 1024 * 1024;
+
 thread_local! {
+    static LEAVE_COPY: Cell<Option<Vec<u8>>> = const { Cell::new(None) };
     /// The pending export's timer, and when the first commit it covers happened.
     static DB_FLUSH_TIMER: Cell<Option<(i32, f64)>> = const { Cell::new(None) };
     static FLUSH_CLOSURE: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
@@ -70,8 +76,25 @@ pub fn init_sqlite_and_import_db() {
     }
 }
 
+pub enum FlushReason {
+    Immediate,
+    VisiblePageHide,
+    Hidden,
+}
+
+/// A restored page must not match a snapshot from an earlier navigation.
+pub fn clear_leave_copy() {
+    LEAVE_COPY.set(None);
+}
+
 /// Export the in-memory SQLite database and post it to the OPFS worker immediately.
 pub fn flush_db_to_opfs() {
+    flush_for(FlushReason::Immediate);
+}
+
+pub fn flush_for(reason: FlushReason) {
+    // Every export, including an explicit flush or a failed attempt, consumes the pair.
+    let previous = LEAVE_COPY.take().filter(|_| matches!(reason, FlushReason::Hidden));
     if let Some((timer, _)) = DB_FLUSH_TIMER.with(|t| t.take()) {
         if let Some(window) = web_sys::window() {
             window.clear_timeout_with_handle(timer);
@@ -82,7 +105,16 @@ pub fn flush_db_to_opfs() {
     }
     let Ok(util) = mem_vfs() else { return };
     if let Ok(bytes) = util.export_db(DB_NAME) {
-        js_save_db(&bytes);
+        // Chromium can report pagehide while still visible, then hidden. Always
+        // export again: even scroll and zoom can change between the two events.
+        // Only an exact match may use a FIFO flush behind the already queued save.
+        if previous.as_deref() == Some(bytes.as_slice()) && matches!(js_flush_on_leave(), Ok(true)) {
+            return;
+        }
+        let posted = js_save_db(&bytes);
+        if posted && matches!(reason, FlushReason::VisiblePageHide) && bytes.capacity() <= MAX_LEAVE_COPY {
+            LEAVE_COPY.set(Some(bytes));
+        }
     }
 }
 

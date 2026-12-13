@@ -623,6 +623,13 @@ pub const fn default_quick_capture_hotkey(os: Os) -> Option<&'static str> {
     }
 }
 
+/// Below this point the usual 40% sidebar budget leaves less than a
+/// 360-unit reading column. Overlay the sidebar instead of reflowing the page.
+pub fn sidebar_drawer_width(ui_scale: f32, window_width: f32) -> Option<f32> {
+    let k = ui_scale.max(0.75);
+    (window_width > 0. && window_width < 600. * k).then(|| (280. * k).min((window_width - 48.).max(0.)))
+}
+
 /// Clamp a scaled sidebar pixel width to `[180*k, 380*k]` and `<= 40%` of `window_width`.
 pub fn clamp_sidebar_width(scaled_px: f32, ui_scale: f32, window_width: f32) -> f32 {
     let k = ui_scale.max(0.5);
@@ -934,6 +941,19 @@ mod tests {
         assert_eq!(reloaded.effective_sidebar_width(1.0, 1200.0), 380.0);
         assert_eq!(reloaded.effective_sidebar_width(1.5, 2000.0), 570.0);
         assert_eq!(clamp_sidebar_width(100.0, 1.0, 1200.0), 180.0);
+    }
+
+    #[test]
+    fn compact_sidebar_reserves_a_dismiss_target_without_changing_desktop_width() {
+        for scale in [0.8, 1., 1.5, 2.] {
+            for width in [320., 390.] {
+                let panel = sidebar_drawer_width(scale, width).unwrap();
+                assert!(panel <= width - 48. && panel >= 220.);
+            }
+            assert_eq!(sidebar_drawer_width(scale, 600. * scale), None);
+        }
+        assert_eq!(sidebar_drawer_width(1., 0.), None);
+        assert_eq!(sidebar_drawer_width(1., 1280.), None);
     }
 
     #[test]

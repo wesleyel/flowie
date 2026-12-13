@@ -10,7 +10,8 @@ interface StorageBridge {
   hasOpfs(): boolean;
   takeDb(): Uint8Array | null;
   takeImages(): ImageEntry[];
-  saveDb(bytes: Uint8Array): void;
+  saveDb(bytes: Uint8Array): boolean;
+  flushOnLeave(): boolean;
   saveSnapshot(name: string, bytes: Uint8Array): void;
   saveImage(name: string, bytes: Uint8Array): void;
   clearImages(): void;
@@ -27,7 +28,9 @@ declare global {
 function startStorageWorker(): Promise<StorageBridge> {
   return new Promise((resolve) => {
     const worker = new Worker(new URL("./storage-worker.ts", import.meta.url), { type: "module" });
+    // ID 0 is the fire-and-forget leave barrier. Explicit flushes always await their own ID.
     let flushId = 1;
+    let workerFailed = false;
     const pendingFlushes = new Map<number, () => void>();
     let readyResolved = false;
 
@@ -35,7 +38,8 @@ function startStorageWorker(): Promise<StorageBridge> {
       hasOpfs: () => false,
       takeDb: () => null,
       takeImages: () => [],
-      saveDb: () => {},
+      saveDb: () => false,
+      flushOnLeave: () => false,
       saveSnapshot: () => {},
       saveImage: () => {},
       clearImages: () => {},
@@ -43,6 +47,7 @@ function startStorageWorker(): Promise<StorageBridge> {
     });
 
     worker.onerror = () => {
+      workerFailed = true;
       if (!readyResolved) {
         readyResolved = true;
         resolve(fallback());
@@ -70,9 +75,15 @@ function startStorageWorker(): Promise<StorageBridge> {
             return imgs;
           },
           saveDb: (bytes: Uint8Array) => {
-            if (!hasOpfs) return;
+            if (!hasOpfs) return false;
             const copy = new Uint8Array(bytes);
             worker.postMessage({ type: "saveDb", bytes: copy }, [copy.buffer]);
+            return !workerFailed; // Queued, not a durability acknowledgement.
+          },
+          flushOnLeave: () => {
+            if (!hasOpfs || workerFailed) return false;
+            worker.postMessage({ type: "flush", id: 0 });
+            return true;
           },
           saveSnapshot: (name: string, bytes: Uint8Array) => {
             if (!hasOpfs) return;
@@ -115,7 +126,8 @@ function createMemoryStorageBridge(): StorageBridge {
     hasOpfs: () => false,
     takeDb: () => null,
     takeImages: () => [],
-    saveDb: () => {},
+    saveDb: () => false,
+    flushOnLeave: () => false,
     saveSnapshot: () => {},
     saveImage: () => {},
     clearImages: () => {},

@@ -325,6 +325,7 @@ impl AppShell {
     pub(super) fn handle_menu_bar_action(&mut self, act: MenuBarAction, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             MenuBarAction::ToggleMenu(ix) => {
+                self.page_host.update(cx, |ph, cx| ph.dismiss_sidebar_drawer(window, cx));
                 self.overlays.update(cx, |ov, cx| {
                     ov.clear(Some(window), cx);
                 });

@@ -3,9 +3,10 @@
 use flowie_core::{NodeId, ROOT};
 use gpui::{Bounds, Context, Pixels, Window};
 
-use crate::page::{PageEvent, INDENT, PAD_X};
+use crate::page::{OutlineGrid, PageEvent};
 use flowie_ui::i18n::t;
 use flowie_ui::ui::anim::{self, Channel};
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::{Edit, NodePage, Target};
 
@@ -685,7 +686,8 @@ impl NodePage {
             Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
             _ => f32::from(view.left()),
         };
-        let want = ((f32::from(pos.x) - col_left - PAD_X) / INDENT).floor().max(0.0) as u16;
+        let column = max_w.map_or(list_w, |max| list_w.min(max));
+        let want = OutlineGrid::new(column, &cx.theme().content).drop_depth(f32::from(pos.x) - col_left);
 
         let start_ix = self.list.logical_scroll_top().item_ix.max(super::HEAD);
         let row_end = (super::HEAD + self.model.display.len()).min(self.list.item_count());

@@ -15,11 +15,19 @@ use crate::ui::theme::{ActiveTheme, Theme};
 pub struct Checkbox {
     checked: bool,
     size: f32,
+    outline: bool,
 }
 
 impl Checkbox {
     pub fn new(checked: bool) -> Self {
-        Self { checked, size: 16. }
+        Self { checked, size: 16., outline: false }
+    }
+
+    /// A task embedded in text: show the paper through the empty square and
+    /// use a full-strength outline rather than a form field's faint border.
+    pub fn outline(mut self) -> Self {
+        self.outline = true;
+        self
     }
 
     /// Size for markers anchored to content, rather than standard UI controls.
@@ -38,7 +46,8 @@ impl RenderOnce for Checkbox {
             .rounded(theme.radius.sm)
             .justify_center()
             .when(self.checked, |d| d.bg(theme.colors.accent).child(icon("check", self.size * 0.75, theme.colors.on_accent)))
-            .when(!self.checked, |d| d.bg(theme.colors.input_bg).border_1().border_color(theme.colors.border))
+            .when(!self.checked && self.outline, |d| d.border_1().border_color(theme.colors.muted))
+            .when(!self.checked && !self.outline, |d| d.bg(theme.colors.input_bg).border_1().border_color(theme.colors.border))
     }
 }
 

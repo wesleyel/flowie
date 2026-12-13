@@ -106,6 +106,47 @@ test("a new outline starts with the tutorial rendered on the GPUI canvas", async
   expect(errors).toEqual([]);
 });
 
+test.describe("Browser language", () => {
+  test.use({ locale: "zh-CN" });
+
+  test("System follows the browser's ordered languages without rewriting an existing outline", async ({ page }) => {
+    await page.goto("/");
+    await waitForCanvasReady(page);
+    expect(await page.evaluate(() => navigator.languages[0])).toBe("zh-CN");
+    const first = await inspect(page);
+    expect(first.syncTitle).toBe("同步已关闭");
+    expect(first.rows[1]?.text).toBe("快速上手");
+    await flush(page);
+
+    // Change browser preferences between launches. Skip unsupported languages,
+    // then accept the first match rather than the last or navigator.language.
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "languages", { value: ["fr-FR", "en-GB", "zh-CN"] });
+    });
+    await page.reload();
+    await waitForCanvasReady(page);
+    const next = await inspect(page);
+    expect(next.syncTitle).toBe("Sync is off");
+    if (first.hasOpfs) {
+      expect(next.tutorialCount).toBe(1);
+      expect(next.rows).toEqual(first.rows);
+    }
+  });
+
+  test("an empty language list uses the browser language, but an explicit app choice wins", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "languages", { value: [] });
+    });
+    await page.goto("/?sandbox=1");
+    await waitForCanvasReady(page);
+    expect((await inspect(page)).syncTitle).toBe("同步已关闭");
+
+    await page.goto("/?sandbox=1&lang=en");
+    await waitForCanvasReady(page);
+    expect((await inspect(page)).syncTitle).toBe("Sync is off");
+  });
+});
+
 test("keyboard editing: Enter, Tab, Shift-Tab, slash heading, complete, undo", async ({ page }) => {
   await openFreshPage(page);
   const mod = (await inspect(page)).macLike ? "Meta" : "Control";
@@ -193,6 +234,36 @@ test("an input method's composition lands whole", async ({ page, browserName }) 
   await page.reload();
   await waitForCanvasReady(page);
   await expect.poll(async () => (await inspect(page)).rows.some((r) => r.text === "ime测试中文")).toBe(true);
+});
+
+test("an immediate reload sends the final edit once before the leave barrier", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Chromium fires pagehide while visible, then visibilitychange");
+  await page.addInitScript(() => {
+    // Record successful sends, not merely calls to the storage bridge. sessionStorage
+    // survives reloading this tab; no outline bytes are saved in the trace.
+    const events: string[] = [];
+    window.addEventListener("pagehide", () => events.push("leave"), { capture: true });
+    Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+      apply(post, worker, args) {
+        const result = Reflect.apply(post, worker, args);
+        const msg = args[0];
+        if (events.length && (msg.type === "saveDb" || msg.type === "flush")) {
+          events.push(msg.type);
+          sessionStorage.setItem("leave-trace", events.join(","));
+        }
+        return result;
+      },
+    });
+  });
+  await page.goto("/");
+  await waitForCanvasReady(page);
+  expect((await inspect(page)).hasOpfs).toBe(true);
+  await startNewBulletAtBottom(page);
+  await page.keyboard.type("last edit");
+  await page.reload();
+  await waitForCanvasReady(page);
+  expect((await inspect(page)).rows.some((r) => r.text === "last edit")).toBe(true);
+  expect(await page.evaluate(() => sessionStorage.getItem("leave-trace"))).toBe("leave,saveDb,flush");
 });
 
 test("the outline is there after a reload, and offline", async ({ page, context, browserName }, testInfo) => {

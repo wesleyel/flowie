@@ -13,8 +13,7 @@ use crate::ui::styled::{h_flex, v_flex, StyledExt, Surface};
 use crate::ui::theme::ActiveTheme;
 
 pub const MENU_W: f32 = 256.;
-/// Rows show their hover through this group, so the icon and shortcut can
-/// turn white with the label.
+/// The icon and shortcut follow the same quiet hover as the label.
 const ROW: &str = "menu-row";
 const ICON: f32 = 14.;
 
@@ -104,12 +103,13 @@ impl RenderOnce for MenuCard {
     }
 }
 
-/// One menu item (`RenderOnce`): icon, label, and optional shortcut. Hovered, it fills
-/// with the accent (or danger) color and turns white.
+/// One menu row for contextual actions or application commands. The mark column
+/// stays reserved so that toggling a checked command never shifts its label.
 #[derive(IntoElement)]
 pub struct MenuItem {
     id: ElementId,
-    icon: VisualIcon,
+    icon: Option<VisualIcon>,
+    disabled: bool,
     label: SharedString,
     shortcut: Option<SharedString>,
     danger: bool,
@@ -118,7 +118,16 @@ pub struct MenuItem {
 
 impl MenuItem {
     pub fn new(id: impl Into<ElementId>, icon: impl Into<VisualIcon>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), icon: icon.into(), label: label.into(), shortcut: None, danger: false, on_click: None }
+        Self { id: id.into(), icon: Some(icon.into()), disabled: false, label: label.into(), shortcut: None, danger: false, on_click: None }
+    }
+
+    pub fn command(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
+        Self { icon: checked.then_some(VisualIcon::Svg("check")), ..Self::new(id, "check", label) }
+    }
+
+    pub fn disabled(mut self, value: bool) -> Self {
+        self.disabled = value;
+        self
     }
 
     pub fn shortcut(mut self, shortcut: Option<impl Into<SharedString>>) -> Self {
@@ -140,13 +149,25 @@ impl MenuItem {
 impl RenderOnce for MenuItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (fg, icon_fg, fill) = if self.danger {
-            (theme.colors.danger, theme.colors.danger, theme.colors.danger)
+        let c = theme.colors;
+        let (ink, glyph, fill) = if self.disabled {
+            (c.faint, c.faint, c.hover)
+        } else if self.danger {
+            (c.danger, c.danger, c.danger.opacity(0.1))
         } else {
-            (theme.colors.text, theme.colors.muted, theme.colors.accent)
+            (c.text, c.muted, c.row_selected)
         };
-        let on = theme.colors.on_accent;
-
+        let shortcut_ink = if self.disabled { c.faint } else { c.muted };
+        let leading = if let Some(icon) = self.icon {
+            VisualIconSlot::new(icon)
+                .size(ICON)
+                .color(glyph)
+                .dimmed(self.disabled)
+                .when(!self.disabled, |v| v.hover_in(ROW, ink))
+                .into_any_element()
+        } else {
+            div().flex_none().size(px((ICON + 4.) * theme.ui_scale)).into_any_element()
+        };
         h_flex()
             .id(self.id)
             .group(ROW)
@@ -155,14 +176,17 @@ impl RenderOnce for MenuItem {
             .px_2()
             .h(theme.control.row())
             .rounded(theme.radius.md)
-            .cursor_pointer()
-            .text_color(fg)
-            .hover(move |s| s.bg(fill).text_color(on))
-            .child(VisualIconSlot::new(self.icon).size(ICON).color(icon_fg).hover_in(ROW, on))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(self.label))
-            .when_some(self.shortcut, |d, k| d.child(Shortcut::new(k, theme.colors.muted.opacity(0.72)).hover_in(ROW, on.opacity(0.85))))
+            .text_color(ink)
+            .when(self.disabled, |d| d.cursor_default())
+            .when(!self.disabled, |d| d.cursor_pointer().hover(move |s| s.bg(fill)).active(|s| s.bg(c.pressed)))
+            .child(leading)
+            .child(div().flex_1().min_w_0().truncate().child(self.label))
+            .when_some(self.shortcut, |d, k| {
+                let hint = Shortcut::new(k, shortcut_ink);
+                d.child(if self.disabled { hint } else { hint.hover_in(ROW, ink) })
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when_some(self.on_click, |d, handler| d.on_click(handler))
+            .when_some(self.on_click.filter(|_| !self.disabled), |d, handler| d.on_click(handler))
     }
 }
 

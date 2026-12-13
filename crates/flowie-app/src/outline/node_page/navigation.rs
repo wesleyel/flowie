@@ -1,6 +1,6 @@
 //! Zoom navigation, scroll restoration, live search bar, and smooth wheel scroll.
 
-use flowie_core::{NodeId, Query, ViewOptions, ROOT};
+use flowie_core::{NodeId, Query, Row, SearchRole, ViewOptions, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Pixels, Window};
 
 use crate::outline::search_work;
@@ -61,6 +61,24 @@ fn find_ancestor_origin(
 
 pub(super) const SEARCH_CLOSED_W: f32 = 28.;
 pub(super) const SEARCH_OPEN_W: f32 = 240.;
+
+/// Cache counts by the installed row generation. Context, expansion and sticky
+/// rows do not count as matches, and drawing another frame is O(1).
+#[derive(Default)]
+pub(super) struct SearchCountCache {
+    cached: Option<(u64, usize)>,
+}
+
+impl SearchCountCache {
+    fn count(&mut self, generation: u64, rows: &[Row]) -> usize {
+        if let Some((_, count)) = self.cached.filter(|(old, _)| *old == generation) {
+            return count;
+        }
+        let count = rows.iter().filter(|row| row.role == SearchRole::Match).count();
+        self.cached = Some((generation, count));
+        count
+    }
+}
 
 #[derive(Default)]
 pub struct WheelScroll {
@@ -975,8 +993,17 @@ impl NodePage {
                 .into_any_element();
         }
         let w = SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * openness;
+        let status = if openness < 0.75 || self.model.query.trim().is_empty() {
+            None
+        } else if self.search_task.is_some() {
+            Some(t!("outline.searching").into())
+        } else {
+            let count = self.search_count.count(self.model.rows_gen, &self.model.rows);
+            Some(t!("outline.search_count", count = count).into())
+        };
         self.search_field.update(cx, |f, _| {
             f.width_px = Some(w);
+            f.status_suffix = status;
         });
         // No clipping here: the field draws its focus ring as a spread shadow outside its box,
         // and a clipped ring shows only in the gaps behind the rounded corners (a square frame).
@@ -1121,5 +1148,27 @@ impl NodePage {
             self.on_user_scroll();
         }
         self.wheel.running()
+    }
+}
+
+// Counting published roles is independent of GPUI, row heights and animation.
+#[cfg(test)]
+mod search_count_tests {
+    use super::*;
+
+    #[test]
+    fn counts_only_hits_and_invalidates_on_new_rows() {
+        let hits = [
+            Row { id: ROOT, depth: 0, role: SearchRole::Ancestor },
+            Row { id: ROOT, depth: 1, role: SearchRole::Match },
+            Row { id: ROOT, depth: 2, role: SearchRole::ExpandedDescendant },
+            Row { id: ROOT, depth: 1, role: SearchRole::None },
+            Row { id: ROOT, depth: 1, role: SearchRole::Match },
+        ];
+        let mut cache = SearchCountCache::default();
+        assert_eq!(cache.count(1, &hits), 2);
+        assert_eq!(cache.count(1, &[]), 2, "do not rescan within one generation");
+        assert_eq!(cache.count(2, &[]), 0);
+        assert_eq!(cache.count(3, &hits[..2]), 1);
     }
 }

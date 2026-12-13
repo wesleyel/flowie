@@ -72,6 +72,7 @@ pub struct TextField {
     pub width_px: Option<f32>,
     pub leading_icon: Option<&'static str>,
     pub show_clear: bool,
+    pub status_suffix: Option<SharedString>,
     pub embedded: bool,
     pub rich: bool,
     pub placeholder_when_focused: bool,
@@ -108,6 +109,7 @@ impl TextField {
             width_px: None,
             leading_icon: None,
             show_clear: false,
+            status_suffix: None,
             embedded: false,
             rich: false,
             placeholder_when_focused: false,
@@ -997,6 +999,9 @@ impl Render for TextField {
             }))
             .when_some(self.leading_icon, |d, name| d.child(Icon::new(name).size(SM).color(theme.colors.muted)))
             .child(body)
+            .when_some(self.status_suffix.clone(), |d, status| {
+                d.child(div().flex_shrink_0().text_size(theme.font_size.xs).text_color(theme.colors.muted).child(status))
+            })
             .when(show_clear, |d| {
                 d.child(
                     IconButton::new((self.id.clone(), 1usize), "circle-x")

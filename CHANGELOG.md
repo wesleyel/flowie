@@ -21,6 +21,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Changed
 
+- **Search**
+  - **Match count at a glance**: the in-page search box shows how many bullets match, and tells you when it is still searching.
 - **macOS**
   - **Separate DMG installers**: Mac releases now ship as separate Apple Silicon and Intel `.dmg` disk images instead of a universal `.zip`.
 

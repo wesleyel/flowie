@@ -11,12 +11,12 @@ use crate::services::session::{DocumentSession, SessionEvent};
 use flowie_ui::command_schema::BindingTarget;
 use flowie_ui::components::list::{detail_color, icon_color};
 use flowie_ui::components::{
-    Icon, ListRow, Overline, Scrim, ScrollArea, Sheet, ShortcutCaps, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
+    Button, Icon, ListRow, Overline, Scrim, ScrollArea, Sheet, ShortcutCaps, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::ui::icons::{MD, SM};
 use flowie_ui::ui::styled::{h_flex, StyledExt};
-use flowie_ui::ui::theme::ActiveTheme;
+use flowie_ui::ui::theme::{ActiveTheme, ControlSize};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteMode {
@@ -61,6 +61,7 @@ pub enum PaletteEvent {
 }
 
 const ROW_HEIGHT: f32 = 34.;
+const PALETTE_W: f32 = 540.;
 
 pub struct PaletteModal {
     session: Entity<DocumentSession>,
@@ -194,6 +195,19 @@ impl PaletteModal {
             PaletteMode::Jump => q.trim_start().strip_prefix('>'),
             _ => None,
         }
+    }
+
+    fn toggle_jump_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != PaletteMode::Jump || self.commands.is_empty() {
+            return;
+        }
+        let query = self.query(cx);
+        let next = match self.command_query(&query) {
+            Some(term) => term.to_owned(),
+            None => format!(">{query}"),
+        };
+        self.set_query(next, cx);
+        self.focus(window, cx);
     }
 
     pub fn query(&self, cx: &App) -> String {
@@ -482,6 +496,8 @@ impl Render for PaletteModal {
         let max_height = (viewport.height - top - px(8.)).clamp(px(0.), px(470.));
         let q = self.query(cx);
         let in_commands = self.command_query(&q).is_some();
+        let show_command_groups = viewport.width >= px(460.);
+        let show_mode_switch = self.mode == PaletteMode::Jump && !self.commands.is_empty();
         let title = if in_commands {
             t!("palette.title.commands")
         } else {
@@ -521,7 +537,7 @@ impl Render for PaletteModal {
                                 .min_w_0()
                                 .gap_2()
                                 .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
-                                .when(in_commands && !e.detail.is_empty(), |d| {
+                                .when(in_commands && show_command_groups && !e.detail.is_empty(), |d| {
                                     d.child(div().flex_none().text_size(theme.font_size.xs).text_color(fg).child(e.detail.clone()))
                                 })
                                 .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(fg))),
@@ -553,7 +569,7 @@ impl Render for PaletteModal {
                             .min_w_0()
                             .gap_2()
                             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(e.label.clone()))
-                            .when(in_commands && !e.detail.is_empty(), |d| {
+                            .when(in_commands && show_command_groups && !e.detail.is_empty(), |d| {
                                 d.child(div().flex_none().text_size(theme.font_size.xs).text_color(group_fg).child(e.detail.clone()))
                             })
                             .when(e.checked, |d| d.child(Icon::new("check").size(SM).color(icon_color(theme, on)))),
@@ -601,19 +617,34 @@ impl Render for PaletteModal {
             .child(
                 Sheet::new("palette-card")
                     .mt(top)
-                    .w(px(if in_commands { 430. } else { 540. }))
+                    .w(px(PALETTE_W))
                     .max_w(gpui::relative(0.95))
                     .max_h(max_height)
                     .v_flex()
                     .child(
-                        div().px(px(6.)).pt(px(6.)).v_flex().child(Overline::new(title).px_2().pt_1()).child(
-                            h_flex()
-                                .px_2()
-                                .py_2()
-                                .gap_2()
-                                .child(VisualIconSlot::new(VisualIcon::Svg("search")).size(MD))
-                                .child(div().flex_1().min_w_0().child(self.query_field.clone())),
-                        ),
+                        div()
+                            .px(px(6.))
+                            .pt(px(6.))
+                            .v_flex()
+                            .child(h_flex().h(theme.control.row()).justify_between().px_2().child(Overline::new(title)).when(
+                                show_mode_switch,
+                                |d| {
+                                    let label = if in_commands { t!("palette.bullets") } else { t!("palette.title.commands") };
+                                    d.child(
+                                        Button::plain("palette-switch-mode", label)
+                                            .control_size(ControlSize::Small)
+                                            .on_click(cx.listener(|this, _, window, cx| this.toggle_jump_mode(window, cx))),
+                                    )
+                                },
+                            ))
+                            .child(
+                                h_flex()
+                                    .px_2()
+                                    .py_2()
+                                    .gap_2()
+                                    .child(VisualIconSlot::new(VisualIcon::Svg(if in_commands { "command" } else { "search" })).size(MD))
+                                    .child(div().flex_1().min_w_0().child(self.query_field.clone())),
+                            ),
                     )
                     .child(div().w_full().h(px(1.)).bg(theme.colors.divider))
                     .child(
@@ -846,6 +877,16 @@ mod tests {
         modal.read_with(cx, |m, _| {
             assert!(m.entries.iter().any(|e| matches!(e.choice, PaletteChoice::Node(ROOT))));
             assert!(!m.entries.iter().any(|e| matches!(e.choice, PaletteChoice::Command(_))));
+        });
+
+        let bounds = modal.read_with(cx, |m, _| m.scroll.bounds());
+        // Switching from the visible control uses the same route as typing >.
+        cx.update(|window, app| modal.update(app, |m, cx| m.toggle_jump_mode(window, cx)));
+        cx.run_until_parked();
+        modal.read_with(cx, |m, _| {
+            assert_eq!(m.scroll.bounds().left(), bounds.left());
+            assert_eq!(m.scroll.bounds().size.width, bounds.size.width);
+            assert_eq!(m.scroll.bounds().top(), bounds.top());
         });
 
         // Typing `>sidebar` dynamically switches into command search.

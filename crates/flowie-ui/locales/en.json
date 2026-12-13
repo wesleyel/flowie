@@ -145,6 +145,7 @@
     },
     "placeholder": "Type to search bullets…",
     "placeholder_commands": "Type a command…",
+    "bullets": "Bullets",
     "no_commands": "No matching commands",
     "group": {
       "custom": "Custom"

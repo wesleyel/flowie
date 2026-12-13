@@ -267,7 +267,7 @@ impl ParentElement for SettingRow {
 }
 
 impl RenderOnce for SettingRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let has_text = self.title.is_some() || !self.description.is_empty() || !self.children.is_empty();
         let text = has_text.then(|| {
@@ -284,7 +284,10 @@ impl RenderOnce for SettingRow {
                 .children(self.children)
         });
         let gap = step(&theme, 24.);
-        let mut base = if self.stacked {
+        // In a narrow viewport labels and controls get their own lines, rather
+        // than competing for the same row. Explicitly stacked rows stay stacked.
+        let stack_for_width = f32::from(window.viewport_size().width) < 560. * theme.ui_scale;
+        let mut base = if self.stacked || (stack_for_width && self.control.is_some()) {
             v_flex().gap(step(&theme, 10.)).when_some(text, |d, t| d.child(t)).when_some(self.control, |d, c| d.child(c))
         } else {
             h_flex()

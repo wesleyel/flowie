@@ -75,6 +75,7 @@
       - Navigation & focus: {{key:page-back}} / {{key:page-forward}} history back/forward, {{key:home-page}} go Home, {{key:scroll-top}} / {{key:scroll-bottom}} top/bottom, {{key:typewriter-mode}} Typewriter mode, {{key:reading-mode}} Reading mode
       - Editing & organizing: {{key:move-up}} / {{key:move-down}} move bullets, Esc then Shift-↑/↓ multi-select, {{key:move-to}} move to page, {{key:duplicate}} duplicate subtree, {{key:copy-plain}} copy plain text, {{key:redo}} redo, {{key:delete-bullet}} Trash (kept 30 days in File → Trash)
       - Quick Capture & Settings: {{global-capture}} opens Quick Capture anywhere on desktop; {{key:settings}} opens Settings (themes, fonts, width, shortcuts, sync, MCP)
+      - In Settings, open the section picker on narrow screens. In settings search, use ↑ / ↓ to browse matches and Enter to open a section.
       - Search operators: "exact phrase", -exclude, #tag, @person, is:todo, is:open, is:done, is:heading, is:quote, is:code, is:template, has:note, has:image, is:new, changed:7d, date:today, before:2026-12-31, after:today
       - Template placeholders: `{{date}}` / `{{today}}`, `{{tomorrow}}`, `{{time}}`, `{{datetime}}`, `{{weekday}}`
     - ## Full documentation on flowie.org

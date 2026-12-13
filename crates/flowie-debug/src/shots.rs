@@ -350,6 +350,58 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
             });
             Ok("caret".into())
         }
+        "capsule" => {
+            let open = p.get("open").and_then(Value::as_bool).unwrap_or(false);
+            let close = p.get("close").and_then(Value::as_bool).unwrap_or(false);
+            let confirm = p.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+            let open_after = p.get("open_after").and_then(Value::as_bool).unwrap_or(false);
+            let text = match p.get("text") {
+                None => None,
+                Some(v) => Some(v.as_str().ok_or("`text` must be a string")?),
+            };
+            let field = match p.get("field") {
+                None => 0,
+                Some(_) if text.is_none() => return Err("`field` requires `text`".into()),
+                Some(v) => v.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or("`field` must be a non-negative integer")?,
+            };
+            if close && (open || text.is_some() || confirm) {
+                return Err("`close` cannot be combined with opening, editing or confirming a capsule".into());
+            }
+            if open_after && !confirm {
+                return Err("`open_after` requires `confirm`".into());
+            }
+            if !open && !close && text.is_none() && !confirm {
+                return Err("expected `open`, `text`, `confirm` or `close`".into());
+            }
+
+            let handle = shell.window_handle.ok_or("no live window")?;
+            let page = shell.page_host.read(cx).active_node_page(cx).ok_or("the window is not showing an outline page")?;
+            handle
+                .update(cx, |_, window, cx| {
+                    page.update(cx, |np, cx| {
+                        if close {
+                            if !np.close_capsule_overlays(window, cx) {
+                                return Err("no active capsule panel".into());
+                            }
+                            return Ok("closed".into());
+                        }
+                        if open {
+                            let cap = np.capsule_at_caret(cx).ok_or("no capsule at caret")?;
+                            let fallback = np.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
+                            np.open_capsule_panel(cap, fallback, window, cx);
+                        }
+                        if let Some(text) = text {
+                            np.set_capsule_field_text(field, text, window, cx)?;
+                        }
+                        if confirm {
+                            np.try_commit_capsule_panel(open_after, window, cx)?;
+                            return Ok("confirmed".into());
+                        }
+                        Ok("capsule".into())
+                    })
+                })
+                .map_err(|e| format!("window update failed: {e}"))?
+        }
         "block_select" => {
             let anchor = shell.agent_node(p, "anchor", cx)?;
             let head = if p.get("head").is_some() { shell.agent_node(p, "head", cx)? } else { anchor };

@@ -172,7 +172,7 @@ impl NodePage {
         }
     }
 
-    pub(super) fn close_capsule_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn close_capsule_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.capsule_panel.take().is_some() {
             window.focus(&self.focus, cx);
             cx.notify();
@@ -342,17 +342,7 @@ impl NodePage {
                     })
             });
             subs.push(cx.subscribe(&input, |this, _, ev: &TextFieldEvent, cx| match ev {
-                TextFieldEvent::Changed(text) => {
-                    if let Some(panel) = this.capsule_panel.as_mut() {
-                        panel.error = None;
-                        if matches!(panel.capsule.kind, CapsuleKind::Date(_)) {
-                            if let Some(month) = parse_month(text) {
-                                panel.month = Some(month);
-                            }
-                        }
-                    }
-                    cx.notify();
-                }
+                TextFieldEvent::Changed(text) => this.capsule_field_changed(text, cx),
                 TextFieldEvent::Escape => {
                     this.capsule_panel = None;
                     cx.notify();
@@ -376,6 +366,48 @@ impl NodePage {
         self.capsule_panel =
             Some(CapsulePanel { capsule: cap, at: anchor, fields, error: None, target_title, tag_usage, read_only, month, _subs: subs });
         cx.notify();
+    }
+
+    fn capsule_field_changed(&mut self, text: &str, cx: &mut Context<Self>) {
+        if let Some(panel) = self.capsule_panel.as_mut() {
+            panel.error = None;
+            if matches!(panel.capsule.kind, CapsuleKind::Date(_)) {
+                if let Some(month) = parse_month(text) {
+                    panel.month = Some(month);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn editable_capsule_panel(&self) -> Result<&CapsulePanel, &'static str> {
+        let panel = self.capsule_panel.as_ref().ok_or("no active capsule panel")?;
+        if panel.read_only {
+            return Err("capsule panel is read-only");
+        }
+        Ok(panel)
+    }
+
+    /// Apply the field change synchronously so a caller can commit in the same update.
+    pub fn set_capsule_field_text(&mut self, index: usize, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let panel = self.editable_capsule_panel()?;
+        let (_, field) = panel.fields.get(index).ok_or("capsule field out of range")?;
+        field.update(cx, |input, cx| {
+            input.set_text(text, false, cx);
+            input.focus(window, cx);
+        });
+        self.capsule_field_changed(text, cx);
+        Ok(())
+    }
+
+    /// Report the validation error shown by the panel to callers that need a result.
+    pub fn try_commit_capsule_panel(&mut self, open_after: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        self.editable_capsule_panel()?;
+        self.commit_capsule_panel(open_after, window, cx);
+        if let Some((field, error)) = self.capsule_panel.as_ref().and_then(|panel| panel.error) {
+            return Err(format!("invalid capsule field {field:?}: {error:?}"));
+        }
+        Ok(())
     }
 
     fn focus_capsule_field(&mut self, from: usize, step: isize, window: &mut Window, cx: &mut Context<Self>) {

@@ -5937,6 +5937,45 @@ fn folding_by_arrow_without_a_caret_undoes_and_redoes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undo_redo_keep_note_at_the_same_visible_mirror_occurrence(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (child, first, second) = h.session.update(cx, |s, cx| {
+        let src = s.ws.tree.create_at(ROOT, 1, "other page");
+        let child = s.ws.tree.create_at(src, 0, "shared");
+        s.ws.tree.set_note(child, "abc");
+        let first = s.ws.tree.create_mirror(src, h.zoomed, 2).unwrap();
+        let second = s.ws.tree.create_mirror(src, h.zoomed, 3).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (child, flowie_core::tree::virtual_id(first, child), flowie_core::tree::virtual_id(second, child))
+    });
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, _| {
+        assert!(p.model.row_index(first).is_some());
+        assert!(p.model.row_index(second).is_some());
+        assert!(p.model.row_index(child).is_none());
+    });
+
+    // Returning to the source or picking the first mirror would both edit the right data in the wrong place.
+    h.edit(cx, Target::Note(second), 3..3);
+    h.page.update(cx, |p, cx| p.replace_edit_text(3..3, "!", false, cx));
+    cx.run_until_parked();
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.content(child).note, "abc!"));
+    for (command, note, offset) in [("edit.undo", "abc", 3), ("edit.redo", "abc!", 4)] {
+        h.command(cx, command);
+        cx.run_until_parked();
+        h.page.read_with(cx, |p, cx| {
+            assert_eq!(p.model.zoom, h.zoomed, "{command} left the page containing the mirror");
+            assert_eq!(p.caret(), Some(flowie_core::Caret::note(second, offset)), "{command} changed occurrence");
+            let tree = &h.session.read(cx).ws.tree;
+            assert!(p.model.row_index(second).is_some());
+            assert_eq!(tree.content(child).note, note);
+            assert_eq!(tree.content(first).note, note);
+            assert_eq!(tree.content(second).note, note);
+        });
+    }
+}
+
+#[gpui::test]
 fn undoing_an_edit_on_another_page_goes_to_that_page(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
     let (other, item) = h.session.update(cx, |s, cx| {

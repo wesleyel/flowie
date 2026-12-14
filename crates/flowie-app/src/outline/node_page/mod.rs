@@ -1112,8 +1112,14 @@ impl NodePage {
                 let s = self.session.read(cx);
                 if s.ws.tree.contains(c.node) {
                     let zoom_src = if self.model.zoom == ROOT { ROOT } else { s.ws.tree.source(self.model.zoom) };
-                    let needs_zoom =
-                        c.node != self.model.zoom && s.ws.tree.source(c.node) != zoom_src && !s.ws.tree.is_ancestor(zoom_src, c.node);
+                    // Content edits below a mirror request a structural refresh with no moved rows.
+                    // Trust the exact visible occurrence: is_ancestor resolves it to the source on another page.
+                    let visible_mirror =
+                        c.node.is_virtual() && matches!(outcome.changes.as_deref(), Some([])) && self.model.row_index(c.node).is_some();
+                    let needs_zoom = !visible_mirror
+                        && c.node != self.model.zoom
+                        && s.ws.tree.source(c.node) != zoom_src
+                        && !s.ws.tree.is_ancestor(zoom_src, c.node);
                     needs_zoom.then(|| s.ws.tree.parent(c.node))
                 } else {
                     None

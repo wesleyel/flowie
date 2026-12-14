@@ -94,6 +94,13 @@ async function openFreshPage(page: Page, url = "/"): Promise<void> {
 test("a new outline starts with the tutorial rendered on the GPUI canvas", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  // A fallback family can still paint a nonblank canvas when GPUI fails to
+  // resolve the requested heading face. Catch that at startup, too.
+  const missingFonts: string[] = [];
+  page.on("console", (message) => {
+    const text = message.text();
+    if (text.includes("gpui::text_system: failed to load font")) missingFonts.push(text);
+  });
   await page.goto("/");
   await waitForCanvasReady(page);
 
@@ -104,6 +111,7 @@ test("a new outline starts with the tutorial rendered on the GPUI canvas", async
   const shot = await page.locator("canvas").first().screenshot();
   expect(shot.byteLength).toBeGreaterThan(2000);
   expect(errors).toEqual([]);
+  expect(missingFonts).toEqual([]);
 });
 
 test.describe("Browser language", () => {

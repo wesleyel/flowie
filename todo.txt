@@ -464,3 +464,5 @@ x MCP 支持读取大纲中的图片（read_image） +agent @now @added(2026-12-
   2026-12-14 Why: Agent 之前只能通过 attach_image 写入外部图片，无法读取大纲里已有的截图和配图。新增只读 read_image 工具返回 MCP image 内容块（自动等比缩放与体积限制，SVG 返回源码文本），不依赖图片文件夹授权。
 x 保证中文输入法组词期间暂停自动转换、单次提交及格式边界不丢字不跳动 +editor #mac @now @added(2026-12-14) @done(2026-12-14) @id(246)
   2026-12-14 Why: 组词 marked text 期间会触发历史提交、反链同步与格式折叠跳动，且部分快捷键和 unmarkText 路径存在丢字或重复处理风险。
+  x 在 Esc 与切焦点时清理 macOS 输入法残留 markedText @now @added(2026-12-14) @done(2026-12-14) @id(247)
+    2026-12-14 Why: Esc 或焦点切换后系统输入法上下文仍保留未确认拼音，需在焦点切换与状态失效时显式清理 markedText 以防延迟回调串字。/ After Escape or focus switches, macOS NSTextInputContext kept stale marked text and risked late callbacks into the newly focused field; discard it cleanly on handler focus switch and text input state loss.

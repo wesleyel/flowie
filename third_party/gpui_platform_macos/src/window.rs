@@ -9,13 +9,13 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
-    ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent,
+    ExternalPaths, FileDropEvent, FocusId, ForegroundExecutor, FrameRequestSource, KeyDownEvent,
     KeybindingKeystroke, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
-    RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
-    WindowVisibility, point, px, size,
+    RequestFrameOptions, SharedString, Size, SystemWindowTab, TextInputStateChange,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind,
+    WindowParams, WindowVisibility, point, px, size,
 };
 #[cfg(any(test, feature = "test-support"))]
 use image::RgbaImage;
@@ -650,6 +650,7 @@ struct MacWindowState {
     close_callback: Option<Box<dyn FnOnce()>>,
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
+    last_input_focus_id: Option<FocusId>,
     last_key_equivalent: Option<KeyDownEvent>,
     last_left_mouse_down_event: Option<Retained<AnyObject>>,
     synthetic_drag_counter: usize,
@@ -1161,6 +1162,7 @@ impl MacWindow {
                     close_callback: None,
                     appearance_changed_callback: None,
                     input_handler: None,
+                    last_input_focus_id: None,
                     last_key_equivalent: None,
                     last_left_mouse_down_event: None,
                     synthetic_drag_counter: 0,
@@ -1758,11 +1760,64 @@ impl PlatformWindow for MacWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+        let new_focus_id = input_handler.focus_id();
+        let (discard_view, prev_handler) = {
+            let mut lock = self.0.as_ref().lock();
+            let prev_focus_id = lock.last_input_focus_id;
+            lock.last_input_focus_id = new_focus_id;
+            let discard = should_discard_on_handler_switch(prev_focus_id, new_focus_id)
+                && !lock.closed.load(Ordering::Acquire);
+            let prev_handler = if discard { lock.input_handler.take() } else { None };
+            (discard.then_some(lock.native_view), prev_handler)
+        };
+        drop(prev_handler);
+        if let Some(native_view) = discard_view {
+            unsafe { discard_marked_text_for_view(native_view) };
+        }
         self.0.as_ref().lock().input_handler = Some(input_handler);
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
         self.0.as_ref().lock().input_handler.take()
+    }
+
+    fn text_input_state_changed(&self, change: TextInputStateChange) {
+        let (native_view, closed, handler) = {
+            let mut lock = self.0.as_ref().lock();
+            if matches!(change, TextInputStateChange::FocusLost) {
+                lock.last_input_focus_id = None;
+            }
+            let closed = lock.closed.load(Ordering::Acquire);
+            let handler = if matches!(change, TextInputStateChange::ContentChanged) && !closed {
+                lock.input_handler.take()
+            } else {
+                None
+            };
+            (lock.native_view, closed, handler)
+        };
+        if closed {
+            if let Some(handler) = handler {
+                let mut lock = self.0.as_ref().lock();
+                if lock.input_handler.is_none() {
+                    lock.input_handler = Some(handler);
+                }
+            }
+            return;
+        }
+        let has_handler = handler.is_some();
+        let has_marked = if let Some(mut handler) = handler {
+            let has_marked = handler.marked_text_range().is_some();
+            let mut lock = self.0.as_ref().lock();
+            if lock.input_handler.is_none() {
+                lock.input_handler = Some(handler);
+            }
+            has_marked
+        } else {
+            false
+        };
+        if should_discard_on_state_change(change, has_handler, has_marked) {
+            unsafe { discard_marked_text_for_view(native_view) };
+        }
     }
 
     fn prompt(
@@ -4176,6 +4231,31 @@ fn drag_event_position(
     convert_mouse_position(drag_location, window_state.lock().content_size().height)
 }
 
+fn should_discard_on_handler_switch<T: PartialEq>(prev: Option<T>, next: Option<T>) -> bool {
+    prev.is_some() && prev != next
+}
+
+fn should_discard_on_state_change(
+    change: TextInputStateChange,
+    has_handler: bool,
+    has_marked: bool,
+) -> bool {
+    match change {
+        TextInputStateChange::FocusLost => true,
+        TextInputStateChange::ContentChanged => has_handler && !has_marked,
+        TextInputStateChange::FocusGained | TextInputStateChange::SelectionChanged => false,
+    }
+}
+
+unsafe fn discard_marked_text_for_view(native_view: NonNull<AnyObject>) {
+    unsafe {
+        let input_context: *mut AnyObject = msg_send![native_view.as_ptr(), inputContext];
+        if !input_context.is_null() {
+            let _: () = msg_send![input_context, discardMarkedText];
+        }
+    }
+}
+
 fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
 where
     F: FnOnce(&mut PlatformInputHandler) -> R,
@@ -4423,5 +4503,50 @@ mod tests {
                 .expect("test screen description ivar")
                 .load::<*mut AnyObject>(screen)
         }
+    }
+
+    #[test]
+    fn ime_discard_decisions_and_view_input_context_discard_work() {
+        assert!(!should_discard_on_handler_switch(None, Some(1usize)));
+        assert!(!should_discard_on_handler_switch(Some(1usize), Some(1usize)));
+        assert!(should_discard_on_handler_switch(Some(1usize), Some(2usize)));
+        assert!(should_discard_on_handler_switch(Some(1usize), None::<usize>));
+
+        assert!(should_discard_on_state_change(
+            TextInputStateChange::FocusLost,
+            false,
+            false
+        ));
+        assert!(should_discard_on_state_change(
+            TextInputStateChange::ContentChanged,
+            true,
+            false
+        ));
+        assert!(!should_discard_on_state_change(
+            TextInputStateChange::ContentChanged,
+            true,
+            true
+        ));
+        assert!(!should_discard_on_state_change(
+            TextInputStateChange::ContentChanged,
+            false,
+            false
+        ));
+        assert!(!should_discard_on_state_change(
+            TextInputStateChange::FocusGained,
+            true,
+            false
+        ));
+        assert!(!should_discard_on_state_change(
+            TextInputStateChange::SelectionChanged,
+            true,
+            false
+        ));
+
+        autoreleasepool(|_| unsafe {
+            let view: Retained<AnyObject> = msg_send![VIEW_CLASS, new];
+            let ptr = NonNull::new(Retained::as_ptr(&view).cast_mut()).expect("GPUIView");
+            discard_marked_text_for_view(ptr);
+        });
     }
 }

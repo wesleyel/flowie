@@ -28,7 +28,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Built-in HTTP MCP server**: connect remote or local HTTP/SSE AI clients directly from Settings → Agent (with port selection, loopback-only default, optional remote access, and a copyable Bearer token) without running a separate bridge script.
   - **Read, edit, write back**: reading a subtree to the agent can carry bullet identity, mirrors, folds and stars, so writing it back keeps them.
 - **Reading**
-  - **Resize outline text from the keyboard**: increase, decrease or reset the outline text size while keeping your place, without scaling the rest of the interface.
+  - **Resize outline text**: use the keyboard to increase, decrease or reset text size without scaling the rest of the interface. In the Windows app, you can also hold Ctrl and turn the mouse wheel over the active outline.
 - **UI**
   - **Quick light/dark mode toggle**: switch between light and dark mode anytime from the command palette or with `⌘⇧L` (`Ctrl+Shift+L` on Windows and Linux), searchable by theme and light/dark phrases in both the command palette and Settings → Shortcuts, keeping your chosen light and dark themes.
 

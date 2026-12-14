@@ -604,6 +604,32 @@ impl NodePage {
         self.edit.as_ref().is_some_and(|e| e.marked.is_some() || e.preedit.is_some())
     }
 
+    fn wheel_text_size_action(&self, event: &ScrollEvent, window: &Window, cx: &App) -> Option<crate::actions::ActionId> {
+        use crate::actions::ActionId;
+        use gpui::{Modifiers, OperatingSystem, PlatformInfo, PlatformTarget, ScrollDelta, ScrollSource, TouchPhase};
+
+        // WM_MOUSEWHEEL reports system-scaled lines, not physical notches. Take one
+        // step per whole-line event; never infer a wheel from pixel or pinch input.
+        let ScrollDelta::Lines(lines) = event.delta else { return None };
+        if event.modifiers != Modifiers::control()
+            || lines.x != 0.
+            || lines.y == 0.
+            || lines.y.fract() != 0.
+            || event.source != ScrollSource::Pointer
+            || event.touch_phase != TouchPhase::Moved
+            || !matches!(cx.platform_info(), PlatformInfo { os: OperatingSystem::Windows, target: PlatformTarget::Native })
+            || !self.focus.is_focused(window)
+            || self.compact_capture
+            || self.is_transient_popup_open()
+            || self.is_composing()
+            || cx.has_active_drag()
+            || cx.try_global::<crate::page::ShellOverlayActive>().is_some_and(|g| g.0)
+        {
+            return None;
+        }
+        Some(if lines.y > 0. { ActionId::IncreaseOutlineText } else { ActionId::DecreaseOutlineText })
+    }
+
     pub fn clear_block_to_edit(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(b) = self.model.block.take() else {
             return false;
@@ -1818,6 +1844,13 @@ impl Render for NodePage {
                     }
                     let taken = dy != Pixels::ZERO
                         && wheel_target.update(cx, |this, cx| {
+                            if let Some(action) = this.wheel_text_size_action(e, window, cx) {
+                                this.wheel.stop();
+                                this.scroll_capture_top = None;
+                                cx.emit(PageEvent::Dispatch(action.target()));
+                                // At either size limit this gesture still must not scroll the list.
+                                return true;
+                            }
                             let delta = -dy;
                             let smooth_wheel =
                                 !e.delta.precise() && this.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx);

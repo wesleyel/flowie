@@ -848,7 +848,9 @@ impl NodePage {
             return None;
         }
         let from_mirror = near.is_some_and(|n| n.is_virtual());
-        if !from_mirror && self.model.row_index(id).is_some() {
+        // A supplied virtual id already names the exact occurrence. Falling
+        // back to the first copy after its previous child disappears loses it.
+        if (!from_mirror || id.is_virtual()) && self.model.row_index(id).is_some() {
             return None;
         }
         let best = {

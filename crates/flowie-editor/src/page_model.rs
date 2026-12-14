@@ -131,6 +131,12 @@ impl PageModel {
                 }
             }
         }
+        // Some ostensibly hidden children are already open in a mirror. Their
+        // flags are shared: never hide an existing projection on a "more" step.
+        if step == PageDepthStep::More && !close.is_empty() && !self.virtual_rows.is_empty() {
+            let projected: NodeIdSet = self.virtual_rows.iter().map(|&id| tree.resolve(id)).collect();
+            close.retain(|id| !projected.contains(id));
+        }
         let changed = !open.is_empty() || !close.is_empty();
         for id in close {
             tree.set_collapsed(id, true);
@@ -145,9 +151,23 @@ impl PageModel {
     /// occurrence, not by following a projected row back to its source page.
     pub fn folded_parent(&self, id: NodeId, tree: &Tree) -> Option<NodeId> {
         let ix = self.row_index(id)?;
-        let depth = self.rows[ix].depth;
-        let parent = self.rows[..ix].iter().rev().find(|row| row.depth < depth && !row.id.is_virtual())?;
-        tree.get(parent.id).filter(|n| n.collapsed).map(|n| n.id)
+        let mut depth = self.rows[ix].depth;
+        let mut folded = None;
+        for row in self.rows[..ix].iter().rev() {
+            if row.depth >= depth {
+                continue;
+            }
+            // A source on this page may fold the projected parent too. Walk
+            // through the virtual path until we reach its owning mirror.
+            if tree.get(row.id).is_some_and(|n| n.collapsed) {
+                folded = Some(row.id);
+            }
+            if !row.id.is_virtual() {
+                break;
+            }
+            depth = row.depth;
+        }
+        folded
     }
 
     /// The live row index of bullet `id`.

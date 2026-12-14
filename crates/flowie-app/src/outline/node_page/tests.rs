@@ -8536,6 +8536,66 @@ fn paper_math_bar_covers_click_drag_arrows_preview_errors_ime_and_undo(cx: &mut 
 }
 
 #[gpui::test]
+fn stale_math_bar_refuses_changed_text_but_preserves_the_draft(cx: &mut TestAppContext) {
+    use gpui::{px, size, EntityInputHandler};
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+    });
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (row, other) = session.update(cx, |s, cx| {
+        let row = s.ws.tree.create_at(ROOT, 0, "ab $x$");
+        let other = s.ws.tree.create_at(ROOT, 1, "other");
+        s.commit_structure(None, None, None, false, false, cx);
+        (row, other)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let target = Target::Text(row);
+        p.start_edit(target, 3, window, cx);
+        p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
+        p.replace_text_in_range(None, "y", window, cx);
+        // A different writer replaced the row before its session event arrived.
+        // The old 3..6 is still valid UTF-8, but now addresses the middle character.
+        session.update(cx, |s, _| s.ws.tree.set_text(row, "新数据"));
+        assert!(p.live_math_preview(cx).is_none(), "do not hide the new text behind an old preview");
+        p.commit_math_bar(window, cx);
+        assert_eq!(p.edit_text(cx), "新数据", "a stale formula must not overwrite unrelated text");
+        let bar = p.math_bar.as_ref().expect("keep the draft available to copy");
+        assert_eq!(bar.field.read(cx).text(), "y");
+        p.open_math_context_menu(bar.capsule.clone(), gpui::point(px(20.), px(20.)), true, cx);
+        p.run_math_menu_action(super::math_bar::MathMenuAction::Unwrap, window, cx);
+        assert_eq!(p.edit_text(cx), "新数据");
+        assert!(p.cancel_math_bar(window, cx));
+
+        // Cancelling an insertion with a stale byte offset must not strand the caret inside an emoji.
+        p.start_edit(target, 3, window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+        p.replace_text_in_range(None, "z", window, cx);
+        session.update(cx, |s, _| s.ws.tree.set_text(row, "😀 test"));
+        p.commit_math_bar(window, cx);
+        assert_eq!(p.edit_text(cx), "😀 test");
+        assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), "z");
+        p.cancel_math_bar(window, cx);
+        assert!(p.edit_text(cx).is_char_boundary(p.edit.as_ref().unwrap().caret()));
+
+        // An unrelated change in the same document is not a conflict.
+        p.start_edit(target, "😀".len(), window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+        p.replace_text_in_range(None, "v", window, cx);
+        session.update(cx, |s, _| s.ws.tree.set_text(other, "changed"));
+        p.commit_math_bar(window, cx);
+        assert_eq!(p.edit_text(cx), "😀$v$ test");
+        assert!(p.math_bar.is_none());
+    });
+}
+
+#[gpui::test]
 fn paper_math_bar_direct_dollar_typing_display_switch_backspace_and_continue_writing(cx: &mut TestAppContext) {
     use super::math_bar::MathMenuAction;
     use gpui::{px, size, EntityInputHandler};

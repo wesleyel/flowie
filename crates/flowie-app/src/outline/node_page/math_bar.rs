@@ -29,6 +29,9 @@ use super::{NodePage, Target};
 /// Active compact bottom LaTeX editor state for an existing or brand-new math capsule.
 pub struct MathBar {
     pub capsule: CapsuleSpan,
+    // Undo, sync or a mirror retarget can invalidate byte offsets without changing the row id.
+    original_source: flowie_core::NodeId,
+    original_text: String,
     pub field: Entity<TextField>,
     pub scroll: ScrollHandle,
     pub display: bool,
@@ -100,8 +103,26 @@ impl NodePage {
         base + err_extra + wrapped_extra
     }
 
-    pub(super) fn live_math_preview(&self) -> Option<LiveMathPreview> {
-        let bar = self.math_bar.as_ref()?;
+    // Check the actual edited field, not the document revision: updates to other
+    // rows (or to a note while editing its title) must not invalidate a draft.
+    fn math_anchor_matches(&self, bar: &MathBar, cx: &App) -> bool {
+        let target = bar.capsule.target;
+        if self.edit_target() != Some(target) || self.reading_mode || self.is_composing() {
+            return false;
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        if tree.source(target.node()) != bar.original_source {
+            return false;
+        }
+        let Some(n) = tree.get(bar.original_source) else { return false };
+        match target {
+            Target::Text(_) => n.kind != flowie_core::BlockKind::Code && n.text == bar.original_text,
+            Target::Note(_) => n.note == bar.original_text,
+        }
+    }
+
+    pub(super) fn live_math_preview(&self, cx: &App) -> Option<LiveMathPreview> {
+        let bar = self.math_bar.as_ref().filter(|bar| self.math_anchor_matches(bar, cx))?;
         Some(LiveMathPreview {
             raw_range: bar.capsule.raw_range.clone(),
             source: bar.live_source.clone(),
@@ -111,7 +132,7 @@ impl NodePage {
     }
 
     pub(super) fn active_math_ring(&self, cx: &App) -> Option<(Range<usize>, gpui::Hsla, gpui::Hsla)> {
-        let bar = self.math_bar.as_ref()?;
+        let bar = self.math_bar.as_ref().filter(|bar| self.math_anchor_matches(bar, cx))?;
         let theme = cx.theme();
         let warn = bar.commit_error.is_some() || bar.live_warning.is_some();
         let border = if warn { theme.colors.orange.opacity(0.8) } else { theme.colors.accent.opacity(0.7) };
@@ -297,6 +318,8 @@ impl NodePage {
         });
 
         self.math_bar = Some(MathBar {
+            original_source: self.session.read(cx).ws.tree.source(target.node()),
+            original_text: self.edit_text(cx),
             capsule: CapsuleSpan { target, raw_range, kind: CapsuleKind::Math { source, display } },
             field,
             scroll: ScrollHandle::new(),
@@ -394,6 +417,13 @@ impl NodePage {
     pub fn commit_math_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut bar) = self.math_bar.take() else { return };
         self.math_menu = None;
+        if !self.math_anchor_matches(&bar, cx) {
+            // Keep the field (and its copy menu) live. Never clamp and overwrite
+            // whatever now occupies the original byte range.
+            self.math_bar = Some(bar);
+            cx.notify();
+            return;
+        }
         let entered = bar.field.read(cx).text().to_string();
         if bar.is_new && entered.trim().is_empty() {
             self.restore_selection_and_focus(&bar.capsule.target, bar.capsule.raw_range.clone(), window, cx);
@@ -433,6 +463,20 @@ impl NodePage {
             return false;
         };
         self.math_menu = None;
+        if !self.math_anchor_matches(&bar, cx) {
+            // A stale draft has no binding to restore. Preserve the new selection
+            // and keep both endpoints on valid UTF-8 boundaries.
+            if self.edit_target() == Some(bar.capsule.target) {
+                let text = self.edit_text(cx);
+                if let Some(edit) = self.edit.as_mut() {
+                    let boundary = |i: usize| text.floor_char_boundary(i.min(text.len()));
+                    edit.sel = boundary(edit.sel.start)..boundary(edit.sel.end);
+                }
+                window.focus(&self.focus, cx);
+            }
+            cx.notify();
+            return true;
+        }
         if bar.is_new {
             self.restore_selection_and_focus(&bar.capsule.target, bar.capsule.raw_range, window, cx);
         } else {
@@ -495,11 +539,18 @@ impl NodePage {
     pub(super) fn run_math_menu_action(&mut self, action: MathMenuAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.math_menu.take() else { return };
         let cap = menu.capsule;
-        let bar_state = self
-            .math_bar
-            .as_ref()
-            .filter(|b| b.capsule.target == cap.target && b.capsule.raw_range == cap.raw_range)
-            .map(|b| (b.field.read(cx).text().to_string(), b.display, b.is_new));
+        let bar = self.math_bar.as_ref().filter(|b| b.capsule.target == cap.target && b.capsule.raw_range == cap.raw_range);
+        if matches!(action, MathMenuAction::Unwrap | MathMenuAction::KeepLiteralDollar) {
+            let valid = match bar {
+                Some(b) => self.math_anchor_matches(b, cx),
+                None => !menu.from_bar && self.capsule_for_raw(cap.target, cap.raw_range.start, cx).as_ref() == Some(&cap),
+            };
+            if !valid {
+                cx.notify();
+                return;
+            }
+        }
+        let bar_state = bar.map(|b| (b.field.read(cx).text().to_string(), b.display, b.is_new));
 
         match action {
             MathMenuAction::CopyLatex => {
@@ -516,7 +567,9 @@ impl NodePage {
                         self.write_clipboard_text(format_math_source(trimmed, display), cx);
                         cx.emit(PageEvent::Toast(t!("capsule.copied").into()));
                     } else if !is_new {
-                        self.copy_capsule(&cap, cx);
+                        if let Some(original) = bar.and_then(|b| b.original_text.get(cap.raw_range.clone())) {
+                            self.write_clipboard_text(original.to_owned(), cx);
+                        }
                     }
                 } else {
                     self.copy_capsule(&cap, cx);
@@ -553,12 +606,16 @@ impl NodePage {
         let avail_h = px(super::heights::Heights::viewport_height(&self.list)).max(px(240.));
         let ui_scale = cx.theme().ui_scale;
         let page = cx.entity();
+        let stale = !self.math_anchor_matches(self.math_bar.as_ref()?, cx);
         let bar = self.math_bar.as_mut()?;
-        let status = bar
-            .commit_error
-            .as_ref()
-            .map(|(_, msg)| (true, msg.clone()))
-            .or_else(|| bar.live_warning.as_ref().map(|msg| (false, msg.clone())));
+        let status = if stale {
+            Some((true, t!("capsule.error.formula_stale").into()))
+        } else {
+            bar.commit_error
+                .as_ref()
+                .map(|(_, msg)| (true, msg.clone()))
+                .or_else(|| bar.live_warning.as_ref().map(|msg| (false, msg.clone())))
+        };
         let bar_cap = bar.capsule.clone();
         let guard = Rc::new(|focus: &gpui::FocusHandle, action: &DispatchTarget, window: &mut Window, cx: &mut App| {
             super::guard_outline_field_action(focus.clone())(action, window, cx);

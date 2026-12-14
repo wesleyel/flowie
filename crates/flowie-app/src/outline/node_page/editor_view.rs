@@ -121,7 +121,7 @@ impl NodePage {
                 .as_ref()
                 .is_some_and(|p| p.capsule.target == target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
                 || self.math_bar.as_ref().is_some_and(|b| b.capsule.target == target);
-            let live_math = self.live_math_preview().filter(|_| self.math_bar.as_ref().is_some_and(|b| b.capsule.target == target));
+            let live_math = self.live_math_preview(cx).filter(|_| self.math_bar.as_ref().is_some_and(|b| b.capsule.target == target));
             let folded_sel = (raw.len() + 1)..(raw.len() + 1);
             let build_sel = if panel_open_here { &folded_sel } else { &display_sel };
             let rich::EditView { mut pieces, map, .. } = rich::build_edit_with_math(&raw, build_sel, &style, live_math.as_ref());

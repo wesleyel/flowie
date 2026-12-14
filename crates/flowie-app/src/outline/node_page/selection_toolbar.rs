@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use flowie_editor::selection_format::{inspect_selection_formats, FormatSlotState, SelectionFormatState};
-use gpui::{prelude::*, px, AnyElement, App, Context, Window};
+use gpui::{px, AnyElement, App, Context, Window};
 
 use crate::actions::{keymap, ActionId};
 use crate::page::{PageEvent, ShellOverlayActive};
@@ -342,7 +342,7 @@ mod tests {
     use crate::services::session::DocumentSession;
     use flowie_core::{BlockKind, Tree, ROOT};
     use flowie_doc::Workspace;
-    use gpui::{point, size, EntityInputHandler, Modifiers, TestAppContext};
+    use gpui::{point, prelude::*, size, EntityInputHandler, Modifiers, TestAppContext};
 
     #[gpui::test]
     fn selection_toolbar_clicks_preserve_focus_escape_and_one_step_undo(cx: &mut TestAppContext) {

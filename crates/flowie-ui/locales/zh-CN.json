@@ -949,6 +949,7 @@
       "date": "请输入有效日期，格式 YYYY-MM-DD",
       "target_not_found": "未找到匹配页面",
       "backtick": "行内代码不能包含反引号",
+      "formula_stale": "正文已变更，请复制公式后按 Esc 退出再打开。",
       "formula_empty": "请输入 LaTeX 公式",
       "formula_inline_delim": "行内公式不能包含未转义的 $ 或以 \\ 结尾",
       "formula_display_delim": "块级公式不能包含 $$ 或以 $ 结尾"

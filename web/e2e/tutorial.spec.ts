@@ -322,3 +322,81 @@ for (const locale of ["en-US", "zh-CN"]) {
     });
   });
 }
+
+// A textarea or a settled model alone cannot prove that the canvas still paints the
+// folded prefix while the OS owns the marked text. Compare only within this run.
+test.describe("CJK composition", () => {
+  test.use({ locale: "zh-CN", viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "light" });
+
+  test("keeps bold CJK ink through composition and commit", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "drives the browser IME through CDP");
+    await page.goto("/");
+    await page.waitForFunction(() => window.__flowieInspect && JSON.parse(window.__flowieInspect()).rows.length > 1);
+    const home = await inspect(page);
+    await open(page, byPrefix(home.rows, "快速上手"));
+    const raw = "**提示收藏**";
+    await page.keyboard.press(home.macLike ? "Meta+a" : "Control+a");
+    await page.keyboard.insertText(raw);
+    await expect.poll(async () => (await inspect(page)).editText).toBe(raw);
+
+    // Measure the four displayed cells, not the raw Markdown or the first dark
+    // pixel. A glyph's side bearing is not its insertion point.
+    const caret = async (key?: string) => {
+      if (key) await page.keyboard.press(key);
+      await paint(page);
+      return page.evaluate(() => {
+        const { left, top, height } = document.activeElement!.getBoundingClientRect();
+        return { left, top, height };
+      });
+    };
+    const first = await caret("Home");
+    const edges = [first.left];
+    for (const key of ["ArrowRight", "ArrowRight", "ArrowRight", "End"]) {
+      const pos = await caret(key);
+      expect(pos.top).toBe(first.top);
+      expect(pos.left).toBeGreaterThan(edges.at(-1)!);
+      edges.push(pos.left);
+    }
+    const boundary = edges[4];
+    const clip = { x: first.left, y: first.top, width: 2 * (boundary - first.left), height: first.height };
+    const capture = async (stage: string) => {
+      await paint(page);
+      const png = await page.screenshot({ clip, scale: "css" });
+      await test.info().attach("ime-" + stage, { body: png, contentType: "image/png" });
+      return png;
+    };
+    const before = await capture("before");
+    // The 2px caret starts half a CSS pixel to the left of its insertion
+    // point. Keep that one raster column out of the ink comparison only.
+    const prefix = [...edges.slice(0, -1), boundary - 1];
+    const original = await measureCells(page, before, prefix);
+    expect(Math.min(...original.map((cell) => cell.ink))).toBeGreaterThan(5);
+    expect(new Set(original.map((cell) => cell.ink)).size).toBeGreaterThan(1);
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "收藏", selectionStart: 2, selectionEnd: 2 });
+    const during = await capture("during");
+    expect((await inspect(page)).editText).toBe(raw); // preedit never reaches the tree
+    await cdp.send("Input.insertText", { text: "收藏" });
+    await cdp.detach();
+    await expect.poll(async () => (await inspect(page)).editText).toBe(raw + "收藏");
+    const after = await capture("after");
+
+    // Locate the two suffix cells using the committed caret, excluding its
+    // blinking edge. A missing preedit would otherwise pass the prefix check.
+    const end = await caret();
+    const middle = await caret("ArrowLeft");
+    expect(await caret("ArrowLeft")).toEqual({ ...first, left: boundary });
+    expect(middle.left).toBeGreaterThan(boundary + 2);
+    expect(end.left - 2).toBeGreaterThan(middle.left);
+    expect(end.left).toBeLessThanOrEqual(first.left + clip.width);
+    const suffixEdges = [first.left, boundary + 2, middle.left, end.left - 2];
+    const empty = await measureCells(page, before, suffixEdges);
+    expect(empty[1].ink + empty[2].ink).toBe(0);
+    for (const frame of [during, after]) {
+      expect(await measureCells(page, frame, prefix)).toEqual(original);
+      const suffix = await measureCells(page, frame, suffixEdges);
+      expect(Math.min(suffix[1].ink, suffix[2].ink)).toBeGreaterThan(5);
+    }
+  });
+});

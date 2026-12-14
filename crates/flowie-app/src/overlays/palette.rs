@@ -448,6 +448,25 @@ impl PaletteModal {
 
     fn build_entries(&mut self, q: &str, hits: Vec<NodeId>, label_exists: bool, cx: &App) {
         let session = self.session.read(cx);
+        let terms = search_highlight_terms(q);
+        // QuickFind scans all lines of the bullet. Pass plain text to the UI
+        // once per hit, never a tree handle or an editor buffer. A blank query
+        // still shows the ordinary page name in the starred list.
+        let label = |id| {
+            if terms.is_empty() {
+                return session.node_label(id);
+            }
+            let Some(src) = session.ws.tree.record(session.ws.tree.source(id)) else {
+                return session.node_label(id);
+            };
+            let plain = markup::plain_text_cow(&src.text);
+            let preview = flowie_ui::components::search::result_label(&plain, &terms);
+            if preview.is_empty() {
+                session.node_label(id)
+            } else {
+                preview
+            }
+        };
         let mut entries = Vec::with_capacity(hits.len() + 2);
         // Siblings share their formatted ancestry. Do not walk a deep branch
         // once for every star; the cache expires with this result set.
@@ -459,7 +478,7 @@ impl PaletteModal {
                 if q.trim().is_empty() {
                     entries.push(PaletteEntry::item(t!("common.home"), "", icons::HOME, PaletteChoice::Node(ROOT)));
                     for id in hits {
-                        entries.push(PaletteEntry::node_item(session.node_label(id), context(id), icons::STAR, id));
+                        entries.push(PaletteEntry::node_item(label(id), context(id), icons::STAR, id));
                     }
                     for s in &session.saved_searches {
                         entries.push(PaletteEntry::item(
@@ -481,7 +500,7 @@ impl PaletteModal {
                     }
                     for id in hits {
                         entries.push(PaletteEntry::node_item(
-                            session.node_label(id),
+                            label(id),
                             context(id),
                             if session.ws.tree.is_starred(id) { icons::STAR } else { icons::BULLET_PAGE },
                             id,
@@ -502,7 +521,7 @@ impl PaletteModal {
                     entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), icons::HOME, PaletteChoice::Node(ROOT)));
                 }
                 for id in hits {
-                    entries.push(PaletteEntry::node_item(session.node_label(id), context(id), icons::MOVE_TO, id));
+                    entries.push(PaletteEntry::node_item(label(id), context(id), icons::MOVE_TO, id));
                 }
                 entries.extend(self.new_page_entry(q, label_exists));
             }
@@ -511,19 +530,19 @@ impl PaletteModal {
                     entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), icons::HOME, PaletteChoice::Node(ROOT)));
                 }
                 for id in hits {
-                    entries.push(PaletteEntry::node_item(session.node_label(id), context(id), icons::MIRROR, id));
+                    entries.push(PaletteEntry::node_item(label(id), context(id), icons::MIRROR, id));
                 }
                 entries.extend(self.new_page_entry(q, label_exists));
             }
             PaletteMode::LinkTo { node, .. } => {
                 for id in hits.into_iter().filter(|id| id != node) {
-                    entries.push(PaletteEntry::node_item(session.node_label(id), context(id), icons::INTERNAL_LINK, id));
+                    entries.push(PaletteEntry::node_item(label(id), context(id), icons::INTERNAL_LINK, id));
                 }
                 entries.extend(self.new_page_entry(q, label_exists));
             }
             PaletteMode::Mirror { after } => {
                 for id in hits.into_iter().filter(|id| id != after) {
-                    entries.push(PaletteEntry::node_item(session.node_label(id), context(id), icons::MIRROR, id));
+                    entries.push(PaletteEntry::node_item(label(id), context(id), icons::MIRROR, id));
                 }
             }
             PaletteMode::ImportTo => {
@@ -531,11 +550,11 @@ impl PaletteModal {
                     entries.push(PaletteEntry::item(t!("common.home"), t!("palette.top_level"), icons::HOME, PaletteChoice::Node(ROOT)));
                 }
                 for id in hits {
-                    entries.push(PaletteEntry::node_item(session.node_label(id), context(id), icons::IMPORT_TO, id));
+                    entries.push(PaletteEntry::node_item(label(id), context(id), icons::IMPORT_TO, id));
                 }
             }
         }
-        self.highlight_terms = search_highlight_terms(q);
+        self.highlight_terms = terms;
         self.selected = self.selected.min(entries.len().saturating_sub(1));
         self.entries = entries;
         self.index.follow(self.selected);
@@ -1051,6 +1070,28 @@ mod tests {
         modal.update(cx, |m, cx| m.set_query(">sidebar".into(), cx));
         cx.run_until_parked();
         modal.read_with(cx, |m, _| assert!(m.highlight_terms.is_empty()));
+    }
+
+    #[gpui::test]
+    fn multiline_hit_shows_its_matching_continuation_without_retargeting_the_page(cx: &mut TestAppContext) {
+        let mut tree = Tree::new();
+        let parent = tree.create_at(ROOT, 0, "旅行");
+        let target = tree.create_at(parent, 0, "行程安排\n\n出发前 **确认车票** 和发车时间");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let (modal, cx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session, window, cx));
+        cx.run_until_parked();
+        modal.update(cx, |m, cx| m.set_query("车票 时间".into(), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        modal.read_with(cx, |m, app| {
+            let hit = m.entries.iter().find(|e| e.choice == PaletteChoice::Node(target)).expect("matching continuation");
+            assert_eq!(hit.label, "…出发前 确认车票 和发车时间");
+            assert_eq!(hit.ancestors, vec!["旅行"]);
+            assert_eq!(m.session.read(app).node_label(target), "行程安排");
+        });
+        modal.update(cx, |m, cx| m.set_query("行程".into(), cx));
+        cx.run_until_parked();
+        modal.read_with(cx, |m, _| assert_eq!(m.entries[0].label, "行程安排"));
     }
 
     #[gpui::test]

@@ -2166,10 +2166,26 @@ fn mirror_source_command_follows_the_original_and_gates_stale_or_hidden_targets(
     h.page.read_with(cx, |p, _| assert_eq!(p.editing_node(), Some(h.a), "the command must focus the real row, not zoom into the mirror"));
     assert!(!enabled(cx));
     h.edit(cx, Target::Text(mirror), 0..0);
-    h.page.update(cx, |p, _| p.edit.as_mut().unwrap().marked = Some(0..1));
+    // An in-progress composition on a mirror lives in the preedit buffer,
+    // not in the mirror record (whose own text is empty).
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                use gpui::EntityInputHandler as _;
+                p.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+                assert!(p.is_composing());
+            })
+        })
+        .unwrap();
     assert!(!enabled(cx));
     h.command(cx, "nav.mirror_source");
-    h.page.read_with(cx, |p, _| assert!(p.is_composing()));
+    h.page.read_with(cx, |p, cx| {
+        assert!(p.is_composing());
+        assert_eq!(p.editing_node(), Some(mirror));
+        assert_eq!(p.edit_text(cx), "zhonghéllo wörld");
+        assert_eq!(h.session.read(cx).ws.tree.node(h.a).text, "héllo wörld");
+    });
+    h.page.update(cx, |p, cx| p.cancel_composition(None, cx));
     h.edit(cx, Target::Text(mirror), 0..0);
     h.session.update(cx, |s, _| {
         s.ws.tree.set_completed(h.a, true);

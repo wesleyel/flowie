@@ -569,6 +569,7 @@ impl NodePage {
 
     pub fn open_zoom(&mut self, id: NodeId, pick_default_caret: bool, window: &mut Window, cx: &mut Context<Self>) {
         let id = if self.session.read(cx).ws.tree.contains(id) { id } else { ROOT };
+        self.menu_target = None;
         self.popover.close();
         let transition = match self.prepared_zoom.take().filter(|p| p.id == id && self.model.zoom == id) {
             Some(p) => {

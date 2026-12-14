@@ -411,6 +411,16 @@ fn apply_shot_request(shell: &Entity<AppShell>, req: &ShotRequest, window: &mut 
         });
     }
     shell.update(cx, |s, cx| s.page_host.update(cx, |ph, cx| ph.flush_pending_restore(window, cx)));
+    if req.overlay.as_deref().is_some_and(|ov| ov.starts_with("bullet_menu:")) {
+        shell.update(cx, |s, cx| {
+            s.page_host.update(cx, |ph, cx| {
+                ph.settle_motion(cx);
+                ph.node_page.update(cx, |np, cx| np.settle_motion(cx));
+            });
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    }
     if let Some(ov) = &req.overlay {
         shell.update(cx, |s, cx| match ov.as_str() {
             "jump" | "quick_open" => {
@@ -461,6 +471,20 @@ fn apply_shot_request(shell: &Entity<AppShell>, req: &ShotRequest, window: &mut 
                                 }
                             }
                         });
+                    });
+                }
+            }
+            other if other.starts_with("bullet_menu:") => {
+                let needle = other.strip_prefix("bullet_menu:").unwrap_or_default();
+                let found = {
+                    let sess = s.session.read(cx);
+                    let np = s.page_host.read(cx).node_page.read(cx);
+                    np.model.rows.iter().find(|r| sess.ws.tree.content(r.id).text.contains(needle)).map(|r| (r.id, np.row_bounds(r.id, cx)))
+                };
+                if let Some((id, bounds)) = found {
+                    let anchor = bounds.map_or(point(px(320.), px(240.)), |b| point(b.left() + px(48.), b.center().y));
+                    s.page_host.update(cx, |ph, cx| {
+                        ph.node_page.update(cx, |np, cx| np.open_bullet_menu(id, anchor, cx));
                     });
                 }
             }

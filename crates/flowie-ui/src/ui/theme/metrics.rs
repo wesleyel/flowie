@@ -1,6 +1,6 @@
 //! Shape and size tokens: corner radii, the control size scale and elevation.
 
-use gpui::{point, px, BoxShadow, Hsla, Pixels};
+use gpui::{point, px, size, Bounds, BoxShadow, Hsla, Pixels};
 
 use super::color::black;
 
@@ -70,6 +70,13 @@ impl ContentColumnLayout {
         let column = max_width.map_or(inner, |max| inner.min(max.max(0.)));
         let left = ((available - column) * 0.5).max(gutter);
         Self { gutter, column, left }
+    }
+
+    /// Clamps a full-pane row slot `slot` (with optional leading `top_inset`, e.g. heading section gap)
+    /// to this centered reading column's horizontal bounds `[slot.left() + left, slot.left() + left + column]`.
+    pub fn clamp_row_bounds(self, slot: Bounds<Pixels>, top_inset: f32) -> Bounds<Pixels> {
+        let top = (slot.top() + px(top_inset.max(0.))).min(slot.bottom());
+        Bounds::new(point(slot.left() + px(self.left), top), size(px(self.column), (slot.bottom() - top).max(Pixels::ZERO)))
     }
 }
 
@@ -254,5 +261,12 @@ mod tests {
         assert!(big.gutter > full_wide.gutter);
         let big_compact = ContentColumnLayout::measure(390., None, 18. / 13.);
         assert!(big_compact.gutter > phone.gutter);
+
+        // Full-pane virtual-list row slots clamp cleanly to the reading column bounds.
+        let slot = Bounds::new(point(px(240.), px(620.)), size(px(960.), px(34.)));
+        let clamped_med = med_tight.clamp_row_bounds(slot, 6.);
+        assert_eq!(clamped_med, Bounds::new(point(px(268.), px(626.)), size(px(904.), px(28.))));
+        let clamped_narrow = narrow_tight.clamp_row_bounds(slot, 0.);
+        assert_eq!(clamped_narrow, Bounds::new(point(px(380.), px(620.)), size(px(680.), px(34.))));
     }
 }

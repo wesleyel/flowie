@@ -192,6 +192,7 @@ pub struct NodePage {
     pub title_collapsed: f32,
     pub title_settle: Option<gpui::Task<()>>,
     pub drop: Option<DropTarget>,
+    pub menu_target: Option<NodeId>,
     pub(crate) drag_state: Option<structure::ActiveDragState>,
     pub inline: Option<Inline>,
     inline_link_search: Option<inline::InlineLinkSearch>,
@@ -325,6 +326,7 @@ impl NodePage {
                 this.model.ghosts.clear();
                 this.anims.clear();
                 this.drop = None;
+                this.menu_target = None;
                 this.drag_state = None;
                 this.model.zoom = ROOT;
                 this.prepared_zoom = None;
@@ -422,6 +424,7 @@ impl NodePage {
             title_collapsed: 0.,
             title_settle: None,
             drop: None,
+            menu_target: None,
             drag_state: None,
             inline: None,
             inline_link_search: None,
@@ -820,6 +823,9 @@ impl NodePage {
         self.reconcile_capsule_overlays(cx);
         {
             let tree = &session.read(cx).ws.tree;
+            if out.zoom_gone || self.menu_target.is_some_and(|id| !tree.contains(id)) {
+                self.menu_target = None;
+            }
             self.expanded_backlinks.retain(|&id| tree.contains(id) && tree.has_children(tree.source(id)));
             self.expanded_backlink_texts.retain(|&id| tree.contains(id));
             self.inline_query_pages.retain(|&id, _| tree.contains(id));
@@ -1076,10 +1082,19 @@ impl NodePage {
         }
     }
 
+    pub fn set_menu_target(&mut self, target: Option<NodeId>, cx: &mut Context<Self>) {
+        if self.menu_target != target {
+            self.menu_target = target;
+            cx.notify();
+        }
+    }
+
     pub fn open_bullet_menu(&mut self, id: NodeId, anchor: Point<Pixels>, cx: &mut Context<Self>) {
         self.popover.close();
         let selected = self.block_ids();
-        let (root, ids) = if selected.contains(&id) { (id, self.block_roots(cx).unwrap_or_else(|| vec![id])) } else { (id, vec![id]) };
+        let in_selection = selected.contains(&id);
+        self.set_menu_target((!in_selection).then_some(id), cx);
+        let (root, ids) = if in_selection { (id, self.block_roots(cx).unwrap_or_else(|| vec![id])) } else { (id, vec![id]) };
         cx.emit(PageEvent::OpenContextMenu { anchor, root, ids });
     }
 
@@ -1110,6 +1125,7 @@ impl NodePage {
 
     fn handle_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.button == MouseButton::Left {
+            self.menu_target = None;
             self.popover.close();
             self.capsule_panel = None;
             self.close_inline();
@@ -1219,6 +1235,7 @@ impl Page for NodePage {
 
     fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.filtered_selection = None;
+        self.menu_target = None;
         self.popover.close();
         self.capsule_panel = None;
         self.close_inline();

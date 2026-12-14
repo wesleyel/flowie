@@ -204,6 +204,13 @@ impl OverlayStack {
         })
     }
 
+    pub fn active_context_menu(&self) -> Option<&Entity<BulletContextMenu>> {
+        self.frames.iter().rev().find_map(|f| match &f.entry {
+            OverlayEntry::ContextMenu(e) => Some(e),
+            _ => None,
+        })
+    }
+
     pub fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
         if self.frames.is_empty() {
             return false;

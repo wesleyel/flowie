@@ -492,9 +492,23 @@ impl NodePage {
         self.model.display_index(id).map(|ix| ix + HEAD)
     }
 
-    /// Rendered window-space bounds of `id`'s row when currently visible in the virtual list.
-    pub fn row_bounds(&self, id: NodeId) -> Option<gpui::Bounds<gpui::Pixels>> {
-        self.list_item(id).and_then(|ix| self.list.bounds_for_item(ix))
+    /// Rendered window-space content-column bounds of `id`'s row when currently visible in the virtual list.
+    pub fn row_bounds(&self, id: NodeId, cx: &App) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let ix = self.list_item(id)?;
+        let slot = self.list.bounds_for_item(ix)?;
+        let col = self.column_layout_for(f32::from(slot.size.width), cx);
+        let top_gap = ix
+            .checked_sub(HEAD)
+            .and_then(|d_ix| self.model.display.get(d_ix))
+            .and_then(|d| {
+                let s = self.session.read(cx);
+                s.ws.tree.get(d.row.id).map(|_| {
+                    let kind = s.ws.tree.content(d.row.id).kind;
+                    crate::page::section_gap(kind, &cx.theme().content)
+                })
+            })
+            .unwrap_or(0.0);
+        Some(col.clamp_row_bounds(slot, top_gap))
     }
 
     pub fn row_on_screen(&self, id: NodeId) -> bool {

@@ -837,4 +837,213 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[gpui::test]
+    fn context_menu_target_selection_flash_and_drag_highlights_match_editing_column_bounds(cx: &mut TestAppContext) {
+        use crate::actions::keymap::KeymapEngine;
+        use crate::outline::node_page::{BlockSel, Target};
+        use flowie_ui::components::outline::{outline_row_background, OutlineRowSurface};
+        use flowie_ui::config::ContentWidth;
+        use flowie_ui::ui::anim::{Channel, FLASH};
+        use flowie_ui::ui::theme::{ActiveTheme, DEFAULT_CONTENT_GUTTER};
+        use gpui::{point, px, size, Background};
+
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = true;
+        cfg.content_width = ContentWidth::Medium;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        let host_plat = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host_plat.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+            KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        });
+
+        let mut tree = Tree::new();
+        let row_edit = tree.create_at(ROOT, 0, "Active editing row");
+        let row_sel_a = tree.create_at(ROOT, 1, "Selected row A");
+        let row_sel_b = tree.create_at(ROOT, 2, "Selected row B");
+        let row_flash = tree.create_at(ROOT, 3, "Flashed row");
+        let row_target = tree.create_at(ROOT, 4, "Right-clicked menu target row");
+        tree.take_journal();
+
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/settings-menu-gutter.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.simulate_resize(size(px(1200.), px(750.)));
+        vcx.run_until_parked();
+
+        let np = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
+        np.update_in(vcx, |p, window, cx| {
+            p.start_edit(Target::Text(row_edit), 0, window, cx);
+            p.anims.start(row_flash, Channel::Flash, FLASH);
+            let flash_b = p.row_bounds(row_flash, cx).expect("flash row bounds");
+            p.update_drop_at_point(point(flash_b.left() + px(32.), flash_b.bottom() - px(2.)), &[row_edit], cx);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        // 1. Measure the editing band, flash band, and drag drop indicator with sidebar open at 1200px (pane = 960px).
+        let (edit_col_left, edit_col_right, edit_quad_bounds, sidebar_right_s, radius_sm_s) = vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let spx = |p: gpui::Pixels| p.scale(scale);
+            let theme = cx.theme();
+            let surface = OutlineRowSurface::from_theme(&theme);
+            let view = np.read(cx).list.viewport_bounds();
+            let sidebar_right = view.left();
+            let win_right = window.viewport_size().width;
+            let expected_left = sidebar_right + px(DEFAULT_CONTENT_GUTTER);
+            let expected_right = win_right - px(DEFAULT_CONTENT_GUTTER);
+            let sidebar_right_s = spx(sidebar_right);
+            let radius_sm_s = spx(theme.radius.sm);
+
+            let quads = window.painted_quads();
+            let edit_quads: Vec<_> = quads
+                .iter()
+                .filter(|q| {
+                    (q.background == Background::from(surface.editing_bg) || q.border_color == surface.editing_bg)
+                        && q.bounds.left() >= sidebar_right_s
+                        && q.bounds.size.width > spx(px(400.))
+                })
+                .collect();
+            assert!(!edit_quads.is_empty(), "expected editing row highlight quad");
+            for q in &edit_quads {
+                assert_eq!(q.bounds.left(), spx(expected_left), "editing band must respect left side gutter");
+                assert_eq!(q.bounds.right(), spx(expected_right), "editing band must respect right side gutter");
+            }
+            let has_rounded_edit =
+                edit_quads.iter().any(|q| q.corner_radii.top_left == radius_sm_s && q.corner_radii.bottom_right == radius_sm_s);
+            assert!(has_rounded_edit);
+            let edit_quad = edit_quads[0];
+
+            let flash_quads: Vec<_> = quads
+                .iter()
+                .filter(|q| {
+                    q.bounds.left() >= sidebar_right_s
+                        && q.bounds.size.width > spx(px(400.))
+                        && q.bounds.top() > edit_quad.bounds.bottom()
+                        && q.background != Background::from(theme.colors.bg)
+                        && q.bounds.size.height > spx(px(10.))
+                })
+                .collect();
+            assert!(!flash_quads.is_empty(), "expected flash highlight quad");
+            for q in &flash_quads {
+                assert_eq!(q.bounds.left(), edit_quad.bounds.left(), "flash band must match editing column left");
+                assert_eq!(q.bounds.right(), edit_quad.bounds.right(), "flash band must match editing column right");
+            }
+
+            let drop_quad = quads
+                .iter()
+                .find(|q| q.background == Background::from(theme.colors.accent) && q.bounds.size.height == spx(px(2.)))
+                .expect("drag drop-indicator quad");
+            assert!(drop_quad.bounds.left() >= edit_quad.bounds.left());
+            assert!(drop_quad.bounds.right() <= edit_quad.bounds.right());
+            let _ = outline_row_background;
+
+            assert!(expected_left > sidebar_right && expected_right < win_right);
+            (expected_left, expected_right, edit_quad.bounds, sidebar_right_s, radius_sm_s)
+        });
+
+        // 2. Right-click `row_target` to open `BulletContextMenu`: target row highlight & `row_bounds` must match `edit_bounds` X span.
+        let target_row_bounds = np.read_with(vcx, |p, cx| p.row_bounds(row_target, cx).expect("target row bounds"));
+        assert_eq!(target_row_bounds.left(), edit_col_left, "row_bounds left must stay inside content column");
+        assert_eq!(target_row_bounds.right(), edit_col_right, "row_bounds right must stay inside content column");
+
+        np.update(vcx, |p, cx| {
+            p.anims.clear();
+            p.clear_active_drag_state(cx);
+            p.open_bullet_menu(row_target, point(target_row_bounds.left() + px(40.), target_row_bounds.center().y), cx);
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.overlays.update(cx, |ov, cx| ov.settle_motion(cx)));
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let theme = cx.theme();
+            let surface = OutlineRowSurface::from_theme(&theme);
+            assert_eq!(np.read(cx).menu_target, Some(row_target));
+            let menu = shell.read(cx).overlays.read(cx).active_context_menu().expect("context menu open");
+            assert_eq!(menu.read(cx).row_bounds, Some(target_row_bounds));
+
+            // Find the full-row highlight quads on the outline pane (wider than the 268px menu card).
+            let quads = window.painted_quads();
+            let target_quads: Vec<_> = quads
+                .iter()
+                .filter(|q| {
+                    (q.background == Background::from(surface.menu_target_bg) || q.border_color == surface.menu_target_bg)
+                        && q.bounds.left() >= sidebar_right_s
+                        && q.bounds.size.width > px(400.).scale(scale)
+                })
+                .collect();
+            assert!(!target_quads.is_empty(), "expected menu-target full-row highlight quad");
+            for target_quad in &target_quads {
+                assert_eq!(target_quad.bounds.left(), edit_quad_bounds.left());
+                assert_eq!(target_quad.bounds.right(), edit_quad_bounds.right());
+            }
+            let has_rounded_target = target_quads.iter().any(|q| {
+                q.corner_radii.top_left == radius_sm_s
+                    && q.corner_radii.top_right == radius_sm_s
+                    && q.corner_radii.bottom_left == radius_sm_s
+                    && q.corner_radii.bottom_right == radius_sm_s
+            });
+            assert!(has_rounded_target);
+        });
+
+        // Pressing Escape dismisses the menu, clears `menu_target`, and preserves the active editing row.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        shell.read_with(vcx, |s, cx| {
+            assert!(s.overlays.read(cx).is_empty());
+            assert_eq!(np.read(cx).menu_target, None);
+            assert_eq!(np.read(cx).editing_node(), Some(row_edit));
+        });
+
+        // 3. Multi-row selection while context menu is open also stays within the exact content column bounds.
+        np.update(vcx, |p, cx| {
+            p.set_block_only(Some(BlockSel { anchor: row_sel_a, head: row_sel_b }), cx);
+            p.open_bullet_menu(row_sel_a, point(target_row_bounds.left() + px(40.), target_row_bounds.top()), cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.overlays.update(cx, |ov, cx| ov.settle_motion(cx)));
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let surface = OutlineRowSurface::from_theme(&cx.theme());
+            assert_eq!(np.read(cx).menu_target, None, "multi-selection uses block selection highlight rather than single menu_target");
+            let quads = window.painted_quads();
+            let sel_quads: Vec<_> = quads
+                .iter()
+                .filter(|q| {
+                    (q.background == Background::from(surface.selected_bg) || q.border_color == surface.selected_bg)
+                        && q.bounds.left() >= sidebar_right_s
+                        && q.bounds.size.width > px(400.).scale(scale)
+                })
+                .collect();
+            let distinct_tops: std::collections::BTreeSet<i32> = sel_quads.iter().map(|q| (q.bounds.top().0).round() as i32).collect();
+            assert_eq!(distinct_tops.len(), 2, "both selected rows must paint selection bands while menu is open");
+            for q in sel_quads {
+                assert_eq!(q.bounds.left(), edit_quad_bounds.left());
+                assert_eq!(q.bounds.right(), edit_quad_bounds.right());
+            }
+        });
+    }
 }

@@ -316,6 +316,29 @@ impl AppShell {
 }
 
 impl AppShell {
+    pub(super) fn sync_menu_target(&self, cx: &mut App) {
+        let active_root = self.overlays.read(cx).active_context_menu().map(|m| m.read(cx).root);
+        let main_np = self.page_host.read(cx).node_page.clone();
+        let active_np = self.page_host.read(cx).active_node_page(cx);
+        let sync_one = |np: &Entity<crate::outline::node_page::NodePage>, want: Option<NodeId>, cx: &mut App| {
+            let target = want.filter(|&root| {
+                let p = np.read(cx);
+                p.menu_target == Some(root) || !p.block_ids().contains(&root)
+            });
+            if np.read(cx).menu_target != target {
+                np.update(cx, |p, cx| p.set_menu_target(target, cx));
+            }
+        };
+        if let Some(active) = active_np.as_ref() {
+            sync_one(active, active_root, cx);
+            if active.entity_id() != main_np.entity_id() {
+                sync_one(&main_np, None, cx);
+            }
+        } else {
+            sync_one(&main_np, None, cx);
+        }
+    }
+
     pub fn reveal_captured_node(&mut self, parent: NodeId, node: NodeId, cx: &mut Context<Self>) {
         self.page_host.update(cx, |ph, cx| {
             ph.focus_restore_and_open(parent, node, None, cx);
@@ -357,6 +380,7 @@ impl AppShell {
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_pending_window_ops(window, cx);
+        self.sync_menu_target(cx);
         self.sync_window_title_and_menus(window, cx);
 
         let base_theme = ThemeRegistry::global(cx).resolve(&self.config.read(cx).theme_options(window.appearance()));

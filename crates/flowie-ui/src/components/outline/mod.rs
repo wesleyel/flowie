@@ -239,11 +239,12 @@ pub fn outline_dot(theme: Theme, content: &ContentMetrics, style: OutlineDotStyl
 }
 
 /// Unified Paper light & dark row wash tokens.
-/// Selection is frameless (`row_selected`), editing uses a full-width light
-/// tint with no stroke, and hover sits softer beneath both.
+/// Selection and open context-menu targets are frameless (`row_selected`),
+/// editing uses a column-width light tint with no stroke, and hover sits softer beneath them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutlineRowSurface {
     pub selected_bg: Hsla,
+    pub menu_target_bg: Hsla,
     pub editing_bg: Hsla,
     pub hover_bg: Hsla,
     pub flash_bg: Hsla,
@@ -254,6 +255,7 @@ impl OutlineRowSurface {
     pub fn from_theme(theme: &Theme) -> Self {
         Self {
             selected_bg: theme.colors.row_selected,
+            menu_target_bg: theme.colors.row_selected,
             editing_bg: theme.colors.editing_bg,
             hover_bg: theme.colors.hover.opacity(0.45),
             flash_bg: theme.colors.accent.opacity(if theme.dark { 0.22 } else { 0.16 }),
@@ -262,9 +264,17 @@ impl OutlineRowSurface {
     }
 }
 
-pub fn outline_row_background(surface: OutlineRowSurface, selected: bool, editing: bool, flash_k: Option<f32>) -> Option<Hsla> {
+pub fn outline_row_background(
+    surface: OutlineRowSurface,
+    selected: bool,
+    menu_target: bool,
+    editing: bool,
+    flash_k: Option<f32>,
+) -> Option<Hsla> {
     let rest_bg = if selected {
         Some(surface.selected_bg)
+    } else if menu_target {
+        Some(surface.menu_target_bg)
     } else if editing {
         Some(surface.editing_bg)
     } else {
@@ -291,6 +301,7 @@ pub fn outline_row_background(surface: OutlineRowSurface, selected: bool, editin
 pub struct OutlineUnderlay {
     pub top: f32,
     pub selected: bool,
+    pub menu_target: bool,
     pub editing: bool,
     pub continuing_prev: bool,
     pub continuing_next: bool,
@@ -299,8 +310,8 @@ pub struct OutlineUnderlay {
     pub surface: OutlineRowSurface,
 }
 
-/// Full-width frameless underlay for selection, active editing, flash, and hover.
-/// Never draws a border, stroke, or focus ring around the row.
+/// Column-width frameless underlay for selection, context-menu target, active editing,
+/// flash, and hover. Never draws a border, stroke, or focus ring around the row.
 pub fn outline_row_underlay(u: OutlineUnderlay) -> Div {
     let mut el = div().absolute().top(px(u.top)).bottom_0().left_0().right_0();
     if u.selected {
@@ -311,7 +322,7 @@ pub fn outline_row_underlay(u: OutlineUnderlay) -> Div {
         corners.top_right = Some(top_r.into());
         corners.bottom_left = Some(bottom_r.into());
         corners.bottom_right = Some(bottom_r.into());
-    } else if u.editing || u.bg.is_some() || u.interactive {
+    } else if u.menu_target || u.editing || u.bg.is_some() || u.interactive {
         el = el.rounded(u.surface.corner_radius);
     }
     el.when_some(u.bg, |el, bg| el.bg(bg))
@@ -512,6 +523,7 @@ pub struct OutlineRowProps<'a> {
     pub section_gap: f32,
     pub grid: OutlineGrid,
     pub selected: bool,
+    pub menu_target: bool,
     pub continuing_prev: bool,
     pub continuing_next: bool,
     pub editing: bool,
@@ -541,11 +553,12 @@ pub fn outline_row_with_motion(props: OutlineRowProps<'_>, motion: Option<Motion
     let theme = props.theme;
     let left = props.grid.row_left(props.depth);
     let surface = OutlineRowSurface::from_theme(theme);
-    let bg = outline_row_background(surface, props.selected, props.editing, props.flash_k);
+    let bg = outline_row_background(surface, props.selected, props.menu_target, props.editing, props.flash_k);
     let continuing_top = props.selected && props.continuing_prev;
     let underlay = outline_row_underlay(OutlineUnderlay {
         top: if continuing_top { 0. } else { props.section_gap },
         selected: props.selected,
+        menu_target: props.menu_target,
         editing: props.editing,
         continuing_prev: props.continuing_prev,
         continuing_next: props.continuing_next,
@@ -903,11 +916,12 @@ mod tests {
             let selected_isolated = resolved(outline_row_underlay(OutlineUnderlay {
                 top: 3.,
                 selected: true,
+                menu_target: false,
                 editing: false,
                 continuing_prev: false,
                 continuing_next: false,
                 interactive: true,
-                bg: outline_row_background(surface, true, false, None),
+                bg: outline_row_background(surface, true, false, false, None),
                 surface,
             }));
             assert_frameless(&selected_isolated);
@@ -918,11 +932,12 @@ mod tests {
             let selected_middle = resolved(outline_row_underlay(OutlineUnderlay {
                 top: 0.,
                 selected: true,
+                menu_target: false,
                 editing: false,
                 continuing_prev: true,
                 continuing_next: true,
                 interactive: true,
-                bg: outline_row_background(surface, true, false, None),
+                bg: outline_row_background(surface, true, false, false, None),
                 surface,
             }));
             assert_frameless(&selected_middle);
@@ -930,19 +945,51 @@ mod tests {
             assert_eq!(selected_middle.corner_radii.top_left, px(0.).into());
             assert_eq!(selected_middle.corner_radii.bottom_right, px(0.).into());
 
-            let editing = resolved(outline_row_underlay(OutlineUnderlay {
+            let menu_target = resolved(outline_row_underlay(OutlineUnderlay {
                 top: 0.,
                 selected: false,
+                menu_target: true,
                 editing: true,
                 continuing_prev: false,
                 continuing_next: false,
                 interactive: true,
-                bg: outline_row_background(surface, false, true, None),
+                bg: outline_row_background(surface, false, true, true, None),
+                surface,
+            }));
+            assert_frameless(&menu_target);
+            assert_eq!(menu_target.background, Some(surface.menu_target_bg.into()));
+            assert_eq!(menu_target.corner_radii.top_left, theme.radius.sm.into());
+            assert_eq!(menu_target.corner_radii.bottom_right, theme.radius.sm.into());
+
+            let editing = resolved(outline_row_underlay(OutlineUnderlay {
+                top: 0.,
+                selected: false,
+                menu_target: false,
+                editing: true,
+                continuing_prev: false,
+                continuing_next: false,
+                interactive: true,
+                bg: outline_row_background(surface, false, false, true, None),
                 surface,
             }));
             assert_frameless(&editing);
             assert_eq!(editing.background, Some(surface.editing_bg.into()));
             assert_eq!(editing.corner_radii.top_left, theme.radius.sm.into());
+
+            let flashed = resolved(outline_row_underlay(OutlineUnderlay {
+                top: 0.,
+                selected: false,
+                menu_target: false,
+                editing: false,
+                continuing_prev: false,
+                continuing_next: false,
+                interactive: false,
+                bg: outline_row_background(surface, false, false, false, Some(1.0)),
+                surface,
+            }));
+            assert_frameless(&flashed);
+            assert_eq!(flashed.corner_radii.top_left, theme.radius.sm.into());
+            assert_eq!(flashed.corner_radii.bottom_right, theme.radius.sm.into());
         }
     }
 

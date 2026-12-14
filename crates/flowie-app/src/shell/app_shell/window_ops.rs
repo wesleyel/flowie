@@ -157,6 +157,7 @@ impl AppShell {
                 self.exec_window_op(op, window, cx);
             }
         }
+        self.sync_menu_target(cx);
         self.sync_cached_page_state(cx);
     }
 
@@ -393,7 +394,7 @@ impl AppShell {
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
         let id = node?;
         let np = self.page_host.read(cx).active_node_page(cx)?;
-        let bounds = np.read(cx).row_bounds(id)?;
+        let bounds = np.read(cx).row_bounds(id, cx)?;
         let win_h = window.viewport_size().height;
         if bounds.size.height > win_h * 0.6 {
             let line = gpui::px(flowie_ui::ui::theme::active_theme(cx).content.body.line_height.max(22.0));

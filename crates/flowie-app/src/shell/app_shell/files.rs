@@ -48,7 +48,8 @@ impl AppShell {
             let _ = ov.clear(None, cx);
         });
         self.page_host.update(cx, |ph, cx| {
-            ph.node_page.update(cx, |np, _| {
+            ph.node_page.update(cx, |np, cx| {
+                np.set_menu_target(None, cx);
                 np.popover.close();
                 np.inline = None;
                 np.popup_scroll = gpui::ScrollHandle::new();

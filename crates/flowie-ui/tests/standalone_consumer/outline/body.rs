@@ -585,6 +585,7 @@ impl Render for StandaloneOutlineConsumer {
                 section_gap,
                 grid,
                 selected: is_selected,
+                menu_target: false,
                 continuing_prev,
                 continuing_next,
                 editing: is_editing,
@@ -730,4 +731,164 @@ fn outline_body_consumer_renders_rows_handles_fold_check_and_editing(cx: &mut Te
         let edit_bounds = v.editing.as_ref().and_then(|e| e.painted_bounds).expect("editor painted in dark narrow");
         assert!(edit_bounds.size.width > px(0.) && edit_bounds.size.width <= px(360.) && edit_bounds.size.height > px(0.));
     });
+}
+
+#[gpui::test]
+fn outline_row_highlights_stay_inside_content_column_with_rounded_ends(cx: &mut TestAppContext) {
+    use flowie_ui::components::outline::{outline_row_background, OutlineRowSurface};
+    use flowie_ui::components::page_chrome::in_content_column;
+    use flowie_ui::ui::theme::{DEFAULT_CONTENT_GUTTER, DEFAULT_CONTENT_WIDTH};
+    use gpui::Background;
+
+    struct ColumnRowHighlightHost {
+        max_width: Option<f32>,
+    }
+
+    impl Render for ColumnRowHighlightHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.theme();
+            let pane_w = f32::from(window.viewport_size().width);
+            let col = theme.content_column(pane_w, self.max_width);
+            let grid = OutlineGrid::new(col.column, &theme.content);
+            let line_h = theme.content.body.line_height;
+            let mk_row = |ix: usize, selected: bool, menu_target: bool, editing: bool, flash_k: Option<f32>, drop: Option<(f32, bool)>| {
+                let marker = outline_marker(
+                    &theme,
+                    OutlineMarkerProps {
+                        id: ("col-marker", ix).into(),
+                        line_h,
+                        top_offset: 0.,
+                        align_end: false,
+                        side_mirror_color: None,
+                        unread: false,
+                        checkbox_label: None,
+                        checkbox_checked: false,
+                        glyph: outline_dot(theme, &theme.content, OutlineDotStyle::default()).into_any_element(),
+                    },
+                )
+                .into_any_element();
+                let content =
+                    outline_row_content(&theme, OutlineContentStyle { font_size: theme.content.body.size, line_h, ..Default::default() })
+                        .child(div().child(format!("Row {ix}")))
+                        .into_any_element();
+                in_content_column(
+                    self.max_width,
+                    col.gutter,
+                    outline_row(OutlineRowProps {
+                        id: ("col-row", ix).into(),
+                        depth: 0,
+                        top_pad: 3.,
+                        bottom_pad: 3.,
+                        section_gap: 0.,
+                        grid,
+                        selected,
+                        menu_target,
+                        continuing_prev: false,
+                        continuing_next: false,
+                        editing,
+                        interactive: true,
+                        flash_k,
+                        clip_progress: 1.0,
+                        est_height: line_h + 6.,
+                        disclosure_gap: None,
+                        branch_start: None,
+                        active_thread_level: None,
+                        drop_indicator: drop,
+                        chevron: None,
+                        marker,
+                        content,
+                        theme: &theme,
+                    })
+                    .into_any_element(),
+                )
+            };
+            let drop_left = grid.left(0);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(mk_row(0, false, false, true, None, None))
+                .child(mk_row(1, false, true, false, None, None))
+                .child(mk_row(2, true, false, false, None, None))
+                .child(mk_row(3, false, false, false, Some(1.0), Some((drop_left, true))))
+        }
+    }
+
+    let theme = init_default_theme(cx);
+    let surface = OutlineRowSurface::from_theme(&theme);
+    let flash_bg = outline_row_background(surface, false, false, false, Some(1.0)).expect("flash bg");
+
+    // 960px pane == DEFAULT_CONTENT_WIDTH (1200px window with 240px sidebar open): must still keep 28px side gutters.
+    let (_view, vcx) = mount_view(cx, win(960., 360.), |_, _| ColumnRowHighlightHost { max_width: Some(DEFAULT_CONTENT_WIDTH) });
+    for (pane_w, want_left, want_w) in [
+        (960., DEFAULT_CONTENT_GUTTER, 960. - 2. * DEFAULT_CONTENT_GUTTER),
+        (1280., (1280. - DEFAULT_CONTENT_WIDTH) * 0.5, DEFAULT_CONTENT_WIDTH),
+    ] {
+        resize_and_draw(vcx, win(pane_w, 360.));
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let spx = |p: gpui::Pixels| p.scale(scale);
+            let min_band_w = spx(px(200.));
+            let want_radius = spx(theme.radius.sm);
+            let quads = window.painted_quads();
+            // GPUI 0.3 `Style::paint` may split large rounded backgrounds into an inner masked quad
+            // plus a rounded quad, so check every wide quad matching each row surface color.
+            let wide_quads_for = |color: gpui::Hsla| -> Vec<&gpui::Quad> {
+                quads
+                    .iter()
+                    .filter(|q| (q.background == Background::from(color) || q.border_color == color) && q.bounds.size.width > min_band_w)
+                    .collect()
+            };
+
+            let editing_quads = wide_quads_for(surface.editing_bg);
+            assert!(!editing_quads.is_empty(), "expected editing band quad");
+            for q in &editing_quads {
+                assert_eq!(q.bounds.left(), spx(px(want_left)), "{q:?}");
+                assert_eq!(q.bounds.size.width, spx(px(want_w)), "{q:?}");
+            }
+            assert!(
+                editing_quads.iter().any(|q| q.corner_radii.top_left == want_radius && q.corner_radii.bottom_right == want_radius),
+                "expected rounded editing quad: {editing_quads:?}"
+            );
+            let col_left = editing_quads[0].bounds.left();
+            let col_right = editing_quads[0].bounds.right();
+
+            // Both `menu_target` (row 1) and `selected` (row 2) use `row_selected` and must match the editing band column bounds.
+            let target_and_sel = wide_quads_for(surface.menu_target_bg);
+            let distinct_tops: std::collections::BTreeSet<i32> = target_and_sel.iter().map(|q| (q.bounds.top().0).round() as i32).collect();
+            assert_eq!(distinct_tops.len(), 2, "expected menu_target and selected row bands: {target_and_sel:?}");
+            for top in &distinct_tops {
+                let row_quads: Vec<_> = target_and_sel.iter().copied().filter(|q| (q.bounds.top().0).round() as i32 == *top).collect();
+                for q in &row_quads {
+                    assert_eq!(q.bounds.left(), col_left);
+                    assert_eq!(q.bounds.right(), col_right);
+                }
+                assert!(
+                    row_quads.iter().any(|q| q.corner_radii.top_left == want_radius && q.corner_radii.bottom_right == want_radius),
+                    "expected rounded corners on row at y={top}: {row_quads:?}"
+                );
+            }
+
+            // Flash highlight quad (row 3) shares the exact same column bounds and rounded ends.
+            let flash_quads = wide_quads_for(flash_bg);
+            assert!(!flash_quads.is_empty(), "expected flash band quad");
+            for q in &flash_quads {
+                assert_eq!(q.bounds.left(), col_left);
+                assert_eq!(q.bounds.right(), col_right);
+            }
+            assert!(
+                flash_quads.iter().any(|q| q.corner_radii.top_left == want_radius && q.corner_radii.bottom_right == want_radius),
+                "expected rounded flash quad: {flash_quads:?}"
+            );
+
+            // Drag drop-indicator quad lies strictly inside the content column bounds.
+            let drop_quad = quads
+                .iter()
+                .find(|q| q.background == Background::from(theme.colors.accent) && q.bounds.size.height == spx(px(2.)))
+                .expect("drag drop-indicator quad");
+            assert!(drop_quad.bounds.left() >= col_left);
+            assert!(drop_quad.bounds.right() <= col_right);
+        });
+    }
 }

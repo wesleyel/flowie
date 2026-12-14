@@ -814,8 +814,10 @@ impl NodePage {
 
         let editing_text = self.edit.as_ref().is_some_and(|e| e.target == Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
-        let selected = !d.leaving && self.is_display_row_block_selected(ix, cx);
-        let editing_row = editing_text || editing_note;
+        let menu_target = !d.leaving && self.menu_target == Some(id);
+        let selected = !d.leaving && self.menu_target.is_none() && self.is_display_row_block_selected(ix, cx);
+        let editing_row = (editing_text || editing_note) && self.menu_target.is_none_or(|t| t == id);
+        let row_wash = selected || menu_target;
         let spacing = self.config.read(cx).config().line_spacing;
         let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
         let bottom_pad = 3.0 + spacing.extra_row_pad();
@@ -863,10 +865,10 @@ impl NodePage {
         } else if hide_empty_caption {
             (None, None)
         } else {
-            (Some(self.render_node_text_with_role(id, Target::Text(id), d.row.role, selected, window, cx)), None)
+            (Some(self.render_node_text_with_role(id, Target::Text(id), d.row.role, row_wash, window, cx)), None)
         };
         let note_el = (has_note || editing_note)
-            .then(|| self.render_node_text_with_role(id, Target::Note(id), SearchRole::None, selected, window, cx));
+            .then(|| self.render_node_text_with_role(id, Target::Note(id), SearchRole::None, row_wash, window, cx));
         let track = thread.filter(|t| !d.leaving && (t.start..=t.end).contains(&ix)).map(|t| t.level);
         let active = !self.reading_mode
             && !d.leaving
@@ -962,6 +964,7 @@ impl NodePage {
                 section_gap: section_gap(kind, &theme.content),
                 grid,
                 selected,
+                menu_target,
                 continuing_prev,
                 continuing_next,
                 editing: editing_row,

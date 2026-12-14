@@ -466,6 +466,7 @@ struct CompatWindowShared {
     pending_key_override: RefCell<Option<(String, bool)>>,
     pending_before_input: RefCell<Option<(String, (u32, u32))>>,
     last_known_mirror: RefCell<(String, (u32, u32))>,
+    notified_selection: Cell<Option<(u32, u32)>>,
     stashed_input_handler: RefCell<Option<PlatformInputHandler>>,
     pending_pre_paint_edits: RefCell<Vec<(usize, usize, String)>>,
 }
@@ -492,6 +493,29 @@ impl CompatWindowShared {
     fn restore_stashed_handler(&self) {
         if let Some(real) = self.stashed_input_handler.borrow_mut().take() {
             self.inner.borrow_mut().set_input_handler(real);
+        }
+    }
+
+    /// A system selection can move immediately before typing, while its asynchronous
+    /// selectionchange is still queued. Give GPUI's own importer a chance to apply the
+    /// move before it handles the edit. Only the importer knows the current mirror
+    /// window and can reject stale text; never treat DOM offsets as document offsets.
+    fn flush_pending_selection(&self) {
+        if self.is_composing.get() {
+            return;
+        }
+        let Some(ref textarea) = self.textarea else { return };
+        let Some(start) = textarea.selection_start().ok().flatten() else { return };
+        let live = (start, textarea.selection_end().ok().flatten().unwrap_or(start));
+        // A frame snapshot can observe a move before its notification. Conversely, GPUI
+        // may have moved the caret since the last notification without changing the text.
+        if self.notified_selection.get() == Some(live) && self.last_known_mirror.borrow().1 == live {
+            return;
+        }
+        if let Some(doc) = self.browser_window.as_ref().and_then(|w| w.document()) {
+            if let Ok(event) = web_sys::Event::new("selectionchange") {
+                let _ = doc.dispatch_event(&event);
+            }
         }
     }
 
@@ -649,6 +673,7 @@ impl CompatWebWindow {
             pending_key_override: RefCell::new(None),
             pending_before_input: RefCell::new(None),
             last_known_mirror: RefCell::new((String::new(), (0, 0))),
+            notified_selection: Cell::new(None),
             stashed_input_handler: RefCell::new(None),
             pending_pre_paint_edits: RefCell::new(Vec::new()),
         });
@@ -721,6 +746,7 @@ fn register_dom_compat_listeners(shared: &Rc<CompatWindowShared>) -> Vec<DomList
             if !s.is_mirror_target(&ev) {
                 return;
             }
+            s.flush_pending_selection();
             s.is_composing.set(true);
             s.saw_composition_update.set(false);
             s.pending_before_input.borrow_mut().take();
@@ -797,6 +823,9 @@ fn register_dom_compat_listeners(shared: &Rc<CompatWindowShared>) -> Vec<DomList
                 base.stop_immediate_propagation();
                 return;
             }
+            if event_name == "keydown" {
+                s.flush_pending_selection();
+            }
             if crate::platform::is_mac_like() && key_ev.alt_key() && !key_ev.ctrl_key() {
                 if let Some(physical) = option_base_key(&gpui_key, &key_ev.code()) {
                     *s.pending_key_override.borrow_mut() = Some((physical, key_ev.shift_key()));
@@ -828,6 +857,7 @@ fn register_dom_compat_listeners(shared: &Rc<CompatWindowShared>) -> Vec<DomList
                 s.pending_before_input.borrow_mut().take();
                 return;
             }
+            s.flush_pending_selection();
             if matches!(input_ev.input_type().as_str(), "insertLineBreak" | "insertParagraph") {
                 s.pending_before_input.borrow_mut().take();
                 return;
@@ -854,6 +884,9 @@ fn register_dom_compat_listeners(shared: &Rc<CompatWindowShared>) -> Vec<DomList
             }
             let Some(ref ta) = s.textarea else { return };
             let (old_value, pre_sel) = s.pending_before_input.borrow_mut().take().unwrap_or_else(|| s.last_known_mirror.borrow().clone());
+            // A refill can select exactly the same offsets again before the next
+            // selectionchange. A notification for the previous text cannot cover it.
+            s.notified_selection.set(None);
             let new_value = ta.value();
             if new_value == old_value {
                 s.snapshot_mirror_state();
@@ -911,6 +944,7 @@ fn register_dom_compat_listeners(shared: &Rc<CompatWindowShared>) -> Vec<DomList
             if !s.is_mirror_target(base) {
                 return;
             }
+            s.flush_pending_selection();
             if let Some(data) = clip_ev.clipboard_data() {
                 let items = data.items();
                 for idx in 0..items.length() {
@@ -952,6 +986,7 @@ fn register_dom_compat_listeners(shared: &Rc<CompatWindowShared>) -> Vec<DomList
         guards.push(DomListenerGuard::add(doc_target, "selectionchange", false, move |_| {
             if !s.is_composing.get() {
                 s.snapshot_mirror_state();
+                s.notified_selection.set(Some(s.last_known_mirror.borrow().1));
             }
         }));
     }
@@ -1035,6 +1070,9 @@ impl PlatformWindow for CompatWebWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+        // Equal offsets in another field or a repainted mirror are not evidence
+        // that this handler has already imported the selection.
+        self.shared.notified_selection.set(None);
         self.shared.saw_input_handler_in_frame.set(true);
         self.shared.stashed_input_handler.borrow_mut().take();
         self.shared.inner.borrow_mut().set_input_handler(input_handler);

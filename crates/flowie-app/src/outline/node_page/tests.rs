@@ -5842,6 +5842,50 @@ fn edits_of_hundreds_of_bullets_splice_the_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn redo_split_keeps_the_new_row_in_the_same_mirror_occurrence(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (child, mirror) = h.session.update(cx, |s, cx| {
+        let child = s.ws.tree.create_at(h.a, 0, "abcDEF");
+        s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 3).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (child, mirror)
+    });
+    cx.run_until_parked();
+    let start = flowie_core::tree::virtual_id(mirror, child);
+    h.edit(cx, Target::Text(start), 3..3);
+    h.command(cx, "edit.newline");
+    cx.run_until_parked();
+
+    let tail = h.session.read_with(cx, |s, _| s.ws.tree.children(h.a)[1]);
+    let end = flowie_core::tree::virtual_id(mirror, tail);
+    let check_split = |cx: &mut TestAppContext, step: &str| {
+        h.page.read_with(cx, |p, cx| {
+            let tree = &h.session.read(cx).ws.tree;
+            assert_eq!(tree.children(h.a), &[child, tail]);
+            assert_eq!(tree.content(start).text, "abc");
+            assert_eq!(tree.content(end).text, "DEF");
+            assert!(p.model.row_index(tail).is_some());
+            assert!(p.model.row_index(end).is_some());
+            assert_eq!(p.caret(), Some(flowie_core::Caret::text(end, 0)), "{step} lost the second mirror occurrence");
+        });
+    };
+    check_split(cx, "split");
+    h.command(cx, "edit.undo");
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, cx| {
+        let tree = &h.session.read(cx).ws.tree;
+        assert_eq!(tree.children(h.a), &[child]);
+        assert_eq!(tree.content(start).text, "abcDEF");
+        assert_eq!(p.caret(), Some(flowie_core::Caret::text(start, 3)));
+        assert!(p.model.row_index(end).is_none());
+    });
+    h.command(cx, "edit.redo");
+    cx.run_until_parked();
+    check_split(cx, "redo");
+}
+
+#[gpui::test]
 fn enter_inside_mirror_keeps_caret_on_the_mirrored_row(cx: &mut TestAppContext) {
     use gpui::{px, size};
 

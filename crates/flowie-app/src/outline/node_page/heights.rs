@@ -2141,6 +2141,26 @@ mod tests {
         let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
         cx.simulate_resize(size(px(1280.), px(800.)));
         cx.run_until_parked();
+        // At depth 23 only 344px remain. Both the source path and the
+        // reference count need a second line, but can share that line.
+        // Mount the rows before and after, never during the offscreen edits.
+        let drawn = |cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |p, cx| {
+                let ix = p.list_item(a).unwrap();
+                p.list.scroll_to(ListOffset { item_ix: ix - 1, offset_in_item: px(0.) });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            page.read_with(cx, |p, cx| {
+                assert_eq!(p.heights.column, 960.);
+                assert_eq!(row_text_width(p.heights.column, 23, BlockKind::Bullet, &cx.theme().content), 344.);
+                [a, mirror, projected].map(|id| {
+                    assert!(p.row_on_screen(id));
+                    f32::from(p.list.bounds_for_item(p.list_item(id).unwrap()).unwrap().size.height)
+                })
+            })
+        };
+        assert_eq!(drawn(cx), [30., 52., 30.]);
         page.update(cx, |p, cx| {
             p.list.scroll_to_end();
             cx.notify();
@@ -2156,7 +2176,11 @@ mod tests {
                     let ix = p.list_item(id).unwrap();
                     assert_eq!(p.model.display[ix - HEAD].row.depth, 23);
                     assert!(p.heights.refined[ix - HEAD]);
-                    assert_eq!(p.heights.map.borrow().sums.get(ix), if linked { 52. } else { 30. });
+                    let marks = p.row_marks(id, cx);
+                    assert_eq!(marks.mirror_source, (id == mirror).then_some(a));
+                    assert_eq!(marks.references, usize::from(linked));
+                    let expected = if linked || id == mirror { 52. } else { 30. };
+                    assert_eq!(p.heights.map.borrow().sums.get(ix), expected, "offscreen {id} linked={linked}");
                     assert_eq!(p.heights.rows[&id].key, p.row_key(id, 23, cx).unwrap().0);
                 }
             });
@@ -2172,5 +2196,6 @@ mod tests {
             cx.run_until_parked();
             verify(cx, linked);
         }
+        assert_eq!(drawn(cx), [52., 52., 52.]);
     }
 }

@@ -15,6 +15,7 @@ use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::services::updater::UpdateService;
 use flowie_ui::i18n::{self, t};
+use flowie_ui::ui::anim::{apply_enter_motion, EnterAnim, MotionAxis};
 
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 const CHANGELOG_ZH: &str = include_str!("../../../../CHANGELOG.zh-CN.md");
@@ -178,6 +179,7 @@ pub struct WhatsNewPage {
     pub session: Entity<DocumentSession>,
     pub node_page: Entity<NodePage>,
     pub(crate) sidebar_chrome: PageSidebarChrome,
+    pub(crate) body_motion: EnterAnim,
     locale: &'static str,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -218,6 +220,7 @@ impl WhatsNewPage {
             session,
             node_page,
             sidebar_chrome: PageSidebarChrome::default(),
+            body_motion: EnterAnim::settled(),
             locale,
             _subscriptions: vec![sub_page, sub_session, sub_config],
         }
@@ -327,8 +330,9 @@ impl Page for WhatsNewPage {
 }
 
 impl Render for WhatsNewPage {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().pt_2().child(self.node_page.clone())
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = div().size_full().pt_2().child(self.node_page.clone());
+        apply_enter_motion(body, self.body_motion.sample(window, cx), MotionAxis::None)
     }
 }
 

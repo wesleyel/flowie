@@ -29,7 +29,7 @@ use flowie_ui::components::page_chrome::{render_sidebar_top_bar_with_nav_opacity
 use flowie_ui::components::sidebar::{wrap_sidebar_rail_motion, DockIntent, DrawerIntent, SidebarDrawer};
 use flowie_ui::config::sidebar_drawer_width;
 use flowie_ui::platform::prefers_reduced_motion;
-use flowie_ui::ui::anim::{self, ReversibleTween};
+use flowie_ui::ui::anim::{self, EnterAnim, ReversibleTween};
 use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, Theme, ThemeRegistry};
 
 /// Resolve a `NodeId` target inside `tree`, falling back to its nearest live ancestor or `ROOT`
@@ -646,6 +646,12 @@ impl PageHost {
         }
         self.aux_sub = None;
 
+        // No preceding layout means this is the startup page (including What's New).
+        // Start after constructing each destination. Its own view samples the fade,
+        // not the host with its header, banners, sidebar and input handlers.
+        let entering = self.sidebar_last_narrow.is_some() && restore_state.is_none();
+        let page_motion = |cx: &App| EnterAnim::start_with(anim::PAGE, !entering || prefers_reduced_motion(cx));
+
         match route {
             PageRoute::Node(id) => {
                 self.sidebar.reveal_ancestors(&self.session.read(cx).ws.tree, id);
@@ -672,7 +678,11 @@ impl PageHost {
             PageRoute::Trash => {
                 self.sidebar.cancel_resize();
                 self.clear_sidebar_inset_overrides(cx);
-                let trash = cx.new(|cx| TrashPage::new(self.session.clone(), self.config.clone(), cx));
+                let trash = cx.new(|cx| {
+                    let mut page = TrashPage::new(self.session.clone(), self.config.clone(), cx);
+                    page.body_motion = page_motion(cx);
+                    page
+                });
                 self.aux_sub = Some(cx.subscribe(&trash, |this, _, ev: &PageEvent, cx| this.handle_page_event(ev, cx)));
                 self.active = Box::new(trash);
                 self.finish_activation(restore_state, window, cx);
@@ -687,6 +697,7 @@ impl PageHost {
                     if let Some(u) = updater {
                         page.set_updater(u, cx);
                     }
+                    page.body_motion = page_motion(cx);
                     page
                 });
                 self.aux_sub = Some(cx.subscribe(&wn, |this, _, ev: &PageEvent, cx| this.handle_page_event(ev, cx)));
@@ -709,6 +720,7 @@ impl PageHost {
                     if let Some(u) = self.updater.clone() {
                         page.set_updater(u, cx);
                     }
+                    page.body_motion = page_motion(cx);
                     page
                 });
                 self.aux_sub = Some(cx.subscribe(&settings, |this, _, ev: &PageEvent, cx| this.handle_page_event(ev, cx)));
@@ -733,10 +745,13 @@ impl PageHost {
         }
     }
 
-    /// Snap sidebar, drawer and form motion for deterministic headless screenshots.
+    /// Snap sidebar, drawer and page body motion for deterministic headless screenshots.
     pub fn settle_motion(&mut self, cx: &mut Context<Self>) {
         if let Some(settings) = self.active_settings() {
             settings.update(cx, |s, _| s.settle_motion());
+        }
+        if let Some(trash) = self.active_trash() {
+            trash.update(cx, |t, _| t.body_motion.finish());
         }
         let mode = self.sidebar_mode(cx);
         let narrow = self.sidebar_last_narrow == Some(true);
@@ -752,7 +767,10 @@ impl PageHost {
             np.sidebar_visual_width = None;
         });
         if let Some(wn) = self.active_whats_new() {
-            let wn_np = wn.read(cx).node_page.clone();
+            let wn_np = wn.update(cx, |w, _| {
+                w.body_motion.finish();
+                w.node_page.clone()
+            });
             wn_np.update(cx, |np, _| {
                 np.sidebar_motion_width = None;
                 np.sidebar_visual_width = None;
@@ -1800,6 +1818,64 @@ mod tests {
             let h = host.read(cx);
             assert_eq!(h.active_route(cx), PageRoute::Settings(SettingsTabId::Appearance));
             assert!(!h.is_settings_sidebar_open(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn auxiliary_motion_only_enters_new_pages_and_never_delays_focus(cx: &mut gpui::TestAppContext) {
+        use crate::config::AppConfig;
+        use flowie_doc::Workspace;
+        use flowie_ui::platform;
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, config.clone(), rx, cx));
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            let mut h = PageHost::new(session, config, files, ROOT, HashMap::new(), false, None, cx);
+            h.navigate(PageRoute::WhatsNew, Some(window), cx);
+            assert!(h.active_whats_new().unwrap().read(cx).body_motion.sample_at(0.0, false).is_settled());
+            h
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        host.update_in(vcx, |h, window, cx| {
+            // Inspect the requested transition before the next paint, independent of wall time.
+            let reduced = prefers_reduced_motion(cx);
+            let first = anim::PAGE.enter_frame(0.0, reduced);
+            h.navigate(PageRoute::Trash, Some(window), cx);
+            let trash = h.active_trash().unwrap();
+            assert_eq!(trash.read(cx).body_motion.sample_at(0.0, false), first);
+            let focus = window.focused(cx).expect("Trash takes focus on activation");
+            h.settle_motion(cx);
+            h.navigate(PageRoute::Trash, Some(window), cx);
+            assert!(trash.read(cx).body_motion.sample_at(0.0, false).is_settled());
+            assert!(focus.is_focused(window));
+
+            h.navigate(PageRoute::WhatsNew, None, cx);
+            h.flush_pending_restore(window, cx);
+            let notes = h.active_whats_new().unwrap();
+            assert_eq!(notes.read(cx).body_motion.sample_at(0.0, false), first);
+            h.settle_motion(cx);
+            assert!(notes.read(cx).body_motion.sample_at(0.0, false).is_settled());
+
+            h.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx);
+            let settings = h.active_settings().unwrap();
+            assert_eq!(settings.read(cx).body_motion.sample_at(0.0, false), first);
+            h.navigate(PageRoute::Settings(SettingsTabId::Editor), Some(window), cx);
+            assert_eq!(settings.read(cx).body_motion.sample_at(0.0, false), anim::TAB.enter_frame(0.0, reduced));
+            assert!(h.go_back(Some(window), cx));
+            assert!(h.active_whats_new().unwrap().read(cx).body_motion.sample_at(0.0, false).is_settled());
+            assert!(h.go_forward(Some(window), cx));
+            assert_eq!(h.active_route(cx), PageRoute::Settings(SettingsTabId::Editor));
+            assert!(h.active_settings().unwrap().read(cx).body_motion.sample_at(0.0, false).is_settled());
+
+            cx.set_reduce_motion(true);
+            h.navigate(PageRoute::Trash, Some(window), cx);
+            assert!(h.active_trash().unwrap().read(cx).body_motion.sample_at(0.0, false).is_settled());
         });
     }
 

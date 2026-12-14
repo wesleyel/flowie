@@ -14,6 +14,7 @@ use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::session::{ago, DocumentSession, SessionEvent};
 use flowie_ui::components::trash::{TrashCopy, TrashIntent, TrashList, TrashRowView};
 use flowie_ui::i18n::t;
+use flowie_ui::ui::anim::{apply_enter_motion, EnterAnim, MotionAxis};
 use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
@@ -28,6 +29,7 @@ pub struct TrashPage {
     session: Entity<DocumentSession>,
     config: Entity<ConfigStore>,
     pub(crate) sidebar_chrome: PageSidebarChrome,
+    pub(crate) body_motion: EnterAnim,
     entries: Vec<TrashEntry>,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -93,6 +95,7 @@ impl TrashPage {
             session,
             config,
             sidebar_chrome: PageSidebarChrome::default(),
+            body_motion: EnterAnim::settled(),
             entries: Vec::new(),
             scroll: ScrollHandle::new(),
             focus,
@@ -256,7 +259,7 @@ impl Render for TrashPage {
         };
         let avail_w = (win_w - inset).max(160.0);
 
-        TrashList {
+        let body = TrashList {
             rows: &rows,
             copy: TrashCopy {
                 retention: t!("trash.retention").into(),
@@ -285,7 +288,8 @@ impl Render for TrashPage {
                     }
                 }
             }),
-        )
+        );
+        apply_enter_motion(body, self.body_motion.sample(window, cx), MotionAxis::None)
     }
 }
 

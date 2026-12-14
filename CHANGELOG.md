@@ -37,6 +37,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Changed
 
 - **UI**
+  - **Gentler page changes**: Only the new content fades in when you open Trash, What's New or Settings. Back and Forward restore your place immediately. With Reduce Motion on, all three pages appear instantly.
   - **Shared outline sidebar across Trash and What's New**: opening Trash or What's New now keeps your outline sidebar right where it was—preserving its open or collapsed state, width, expanded folders, and scroll position—so you can toggle or resize it, use the narrow-window drawer, or click Home, a starred page, or any outline page to jump straight back.
   - **Smooth Paper motion**: Opening and closing the sidebar glides smoothly without shifting or rewrapping outline text, narrow windows slide the sidebar drawer with a fading backdrop, and menus, popovers, the command palette, dialogs, folds, checkboxes, page zooms, and scrolling settle gently while staying immediately responsive to typing and clicks and snapping instantly when Reduce Motion is enabled.
   - **Comfortable page margins at every width**: Narrow, Medium, and Full reading widths now keep generous horizontal margins on both sides—never sitting flush against the sidebar or window edge—even on narrow windows or zoomed pages, with rounded editing and selection bands tucked inside the margins while the scrollbar stays at the window edge.

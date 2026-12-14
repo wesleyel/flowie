@@ -323,12 +323,14 @@ pub const MONO_FONT: &str = match OS {
     Os::Web => "Liberation Mono",
 };
 
-/// Default serif / Song heading font used for page titles and outline headings.
+/// Default heading family for page titles and outline headings (serif / Song on desktop).
 pub const HEADING_FONT: &str = match OS {
     Os::Mac => "Georgia",
     Os::Windows => "Georgia",
     Os::Linux => "serif",
-    Os::Web => "Georgia",
+    // GPUI Web cannot enumerate installed faces. Use the family whose bold
+    // face ships in the startup font set, rather than failing over from Georgia.
+    Os::Web => "IBM Plex Sans",
 };
 
 /// CJK Song / serif fallback chain paired with [`HEADING_FONT`].

@@ -182,6 +182,69 @@ test.describe("Paper link editor", () => {
   });
 });
 
+for (const [os, platform, macLike] of [
+  ["macOS", "Macintosh; Intel Mac OS X 10_15_7", true],
+  ["Windows", "Windows NT 10.0; Win64; x64", false],
+  ["Linux", "X11; Linux x86_64", false],
+] as const) {
+  test.describe("Web history / " + os, () => {
+    test.use({
+      userAgent: `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36`,
+      locale: "en-US",
+    });
+
+    test("leaves browser shortcuts alone without losing page commands or word movement", async ({ page }) => {
+      await page.goto("/");
+      await page.waitForFunction(() => window.__flowieInspect && JSON.parse(window.__flowieInspect()).rows.length > 1);
+      const home = await inspect(page);
+      expect(home.macLike).toBe(macLike);
+      const quick = home.rows.find((row) => row.text === "Quick start")!;
+      const mod = macLike ? "Meta" : "Control";
+      const zoom = async () => (await inspect(page)).zoomId;
+
+      // A synthetic DOM event cannot switch Chrome tabs. It can tell us if
+      // the actual WASM consumes a key, with app history available to use.
+      const checkBrowserKey = async (key: string, current: string) => {
+        await expect.poll(() => mirror(page)).not.toBeNull();
+        const canceled = await page.evaluate(({ key, macLike }) => {
+          const target = document.activeElement;
+          if (!(target instanceof HTMLTextAreaElement)) throw new Error("GPUI input mirror not focused");
+          const init = { key, code: key, altKey: true, metaKey: macLike, bubbles: true, cancelable: true };
+          const down = new KeyboardEvent("keydown", init);
+          target.dispatchEvent(down);
+          target.dispatchEvent(new KeyboardEvent("keyup", init));
+          return down.defaultPrevented;
+        }, { key, macLike });
+        expect(canceled).toBe(false);
+        expect(await zoom()).toBe(current);
+      };
+
+      await page.goto("/#" + quick.id);
+      await expect.poll(zoom).toBe(quick.id);
+      const quickRows = (await inspect(page)).rows;
+      await checkBrowserKey("ArrowLeft", quick.id);
+      await page.keyboard.press(mod + "+a");
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press((macLike ? "Alt" : "Control") + "+Shift+ArrowRight");
+      await expect.poll(() => page.evaluate(() => {
+        const el = document.activeElement;
+        return el instanceof HTMLTextAreaElement ? el.value.slice(el.selectionStart, el.selectionEnd).trim() : null;
+      })).toBe("Click");
+
+      await choose(page, mod, "Shift+k", false, "Page back", home.zoomId);
+      await checkBrowserKey("ArrowRight", home.zoomId);
+      await choose(page, mod, "Shift+k", false, "Page forward", quick.id);
+      expect((await inspect(page)).rows).toEqual(quickRows);
+
+      // Browser history follows the URL anchors, not the command palette.
+      await page.goBack();
+      await expect.poll(zoom).toBe(home.zoomId);
+      await page.goForward();
+      await expect.poll(zoom).toBe(quick.id);
+    });
+  });
+}
+
 test.describe("Paper inline query", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, locale: "en-US", colorScheme: "light" });
 

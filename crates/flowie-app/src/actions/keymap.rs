@@ -825,6 +825,35 @@ mod tests {
     }
 
     #[test]
+    fn web_history_keeps_browser_keys_free_and_app_navigation_customizable() {
+        let mut cfg = AppConfig::default();
+        let bindings = [
+            (ActionId::PageBack, "mouse-back", "cmd-alt-left", "alt-left", "ctrl-shift-f8"),
+            (ActionId::PageForward, "mouse-forward", "cmd-alt-right", "alt-right", "ctrl-shift-f9"),
+        ];
+        let defaults = effective_entries(Os::Web, &cfg);
+        let catalog = crate::commands::catalog::build_command_catalog(Os::Web, &cfg, |_| CommandState::default());
+        for (action, mouse, mac, other, custom) in bindings {
+            let sid = action.shortcut_id().unwrap();
+            assert_eq!(keys_on(Os::Mac, sid, &cfg), [mouse, mac]);
+            for os in [Os::Windows, Os::Linux] {
+                assert_eq!(keys_on(os, sid, &cfg), [mouse, other]);
+            }
+            assert_eq!(keys_on(Os::Web, sid, &cfg), [mouse]);
+            assert_eq!(shortcut_text_on(Os::Web, sid, &cfg), None);
+            let item = catalog.iter().find(|it| it.target == action.target()).unwrap();
+            assert_eq!(item.shortcut_keys, None);
+            let active = defaults.iter().filter(|e| e.target == action.target()).map(|e| e.chord.as_str()).collect::<Vec<_>>();
+            assert_eq!(active, [mouse]);
+
+            cfg.set_shortcut_override(sid, vec![custom.into()]);
+            assert_eq!(primary_key_for_action_on(Os::Web, action, &cfg).as_deref(), Some(custom));
+            assert!(effective_entries(Os::Web, &cfg).iter().any(|e| e.target == action.target() && e.chord.as_str() == custom));
+            cfg.clear_shortcut_override(sid);
+        }
+    }
+
+    #[test]
     fn web_defaults_parse_without_conflicts_and_menus_omit_quit() {
         let config = AppConfig::default();
         assert!(conflicts_on(Os::Web, &config).is_empty());

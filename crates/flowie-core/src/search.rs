@@ -650,6 +650,11 @@ impl Query {
         if prev.terms.is_empty() || self.terms.is_empty() {
             return false;
         }
+        // Time can change membership without a tree edit: changed: loses rows,
+        // while -changed: gains rows that the previous results never contained.
+        if prev.terms.iter().any(|(_, term)| matches!(term, Term::Changed(_))) {
+            return false;
+        }
         let prev_hide = hide_completed && !prev.wants_completed();
         let new_hide = hide_completed && !self.wants_completed();
         if prev_hide != new_hide {

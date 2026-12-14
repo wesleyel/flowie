@@ -1,20 +1,19 @@
 # UI Framework: Themes, Type and Controls
 
-Flowie's interface is built from a small design system in `flowie-ui`. Everything that decides how the app looks (colors, fonts, sizes, corner radii, control heights, shadows) comes from one value, `Theme`, which components read with `cx.theme()`. The user's choices in **Settings → Appearance** and the theme files in the registry produce that value; nothing else does.
+Paper keeps the outline on one continuous page. Give titles weight and space, let guides carry the hierarchy, and keep the sidebar and source labels quieter than the text. Reserve elevation for controls that float over the page.
 
-The design borrows the layering of [gpuikit](https://github.com/iamnbutler/gpuikit) (tokens below components, a theme as data) and keeps Flowie's own rules: a `Copy` theme read by value, no global mutable style, and every component a stateless `RenderOnce` unless it owns input.
+The design borrows the layering of [gpuikit](https://github.com/iamnbutler/gpuikit): tokens below components, a theme as data. Components read a `Copy` value with `cx.theme()`. Prefer `RenderOnce` for presentation; the app owns the document, settings, commands and navigation.
 
 ## Layers
 
-| Layer | Module (`crates/flowie-ui/src/`) | Holds |
+| Layer | Source | Responsibility |
 |---|---|---|
-| Tokens | `ui/theme/color.rs`, `typography.rs`, `metrics.rs` | Named colors and how each is derived; font roles and size scales; radii, control sizes, elevations |
-| Themes | `ui/theme/registry.rs`, `themes/*.json` | Built-in and user themes as data; resolving user choices into a `Theme` |
-| Theme | `ui/theme/mod.rs` | The resolved `Theme` and the `ActiveTheme` accessor |
-| Components | `components/` | Buttons, fields, lists, steppers, theme cards… built only from tokens |
-| Config | `config/mod.rs` | The settings that feed the registry (`light_theme`, `dark_theme`, `accent`, `fonts`, `themes`) |
+| Tokens | [Colors](../../crates/flowie-ui/src/ui/theme/color.rs), [typography](../../crates/flowie-ui/src/ui/theme/typography.rs), [metrics](../../crates/flowie-ui/src/ui/theme/metrics.rs) | Derive colors, type scales, radii, control sizes and shadows. |
+| Theme | [Registry](../../crates/flowie-ui/src/ui/theme/registry.rs), [Theme](../../crates/flowie-ui/src/ui/theme/mod.rs) | Resolve user choices against theme files; expose the result through `ActiveTheme`. |
+| Config | [UI values](../../crates/flowie-ui/src/config/mod.rs), [AppConfig](../../crates/flowie-app/src/config.rs) | The UI defines types such as `FontConfig` and `ContentWidth`. The app persists them and chooses the active theme. |
+| Components | [flowie-ui](../../crates/flowie-ui/src/components/mod.rs) | Render the supplied data and report intent. Reuse existing tokens before adding a new one. |
 
-A component never names a hex color, a font family or a pixel height that the theme already defines. If it needs a new kind of value, add a token.
+**Follow a click across the boundary.** The [app menu adapter](../../crates/flowie-app/src/shell/menu_bar.rs) projects the open menu into rows and keeps the action targets. The [menu bar](../../crates/flowie-ui/src/components/menu/bar.rs) returns `MenuIntent::Pick(token)`. Resolve that token against the snapshot that produced the click, even if the menu has since closed. Do not give components a database handle or a document session. The [UI](../../crates/flowie-ui/tests/layering_constraints.rs) and [app](../../crates/flowie-app/tests/layering.rs) tests enforce the [dependency rules](workspace.md).
 
 ## Colors
 
@@ -40,31 +39,54 @@ There are four font roles:
 |---|---|---|
 | `ui` | Menus, sidebar, settings, dialogs | The platform UI font |
 | `content` | Outline body bullets and notes | The platform UI font |
-| `heading` | Page titles and outline headings (H1–H3) | Georgia + CJK Song serif fallback |
+| `heading` | Page titles and outline headings (H1–H3) | Georgia (macOS/Windows), serif (Linux), IBM Plex Sans (Web) |
 | `mono` | Code blocks and inline code | The platform monospace font |
 
-A family is picked in this order: the user's setting, then the theme's suggestion (`fonts` in its file), then the platform default. Family names are interned to `&'static str`, so `Theme` stays `Copy`.
+For `ui`, `content` and `mono`, a user setting overrides the theme, which overrides the [platform default](../../crates/flowie-ui/src/platform/mod.rs). The heading family is a theme option (`fonts.heading`), not a fourth font picker. Desktop headings request platform-specific CJK fallbacks such as Songti SC, SimSun or Noto Serif CJK SC. Family names are interned to keep `Theme` copyable.
+
+On Web, use the [bundled fonts](../../web/src/fonts.ts). Plex bold is available at startup; italics and Liberation Mono arrive later. The [font picker](../../crates/flowie-app/src/settings/appearance.rs) refreshes its list and preserves the highlighted family by name rather than index. The list reflects registered fonts, not every font installed on the device.
 
 Sizes come from two bases, and everything else is a ratio of one of them:
 
 - **Interface size** (`fonts.ui_size`, 11–18 px, default 13): `theme.font_size` (`xs`, `caption`, `sub`, `body`, `heading`, `title`, `display`), control heights, icon glyphs and `ui_scale`. The root also sets the rem size to `16px × ui_scale`, so rem-based spacing follows.
-- **Outline size** (`fonts.content_size`, 12–24 px, default 15): `theme.content` holds size, line height and top padding for body text, notes, H1–H3, code and the page title. Row height prediction (`pages/node_page/heights.rs`) measures with the same metrics and families, so scrolling stays exact at any size.
+- **Outline size** (`fonts.content_size`, 12–24 px, default 15): `theme.content` holds size, line height and top padding for body text, notes, H1–H3, code and the page title. [Height prediction](../../crates/flowie-app/src/outline/node_page/heights.rs) must measure the same family, line spacing and usable width as the painted row.
 
-Indentation (`INDENT`) and page padding (`PAD_X`) stay fixed so the outline's structure doesn't shift when text grows. The marker column, bullet and checkbox sizes follow the outline type scale; painting, measured text width and image sizing all reserve the same marker width.
+At the default outline size, body text is 15/24 px and notes are 13/20 px (size/line height). H1, H2 and H3 use 22/32, 18.5/28 and 16.5/26 px, with 8, 6 and 4 px above the line. The page title is 26/34 px. Use [`OutlineGrid`](../../crates/flowie-ui/src/components/outline/mod.rs) for guides, text and drag targets: the side padding is 20 px, the marker scales with type, and the 24 px indent can tighten to 18 px before visible depth is capped.
 
 ## Metrics
 
-- **Radii**: `sm`, `md`, `lg`, `xl` (4/6/10/12 by default), set per theme. `Radii::inner(r)` gives the radius of something nested one step inside.
+- **Radii**: `sm`, `md`, `lg`, `xl` are 5/7/10/13 px in [Flowie Light](../../crates/flowie-ui/themes/flowie-light.json) and [Flowie Dark](../../crates/flowie-ui/themes/flowie-dark.json); the base defaults are 4/6/10/12. `Radii::inner(r)` gives the radius of something nested one step inside.
 - **Controls**: `ControlSize::{Small, Medium, Large}` is 20/24/28 px at the default interface size and scales with it. `Button` and `IconButton` take `.control_size(…)`.
-- **Elevation**: `Flat`, `Raised`, `Overlay`, read through `theme.shadow(e)`. `Surface::{Card, Overlay, Code}` with `.surface(&theme, kind)` applies background, border, radius and shadow together.
+- **Elevation**: [`Surface`](../../crates/flowie-ui/src/ui/styled.rs) keeps cards bordered and code blocks flat. A compact flyout (`Surface::Overlay`), [`Popover` and `Sheet`](../../crates/flowie-ui/src/components/surface.rs) share a 1 px edge. Their radii step from `md` to `lg` to `xl`; shadows deepen with each level and use different opacity in dark mode. Keep these paint choices independent of hit targets.
 - **Content width & side gutter**: `theme.content_width` holds the default reading-column width (`DEFAULT_CONTENT_WIDTH`, 960 px), used by `ContentWidth::Medium`. `theme.content_gutter` holds the minimum desktop side gutter (`DEFAULT_CONTENT_GUTTER`, 28 px at 13 px UI, scaled with `ui_scale`), easing down to `COMPACT_CONTENT_GUTTER` (12 px) in narrow windows via `theme.content_column(available_w, max_width)` so Narrow, Medium, and Full columns never sit flush against the sidebar or window edge.
-- **Focus**: `theme.focus_ring()` is the one focus outline.
+- **Focus**: a [text field](../../crates/flowie-ui/src/components/text_field.rs) can use an accent edge. An outline row never gets a focus box. In both appearances, `outline_row_underlay` spans the reading column, including the indent. Selection and context-menu targets use `row_selected`; editing uses the softer `editing_bg`, hover the faintest wash.
+
+## Reading and editing
+
+- **Navigation.** [PageHost](../../crates/flowie-app/src/shell/page_host.rs) shares the [top bar](../../crates/flowie-ui/src/components/page_chrome.rs) and rail space. Settings supplies its own sections; the outline, Trash and What's New use the [outline sidebar](../../crates/flowie-app/src/shell/outline_sidebar.rs). Its expansion state is local: opening a branch in the rail must not fold the document or create undo history.
+- **Source labels.** [Inline queries](../../crates/flowie-app/src/outline/node_page/rows.rs) group only adjacent results with the same parent ID on one page. The [margin](../../crates/flowie-ui/src/components/outline/rows.rs) shows the label once, then a short vertical line. Hover still reveals the source. A new page or a different parent restores the label, even if the names match.
+- **Selection.** Keep [rich text rendered during editing](../../crates/flowie-app/src/outline/node_page/editor_view.rs). The [format toolbar](../../crates/flowie-ui/src/components/outline/selection_toolbar.rs) sits above the selection, flips below or hides rather than covering it. [Dismissal](../../crates/flowie-app/src/outline/node_page/selection_toolbar.rs) preserves editor focus and selection. Never apply a stale click to an IME composition.
+- **Math.** Preview the formula in place. Edit its LaTeX in the [bottom bar](../../crates/flowie-ui/src/components/outline/math_bar.rs), which grows, wraps and then scrolls internally. [NodePage](../../crates/flowie-app/src/outline/node_page/math_bar.rs) checks the source and original field before writing. Enter commits a changed formula as one undo step and puts the caret after it; Escape cancels. A stale draft stays available to copy rather than overwriting a newer edit.
+- **Keyboard.** In [reading menus](../../crates/flowie-ui/src/components/menu/reading.rs), arrows follow rows and columns; Tab and Shift-Tab cycle through actions. In the [palette](../../crates/flowie-app/src/overlays/palette.rs), Page Up/Down follow the [visible result count](../../crates/flowie-ui/src/components/palette.rs), including after resizing or changing type size.
+
+## Motion
+
+Read [motion tokens](../../crates/flowie-ui/src/ui/anim.rs) rather than hard-coding delays. Check [`prefers_reduced_motion`](../../crates/flowie-ui/src/platform/mod.rs) and snap to the end state when requested. Focus and keyboard handling must work on the first frame. Stop requesting frames when the transition settles.
+
+| Interaction | Timing and constraint |
+|---|---|
+| [Sidebar](../../crates/flowie-app/src/shell/page_host.rs) | `RAIL_MOTION`: open 220 ms, narrow drawer 235 ms, close 175 ms. Reverse from the current position; avoid rewrapping the outline on each frame. |
+| [Palette](../../crates/flowie-app/src/overlays/palette/sheet.rs) | Sample `PRESET` once for the sheet and scrim. The sheet rises 8 px and fades in over 240 ms, ease-in-out. |
+| [Settings](../../crates/flowie-app/src/settings/mod.rs) | `TAB`: fade the new form from 82% to full opacity over 175 ms, without moving it. Skip the fade on search input, compact previews, cancellation and state restoration. |
+| [Outline navigation](../../crates/flowie-app/src/outline/node_page/navigation.rs) | `ZOOM` 240 ms, `SEARCH` 200 ms. For smooth discrete scroll, `SCROLL_MOTION` uses 115/185/265 ms for wheel/page/jump with cubic ease-out. |
+
+For regressions, separate the duration of a transition from the cost of drawing a frame. See the [CJK scroll comparison](performance.md#cjk-scroll-comparison).
 
 ## Theme files
 
 Built-in themes live in `crates/flowie-ui/themes/` and are compiled in. Light (6): Flowie Light, Celadon Eye-Care, Nordic Daylight, Gruvbox Light, Rosé Pine Dawn and High Contrast Light; dark (6): Flowie Dark, Candlelight Eye-Care, Everforest Dark, Catppuccin Mocha, Tokyo Night and High Contrast Dark. Flowie Light and Flowie Dark use the warm Paper palette (warm rice-paper / deep olive-ink surfaces with pine-green accents and warm terracotta dates), Celadon Eye-Care, Candlelight Eye-Care and Everforest Dark provide low-glare eye-care options (`"eye_care": true`), and the high-contrast pair keeps text at WCAG AAA contrast (a test checks it). The palettes' licenses are in `themes/LICENSE-themes` and ship with the App Store notices. A setting that names a theme no longer built in falls back to Flowie Light or Flowie Dark.
 
-A user adds themes to the `themes` array in `settings.json`. **Settings → Appearance → Custom themes → New Theme…** does it for them: it copies the current theme with every field written out (appearance, every color token, every radius and every font; `ThemeRegistry::template`), switches to the copy and opens the file. A shorter entry that changes only a few values looks like this:
+A user adds themes to the `themes` array in `settings.json`. On hosts that can reveal local files, **Settings → Appearance → Custom themes → New Theme…** does it for them: it copies the current theme with every field written out (appearance, every color token, every radius and every font; `ThemeRegistry::template`), switches to the copy and opens the file. A shorter entry that changes only a few values looks like this:
 
 ```json
 {
@@ -105,11 +127,11 @@ Problems (an unknown token, a bad color, a missing `extends` target) skip that e
 
 ## Settings pages
 
-The Settings page (`crates/flowie-app/src/settings/`) is built from the components in `components/settings.rs`:
+[SettingsPage](../../crates/flowie-app/src/settings/mod.rs) projects values into [tab props](../../crates/flowie-ui/src/components/settings/tabs.rs), renders the [settings components](../../crates/flowie-ui/src/components/settings.rs) and handles their intents. For example, [About](../../crates/flowie-app/src/settings/about.rs) supplies version and update state; `AboutTabProps` paints them without accessing the updater.
 
-- The sidebar is a search field, then `NavSection` category labels (Options, Integrations), each over its `NavItem`s. The search filters the tabs: a tab matches when its name, or any message under its key prefix (`settings.<tab>.`) in the UI language or English, contains every word of the query. Shortcuts also match by command name and key. While the search field has focus, the arrow keys preview matching sections and Enter returns focus to the page. Narrow windows replace the sidebar with a full-width section picker, so the active form and navigation never fight for width. The picker uses neutral chrome; the accent stays with values and focus.
-- A tab is a column of `SettingsGroup` cards (`SettingsPage::tab_body`). A group has an optional title, a description above the card and a footer below it, and draws a divider between its rows.
-- A `SettingRow` has a title and description on the left and its control on the right; `.stacked()` puts a wide control (a theme gallery, a code block, a text field) under the text (rows also stack automatically on small screens), and `SettingRow::untitled()` holds a preview or status block. On/off settings use a `Switch`, and a choice from a list uses a `Select` (`components/select.rs`): a button naming the current choice that opens a floating list, with color swatches, per-row fonts or a search field when needed. `SettingsPage::select` wires one to the page's `open_select` state.
+- **Navigation.** Group tabs under Options, Integrations and App. Search matches every word against a tab's name or messages under its key prefix in the UI language or English; Shortcuts also matches command names and keys. Up/Down move through results while search keeps focus. Enter returns focus to the form. In a narrow drawer, Escape cancels the preview and restores the previous tab.
+- **Grouping.** Use `settings_tab_body` for a centered column (760 px maximum at the default UI scale), 20 px between groups and 12 px vertical padding on each `SettingRow`. A `SettingsGroup` separates rows with dividers rather than enclosing each setting in a card.
+- **Controls.** Use `.stacked()` for wide controls and `SettingRow::untitled()` for a preview or status block. Use `Switch` for toggles and [`Select`](../../crates/flowie-ui/src/components/select.rs) for lists. `SettingsPage` tracks the open picker in its `open_select` field.
 
 To add a setting, add a row to the right group; to add a tab, add it to `nav_sections` with its icon and key prefix, so search covers its text.
 
@@ -119,11 +141,6 @@ To add a setting, add a row to the right group; to add a tab, add it to `nav_sec
 - **A component**: read sizes from `theme.control` and `theme.font_size`, colors from `theme.colors`, radii from `theme.radius`. Expose `Styled` and, if it has a height, `.control_size(…)`.
 - **A built-in theme**: add a JSON file under `crates/flowie-ui/themes/` and list it in `BUILTIN` in `registry.rs`. The registry tests resolve every built-in theme.
 
-## Not yet migrated
+## Checking fixed sizes
 
-A few places still use literal pixel sizes and don't follow the interface size yet, though they read colors and radii from the theme:
-
-- the outline's breadcrumb and footer (`pages/node_page/header.rs`, `footer.rs`, `rows.rs`);
-- image captions and the image preview (`pages/node_page/images.rs`, `overlays/image_preview.rs`);
-- the About page, the prompt dialog and keyboard shortcut glyphs (`flowie-settings/src/about.rs`, `components/prompt.rs`, `components/controls.rs`);
-- toast offsets (`components/toast.rs`).
+Some [breadcrumb separators](../../crates/flowie-ui/src/components/outline/header.rs), [footer labels](../../crates/flowie-ui/src/components/outline/footer.rs) and [keycaps](../../crates/flowie-ui/src/components/controls.rs) still use literal dimensions. Check both ends of the type scales before changing them. Keep paint, wrapping and hit testing in step; compare the same outline and selection in both Paper themes.

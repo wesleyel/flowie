@@ -42,6 +42,16 @@ All downloaded corpora and raw run outputs live under `target/bench-data/` (git-
   - Post-bulk-expand drag-move hit-testing (`update_drop` + `clear_drop_outside_rows` while `DisplayPos` is unindexed and off-screen heights are mid-refinement), drop-indicator frame render, and `perform_drop` reordering.
   - Virtualized ~19k-row `OutlineSidebar` open, warm render, and typing coexistence.
 
+#### CJK scroll comparison
+
+For an isolated UI regression check, run the [CJK sampler](../../scripts/bench/cjk_scroll.py) against a prebuilt `flowie-debug` binary. Use the same machine, build profile and font set for both revisions. From each matching checkout, set `FLOWIE_DEBUG_BIN` to that binary and `OUT_DIR` to a distinct output directory:
+
+```bash
+scripts/build-pool -j10 --min 10 --cpu-only -- python3 scripts/bench/cjk_scroll.py --bin "${FLOWIE_DEBUG_BIN:?}" --out-dir "${OUT_DIR:?}"
+```
+
+The [headless fixture](../../crates/flowie-debug/src/scroll_bench.rs) compares plain Chinese text, one tag per row and one formula per row, each with the sidebar open and closed. The sampler interleaves four runs per case by default (36 warm-up + 150 measured frames each). Check the geometry and binary hash in `summary.json`, then compare p50 and p95 **within each case**. Frame time is scroll-event dispatch plus draw, in milliseconds. It excludes presentation to a display; it does not measure FPS, browser latency or the feel of a physical trackpad. These local samples are separate from the release snapshots.
+
 ### 3. End-to-end 100 MiB Wikipedia harness (`scripts/bench/wikipedia.py`)
 
 - **Entrypoint**: `python3 scripts/bench/fetch.py wikipedia && python3 scripts/bench/wikipedia.py target/bench-data/public-wiki/wiki-zh.md target/bench-data/public-wiki/wiki-en.md` (requires [`hyperfine`](https://github.com/sharkdp/hyperfine); builds `target/bench-data/public-wiki/wiki-{zh,en}.md` from a pinned HuggingFace Wikimedia Parquet shard via `fetch.py`, using `duckdb` directly or auto-bootstrapping through `uv`).

@@ -5,6 +5,7 @@ pub mod capsule;
 pub mod clipboard;
 pub mod display_pos;
 pub mod heights;
+mod math_context;
 pub mod page_model;
 pub mod page_refresh;
 pub mod reconcile;

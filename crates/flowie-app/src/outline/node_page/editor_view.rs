@@ -139,11 +139,12 @@ impl NodePage {
                     Some(Piece::Text { text, runs, pills, .. }) => (text, runs, pills),
                     _ => (String::new(), Vec::new(), Vec::new()),
                 };
-                self.editor_element(text, runs, pills, map, raw.len(), theme.colors.caret, theme.colors.selection, cx)
+                self.editor_element(revision, text, runs, pills, map, raw.len(), theme.colors.caret, theme.colors.selection, cx)
             } else {
                 let line_h_px = window.pixel_snap(px(line_h));
                 let focused = self.focus.is_focused(window);
                 self.segmented_editor_element(
+                    revision,
                     pieces,
                     map,
                     raw.len(),
@@ -661,6 +662,7 @@ impl NodePage {
     #[allow(clippy::too_many_arguments)]
     pub fn editor_element(
         &self,
+        revision: u64,
         text: String,
         runs: Vec<TextRun>,
         pills: Vec<PillSpan>,
@@ -715,16 +717,29 @@ impl NodePage {
                 reveal_caret,
             },
             move |layout, bounds, caret_center_y, window, cx| {
-                let reveal = entity.update(cx, |this, _| {
+                let (reveal, refresh_toolbar) = entity.update(cx, |this, _| {
                     let reveal = std::mem::take(&mut this.reveal_input_caret);
+                    let mut refresh_toolbar = false;
                     if let Some(e) = this.edit.as_mut() {
+                        let changed = e.layout_rev != Some(revision) || e.bounds != Some(bounds);
                         e.layout = Some(EditLayout::Plain { layout, bounds });
                         e.layout_map = Some(layout_map);
                         e.layout_raw_len = raw_len;
+                        e.layout_rev = Some(revision);
                         e.bounds = Some(bounds);
+                        refresh_toolbar = changed
+                            && !e.sel.is_empty()
+                            && !e.selecting_with_mouse
+                            && !this.selection_toolbar.is_dismissed(e.target, &e.sel);
                     }
-                    reveal
+                    (reveal, refresh_toolbar)
                 });
+                if refresh_toolbar {
+                    let target = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        target.update(cx, |_, cx| cx.notify());
+                    });
+                }
                 if reveal && typewriter {
                     if let Some(cy) = caret_center_y {
                         let target = entity.clone();
@@ -742,6 +757,7 @@ impl NodePage {
     #[allow(clippy::too_many_arguments)]
     fn segmented_editor_element(
         &self,
+        revision: u64,
         pieces: Vec<Piece>,
         map: EditMap,
         raw_len: usize,
@@ -791,16 +807,29 @@ impl NodePage {
             autoscroll,
             move |seg, bounds, window, cx| {
                 let caret_center_y = seg.position_for_raw(caret_raw, &map_for_paint).map(|(pt, lh)| pt.y + lh * 0.5);
-                let reveal = entity.update(cx, |this, _| {
+                let (reveal, refresh_toolbar) = entity.update(cx, |this, _| {
                     let reveal = std::mem::take(&mut this.reveal_input_caret);
+                    let mut refresh_toolbar = false;
                     if let Some(e) = this.edit.as_mut() {
+                        let changed = e.layout_rev != Some(revision) || e.bounds != Some(bounds);
                         e.layout = Some(EditLayout::Segmented(seg));
                         e.layout_map = Some(layout_map);
                         e.layout_raw_len = raw_len;
+                        e.layout_rev = Some(revision);
                         e.bounds = Some(bounds);
+                        refresh_toolbar = changed
+                            && !e.sel.is_empty()
+                            && !e.selecting_with_mouse
+                            && !this.selection_toolbar.is_dismissed(e.target, &e.sel);
                     }
-                    reveal
+                    (reveal, refresh_toolbar)
                 });
+                if refresh_toolbar {
+                    let target = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        target.update(cx, |_, cx| cx.notify());
+                    });
+                }
                 if reveal && typewriter {
                     if let Some(cy) = caret_center_y {
                         let target = entity.clone();

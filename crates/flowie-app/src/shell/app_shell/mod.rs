@@ -410,6 +410,8 @@ impl Render for AppShell {
         });
 
         let overlay_el = self.overlays.update(cx, |ov, cx| ov.render_top(window, cx));
+        let shell_overlay_active = overlay_el.is_some() || self.menu_bar.open.is_some();
+        cx.set_global(crate::page::ShellOverlayActive(shell_overlay_active));
         let key_ctx = self.build_key_context(cx);
 
         let plat = platform::host(cx);

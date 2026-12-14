@@ -19,6 +19,7 @@ pub mod navigation;
 pub mod popover;
 pub mod rows;
 pub mod selection;
+pub mod selection_toolbar;
 pub mod structure;
 #[cfg(test)]
 mod tests;
@@ -124,6 +125,7 @@ pub struct Edit {
     pub layout: Option<flowie_ui::text::editor::EditLayout>,
     pub layout_map: Option<flowie_ui::text::rich::EditMap>,
     pub layout_raw_len: usize,
+    pub layout_rev: Option<u64>,
     pub bounds: Option<Bounds<Pixels>>,
     pub cached_map: Option<(u64, u64, Range<usize>, bool, flowie_ui::text::rich::EditMap)>,
     pub selecting_with_mouse: bool,
@@ -143,6 +145,7 @@ impl Edit {
             layout: None,
             layout_map: None,
             layout_raw_len: 0,
+            layout_rev: None,
             bounds: None,
             cached_map: None,
             selecting_with_mouse: false,
@@ -235,6 +238,7 @@ pub struct NodePage {
     pub capsule_panel: Option<capsule::CapsulePanel>,
     pub math_bar: Option<math_bar::MathBar>,
     pub math_menu: Option<math_bar::MathContextMenu>,
+    pub selection_toolbar: selection_toolbar::SelectionToolbarState,
     pub expanded_backlinks: HashSet<NodeId>,
     /// How many backlinks, and how many mirrors, the footer lists; "Show more" adds
     /// [`footer::FOOTER_PAGE`].
@@ -376,6 +380,7 @@ impl NodePage {
                 this.capsule_panel = None;
                 this.math_bar = None;
                 this.math_menu = None;
+                this.selection_toolbar.reset();
                 this.expanded_backlinks.clear();
                 this.footer_shown = footer::FooterPages::default();
                 this.expanded_backlink_texts.clear();
@@ -474,6 +479,7 @@ impl NodePage {
             capsule_panel: None,
             math_bar: None,
             math_menu: None,
+            selection_toolbar: selection_toolbar::SelectionToolbarState::default(),
             expanded_backlinks: HashSet::new(),
             footer_shown: footer::FooterPages::default(),
             search_keep: None,
@@ -1688,7 +1694,7 @@ impl Render for NodePage {
                 .id("outline-scroll")
                 .size_full()
                 .on_scroll(cx.listener(|this, _, _, cx| {
-                    if this.popover.close() {
+                    if this.popover.close() | this.dismiss_selection_toolbar_on_scroll() {
                         cx.notify();
                     }
                 }))
@@ -1732,6 +1738,7 @@ impl Render for NodePage {
                                 }
                             }
                             this.popover.close();
+                            this.dismiss_selection_toolbar_on_scroll();
                             if cx.has_active_drag() {
                                 if let Some((last_pos, dragged)) = this.drag_state.as_mut().map(|s| {
                                     s.last_key = None;
@@ -1759,6 +1766,7 @@ impl Render for NodePage {
         let capsule_panel_el = self.render_capsule_panel(window, cx);
         let math_bar_el = self.render_math_bar(window, cx);
         let math_menu_el = self.render_math_context_menu(window, cx);
+        let selection_toolbar_el = self.render_selection_toolbar(window, cx);
 
         let root = div()
             .id("node-page")
@@ -1818,6 +1826,7 @@ impl Render for NodePage {
             .children(inline_el)
             .children(popover_el)
             .children(capsule_panel_el)
+            .children(selection_toolbar_el)
             .children(math_bar_el)
             .children(math_menu_el);
 

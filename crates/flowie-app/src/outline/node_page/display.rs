@@ -459,6 +459,7 @@ impl NodePage {
             || self.wheel.running()
             || self.follow_edit > 0
             || self.follow_row.is_some()
+            || self.selection_toolbar.is_animating()
     }
 
     /// Snap all active node-page animations (row tweens, zoom, search, wheel,
@@ -480,6 +481,7 @@ impl NodePage {
         if let Some(menu) = self.math_menu.as_mut() {
             menu.entrance.finish();
         }
+        self.selection_toolbar.settle_motion();
         self.inline_cache.borrow_mut().entrance.finish();
         if !self.model.leaving_indices.is_empty() {
             self.refresh(false, cx);

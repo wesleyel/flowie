@@ -12,6 +12,7 @@ pub mod inline;
 pub mod math_bar;
 pub mod popover;
 pub mod rows;
+pub mod selection_toolbar;
 
 pub use footer::MarkLayout;
 pub use rows::{

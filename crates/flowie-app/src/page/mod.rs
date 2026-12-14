@@ -140,6 +140,12 @@ pub struct FormatMenuAllowsFormatting(pub bool);
 
 impl Global for FormatMenuAllowsFormatting {}
 
+/// Live flag maintained by `AppShell` indicating whether a shell-level modal, palette, context
+/// menu, right-click format menu, or custom menu bar dropdown is currently open.
+pub struct ShellOverlayActive(pub bool);
+
+impl Global for ShellOverlayActive {}
+
 #[derive(Clone, Debug, Default)]
 pub struct PageKeyContext {
     pub names: Vec<&'static str>,

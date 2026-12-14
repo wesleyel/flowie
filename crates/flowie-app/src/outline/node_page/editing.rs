@@ -74,6 +74,9 @@ impl NodePage {
     pub(super) fn finish_edit_pointer_selection(&mut self, alt_down: bool, window: &mut Window, cx: &mut Context<Self>) {
         let was_drag = if let Some(e) = self.edit.as_mut() {
             let drag = e.selecting_with_mouse && e.mouse_dragged;
+            if e.selecting_with_mouse && !e.sel.is_empty() {
+                cx.notify();
+            }
             e.selecting_with_mouse = false;
             e.mouse_dragged = false;
             e.mouse_anchor = None;
@@ -1101,6 +1104,9 @@ impl NodePage {
         if self.inline.is_some() {
             self.close_inline();
             cx.notify();
+            return;
+        }
+        if self.dismiss_selection_toolbar(window, cx) {
             return;
         }
         if self.search_field.read(cx).is_focused(window) {

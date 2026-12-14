@@ -904,6 +904,10 @@ mod tests {
 
     use super::*;
 
+    // 150 visible characters: 147 prose glyphs, nine punctuation marks
+    // attached to their preceding Han glyph, one space and one tag or formula.
+    const RICH_CHILDREN: usize = 147 - 9 + 1 + 1;
+
     #[test]
     fn cjk_scroll_fixture_keeps_equal_visible_chars_and_parses_tag_and_math() {
         let theme = Theme::light();
@@ -921,12 +925,9 @@ mod tests {
         assert_eq!((tagged.parsed_tag_count, tagged.parsed_math_count), (rows, 0));
         assert_eq!((math.parsed_tag_count, math.parsed_math_count), (0, rows));
 
-        // Plain CJK takes the single-block `PilledText` path (`1` rich token element per row),
-        // whereas adding 1 `#归档` tag or 1 `$a+b$` formula triggers per-CJK-character tokenization
-        // (`147` CJK tokens + `1` space token + `1` tag pill / inline math element = `149` children).
         assert_eq!(plain.rich_tokens_per_row, 1);
-        assert_eq!(tagged.rich_tokens_per_row, 149);
-        assert_eq!(math.rich_tokens_per_row, 149);
+        assert_eq!(tagged.rich_tokens_per_row, RICH_CHILDREN);
+        assert_eq!(math.rich_tokens_per_row, RICH_CHILDREN);
 
         for r in 0..rows {
             let p_raw = build_cjk_row_text(CjkContentKind::Plain, r, chars_per_row);
@@ -937,6 +938,8 @@ mod tests {
             let t_info = inspect_displayed_row(&t_raw, &theme).unwrap();
             let m_info = inspect_displayed_row(&m_raw, &theme).unwrap();
 
+            assert_eq!(t_raw.matches(['，', '。']).count(), 9);
+            assert_eq!(m_raw.matches(['，', '。']).count(), 9);
             assert_eq!(p_info.visible_non_ws_chars, chars_per_row);
             assert_eq!(t_info.visible_non_ws_chars, chars_per_row);
             assert_eq!(m_info.visible_non_ws_chars, chars_per_row);
@@ -1029,18 +1032,18 @@ mod tests {
                     assert_eq!((sc.parsed_tag_count, sc.parsed_math_count, sc.rich_tokens_per_row), (0, 0, 1));
                 }
                 "cjk_single_tag" => {
-                    assert_eq!((sc.parsed_tag_count, sc.parsed_math_count, sc.rich_tokens_per_row), (48, 0, 149));
+                    assert_eq!((sc.parsed_tag_count, sc.parsed_math_count, sc.rich_tokens_per_row), (48, 0, RICH_CHILDREN));
                     // `quad_count` only reflects painted background/border quads (e.g. +1 pill quad per
-                    // visible tagged row), never the ~149*visible_rows per-character token hitboxes.
+                    // visible tagged row), not the per-row count of wrapping units.
                     assert!(
                         scene.quad_count < sc.mounted_visible_rows * sc.rich_tokens_per_row,
-                        "painted_quads ({}) must not be confused with per-character token hitboxes ({})",
+                        "painted_quads ({}) must not be confused with wrapping units ({})",
                         scene.quad_count,
                         sc.mounted_visible_rows * sc.rich_tokens_per_row
                     );
                 }
                 "cjk_single_math" => {
-                    assert_eq!((sc.parsed_tag_count, sc.parsed_math_count, sc.rich_tokens_per_row), (0, 48, 149));
+                    assert_eq!((sc.parsed_tag_count, sc.parsed_math_count, sc.rich_tokens_per_row), (0, 48, RICH_CHILDREN));
                 }
                 other => panic!("unexpected content_kind `{other}`"),
             }

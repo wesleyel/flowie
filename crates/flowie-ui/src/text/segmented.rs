@@ -836,7 +836,7 @@ impl SegmentedLayout {
                             raw_range.end.min(raw_len)
                         }
                     }
-                    LineSeg::Text { x, left_pad, shaped, disp_range, raw_map, .. } => {
+                    LineSeg::Text { x, left_pad, shaped, disp_range, raw_map, pills, .. } => {
                         let sx = (rel_x - (*x + *left_pad)).max(px(0.));
                         let local =
                             if caret_snap { closest_caret_index(shaped, sx) } else { shaped.index_for_x(sx).unwrap_or(shaped.len()) };
@@ -846,7 +846,10 @@ impl SegmentedLayout {
                         } else {
                             let mut raw = rich::display_to_raw(raw_map, local).min(raw_len);
                             raw = map.snap(raw, local > 0);
-                            if local == shaped.len() {
+                            // A joined punctuation pair used to be two segments. At a
+                            // hidden style seam (e.g. **丁**。), keep the old right affinity.
+                            let joined = raw_map.len() > 1 && pills.is_empty() && rich::chinese_punctuation_seam(&shaped.text, local);
+                            if local == shaped.len() || joined {
                                 raw = map.skip_hidden_right(raw);
                             }
                             raw.min(raw_len)
@@ -1415,6 +1418,47 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[gpui::test]
+    fn cjk_punctuation_wraps_with_the_previous_glyph_and_keeps_raw_hits(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        let theme = crate::ui::theme::Theme::light();
+        let font = gpui::font("Inter");
+        let style = rich::Style {
+            theme: &theme,
+            font: font.clone(),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        for raw in ["**甲**乙丙丁。戊 $x$ #归档", "甲乙丙**丁**。戊 $x$ #归档", "甲乙丙《**丁**》。戊 $x$ #归档"]
+        {
+            let dot = raw.find('。').unwrap();
+            let prev = raw.find('丁').unwrap();
+            cx.update(|window, _| {
+                let edit = rich::build_edit(raw, &(dot..dot), &style);
+                for (pieces, map) in [rich::build_display(raw, &style), (edit.pieces, edit.map)] {
+                    let pre = build_pre_items(&pieces, &map, &font, px(15.), px(24.), window);
+                    let layout =
+                        |width| SegmentedLayout::build(&pre, &map, raw.len(), &font, px(15.), px(24.), MathAlign::Center, width, window);
+                    // Force the old break immediately before the stop, independent of font metrics.
+                    let width = layout(None).position_for_raw(dot, &map).unwrap().0.x + px(0.25);
+                    let wrapped = layout(Some(width));
+                    wrapped.bounds.set(Bounds::new(point(px(0.), px(0.)), wrapped.size()));
+                    assert_eq!(wrapped.line_index_for_raw(prev), 1);
+                    assert_eq!(wrapped.line_index_for_raw(dot), 1);
+                    for offset in [prev, dot] {
+                        let (p, h) = wrapped.position_for_raw(offset, &map).unwrap();
+                        let hit = point(p.x + px(0.5), p.y + h * 0.5);
+                        assert_eq!(wrapped.index_for_point(hit, true, &map, raw.len()), offset, "{raw}");
+                        assert_eq!(wrapped.display_index_at_point(hit), Some(map.to_display(offset)));
+                    }
+                }
+            });
+        }
     }
 
     #[gpui::test]

@@ -1207,12 +1207,47 @@ pub fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
 /// when interleaving text beside inline math; longer pills still split to allow soft wrapping.
 const ATOMIC_PILL_MAX_BYTES: usize = 64;
 
+/// A break suppressed for Chinese punctuation is still a caret boundary.
+/// A multi-glyph prefix may consist of nested opening marks.
+pub(super) fn chinese_punctuation_seam(text: &str, at: usize) -> bool {
+    let Some((left, right)) = text.split_at_checked(at) else { return false };
+    let (Some(a), Some(b)) = (left.chars().next_back(), right.chars().next()) else {
+        return false;
+    };
+    let han = |c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}');
+    if han(a) && han(b) {
+        return false;
+    }
+    let opens = |c: char| "（《〈【「『〔［｛“‘".contains(c);
+    let closes = |c: char| "。，、？！；：）》〉】」』〕］｝”’".contains(c);
+    (closes(b) && (han(a) || closes(a))) || (opens(a) && (han(b) || opens(b)) && left.chars().all(opens))
+}
+
+/// The flex renderer and segmented editor must agree on soft breaks. Only
+/// join short Chinese punctuation groups *inside* a text slice: never absorb
+/// pill padding, a formula, a Latin word or an explicit line break.
+fn wrap_tokens(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = tokens(text);
+    ranges.dedup_by(|right, left| {
+        // Keep an escape hatch for repeated punctuation in very narrow rows.
+        if left.len() + right.len() > 16 || text[right.clone()].chars().nth(1).is_some() {
+            return false;
+        }
+        let keep = chinese_punctuation_seam(&text[left.start..right.end], left.len());
+        if keep {
+            left.end = right.end;
+        }
+        keep
+    });
+    ranges
+}
+
 /// Tokenize `text` like `tokens`, keeping `PillSpan` ranges up to 64 bytes unbroken so spaces or
 /// CJK characters inside links, tags, mentions, or inline code never split into overlapping quads,
 /// while always isolating outer pill boundaries so padding never merges with neighboring text.
 pub fn tokens_preserving_pills(text: &str, pills: &[PillSpan]) -> Vec<Range<usize>> {
     if pills.is_empty() {
-        return tokens(text);
+        return wrap_tokens(text);
     }
     let mut atomic: Vec<Range<usize>> = Vec::new();
     let mut cuts: Vec<usize> = Vec::new();
@@ -1263,13 +1298,13 @@ pub fn tokens_preserving_pills(text: &str, pills: &[PillSpan]) -> Vec<Range<usiz
         let mut cur = from;
         for &cut in &cuts {
             if cut > cur && cut < to {
-                for r in tokens(&text[cur..cut]) {
+                for r in wrap_tokens(&text[cur..cut]) {
                     out.push((cur + r.start)..(cur + r.end));
                 }
                 cur = cut;
             }
         }
-        for r in tokens(&text[cur..to]) {
+        for r in wrap_tokens(&text[cur..to]) {
             out.push((cur + r.start)..(cur + r.end));
         }
     };
@@ -1787,6 +1822,26 @@ mod tests {
             let done = ink(text, runs, "2000-01-01");
             assert!(done.underline.is_none() && done.strikethrough.is_some());
             assert!(pills.iter().any(|p| p.disp_range == (late..late + 10) && p.icon == Some((PillIcon::Calendar, theme.colors.date))));
+        }
+    }
+
+    #[test]
+    fn cjk_punctuation_keeps_its_neighbor_without_absorbing_pills_or_hard_breaks() {
+        fn chunks<'a>(s: &'a str, pills: &[PillSpan]) -> Vec<&'a str> {
+            tokens_preserving_pills(s, pills).into_iter().map(|r| &s[r]).collect()
+        }
+        assert_eq!(chunks("后边标点！甲，乙。《丙丁》？", &[]), ["后", "边", "标", "点！", "甲，", "乙。", "《丙", "丁》？"]);
+        assert_eq!(chunks("甲\n。乙（丙）丁", &[]), ["甲", "\n", "。", "乙", "（丙）", "丁"]);
+        assert_eq!(chunks("《「甲」》乙“丙”丁", &[]), ["《「甲」》", "乙", "“丙”", "丁"]);
+        let repeated = "啊".to_owned() + &"！".repeat(256);
+        let groups = chunks(&repeated, &[]);
+        assert!(groups.iter().all(|g| g.len() <= 16));
+        assert_eq!(groups.concat(), repeated);
+        let text = "《标签》尾。";
+        let pill = PillSpan::new("《".len().."《标签".len(), gpui::black());
+        assert_eq!(chunks(text, &[pill]), ["《", "标签", "》", "尾。"]);
+        for s in ["API v2.4.7 (draft)!", "中文正常换行", "🐦🇨🇳 emoji", "한글 かな", "甲 ！乙", "甲\n。"] {
+            assert_eq!(tokens_preserving_pills(s, &[]), tokens(s), "{s}");
         }
     }
 

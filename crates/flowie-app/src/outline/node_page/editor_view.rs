@@ -1,6 +1,8 @@
 //! Node text/note editor rendering, IME `EntityInputHandler`, caret painting, and mouse selection.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use flowie_core::{markup, BlockKind, NodeId, SearchRole};
 use flowie_doc::utf16::{from_utf16, to_utf16};
@@ -17,7 +19,7 @@ use flowie_ui::components::outline::{
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
 use flowie_ui::text::display::{render_rich_pieces_with, MathDisplayLayout, RichDisplayOptions, RichMathClick};
-use flowie_ui::text::editor::{caret_index_for_position, EditLayout, PilledText, PILL_OUTER_GAP};
+use flowie_ui::text::editor::{caret_index_for_position, EditLayout, PilledText};
 use flowie_ui::text::rich::{self, Click, EditMap, Piece, PillSpan, Style};
 use flowie_ui::text::segmented::SegmentedText;
 use flowie_ui::ui::anim::{Channel, PRESET};
@@ -195,7 +197,7 @@ impl NodePage {
             };
             let styled = PilledText::new(text, runs, pills, theme.radius.sm);
             let layout = styled.layout().clone();
-            let map = std::rc::Rc::new(map);
+            let map = Rc::new(map);
             let hover = (layout.clone(), clicks.clone());
             let right_layout = layout.clone();
             let right_map = map.clone();
@@ -247,10 +249,13 @@ impl NodePage {
                 .into_any_element();
         }
 
-        let folded = std::rc::Rc::new(folded);
+        let folded = Rc::new(folded);
         let fs = px(font_size);
         let line_h_px = px(line_h);
         let page = cx.entity();
+        // Keep per-glyph flex wrapping, but register mouse listeners once per
+        // row, not once for every CJK character alongside a tag or formula.
+        let mut targets = Vec::new();
         let children = render_rich_pieces_with(
             pieces,
             &RichDisplayOptions {
@@ -263,83 +268,12 @@ impl NodePage {
             },
             window,
             |tok| {
-                let start = tok.start;
-                let layout = tok.layout;
-                let map = tok.map;
-                let clicks = tok.clicks;
-                let leading_icon_pad = tok.leading_icon_pad;
-                let trailing_pill_pad = tok.trailing_pill_pad;
-                let last_glyph_offset = tok.last_glyph_offset;
-                let caret_layout = layout.clone();
-                let hit_disp = move |pos: Point<Pixels>| -> (usize, bool) {
-                    let b = layout.bounds();
-                    if pos.y >= b.top() && pos.y <= b.bottom() {
-                        if leading_icon_pad > px(0.) && pos.x >= b.left() - leading_icon_pad + PILL_OUTER_GAP && pos.x < b.left() {
-                            return (start, true);
-                        }
-                        if trailing_pill_pad > px(0.) && pos.x > b.right() && pos.x <= b.right() + trailing_pill_pad - PILL_OUTER_GAP {
-                            return (start + last_glyph_offset, true);
-                        }
-                    }
-                    match layout.index_for_position(pos) {
-                        Ok(i) => (start + i, true),
-                        Err(i) => (start + i, false),
-                    }
-                };
-                let folded = folded.clone();
-                let hit_move = hit_disp.clone();
-                let hit_left = hit_disp.clone();
-                let hit_right = hit_disp;
-                let right_map = map.clone();
-                let hover_clicks = clicks.clone();
-                let page_move = page.clone();
-                let page_hover = page.clone();
-                let page_left = page.clone();
-                let page_right = page.clone();
-                div()
-                    .id((if note { "note-token" } else { "row-token" }, id.as_usize() ^ start))
-                    .pb(tok.extra_depth)
-                    .on_mouse_move(move |ev: &MouseMoveEvent, _, app| {
-                        let (d, inside) = hit_move(ev.position);
-                        let link = if inside { link_target(&hover_clicks, d) } else { None };
-                        page_move.update(app, |this, cx| {
-                            this.popover_hover_at(link.map(PopoverKind::Link), ev.position, cx);
-                        });
-                    })
-                    .on_hover(move |hovered: &bool, window, app| {
-                        if !*hovered {
-                            let pos = window.mouse_position();
-                            page_hover.update(app, |this, cx| {
-                                this.popover_hover_at(None, pos, cx);
-                            });
-                        }
-                    })
-                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, app| {
-                        let (d, inside) = hit_left(ev.position);
-                        let click = inside.then(|| clicks.iter().find(|(r, _)| r.contains(&d)).map(|(_, c)| c.clone())).flatten();
-                        let raw_hit = if inside { rich::glyph_to_raw(&map, d) } else { None };
-                        let caret = start
-                            + match caret_index_for_position(&caret_layout, ev.position) {
-                                Ok(i) | Err(i) => i,
-                            };
-                        let raw_ix = folded.snap_nearest(rich::display_to_raw(&map, caret).min(raw_len));
-                        page_left.update(app, |this, cx| {
-                            this.press_text(id, target, raw_ix, raw_hit, click, ev, window, cx);
-                        });
-                    })
-                    .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, app| {
-                        let (d, inside) = hit_right(ev.position);
-                        if inside {
-                            let Some(raw_hit) = rich::glyph_to_raw(&right_map, d) else { return };
-                            let opened = page_right
-                                .update(app, |this, cx| this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx));
-                            if opened {
-                                app.stop_propagation();
-                            }
-                        }
-                    })
-                    .child(tok.element)
-                    .into_any_element()
+                targets.push(tok.target);
+                if tok.extra_depth > px(0.) {
+                    div().pb(tok.extra_depth).child(tok.element).into_any_element()
+                } else {
+                    tok.element.into_any_element()
+                }
             },
             |math| {
                 self.render_math_warning_badge(
@@ -380,7 +314,22 @@ impl NodePage {
                 })
             },
         );
+        // Use the final child boxes (including math descenders and pill
+        // padding), never estimated advances or a cached viewport width.
+        let bounds = Rc::new(RefCell::new(Vec::<Bounds<Pixels>>::new()));
+        let target_at = {
+            let targets = Rc::new(targets);
+            let bounds = bounds.clone();
+            move |position| {
+                let bounds = bounds.borrow();
+                targets.iter().find(|t| bounds.get(t.child_index).is_some_and(|b| b.contains(&position))).cloned()
+            }
+        };
+        let hover = target_at.clone();
+        let left = target_at.clone();
         div()
+            .on_children_prepainted(move |boxes, _, _| *bounds.borrow_mut() = boxes)
+            .id((if note { "note-text" } else { "row-text" }, id.as_usize()))
             .w_full()
             .text_size(fs)
             .line_height(line_h_px)
@@ -389,10 +338,36 @@ impl NodePage {
             .items_end()
             .when(!reading_mode, |d| d.cursor_text())
             .when(reading_mode, |d| d.cursor_default())
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                let link = hover(ev.position).and_then(|t| link_target(&t.clicks, t.glyph(ev.position)?));
+                this.popover_hover_at(link.map(PopoverKind::Link), ev.position, cx);
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                if !*hovered {
+                    this.popover_hover_at(None, window.mouse_position(), cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    this.press_text(id, target, raw_len, None, None, ev, window, cx);
+                    let Some(t) = left(ev.position) else {
+                        this.press_text(id, target, raw_len, None, None, ev, window, cx);
+                        return;
+                    };
+                    let glyph = t.glyph(ev.position);
+                    let click = glyph.and_then(|d| t.clicks.iter().find(|(r, _)| r.contains(&d)).map(|(_, c)| c.clone()));
+                    let raw_hit = glyph.and_then(|d| t.raw_glyph(d));
+                    let raw_ix = folded.snap_nearest(t.raw_caret(ev.position).min(raw_len));
+                    this.press_text(id, target, raw_ix, raw_hit, click, ev, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    let Some(raw_hit) = target_at(ev.position).and_then(|t| t.raw_glyph(t.glyph(ev.position)?)) else { return };
+                    if this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx) {
+                        cx.stop_propagation();
+                    }
                 }),
             )
             .children(children)

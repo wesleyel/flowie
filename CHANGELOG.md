@@ -71,6 +71,9 @@ Homebrew cask follows the newest version, including candidates.
   - **A gentler command palette entrance**: the backdrop fades in briefly without moving the panel or delaying typing, and stays still with reduced motion.
   - **A steadier command palette**: switch between bullets and commands without the search box shifting sideways. On narrow windows, results give the label and shortcut priority.
   - **Match count at a glance**: the in-page search box shows how many bullets match, and tells you when it is still searching.
+  - **Refine page searches in large outlines**: Adding to a search updates the existing matches in batches, leaving time for typing and painting between batches. Pressing Enter waits for the updated results.
+- **Outline**
+  - **Less work for backlink lists**: Edits that do not affect the links or their order no longer make Flowie sort the list again. Titles and paths still update as you edit.
 - **iOS**
   - **Paper colors**: The default light and dark themes use the desktop Paper palette. Selected dates and Quick Capture buttons use contrasting text and icons.
   - **Theme picker**: Settings scrolls the current theme into view. Cards preview a miniature outline, make room for larger text and show the Eye-Care label only once.

@@ -27,14 +27,15 @@ use crate::services::file_service::FileService;
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::services::updater::{UpdateEvent, UpdateService};
 use flowie_ui::components::settings::{
-    compact_settings_layout, set_settings_pane_width, settings_content_pane, settings_tab_body, stepped_nav_tab, SettingsNavItem,
-    SettingsNavSection, SettingsShell, SettingsShellIntent, SettingsSidebar,
+    compact_settings_layout, set_settings_pane_width, settings_content_pane_with_motion, settings_tab_body, stepped_nav_tab,
+    SettingsNavItem, SettingsNavSection, SettingsShell, SettingsShellIntent, SettingsSidebar,
 };
 use flowie_ui::components::sidebar::{DockIntent, SidebarDockChrome};
 use flowie_ui::components::{EscapePolicy, TextField, TextFieldEvent};
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform;
 use flowie_ui::text::selectable::SelectableText;
+use flowie_ui::ui::anim::{EnterAnim, TAB};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use shortcuts::RecordTarget;
@@ -44,6 +45,7 @@ pub struct SettingsPage {
     config: Entity<ConfigStore>,
     file_service: Entity<FileService>,
     pub tab: SettingsTabId,
+    tab_motion: EnterAnim,
     scroll: ScrollHandle,
     focus: FocusHandle,
     tray_available: bool,
@@ -208,7 +210,8 @@ impl SettingsPage {
                 let matches = this.matching_tabs(cx);
                 if !matches.contains(&this.tab) {
                     if let Some(first) = matches.first() {
-                        this.set_tab(*first, cx);
+                        // Filtering while typing is not an explicit tab selection.
+                        this.switch_tab(*first, false, cx);
                     }
                 }
                 cx.notify();
@@ -355,6 +358,7 @@ impl SettingsPage {
             config,
             file_service,
             tab,
+            tab_motion: EnterAnim::settled(),
             scroll: ScrollHandle::new(),
             focus,
             tray_available,
@@ -410,6 +414,10 @@ impl SettingsPage {
     }
 
     pub fn set_tab(&mut self, tab: SettingsTabId, cx: &mut Context<Self>) {
+        self.switch_tab(tab, true, cx);
+    }
+
+    fn switch_tab(&mut self, tab: SettingsTabId, animate: bool, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
             self.reveal_destination = true;
@@ -417,6 +425,7 @@ impl SettingsPage {
                 cx.notify();
                 return;
             }
+            self.tab_motion = EnterAnim::start_with(TAB, !animate || platform::prefers_reduced_motion(cx));
             tab.remember();
             self.set_recording(None, cx);
             self.open_select = None;
@@ -577,6 +586,7 @@ impl Page for SettingsPage {
     }
 
     fn restore_view_state(&mut self, state: &PageViewState, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_motion.finish();
         if let Some(tab) = state.settings_tab {
             self.tab = tab;
             tab.remember();
@@ -593,6 +603,7 @@ impl Page for SettingsPage {
     fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.set_recording(None, cx);
         self.open_select = None;
+        self.tab_motion.finish();
         self.finish_navigation(false);
         self.search_field.update(cx, |f, cx| f.set_text("", false, cx));
         self.apply_sync_config(cx);
@@ -851,6 +862,7 @@ impl SettingsPage {
     }
 
     fn begin_navigation(&mut self, cx: &mut Context<Self>) {
+        self.tab_motion.finish();
         self.navigation_origin.get_or_insert(self.tab);
         self.compact_navigation_open = true;
         self.navigation_keyboard = false;
@@ -873,7 +885,11 @@ impl SettingsPage {
     }
 
     fn close_compact_navigation(&mut self, accept: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = self.navigation_origin;
         self.finish_navigation(accept);
+        if origin.is_some_and(|tab| tab != self.tab) {
+            self.tab_motion = EnterAnim::start_with(TAB, platform::prefers_reduced_motion(cx));
+        }
         self.search_field.update(cx, |f, cx| f.set_text("", false, cx));
         window.focus(&self.focus, cx);
         cx.notify();
@@ -931,8 +947,9 @@ impl SettingsPage {
         cx: &App,
     ) -> (Vec<SettingsNavSection<SettingsTabId>>, Option<SharedString>) {
         let raw_sections = nav_sections(caps);
+        let shown = self.navigation_origin.unwrap_or(self.tab);
         let selected_label =
-            raw_sections.iter().flat_map(|(_, tabs)| tabs).find(|entry| entry.id == self.tab).map(|entry| SharedString::from(entry.label));
+            raw_sections.iter().flat_map(|(_, tabs)| tabs).find(|entry| entry.id == shown).map(|entry| SharedString::from(entry.label));
         let projected = raw_sections
             .into_iter()
             .filter_map(|(section, tabs)| {
@@ -981,7 +998,10 @@ impl Render for SettingsPage {
             // A wide window shows the filtered destination and its form together.
             self.finish_navigation(true);
         }
-        let tab = self.tab;
+        // Drawer arrows preview a destination; leave the underlying form and scroll
+        // range intact until confirmation, even when the preview is a shorter page.
+        let tab = self.navigation_origin.unwrap_or(self.tab);
+        let frame = self.tab_motion.sample(window, cx);
         let query = self.search_field.read(cx).text().to_string();
         let (sections, active_label) = self.project_nav_sections(&query, &caps, cx);
 
@@ -1003,7 +1023,8 @@ impl Render for SettingsPage {
                 SettingsTabId::Sync => self.render_sync(cx),
                 SettingsTabId::About => self.render_about(cx),
             };
-            let pane = settings_content_pane(active_label, tab_content, &self.scroll, tab == SettingsTabId::Shortcuts, &theme);
+            let pane =
+                settings_content_pane_with_motion(active_label, tab_content, &self.scroll, tab == SettingsTabId::Shortcuts, &theme, frame);
             set_settings_pane_width(None, cx);
 
             return div()
@@ -1034,7 +1055,7 @@ impl Render for SettingsPage {
         let entity = cx.entity();
         let (body, revealed) = SettingsShell {
             sections,
-            active_tab: tab,
+            active_tab: self.tab,
             active_label,
             heading_label: t!("settings.heading"),
             back_label: t!("common.back"),
@@ -1048,7 +1069,7 @@ impl Render for SettingsPage {
             body_scroll: &self.scroll,
             self_scrolling_body: tab == SettingsTabId::Shortcuts,
         }
-        .paint(content, window, cx, move |intent, window, app| {
+        .paint_with_tab_motion(content, frame, window, cx, move |intent, window, app| {
             entity.update(app, |this, cx| this.on_shell_intent(intent, window, cx));
         });
         if revealed {
@@ -1142,6 +1163,48 @@ mod tests {
             assert_eq!(p.tab, SettingsTabId::Appearance);
             assert!(!p.compact_navigation_open);
             assert!(p.focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn settings_tab_motion_only_follows_committed_choices_and_keeps_focus_live(cx: &mut TestAppContext) {
+        use SettingsTabId::{Appearance, Editor, General};
+        cx.update(|cx| platform::install_platform(platform::create_host(), cx));
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let file_service = cx.new(|cx| FileService::new("/tmp/flowie-settings-motion.json".into(), None, config.clone(), rx, cx));
+        let (page, vcx) = cx.add_window_view(|_, cx| SettingsPage::new(General, session, config, file_service, false, cx));
+        page.update_in(vcx, |p, window, cx| {
+            let reduced = platform::prefers_reduced_motion(cx);
+            let started = |p: &SettingsPage| !p.tab_motion.sample_at(0.0, false).is_settled();
+            assert!(!started(p));
+            p.select_nav_tab(Appearance, window, cx);
+            assert_eq!(started(p), !reduced);
+            assert!(p.focus.is_focused(window));
+
+            p.begin_navigation(cx);
+            p.set_tab(Editor, cx);
+            assert!(!started(p));
+            assert_eq!(p.route(), PageRoute::Settings(Appearance));
+            p.close_compact_navigation(false, window, cx);
+            assert_eq!(p.tab, Appearance);
+            assert!(!started(p));
+
+            p.begin_navigation(cx);
+            p.set_tab(Editor, cx);
+            p.close_compact_navigation(true, window, cx);
+            assert_eq!(p.tab, Editor);
+            assert_eq!(started(p), !reduced);
+            assert!(p.focus.is_focused(window));
+
+            p.switch_tab(General, false, cx);
+            assert!(!started(p));
+            p.set_tab(General, cx);
+            assert!(!started(p));
+            cx.set_reduce_motion(true);
+            p.set_tab(Editor, cx);
+            assert!(!started(p));
         });
     }
 

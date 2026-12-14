@@ -74,6 +74,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Editor**
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
   - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
+  - **Capsule drafts survive scrolling**: Scrolling past the top, bottom, or on a short page no longer closes an open link or capsule editor, and scrolling a longer page safely saves valid changes without snapping back while preserving invalid drafts, active IME composition, and focus.
 - **UI**
   - **Inline capsules stay clear of surrounding text**: dates, links, `@mentions`, `#tags`, and highlights now reserve their horizontal padding and leading icon width in layout, so text immediately before or after a pill (such as `!!` before a date) is never covered in either reading or editing view.
   - **Quick Capture from command palette**: Choosing Quick Capture from the command palette, menu bar, or in-window shortcut now opens the panel reliably instead of crashing.

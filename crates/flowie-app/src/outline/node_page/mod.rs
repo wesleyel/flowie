@@ -218,6 +218,7 @@ pub struct NodePage {
     pub wheel: WheelScroll,
     pub(super) scroll_active: bool,
     pub(super) scroll_idle_task: Option<gpui::Task<()>>,
+    scroll_capture_top: Option<gpui::ListOffset>,
     pub heights: Heights,
     pub follow_edit: u8,
     /// A row to bring into view over the next frames, and how many frames are left: see
@@ -445,6 +446,7 @@ impl NodePage {
             wheel: WheelScroll::default(),
             scroll_active: false,
             scroll_idle_task: None,
+            scroll_capture_top: None,
             heights: Heights::default(),
             follow_edit: 0,
             follow_row: None,
@@ -1523,9 +1525,20 @@ impl Render for NodePage {
             div()
                 .id("outline-scroll")
                 .size_full()
-                .on_scroll(cx.listener(|this, _, _, cx| {
-                    let closed = this.popover.close() | this.capsule_panel.take().is_some();
-                    if closed {
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                    let captured_before = this.scroll_capture_top.take();
+                    if ev.delta.pixel_delta(px(20.)).y == Pixels::ZERO {
+                        return;
+                    }
+                    if captured_before.is_some_and(|before| this.list.logical_scroll_top() == before) {
+                        return;
+                    }
+                    let mut changed = this.popover.close();
+                    if this.capsule_panel.is_some() {
+                        this.commit_capsule_panel_on_scroll(window, cx);
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }))
@@ -1583,11 +1596,14 @@ impl Render for NodePage {
                                 if !this.can_scroll_delta(delta, window, cx) {
                                     let was_running = this.wheel.running();
                                     this.wheel.stop();
-                                    let closed = this.popover.close() | this.capsule_panel.take().is_some();
-                                    if was_running || closed {
+                                    if was_running {
                                         cx.notify();
                                     }
-                                    return this.heights.current_map(this.model.zoom).is_some();
+                                    let handled = this.heights.current_map(this.model.zoom).is_some();
+                                    if !handled {
+                                        this.scroll_capture_top = Some(this.list.logical_scroll_top());
+                                    }
+                                    return handled;
                                 }
                                 this.on_user_scroll();
                                 this.mark_scroll_active(cx);
@@ -1599,17 +1615,23 @@ impl Render for NodePage {
                                 let _ = this.scroll_by_pixels(delta, window, cx);
                                 let moved = this.list.logical_scroll_top() != before;
                                 if !moved {
-                                    let closed = this.popover.close() | this.capsule_panel.take().is_some();
-                                    if was_running || closed {
+                                    if was_running {
                                         cx.notify();
                                     }
-                                    return this.heights.current_map(this.model.zoom).is_some();
+                                    let handled = this.heights.current_map(this.model.zoom).is_some();
+                                    if !handled {
+                                        this.scroll_capture_top = Some(before);
+                                    }
+                                    return handled;
                                 }
                                 this.on_user_scroll();
                                 this.mark_scroll_active(cx);
                             }
+                            this.scroll_capture_top = None;
                             this.popover.close();
-                            this.capsule_panel = None;
+                            if this.capsule_panel.is_some() {
+                                this.commit_capsule_panel_on_scroll(window, cx);
+                            }
                             if cx.has_active_drag() {
                                 if let Some((last_pos, dragged)) = this.drag_state.as_mut().map(|s| {
                                     s.last_key = None;

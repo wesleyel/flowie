@@ -6362,3 +6362,351 @@ fn outline_rows_preserve_fold_indent_todo_note_mirror_ime_undo_save_across_light
     assert_eq!(reopened.tree.content(todo).note, "initial note中文");
     assert_eq!(reopened.tree.content(mirror).note, "initial note中文");
 }
+
+#[gpui::test]
+fn capsule_panel_survives_zero_displacement_boundary_and_short_page_scrolls(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleField;
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let open_link_with_draft =
+        |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, node: NodeId, field_kind: CapsuleField, draft: &str| {
+            page.update_in(cx, |p, window, cx| {
+                let link_start = p
+                    .session
+                    .read(cx)
+                    .ws
+                    .tree
+                    .content(node)
+                    .text
+                    .find("[Alpha]")
+                    .or_else(|| p.session.read(cx).ws.tree.content(node).text.find("[Omega]"))
+                    .unwrap();
+                p.start_edit(Target::Text(node), link_start + 2, window, cx);
+                let cap = p.capsule_at_caret(cx).expect("caret inside link capsule");
+                p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
+                let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == field_kind).unwrap().1.clone();
+                field.update(cx, |f, cx| {
+                    f.set_text(draft, false, cx);
+                    f.focus(window, cx);
+                });
+                field
+            })
+        };
+
+    // 1. Short page: zero displacement outward (both up and down, Pixels and Lines) keeps panel, focus, and draft.
+    let short_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let short_row = short_session.update(cx, |s, cx| {
+        let r = s.ws.tree.create_at(ROOT, 0, "see [Alpha](https://alpha.example)");
+        s.ws.tree.create_at(ROOT, 1, "second short row");
+        s.commit_structure(None, None, None, false, false, cx);
+        r
+    });
+    let short_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (short_page, cx) = cx.add_window_view(|_, cx| NodePage::new(short_session, short_cfg, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let field = open_link_with_draft(&short_page, cx, short_row, CapsuleField::Label, "DraftLabel");
+    cx.run_until_parked();
+    for delta in [
+        ScrollDelta::Pixels(point(px(0.), px(24.))),
+        ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ScrollDelta::Lines(point(0., 2.)),
+        ScrollDelta::Lines(point(0., -2.)),
+    ] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        short_page.update_in(cx, |p, window, cx| {
+            assert_eq!(p.scroll_px(cx), 0.0, "short page must stay at 0px on {delta:?}");
+            assert!(p.capsule_panel.is_some(), "short page no-op scroll {delta:?} must keep capsule panel open");
+            assert!(field.read(cx).is_focused(window), "short page no-op scroll {delta:?} must keep field focus");
+            assert_eq!(field.read(cx).text(), "DraftLabel");
+        });
+    }
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    field.read_with(cx, |f, _| assert_eq!(f.text(), "DraftLabelx", "continuing keystrokes must edit capsule field"));
+
+    // 2. Long page top and bottom boundaries: outward Pixels and Lines keep panel, focus, and draft.
+    let long_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (first_row, last_row) = long_session.update(cx, |s, cx| {
+        let first = s.ws.tree.create_at(ROOT, 0, "top [Alpha](https://alpha.example)");
+        for i in 1..79 {
+            s.ws.tree.create_at(ROOT, i, &format!("filler row {i}"));
+        }
+        let last = s.ws.tree.create_at(ROOT, 79, "bottom [Omega](https://omega.example)");
+        s.commit_structure(None, None, None, false, false, cx);
+        (first, last)
+    });
+    let long_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (long_page, cx) = cx.add_window_view(|_, cx| NodePage::new(long_session, long_cfg, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let top_field = open_link_with_draft(&long_page, cx, first_row, CapsuleField::Label, "TopDraft");
+    cx.run_until_parked();
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(24.))), ScrollDelta::Lines(point(0., 2.))] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        long_page.update_in(cx, |p, window, cx| {
+            assert_eq!(p.scroll_px(cx), 0.0);
+            assert!(p.capsule_panel.is_some(), "top outward scroll {delta:?} must keep capsule panel open");
+            assert!(top_field.read(cx).is_focused(window), "top outward scroll {delta:?} must keep field focus");
+            assert_eq!(top_field.read(cx).text(), "TopDraft");
+        });
+    }
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    top_field.read_with(cx, |f, _| assert_eq!(f.text(), "TopDraft1"));
+
+    // Bottom boundary.
+    long_page.update(cx, |p, cx| {
+        p.capsule_panel = None;
+        p.scroll_to_bottom(cx);
+    });
+    cx.run_until_parked();
+    let bottom_px = long_page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(bottom_px > 200.0);
+    let bottom_field = open_link_with_draft(&long_page, cx, last_row, CapsuleField::Url, "https://omega-draft.example");
+    cx.run_until_parked();
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(-24.))), ScrollDelta::Lines(point(0., -2.))] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        long_page.update_in(cx, |p, window, cx| {
+            assert!((p.scroll_px(cx) - bottom_px).abs() < 0.5, "bottom must not move outward on {delta:?}");
+            assert!(p.capsule_panel.is_some(), "bottom outward scroll {delta:?} must keep capsule panel open");
+            assert!(bottom_field.read(cx).is_focused(window), "bottom outward scroll {delta:?} must keep field focus");
+            assert_eq!(bottom_field.read(cx).text(), "https://omega-draft.example");
+        });
+    }
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    bottom_field.read_with(cx, |f, _| assert_eq!(f.text(), "https://omega-draft.examplea"));
+}
+
+#[gpui::test]
+fn capsule_panel_real_scroll_and_on_scroll_preserve_drafts_focus_and_ime_composition(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleError, CapsuleField};
+    use gpui::{point, px, size, EntityInputHandler as _, ScrollDelta, ScrollEvent};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let row0 = session.update(cx, |s, cx| {
+        let r0 = s.ws.tree.create_at(ROOT, 0, "visit [Alpha](https://alpha.example)");
+        for i in 1..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("filler row {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        r0
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let open_capsule = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, field_kind: CapsuleField| {
+        page.update_in(cx, |p, window, cx| {
+            p.scroll_to_top(cx);
+            let link_start = p.session.read(cx).ws.tree.content(row0).text.find('[').unwrap();
+            p.start_edit(Target::Text(row0), link_start + 2, window, cx);
+            let cap = p.capsule_at_caret(cx).expect("caret inside link capsule");
+            p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
+            let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == field_kind).unwrap().1.clone();
+            field.update(cx, |f, cx| f.focus(window, cx));
+            field
+        })
+    };
+
+    // 1. Real scroll with a valid draft commits safely and restores focus to the outline editor.
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update(cx, |f, cx| f.set_text("Docs", false, cx));
+    cx.run_until_parked();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.scroll_px(cx) > 20.0);
+        assert!(p.capsule_panel.is_none());
+        assert!(p.focus.is_focused(window), "valid commit on scroll must return focus to page editor");
+        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, "visit [Docs](https://alpha.example)");
+    });
+    cx.simulate_keystrokes("!");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.content(row0).text, "visit [Docs](https://alpha.example)!");
+    });
+
+    // 2. Real scroll (Pixels and Lines) with an invalid URL draft keeps panel, error, draft, and field focus.
+    let url_field = open_capsule(&page, cx, CapsuleField::Url);
+    url_field.update(cx, |f, cx| f.set_text("not a url", false, cx));
+    cx.run_until_parked();
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(-40.))), ScrollDelta::Lines(point(0., -1.))] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.scroll_px(cx) > 20.0);
+            let panel = p.capsule_panel.as_ref().expect("invalid draft must keep capsule panel open on scroll");
+            assert_eq!(panel.error, Some((CapsuleField::Url, CapsuleError::InvalidUrl)));
+            assert!(url_field.read(cx).is_focused(window), "invalid draft must keep focus in URL field");
+            assert_eq!(url_field.read(cx).text(), "not a url");
+            assert!(!p.session.read(cx).ws.tree.content(row0).text.contains("not a url"));
+        });
+    }
+    cx.simulate_keystrokes(".org");
+    cx.run_until_parked();
+    url_field.read_with(cx, |f, _| assert_eq!(f.text(), "not a url.org"));
+
+    // 3. Real scroll during active IME composition must not force-write preedit text or drop focus.
+    page.update(cx, |p, _| p.capsule_panel = None);
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update_in(cx, |f, window, cx| {
+        f.set_text("", false, cx);
+        f.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+        assert!(f.is_composing());
+    });
+    cx.run_until_parked();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.scroll_px(cx) > 20.0);
+        assert!(p.capsule_panel.is_some(), "IME composition must keep capsule panel open on scroll");
+        assert!(label_field.read(cx).is_composing(), "IME composition must not be cleared on scroll");
+        assert!(label_field.read(cx).is_focused(window), "IME composition must keep field focus");
+        assert!(!p.session.read(cx).ws.tree.content(row0).text.contains("zhong"));
+    });
+    label_field.update_in(cx, |f, window, cx| {
+        f.replace_text_in_range(None, "中文", window, cx);
+        assert!(!f.is_composing());
+    });
+    cx.simulate_keystrokes("A");
+    cx.run_until_parked();
+    label_field.read_with(cx, |f, _| assert_eq!(f.text(), "中文A"));
+
+    // 4. `on_scroll` fallback path (when `heights.current_map` is unavailable) also preserves drafts, focus, and IME.
+    page.update(cx, |p, _| p.capsule_panel = None);
+    let url_field = open_capsule(&page, cx, CapsuleField::Url);
+    url_field.update(cx, |f, cx| f.set_text("bad url", false, cx));
+    cx.run_until_parked();
+    page.update(cx, |p, _| p.heights.invalidate());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().expect("on_scroll must keep invalid draft panel open");
+        assert_eq!(panel.error, Some((CapsuleField::Url, CapsuleError::InvalidUrl)));
+        assert!(url_field.read(cx).is_focused(window));
+        assert_eq!(url_field.read(cx).text(), "bad url");
+    });
+    cx.simulate_keystrokes("2");
+    cx.run_until_parked();
+    url_field.read_with(cx, |f, _| assert_eq!(f.text(), "bad url2"));
+
+    // Valid draft through `on_scroll` fallback commits and returns focus to the bullet editor.
+    page.update(cx, |p, _| p.capsule_panel = None);
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update(cx, |f, cx| f.set_text("HomeLink", false, cx));
+    cx.run_until_parked();
+    page.update(cx, |p, _| p.heights.invalidate());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.capsule_panel.is_none());
+        assert!(p.focus.is_focused(window));
+        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, "visit [HomeLink](https://alpha.example)!");
+    });
+    cx.simulate_keystrokes("?");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.content(row0).text, "visit [HomeLink](https://alpha.example)?!");
+    });
+
+    // `on_scroll` fallback during IME composition also preserves composing state and focus.
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update_in(cx, |f, window, cx| {
+        f.set_text("", false, cx);
+        f.replace_and_mark_text_in_range(None, "ce", None, window, cx);
+        assert!(f.is_composing());
+    });
+    cx.run_until_parked();
+    page.update(cx, |p, _| p.heights.invalidate());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.capsule_panel.is_some(), "on_scroll during IME must keep capsule panel open");
+        assert!(label_field.read(cx).is_composing());
+        assert!(label_field.read(cx).is_focused(window));
+    });
+
+    // 5. Internal link with unmatched Target search draft keeps panel, error, draft, and focus on scroll.
+    let target_page = session.update(cx, |s, cx| {
+        let t = s.ws.tree.create_at(ROOT, 80, "Target Page");
+        s.ws.tree.set_text(row0, &format!("link [Target Page](flowie:{t})"));
+        s.commit_structure(None, None, None, false, false, cx);
+        t
+    });
+    cx.run_until_parked();
+    let target_field = page.update_in(cx, |p, window, cx| {
+        p.capsule_panel = None;
+        p.scroll_to_top(cx);
+        let link_start = p.session.read(cx).ws.tree.content(row0).text.find('[').unwrap();
+        p.start_edit(Target::Text(row0), link_start + 2, window, cx);
+        let cap = p.capsule_at_caret(cx).expect("caret inside internal link capsule");
+        p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
+        let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == CapsuleField::Target).unwrap().1.clone();
+        field.update(cx, |f, cx| {
+            f.set_text("", false, cx);
+            f.focus(window, cx);
+        });
+        field
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("n o s u c h p a g e");
+    cx.run_until_parked();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().expect("unmatched internal-link target draft must keep panel open");
+        assert_eq!(panel.error, Some((CapsuleField::Target, CapsuleError::TargetNotFound)));
+        assert!(target_field.read(cx).is_focused(window));
+        assert_eq!(target_field.read(cx).text(), "nosuchpage");
+        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, format!("link [Target Page](flowie:{target_page})"));
+    });
+    cx.simulate_keystrokes("!");
+    cx.run_until_parked();
+    target_field.read_with(cx, |f, _| assert_eq!(f.text(), "nosuchpage!"));
+}

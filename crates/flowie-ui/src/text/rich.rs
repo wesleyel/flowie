@@ -1207,6 +1207,22 @@ pub fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
 /// when interleaving text beside inline math; longer pills still split to allow soft wrapping.
 const ATOMIC_PILL_MAX_BYTES: usize = 64;
 
+/// A break suppressed for Chinese punctuation is still a caret boundary.
+/// A multi-glyph prefix may consist of nested opening marks.
+pub(super) fn chinese_punctuation_seam(text: &str, at: usize) -> bool {
+    let Some((left, right)) = text.split_at_checked(at) else { return false };
+    let (Some(a), Some(b)) = (left.chars().next_back(), right.chars().next()) else {
+        return false;
+    };
+    let han = |c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}');
+    if han(a) && han(b) {
+        return false;
+    }
+    let opens = |c: char| "（《〈【「『〔［｛“‘".contains(c);
+    let closes = |c: char| "。，、？！；：）》〉】」』〕］｝”’".contains(c);
+    (closes(b) && (han(a) || closes(a))) || (opens(a) && (han(b) || opens(b)) && left.chars().all(opens))
+}
+
 /// The flex renderer and segmented editor must agree on soft breaks. Only
 /// join short Chinese punctuation groups *inside* a text slice: never absorb
 /// pill padding, a formula, a Latin word or an explicit line break.
@@ -1214,18 +1230,10 @@ fn wrap_tokens(text: &str) -> Vec<Range<usize>> {
     let mut ranges = tokens(text);
     ranges.dedup_by(|right, left| {
         // Keep an escape hatch for repeated punctuation in very narrow rows.
-        if left.len() + right.len() > 16 {
+        if left.len() + right.len() > 16 || text[right.clone()].chars().nth(1).is_some() {
             return false;
         }
-        let a = text[left.clone()].chars().next_back().unwrap();
-        let b = text[right.clone()].chars().next().unwrap();
-        let han = |c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}');
-        if right.len() != b.len_utf8() || (han(a) && han(b)) {
-            return false;
-        }
-        let opens = |c: char| "（《〈【「『〔［｛“‘".contains(c);
-        let closes = |c: char| "。，、？！；：）》〉】」』〕］｝”’".contains(c);
-        let keep = (closes(b) && (han(a) || closes(a))) || (opens(a) && (han(b) || opens(b)) && text[left.clone()].chars().all(opens));
+        let keep = chinese_punctuation_seam(&text[left.start..right.end], left.len());
         if keep {
             left.end = right.end;
         }

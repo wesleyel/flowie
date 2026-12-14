@@ -2697,13 +2697,31 @@ fn the_footer_lists_backlinks_a_page_at_a_time_and_reads_them_once_per_revision(
         refs
     });
 
-    // An edit elsewhere reads them again; Show more lists the next page and remeasures.
+    // Renaming the parent changes the live breadcrumb, not the ordered reference ids.
     session.update(cx, |s, cx| {
         s.ws.tree.set_text(other, "Other, edited");
         s.commit_structure(None, None, None, false, false, cx);
     });
     page.update(cx, |p, cx| {
-        assert!(!std::rc::Rc::ptr_eq(&first, &p.footer_listed(cx).2));
+        assert!(std::rc::Rc::ptr_eq(&first, &p.footer_listed(cx).2), "unrelated text should not sort 120 links again");
+    });
+
+    // Rewording a link or moving it from the body to the note leaves the source in the same list.
+    let note = format!("updated note [new label](flowie:{target})");
+    session.update(cx, |s, cx| {
+        let tree = &mut s.ws.tree;
+        tree.set_text(linkers[0], &format!("[alias](flowie:{target})"));
+        tree.set_note(linkers[0], &note);
+        tree.set_text(linkers[0], "body without a link");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    page.update(cx, |p, cx| {
+        let refs = p.footer_listed(cx).2;
+        assert!(std::rc::Rc::ptr_eq(&first, &refs), "a label edit must not reorder references");
+        let tree = &session.read(cx).ws.tree;
+        let src = tree.content(refs.links[0]);
+        assert_eq!(flowie_editor::backlinks::backlink_source_raw(&src.text, &src.note, Some(target)), note);
+        assert_eq!(tree.content(tree.parent(refs.links[0])).text, "Other, edited");
         p.heights.edges.1 = Some(300.);
         p.show_more_footer_refs(cx);
         assert!(p.heights.edges.1.is_none(), "the footer's height is measured again");
@@ -2716,6 +2734,73 @@ fn the_footer_lists_backlinks_a_page_at_a_time_and_reads_them_once_per_revision(
     window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.open_zoom(other, false, window, cx))).unwrap();
     window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.open_zoom(target, false, window, cx))).unwrap();
     page.update(cx, |p, cx| assert_eq!(p.footer_listed(cx).0, FOOTER_PAGE));
+}
+
+#[gpui::test]
+fn footer_tracks_same_count_retargets_and_structural_undo(cx: &mut TestAppContext) {
+    use flowie_core::tree::Remote;
+
+    let h = Harness::new(cx);
+    let target = h.zoomed;
+    let url = format!("[page](flowie:{target})");
+    let (group, a, b, c, mirror) = h.session.update(cx, |s, _| {
+        let tree = &mut s.ws.tree;
+        let group = tree.create_at(ROOT, 1, "Group");
+        let a = tree.create_at(group, 0, &url);
+        let b = tree.create_at(group, 1, &url);
+        let c = tree.create_at(group, 2, "no link yet");
+        let mirror = tree.create_mirror(target, group, 3).unwrap();
+        tree.take_journal();
+        (group, a, b, c, mirror)
+    });
+    let check = |cx: &mut TestAppContext, links: &[NodeId], mirrors: &[NodeId]| {
+        h.page.update(cx, |p, cx| {
+            let refs = p.footer_listed(cx).2;
+            assert_eq!(refs.links, links);
+            assert_eq!(refs.mirrors, mirrors);
+            assert_eq!(p.row_marks(target, cx).references, links.len());
+        });
+    };
+    check(cx, &[a, b], &[mirror]);
+
+    // Change membership, not count or structure, before the page even receives an event.
+    let edits = h.session.update(cx, |s, _| {
+        let tree = &mut s.ws.tree;
+        let structure = tree.structure_rev();
+        tree.set_text(a, "link removed");
+        tree.set_note(c, &url);
+        assert_eq!(tree.structure_rev(), structure);
+        tree.take_journal()
+    });
+    check(cx, &[b, c], &[mirror]);
+    let redo = h.session.update(cx, |s, _| s.ws.tree.revert(&edits));
+    check(cx, &[a, b], &[mirror]);
+    h.session.update(cx, |s, _| s.ws.tree.revert(&redo));
+    check(cx, &[b, c], &[mirror]);
+
+    // Remote mirror changes need not touch either rank or text.
+    h.session.update(cx, |s, _| {
+        let tree = &mut s.ws.tree;
+        let structure = tree.structure_rev();
+        let mut changed = tree.node(mirror).clone();
+        changed.mirror = h.a;
+        tree.apply_remote([Remote::Put(changed)]);
+        assert_eq!(tree.structure_rev(), structure);
+    });
+    check(cx, &[b, c], &[]);
+    h.session.update(cx, |s, _| assert!(s.ws.tree.move_to(c, group, 0)));
+    check(cx, &[c, b], &[]);
+    let removal = h.session.update(cx, |s, _| {
+        let tree = &mut s.ws.tree;
+        tree.take_journal();
+        tree.trash(group);
+        tree.take_journal()
+    });
+    check(cx, &[], &[]);
+    h.session.update(cx, |s, _| s.ws.tree.revert(&removal));
+    check(cx, &[c, b], &[]);
+    h.session.update(cx, |s, _| s.ws.tree.delete(c));
+    check(cx, &[b], &[]);
 }
 
 #[gpui::test]

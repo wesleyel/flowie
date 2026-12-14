@@ -247,29 +247,71 @@ test("a single browser insertion replaces the whole selection, including shared 
 // The platform moves the selection independently of GPUI for system selection
 // handles and keyboard gestures. The hidden textarea alone is not evidence:
 // exercise the next edit and check the model or the actual filtered rows.
-async function systemSelection(page: Page, start: number, end: number) {
-  await page.evaluate(async ([start, end]) => {
+async function systemSelection(page: Page, text: string, start: number, end: number, deferNotification = false) {
+  // Immediately after switching bullets, the model can already show the new
+  // text while the mirror still contains the previous title. Only select
+  // within the active field once its text is actually available to the OS.
+  await expect.poll(() => page.evaluate(() => {
+    const el = document.activeElement;
+    return el instanceof HTMLTextAreaElement ? el.value : null;
+  })).toBe(text);
+  await page.evaluate(async ({ start, end, deferNotification }) => {
     const el = document.activeElement;
     if (!(el instanceof HTMLTextAreaElement)) throw new Error("Expected the active input mirror");
     await new Promise<void>((resolve) => {
-      document.addEventListener("selectionchange", () => resolve(), { once: true });
+      window.addEventListener("selectionchange", (event) => {
+        // Exercise the ordering where the edit reaches GPUI before the queued
+        // selection notification, without editing the model or faking a key.
+        if (deferNotification) event.stopImmediatePropagation();
+        resolve();
+      }, { capture: true, once: true });
       el.setSelectionRange(start, end);
     });
-  }, [start, end]);
+  }, { start, end, deferNotification });
 }
 
 test("system selection in a bullet replaces the selected UTF-16 range, not the old caret", async ({ page }) => {
   await openFreshPage(page);
   await page.keyboard.insertText("前🦀旧后");
   await expect.poll(async () => (await inspect(page)).editText).toBe("前🦀旧后");
-  await systemSelection(page, 1, 4);
+  await systemSelection(page, "前🦀旧后", 1, 4);
   await page.keyboard.insertText("新");
   await expect.poll(async () => (await inspect(page)).editText).toBe("前新后");
 
-  await systemSelection(page, 1, 1);
+  await systemSelection(page, "前新后", 1, 1);
   await page.keyboard.press("x");
   await expect.poll(async () => (await inspect(page)).editText).toBe("前x新后");
 });
+
+for (const edit of ["insert", "key", "paste", "composition"]) {
+  test(`system selection before its notification reaches the editor: ${edit}`, async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "Chrome dispatches selectionchange asynchronously and supports CDP composition");
+    await openFreshPage(page);
+    const text = "前🦀旧后";
+    await page.keyboard.insertText(text);
+    await expect.poll(async () => (await inspect(page)).editText).toBe(text);
+    await systemSelection(page, text, 1, 4, true);
+
+    if (edit === "insert") {
+      await page.keyboard.insertText("新");
+    } else if (edit === "key") {
+      await page.keyboard.press("x");
+    } else if (edit === "paste") {
+      await page.evaluate(() => {
+        const data = new DataTransfer();
+        data.setData("text/plain", "新");
+        document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+    } else {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.imeSetComposition", { text: "新", selectionStart: 1, selectionEnd: 1 });
+      await cdp.send("Input.insertText", { text: "新" });
+    }
+    const expected = edit === "key" ? "前x后" : "前新后";
+    await expect.poll(async () => (await inspect(page)).editText).toBe(expected);
+    await expect(page.locator("textarea")).toHaveValue(expected);
+  });
+}
 
 test("system selection in Find deletes only the chosen text and refreshes matches", async ({ page }) => {
   await page.goto("/");
@@ -278,7 +320,7 @@ test("system selection in Find deletes only the chosen text and refreshes matche
   await page.keyboard.press(before.macLike ? "Meta+f" : "Control+f");
   await page.keyboard.insertText("Qu🦀旧ick");
   await expect.poll(async () => (await inspect(page)).rows).toEqual([]);
-  await systemSelection(page, 2, 5);
+  await systemSelection(page, "Qu🦀旧ick", 2, 5);
   await page.keyboard.press("Backspace");
   await expect.poll(async () => (await inspect(page)).rows.some((r) => r.text === "Quick start")).toBe(true);
   await expect.poll(() => page.locator("textarea").inputValue()).toBe("Quick");

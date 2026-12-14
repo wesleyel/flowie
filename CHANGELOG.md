@@ -82,7 +82,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Updates**
   - **macOS auto-update**: In-app updates on Mac now pick the package matching your chip architecture and install directly from the `.dmg` disk image.
 - **Browser**
-  - **Follow the system selection**: Replacing text in the outline or deleting text in Find now affects the range selected through the system, not the previous caret position, even next to emoji.
+  - **Follow the system selection**: Type, paste or start composing immediately after selecting text in the outline or Find. The edit now replaces the selected text, even next to emoji, instead of landing at the previous caret.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
   - **Keep a stale formula draft from overwriting edits**: If the original text changes or a mirror points elsewhere while the LaTeX bar is open, Flowie blocks the save and keeps the draft available to copy.

@@ -81,9 +81,14 @@ impl PaletteLayout {
         }
     }
 
+    /// A full page of result rows, independent of the current query's length.
+    pub fn page_rows(self) -> usize {
+        self.rows
+    }
+
     /// One non-interactive line for status, otherwise only the rows that fit.
     pub fn results_height(self, count: usize) -> Pixels {
-        self.row * count.max(1).min(self.rows) as f32
+        self.row * count.max(1).min(self.page_rows()) as f32
     }
 
     pub fn width(self) -> Pixels {

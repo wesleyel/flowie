@@ -7139,3 +7139,274 @@ fn rich_counterexamples_ime_empty_mark_delete_word_escape_step_split_and_bracket
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn ime_and_always_rich_combined_regression_cjk_emoji_cross_style_lifecycle_and_coords(cx: &mut TestAppContext) {
+    use flowie_doc::utf16::{from_utf16, to_utf16};
+    use flowie_ui::text::editor::EditLayout;
+    use gpui::{point, px, size, Bounds, EntityInputHandler as _};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, _target_page, plain_cross, seg_cross, ext_rewrite_row, focus_row, coords_plain, coords_seg) =
+        session.update(cx, |s, cx| {
+            let zoomed = s.ws.tree.create_at(ROOT, 0, "Combined Rich + IME Regression");
+            let target_page = s.ws.tree.create_at(ROOT, 1, "内链目标");
+            let plain_cross = s.ws.tree.create_at(zoomed, 0, "前缀 **加粗🎉中文** 与 *斜体🚀片段* 后缀");
+            let seg_cross = s.ws.tree.create_at(zoomed, 1, "前缀 **加粗🎉中文** 与 *斜体🚀片段* #标签 后缀");
+            let ext_rewrite_row = s.ws.tree.create_at(zoomed, 2, "前缀 **加粗🎉中文** 与 *斜体🚀片段* 后缀");
+            let focus_row = s.ws.tree.create_at(zoomed, 3, "已确认🎉");
+            let coords_plain = s.ws.tree.create_at(zoomed, 4, "**加粗🎉** *斜体* 末尾🚀中文");
+            let coords_seg = s.ws.tree.create_at(
+                zoomed,
+                5,
+                &format!("**前导** [外链🌐](https://flowie.org/long/url/path) [内链目标](flowie:{target_page}) 末尾🎉中文"),
+            );
+            s.commit_structure(None, None, None, false, false, cx);
+            (zoomed, target_page, plain_cross, seg_cross, ext_rewrite_row, focus_row, coords_plain, coords_seg)
+        });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+
+    let run = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, id: &str| {
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.handle_command(&CommandId::new(id), &json!({}), window, cx).unwrap(), "unhandled command {id}");
+        });
+        cx.run_until_parked();
+    };
+
+    // 1. Reversed cross-bold/italic Chinese+emoji selection: multi-round preedit keeps markers balanced & hidden,
+    //    aligns UTF-16 ranges with `inserted_range`, and cancelling restores exact reversed selection.
+    let orig_plain = "前缀 **加粗🎉中文** 与 *斜体🚀片段* 后缀";
+    let sel_s = orig_plain.find("🎉中文").unwrap();
+    let sel_e = orig_plain.find("片段*").unwrap();
+
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(plain_cross), sel_s, window, cx);
+        let e = p.edit.as_mut().unwrap();
+        e.sel = sel_s..sel_e;
+        e.reversed = true;
+    });
+    cx.run_until_parked();
+
+    let rev_before = session.read_with(cx, |s, _| s.ws.tree.revision());
+
+    // Round 1 -> Round 2 -> Round 3 preedit, then cancel via Escape restores reversed selection.
+    for (preedit_str, caret_u16, expected_rev) in [("ni", 2usize, 1u64), ("nihao✨", 7usize, 2u64), ("你好🌟世界", 2usize, 3u64)] {
+        page.update_in(cx, |p, window, cx| {
+            p.replace_and_mark_text_in_range(None, preedit_str, Some(caret_u16..caret_u16), window, cx);
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.is_composing());
+            let expected_raw = format!("前缀 **加粗**{preedit_str}*片段* 后缀");
+            let expected_disp = format!("前缀 加粗{preedit_str}片段 后缀");
+            assert_eq!(p.edit_text(cx), expected_raw);
+            assert_eq!(p.edit_map(cx).display_len(), expected_disp.len(), "markers must stay hidden during preedit");
+
+            let e = p.edit.as_ref().unwrap();
+            assert!(matches!(e.layout, Some(EditLayout::Plain { .. })));
+            assert_eq!(e.layout_raw_len, expected_raw.len());
+            assert_eq!(e.cached_map.as_ref().map(|c| c.1), Some(expected_rev), "cached_map must track preedit_rev");
+
+            let ins_start = "前缀 **加粗**".len();
+            let ins_end = ins_start + preedit_str.len();
+            assert_eq!(e.marked, Some(ins_start..ins_end));
+            let expected_caret = ins_start + from_utf16(preedit_str, caret_u16);
+            assert_eq!(e.sel, expected_caret..expected_caret);
+
+            let marked_u16 = p.marked_text_range(window, cx).expect("marked UTF-16 range");
+            assert_eq!(marked_u16, to_utf16(&expected_raw, ins_start)..to_utf16(&expected_raw, ins_end));
+            let sel_u16 = p.selected_text_range(false, window, cx).expect("selected UTF-16 range");
+            assert_eq!(sel_u16.range, to_utf16(&expected_raw, expected_caret)..to_utf16(&expected_raw, expected_caret));
+            assert!(p.bounds_for_range(marked_u16, Bounds::default(), window, cx).is_some());
+        });
+    }
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.revision()), rev_before);
+
+    run(&page, cx, "search.escape");
+    page.update_in(cx, |p, window, cx| {
+        assert!(!p.is_composing());
+        assert_eq!(p.marked_text_range(window, cx), None);
+        assert_eq!(p.edit_text(cx), orig_plain);
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!(e.sel, sel_s..sel_e);
+        assert!(e.reversed, "cancel must restore reversed selection direction");
+        let sel_u16 = p.selected_text_range(false, window, cx).unwrap();
+        assert!(sel_u16.reversed);
+    });
+
+    // 2. Multi-round composition -> commit -> duplicate `unmark_text` -> single-step Undo (`撤销一次`) & Redo.
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "kua", Some(3..3), window, cx);
+        p.replace_and_mark_text_in_range(None, "kuageshi🎯", Some(10..10), window, cx);
+        p.replace_and_mark_text_in_range(None, "跨格式🎯预编", Some(3..3), window, cx);
+        p.replace_text_in_range(None, "跨格式🎯完成", window, cx);
+        p.unmark_text(window, cx);
+        p.unmark_text(window, cx);
+        assert!(!p.is_composing());
+        assert_eq!(p.marked_text_range(window, cx), None);
+    });
+    cx.run_until_parked();
+
+    let committed_plain = "前缀 **加粗**跨格式🎯完成*片段* 后缀";
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(plain_cross).text.clone()), committed_plain);
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "前缀 加粗跨格式🎯完成片段 后缀".len());
+
+    // Single Undo restores the entire pre-IME cross-format text in one step; Redo reapplies it.
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(plain_cross).text.clone()), orig_plain);
+    run(&page, cx, "edit.redo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(plain_cross).text.clone()), committed_plain);
+
+    // Also verify Segmented cross-style row committed via `unmark_text` alone + duplicate `unmark_text` + single Undo.
+    let orig_seg = "前缀 **加粗🎉中文** 与 *斜体🚀片段* #标签 后缀";
+    let seg_s = orig_seg.find("🎉中文").unwrap();
+    let seg_e = orig_seg.find("片段*").unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(seg_cross), seg_s, window, cx);
+        let e = p.edit.as_mut().unwrap();
+        e.sel = seg_s..seg_e;
+        e.reversed = true;
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_))));
+        p.replace_and_mark_text_in_range(None, "fen", Some(3..3), window, cx);
+        p.replace_and_mark_text_in_range(None, "分段✨确认", Some(6..6), window, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let e = p.edit.as_ref().unwrap();
+        assert!(matches!(e.layout, Some(EditLayout::Segmented(_))));
+        assert_eq!(e.layout_raw_len, p.edit_text(cx).len());
+        p.unmark_text(window, cx);
+        p.unmark_text(window, cx);
+        p.unmark_text(window, cx);
+        assert!(!p.is_composing());
+    });
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(seg_cross).text.clone()), "前缀 **加粗**分段✨确认*片段* #标签 后缀");
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(seg_cross).text.clone()), orig_seg);
+
+    // 3. External rewrite during active cross-style composition drops stale preedit/marked ranges
+    //    and allows continued IME typing without overwriting external text or breaking markers.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(ext_rewrite_row), sel_s, window, cx);
+        let e = p.edit.as_mut().unwrap();
+        e.sel = sel_s..sel_e;
+        e.reversed = true;
+        p.replace_and_mark_text_in_range(None, "zhongwen🎈", Some(9..9), window, cx);
+        assert!(p.is_composing());
+    });
+    session.update(cx, |s, cx| {
+        s.ws.tree.set_text(ext_rewrite_row, "外部🚀**新加粗**与*新斜体*内容");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        assert!(!p.is_composing());
+        assert_eq!(p.marked_text_range(window, cx), None);
+        let cur = p.edit_text(cx);
+        assert_eq!(cur, "外部🚀**新加粗**与*新斜体*内容");
+        let sel = p.edit.as_ref().unwrap().sel.clone();
+        assert!(sel.is_empty() && cur.is_char_boundary(sel.start) && sel.end <= cur.len());
+
+        // Continue typing with IME at the reconciled caret and verify balanced rich text.
+        p.replace_and_mark_text_in_range(None, "jixu", Some(4..4), window, cx);
+        p.replace_text_in_range(None, "继续✨", window, cx);
+        p.unmark_text(window, cx);
+    });
+    cx.run_until_parked();
+    let after_ext_type = session.read_with(cx, |s, _| s.ws.tree.node(ext_rewrite_row).text.clone());
+    assert_eq!(after_ext_type, "外部🚀**新继续✨加粗**与*新斜体*内容");
+    assert_eq!(flowie_core::markup::plain_text(&after_ext_type), "外部🚀新继续✨加粗与新斜体内容");
+
+    // 4. Focus switch while composing cancels uncommitted pinyin without leaking into either field.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(focus_row), "已确认🎉".len(), window, cx);
+        p.replace_and_mark_text_in_range(None, "weishangping", Some(12..12), window, cx);
+        assert!(p.is_composing());
+        p.search_field.update(cx, |f, cx| f.focus(window, cx));
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert!(!p.is_composing(), "focus switch must cancel uncommitted composition");
+        assert_eq!(p.edit_text(cx), "已确认🎉");
+        let end = "已确认🎉".len();
+        assert_eq!(p.edit.as_ref().unwrap().sel, end..end, "caret must return to the confirmed UTF-8 boundary");
+        assert_eq!(p.session.read(cx).ws.tree.node(focus_row).text, "已确认🎉");
+        assert_eq!(p.search_field.read(cx).text(), "");
+    });
+
+    // 5. Link and line-end coordinates across both Plain and Segmented layouts (idle + during preedit).
+    let plain_str = "**加粗🎉** *斜体* 末尾🚀中文";
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(coords_plain), plain_str.len(), window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let e = p.edit.as_ref().unwrap();
+        assert!(matches!(e.layout, Some(EditLayout::Plain { .. })));
+        assert_eq!(e.layout_raw_len, plain_str.len());
+        let u16_len = to_utf16(plain_str, plain_str.len());
+        let b_bold_end = p.bounds_for_range(to_utf16(plain_str, 12)..to_utf16(plain_str, 12), Bounds::default(), window, cx).unwrap();
+        let b_prev = p.bounds_for_range((u16_len - 2)..(u16_len - 1), Bounds::default(), window, cx).unwrap();
+        let b_last = p.bounds_for_range((u16_len - 1)..u16_len, Bounds::default(), window, cx).unwrap();
+        let b_end = p.bounds_for_range(u16_len..u16_len, Bounds::default(), window, cx).unwrap();
+        assert!(b_prev.origin.x > b_bold_end.origin.x);
+        assert!(b_last.origin.x > b_prev.origin.x);
+        assert!(b_end.origin.x > b_last.origin.x);
+        assert_eq!(p.character_index_for_point(point(b_end.right() + px(32.), b_end.center().y), window, cx), Some(u16_len));
+    });
+
+    let seg_str = session.read_with(cx, |s, _| s.ws.tree.node(coords_seg).text.clone());
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(coords_seg), seg_str.len(), window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let e = p.edit.as_ref().unwrap();
+        assert!(matches!(e.layout, Some(EditLayout::Segmented(_))));
+        assert_eq!(e.layout_raw_len, seg_str.len());
+
+        let ext_s = seg_str.find("[外链🌐]").unwrap();
+        let ext_e = seg_str.find(" [内链目标]").unwrap();
+        let int_s = ext_e + 1;
+        let int_e = seg_str.find(" 末尾🎉中文").unwrap();
+        let u16_len = to_utf16(&seg_str, seg_str.len());
+
+        let b_ext_s = p.bounds_for_range(to_utf16(&seg_str, ext_s)..to_utf16(&seg_str, ext_s), Bounds::default(), window, cx).unwrap();
+        let b_ext_e = p.bounds_for_range(to_utf16(&seg_str, ext_e)..to_utf16(&seg_str, ext_e), Bounds::default(), window, cx).unwrap();
+        let b_int_s = p.bounds_for_range(to_utf16(&seg_str, int_s)..to_utf16(&seg_str, int_s), Bounds::default(), window, cx).unwrap();
+        let b_int_e = p.bounds_for_range(to_utf16(&seg_str, int_e)..to_utf16(&seg_str, int_e), Bounds::default(), window, cx).unwrap();
+        let b_last = p.bounds_for_range((u16_len - 1)..u16_len, Bounds::default(), window, cx).unwrap();
+        let b_end = p.bounds_for_range(u16_len..u16_len, Bounds::default(), window, cx).unwrap();
+
+        let ext_pill_w = b_ext_e.origin.x - b_ext_s.origin.x;
+        assert!(ext_pill_w > px(20.) && ext_pill_w < px(140.), "external link bounds must wrap visible pill, got {ext_pill_w:?}");
+        assert!(b_int_s.origin.x >= b_ext_e.origin.x);
+        assert!(b_int_e.origin.x > b_int_s.origin.x);
+        assert!(b_last.origin.x > b_int_e.origin.x);
+        assert!(b_end.origin.x > b_last.origin.x);
+        assert_eq!(p.character_index_for_point(point(b_end.right() + px(32.), b_end.center().y), window, cx), Some(u16_len));
+
+        p.replace_and_mark_text_in_range(None, "wei✨", Some(5..5), window, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let comp = p.edit_text(cx);
+        let comp_u16 = to_utf16(&comp, comp.len());
+        assert_eq!(p.edit.as_ref().unwrap().layout_raw_len, comp.len());
+        let b_comp_end = p.bounds_for_range(comp_u16..comp_u16, Bounds::default(), window, cx).unwrap();
+        assert_eq!(p.character_index_for_point(point(b_comp_end.right() + px(32.), b_comp_end.center().y), window, cx), Some(comp_u16));
+        p.cancel_composition(Some(window), cx);
+    });
+}

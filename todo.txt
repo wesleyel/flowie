@@ -472,3 +472,5 @@ x 保证中文输入法组词期间暂停自动转换、单次提交及格式边
     2026-12-14 Why: Esc 或焦点切换后系统输入法上下文仍保留未确认拼音，需在焦点切换与状态失效时显式清理 markedText 以防延迟回调串字。/ After Escape or focus switches, macOS NSTextInputContext kept stale marked text and risked late callbacks into the newly focused field; discard it cleanly on handler focus switch and text input state loss.
   x 对齐纯文本边界候选窗坐标并加固组词在外部更新与生命周期中的取消保护 @now @added(2026-12-14) @done(2026-12-14) @id(248)
     2026-12-14 Why: 纯文本节点在隐藏加粗或链接后将显示字节长度误写为原始长度导致候选窗坐标与命中被截断；外部更新、切页、面板与失焦退出等路径仍可能残留 marked 范围、过期选区或强行落字未确认拼音。/ Plain rows wrote display text length as raw length across hidden markdown/links, truncating IME candidate geometry and hit-testing; external tree reconciliation, view bookmarks, empty setMarkedText, inline_confirm, palettes, Quick Capture, and window blur/close/quit needed consistent cancellation that protects confirmed text without committing unfinished pinyin.
+  x 补齐持续富文本渲染与中文输入法跨格式组词、生命周期及明暗无头截图联合回归 @now @added(2026-12-14) @done(2026-12-14) @id(251)
+    2026-12-14 Why: 持续富文本隐藏标记与输入法预编辑隔离合入后，需对跨粗斜体中文加 emoji 多次组词、反向选区取消恢复、重复 unmark 单步撤销、外部改写续写、切焦点及明暗主题组词前中后像素与链接行尾坐标建立端到端联合回归防线。

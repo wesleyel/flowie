@@ -1565,6 +1565,12 @@ impl Render for NodePage {
                 }),
             ];
         }
+        // A descendant (e.g. a popover field) can take keyboard focus while
+        // the page is still in the GPUI focus path. In that case on_focus_out
+        // never fires. Drop the page's preedit before measuring its next frame.
+        if self.is_composing() && !self.focus.is_focused(window) {
+            self.cancel_composition(Some(window), cx);
+        }
         if std::mem::take(&mut self.pending_text_input_sync) {
             window.notify_text_input_changed(&self.focus);
         }

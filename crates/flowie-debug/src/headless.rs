@@ -1917,4 +1917,212 @@ mod tests {
         hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "zoom", &json!({}), cx).unwrap()));
         assert_fully_idle(&mut hcx, "zoom_out");
     }
+
+    #[test]
+    fn headless_ime_rich_rendering_light_dark_pre_mid_post_keeps_markers_hidden_and_anchors_steady() {
+        use flowie_app::outline::node_page::Target;
+        use flowie_doc::utf16::to_utf16;
+        use gpui::Bounds;
+
+        let mut tree = Tree::new();
+        let page_id = tree.create_at(ROOT, 0, "IME 持续渲染联合验证");
+        let link_target = tree.create_at(ROOT, 1, "概念文档");
+        let _cross_row = tree.create_at(page_id, 0, "前缀 **加粗🎉中文** 与 *斜体🚀片段* 后缀");
+        let bold_row = tree.create_at(page_id, 1, "**加粗🎉边界**");
+        let link_row = tree.create_at(
+            page_id,
+            2,
+            &format!("**前导** [外部链接](https://flowie.org/docs) [概念文档](flowie:{link_target}) #标签 末尾🚀中文"),
+        );
+        let link_raw = tree.node(link_row).text.clone();
+
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = false;
+        let (mut hcx, mut state) = open_test_headless(Workspace::new(tree), cfg, 860.0, 420.0, 2.0, true);
+        hcx.update(|cx| {
+            state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, "zoom", &json!({ "id": page_id.to_string() }), cx).unwrap())
+        });
+        let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        let save_dir = std::env::var_os("FLOWIE_SAVE_IME_SHOTS_DIR").map(PathBuf::from);
+        if let Some(dir) = &save_dir {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let pid = std::process::id();
+
+        let capture_stage =
+            |hcx: &mut HeadlessAppContext, state: &mut HeadlessWindowState, theme: &str, stage: &str| -> Option<RgbaImage> {
+                let tmp_out = std::env::temp_dir().join(format!("flowie-ime-rich-{theme}-{stage}-{pid}.png"));
+                let req = ShotRequest {
+                    theme: Some(theme.into()),
+                    width: Some(860.0),
+                    height: Some(420.0),
+                    scale_factor: Some(2.0),
+                    chrome: Some(true),
+                    out_path: Some(tmp_out.clone()),
+                    ..Default::default()
+                };
+                let img = match apply_headless_capture_request(hcx, state, &req) {
+                    Ok(_) => Some(image::open(&tmp_out).expect("decode captured PNG").into_rgba8()),
+                    Err(err) if !cfg!(target_os = "macos") && err.contains("no HeadlessRenderer configured") => None,
+                    Err(err) => panic!("headless capture {theme}/{stage} failed: {err}"),
+                };
+                if let Some(dir) = &save_dir {
+                    if tmp_out.exists() {
+                        fs::copy(&tmp_out, dir.join(format!("{theme}-{stage}.png"))).unwrap();
+                    }
+                }
+                let _ = fs::remove_file(&tmp_out);
+                img
+            };
+
+        for theme in ["light", "dark"] {
+            // Reset `bold_row` to `"**加粗🎉边界**"` for this theme pass.
+            hcx.update_window(state.any_win, |_, window, cx| {
+                let np = state.shell.read(cx).page_host.read(cx).node_page.clone();
+                np.update(cx, |np, cx| {
+                    np.cancel_composition(Some(window), cx);
+                    np.session.update(cx, |sess, cx| {
+                        sess.ws.tree.set_text(bold_row, "**加粗🎉边界**");
+                        sess.commit_structure(None, None, None, false, false, cx);
+                    });
+                    np.start_edit(Target::Text(bold_row), "**加粗🎉边界**".len(), window, cx);
+                });
+            })
+            .unwrap();
+            let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+            let img_before = capture_stage(&mut hcx, &mut state, theme, "1-before");
+            let (pre_disp_len, caret_before) = hcx
+                .update_window(state.any_win, |_, window, cx| {
+                    let np = state.shell.read(cx).page_host.read(cx).node_page.clone();
+                    np.update(cx, |np, cx| {
+                        let sel16 = np.selected_text_range(false, window, cx).unwrap().range;
+                        let b = np.bounds_for_range(sel16, Bounds::default(), window, cx).unwrap();
+                        (np.edit_map(cx).display_len(), b)
+                    })
+                })
+                .unwrap();
+            assert_eq!(pre_disp_len, "加粗🎉边界".len(), "{theme}: `**` must stay hidden before IME");
+
+            // Active IME composition (`nihao✨`) at the trailing bold boundary.
+            hcx.update_window(state.any_win, |_, window, cx| {
+                apply_ime_rpc(&state.shell, &json!({ "action": "mark", "text": "nihao✨", "sel_utf16": [5, 5] }), window, cx).unwrap();
+            })
+            .unwrap();
+            let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+            let img_during = capture_stage(&mut hcx, &mut state, theme, "2-during");
+            let (mid_disp_len, comp_start) = hcx
+                .update_window(state.any_win, |_, window, cx| {
+                    let np = state.shell.read(cx).page_host.read(cx).node_page.clone();
+                    np.update(cx, |np, cx| {
+                        let marked16 = np.marked_text_range(window, cx).expect("marked range");
+                        let b = np.bounds_for_range(marked16.start..marked16.start, Bounds::default(), window, cx).unwrap();
+                        (np.edit_map(cx).display_len(), b)
+                    })
+                })
+                .unwrap();
+            assert_eq!(mid_disp_len, "加粗🎉边界nihao✨".len(), "{theme}: `**` must stay hidden during IME");
+            assert!(
+                (comp_start.origin.x - caret_before.origin.x).abs() < px(0.5),
+                "{theme}: horizontal jump during IME: {:?} -> {:?}",
+                caret_before.origin.x,
+                comp_start.origin.x
+            );
+
+            // Commit composition (`，世界✨`) + duplicate `unmark`.
+            hcx.update_window(state.any_win, |_, window, cx| {
+                apply_ime_rpc(&state.shell, &json!({ "action": "commit", "text": "，世界✨" }), window, cx).unwrap();
+                apply_ime_rpc(&state.shell, &json!({ "action": "unmark" }), window, cx).unwrap();
+                apply_ime_rpc(&state.shell, &json!({ "action": "unmark" }), window, cx).unwrap();
+            })
+            .unwrap();
+            let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+
+            let img_after = capture_stage(&mut hcx, &mut state, theme, "3-after");
+            let (post_disp_len, post_comma) = hcx
+                .update_window(state.any_win, |_, window, cx| {
+                    let np = state.shell.read(cx).page_host.read(cx).node_page.clone();
+                    np.update(cx, |np, cx| {
+                        let raw = np.edit_text(cx);
+                        assert_eq!(raw, "**加粗🎉边界**，世界✨");
+                        let comma_u16 = to_utf16(&raw, "**加粗🎉边界**".len());
+                        let b = np.bounds_for_range(comma_u16..comma_u16, Bounds::default(), window, cx).unwrap();
+                        (np.edit_map(cx).display_len(), b)
+                    })
+                })
+                .unwrap();
+            assert_eq!(post_disp_len, "加粗🎉边界，世界✨".len(), "{theme}: `**` must stay hidden after IME commit");
+            assert!(
+                (post_comma.origin.x - caret_before.origin.x).abs() < px(0.5),
+                "{theme}: horizontal jump after IME commit: {:?} -> {:?}",
+                caret_before.origin.x,
+                post_comma.origin.x
+            );
+
+            // Pixel-level check on the rendered bold prefix left of the caret/composition boundary:
+            // if `**` exposed or glyphs shifted horizontally, pixels inside `[x0, caret_x - 4px]` would diverge.
+            if let (Some(im_pre), Some(im_mid), Some(im_post)) = (&img_before, &img_during, &img_after) {
+                let scale = 2.0f32;
+                let x_end = ((f32::from(caret_before.origin.x) - 4.0) * scale).floor().max(0.0) as u32;
+                let x_start = x_end.saturating_sub((96.0 * scale) as u32);
+                let y_start = (f32::from(caret_before.origin.y) * scale).floor().max(0.0) as u32;
+                let y_end = ((f32::from(caret_before.bottom()) * scale).ceil() as u32).min(im_pre.height());
+                let diff_ratio = |a: &RgbaImage, b: &RgbaImage| -> f64 {
+                    let mut total = 0usize;
+                    let mut changed = 0usize;
+                    for y in y_start..y_end {
+                        for x in x_start..x_end.min(a.width()).min(b.width()) {
+                            total += 1;
+                            let pa = a.get_pixel(x, y).0;
+                            let pb = b.get_pixel(x, y).0;
+                            if pa.iter().zip(pb.iter()).any(|(&ca, &cb)| ca.abs_diff(cb) > 6) {
+                                changed += 1;
+                            }
+                        }
+                    }
+                    if total == 0 {
+                        0.0
+                    } else {
+                        changed as f64 / total as f64
+                    }
+                };
+                let pre_vs_mid = diff_ratio(im_pre, im_mid);
+                let pre_vs_post = diff_ratio(im_pre, im_post);
+                assert!(pre_vs_mid < 0.02, "{theme}: bold prefix pixels shifted during IME (diff_ratio={pre_vs_mid:.4})");
+                assert!(pre_vs_post < 0.02, "{theme}: bold prefix pixels shifted after IME (diff_ratio={pre_vs_post:.4})");
+            }
+
+            // Verify external link, internal link, and line-end coordinates in this theme too.
+            hcx.update_window(state.any_win, |_, window, cx| {
+                let np = state.shell.read(cx).page_host.read(cx).node_page.clone();
+                np.update(cx, |np, cx| {
+                    np.start_edit(Target::Text(link_row), link_raw.len(), window, cx);
+                });
+            })
+            .unwrap();
+            let _ = settle_window(&mut hcx, state.any_win, &state.shell);
+            hcx.update_window(state.any_win, |_, window, cx| {
+                let np = state.shell.read(cx).page_host.read(cx).node_page.clone();
+                np.update(cx, |np, cx| {
+                    assert_eq!(np.edit.as_ref().unwrap().layout_raw_len, link_raw.len());
+                    let ext_s = link_raw.find("[外部链接]").unwrap();
+                    let ext_e = link_raw.find(" [概念文档]").unwrap();
+                    let u16_end = to_utf16(&link_raw, link_raw.len());
+                    let b_ext_s =
+                        np.bounds_for_range(to_utf16(&link_raw, ext_s)..to_utf16(&link_raw, ext_s), Bounds::default(), window, cx).unwrap();
+                    let b_ext_e =
+                        np.bounds_for_range(to_utf16(&link_raw, ext_e)..to_utf16(&link_raw, ext_e), Bounds::default(), window, cx).unwrap();
+                    let b_last = np.bounds_for_range((u16_end - 1)..u16_end, Bounds::default(), window, cx).unwrap();
+                    let b_end = np.bounds_for_range(u16_end..u16_end, Bounds::default(), window, cx).unwrap();
+                    assert!(b_ext_e.origin.x > b_ext_s.origin.x);
+                    assert!(b_last.origin.x > b_ext_e.origin.x);
+                    assert!(b_end.origin.x > b_last.origin.x);
+                    assert_eq!(np.character_index_for_point(point(b_end.right() + px(28.), b_end.center().y), window, cx), Some(u16_end));
+                });
+            })
+            .unwrap();
+        }
+    }
 }

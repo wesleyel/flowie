@@ -369,41 +369,81 @@ impl FilterRows {
     }
 }
 
+/// Resumable refinement of a completed search in outline order. The caller must
+/// verify that the new query refines the old one and that search expansion and
+/// sticky overrides are absent.
+pub struct RefineRows {
+    /// None if a different-sized source was supplied between slices.
+    source_len: Option<usize>,
+    next: usize,
+    delta: Query,
+    now: i64,
+    keep_visible: Option<NodeId>,
+    scratch: SearchScratch,
+    path: Vec<Row>,
+    emitted: usize,
+    out: Vec<Row>,
+}
+
+impl RefineRows {
+    pub fn new(query: &Query, prev_query: &Query, keep_visible: Option<NodeId>, row_count: usize) -> Self {
+        Self {
+            source_len: Some(row_count),
+            next: 0,
+            delta: query.delta_against(prev_query),
+            now: now_millis(),
+            keep_visible,
+            scratch: SearchScratch::default(),
+            path: Vec::with_capacity(16),
+            emitted: 0,
+            out: Vec::with_capacity(row_count.min(256)),
+        }
+    }
+
+    /// Process up to `budget` rows. True means stop and call `finish`. The
+    /// caller must check the tree and row generations before every slice:
+    /// a length check alone cannot detect a same-size source replacement.
+    pub fn advance(&mut self, tree: &Tree, prev_rows: &[Row], budget: usize) -> bool {
+        if self.source_len != Some(prev_rows.len()) {
+            self.source_len = None;
+            return true;
+        }
+        let end = self.next.saturating_add(budget).min(prev_rows.len());
+        for &r in &prev_rows[self.next..end] {
+            let d = r.depth as usize;
+            self.path.truncate(d);
+            self.emitted = self.emitted.min(d);
+            self.path.push(Row { id: r.id, depth: r.depth, role: SearchRole::Ancestor });
+            let role = if r.role == SearchRole::Match && self.delta.matches_with(tree.node(r.id), self.now, &mut self.scratch) {
+                SearchRole::Match
+            } else if matches!(r.role, SearchRole::Match | SearchRole::None)
+                && self.keep_visible.is_some_and(|kv| kv == r.id || kv == tree.resolve(r.id))
+            {
+                SearchRole::None
+            } else {
+                continue;
+            };
+            self.path[d].role = role;
+            self.out.extend_from_slice(&self.path[self.emitted..]);
+            self.emitted = self.path.len();
+        }
+        self.next = end;
+        self.next == prev_rows.len()
+    }
+
+    /// Never publish partial results or a scan invalidated by a length change.
+    pub fn finish(self) -> Option<Vec<Row>> {
+        (self.source_len == Some(self.next)).then_some(self.out)
+    }
+}
+
 /// Refine a completed search result slice `prev_rows` for a monotonically stricter `query`
 /// (caller must verify `query.is_refinement_of(prev_query, hide_completed)`, no inline
 /// expansions/sticky overrides, and `keep_visible.is_none() || keep_visible == prev_keep_visible`).
-/// Only re-evaluates `SearchRole::Match` rows against the delta terms not already implied by
-/// `prev_query`, without walking the tree.
 pub fn refine_filtered_rows(tree: &Tree, prev_rows: &[Row], query: &Query, prev_query: &Query, keep_visible: Option<NodeId>) -> Vec<Row> {
-    let delta = query.delta_against(prev_query);
-    let now = now_millis();
-    let mut scratch = SearchScratch::default();
-    let mut path: Vec<Row> = Vec::with_capacity(16);
-    let mut emitted: usize = 0;
-    let mut out: Vec<Row> = Vec::with_capacity(prev_rows.len().min(256));
-    for &r in prev_rows {
-        let d = r.depth as usize;
-        path.truncate(d);
-        emitted = emitted.min(d);
-        path.push(Row { id: r.id, depth: r.depth, role: SearchRole::Ancestor });
-        if r.role == SearchRole::Match {
-            let node = tree.node(r.id);
-            if delta.matches_with(node, now, &mut scratch) {
-                path[d].role = SearchRole::Match;
-                out.extend_from_slice(&path[emitted..]);
-                emitted = path.len();
-            } else if keep_visible.is_some_and(|kv| kv == r.id || kv == tree.resolve(r.id)) {
-                path[d].role = SearchRole::None;
-                out.extend_from_slice(&path[emitted..]);
-                emitted = path.len();
-            }
-        } else if r.role == SearchRole::None && keep_visible.is_some_and(|kv| kv == r.id || kv == tree.resolve(r.id)) {
-            path[d].role = SearchRole::None;
-            out.extend_from_slice(&path[emitted..]);
-            emitted = path.len();
-        }
-    }
-    out
+    let mut scan = RefineRows::new(query, prev_query, keep_visible, prev_rows.len());
+    scan.advance(tree, prev_rows, usize::MAX);
+    scan.finish().expect("one pass over an unchanged slice")
 }
 
 /// A row in the displayed list: present rows plus rows animating out.
@@ -608,6 +648,50 @@ mod tests {
             rows.iter().map(|r| (r.id, r.depth, r.role)).collect::<Vec<_>>(),
             vec![(parent, 0, SearchRole::Ancestor), (edited, 1, SearchRole::None), (match_row, 0, SearchRole::Match),]
         );
+    }
+
+    #[test]
+    fn refinement_resumes_across_ancestor_and_mirror_boundaries() {
+        let mut tree = Tree::new();
+        let book = tree.create_at(ROOT, 0, "book");
+        let mirror = tree.create_mirror(book, ROOT, 1).unwrap();
+        let chapter = tree.create_at(book, 0, "chapter");
+        for i in 0..510 {
+            tree.create_at(chapter, i, if i % 20 == 0 { "计划 附记" } else { "计划" });
+        }
+        // The next ancestor is the last row of the first 512-row batch.
+        let section = tree.create_at(chapter, 510, "section");
+        let hit = tree.create_at(section, 0, "计划 附记");
+        let edited = tree.create_at(section, 1, "计划 草稿");
+        let hidden = tree.create_at(section, 2, "计划 附记");
+        tree.set_completed(hidden, true);
+        tree.set_collapsed(section, true);
+        let prev = Query::parse("计划");
+        let next = Query::parse("计划 附记");
+        for zoom in [book, mirror] {
+            let opts = ViewOptions { hide_completed: true, query: Some(prev.clone()), keep_visible: Some(edited), ..Default::default() };
+            let (rows, virtuals) = flatten_mapped(&tree, zoom, &opts);
+            tree.add_virtuals(virtuals);
+            assert_eq!(tree.resolve(rows[511].id), section);
+            assert_eq!(tree.resolve(rows[512].id), hit);
+            let full = flatten(&tree, zoom, &ViewOptions { query: Some(next.clone()), ..opts });
+            assert_eq!(full.last().unwrap().role, SearchRole::None);
+            for budget in [1, 2, 512, usize::MAX] {
+                let mut scan = RefineRows::new(&next, &prev, Some(edited), rows.len());
+                assert!(!scan.advance(&tree, &rows, 0));
+                for batch in 1..=rows.len().div_ceil(budget) {
+                    assert_eq!(scan.advance(&tree, &rows, budget), batch == rows.len().div_ceil(budget));
+                }
+                assert_eq!(scan.finish().unwrap(), full, "zoom={zoom:?}, budget={budget}");
+            }
+            let mut partial = RefineRows::new(&next, &prev, None, rows.len());
+            assert!(!partial.advance(&tree, &rows, 512));
+            assert!(partial.finish().is_none());
+            let mut stale = RefineRows::new(&next, &prev, None, rows.len());
+            assert!(!stale.advance(&tree, &rows, 512));
+            assert!(stale.advance(&tree, &rows[..511], usize::MAX));
+            assert!(stale.finish().is_none());
+        }
     }
 
     #[test]

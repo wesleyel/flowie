@@ -99,6 +99,63 @@ fn search_latest_input_and_submit_share_the_same_results(cx: &mut TestAppContext
     });
 }
 
+#[gpui::test]
+fn page_find_refinement_discards_stale_results_before_submitting(cx: &mut TestAppContext) {
+    use crate::outline::search_work::{large_test_tree, LARGE_OUTLINE};
+    use flowie_core::{flatten, SearchRole};
+
+    for change in ["revision", "tree", "rows"] {
+        let mut tree = large_test_tree();
+        tree.set_text(NodeId(1), "unrelated");
+        let last = NodeId(LARGE_OUTLINE as u128);
+        tree.set_text(last, "item needle");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        page.update(cx, |p, cx| p.set_query("item".into(), cx));
+        cx.run_until_parked();
+        page.update(cx, |p, cx| {
+            assert_eq!(p.model.rows.len(), LARGE_OUTLINE - 1);
+            assert!(p.last_completed_search.is_some());
+            p.set_query("item missing".into(), cx);
+            p.submit_search(cx);
+            p.set_query("item needle".into(), cx);
+            assert!(!p.submit_search_when_ready);
+            p.submit_search(cx);
+            assert!(p.search_task.is_some() && p.submit_search_when_ready);
+            assert_eq!(p.editing_node(), None);
+            assert_eq!(p.model.rows.len(), LARGE_OUTLINE - 1);
+
+            // No session event: the scheduled worker itself must spot the invalidation.
+            match change {
+                "revision" => session.update(cx, |s, _| {
+                    s.ws.tree.set_text(NodeId(1), "item needle");
+                }),
+                "tree" => session.update(cx, |s, _| {
+                    let mut replacement = large_test_tree();
+                    replacement.set_text(NodeId(1), "item needle");
+                    replacement.set_text(last, "item needle");
+                    assert_eq!(replacement.revision(), s.ws.tree.revision());
+                    assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+                    s.ws.tree = replacement;
+                }),
+                _ => {
+                    let mut rows = p.model.rows.clone();
+                    rows.last_mut().unwrap().role = SearchRole::Ancestor;
+                    p.apply_rows(rows, false, false, cx);
+                }
+            }
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            let expected = flatten(&session.read(cx).ws.tree, ROOT, &p.view_options(cx));
+            assert_eq!(p.model.rows, expected, "{change}");
+            assert_eq!(p.editing_node(), Some(if change == "rows" { last } else { NodeId(1) }), "{change}");
+            assert!(p.search_task.is_none() && !p.submit_search_when_ready);
+        });
+    }
+}
+
 // Opt into a 65,536-row sample with FLOWIE_MEASURE_FIND=1 and --nocapture.
 #[gpui::test]
 fn page_find_broad_refinement_and_early_next_match_use_current_results(cx: &mut TestAppContext) {

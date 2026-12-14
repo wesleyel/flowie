@@ -828,14 +828,26 @@ impl NodePage {
                 }) {
                     let prev_query = prev.query.clone();
                     let base_rows_gen = self.model.rows_gen;
+                    let base_row_count = self.model.rows.len();
                     let completed_query = query.clone();
+                    let mut pending = None;
                     self.search_task = Some(search_work::schedule(cx, move |this, cx| {
                         let tree = &this.session.read(cx).ws.tree;
-                        if tree.revision() != revision || this.model.rows_gen != base_rows_gen {
+                        if tree.instance_id() != tree_id || tree.revision() != revision || this.model.rows_gen != base_rows_gen {
                             this.filter_rows_keeping(reset_list, cx);
                             return true;
                         }
-                        let rows = flowie_core::flatten::refine_filtered_rows(tree, &this.model.rows, &query, &prev_query, keep_visible);
+                        let rows = &this.model.rows;
+                        let scan = pending.get_or_insert_with(|| {
+                            flowie_core::flatten::RefineRows::new(&query, &prev_query, keep_visible, base_row_count)
+                        });
+                        if !search_work::run_slice(|n| scan.advance(tree, rows, n)) {
+                            return false;
+                        }
+                        let Some(rows) = pending.take().unwrap().finish() else {
+                            this.filter_rows_keeping(reset_list, cx);
+                            return true;
+                        };
                         this.model.highlight_terms = highlights.clone();
                         this.apply_rows(rows, false, reset_list, cx);
                         this.last_completed_search = Some(CompletedSearch {

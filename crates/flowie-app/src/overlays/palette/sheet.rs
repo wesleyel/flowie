@@ -72,6 +72,7 @@ impl Render for PaletteModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let layout = PaletteLayout::measure(window.viewport_size(), theme.ui_scale);
+        self.page_rows = layout.page_rows();
         let commands = self.command_query(self.query_field.read(cx).text()).is_some();
         let motion = self.entrance.sample(window, cx);
         let results = self.paint_index(layout, commands, cx);

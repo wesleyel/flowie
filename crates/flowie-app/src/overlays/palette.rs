@@ -99,6 +99,8 @@ pub struct PaletteModal {
     pub(super) highlight_terms: Vec<String>,
     pub scroll: ScrollHandle,
     index: PaletteIndex,
+    // Last rendered capacity, not the one-line placeholder shown while searching.
+    page_rows: usize,
     search_task: Option<gpui::Task<()>>,
     confirm_when_ready: bool,
     pub(crate) entrance: EnterAnim,
@@ -232,6 +234,7 @@ impl PaletteModal {
             highlight_terms: Vec::new(),
             scroll,
             index,
+            page_rows: 1,
             search_task: None,
             confirm_when_ready: false,
             entrance: EnterAnim::settled(),
@@ -312,8 +315,7 @@ impl PaletteModal {
     }
 
     pub fn page_selection(&mut self, dir: isize, cx: &mut Context<Self>) {
-        const PAGE: isize = 8;
-        self.move_selection(dir * PAGE, cx);
+        self.move_selection(dir.saturating_mul(self.page_rows as isize), cx);
     }
 
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -612,8 +614,7 @@ mod tests {
     #[gpui::test]
     fn palette_arrow_keys_clamp_at_edges(cx: &mut TestAppContext) {
         let (modal, cx) = open_palette_with_starred(25, cx);
-        for (key, expected) in [("up", 0), ("pagedown", 8), ("pagedown", 16), ("pagedown", 24), ("down", 25), ("down", 25), ("pageup", 17)]
-        {
+        for (key, expected) in [("up", 0), ("pagedown", 11), ("pagedown", 22), ("pagedown", 25), ("down", 25), ("pageup", 14), ("up", 13)] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
             assert_selection_visible(&modal, cx, expected);
@@ -625,37 +626,122 @@ mod tests {
         let (modal, cx) = open_palette_with_starred(25, cx);
         cx.simulate_keystrokes("pagedown");
         cx.run_until_parked();
-        assert_selection_visible(&modal, cx, 8);
+        assert_selection_visible(&modal, cx, 11);
         let window_size = size(px(400.), px(320.));
         cx.simulate_resize(window_size);
         cx.run_until_parked();
-        assert_selection_visible(&modal, cx, 8);
+        assert_selection_visible(&modal, cx, 11);
         modal.read_with(cx, |m, _| {
             let bounds = m.scroll.bounds();
             assert!(bounds.top() > px(0.) && bounds.bottom() <= window_size.height);
             assert!(bounds.left() >= px(0.) && bounds.right() <= window_size.width);
             assert!(m.scroll.max_offset().y > px(0.));
         });
-        for i in 9..=25 {
+        for i in 12..=25 {
             cx.simulate_keystrokes("down");
             cx.run_until_parked();
             assert_selection_visible(&modal, cx, i);
         }
-        for expected in [17, 9, 1, 0] {
+        for expected in [20, 15, 10, 5, 0, 0] {
             cx.simulate_keystrokes("pageup");
             cx.run_until_parked();
             assert_selection_visible(&modal, cx, expected);
         }
     }
 
+    fn measured_page_rows(modal: &Entity<PaletteModal>, cx: &gpui::VisualTestContext) -> usize {
+        modal.read_with(cx, |m, _| {
+            let measured = m.index.handle.0.borrow().last_item_size.expect("result measured");
+            let row_height = f32::from(measured.contents.height) / m.entries.len() as f32;
+            (f32::from(m.scroll.bounds().size.height) / row_height).floor() as usize
+        })
+    }
+
     #[gpui::test]
-    fn palette_search_confirms_latest_committed_ime_text(cx: &mut TestAppContext) {
-        use gpui::EntityInputHandler;
-        let mut tree = Tree::from_nodes((1..=search_work::LARGE_OUTLINE).map(|index| {
+    fn palette_page_keys_follow_the_visible_results_after_resize(cx: &mut TestAppContext) {
+        let (modal, cx) = open_palette_with_starred(25, cx);
+        cx.simulate_resize(size(px(400.), px(320.)));
+        cx.run_until_parked();
+        let compact = measured_page_rows(&modal, cx);
+        assert_eq!(compact, 5);
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, compact);
+
+        cx.simulate_resize(size(px(900.), px(800.)));
+        cx.run_until_parked();
+        let wide = measured_page_rows(&modal, cx);
+        assert_eq!(wide, 11);
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, compact + wide);
+        cx.simulate_keystrokes("pageup");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, compact);
+    }
+
+    #[gpui::test]
+    fn command_palette_pages_with_large_type_and_keeps_the_result_in_view(cx: &mut TestAppContext) {
+        use crate::commands::catalog::build_command_catalog;
+        use flowie_ui::platform::Os;
+        use flowie_ui::ui::theme::{set_active_theme, ThemeOptions, ThemeRegistry};
+
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let catalog = build_command_catalog(Os::Mac, &Default::default(), |_| Default::default());
+        let (modal, cx) =
+            cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Commands, session, window, cx).with_commands(catalog, cx));
+        cx.simulate_resize(size(px(400.), px(320.)));
+        cx.run_until_parked();
+        let default_rows = measured_page_rows(&modal, cx);
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, default_rows);
+
+        cx.update(|window, app| {
+            let theme = ThemeRegistry::builtin().resolve(&ThemeOptions { ui_size: 18, ..Default::default() });
+            set_active_theme(theme, app);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        let larger_type_rows = measured_page_rows(&modal, cx);
+        assert!((1..default_rows).contains(&larger_type_rows));
+        cx.simulate_keystrokes("pageup");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, default_rows - larger_type_rows);
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, default_rows);
+    }
+
+    fn large_search_tree() -> Tree {
+        Tree::from_nodes((1..=search_work::LARGE_OUTLINE).map(|index| {
             let mut n = flowie_core::Node::new(NodeId(index as u128), ROOT, format!("{index:04}"));
             n.text = format!("item {index}");
             n
-        }));
+        }))
+    }
+
+    #[gpui::test]
+    fn quick_find_queues_a_full_page_even_when_only_the_placeholder_is_showing(cx: &mut TestAppContext) {
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(large_search_tree()), None, &[], None));
+        let (modal, cx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session, window, cx));
+        cx.simulate_resize(size(px(400.), px(320.)));
+        cx.run_until_parked();
+        modal.update(cx, |m, cx| {
+            assert_eq!(m.entries.len(), 1); // Home, with no starred items.
+            m.set_query("item".into(), cx);
+            assert!(m.search_task.is_some() && m.entries.is_empty());
+            m.page_selection(1, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(measured_page_rows(&modal, cx), 5);
+        assert_selection_visible(&modal, cx, 5);
+    }
+
+    #[gpui::test]
+    fn palette_search_confirms_latest_committed_ime_text(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+        let mut tree = large_search_tree();
         tree.set_text(NodeId(3), "**另外**");
         let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
         let (modal, cx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session, window, cx));

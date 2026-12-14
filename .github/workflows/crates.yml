@@ -37,7 +37,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
@@ -45,7 +45,8 @@ env:
 jobs:
   verify:
     name: Verify standalone crates
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       crates: ${{ steps.resolve.outputs.crates }}
       crate: ${{ steps.resolve.outputs.crate }}
@@ -56,10 +57,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install Linux build dependencies
+        if: startsWith(github.ref_name, 'mathglyph-v') || (github.event_name == 'workflow_dispatch' && (inputs.crate == 'all' || inputs.crate == 'mathglyph'))
         run: bash scripts/release/linux-deps.sh
       - run: rustup toolchain install --profile minimal
       - run: rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: crates-verify
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
@@ -89,17 +91,21 @@ jobs:
               exit 1
             fi
             cargo xtask crate notes "$crate" "$version" > /dev/null
-            echo "crates=$crate" >> "$GITHUB_OUTPUT"
-            echo "crate=$crate" >> "$GITHUB_OUTPUT"
-            echo "version=$version" >> "$GITHUB_OUTPUT"
+            {
+              echo "crates=$crate"
+              echo "crate=$crate"
+              echo "version=$version"
+            } >> "$GITHUB_OUTPUT"
           elif [[ "$INPUT_CRATE" == all ]]; then
             if [[ "$INPUT_PUBLISH" == true ]]; then
               echo "Publishing via workflow_dispatch requires selecting a single crate, not 'all'" >&2
               exit 1
             fi
-            echo "crates=midrank mathglyph outlinemd scrollmap treeloom" >> "$GITHUB_OUTPUT"
-            echo "crate=" >> "$GITHUB_OUTPUT"
-            echo "version=" >> "$GITHUB_OUTPUT"
+            {
+              echo "crates=midrank mathglyph outlinemd scrollmap treeloom"
+              echo "crate="
+              echo "version="
+            } >> "$GITHUB_OUTPUT"
           else
             if [[ "$INPUT_PUBLISH" == true && "$GITHUB_REF" != "refs/heads/main" ]]; then
               echo "Publishing via workflow_dispatch is restricted to refs/heads/main (got '$GITHUB_REF')" >&2
@@ -109,9 +115,11 @@ jobs:
             if [[ "$INPUT_PUBLISH" == true ]]; then
               cargo xtask crate notes "$INPUT_CRATE" "$manifest_version" > /dev/null
             fi
-            echo "crates=$INPUT_CRATE" >> "$GITHUB_OUTPUT"
-            echo "crate=$INPUT_CRATE" >> "$GITHUB_OUTPUT"
-            echo "version=$manifest_version" >> "$GITHUB_OUTPUT"
+            {
+              echo "crates=$INPUT_CRATE"
+              echo "crate=$INPUT_CRATE"
+              echo "version=$manifest_version"
+            } >> "$GITHUB_OUTPUT"
           fi
       - name: Run full crate verification
         env:
@@ -124,7 +132,8 @@ jobs:
     name: Publish ${{ needs.verify.outputs.crate }} to crates.io
     needs: verify
     if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && inputs.crate != 'all')
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     # The crates.io token lives in this environment; each publish waits for the maintainer's approval.
     environment: release
     permissions:
@@ -142,9 +151,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install Linux build dependencies
+        if: needs.verify.outputs.crate == 'mathglyph'
         run: bash scripts/release/linux-deps.sh
       - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: crates-publish
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
@@ -163,7 +173,7 @@ jobs:
         id: crates-auth
         if: steps.token-check.outputs.has_secret != 'true'
         continue-on-error: true
-        uses: rust-lang/crates-io-auth-action@v1
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish crate to crates.io
         env:
           CRATES_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}

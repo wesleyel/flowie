@@ -8,9 +8,10 @@ use std::rc::Rc;
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SharedString};
 
 use crate::actions::actions::{self, ActionId, ActionSpec};
-use flowie_ui::command_schema::{BindingTarget, CommandState, ContextSnapshot, DispatchTarget, MouseNavButton, TriggerChord, WhenExpr};
-use flowie_ui::config::AppConfig;
-use flowie_ui::i18n::{self, t};
+use crate::command_schema::{BindingTarget, CommandState, ContextLayer, ContextSnapshot, MouseNavButton, TriggerChord, WhenExpr};
+use crate::config::AppConfig;
+use flowie_ui::command_schema::DispatchTarget;
+use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, Os};
 
 /// Customizable shortcut actions in Settings → Shortcuts table order.
@@ -220,7 +221,7 @@ pub fn conflicts_on(os: Os, config: &AppConfig) -> HashSet<&'static str> {
 pub fn resolve_mouse_target(button: MouseNavButton, config: &AppConfig, snapshot: &ContextSnapshot) -> Option<BindingTarget> {
     let chord = TriggerChord::MouseNav(button);
     let entries = effective_entries(platform::OS, config);
-    let mut best: Option<(flowie_ui::command_schema::ContextLayer, BindingTarget)> = None;
+    let mut best: Option<(ContextLayer, BindingTarget)> = None;
     for entry in entries {
         if entry.chord != chord {
             continue;
@@ -229,7 +230,7 @@ pub fn resolve_mouse_target(button: MouseNavButton, config: &AppConfig, snapshot
         if !snapshot.matches(parsed.as_ref()) {
             continue;
         }
-        let layer = parsed.as_ref().map_or(flowie_ui::command_schema::ContextLayer::Shell, WhenExpr::layer);
+        let layer = parsed.as_ref().map_or(ContextLayer::Shell, WhenExpr::layer);
         if best.as_ref().is_none_or(|(best_layer, _)| layer >= *best_layer) {
             best = Some((layer, entry.target));
         }
@@ -273,19 +274,15 @@ impl KeymapEngine {
             if keys.is_empty() {
                 continue;
             }
-            let entry_when = entry.when;
-            let base_ctx = entry
-                .shortcut_id
-                .and_then(|id| host_platform.binding_context(id, entry_when.as_deref()))
-                .or_else(|| entry_when.map(std::borrow::Cow::Owned));
-            let gpui_ctx = expand_gpui_context(entry.in_text_field, base_ctx.as_deref());
+            let base_ctx = entry.shortcut_id.and_then(|id| host_platform.binding_context(id, entry.when.as_deref()));
+            let gpui_ctx = expand_gpui_context(os, &entry, base_ctx.as_deref().or(entry.when.as_deref()));
             let predicate = gpui_ctx.and_then(|expr| {
                 KeyBindingContextPredicate::parse(&expr)
                     .map_err(|e| eprintln!("flowie: invalid key context {expr:?}: {e}"))
                     .ok()
                     .map(Rc::new)
             });
-            let action = Box::new(DispatchTarget::new(entry.target));
+            let action = Box::new(entry.target.into_dispatch());
             match KeyBinding::load(keys, action, predicate, false, None, cx) {
                 Ok(kb) => out.push(kb),
                 Err(e) => eprintln!("flowie: skipping shortcut {keys:?} for {}: {e}", entry.rule_id),
@@ -297,11 +294,9 @@ impl KeymapEngine {
             let sel_ctx = Some(Rc::new(sel_pred));
             let (copy_key, all_key) = if platform::is_mac_like() { ("cmd-c", "cmd-a") } else { ("ctrl-c", "ctrl-a") };
             out.extend(
-                KeyBinding::load(copy_key, Box::new(DispatchTarget::new(ActionId::Copy.target())), sel_ctx.clone(), false, None, cx).ok(),
+                KeyBinding::load(copy_key, Box::new(ActionId::Copy.target().into_dispatch()), sel_ctx.clone(), false, None, cx).ok(),
             );
-            out.extend(
-                KeyBinding::load(all_key, Box::new(DispatchTarget::new(ActionId::SelectAll.target())), sel_ctx, false, None, cx).ok(),
-            );
+            out.extend(KeyBinding::load(all_key, Box::new(ActionId::SelectAll.target().into_dispatch()), sel_ctx, false, None, cx).ok());
         }
 
         // Quick Capture panel chords override embedded outline actions (e.g. `outline.complete`
@@ -324,9 +319,7 @@ impl KeymapEngine {
                 (dest_key, "quick_capture.destination"),
                 (clear_key, "quick_capture.clear"),
             ] {
-                out.extend(
-                    KeyBinding::load(k, Box::new(DispatchTarget::new(BindingTarget::simple(cmd))), qc_ctx.clone(), false, None, cx).ok(),
-                );
+                out.extend(KeyBinding::load(k, Box::new(DispatchTarget::simple(cmd)), qc_ctx.clone(), false, None, cx).ok());
             }
         }
 
@@ -351,7 +344,7 @@ impl KeymapEngine {
                         let disabled = !state.enabled;
                         sig_items.push(Some(name.clone()));
                         checks.push(checked);
-                        out.push(MenuItem::Action { name, action: Box::new(DispatchTarget::new(bt)), os_action: None, checked, disabled });
+                        out.push(MenuItem::Action { name, action: Box::new(bt.into_dispatch()), os_action: None, checked, disabled });
                     }
                     AppMenuItem::Submenu { label, items, .. } => {
                         let sub_name: SharedString = label.into();
@@ -383,9 +376,18 @@ impl KeymapEngine {
     }
 }
 
-fn expand_gpui_context(in_text_field: bool, base: Option<&str>) -> Option<String> {
+fn expand_gpui_context(os: Os, entry: &EffectiveEntry, base: Option<&str>) -> Option<String> {
     let base_str = base?;
-    if in_text_field {
+    // The browser supplies clipboardData in a trusted paste event without
+    // Clipboard.read permission. Keep the Web host's non-editing outline
+    // binding, but not while a nested field (e.g. empty Find) has focus.
+    if os == Os::Web
+        && entry.shortcut_id == Some("paste")
+        && ActionId::Paste.spec().chords.iter().any(|chord| chord.keys_on(os) == entry.chord.as_str())
+    {
+        return Some(format!("({base_str}) && !TextField"));
+    }
+    if entry.in_text_field {
         Some(format!("({base_str}) || TextField"))
     } else {
         Some(base_str.to_string())
@@ -416,12 +418,6 @@ pub struct AppMenu {
     pub name: &'static str,
     pub name_key: Option<&'static str>,
     pub items: Vec<AppMenuItem>,
-}
-
-impl AppMenu {
-    pub fn english_name(&self) -> &'static str {
-        self.name_key.map(i18n::english_text).unwrap_or(self.name)
-    }
 }
 
 pub fn app_menus(os: Os) -> Vec<AppMenu> {
@@ -580,6 +576,10 @@ pub fn app_menus_for(os: Os) -> Vec<AppMenu> {
                 Sep,
                 Item(ToggleCompleted),
                 Item(ContentWidth),
+                Item(IncreaseOutlineText),
+                Item(DecreaseOutlineText),
+                Item(ResetOutlineText),
+                Sep,
                 Item(TypewriterMode),
                 Item(ReadingMode),
                 Item(ToggleSidebar),
@@ -722,6 +722,27 @@ mod tests {
                 assert_eq!(ids.iter().filter(|i| **i == id).count(), 1, "{os:?}: {id} should appear once");
             }
         }
+    }
+
+    #[test]
+    fn native_browser_paste_is_reserved_for_editable_controls() {
+        let predicate = |os: Os, cfg: &AppConfig| {
+            let paste = effective_entries(os, cfg).into_iter().find(|e| e.shortcut_id == Some("paste")).unwrap();
+            let base = if os == Os::Web { "Outline && !editing" } else { "Outline" };
+            let expr = expand_gpui_context(os, &paste, Some(base)).unwrap();
+            KeyBindingContextPredicate::parse(&expr).unwrap()
+        };
+        let context = |s: &str| gpui::KeyContext::parse(s).unwrap();
+        let mut cfg = AppConfig::default();
+        let browser = predicate(Os::Web, &cfg);
+        assert!(browser.eval(&[context("Outline selecting")]));
+        assert!(!browser.eval(&[context("Outline editing")]));
+        let find = [context("Outline"), context("TextField")];
+        assert!(browser.depth_of(&find).is_none());
+        assert!(predicate(Os::Linux, &cfg).eval(&find));
+        assert!(predicate(Os::Mac, &cfg).eval(&find));
+        cfg.set_shortcut_override("paste", vec!["alt-v".into()]);
+        assert!(predicate(Os::Web, &cfg).eval(&find));
     }
 
     #[test]

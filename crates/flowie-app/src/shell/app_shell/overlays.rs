@@ -9,8 +9,8 @@ use crate::commands::{CommandHost, ExportKind, ShellRoute};
 use crate::outline::node_page::structure::MoveTarget;
 use crate::overlays::context_menu::ContextMenuEvent;
 use crate::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
+use crate::page::OverlayRequest;
 use crate::services::session::SessionEvent;
-use flowie_ui::command_schema::OverlayRequest;
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
 
@@ -28,8 +28,7 @@ impl AppShell {
             PaletteMode::Jump => match choice {
                 PaletteChoice::Node(id) => self.navigate(ShellRoute::Node(id), window, cx),
                 PaletteChoice::Search(q) => {
-                    let zoom = self.page_host.read(cx).current_zoom(cx);
-                    self.navigate(ShellRoute::Node(zoom), window, cx);
+                    self.navigate(ShellRoute::Node(ROOT), window, cx);
                     self.page_host.update(cx, |ph, cx| {
                         ph.node_page.update(cx, |np, cx| np.search_for(&q, window, cx));
                     });
@@ -257,10 +256,10 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::command_schema::BindingTarget;
     use crate::commands::builtin::register_builtins;
     use crate::commands::{install_commands, CommandDispatcher, CommandRegistry};
-    use flowie_ui::command_schema::BindingTarget;
-    use flowie_ui::config::AppConfig;
+    use crate::config::AppConfig;
 
     #[gpui::test]
     fn command_palette_executes_command_through_dispatcher_and_closes_modal(cx: &mut TestAppContext) {
@@ -322,11 +321,65 @@ mod tests {
     }
 
     #[gpui::test]
-    fn enter_and_escape_keystrokes_in_palette_jump_search_and_settings_never_leak_to_outline(cx: &mut TestAppContext) {
+    fn outline_size_shortcuts_keep_the_caret_document_and_interface_size(cx: &mut TestAppContext) {
         use crate::actions::keymap::KeymapEngine;
         use crate::outline::node_page::Target;
+        let mut cfg = AppConfig::default();
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().into());
+        cfg.fonts.ui_size = 17;
+        let host = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+            KeymapEngine::install(&cfg, host.as_ref(), cx);
+        });
+        let mut tree = Tree::new();
+        let row = tree.create_at(ROOT, 0, "Preserve this line");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut shell = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/flowie-outline-type-test.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            shell.attach_window(window, cx);
+            shell
+        });
+        vcx.run_until_parked();
+        let page = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
+        page.update_in(vcx, |p, window, cx| p.start_edit(Target::Text(row), 8, window, cx));
+        vcx.run_until_parked();
+        let primary = if platform::is_mac_like() { "cmd" } else { "ctrl" };
+        for (key, expected) in [("=", 16), ("-", 15), ("0", 0)] {
+            vcx.simulate_keystrokes(&format!("{primary}-{key}"));
+            vcx.run_until_parked();
+            shell.read_with(vcx, |s, cx| {
+                let config = s.config.read(cx).config();
+                assert_eq!(config.fonts.ui_size, 17);
+                assert_eq!(config.fonts.content_size, expected);
+                assert_eq!(s.session.read(cx).ws.tree.node(row).text, "Preserve this line");
+            });
+        }
+        vcx.simulate_input("!");
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| assert_eq!(s.session.read(cx).ws.tree.node(row).text, "Preserve! this line"));
+    }
+
+    #[gpui::test]
+    fn enter_and_escape_keystrokes_in_palette_jump_search_and_settings_never_leak_to_outline(cx: &mut TestAppContext) {
+        use crate::actions::keymap::KeymapEngine;
+        use crate::command_schema::SettingsTabId;
+        use crate::outline::node_page::Target;
         use crate::page::PageRoute;
-        use flowie_ui::command_schema::SettingsTabId;
 
         let mut cfg = AppConfig::default();
         cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
@@ -461,7 +514,7 @@ mod tests {
         use flowie_core::{BlockKind, ROOT};
 
         let mut cfg = AppConfig::default();
-        cfg.agent = flowie_ui::config::AgentMode::ReadWrite;
+        cfg.agent = crate::config::AgentMode::ReadWrite;
         cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
         let host_plat = platform::create_host();
         cx.update(|cx| {
@@ -536,10 +589,17 @@ mod tests {
             assert_eq!(s.session.read(cx).ws.tree.node(a).text, before);
         });
 
-        // current reports whether the agent may read images from a folder.
+        // current reports whether the agent may read images from a folder, and omits custom instructions when blank.
         shell.update(vcx, |s, cx| {
             let reply = s.handle_agent("current", &serde_json::json!({}), None, cx).unwrap();
             assert!(reply.contains("Images: no folder set"), "{reply}");
+            assert!(!reply.contains("User instructions:"), "{reply}");
+
+            s.config.update(cx, |store, cx| {
+                store.update_mut(cx, |c| c.agent_instructions = "  Always read Inbox first.\nAsk before deleting. ".into());
+            });
+            let reply_with_rules = s.handle_agent("current", &serde_json::json!({}), None, cx).unwrap();
+            assert!(reply_with_rules.contains("User instructions:\nAlways read Inbox first.\nAsk before deleting."), "{reply_with_rules}");
         });
 
         // read(format: "outline") round-trips the tags.
@@ -558,7 +618,7 @@ mod tests {
         use flowie_core::BlockKind;
 
         let mut cfg = AppConfig::default();
-        cfg.agent = flowie_ui::config::AgentMode::ReadWrite;
+        cfg.agent = crate::config::AgentMode::ReadWrite;
         cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
         let host_plat = platform::create_host();
         cx.update(|cx| {
@@ -634,5 +694,147 @@ mod tests {
             let t = &s.session.read(cx).ws.tree;
             assert_eq!(t.node(linker).text, format!("See [Alpha Renamed](flowie:{a})"));
         });
+    }
+
+    #[gpui::test]
+    fn mcp_read_image_works_in_read_only_mode_handles_mirrors_svg_and_missing_files(cx: &mut TestAppContext) {
+        use crate::agent::Reply;
+        use crate::config::AgentMode;
+        use flowie_core::images::ImageDir;
+        use flowie_core::BlockKind;
+
+        let dir = std::env::temp_dir().join(format!("flowie-read-image-test-{}", uuid::Uuid::new_v4().simple()));
+        let img_dir = ImageDir::new(dir.join("images"));
+
+        // Minimal valid 2x2 PNG bytes encoded via `image`.
+        let mut png_bytes = Vec::new();
+        {
+            use image::{ColorType, ImageEncoder};
+            let pixels = [255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+            image::codecs::png::PngEncoder::new(&mut png_bytes).write_image(&pixels, 2, 2, ColorType::Rgba8.into()).unwrap();
+        }
+        let png_info = img_dir.put(&png_bytes).unwrap();
+        let svg_bytes = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\"><rect width=\"120\" height=\"60\"/></svg>";
+        let svg_info = img_dir.put(svg_bytes).unwrap();
+
+        let mut tree = Tree::new();
+        let plain = tree.create_at(ROOT, 0, "Plain text bullet");
+        let img_node = tree.create_at(ROOT, 1, "Logo preview");
+        {
+            let mut n = tree.node(img_node).clone();
+            n.kind = BlockKind::Image;
+            n.image = png_info.name.clone();
+            tree.put(n);
+        }
+        let mirror_img = tree.create_mirror(img_node, ROOT, 2).unwrap();
+        let svg_node = tree.create_at(ROOT, 3, "Vector chart");
+        {
+            let mut n = tree.node(svg_node).clone();
+            n.kind = BlockKind::Image;
+            n.image = svg_info.name.clone();
+            tree.put(n);
+        }
+        let missing_node = tree.create_at(ROOT, 4, "Pending sync");
+        {
+            let mut n = tree.node(missing_node).clone();
+            n.kind = BlockKind::Image;
+            n.image = format!("{}.png", "a".repeat(64));
+            tree.put(n);
+        }
+        tree.take_journal();
+
+        let mut ws = Workspace::new(tree);
+        ws.image_dir = Some(img_dir);
+        ws.record_blob(png_info);
+        ws.record_blob(svg_info);
+
+        let mut cfg = AppConfig::default();
+        cfg.agent = AgentMode::ReadOnly;
+        cfg.agent_image_folder = None;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        let host_plat = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host_plat.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(ws, None, Vec::new(), dir.join("settings.json"), cfg, None, Some(tx), rx, false, cx);
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+
+        // `read` annotates image bullets with dimensions in read format and `image:<name>` in outline format.
+        shell.update(vcx, |s, cx| {
+            let out = s.handle_agent("read", &serde_json::json!({ "depth": 2 }), None, cx).unwrap();
+            assert!(out.contains("image 2×2"), "{out}");
+            let outline = s.handle_agent("read", &serde_json::json!({ "depth": 2, "format": "outline" }), None, cx).unwrap();
+            assert!(outline.contains("image:"), "{outline}");
+        });
+
+        // `read_image` works in ReadOnly mode without an image folder, resolves mirrors, and returns text + image blocks.
+        shell.update(vcx, |s, cx| {
+            let Reply::Content(blocks) = s
+                .handle_agent_reply(
+                    "read_image",
+                    &serde_json::json!({ "ids": [mirror_img.to_string(), svg_node.to_string()] }),
+                    None,
+                    None,
+                    cx,
+                )
+                .unwrap()
+            else {
+                panic!("expected structured content reply");
+            };
+            assert_eq!(blocks.len(), 4, "raster and svg each produce text+image by default: {blocks:?}");
+            assert_eq!(blocks[0]["type"], "text");
+            assert!(blocks[0]["text"].as_str().unwrap().contains("Logo preview"));
+            assert_eq!(blocks[1]["type"], "image");
+            assert_eq!(blocks[1]["mimeType"], "image/png");
+            assert_eq!(blocks[1]["data"], crate::agent::image_codec::base64_encode(&png_bytes));
+            assert_eq!(blocks[2]["type"], "text");
+            assert!(blocks[2]["text"].as_str().unwrap().contains("Vector chart"));
+            assert!(blocks[2]["text"].as_str().unwrap().contains("image/svg+xml"));
+            assert_eq!(blocks[3]["type"], "image");
+            assert_eq!(blocks[3]["mimeType"], "image/png");
+
+            // `include_source: true` keeps the rasterized PNG and appends the SVG XML source text block.
+            let Reply::Content(svg_with_src) = s
+                .handle_agent_reply(
+                    "read_image",
+                    &serde_json::json!({ "id": svg_node.to_string(), "include_source": true }),
+                    None,
+                    None,
+                    cx,
+                )
+                .unwrap()
+            else {
+                panic!("expected structured content reply");
+            };
+            assert_eq!(svg_with_src.len(), 3, "svg with include_source produces text+image+xml: {svg_with_src:?}");
+            assert_eq!(svg_with_src[1]["type"], "image");
+            assert_eq!(svg_with_src[1]["mimeType"], "image/png");
+            assert_eq!(svg_with_src[2]["type"], "text");
+            assert!(svg_with_src[2]["text"].as_str().unwrap().contains("<rect"));
+
+            // Non-image bullet and missing file both return actionable errors.
+            assert!(s.handle_agent_reply("read_image", &serde_json::json!({ "id": plain.to_string() }), None, None, cx).is_err());
+            let missing_err =
+                s.handle_agent_reply("read_image", &serde_json::json!({ "id": missing_node.to_string() }), None, None, cx).unwrap_err();
+            assert!(missing_err.contains("missing"), "{missing_err}");
+        });
+
+        // Off mode blocks `read_image`.
+        shell.update(vcx, |s, cx| {
+            s.config.update(cx, |store, cx| store.update_mut(cx, |c| c.agent = AgentMode::Off));
+            let err = s.handle_agent_reply("read_image", &serde_json::json!({ "id": img_node.to_string() }), None, None, cx).unwrap_err();
+            assert!(err.contains("turned off"), "{err}");
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

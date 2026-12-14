@@ -1,0 +1,772 @@
+//! Paper-ink presentation for desktop search result rows and ancestor paths.
+//!
+//! Display-only: the caller supplies visible labels, ancestor segments, query
+//! highlight terms, and selection state, and owns search queries, navigation,
+//! keyboard shortcuts, and IME state.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{div, prelude::*, px, AnyElement, App, FontWeight, HighlightStyle, Hsla, Rgba, StyledText, UnderlineStyle, Window};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::outline::header::HistoryTip;
+use super::palette::{PaletteIntent, PaletteLayout, SaveSearchAction};
+use super::{Icon, IconButton, PaperRow, Shortcut, VisualIcon, VisualIconSlot};
+use crate::platform;
+use crate::ui::icons::{MD, SM};
+use crate::ui::styled::{h_flex, StyledExt};
+use crate::ui::theme::{ActiveTheme, Theme};
+
+const SEP: &str = " › ";
+const SEP_COLS: usize = 3;
+const ELLIPSIS: &str = "…";
+const ELLIPSIS_COLS: usize = 1;
+const MIN_ROOT_COLS: usize = 6;
+const MIN_PARENT_COLS: usize = 6;
+const MAX_TITLE_GRAPHEMES: usize = 120;
+const EXCERPT_LEAD_GRAPHEMES: usize = 24;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchResultKind {
+    /// Outline node match with an optional structured ancestor path.
+    Node { starred: bool },
+    /// Saved search entry matching the active query.
+    SavedSearch,
+    /// Action row (for example "Search for …" or "New page …"), rendered without match wash.
+    Action,
+}
+
+/// Borrowed display projection of one visible desktop search result row.
+pub struct SearchResultRow<'a> {
+    pub position: usize,
+    pub revision: u64,
+    pub active: bool,
+    pub disabled: bool,
+    pub checked: bool,
+    pub kind: SearchResultKind,
+    pub icon: VisualIcon,
+    pub label: &'a str,
+    /// Fallback subtitle when no ancestor segments are shown.
+    pub detail: &'a str,
+    /// Ordered ancestor segments from top-level down to immediate parent.
+    pub ancestors: &'a [String],
+    /// Lowercased query terms to highlight in matched result titles.
+    pub highlight_terms: &'a [String],
+    pub shortcut: Option<&'a str>,
+    /// Optional trailing star toggle for saving/removing a search query right from results.
+    pub save_star: Option<SaveSearchAction>,
+}
+
+/// Linearly interpolate both RGB and alpha so ink steps work identically on
+/// alpha-derived default themes and opaque custom hex themes.
+fn mix_ink(base: Hsla, target: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0., 1.);
+    let a = Rgba::from(base);
+    let b = Rgba::from(target);
+    Hsla::from(Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t })
+}
+
+/// Resolved Paper-ink tiers for one search result row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RowInk {
+    pub icon: Hsla,
+    pub title: Hsla,
+    pub title_weight: FontWeight,
+    pub hit: HighlightStyle,
+    pub path_ancestor: Hsla,
+    pub path_parent: Hsla,
+    pub path_separator: Hsla,
+    pub detail: Hsla,
+    pub shortcut: Hsla,
+}
+
+impl RowInk {
+    pub(crate) fn resolve(theme: Theme, kind: SearchResultKind, active: bool, disabled: bool) -> Self {
+        let c = theme.colors;
+        if disabled {
+            return Self {
+                icon: c.faint,
+                title: c.faint,
+                title_weight: FontWeight::NORMAL,
+                hit: HighlightStyle::default(),
+                path_ancestor: c.faint,
+                path_parent: c.faint,
+                path_separator: c.faint,
+                detail: c.faint,
+                shortcut: c.faint,
+            };
+        }
+        if active {
+            let sep_t = if theme.dark { 0.6 } else { 0.5 };
+            let anc_t = if theme.dark { 0.28 } else { 0.22 };
+            let par_t = if theme.dark { 0.52 } else { 0.45 };
+            let aux_t = if theme.dark { 0.36 } else { 0.28 };
+            return Self {
+                icon: c.accent,
+                title: c.text,
+                title_weight: FontWeight::SEMIBOLD,
+                hit: HighlightStyle {
+                    color: Some(c.text),
+                    font_weight: Some(FontWeight::BOLD),
+                    background_color: Some(c.search_hit),
+                    underline: Some(UnderlineStyle { thickness: px(1.), color: Some(c.accent.opacity(0.65)), wavy: false }),
+                    ..HighlightStyle::default()
+                },
+                path_ancestor: mix_ink(c.muted, c.text, anc_t),
+                path_parent: mix_ink(c.muted, c.text, par_t),
+                path_separator: mix_ink(c.faint, c.muted, sep_t),
+                detail: mix_ink(c.muted, c.text, aux_t),
+                shortcut: mix_ink(c.muted, c.text, aux_t),
+            };
+        }
+        let icon = match kind {
+            SearchResultKind::Node { starred: true } => c.star,
+            _ => c.muted,
+        };
+        let parent_t = if theme.dark { 0.24 } else { 0.22 };
+        Self {
+            icon,
+            title: c.text,
+            title_weight: FontWeight::NORMAL,
+            hit: HighlightStyle {
+                color: Some(c.text),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                background_color: Some(c.search_hit),
+                ..HighlightStyle::default()
+            },
+            path_ancestor: c.muted,
+            path_parent: mix_ink(c.muted, c.text, parent_t),
+            path_separator: c.faint,
+            detail: c.muted,
+            shortcut: c.muted,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CompactPath {
+    pub text: String,
+    pub separators: Vec<Range<usize>>,
+    pub elided: Option<Range<usize>>,
+    pub immediate_parent: Option<Range<usize>>,
+}
+
+impl CompactPath {
+    fn empty() -> Self {
+        Self { text: String::new(), separators: Vec::new(), elided: None, immediate_parent: None }
+    }
+}
+
+fn first_non_empty_line(text: &str) -> &str {
+    text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default()
+}
+
+fn preview_line(text: &str) -> String {
+    let line = first_non_empty_line(text);
+    match line.grapheme_indices(true).nth(MAX_TITLE_GRAPHEMES) {
+        Some((cut, _)) => format!("{}{ELLIPSIS}", &line[..cut]),
+        None => line.to_owned(),
+    }
+}
+
+fn char_columns(c: char) -> usize {
+    let cp = c as u32;
+    let wide = matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2329..=0x232A
+            | 0x2E80..=0x303E
+            | 0x3040..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD
+    );
+    if wide {
+        2
+    } else {
+        1
+    }
+}
+
+fn grapheme_columns(g: &str) -> usize {
+    g.chars().map(char_columns).max().unwrap_or(1)
+}
+
+pub(crate) fn display_columns(text: &str) -> usize {
+    text.graphemes(true).map(grapheme_columns).sum()
+}
+
+fn clip_columns(text: &str, max_cols: usize) -> String {
+    if max_cols == 0 {
+        return String::new();
+    }
+    if display_columns(text) <= max_cols {
+        return text.to_owned();
+    }
+    if max_cols <= ELLIPSIS_COLS {
+        return ELLIPSIS.to_owned();
+    }
+    let limit = max_cols - ELLIPSIS_COLS;
+    let mut used = 0;
+    let mut cut = 0;
+    for (idx, g) in text.grapheme_indices(true) {
+        let w = grapheme_columns(g);
+        if used + w > limit {
+            break;
+        }
+        used += w;
+        cut = idx + g.len();
+    }
+    let trimmed = text[..cut].trim_end();
+    format!("{trimmed}{ELLIPSIS}")
+}
+
+fn build_compact_path(parts: &[String], elided_index: Option<usize>) -> CompactPath {
+    let mut text = String::new();
+    let mut separators = Vec::with_capacity(parts.len().saturating_sub(1));
+    let mut elided = None;
+    let mut immediate_parent = None;
+    let last = parts.len().saturating_sub(1);
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            let sep_start = text.len();
+            text.push_str(SEP);
+            separators.push(sep_start..text.len());
+        }
+        let start = text.len();
+        text.push_str(part);
+        let range = start..text.len();
+        if elided_index == Some(idx) {
+            elided = Some(range);
+        } else if idx == last && !range.is_empty() {
+            immediate_parent = Some(range);
+        }
+    }
+    CompactPath { text, separators, elided, immediate_parent }
+}
+
+/// Compact a structured ancestor trail into a single-line budget while keeping
+/// the immediate parent clear and preserving top-level context on desktop widths.
+pub(crate) fn compact_ancestors(segments: &[String], budget_cols: usize, narrow: bool) -> CompactPath {
+    let clean: Vec<&str> = segments.iter().map(|s| first_non_empty_line(s)).filter(|s| !s.is_empty()).collect();
+    if clean.is_empty() || budget_cols == 0 {
+        return CompactPath::empty();
+    }
+    if clean.len() == 1 {
+        let text = clip_columns(clean[0], budget_cols);
+        let end = text.len();
+        return CompactPath { text, separators: Vec::new(), elided: None, immediate_parent: (end > 0).then_some(0..end) };
+    }
+
+    let widths: Vec<usize> = clean.iter().map(|s| display_columns(s)).collect();
+    let full_cols: usize = widths.iter().sum::<usize>() + SEP_COLS * (clean.len() - 1);
+    if full_cols <= budget_cols {
+        let owned: Vec<String> = clean.iter().map(|s| (*s).to_owned()).collect();
+        return build_compact_path(&owned, None);
+    }
+
+    let last = clean.len() - 1;
+    if narrow {
+        let parent_budget = budget_cols.saturating_sub(ELLIPSIS_COLS + SEP_COLS);
+        if parent_budget < 4 {
+            let text = clip_columns(clean[last], budget_cols);
+            let end = text.len();
+            return CompactPath { text, separators: Vec::new(), elided: None, immediate_parent: (end > 0).then_some(0..end) };
+        }
+        let parent = clip_columns(clean[last], parent_budget);
+        return build_compact_path(&[ELLIPSIS.to_owned(), parent], Some(0));
+    }
+
+    let min_root = widths[0].min(MIN_ROOT_COLS);
+    if clean.len() == 2 {
+        let avail = budget_cols.saturating_sub(SEP_COLS);
+        if avail < min_root + MIN_PARENT_COLS {
+            let parent_budget = budget_cols.saturating_sub(ELLIPSIS_COLS + SEP_COLS).max(4);
+            let parent = clip_columns(clean[last], parent_budget);
+            return build_compact_path(&[ELLIPSIS.to_owned(), parent], Some(0));
+        }
+        let parent_floor = (avail * 3 / 5).max(avail.saturating_sub(widths[0]));
+        let parent_cols = widths[1].min(parent_floor).min(avail - min_root);
+        let root_cols = avail - parent_cols;
+        return build_compact_path(&[clip_columns(clean[0], root_cols), clip_columns(clean[1], parent_cols)], None);
+    }
+
+    let middle_overhead = SEP_COLS + ELLIPSIS_COLS + SEP_COLS;
+    if budget_cols < middle_overhead + min_root + MIN_PARENT_COLS {
+        let parent_budget = budget_cols.saturating_sub(ELLIPSIS_COLS + SEP_COLS).max(4);
+        let parent = clip_columns(clean[last], parent_budget);
+        return build_compact_path(&[ELLIPSIS.to_owned(), parent], Some(0));
+    }
+
+    if widths[0] + widths[last] + middle_overhead <= budget_cols {
+        let mut tail: Vec<String> = vec![clean[last].to_owned()];
+        let mut remaining = budget_cols - (widths[0] + widths[last] + middle_overhead);
+        for i in (1..last).rev() {
+            let need = widths[i] + SEP_COLS;
+            if need <= remaining {
+                tail.push(clean[i].to_owned());
+                remaining -= need;
+            } else {
+                break;
+            }
+        }
+        tail.reverse();
+        let mut parts = Vec::with_capacity(tail.len() + 2);
+        parts.push(clean[0].to_owned());
+        parts.push(ELLIPSIS.to_owned());
+        parts.extend(tail);
+        return build_compact_path(&parts, Some(1));
+    }
+
+    let avail = budget_cols - middle_overhead;
+    let parent_floor = (avail * 3 / 5).max(avail.saturating_sub(widths[0]));
+    let parent_cols = widths[last].min(parent_floor).min(avail - min_root);
+    let root_cols = avail - parent_cols;
+    let parts = [clip_columns(clean[0], root_cols), ELLIPSIS.to_owned(), clip_columns(clean[last], parent_cols)];
+    build_compact_path(&parts, Some(1))
+}
+
+pub(crate) fn path_column_budget(layout: PaletteLayout, theme: &Theme, reserve_shortcut: bool) -> usize {
+    let scale = theme.ui_scale.max(0.5);
+    let sheet_w = f32::from(layout.width());
+    let chrome = (if layout.is_stacked() { 53. } else { 59. }) * scale;
+    let key_reserve = if reserve_shortcut { f32::from(layout.key_limit()) + 4. * scale } else { 0. };
+    let avail_px = (sheet_w - chrome - key_reserve).max(96. * scale);
+    let col_px = (f32::from(theme.font_size.caption) * 0.62).max(6.);
+    ((avail_px / col_px).floor() as usize).clamp(18, 72)
+}
+
+/// Case-insensitive byte ranges of `terms` inside `text`, sorted and merged.
+/// Always produces valid, non-overlapping UTF-8 char-boundary ranges even when
+/// Unicode case folding changes byte lengths (for example `İ` or `ẞ`).
+pub(crate) fn find_match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize>> {
+    if text.is_empty() || terms.is_empty() {
+        return Vec::new();
+    }
+    let mut folded = String::with_capacity(text.len());
+    let mut byte_map: Vec<usize> = Vec::with_capacity(text.len() + 1);
+    for (orig_idx, ch) in text.char_indices() {
+        for lc in ch.to_lowercase() {
+            let mut buf = [0u8; 4];
+            let encoded = lc.encode_utf8(&mut buf);
+            folded.push_str(encoded);
+            for _ in 0..encoded.len() {
+                byte_map.push(orig_idx);
+            }
+        }
+    }
+    byte_map.push(text.len());
+
+    let mut raw: Vec<Range<usize>> = Vec::new();
+    for term in terms {
+        let needle = term.trim();
+        if needle.is_empty() {
+            continue;
+        }
+        let needle_folded: String = needle.chars().flat_map(char::to_lowercase).collect();
+        if needle_folded.is_empty() {
+            continue;
+        }
+        let mut search_from = 0;
+        while let Some(rel) = folded[search_from..].find(needle_folded.as_str()) {
+            let f_start = search_from + rel;
+            let f_end = f_start + needle_folded.len();
+            let orig_start = byte_map[f_start];
+            let orig_end = if f_end == folded.len() {
+                text.len()
+            } else if byte_map[f_end] > orig_start {
+                byte_map[f_end]
+            } else {
+                let last_orig = byte_map[f_end - 1];
+                last_orig + text[last_orig..].chars().next().map_or(0, char::len_utf8)
+            };
+            if orig_start < orig_end && text.is_char_boundary(orig_start) && text.is_char_boundary(orig_end) {
+                raw.push(orig_start..orig_end);
+            }
+            search_from = f_start + needle_folded.len();
+        }
+    }
+
+    raw.sort_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for r in raw {
+        if let Some(prev) = merged.last_mut() {
+            if r.start <= prev.end {
+                prev.end = prev.end.max(r.end);
+                continue;
+            }
+        }
+        merged.push(r);
+    }
+    merged
+}
+
+/// Bound shaping work while keeping a late match visible inside a long bullet.
+pub(crate) fn title_excerpt(label: &str, terms: &[String]) -> (String, Vec<Range<usize>>) {
+    let line = first_non_empty_line(label);
+    let graphemes: Vec<(usize, &str)> = line.grapheme_indices(true).collect();
+    if graphemes.len() <= MAX_TITLE_GRAPHEMES {
+        let text = line.to_owned();
+        let hits = find_match_ranges(&text, terms);
+        return (text, hits);
+    }
+    let full_hits = find_match_ranges(line, terms);
+    let start_grapheme = full_hits.first().and_then(|first| {
+        let match_g = graphemes.partition_point(|&(idx, _)| idx < first.start);
+        (match_g >= MAX_TITLE_GRAPHEMES.saturating_sub(EXCERPT_LEAD_GRAPHEMES)).then(|| match_g.saturating_sub(EXCERPT_LEAD_GRAPHEMES))
+    });
+    let text = match start_grapheme {
+        Some(start_g) if start_g > 0 => {
+            let byte_start = graphemes[start_g].0;
+            let end_g = (start_g + MAX_TITLE_GRAPHEMES).min(graphemes.len());
+            let byte_end = if end_g < graphemes.len() { graphemes[end_g].0 } else { line.len() };
+            let slice = line[byte_start..byte_end].trim();
+            if end_g < graphemes.len() {
+                format!("{ELLIPSIS}{slice}{ELLIPSIS}")
+            } else {
+                format!("{ELLIPSIS}{slice}")
+            }
+        }
+        _ => {
+            let cut = graphemes[MAX_TITLE_GRAPHEMES].0;
+            format!("{}{ELLIPSIS}", &line[..cut])
+        }
+    };
+    let hits = find_match_ranges(&text, terms);
+    (text, hits)
+}
+
+fn path_highlights(compact: &CompactPath, ink: RowInk) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(compact.separators.len() + 2);
+    let sep_style = HighlightStyle { color: Some(ink.path_separator), ..HighlightStyle::default() };
+    for sep in &compact.separators {
+        highlights.push((sep.clone(), sep_style));
+    }
+    if let Some(elided) = &compact.elided {
+        highlights.push((elided.clone(), sep_style));
+    }
+    if let Some(parent) = &compact.immediate_parent {
+        highlights.push((parent.clone(), HighlightStyle { color: Some(ink.path_parent), ..HighlightStyle::default() }));
+    }
+    highlights.sort_by_key(|(r, _)| r.start);
+    highlights
+}
+
+fn paint_compact_path(compact: CompactPath, ink: RowInk) -> AnyElement {
+    let highlights = path_highlights(&compact, ink);
+    let el = div().flex_1().truncate_line().text_color(ink.path_ancestor);
+    if highlights.is_empty() {
+        el.child(compact.text).into_any_element()
+    } else {
+        el.child(StyledText::new(compact.text).with_highlights(highlights)).into_any_element()
+    }
+}
+
+impl SearchResultRow<'_> {
+    pub fn paint(self, layout: PaletteLayout, cx: &App, on_intent: impl Fn(&PaletteIntent, &mut Window, &mut App) + 'static) -> AnyElement {
+        let Self {
+            position,
+            revision,
+            active,
+            disabled,
+            checked,
+            kind,
+            icon,
+            label,
+            detail,
+            ancestors,
+            highlight_terms,
+            shortcut,
+            save_star,
+        } = self;
+        let theme = cx.theme();
+        let ink = RowInk::resolve(theme, kind, active, disabled);
+        let apply_highlights = !disabled && !matches!(kind, SearchResultKind::Action) && !highlight_terms.is_empty();
+        let (title_text, title_hits) = if apply_highlights { title_excerpt(label, highlight_terms) } else { title_excerpt(label, &[]) };
+
+        let title_el: AnyElement = if title_hits.is_empty() {
+            div().truncate_line().child(title_text).into_any_element()
+        } else {
+            let styled = StyledText::new(title_text).with_highlights(title_hits.into_iter().map(|r| (r, ink.hit)));
+            div().truncate_line().child(styled).into_any_element()
+        };
+
+        let title = h_flex()
+            .min_w_0()
+            .gap_1()
+            .font_weight(ink.title_weight)
+            .text_color(ink.title)
+            .line_height(px((19. * theme.ui_scale).round()))
+            .child(title_el)
+            .when(checked, |line| line.child(Icon::new("check").size(SM).color(ink.icon)));
+
+        let stacked = layout.is_stacked();
+        let on_second_line = stacked && shortcut.is_some();
+        let has_ancestors = matches!(kind, SearchResultKind::Node { .. }) && !ancestors.is_empty();
+        let has_second_line = has_ancestors || !detail.is_empty() || on_second_line;
+
+        let second_line_content: Option<AnyElement> = has_second_line.then(|| {
+            if has_ancestors {
+                let budget = path_column_budget(layout, &theme, on_second_line);
+                let compact = compact_ancestors(ancestors, budget, stacked);
+                paint_compact_path(compact, ink)
+            } else {
+                div().flex_1().truncate_line().text_color(ink.detail).child(preview_line(detail)).into_any_element()
+            }
+        });
+
+        let body = div().v_flex().flex_1().min_w_0().child(title).when_some(second_line_content, |col, secondary| {
+            col.child(
+                h_flex()
+                    .min_w_0()
+                    .gap_1()
+                    .text_size(theme.font_size.caption)
+                    .font_weight(FontWeight::NORMAL)
+                    .line_height(px((16. * theme.ui_scale).round()))
+                    .text_color(ink.detail)
+                    .child(secondary)
+                    .when_some(shortcut.filter(|_| stacked), |line, stroke| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .max_w(layout.key_limit())
+                                .truncate_line()
+                                .text_size(theme.font_size.xs)
+                                .text_color(ink.shortcut)
+                                .child(platform::key_text(stroke)),
+                        )
+                    }),
+            )
+        });
+
+        // GPUI retains a press by element id until release. A replacement
+        // result at this position must not inherit a previous query's press.
+        let mut row_id = [0u8; 20];
+        row_id[..4].copy_from_slice(b"srch");
+        row_id[4..12].copy_from_slice(&revision.to_le_bytes());
+        row_id[12..].copy_from_slice(&(position as u64).to_le_bytes());
+
+        let on_intent = Rc::new(on_intent);
+        let on_pick = Rc::clone(&on_intent);
+        PaperRow::new(row_id, active)
+            .disabled(disabled)
+            .h(layout.row_height())
+            .w_full()
+            .child(VisualIconSlot::new(icon).size(MD).color(ink.icon).dimmed(disabled))
+            .child(body)
+            .when_some(save_star, |row, save| {
+                let on_star = Rc::clone(&on_intent);
+                let tip: gpui::SharedString = save.label.into();
+                let star_color = if save.saved { theme.colors.star } else { ink.icon };
+                row.child(
+                    div()
+                        .id(("palette-row-star-wrap", position))
+                        .flex_none()
+                        .role(gpui::Role::Button)
+                        .aria_label(save.label)
+                        .tooltip(move |_, cx| {
+                            let text = tip.clone();
+                            cx.new(|_| HistoryTip(text)).into()
+                        })
+                        .child(
+                            IconButton::tool(("palette-row-star", position), "star")
+                                .color(star_color)
+                                .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    on_star(&PaletteIntent::ToggleSavedSearchRow { position, revision }, window, cx);
+                                }),
+                        ),
+                )
+            })
+            .when_some(shortcut.filter(|_| !stacked), |row, stroke| {
+                row.child(
+                    div()
+                        .max_w(layout.key_limit())
+                        .flex_none()
+                        .overflow_hidden()
+                        .font_weight(FontWeight::NORMAL)
+                        .child(Shortcut::new(stroke.to_owned(), ink.shortcut)),
+                )
+            })
+            .on_click(move |_, window, cx| on_pick(&PaletteIntent::Pick { position, revision }, window, cx))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::color::ColorOverrides;
+
+    fn segs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn contrast_distance(color: Hsla, bg: Hsla) -> f32 {
+        let fg = Rgba::from(color);
+        let bg = Rgba::from(bg);
+        let r = bg.r + (fg.r - bg.r) * fg.a;
+        let g = bg.g + (fg.g - bg.g) * fg.a;
+        let b = bg.b + (fg.b - bg.b) * fg.a;
+        (r - bg.r).abs() + (g - bg.g).abs() + (b - bg.b).abs()
+    }
+
+    #[test]
+    fn desktop_long_ancestor_path_preserves_root_and_nearest_parents() {
+        let deep = segs(&["Engineering", "Frontend", "Desktop", "Paper Redesign", "Search Overlay", "Result Rows"]);
+        let compact = compact_ancestors(&deep, 52, false);
+        assert_eq!(compact.text, "Engineering › … › Search Overlay › Result Rows");
+        assert!(display_columns(&compact.text) <= 52);
+        let elided = compact.elided.as_ref().expect("middle elision marker");
+        assert_eq!(&compact.text[elided.clone()], "…");
+        let parent = compact.immediate_parent.as_ref().expect("immediate parent span");
+        assert_eq!(&compact.text[parent.clone()], "Result Rows");
+        assert_eq!(compact.separators.len(), 3);
+        for sep in &compact.separators {
+            assert_eq!(&compact.text[sep.clone()], " › ");
+        }
+    }
+
+    #[test]
+    fn long_cjk_and_giant_segments_compact_within_column_budget_with_ellipsis() {
+        let cjk = segs(&["工作空间", "产品设计", "桌面端重构", "搜索体验", "结果列表"]);
+        let compact = compact_ancestors(&cjk, 34, false);
+        assert_eq!(compact.text, "工作空间 › … › 搜索体验 › 结果列表");
+        assert!(display_columns(&compact.text) <= 34);
+
+        let narrow = compact_ancestors(&cjk, 24, true);
+        assert_eq!(narrow.text, "… › 结果列表");
+        assert!(display_columns(&narrow.text) <= 24);
+
+        let giant = segs(&["VeryLongTopLevelWorkspaceFolderName", "Middle", "ImmediateParentNodeTitleThatExceedsLimit"]);
+        let clipped = compact_ancestors(&giant, 42, false);
+        assert!(display_columns(&clipped.text) <= 42);
+        assert!(clipped.text.contains(" › … › "));
+        assert!(clipped.text.ends_with('…'));
+
+        let emoji = segs(&[&format!("{}tail", "👩‍💻".repeat(12))]);
+        let emoji_clipped = compact_ancestors(&emoji, 13, false);
+        assert_eq!(emoji_clipped.text, format!("{}…", "👩‍💻".repeat(6)));
+    }
+
+    #[test]
+    fn literal_separator_inside_segment_and_blank_ancestors_stay_intact() {
+        let with_sep = segs(&["Design › v2", "", "  \n  ", "Notes\nSecondLine"]);
+        let compact = compact_ancestors(&with_sep, 40, false);
+        assert_eq!(compact.text, "Design › v2 › Notes");
+        assert_eq!(compact.separators.len(), 1);
+        let sep = &compact.separators[0];
+        assert_eq!(&compact.text[sep.clone()], " › ");
+        assert_eq!(&compact.text[..sep.start], "Design › v2");
+        assert_eq!(&compact.text[sep.end..], "Notes");
+    }
+
+    #[test]
+    fn match_ranges_handle_multi_word_overlap_cjk_and_unicode_case_expansion() {
+        let terms = segs(&["pro", "ject", "note"]);
+        let ranges = find_match_ranges("Project Notes", &terms);
+        assert_eq!(ranges, vec![0..7, 8..12]);
+        assert_eq!(&"Project Notes"[ranges[0].clone()], "Project");
+        assert_eq!(&"Project Notes"[ranges[1].clone()], "Note");
+
+        let cjk = find_match_ranges("关于另外一件事", &segs(&["另外"]));
+        assert_eq!(cjk.len(), 1);
+        assert_eq!(&"关于另外一件事"[cjk[0].clone()], "另外");
+
+        // Turkish dotted İ expands in UTF-8 length when lowercased; ranges stay char-boundary safe.
+        let turkish = "İstanbul Search";
+        let t_ranges = find_match_ranges(turkish, &segs(&["search", "i"]));
+        assert_eq!(t_ranges.len(), 2);
+        assert_eq!(&turkish[t_ranges[0].clone()], "İ");
+        assert_eq!(&turkish[t_ranges[1].clone()], "Search");
+    }
+
+    #[test]
+    fn late_match_in_long_bullet_windows_excerpt_around_hit() {
+        let prefix = "alpha ".repeat(24);
+        let long_label = format!("{prefix}saffron4701 trailing context");
+        let (excerpt, hits) = title_excerpt(&long_label, &segs(&["saffron4701"]));
+        assert!(excerpt.starts_with('…'));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(&excerpt[hits[0].clone()], "saffron4701");
+    }
+
+    #[test]
+    fn path_highlights_are_sorted_non_overlapping_and_valid_boundaries() {
+        let deep = segs(&["Workspace", "2026", "Engineering", "Paper", "Search"]);
+        let compact = compact_ancestors(&deep, 36, false);
+        let ink = RowInk::resolve(Theme::light(), SearchResultKind::Node { starred: false }, true, false);
+        let spans = path_highlights(&compact, ink);
+        let mut cursor = 0;
+        for (range, _) in &spans {
+            assert!(range.start >= cursor, "overlapping or unsorted span: {range:?} after {cursor}");
+            assert!(range.start < range.end && range.end <= compact.text.len());
+            assert!(compact.text.is_char_boundary(range.start) && compact.text.is_char_boundary(range.end));
+            cursor = range.end;
+        }
+    }
+
+    #[test]
+    fn keyboard_selection_lifts_ink_hierarchy_in_light_dark_and_custom_themes() {
+        let (ov, errors) = ColorOverrides::parse([("bg", "#faf6ee"), ("text", "#2b241d"), ("muted", "#786e62"), ("faint", "#b5ab9e")]);
+        assert!(errors.is_empty());
+        let mut paper = Theme::light();
+        paper.colors = crate::ui::theme::Colors::derive(false, &ov);
+
+        for theme in [Theme::light(), Theme::dark(), paper] {
+            let bg = theme.colors.bg;
+            let resting = RowInk::resolve(theme, SearchResultKind::Node { starred: false }, false, false);
+            let active = RowInk::resolve(theme, SearchResultKind::Node { starred: false }, true, false);
+            let starred = RowInk::resolve(theme, SearchResultKind::Node { starred: true }, false, false);
+            let disabled = RowInk::resolve(theme, SearchResultKind::Node { starred: false }, true, true);
+
+            // Resting hierarchy: separator < ancestor < immediate parent < title.
+            assert!(contrast_distance(resting.path_separator, bg) < contrast_distance(resting.path_ancestor, bg));
+            assert!(contrast_distance(resting.path_ancestor, bg) < contrast_distance(resting.path_parent, bg));
+            assert!(contrast_distance(resting.path_parent, bg) < contrast_distance(resting.title, bg));
+
+            // Keyboard selection lifts path and auxiliary ink while preserving strict hierarchy.
+            assert!(contrast_distance(active.path_separator, bg) > contrast_distance(resting.path_separator, bg));
+            assert!(contrast_distance(active.path_ancestor, bg) > contrast_distance(resting.path_ancestor, bg));
+            assert!(contrast_distance(active.path_parent, bg) > contrast_distance(resting.path_parent, bg));
+            assert!(contrast_distance(active.path_separator, bg) < contrast_distance(active.path_ancestor, bg));
+            assert!(contrast_distance(active.path_ancestor, bg) < contrast_distance(active.path_parent, bg));
+            assert!(contrast_distance(active.path_parent, bg) < contrast_distance(active.title, bg));
+
+            // Weight & match emphasis step up cleanly on keyboard selection.
+            assert_eq!(resting.title_weight, FontWeight::NORMAL);
+            assert_eq!(active.title_weight, FontWeight::SEMIBOLD);
+            assert_eq!(resting.hit.font_weight, Some(FontWeight::SEMIBOLD));
+            assert_eq!(active.hit.font_weight, Some(FontWeight::BOLD));
+            assert!(resting.hit.underline.is_none());
+            assert!(active.hit.underline.is_some());
+
+            // Icon states: starred rests in star ink, active moves to accent, disabled stays faint.
+            assert_eq!(starred.icon, theme.colors.star);
+            assert_eq!(active.icon, theme.colors.accent);
+            assert_eq!(disabled.title, theme.colors.faint);
+            assert_eq!(disabled.path_parent, theme.colors.faint);
+            assert_eq!(disabled.hit, HighlightStyle::default());
+        }
+    }
+
+    #[test]
+    fn column_budget_scales_between_wide_and_narrow_layouts() {
+        let theme = Theme::light();
+        let wide = PaletteLayout::measure(gpui::size(px(1280.), px(800.)), 1.);
+        let narrow = PaletteLayout::measure(gpui::size(px(320.), px(600.)), 1.);
+        let wide_cols = path_column_budget(wide, &theme, false);
+        let narrow_cols = path_column_budget(narrow, &theme, false);
+        let narrow_with_key = path_column_budget(narrow, &theme, true);
+        assert!(wide_cols > narrow_cols);
+        assert!(narrow_cols >= narrow_with_key);
+        assert!(narrow_with_key >= 18);
+    }
+}

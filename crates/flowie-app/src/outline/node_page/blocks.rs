@@ -3,6 +3,7 @@
 use flowie_core::{markup, BlockKind, NodeId, NodeIdSet};
 use gpui::{Context, Window};
 
+use flowie_ui::platform::prefers_reduced_motion;
 use flowie_ui::ui::anim::{self, Channel};
 
 use super::{BlockSel, Edit, NodePage, Target};
@@ -75,8 +76,9 @@ impl NodePage {
             changed
         });
         if !changed.is_empty() {
+            let reduced = prefers_reduced_motion(cx);
             for id in changed {
-                self.anims.start(id, Channel::Fold, anim::ROW_IN);
+                self.anims.start_respecting(id, Channel::Fold, anim::PRESET.duration, reduced);
             }
             self.commit_structure(before, false, cx);
         }
@@ -123,7 +125,7 @@ impl NodePage {
             Some(reset_edit_len)
         });
         let Some(reset_edit_len) = toggled else { return };
-        self.anims.start(id, Channel::Fold, anim::ROW_IN);
+        self.anims.start_respecting(id, Channel::Fold, anim::PRESET.duration, prefers_reduced_motion(cx));
         if let Some(len) = reset_edit_len {
             self.set_edit_only(Some(Edit::new(Target::Text(id), len)), cx);
         }
@@ -242,7 +244,7 @@ impl NodePage {
             self.model.search_sticky_nodes.remove(&id);
             self.model.search_sticky_nodes.remove(&src);
         }
-        self.anims.start(id, Channel::Complete, anim::FLAG);
+        self.anims.start_respecting(id, Channel::Complete, anim::FLAG, prefers_reduced_motion(cx));
         // A click on a checkbox leaves the caret where it is: pass it as `before` so the commit
         // doesn't treat it as moved and scroll back to it.
         let caret = self.caret();
@@ -274,8 +276,9 @@ impl NodePage {
                 self.model.search_sticky_nodes.remove(src);
             }
         }
+        let reduced = prefers_reduced_motion(cx);
         for id in &ids {
-            self.anims.start(*id, Channel::Complete, anim::FLAG);
+            self.anims.start_respecting(*id, Channel::Complete, anim::FLAG, reduced);
         }
         let hiding = hide_completed && (self.model.query.is_empty() || !self.parse_query(&self.model.query, cx).wants_completed());
         if done && hiding {

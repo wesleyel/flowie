@@ -1,21 +1,20 @@
-//! In-window menu bar for Windows, Linux, and Web (`platform::capabilities().menu_bar_in_window`).
-//! Evaluates command `enabled` and `checked` state dynamically from `CommandRegistry` via `CommandHost`.
+//! Evaluate only the open menu and keep actions on the application side of the bar.
 
-use gpui::{anchored, deferred, div, prelude::*, px, AnyElement, App, MouseButton, MouseDownEvent, ScrollHandle, SharedString, Window};
+use std::rc::Rc;
+
+use gpui::{AnyElement, App, ScrollHandle, Window};
 
 use crate::actions::keymap::{self, AppMenuItem};
+use crate::actions::ActionId;
+use crate::command_schema::BindingTarget;
 use crate::commands::{commands, CommandHost};
-use flowie_ui::components::controls::Shortcut;
-use flowie_ui::components::menu::{MenuCard, MenuSeparator};
-use flowie_ui::config::AppConfig;
+use crate::config::AppConfig;
+use flowie_ui::components::menu::bar::{BarRow, MenuBar, MenuIntent, MenuTitle, WebLabels, WebLink};
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, Os, WindowFrameStyle};
-use flowie_ui::ui::styled::h_flex;
 use flowie_ui::ui::theme::Theme;
 
 const WEBSITE_URL: &str = "https://flowie.org/";
-const MENU_BAR_H: f32 = 28.0;
-const ROW: &str = "app-menu-row";
 
 pub struct MenuBarState {
     pub open: Option<usize>,
@@ -38,12 +37,53 @@ pub enum MenuBarAction {
     ToggleMenu(usize),
     HoverMenu(usize),
     CloseMenu,
-    Dispatch(flowie_ui::command_schema::BindingTarget),
+    Dispatch(BindingTarget),
     OpenUrl(&'static str),
 }
 
-pub fn bar_height(cx: &App) -> f32 {
-    platform::host(cx).menu_bar_height()
+// Section headings and separators are not actions and never advance a token.
+fn push_menu_rows(entries: Vec<AppMenuItem>, rows: &mut Vec<BarRow>, project: &mut impl FnMut(ActionId) -> BarRow) {
+    let mut divided = rows.is_empty();
+    for entry in entries {
+        match entry {
+            AppMenuItem::Separator => {
+                if !divided {
+                    rows.push(BarRow::Separator);
+                }
+                divided = true;
+            }
+            AppMenuItem::Submenu { label, items, .. } => {
+                if !divided {
+                    rows.push(BarRow::Separator);
+                }
+                divided = false;
+                rows.push(BarRow::Heading(label));
+                push_menu_rows(items, rows, project);
+            }
+            AppMenuItem::Action(act) => {
+                divided = false;
+                rows.push(project(act));
+            }
+        }
+    }
+}
+
+// Resolve against the snapshot that produced the click, not the menu that
+// happens to be open after its close handler runs.
+fn route(intent: MenuIntent, targets: &[BindingTarget], mut emit: impl FnMut(MenuBarAction)) {
+    match intent {
+        MenuIntent::Toggle(ix) => emit(MenuBarAction::ToggleMenu(ix)),
+        MenuIntent::Hover(ix) => emit(MenuBarAction::HoverMenu(ix)),
+        MenuIntent::Close => emit(MenuBarAction::CloseMenu),
+        MenuIntent::Pick(token) => {
+            if let Some(target) = targets.get(token) {
+                emit(MenuBarAction::CloseMenu);
+                emit(MenuBarAction::Dispatch(target.clone()));
+            }
+        }
+        MenuIntent::WebLink(WebLink::Website) => emit(MenuBarAction::OpenUrl(WEBSITE_URL)),
+        MenuIntent::WebLink(WebLink::Repository) => emit(MenuBarAction::OpenUrl(platform::REPOSITORY_URL)),
+    }
 }
 
 pub fn render_menu_bar(
@@ -63,211 +103,109 @@ pub fn render_menu_bar(
     let os = plat.capabilities().os;
     let menus = keymap::app_menus(os);
     let registry = commands(cx);
-    let max_h = (window.viewport_size().height - px(MENU_BAR_H + 16.)).max(px(120.));
-    let bar_bottom = MENU_BAR_H + plat.content_top(window);
-    let frame_style = WindowFrameStyle {
-        dark: theme.dark,
-        bg: theme.colors.bg,
-        border: theme.colors.border,
-        divider: theme.colors.divider,
-        text: theme.colors.text,
+    let mut targets = Vec::new();
+    let titles = menus
+        .into_iter()
+        .enumerate()
+        .map(|(ix, menu)| {
+            let dropdown = (state.open == Some(ix)).then(|| {
+                let mut rows = Vec::with_capacity(menu.items.len());
+                push_menu_rows(menu.items, &mut rows, &mut |act| {
+                    let target = act.target();
+                    let cmd = registry.evaluate(&target, host, cx);
+                    let token = targets.len();
+                    targets.push(target);
+                    BarRow::Item {
+                        token,
+                        label: cmd.label_override.unwrap_or_else(|| act.menu_label().to_string()),
+                        icon: if act == ActionId::Complete { "square-check".into() } else { act.icon() },
+                        danger: act == ActionId::DeleteBullet,
+                        checked: cmd.checked,
+                        disabled: !cmd.enabled,
+                        shortcut: keymap::primary_key_for_action_on(plat.capabilities().shortcut_os, act, config),
+                    }
+                });
+                rows
+            });
+            MenuTitle { name: menu.name, dropdown }
+        })
+        .collect();
+    // No shared allocation on a closed bar. While open, item listeners
+    // share the snapshot rather than copying every command for each row.
+    let snapshot = (!targets.is_empty()).then(|| Rc::new(targets));
+    let links = (os == Os::Web).then(|| WebLabels {
+        website: t!("common.website"),
+        repository: t!("common.github"),
+        #[cfg(target_family = "wasm")]
+        stars: super::web_host::stars::github_stars_text(),
+        #[cfg(not(target_family = "wasm"))]
+        stars: None,
+    });
+    let frame_style = WindowFrameStyle::from_theme(&theme);
+
+    let bar = MenuBar {
+        titles,
+        links,
+        scroll: &state.scroll,
+        content_top: plat.content_top(window),
+        left_buttons: plat.window_buttons(true, frame_style, window, cx),
+        right_buttons: plat.window_buttons(false, frame_style, window, cx),
     };
+    Some(bar.paint(
+        theme,
+        window,
+        |bar| plat.title_bar_handlers(bar, window),
+        move |intent, window, cx| {
+            let targets = snapshot.as_deref().map(Vec::as_slice).unwrap_or_default();
+            route(intent, targets, |action| on_action(action, window, cx));
+        },
+    ))
+}
 
-    let mut buttons: Vec<AnyElement> = Vec::with_capacity(menus.len());
-    for (ix, menu) in menus.into_iter().enumerate() {
-        let is_open = state.open == Some(ix);
-        let dropdown = is_open.then(|| {
-            #[allow(clippy::too_many_arguments)]
-            fn push_menu_rows(
-                entries: Vec<AppMenuItem>,
-                ix: usize,
-                item_seq: &mut usize,
-                rows: &mut Vec<AnyElement>,
-                theme: Theme,
-                config: &AppConfig,
-                plat: &dyn flowie_ui::platform::PlatformHost,
-                registry: &crate::commands::CommandRegistry,
-                host: &dyn CommandHost,
-                cx: &App,
-                on_action: &(impl Fn(MenuBarAction, &mut Window, &mut App) + Clone + 'static),
-            ) {
-                for entry in entries {
-                    match entry {
-                        AppMenuItem::Separator => {
-                            rows.push(MenuSeparator::new().into_any_element());
-                        }
-                        AppMenuItem::Submenu { label, items, .. } => {
-                            rows.push(MenuSeparator::new().into_any_element());
-                            rows.push(
-                                div()
-                                    .flex_none()
-                                    .px_2()
-                                    .pt_1()
-                                    .pb(px(2.))
-                                    .text_size(theme.font_size.xs)
-                                    .text_color(theme.colors.muted)
-                                    .child(label)
-                                    .into_any_element(),
-                            );
-                            push_menu_rows(items, ix, item_seq, rows, theme, config, plat, registry, host, cx, on_action);
-                        }
-                        AppMenuItem::Action(act) => {
-                            let item_ix = *item_seq;
-                            *item_seq += 1;
-                            let bt = act.target();
-                            let cmd_state = registry.evaluate(&bt, host, cx);
-                            let shortcut = keymap::primary_key_for_action_on(plat.capabilities().shortcut_os, act, config);
-                            let on = theme.colors.on_accent;
-                            let on_act = on_action.clone();
-                            let display_label = cmd_state.label_override.unwrap_or_else(|| act.menu_label().to_string());
-                            let prefix = if cmd_state.checked { "✓ " } else { "" };
-                            rows.push(
-                                div()
-                                    .id(("app-menu-item", ix * 1000 + item_ix))
-                                    .group(ROW)
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_4()
-                                    .px_2()
-                                    .h(px(26.))
-                                    .rounded(theme.radius.md)
-                                    .when(cmd_state.enabled, |d| {
-                                        d.cursor_pointer().text_color(theme.colors.text).hover(|s| s.bg(theme.colors.accent).text_color(on))
-                                    })
-                                    .when(!cmd_state.enabled, |d| d.text_color(theme.colors.muted.opacity(0.45)))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(format!("{prefix}{display_label}")),
-                                    )
-                                    .when_some(shortcut, |d, k| {
-                                        d.child(Shortcut::new(k, theme.colors.muted.opacity(0.75)).hover_in(ROW, on.opacity(0.85)))
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .when(cmd_state.enabled, |d| {
-                                        d.on_click(move |_, window, cx| {
-                                            on_act(MenuBarAction::CloseMenu, window, cx);
-                                            on_act(MenuBarAction::Dispatch(bt.clone()), window, cx);
-                                        })
-                                    })
-                                    .into_any_element(),
-                            );
-                        }
-                    }
-                }
-            }
+// Compile the same pure cache policy tests on desktop without a browser host.
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "web_host/stars.rs"]
+mod stars;
 
-            let mut rows: Vec<AnyElement> = Vec::with_capacity(menu.items.len());
-            let mut item_seq = 0usize;
-            push_menu_rows(menu.items, ix, &mut item_seq, &mut rows, theme, config, plat.as_ref(), &registry, host, cx, &on_action);
-            let on_out = on_action.clone();
-            let card = MenuCard::new(SharedString::from(format!("app-menu-card-{ix}")))
-                .w(px(250.))
-                .scrollable("app-menu-scroll-bar", &state.scroll, max_h)
-                .on_mouse_down_out(move |ev: &MouseDownEvent, window, cx| {
-                    if f32::from(ev.position.y) < bar_bottom {
-                        return;
-                    }
-                    on_out(MenuBarAction::CloseMenu, window, cx);
-                })
-                .children(rows);
-            div()
-                .absolute()
-                .top(px(MENU_BAR_H - 3.))
-                .left_0()
-                .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(card)).with_priority(3))
-                .into_any_element()
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        let on_toggle = on_action.clone();
-        let on_hover = on_action.clone();
-        buttons.push(
-            div()
-                .relative()
-                .child(
-                    div()
-                        .id(("app-menu-btn", ix))
-                        .h(px(22.))
-                        .px_2()
-                        .rounded(theme.radius.sm)
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .when(is_open, |d| d.bg(theme.colors.hover))
-                        .hover(|s| s.bg(theme.colors.hover))
-                        .child(menu.name)
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                            cx.stop_propagation();
-                            on_toggle(MenuBarAction::ToggleMenu(ix), window, cx);
-                        })
-                        .on_hover(move |hovered: &bool, window, cx| {
-                            if *hovered {
-                                on_hover(MenuBarAction::HoverMenu(ix), window, cx);
-                            }
-                        }),
-                )
-                .when_some(dropdown, |d, menu| d.child(menu))
-                .into_any_element(),
-        );
+    #[test]
+    fn pick_uses_its_snapshot_after_close_and_rejects_unknown_slots() {
+        let targets = [BindingTarget::simple("nav.star"), BindingTarget::simple("nav.toggle_sidebar")];
+        let mut actions = Vec::new();
+        route(MenuIntent::Pick(2), &targets, |a| actions.push(a));
+        assert!(actions.is_empty());
+        route(MenuIntent::Pick(1), &targets, |a| actions.push(a));
+        assert!(matches!(actions.as_slice(), [MenuBarAction::CloseMenu, MenuBarAction::Dispatch(t)] if t == &targets[1]));
     }
 
-    let bar = h_flex()
-        .id("app-menu-bar")
-        .flex_none()
-        .h(px(MENU_BAR_H))
-        .px(px(10.))
-        .gap(px(2.))
-        .bg(theme.colors.bg)
-        .border_b_1()
-        .border_color(theme.colors.divider)
-        .text_size(theme.font_size.sub)
-        .text_color(theme.colors.text);
-
-    let left_buttons = plat.window_buttons(true, frame_style, window, cx);
-    let right_buttons = plat.window_buttons(false, frame_style, window, cx);
-
-    let web_links =
-        (os == Os::Web).then(|| {
-            let stars = plat.github_stars_text();
-            let github_label = match stars {
-                Some(count) => format!("{} ★ {count}", t!("common.github")),
-                None => t!("common.github").to_string(),
-            };
-            let mk_link = |id: &'static str, label: String, url: &'static str, cb: Box<dyn Fn(MenuBarAction, &mut Window, &mut App)>| {
-                h_flex()
-                    .id(id)
-                    .h(px(22.))
-                    .px_2()
-                    .rounded(theme.radius.sm)
-                    .cursor_pointer()
-                    .text_color(theme.colors.muted)
-                    .hover(|s| s.bg(theme.colors.hover).text_color(theme.colors.text))
-                    .child(label)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, window, cx| cb(MenuBarAction::OpenUrl(url), window, cx))
-            };
-            let on_w = on_action.clone();
-            let on_g = on_action.clone();
-            h_flex()
-                .gap(px(2.))
-                .child(mk_link("header-website", t!("common.website").to_string(), WEBSITE_URL, Box::new(on_w)))
-                .child(mk_link("header-github", github_label, flowie_ui::platform::REPOSITORY_URL, Box::new(on_g)))
+    #[test]
+    fn nested_section_labels_and_rules_do_not_consume_action_slots() {
+        let menu = vec![
+            AppMenuItem::Separator,
+            AppMenuItem::Action(ActionId::Complete),
+            AppMenuItem::Submenu { label: "More", label_key: "", items: vec![AppMenuItem::Action(ActionId::DeleteBullet)] },
+        ];
+        let mut actions = Vec::new();
+        let mut rows = Vec::new();
+        push_menu_rows(menu, &mut rows, &mut |act| {
+            actions.push(act);
+            BarRow::Item {
+                token: actions.len() - 1,
+                label: String::new(),
+                icon: "check".into(),
+                danger: false,
+                checked: false,
+                disabled: false,
+                shortcut: None,
+            }
         });
-
-    let draws_buttons = left_buttons.is_some() || right_buttons.is_some() || web_links.is_some();
-    let bar = plat.title_bar_handlers(bar, window);
-    Some(
-        bar.when_some(left_buttons, |b, btns| b.child(div().pr(px(8.)).child(btns)))
-            .children(buttons)
-            .when(draws_buttons, |bar| bar.child(div().flex_1()))
-            .when_some(web_links, |b, links| b.child(links))
-            .when_some(right_buttons, |b, btns| b.child(btns))
-            .into_any_element(),
-    )
+        assert!(matches!(actions.as_slice(), [ActionId::Complete, ActionId::DeleteBullet]));
+        assert!(matches!(
+            rows.as_slice(),
+            [BarRow::Item { token: 0, .. }, BarRow::Separator, BarRow::Heading("More"), BarRow::Item { token: 1, .. }]
+        ));
+    }
 }

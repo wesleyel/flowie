@@ -35,26 +35,36 @@ pub fn intern(name: &str) -> &'static str {
     leaked
 }
 
-/// The three font roles. Each is a family name GPUI can resolve.
+/// The font roles. Each is a family name GPUI can resolve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fonts {
     /// Interface: controls, menus, settings, headers.
     pub ui: &'static str,
-    /// Outline text: rows, notes, page titles.
+    /// Outline body text and notes.
     pub content: &'static str,
+    /// Page titles and outline headings (serif / Song by default).
+    pub heading: &'static str,
     /// Code spans and blocks, ids, key caps.
     pub mono: &'static str,
 }
 
 impl Fonts {
     pub fn system() -> Fonts {
-        Fonts { ui: SYSTEM_UI_FONT, content: SYSTEM_UI_FONT, mono: crate::platform::MONO_FONT }
+        Fonts { ui: SYSTEM_UI_FONT, content: SYSTEM_UI_FONT, heading: crate::platform::HEADING_FONT, mono: crate::platform::MONO_FONT }
     }
 
     /// `name` for a role, or the role's default when `name` is empty.
     pub fn with(self, ui: &str, content: &str, mono: &str) -> Fonts {
         let pick = |name: &str, default: &'static str| if name.trim().is_empty() { default } else { intern(name.trim()) };
-        Fonts { ui: pick(ui, self.ui), content: pick(content, self.content), mono: pick(mono, self.mono) }
+        Fonts { ui: pick(ui, self.ui), content: pick(content, self.content), heading: self.heading, mono: pick(mono, self.mono) }
+    }
+
+    /// Override `heading`, keeping the theme or platform default when `heading` is empty.
+    pub fn with_heading(mut self, heading: &str) -> Fonts {
+        if !heading.trim().is_empty() {
+            self.heading = intern(heading.trim());
+        }
+        self
     }
 }
 
@@ -96,7 +106,7 @@ pub struct TextMetric {
 /// Outline text metrics, all scaled from the content size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContentMetrics {
-    /// `content size / 15`: also scales indents, bullets and gutters.
+    /// `content size / 15`: also scales outline bullets and their marker column.
     pub scale: f32,
     pub body: TextMetric,
     pub note: TextMetric,
@@ -130,7 +140,7 @@ impl ContentMetrics {
         }
     }
 
-    /// A length in the outline (indent, gutter, bullet) scaled with the content size.
+    /// A length in the outline (marker column, bullet, or checkbox) scaled with the content size.
     pub fn len(&self, at_default: f32) -> f32 {
         (at_default * self.scale).round()
     }

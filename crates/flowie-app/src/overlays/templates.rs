@@ -6,24 +6,16 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use flowie_core::{markup, template::sanitize_template_abbr, NodeId};
-use gpui::{
-    div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton, Render, ScrollHandle, SharedString,
-    Window,
-};
+use gpui::{prelude::*, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, SharedString, Window};
 
-use crate::actions::icons;
 use crate::services::session::{DocumentSession, SessionEvent};
-use flowie_ui::components::{
-    Button, EscapePolicy, IconButton, Overline, Scrim, ScrollArea, Sheet, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
+use flowie_ui::components::templates_modal::{
+    TemplateEditorConflict, TemplateEditorView, TemplateIntent, TemplateItemView, TemplateLayout, TemplatesSheet,
 };
+use flowie_ui::components::{EscapePolicy, TextField, TextFieldEvent};
 use flowie_ui::i18n::t;
-use flowie_ui::ui::icons::MD;
-use flowie_ui::ui::styled::{h_flex, v_flex, StyledExt};
+use flowie_ui::ui::anim::EnterAnim;
 use flowie_ui::ui::theme::ActiveTheme;
-
-const ROW_H: f32 = 46.;
-const EDIT_ROW_H: f32 = 96.;
-const EDIT_ROW_CONFLICT_EXTRA_H: f32 = 22.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TemplatesEvent {
@@ -62,6 +54,7 @@ pub struct TemplatesModal {
     pub editing_id: Option<NodeId>,
     pub scroll: ScrollHandle,
     focus: FocusHandle,
+    pub(crate) entrance: EnterAnim,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -91,6 +84,7 @@ impl TemplatesModal {
             TextField::new(cx)
                 .with_placeholder_fn(|| t!("templates.placeholder").into())
                 .with_embedded(true)
+                .with_placeholder_when_focused(true)
                 .with_escape_policy(EscapePolicy::ClearThenPropagate)
                 .on_key_intercept(move |ev, window, cx| {
                     let ks = &ev.keystroke;
@@ -142,6 +136,7 @@ impl TemplatesModal {
                         .map(|s| SharedString::from(s.to_string()))
                         .unwrap_or_else(|| t!("templates.name_placeholder").into())
                 })
+                .with_placeholder_when_focused(true)
                 .on_submit(move |_, window, cx| window.focus(&qf_focus_sub_1, cx))
                 .on_escape(move |window, cx| window.focus(&qf_focus_esc_1, cx))
         });
@@ -151,7 +146,7 @@ impl TemplatesModal {
         let abbr_field = cx.new(|cx| {
             TextField::new(cx)
                 .with_placeholder_fn(|| t!("templates.abbr_placeholder").into())
-                .with_width(150.)
+                .with_placeholder_when_focused(true)
                 .on_submit(move |_, window, cx| window.focus(&qf_focus_sub_2, cx))
                 .on_escape(move |window, cx| window.focus(&qf_focus_esc_2, cx))
         });
@@ -226,6 +221,7 @@ impl TemplatesModal {
             editing_id: None,
             scroll: ScrollHandle::new(),
             focus,
+            entrance: EnterAnim::start(cx),
             _subscriptions: vec![sub_q, sub_name, sub_abbr, sub_sess],
         };
         modal.refresh(cx);
@@ -409,259 +405,84 @@ impl TemplatesModal {
     }
 }
 
+impl TemplatesModal {
+    fn on_intent(&mut self, intent: &TemplateIntent, window: &mut Window, cx: &mut Context<Self>) {
+        match *intent {
+            TemplateIntent::FocusQuery => {
+                self.query_field.update(cx, |f, cx| f.focus(window, cx));
+            }
+            TemplateIntent::Jump(ix) => {
+                if let Some(id) = self.items.get(ix).map(|it| it.id) {
+                    self.selected = ix;
+                    self.jump_to(id, cx);
+                }
+            }
+            TemplateIntent::BeginEdit(ix) => {
+                if let Some(id) = self.items.get(ix).map(|it| it.id) {
+                    self.begin_inline_edit(id, Some(window), cx);
+                }
+            }
+            TemplateIntent::Remove(ix) => {
+                if let Some(id) = self.items.get(ix).map(|it| it.id) {
+                    self.remove_template(id, cx);
+                    self.query_field.update(cx, |f, cx| f.focus(window, cx));
+                }
+            }
+            TemplateIntent::SaveEdit => {
+                self.save_inline_edit(cx);
+                self.query_field.update(cx, |f, cx| f.focus(window, cx));
+            }
+            TemplateIntent::CancelEdit => {
+                self.cancel_inline_edit(cx);
+                self.query_field.update(cx, |f, cx| f.focus(window, cx));
+            }
+            TemplateIntent::Dismiss => cx.emit(TemplatesEvent::Closed),
+        }
+    }
+}
+
 impl Render for TemplatesModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let vh = f32::from(window.viewport_size().height);
-        let top = px((vh * 0.13).clamp(36., 110.));
-        let max_height = px((vh - f32::from(top) - 36.).clamp(240., 560.));
+        let layout = TemplateLayout::measure(window.viewport_size(), cx.theme().ui_scale);
+        let duplicates = if self.items.is_empty() { Default::default() } else { self.duplicate_abbrs(cx) };
+        let mut editing = None;
+        let items = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                if self.editing_id == Some(item.id) {
+                    let conflict = self
+                        .abbr_conflict(item.id, self.abbr_field.read(cx).text(), cx)
+                        .map(|(abbr, name)| TemplateEditorConflict { abbr: abbr.into(), name: name.into() });
+                    editing =
+                        Some(TemplateEditorView { index: ix, source: format!("{} · {}", item.node_label, item.path).into(), conflict });
+                }
+                let path = if layout.stacked { item.path.rsplit(" › ").next().unwrap_or(&item.path) } else { &item.path };
+                let source = if item.custom_name.is_empty() { path.to_owned() } else { format!("{} · {path}", item.node_label) };
+                let duplicate = !item.abbr.is_empty() && duplicates.contains(&item.abbr.to_lowercase());
+                TemplateItemView {
+                    key: item.id.as_usize(),
+                    title: item.display_title().to_owned().into(),
+                    source: source.into(),
+                    abbr: item.abbr.clone().into(),
+                    duplicate,
+                }
+            })
+            .collect();
 
-        let duplicate_abbrs = self.duplicate_abbrs(cx);
-        let mut list_h = 0.0_f32;
-        let rows: Vec<gpui::AnyElement> = if self.items.is_empty() {
-            list_h = ROW_H;
-            let msg = if self.total_count == 0 { t!("templates.empty") } else { t!("templates.no_matches") };
-            vec![h_flex()
-                .h(px(ROW_H))
-                .px_3()
-                .text_size(theme.font_size.caption)
-                .text_color(theme.colors.muted)
-                .child(msg)
-                .into_any_element()]
-        } else {
-            self.items
-                .iter()
-                .enumerate()
-                .map(|(ix, item)| {
-                    let id = item.id;
-                    let on = ix == self.selected;
-                    let is_editing = self.editing_id == Some(id);
-                    if is_editing {
-                        let conflict = self.abbr_conflict(id, self.abbr_field.read(cx).text(), cx);
-                        list_h += EDIT_ROW_H + if conflict.is_some() { EDIT_ROW_CONFLICT_EXTRA_H } else { 0. };
-                        let border_color =
-                            if conflict.is_some() { theme.colors.danger.opacity(0.6) } else { theme.colors.accent.opacity(0.45) };
-                        let qf_save = self.query_field.clone();
-                        let qf_cancel = self.query_field.clone();
-                        return v_flex()
-                            .id(("tpl-edit-row", id.as_usize()))
-                            .w_full()
-                            .p_2()
-                            .gap_2()
-                            .rounded(theme.radius.md)
-                            .bg(theme.colors.input_bg)
-                            .border_1()
-                            .border_color(border_color)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                h_flex().gap_2().items_center().child(VisualIconSlot::new(icons::TEMPLATE).size(MD)).child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(theme.font_size.caption)
-                                        .text_color(theme.colors.muted)
-                                        .child(format!("{} · {}", item.node_label, item.path)),
-                                ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(div().flex_1().min_w_0().child(self.name_field.clone()))
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .items_center()
-                                            .child(div().text_size(theme.font_size.sub).text_color(theme.colors.muted).child("/"))
-                                            .child(self.abbr_field.clone()),
-                                    )
-                                    .child(Button::primary("tpl-save", t!("templates.save")).on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.save_inline_edit(cx);
-                                            qf_save.update(cx, |f, cx| f.focus(window, cx));
-                                        },
-                                    )))
-                                    .child(Button::secondary("tpl-cancel", t!("templates.cancel")).on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.cancel_inline_edit(cx);
-                                            qf_cancel.update(cx, |f, cx| f.focus(window, cx));
-                                        },
-                                    ))),
-                            )
-                            .when_some(conflict, |d, (abbr, other_name)| {
-                                d.child(div().text_size(theme.font_size.xs).text_color(theme.colors.danger).truncate_line().child(t!(
-                                    "templates.abbr_conflict",
-                                    abbr = abbr,
-                                    name = other_name
-                                )))
-                            })
-                            .into_any_element();
-                    }
-
-                    list_h += ROW_H;
-                    let title = item.display_title().to_string();
-                    let subtitle =
-                        if item.custom_name.is_empty() { item.path.clone() } else { format!("{} · {}", item.node_label, item.path) };
-                    let is_dup_abbr = !item.abbr.is_empty() && duplicate_abbrs.contains(&item.abbr.to_lowercase());
-                    let abbr_badge = (!item.abbr.is_empty()).then(|| {
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(theme.radius.sm)
-                            .bg(if is_dup_abbr { theme.colors.danger.opacity(0.12) } else { theme.colors.code_bg })
-                            .when(is_dup_abbr, |d| d.border_1().border_color(theme.colors.danger.opacity(0.5)))
-                            .font_family(theme.fonts.mono)
-                            .text_size(theme.font_size.xs)
-                            .text_color(if is_dup_abbr { theme.colors.danger } else { theme.colors.accent })
-                            .child(format!("/{}", item.abbr))
-                    });
-                    let dup_label = is_dup_abbr.then(|| {
-                        div()
-                            .flex_none()
-                            .text_size(theme.font_size.xs)
-                            .text_color(theme.colors.danger)
-                            .child(t!("templates.abbr_duplicate"))
-                    });
-
-                    h_flex()
-                        .id(("tpl-row", id.as_usize()))
-                        .group("tpl-row")
-                        .w_full()
-                        .h(px(ROW_H))
-                        .px_2()
-                        .gap_2()
-                        .items_center()
-                        .rounded(theme.radius.md)
-                        .cursor_pointer()
-                        .when(on, |d| d.bg(theme.colors.hover))
-                        .hover(|s| s.bg(theme.colors.hover))
-                        .child(VisualIconSlot::new(icons::TEMPLATE).size(MD))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_size(theme.font_size.body)
-                                                .text_color(theme.colors.text)
-                                                .child(title),
-                                        )
-                                        .children(abbr_badge)
-                                        .children(dup_label),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(theme.font_size.xs)
-                                        .text_color(theme.colors.muted)
-                                        .child(subtitle),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .gap_1()
-                                .items_center()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(IconButton::tool(("tpl-edit", id.as_usize()), "notebook-pen").color(theme.colors.muted).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.begin_inline_edit(id, Some(window), cx);
-                                    }),
-                                ))
-                                .child(
-                                    IconButton::tool(("tpl-jump", id.as_usize()), "corner-down-right").color(theme.colors.muted).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.jump_to(id, cx);
-                                        }),
-                                    ),
-                                )
-                                .child(IconButton::tool(("tpl-remove", id.as_usize()), "trash-2").color(theme.colors.muted).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.remove_template(id, cx);
-                                        this.query_field.update(cx, |f, cx| f.focus(window, cx));
-                                    }),
-                                )),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected = ix;
-                            this.jump_to(id, cx);
-                        }))
-                        .into_any_element()
-                })
-                .collect()
-        };
-
-        Scrim::new()
-            .track_focus(&self.focus)
-            .items_start()
-            .on_left_mouse_down(cx.listener(|_, _, _, cx| cx.emit(TemplatesEvent::Closed)))
-            .child(
-                Sheet::new("templates-card")
-                    .mt(top)
-                    .w(px(580.))
-                    .max_w(gpui::relative(0.95))
-                    .max_h(max_height)
-                    .v_flex()
-                    .child(
-                        div()
-                            .px(px(6.))
-                            .pt(px(6.))
-                            .v_flex()
-                            .child(
-                                h_flex()
-                                    .px_2()
-                                    .pt_1()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(Overline::new(t!("templates.title")))
-                                    .child(div().text_size(theme.font_size.xs).text_color(theme.colors.faint).child(t!("templates.hint"))),
-                            )
-                            .child(
-                                h_flex()
-                                    .px_2()
-                                    .py_2()
-                                    .gap_2()
-                                    .child(VisualIconSlot::new(VisualIcon::Svg("search")).size(MD))
-                                    .child(div().flex_1().min_w_0().child(self.query_field.clone())),
-                            ),
-                    )
-                    .child(div().w_full().h(px(1.)).bg(theme.colors.divider))
-                    .child(
-                        div().v_flex().min_h_0().px(px(6.)).pt(px(4.)).pb(px(6.)).child(
-                            ScrollArea::new(
-                                "templates-bar",
-                                &self.scroll,
-                                div()
-                                    .id("templates-list")
-                                    .absolute()
-                                    .inset_0()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
-                                    .v_flex()
-                                    .gap(px(2.))
-                                    .children(rows),
-                            )
-                            .h(px((list_h + 8.).min(400.)))
-                            .min_h_0(),
-                        ),
-                    ),
-            )
+        let motion = self.entrance.sample(window, cx);
+        TemplatesSheet { items, total_count: self.total_count, selected: self.selected, editing }.paint_modal_with_motion(
+            layout,
+            &self.focus,
+            self.query_field.clone(),
+            self.name_field.clone(),
+            self.abbr_field.clone(),
+            &self.scroll,
+            motion,
+            cx,
+            cx.listener(Self::on_intent),
+        )
     }
 }
 

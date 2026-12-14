@@ -5,9 +5,9 @@ use std::collections::HashSet;
 
 use crate::actions::actions::{self, ActionId};
 use crate::actions::{icons, keymap};
+use crate::command_schema::BindingTarget;
 use crate::commands::CommandState;
-use flowie_ui::command_schema::BindingTarget;
-use flowie_ui::config::AppConfig;
+use crate::config::AppConfig;
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform::{self, Os};
 use flowie_ui::ui::icons::VisualIcon;
@@ -183,7 +183,7 @@ pub fn filter_command_items(items: &[CommandPaletteItem], query: &str) -> Vec<us
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flowie_ui::command_schema::{CommandId, KeybindingRule, MacroErrorPolicy, MacroSpec, MacroStep, TriggerChord, UndoGroupPolicy};
+    use crate::command_schema::{CommandId, KeybindingRule, MacroErrorPolicy, MacroSpec, MacroStep, TriggerChord, UndoGroupPolicy};
 
     #[test]
     fn catalog_projects_all_palette_actions_and_merges_custom_bindings() {

@@ -5,12 +5,12 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use flowie_core::markup::{self, Kind};
-use flowie_core::search::find_highlights;
 use gpui::{Font, FontStyle, FontWeight, Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle};
 use mathglyph::MathLayout;
+use outlinemd::markup::{self, find_highlights, Kind};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::text::editor::PillIcon;
 use crate::ui::theme::Theme;
 
 pub const MATH_SCALE: f32 = 1.1;
@@ -32,27 +32,16 @@ pub fn layout_math(src: &str, display: bool) -> Result<Arc<MathLayout>, String> 
 /// Visual character cap for internal `flowie:` link pills in non-editing display mode.
 pub const DISPLAY_LINK_MAX_CHARS: usize = 28;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Click {
     Tag(String),
     Link(String),
-    Node(flowie_core::NodeId),
+    /// Opaque internal node link identifier (the segment after `flowie:`).
+    Node(String),
     Date(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct PillSpan {
-    pub disp_range: Range<usize>,
-    pub bg: Hsla,
-    pub cap_left: bool,
-    pub cap_right: bool,
-}
-
-impl PillSpan {
-    pub fn new(disp_range: Range<usize>, bg: Hsla) -> Self {
-        Self { disp_range, bg, cap_left: true, cap_right: true }
-    }
-}
+pub use crate::text::editor::PillSpan;
 
 /// A piece of displayed content.
 pub enum Piece {
@@ -111,19 +100,32 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    fn push_pill(&mut self, range: Range<usize>, bg: Hsla) {
+    fn push_pill(&mut self, range: Range<usize>, bg: Hsla, icon: Option<(PillIcon, Hsla)>) {
         if range.is_empty() {
             return;
         }
-        if let Some(prev) = self.pills.iter_mut().rev().find(|p| p.disp_range.end == range.start && p.bg == bg) {
-            prev.disp_range.end = range.end;
-        } else {
-            self.pills.push(PillSpan::new(range, bg));
+        if icon.is_none() {
+            if let Some(prev) = self.pills.iter_mut().rev().find(|p| p.disp_range.end == range.start && p.bg == bg && p.icon.is_none()) {
+                prev.disp_range.end = range.end;
+                return;
+            }
         }
+        let mut pill = PillSpan::new(range, bg);
+        if let Some((icon, color)) = icon {
+            pill = pill.with_icon(icon, color);
+        }
+        self.pills.push(pill);
     }
 
     /// Append raw[range] with the given run template, split at search hits.
-    fn push(&mut self, range: Range<usize>, template: &TextRun, click: Option<Click>, pill_bg: Option<Hsla>) {
+    fn push(
+        &mut self,
+        range: Range<usize>,
+        template: &TextRun,
+        click: Option<Click>,
+        pill_bg: Option<Hsla>,
+        pill_icon: Option<(PillIcon, Hsla)>,
+    ) {
         if range.is_empty() {
             return;
         }
@@ -148,15 +150,15 @@ impl<'a> Builder<'a> {
         if let Some(bg) = pill_bg {
             let all_hit = cuts.windows(2).all(|w| self.hits.iter().any(|h| h.start <= w[0] && w[1] <= h.end));
             if all_hit {
-                self.push_pill(disp_start..disp_end, search_hit);
+                self.push_pill(disp_start..disp_end, search_hit, pill_icon);
             } else {
-                self.push_pill(disp_start..disp_end, bg);
+                self.push_pill(disp_start..disp_end, bg, pill_icon);
                 for w in cuts.windows(2) {
                     let (s, e) = (w[0], w[1]);
                     if self.hits.iter().any(|h| h.start <= s && e <= h.end) {
                         let ds = disp_start + (s - range.start);
                         let de = disp_start + (e - range.start);
-                        self.push_pill(ds..de, search_hit);
+                        self.push_pill(ds..de, search_hit, None);
                     }
                 }
             }
@@ -179,14 +181,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn push_truncated_internal_link(
-        &mut self,
-        full_range: Range<usize>,
-        keep_end: usize,
-        template: &TextRun,
-        id: flowie_core::NodeId,
-        bg: Hsla,
-    ) {
+    fn push_truncated_internal_link(&mut self, full_range: Range<usize>, keep_end: usize, template: &TextRun, id: String, bg: Hsla) {
         let disp_start = self.text.len();
         self.text.push_str(&self.raw[full_range.start..keep_end]);
         let ell_disp_start = self.text.len();
@@ -220,14 +215,14 @@ impl<'a> Builder<'a> {
             .collect();
         let all_hit = sub_hits.len() == cuts.windows(2).len() && tail_has_hit;
         if all_hit {
-            self.push_pill(disp_start..disp_end, search_hit);
+            self.push_pill(disp_start..disp_end, search_hit, None);
         } else {
-            self.push_pill(disp_start..disp_end, bg);
+            self.push_pill(disp_start..disp_end, bg, None);
             for r in sub_hits {
-                self.push_pill(r, search_hit);
+                self.push_pill(r, search_hit, None);
             }
             if tail_has_hit {
-                self.push_pill(ell_disp_start..disp_end, search_hit);
+                self.push_pill(ell_disp_start..disp_end, search_hit, None);
             }
         }
         for w in cuts.windows(2) {
@@ -270,7 +265,7 @@ fn template(style: &Style, run: &markup::Run) -> TextRun {
         len: 0,
         font,
         color,
-        background_color: run.highlight.then_some(style.theme.colors.mark),
+        background_color: None,
         underline: None,
         strikethrough: (strike || style.completed).then(|| StrikethroughStyle { thickness: gpui::px(1.), color: Some(style.color) }),
     }
@@ -557,11 +552,6 @@ impl EditMap {
         self.atoms.iter().find(|(_, d)| d.start < disp && disp < d.end).map(|(l, _)| l.clone())
     }
 
-    /// The link whose label includes or touches display offset `disp`.
-    pub fn atom_for_edge(&self, disp: usize) -> Option<Range<usize>> {
-        self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end).map(|(l, _)| l.clone())
-    }
-
     /// Internal link whose visible label opens inside `disp_range`, so the segment starting that
     /// label claims the hidden `[` prefix (`link.start`) without spilling into preceding tokens.
     pub fn atom_opening_in_display(&self, disp_range: &Range<usize>) -> Option<Range<usize>> {
@@ -727,7 +717,7 @@ fn build_runs(
             },
         );
         t.font = code_font(style.theme);
-        b.push(0..raw.len(), &t, None, None);
+        b.push(0..raw.len(), &t, None, None, None);
         b.flush_text();
         if b.pieces.is_empty() && edit {
             b.pieces.push(Piece::Text { text: String::new(), runs: Vec::new(), map: Vec::new(), clicks: Vec::new(), pills: Vec::new() });
@@ -736,20 +726,21 @@ fn build_runs(
     }
     for run in runs {
         let mut t = template(style, &run);
+        let mark_bg = run.highlight.then_some(theme.colors.mark);
         match &run.kind {
-            Kind::Text => b.push(run.range, &t, None, None),
+            Kind::Text => b.push(run.range, &t, None, mark_bg, None),
             Kind::Marker => {
                 if !hides(hidden, &run.range) {
                     if edit {
                         t.color = theme.colors.marker;
                     }
-                    b.push(run.range, &t, None, None);
+                    b.push(run.range, &t, None, None, None);
                 }
             }
             Kind::Code => {
                 t.font = inline_code_font(style.theme);
                 t.background_color = None;
-                b.push(run.range, &t, None, Some(theme.colors.code_bg));
+                b.push(run.range, &t, None, Some(theme.colors.code_bg), None);
             }
             Kind::Math { source, display } => {
                 if hides(hidden, &run.range) {
@@ -767,49 +758,69 @@ fn build_runs(
                         t.font = code_font(style.theme);
                         t.color = theme.colors.accent;
                     }
-                    b.push(run.range.clone(), &t, None, None);
+                    b.push(run.range.clone(), &t, None, mark_bg, None);
                 }
             }
             Kind::Link { url } => {
                 t.color = theme.colors.link;
-                let internal = url.strip_prefix("flowie:").and_then(|id| id.parse::<flowie_core::NodeId>().ok());
-                t.underline = Some(UnderlineStyle {
+                let internal = markup::internal_link_id(url);
+                // Internal references carry a wash. Only outward links
+                // need the separate typographic cue of a hairline.
+                t.underline = internal.is_none().then(|| UnderlineStyle {
                     thickness: gpui::px(1.),
-                    color: Some(theme.colors.link.opacity(if internal.is_some() { 0.0 } else { 0.4 })),
+                    color: Some(theme.colors.link.opacity(0.65)),
                     wavy: false,
                 });
-                let pill_bg = internal.map(|_| {
-                    t.background_color = None;
-                    let link_end = run.range.end + 2 + url.len() + 1;
-                    let selected = active_sel.is_some_and(|s| !s.is_empty() && s.start < run.range.start && s.end >= link_end);
-                    theme.colors.link.opacity(if selected { 0.22 } else { 0.10 })
-                });
+                let pill_bg = internal
+                    .map(|_| {
+                        t.background_color = None;
+                        let link_end = run.range.end + 2 + url.len() + 1;
+                        let selected = active_sel.is_some_and(|s| !s.is_empty() && s.start < run.range.start && s.end >= link_end);
+                        if selected {
+                            theme.colors.link.opacity(0.22)
+                        } else {
+                            theme.colors.link_bg
+                        }
+                    })
+                    .or(mark_bg);
                 if let (true, Some(id), Some(bg)) = (trunc_display_links, internal, pill_bg) {
                     if let Some((keep_offset, _)) = raw[run.range.clone()].char_indices().nth(DISPLAY_LINK_MAX_CHARS) {
                         let keep_end = run.range.start + keep_offset;
-                        b.push_truncated_internal_link(run.range, keep_end, &t, id, bg);
+                        b.push_truncated_internal_link(run.range, keep_end, &t, id.to_string(), bg);
                         continue;
                     }
                 }
                 let click = match internal {
-                    Some(id) => Click::Node(id),
+                    Some(id) => Click::Node(id.to_string()),
                     None => Click::Link(url.clone()),
                 };
-                b.push(run.range, &t, Some(click), pill_bg);
+                b.push(run.range, &t, Some(click), pill_bg, None);
             }
             Kind::Date => {
                 let d = &raw[run.range.clone()];
-                let overdue = style.overdue_before.is_some_and(|today| d < today);
+                let overdue = !style.completed && style.overdue_before.is_some_and(|today| d < today);
                 t.color = if overdue { theme.colors.danger } else { theme.colors.date };
                 t.background_color = None;
                 let bg = if overdue { theme.colors.date_overdue_bg } else { theme.colors.date_bg };
-                b.push(run.range.clone(), &t, Some(Click::Date(d.to_string())), Some(bg));
+                let icon = if overdue { PillIcon::Clock } else { PillIcon::Calendar };
+                b.push(run.range.clone(), &t, Some(Click::Date(d.to_string())), Some(bg), Some((icon, t.color)));
             }
-            Kind::Tag | Kind::Mention => {
+            Kind::Mention => {
+                t.color = theme.colors.mention;
+                t.background_color = None;
+                let mention = raw[run.range.clone()].to_string();
+                b.push(run.range, &t, Some(Click::Tag(mention)), Some(theme.colors.mention_bg), None);
+            }
+            Kind::Tag => {
+                // Tags sit on a tinted surface. Lift only the default
+                // secondary ink, leaving a theme's own tag colour intact.
                 t.color = theme.colors.tag;
+                if t.color == theme.colors.muted {
+                    t.color.a += (theme.colors.text.a - t.color.a).max(0.) * 0.25;
+                }
                 t.background_color = None;
                 let tag = raw[run.range.clone()].to_string();
-                b.push(run.range, &t, Some(Click::Tag(tag)), Some(theme.colors.tag_bg));
+                b.push(run.range, &t, Some(Click::Tag(tag)), Some(theme.colors.tag_bg), None);
             }
         }
     }
@@ -818,6 +829,17 @@ fn build_runs(
         b.pieces.push(Piece::Text { text: String::new(), runs: Vec::new(), map: Vec::new(), clicks: Vec::new(), pills: Vec::new() });
     }
     b.pieces
+}
+
+/// Hit a visible glyph, not the insertion point before it. Adjacent
+/// labels share a display boundary but have hidden syntax between them:
+/// the first byte of the second label belongs to the second raw run.
+/// The right edge of a piece has no glyph and must not activate a link.
+pub fn glyph_to_raw(map: &[(usize, usize, usize)], disp: usize) -> Option<usize> {
+    let count = map.partition_point(|&(start, _, _)| start <= disp);
+    let &(start, raw, len) = map[..count].last()?;
+    let offset = disp - start;
+    (offset < len).then(|| raw + offset)
 }
 
 /// Map a display offset inside a text piece back to a raw offset.
@@ -882,21 +904,30 @@ pub fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
 const ATOMIC_PILL_MAX_BYTES: usize = 64;
 
 /// Tokenize `text` like `tokens`, keeping `PillSpan` ranges up to 64 bytes unbroken so spaces or
-/// CJK characters inside links, tags, mentions, or inline code never split into overlapping quads.
+/// CJK characters inside links, tags, mentions, or inline code never split into overlapping quads,
+/// while always isolating outer pill boundaries so padding never merges with neighboring text.
 pub fn tokens_preserving_pills(text: &str, pills: &[PillSpan]) -> Vec<Range<usize>> {
     if pills.is_empty() {
         return tokens(text);
     }
-    let mut atomic: Vec<Range<usize>> = pills
-        .iter()
-        .filter_map(|p| {
-            let s = p.disp_range.start.min(text.len());
-            let e = p.disp_range.end.min(text.len());
-            (s < e && e - s <= ATOMIC_PILL_MAX_BYTES && text.is_char_boundary(s) && text.is_char_boundary(e)).then_some(s..e)
-        })
-        .collect();
-    if atomic.is_empty() {
-        return tokens(text);
+    let mut atomic: Vec<Range<usize>> = Vec::new();
+    let mut cuts: Vec<usize> = Vec::new();
+    for p in pills {
+        let s = p.disp_range.start.min(text.len());
+        let e = p.disp_range.end.min(text.len());
+        if s >= e || !text.is_char_boundary(s) || !text.is_char_boundary(e) {
+            continue;
+        }
+        if e - s <= ATOMIC_PILL_MAX_BYTES {
+            atomic.push(s..e);
+        } else {
+            if p.cap_left {
+                cuts.push(s);
+            }
+            if p.cap_right {
+                cuts.push(e);
+            }
+        }
     }
     atomic.sort_unstable_by_key(|r| (r.start, r.end));
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(atomic.len());
@@ -919,22 +950,33 @@ pub fn tokens_preserving_pills(text: &str, pills: &[PillSpan]) -> Vec<Range<usiz
             merged.push(span);
         }
     }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let push_tokenized = |out: &mut Vec<Range<usize>>, from: usize, to: usize| {
+        if from >= to {
+            return;
+        }
+        let mut cur = from;
+        for &cut in &cuts {
+            if cut > cur && cut < to {
+                for r in tokens(&text[cur..cut]) {
+                    out.push((cur + r.start)..(cur + r.end));
+                }
+                cur = cut;
+            }
+        }
+        for r in tokens(&text[cur..to]) {
+            out.push((cur + r.start)..(cur + r.end));
+        }
+    };
     let mut out = Vec::new();
     let mut pos = 0usize;
     for span in merged {
-        if pos < span.start {
-            for r in tokens(&text[pos..span.start]) {
-                out.push((pos + r.start)..(pos + r.end));
-            }
-        }
+        push_tokenized(&mut out, pos, span.start);
         out.push(span.clone());
         pos = span.end;
     }
-    if pos < text.len() {
-        for r in tokens(&text[pos..]) {
-            out.push((pos + r.start)..(pos + r.end));
-        }
-    }
+    push_tokenized(&mut out, pos, text.len());
     out
 }
 
@@ -946,11 +988,15 @@ pub fn slice_pills(pills: &[PillSpan], range: Range<usize>) -> Vec<PillSpan> {
         .filter_map(|p| {
             let a = p.disp_range.start.max(range.start);
             let b = p.disp_range.end.min(range.end);
-            (a < b).then(|| PillSpan {
-                disp_range: (a - range.start)..(b - range.start),
-                bg: p.bg,
-                cap_left: p.cap_left && a == p.disp_range.start,
-                cap_right: p.cap_right && b == p.disp_range.end,
+            (a < b).then(|| {
+                let cap_left = p.cap_left && a == p.disp_range.start;
+                PillSpan {
+                    disp_range: (a - range.start)..(b - range.start),
+                    bg: p.bg,
+                    cap_left,
+                    cap_right: p.cap_right && b == p.disp_range.end,
+                    icon: if cap_left { p.icon } else { None },
+                }
             })
         })
         .collect()
@@ -1274,11 +1320,11 @@ mod tests {
         assert_eq!(
             pills,
             vec![
-                PillSpan::new(4..14, theme.colors.date_overdue_bg),
-                PillSpan::new(21..31, theme.colors.date_bg),
-                PillSpan::new(38..48, theme.colors.date_bg),
+                PillSpan::new(4..14, theme.colors.date_overdue_bg).with_icon(PillIcon::Clock, theme.colors.danger),
+                PillSpan::new(21..31, theme.colors.date_bg).with_icon(PillIcon::Calendar, theme.colors.date),
+                PillSpan::new(38..48, theme.colors.date_bg).with_icon(PillIcon::Calendar, theme.colors.date),
                 PillSpan::new(49..54, theme.colors.tag_bg),
-                PillSpan::new(55..59, theme.colors.tag_bg),
+                PillSpan::new(55..59, theme.colors.mention_bg),
             ]
         );
         assert_eq!(runs[1].color, theme.colors.danger);
@@ -1291,30 +1337,137 @@ mod tests {
         let hit_style = Style { font: gpui::font(theme.fonts.content), highlights: &hit_terms, ..style };
         let edit = build_edit(raw, &(0..0), &hit_style);
         let Some(Piece::Text { runs: edit_runs, pills: edit_pills, .. }) = edit.pieces.first() else { panic!("expected text") };
-        assert_eq!(edit_pills[0], PillSpan::new(4..14, theme.colors.search_hit));
-        assert_eq!(edit_pills[1], PillSpan::new(21..31, theme.colors.date_bg));
+        assert_eq!(edit_pills[0], PillSpan::new(4..14, theme.colors.search_hit).with_icon(PillIcon::Clock, theme.colors.danger));
+        assert_eq!(edit_pills[1], PillSpan::new(21..31, theme.colors.date_bg).with_icon(PillIcon::Calendar, theme.colors.date));
         assert!(edit_runs.iter().all(|r| r.background_color.is_none()));
 
         let partial_terms = vec!["12-06".to_string()];
         let partial_style = Style { font: gpui::font(theme.fonts.content), highlights: &partial_terms, ..style };
         let partial_edit = build_edit(raw, &(0..0), &partial_style);
         let Some(Piece::Text { runs: p_runs, pills: p_pills, .. }) = partial_edit.pieces.first() else { panic!("expected text") };
-        assert_eq!(p_pills[0], PillSpan::new(4..14, theme.colors.date_overdue_bg));
+        assert_eq!(p_pills[0], PillSpan::new(4..14, theme.colors.date_overdue_bg).with_icon(PillIcon::Clock, theme.colors.danger));
         assert_eq!(p_pills[1], PillSpan::new(9..14, theme.colors.search_hit));
         assert!(p_runs.iter().all(|r| r.background_color.is_none()));
 
-        // Inline code and internal links also route their chip backgrounds through PillSpan.
-        let chip_raw = format!("run `cargo test` on [Spec](flowie:{ID})");
+        // Inline code, internal links, and ==highlight== also route their chip backgrounds through PillSpan.
+        let chip_raw = format!("run `cargo test` on [Spec](flowie:{ID}) ==important==");
         let (chip_pieces, _) = build_display(&chip_raw, &style);
         let Some(Piece::Text { text: chip_text, runs: chip_runs, pills: chip_pills, .. }) = chip_pieces.into_iter().next() else {
             panic!("expected text");
         };
-        assert_eq!(chip_text, "run cargo test on Spec");
+        assert_eq!(chip_text, "run cargo test on Spec important");
         assert!(chip_runs.iter().all(|r| r.background_color.is_none()));
-        assert_eq!(chip_pills, vec![PillSpan::new(4..14, theme.colors.code_bg), PillSpan::new(18..22, theme.colors.link.opacity(0.10)),]);
+        assert_eq!(
+            chip_pills,
+            vec![
+                PillSpan::new(4..14, theme.colors.code_bg),
+                PillSpan::new(18..22, theme.colors.link_bg),
+                PillSpan::new(23..32, theme.colors.mark),
+            ]
+        );
 
         // Slicing pills to a token rebases offsets cleanly.
-        assert_eq!(slice_pills(&pills, 48..60), vec![PillSpan::new(1..6, theme.colors.tag_bg), PillSpan::new(7..11, theme.colors.tag_bg)]);
+        assert_eq!(
+            slice_pills(&pills, 48..60),
+            vec![PillSpan::new(1..6, theme.colors.tag_bg), PillSpan::new(7..11, theme.colors.mention_bg)]
+        );
+    }
+
+    #[test]
+    fn adjacent_link_glyphs_use_their_own_run_not_the_caret_boundary() {
+        let theme = Theme::light();
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        for prefix in ["", "前 $x$ "] {
+            for (left, right, tail) in [("A", "B", ""), ("甲", "乙😀", "尾")] {
+                let raw = format!("{prefix}[{left}](https://a.invalid)[{right}](https://b.invalid){tail}");
+                let (pieces, _) = build_display(&raw, &style);
+                assert_eq!(pieces.iter().any(|p| matches!(p, Piece::Math { .. })), !prefix.is_empty());
+                let Some(Piece::Text { text, map, clicks, .. }) = pieces.last() else { panic!("expected adjacent links") };
+                let [(a, _), (b, Click::Link(url))] = clicks.as_slice() else { panic!("expected two clickable labels") };
+                assert_eq!(url, "https://b.invalid");
+                assert_eq!(a.end, b.start);
+                assert_eq!(&text[b.clone()], right);
+                assert_eq!(glyph_to_raw(map, a.start), Some(prefix.len() + 1));
+                // Insertion retains its existing affinity at the same display byte.
+                assert_eq!(display_to_raw(map, b.start), raw.find(']').unwrap());
+                let label = raw.rfind('[').unwrap() + 1;
+                for (i, _) in right.char_indices() {
+                    assert_eq!(glyph_to_raw(map, b.start + i), Some(label + i));
+                }
+                if !tail.is_empty() {
+                    assert_eq!(glyph_to_raw(map, b.end), Some(raw.len() - tail.len()));
+                }
+                assert_eq!(glyph_to_raw(map, text.len()), None);
+            }
+        }
+    }
+
+    #[test]
+    fn annotations_distinguish_actions_and_late_tasks_without_adding_bytes() {
+        fn ink<'a>(text: &str, runs: &'a [TextRun], needle: &str) -> &'a TextRun {
+            let index = text.find(needle).unwrap();
+            let mut end = 0;
+            runs.iter()
+                .find(|run| {
+                    end += run.len;
+                    index < end
+                })
+                .unwrap()
+        }
+
+        let raw = format!("[A](flowie:{ID}) [B](https://example.invalid) #茶 @sam 2000-01-01 2000-01-02");
+        let hit = vec![String::from("2000-01-01")];
+        for theme in [Theme::light(), Theme::dark()] {
+            let mut style = Style {
+                theme: &theme,
+                font: gpui::font(theme.fonts.content),
+                color: theme.colors.text,
+                completed: false,
+                highlights: &hit,
+                code: false,
+                overdue_before: Some("2000-01-02"),
+            };
+            let (pieces, _) = build_display(&raw, &style);
+            let [Piece::Text { text, runs, clicks, pills, .. }] = pieces.as_slice() else { panic!("expected one line") };
+            assert_eq!(text, "A B #茶 @sam 2000-01-01 2000-01-02");
+            assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+            assert_eq!(clicks[0].1, Click::Node(ID.to_string()));
+            assert!(matches!(clicks[1].1, Click::Link(_)));
+            assert!(ink(text, runs, "A").underline.is_none());
+            assert!(ink(text, runs, "B")
+                .underline
+                .as_ref()
+                .is_some_and(|line| !line.wavy && line.color == Some(theme.colors.link.opacity(0.65))));
+            assert_eq!(pills[0], PillSpan::new(0..1, theme.colors.link_bg));
+            let tag = ink(text, runs, "#茶").color;
+            if theme.colors.tag == theme.colors.muted && theme.colors.tag.a < theme.colors.text.a {
+                assert!(tag.a > theme.colors.tag.a && tag.a < theme.colors.text.a);
+            } else {
+                assert_eq!(tag, theme.colors.tag);
+            }
+            assert_eq!(ink(text, runs, "@sam").color, theme.colors.mention);
+            let late = text.find("2000-01-01").unwrap();
+            assert!(
+                pills.contains(&PillSpan::new(late..late + 10, theme.colors.search_hit).with_icon(PillIcon::Clock, theme.colors.danger))
+            );
+            assert!(ink(text, runs, "2000-01-01").underline.is_none());
+            assert!(ink(text, runs, "2000-01-02").underline.is_none());
+
+            style.completed = true;
+            let edit = build_edit(&raw, &(raw.len()..raw.len()), &style);
+            let Some(Piece::Text { text, runs, pills, .. }) = edit.pieces.first() else { panic!("expected editable line") };
+            let done = ink(text, runs, "2000-01-01");
+            assert!(done.underline.is_none() && done.strikethrough.is_some());
+            assert!(pills.iter().any(|p| p.disp_range == (late..late + 10) && p.icon == Some((PillIcon::Calendar, theme.colors.date))));
+        }
     }
 
     #[test]
@@ -1354,12 +1507,22 @@ mod tests {
         let edit_toks: Vec<&str> = tokens_preserving_pills(edit_text, edit_pills).into_iter().map(|r| &edit_text[r]).collect();
         assert!(edit_toks.contains(&"Reading List"), "edit mode keeps spaced internal link whole: {edit_toks:?}");
 
-        // Over-long (>64 byte) pill splits cleanly with asymmetric outer caps only.
+        // Over-long (>64 byte) pill splits cleanly with asymmetric outer caps only,
+        // and still isolates adjacent prefix/suffix characters so padding stays separated.
         let long_pill = vec![PillSpan::new(0..70, theme.colors.tag_bg)];
         let left = slice_pills(&long_pill, 0..35);
         let right = slice_pills(&long_pill, 35..70);
         assert!((left[0].cap_left, left[0].cap_right) == (true, false));
         assert!((right[0].cap_left, right[0].cap_right) == (false, true));
+
+        let prefixed = format!("!!{}after", "word ".repeat(15));
+        let pre_end = prefixed.len() - "after".len();
+        let pre_toks: Vec<&str> = tokens_preserving_pills(&prefixed, &[PillSpan::new(2..pre_end, theme.colors.tag_bg)])
+            .into_iter()
+            .map(|r| &prefixed[r])
+            .collect();
+        assert_eq!(pre_toks.first().copied(), Some("!!"));
+        assert_eq!(pre_toks.last().copied(), Some("after"));
     }
 
     #[test]
@@ -1510,7 +1673,7 @@ mod tests {
         assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
         let ell_disp = "前".len() + expected_kept.len();
         assert_eq!(disp_map.snap_nearest(display_to_raw(&map, ell_disp)), link.end);
-        assert!(clicks.iter().any(|(r, c)| r.contains(&ell_disp) && matches!(c, Click::Node(_))));
+        assert!(clicks.iter().any(|(r, c)| r.contains(&ell_disp) && *c == Click::Node(ID.to_string())));
         assert!(pills.iter().any(|p| p.disp_range.contains(&ell_disp) && p.bg == theme.colors.search_hit));
 
         // Edit mode preserves the full 30-char label (`build_edit` display_len invariant holds)
@@ -1520,7 +1683,7 @@ mod tests {
             panic!("expected edit text");
         };
         assert_eq!(edit_txt, format!("前{long_label}后"));
-        assert!(unsel_pills.iter().any(|p| p.bg == theme.colors.link.opacity(0.10)));
+        assert!(unsel_pills.iter().any(|p| p.bg == theme.colors.link_bg));
 
         let selected = build_edit(&raw, &link, &style);
         let Some(Piece::Text { pills: sel_pills, .. }) = selected.pieces.into_iter().next() else {

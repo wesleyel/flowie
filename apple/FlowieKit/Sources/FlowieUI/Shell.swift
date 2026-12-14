@@ -2193,6 +2193,19 @@ private struct ThemeSwatchCard: View {
         NSLocalizedString("Eye-Care", comment: "Badge shown on eye-care themes")
     }
 
+    private func previewLine(_ length: CGFloat) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(theme.mutedColor)
+                .frame(width: 4, height: 4)
+            Capsule()
+                .fill(theme.textColor.opacity(0.62))
+                .frame(width: length, height: 3)
+        }
+        .padding(.leading, 5)
+        .frame(width: 84, height: 12, alignment: .leading)
+    }
+
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 6) {
@@ -2200,44 +2213,48 @@ private struct ThemeSwatchCard: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(theme.bgColor)
                         .frame(width: 124, height: 56)
-                        .overlay(alignment: .bottomLeading) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(theme.accentColor)
-                                        .frame(width: 6, height: 6)
-                                    Capsule()
-                                        .fill(theme.textColor.opacity(0.82))
-                                        .frame(width: 52, height: 4.5)
+                        .overlay(alignment: .topLeading) {
+                            HStack(alignment: .top, spacing: 4) {
+                                // The guide runs from below the parent dot to the last child's center.
+                                Rectangle()
+                                    .fill(theme.mutedColor.opacity(0.35))
+                                    .frame(width: 1, height: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    previewLine(56)
+                                        .background {
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .fill(theme.surfaceColor)
+                                        }
+                                    previewLine(34)
                                 }
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(theme.mutedColor.opacity(0.6))
-                                        .frame(width: 5, height: 5)
-                                        .padding(.leading, 8)
-                                    Capsule()
-                                        .fill(theme.mutedColor.opacity(0.75))
-                                        .frame(width: 40, height: 4)
-                                }
+                                .padding(.top, 4)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 7)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(theme.surfaceColor)
-                            )
-                            .padding(6)
+                            .padding(.leading, 12.5)
+                            .padding(.top, 20)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                         }
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? theme.accentColor : theme.textColor.opacity(0.14),
-                                    lineWidth: isSelected ? 2 : 1
-                                )
+                                .strokeBorder(theme.textColor.opacity(0.14), lineWidth: 1)
                         )
 
-                    HStack(spacing: 4) {
+                    HStack(alignment: .top, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(theme.accentColor)
+                                .frame(width: 6, height: 6)
+                            Capsule()
+                                .fill(theme.textColor.opacity(0.82))
+                                .frame(maxWidth: theme.eyeCare ? 18 : 52)
+                                .frame(height: 4.5)
+                        }
+                        .padding(.leading, 4)
+                        .frame(maxWidth: .infinity, minHeight: 16, maxHeight: 16, alignment: .leading)
+                        .layoutPriority(-1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+
                         if theme.eyeCare {
                             Text(eyeCareLabel)
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -2261,6 +2278,7 @@ private struct ThemeSwatchCard: View {
                         }
                     }
                     .padding(6)
+                    .frame(width: 124)
                 }
 
                 Text(verbatim: theme.localizedName)

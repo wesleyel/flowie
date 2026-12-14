@@ -8,7 +8,7 @@ use gpui::{px, App, Global, Hsla};
 use serde::{Deserialize, Serialize};
 
 use super::color::{hex, ColorOverrides, Colors, COLOR_TOKENS};
-use super::metrics::{ControlMetrics, Radii};
+use super::metrics::{ControlMetrics, Radii, DEFAULT_CONTENT_GUTTER, DEFAULT_CONTENT_WIDTH};
 use super::typography::{intern, ContentMetrics, FontSizes, Fonts, CONTENT_SIZES, DEFAULT_CONTENT_SIZE, DEFAULT_UI_SIZE, UI_SIZES};
 use super::Theme;
 
@@ -43,6 +43,12 @@ pub struct ThemeSpec {
     pub radius: RadiusSpec,
     #[serde(default)]
     pub fonts: FontSpec,
+    /// Optional default reading-column width (`ContentWidth::Medium`), in logical px.
+    #[serde(default)]
+    pub content_width: Option<f32>,
+    /// Optional minimum desktop side gutter on each side of the reading column, in logical px at 13px UI.
+    #[serde(default)]
+    pub content_gutter: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -61,6 +67,8 @@ pub struct FontSpec {
     #[serde(default)]
     pub content: String,
     #[serde(default)]
+    pub heading: String,
+    #[serde(default)]
     pub mono: String,
 }
 
@@ -75,6 +83,8 @@ pub struct ThemeEntry {
     overrides: ColorOverrides,
     radius: Radii,
     fonts: FontSpec,
+    content_width: f32,
+    content_gutter: f32,
     /// A few colors for theme pickers, resolved with the theme's own accent.
     pub swatch: ThemeSwatch,
 }
@@ -244,14 +254,35 @@ impl ThemeRegistry {
         let fonts = FontSpec {
             ui: inherit(&spec.fonts.ui, base.as_ref().map(|b| b.fonts.ui.as_str())),
             content: inherit(&spec.fonts.content, base.as_ref().map(|b| b.fonts.content.as_str())),
+            heading: inherit(&spec.fonts.heading, base.as_ref().map(|b| b.fonts.heading.as_str())),
             mono: inherit(&spec.fonts.mono, base.as_ref().map(|b| b.fonts.mono.as_str())),
         };
+        let content_width = spec
+            .content_width
+            .filter(|w| w.is_finite() && *w > 0.)
+            .unwrap_or_else(|| base.as_ref().map_or(DEFAULT_CONTENT_WIDTH, |b| b.content_width));
+        let content_gutter = spec
+            .content_gutter
+            .filter(|g| g.is_finite() && *g >= 0.)
+            .unwrap_or_else(|| base.as_ref().map_or(DEFAULT_CONTENT_GUTTER, |b| b.content_gutter));
 
         let c = Colors::derive(dark, &overrides);
         let swatch = ThemeSwatch { bg: c.bg, elevated: c.elevated, text: c.text, muted: c.muted, accent: c.accent, border: c.border };
         let eye_care = spec.eye_care || base.as_ref().is_some_and(|b| b.eye_care);
         let name = if spec.name.trim().is_empty() { id } else { spec.name.trim() };
-        let entry = ThemeEntry { id: intern(id), name: intern(name), dark, builtin, eye_care, overrides, radius, fonts, swatch };
+        let entry = ThemeEntry {
+            id: intern(id),
+            name: intern(name),
+            dark,
+            builtin,
+            eye_care,
+            overrides,
+            radius,
+            fonts,
+            content_width,
+            content_gutter,
+            swatch,
+        };
         match self.themes.iter_mut().find(|t| t.id == entry.id) {
             // A user theme with a built-in's id replaces it.
             Some(slot) => *slot = entry,
@@ -279,7 +310,9 @@ impl ThemeRegistry {
             "eye_care": entry.eye_care,
             "colors": tokens,
             "radius": { "sm": f32::from(r.sm), "md": f32::from(r.md), "lg": f32::from(r.lg), "xl": f32::from(r.xl) },
-            "fonts": { "ui": entry.fonts.ui, "content": entry.fonts.content, "mono": entry.fonts.mono },
+            "fonts": { "ui": entry.fonts.ui, "content": entry.fonts.content, "heading": entry.fonts.heading, "mono": entry.fonts.mono },
+            "content_width": entry.content_width,
+            "content_gutter": entry.content_gutter,
         }))
     }
 
@@ -294,11 +327,12 @@ impl ThemeRegistry {
 
         let ui_size = size_or(opts.ui_size, UI_SIZES, DEFAULT_UI_SIZE);
         let content_size = size_or(opts.content_size, CONTENT_SIZES, DEFAULT_CONTENT_SIZE);
-        let fonts = Fonts::system().with(&entry.fonts.ui, &entry.fonts.content, &entry.fonts.mono).with(
+        let fonts = Fonts::system().with(&entry.fonts.ui, &entry.fonts.content, &entry.fonts.mono).with_heading(&entry.fonts.heading).with(
             opts.ui_font,
             opts.content_font,
             opts.mono_font,
         );
+        let ui_scale = ui_size / DEFAULT_UI_SIZE;
         Theme {
             id: entry.id,
             name: entry.name,
@@ -309,7 +343,9 @@ impl ThemeRegistry {
             content: ContentMetrics::from_base(content_size),
             radius: entry.radius,
             control: ControlMetrics::from_ui_size(ui_size),
-            ui_scale: ui_size / DEFAULT_UI_SIZE,
+            content_width: entry.content_width,
+            content_gutter: (entry.content_gutter * ui_scale).round(),
+            ui_scale,
         }
     }
 }
@@ -364,17 +400,74 @@ mod tests {
     }
 
     #[test]
-    fn default_themes_keep_the_original_palette() {
+    fn default_themes_match_paper_palette_and_meet_aa_contrast() {
         let reg = ThemeRegistry::builtin();
         let light = reg.resolve(&opts("", false));
         assert_eq!(light.id, DEFAULT_LIGHT);
-        assert_eq!(light.colors.bg, hex(0xf8f6f1));
-        assert_eq!(light.colors.accent, hex(0x1e6b8c));
-        assert_eq!(light.colors.input_bg, hex(0xf0ede6));
+        assert_eq!(light.colors.bg, hex(0xfcfaf5));
+        assert_eq!(light.colors.sidebar_bg, hex(0xf2efe6));
+        assert_eq!(light.colors.text, hex(0x34382f));
+        assert_eq!(light.colors.accent, hex(0x32634f));
+        assert_eq!(light.colors.date, hex(0x94491e));
+        assert_eq!(light.colors.danger, hex(0xab302a));
+        assert_eq!(light.colors.guide, hex(0xd8dcd3));
+        assert_eq!(light.colors.elevated, hex(0xfffdf8));
+        assert_eq!(light.content_width, DEFAULT_CONTENT_WIDTH);
+        assert_eq!(light.content_gutter, DEFAULT_CONTENT_GUTTER);
+        let scaled = reg.resolve(&ThemeOptions { ui_size: 18, ..opts("", false) });
+        assert!(scaled.content_gutter > light.content_gutter);
+
         let dark = reg.resolve(&opts("", true));
         assert_eq!(dark.id, DEFAULT_DARK);
-        assert_eq!(dark.colors.bg, hex(0x181a1f));
-        assert_eq!(dark.colors.code_bg, hex(0x22262e));
+        assert_eq!(dark.colors.bg, hex(0x22251f));
+        assert_eq!(dark.colors.sidebar_bg, hex(0x1c1f19));
+        assert_eq!(dark.colors.text, hex(0xede9db));
+        assert_eq!(dark.colors.accent, hex(0x96ccb0));
+        assert_eq!(dark.colors.date, hex(0xebb280));
+        assert_eq!(dark.colors.danger, hex(0xffaaa1));
+        assert_eq!(dark.colors.guide, hex(0x434c41));
+        assert_eq!(dark.colors.elevated, hex(0x2e322a));
+        assert_eq!(dark.content_width, DEFAULT_CONTENT_WIDTH);
+
+        // Text and capsule pairs in the default Paper themes must clear WCAG AA (>= 4.5:1).
+        for (id, theme) in [("flowie-light", light), ("flowie-dark", dark)] {
+            let c = theme.colors;
+            for token in [
+                "text", "muted", "link", "mention", "danger", "tag", "date", "warm", "red", "orange", "yellow", "green", "blue", "purple",
+                "gray",
+            ] {
+                for bg in [c.bg, c.sidebar_bg, c.elevated, c.input_bg, c.code_bg] {
+                    let ratio = contrast(c.get(token).unwrap(), bg);
+                    assert!(ratio >= 4.5, "{id}: {token} on surface is {ratio:.2}:1 (< 4.5:1)");
+                }
+            }
+            assert!(contrast(c.on_accent, c.accent) >= 4.5, "{id}: on_accent");
+            for (label, fg, pill_bg) in [
+                ("tag/tag_bg", c.tag, c.tag_bg),
+                ("mention/mention_bg", c.mention, c.mention_bg),
+                ("link/link_bg", c.link, c.link_bg),
+                ("date/date_bg", c.date, c.date_bg),
+                ("danger/date_overdue_bg", c.danger, c.date_overdue_bg),
+                ("text/mark", c.text, c.mark),
+            ] {
+                let bg = super::super::color::over(c.bg, pill_bg);
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 4.5, "{id}: {label} is {ratio:.2}:1 (< 4.5:1)");
+            }
+        }
+    }
+
+    #[test]
+    fn all_builtin_themes_keep_primary_text_legible() {
+        let reg = ThemeRegistry::builtin();
+        for entry in reg.themes() {
+            let c = reg.resolve(&opts(entry.id, entry.dark)).colors;
+            for bg in [c.bg, c.sidebar_bg, c.elevated, c.input_bg, c.code_bg, super::super::color::over(c.bg, c.mark)] {
+                let text_ratio = contrast(c.text, bg);
+                assert!(text_ratio >= 4.5, "{}: text is {text_ratio:.2}:1", entry.id);
+            }
+            assert!(contrast(c.on_accent, c.accent) >= 4.5, "{}: on_accent", entry.id);
+        }
     }
 
     /// WCAG contrast ratio of `fg` (flattened onto `bg`) against `bg`.
@@ -474,7 +567,7 @@ mod tests {
         assert_eq!(rose.name, "Rose");
         assert_eq!(rose.colors.accent, hex(0xe11d48));
         // Inherited from the base.
-        assert_eq!(rose.colors.input_bg, hex(0xf0ede6));
+        assert_eq!(rose.colors.input_bg, hex(0xf2efe6));
         assert_eq!(rose.radius.md, px(0.));
         assert_eq!(rose.radius.lg, px(10.));
         assert!(reg.find("orphan").is_none());

@@ -1,11 +1,11 @@
 //! Selectable list rows (`ListRow`, `HoverRow`) as `RenderOnce` components.
 
 use gpui::{
-    div, prelude::*, AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent, StyleRefinement, Window,
+    div, prelude::*, px, AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent, StyleRefinement, Window,
 };
 
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, Theme};
+use crate::ui::theme::ActiveTheme;
 
 /// A 28px selectable list row (`RenderOnce`). `selected` fills it with the accent
 /// and white text, like a focused Mac list; otherwise it shows a hover fill.
@@ -69,21 +69,74 @@ impl RenderOnce for ListRow {
     }
 }
 
-/// The icon color on a row: white on the accent fill.
-pub fn icon_color(theme: Theme, selected: bool) -> Hsla {
-    if selected {
-        theme.colors.on_accent
-    } else {
-        theme.colors.muted
+/// A low-emphasis navigation row. The inset rule identifies the keyboard
+/// cursor / current page independently of tint. It never shifts the contents.
+#[derive(IntoElement)]
+pub struct PaperRow {
+    row: ListRow,
+    disabled: bool,
+}
+
+impl PaperRow {
+    pub fn new(id: impl Into<ElementId>, current: bool) -> Self {
+        Self { row: ListRow::new(id, current), disabled: false }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.row = self.row.on_click(handler);
+        self
     }
 }
 
-/// Secondary text on a row (a path, a hint).
-pub fn detail_color(theme: Theme, selected: bool) -> Hsla {
-    if selected {
-        theme.colors.on_accent.opacity(0.8)
-    } else {
-        theme.colors.muted
+impl Styled for PaperRow {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.row.style()
+    }
+}
+
+impl ParentElement for PaperRow {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.row.extend(elements);
+    }
+}
+
+impl RenderOnce for PaperRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let row = self.row;
+        let c = theme.colors;
+        let k = theme.ui_scale;
+        let mut base = h_flex()
+            .id(row.id)
+            .relative()
+            .flex_none()
+            .h(theme.control.row())
+            .px(px(9. * k))
+            .gap(px(7. * k))
+            .rounded(theme.radius.md)
+            .text_color(if self.disabled { c.faint } else { c.text })
+            .when(self.disabled, |d| d.cursor_default())
+            .when(!self.disabled, |d| d.cursor_pointer().active(|s| s.bg(c.pressed)))
+            .when(!self.disabled && !row.selected, |d| d.hover(|s| s.bg(c.hover)))
+            .when(row.selected, |d| {
+                d.bg(if self.disabled { c.hover } else { c.row_selected }).font_weight(gpui::FontWeight::SEMIBOLD).child(
+                    div()
+                        .absolute()
+                        .left(px(2. * k))
+                        .top(gpui::relative(0.25))
+                        .bottom(gpui::relative(0.25))
+                        .w(px(2.5 * k))
+                        .rounded_full()
+                        .bg(if self.disabled { c.faint } else { c.accent }),
+                )
+            });
+        base.style().refine(&row.style);
+        base.children(row.children).when_some(row.on_click.filter(|_| !self.disabled), |d, handler| d.on_click(handler))
     }
 }
 

@@ -13,11 +13,52 @@ use gpui::{
 use mathglyph::MathLayout;
 
 use crate::config::MathAlign;
+use crate::text::editor::{
+    leading_pill_icon, paint_pill_icon, pill_left_reserve, pill_right_reserve, AnnotationBand, PILL_CAP_PAD_X, PILL_OUTER_GAP,
+};
 use crate::text::rich::{self, EditMap, Piece, PillSpan, MATH_SCALE};
+
+/// Successive tokens can be slices of the same highlight. An inline
+/// formula has no display bytes, but its ink must break the highlight.
+#[derive(Default)]
+struct LineAnnotations {
+    strokes: Vec<Stroke>,
+    after_math: usize,
+}
+
+struct Stroke {
+    end: usize,
+    x: Range<Pixels>,
+    bg: Hsla,
+    caps: [bool; 2],
+}
+
+impl LineAnnotations {
+    fn math_boundary(&mut self) {
+        self.after_math = self.strokes.len();
+    }
+
+    fn extend(&mut self, display: Range<usize>, x: Range<Pixels>, bg: Hsla, caps: [bool; 2]) {
+        if x.end <= x.start {
+            return;
+        }
+        // An overlaid search hit can separate matching slices in paint order.
+        let mut previous = self.strokes[self.after_math..].iter_mut().rev();
+        if let Some(last) = previous.find(|s| s.end == display.start && s.bg == bg && (s.x.end - x.start).abs() < px(0.5)) {
+            last.end = display.end;
+            last.x.end = x.end;
+            last.caps[1] = caps[1];
+        } else {
+            self.strokes.push(Stroke { end: display.end, x, bg, caps });
+        }
+    }
+}
 
 enum LineSeg {
     Text {
         x: Pixels,
+        left_pad: Pixels,
+        right_pad: Pixels,
         width: Pixels,
         shaped: ShapedLine,
         disp_range: Range<usize>,
@@ -83,6 +124,8 @@ enum PreItem {
         raw_map: Vec<(usize, usize, usize)>,
         raw_range: Range<usize>,
         pills: Vec<PillSpan>,
+        left_pad: Pixels,
+        right_pad: Pixels,
     },
     InlineMath {
         laid: Arc<MathLayout>,
@@ -161,13 +204,18 @@ fn build_pre_items(pieces: &[Piece], edit_map: &EditMap, font_size: Pixels, line
                             let disp_range = (global_disp + tok.start)..(global_disp + tok.end);
                             let raw_map = slice_raw_map(map, &tok);
                             let raw_range = effective_text_raw_range(&raw_map, &disp_range, edit_map);
+                            let tok_pills = rich::slice_pills(pills, tok.clone());
+                            let left_pad = pill_left_reserve(&tok_pills, font_size);
+                            let right_pad = pill_right_reserve(&tok_pills, tok.len());
                             items.push(PreItem::Text {
                                 text: SharedString::from(text[tok.clone()].to_string()),
                                 runs: rich::slice_runs(runs, tok.clone()),
                                 disp_range,
                                 raw_map,
                                 raw_range,
-                                pills: rich::slice_pills(pills, tok),
+                                pills: tok_pills,
+                                left_pad,
+                                right_pad,
                             });
                         }
                     }
@@ -205,6 +253,8 @@ fn build_pre_items(pieces: &[Piece], edit_map: &EditMap, font_size: Pixels, line
 enum PendingSeg {
     Text {
         x: Pixels,
+        left_pad: Pixels,
+        right_pad: Pixels,
         width: Pixels,
         shaped: ShapedLine,
         disp_range: Range<usize>,
@@ -280,8 +330,8 @@ impl SegmentedLayout {
             let segs = std::mem::take(pending)
                 .into_iter()
                 .map(|s| match s {
-                    PendingSeg::Text { x, width, shaped, disp_range, raw_map, raw_range, pills } => {
-                        LineSeg::Text { x, width, shaped, disp_range, raw_map, raw_range, pills }
+                    PendingSeg::Text { x, left_pad, right_pad, width, shaped, disp_range, raw_map, raw_range, pills } => {
+                        LineSeg::Text { x, left_pad, right_pad, width, shaped, disp_range, raw_map, raw_range, pills }
                     }
                     PendingSeg::InlineMath { x, width, ascent, font_size, laid, raw_range, .. } => LineSeg::Math {
                         x,
@@ -365,7 +415,7 @@ impl SegmentedLayout {
                         raw_range: raw_range.clone(),
                     });
                 }
-                PreItem::Text { text, runs, disp_range, raw_map, raw_range, pills } => {
+                PreItem::Text { text, runs, disp_range, raw_map, raw_range, pills, left_pad, right_pad } => {
                     just_closed_display_math_end = None;
                     has_open_logical_line = true;
                     let mut cur_shaped = window.text_system().shape_line(text.clone(), font_size, runs, None);
@@ -373,26 +423,32 @@ impl SegmentedLayout {
                     let mut cur_map = raw_map.clone();
                     let mut cur_pills = pills.clone();
                     let mut cur_raw = raw_range.clone();
+                    let mut cur_left_pad = *left_pad;
+                    let mut cur_right_pad = *right_pad;
 
                     loop {
                         if let Some(avail) = wrap_width {
-                            if !pending.is_empty() && cur_x + cur_shaped.width > avail {
+                            if !pending.is_empty() && cur_x + cur_left_pad + cur_shaped.width + cur_right_pad > avail {
                                 let prev_end = pending.last().map(|s| s.raw_range().end);
                                 flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, prev_end);
                                 line_raw_start = cur_raw.start;
                             }
-                            if pending.is_empty() && cur_shaped.width > avail && cur_shaped.text.chars().nth(1).is_some() {
+                            if pending.is_empty()
+                                && cur_left_pad + cur_shaped.width + cur_right_pad > avail
+                                && cur_shaped.text.chars().nth(1).is_some()
+                            {
+                                let full_len = cur_shaped.len();
                                 let mut cut = 0usize;
                                 for (idx, ch) in cur_shaped.text.char_indices() {
                                     let end = idx + ch.len_utf8();
-                                    if cur_shaped.x_for_index(end) <= avail || cut == 0 {
+                                    let end_pad = if end == full_len { cur_right_pad } else { px(0.) };
+                                    if cur_left_pad + cur_shaped.x_for_index(end) + end_pad <= avail || cut == 0 {
                                         cut = end;
                                     } else {
                                         break;
                                     }
                                 }
-                                if cut > 0 && cut < cur_shaped.len() {
-                                    let full_len = cur_shaped.len();
+                                if cut > 0 && cut < full_len {
                                     let (head_shaped, tail_shaped) = cur_shaped.split_at(cut);
                                     let head_disp = cur_disp.start..(cur_disp.start + cut);
                                     let tail_disp = (cur_disp.start + cut)..cur_disp.end;
@@ -402,9 +458,14 @@ impl SegmentedLayout {
                                     let tail_raw = effective_text_raw_range(&tail_map, &tail_disp, edit_map);
                                     let head_pills = rich::slice_pills(&cur_pills, 0..cut);
                                     let tail_pills = rich::slice_pills(&cur_pills, cut..full_len);
-                                    let w = head_shaped.width;
+                                    let head_right_pad = pill_right_reserve(&head_pills, cut);
+                                    let tail_left_pad = pill_left_reserve(&tail_pills, font_size);
+                                    let tail_right_pad = pill_right_reserve(&tail_pills, full_len - cut);
+                                    let w = cur_left_pad + head_shaped.width + head_right_pad;
                                     pending.push(PendingSeg::Text {
                                         x: px(0.),
+                                        left_pad: cur_left_pad,
+                                        right_pad: head_right_pad,
                                         width: w,
                                         shaped: head_shaped,
                                         disp_range: head_disp,
@@ -419,15 +480,19 @@ impl SegmentedLayout {
                                     cur_map = tail_map;
                                     cur_pills = tail_pills;
                                     cur_raw = tail_raw;
+                                    cur_left_pad = tail_left_pad;
+                                    cur_right_pad = tail_right_pad;
                                     continue;
                                 }
                             }
                         }
                         let x = cur_x;
-                        let w = cur_shaped.width;
+                        let w = cur_left_pad + cur_shaped.width + cur_right_pad;
                         cur_x += w;
                         pending.push(PendingSeg::Text {
                             x,
+                            left_pad: cur_left_pad,
+                            right_pad: cur_right_pad,
                             width: w,
                             shaped: cur_shaped,
                             disp_range: cur_disp,
@@ -477,14 +542,14 @@ impl SegmentedLayout {
                 continue;
             }
             match seg {
-                LineSeg::Text { x, width, shaped, disp_range, raw_range, .. } => {
+                LineSeg::Text { x, left_pad, width, shaped, disp_range, raw_range, .. } => {
                     let px_x = if raw_ix <= raw_range.start {
                         *x
                     } else if raw_ix >= raw_range.end {
                         *x + *width
                     } else {
                         let disp = map.to_display(raw_ix).clamp(disp_range.start, disp_range.end);
-                        *x + shaped.x_for_index(disp - disp_range.start)
+                        *x + *left_pad + shaped.x_for_index(disp - disp_range.start)
                     };
                     return (px_x, line.y + line.text_y_offset, self.line_height);
                 }
@@ -553,8 +618,8 @@ impl SegmentedLayout {
                             raw_range.end.min(raw_len)
                         }
                     }
-                    LineSeg::Text { x, shaped, raw_map, .. } => {
-                        let sx = (rel_x - *x).max(px(0.));
+                    LineSeg::Text { x, left_pad, shaped, raw_map, .. } => {
+                        let sx = (rel_x - (*x + *left_pad)).max(px(0.));
                         let local =
                             if caret_snap { closest_caret_index(shaped, sx) } else { shaped.index_for_x(sx).unwrap_or(shaped.len()) };
                         map.snap_nearest(rich::display_to_raw(raw_map, local).min(raw_len))
@@ -587,9 +652,19 @@ impl SegmentedLayout {
         let line = self.lines.iter().find(|l| rel_y >= l.y && rel_y <= l.y + l.height)?;
         let rel_x = p.x - bounds.origin.x;
         for seg in &line.segs {
-            if let LineSeg::Text { x, width, shaped, disp_range, .. } = seg {
+            if let LineSeg::Text { x, left_pad, right_pad, width, shaped, disp_range, .. } = seg {
                 if rel_x >= *x && rel_x <= *x + *width {
-                    let local = shaped.index_for_x(rel_x - *x)?;
+                    if (*left_pad > px(0.) && rel_x < *x + PILL_OUTER_GAP) || (*right_pad > px(0.) && rel_x > *x + *width - PILL_OUTER_GAP)
+                    {
+                        continue;
+                    }
+                    let local = if rel_x < *x + *left_pad {
+                        0
+                    } else if rel_x >= *x + *left_pad + shaped.width {
+                        shaped.text.char_indices().next_back().map_or(0, |(i, _)| i)
+                    } else {
+                        shaped.index_for_x(rel_x - (*x + *left_pad))?
+                    };
                     return Some(disp_range.start + local);
                 }
             }
@@ -606,9 +681,19 @@ impl SegmentedLayout {
         let line = self.lines.iter().find(|l| rel_y >= l.y && rel_y <= l.y + l.height)?;
         let rel_x = p.x - bounds.origin.x;
         for seg in &line.segs {
-            if let LineSeg::Text { x, width, shaped, disp_range, .. } = seg {
+            if let LineSeg::Text { x, left_pad, right_pad, width, shaped, disp_range, .. } = seg {
                 if rel_x >= *x && rel_x <= *x + *width {
-                    let local = shaped.index_for_x(rel_x - *x)?;
+                    if (*left_pad > px(0.) && rel_x < *x + PILL_OUTER_GAP) || (*right_pad > px(0.) && rel_x > *x + *width - PILL_OUTER_GAP)
+                    {
+                        continue;
+                    }
+                    let local = if rel_x < *x + *left_pad {
+                        0
+                    } else if rel_x >= *x + *left_pad + shaped.width {
+                        shaped.text.char_indices().next_back().map_or(0, |(i, _)| i)
+                    } else {
+                        shaped.index_for_x(rel_x - (*x + *left_pad))?
+                    };
                     let disp = disp_range.start + local;
                     return map.atom_at_display(disp).or_else(|| map.atom_at_display(disp + 1));
                 }
@@ -772,6 +857,35 @@ impl SegmentedText {
     }
 }
 
+fn line_pill_strokes(line: &VisualLine, origin_x: Pixels) -> Vec<Stroke> {
+    let mut marks = LineAnnotations::default();
+    for (i, segment) in line.segs.iter().enumerate() {
+        let LineSeg::Text { x, left_pad, width, shaped, disp_range, pills, .. } = segment else {
+            marks.math_boundary();
+            continue;
+        };
+        let has_outer_icon_at_0 = leading_pill_icon(pills).is_some();
+        for pill in pills {
+            let span = &pill.disp_range;
+            let text_x = origin_x + *x + *left_pad;
+            let mut left = text_x + shaped.x_for_index(span.start);
+            let mut right = text_x + shaped.x_for_index(span.end);
+            if span.start == 0 && pill.cap_left && (pill.icon.is_some() || !has_outer_icon_at_0) {
+                left = origin_x + *x + PILL_OUTER_GAP;
+            }
+            if span.end == shaped.len() && pill.cap_right {
+                right = origin_x + *x + *width - PILL_OUTER_GAP;
+            }
+            let display = (disp_range.start + span.start)..(disp_range.start + span.end);
+            // Soft wrapping closes the exposed end, not interior token seams.
+            let first = pill.cap_left || (i == 0 && span.start == 0);
+            let last = pill.cap_right || (i + 1 == line.segs.len() && span.end == shaped.len());
+            marks.extend(display, left..right, pill.bg, [first, last]);
+        }
+    }
+    marks.strokes
+}
+
 impl Element for SegmentedText {
     type RequestLayoutState = Rc<RefCell<Option<Rc<SegmentedLayout>>>>;
     type PrepaintState = ();
@@ -851,43 +965,13 @@ impl Element for SegmentedText {
         let Some(seg) = state.borrow().clone() else { return };
         seg.bounds.set(bounds);
         let lh = seg.line_height;
-        let pill_h = (seg.font_size * 1.34).round().min(lh - px(2.)).max(px(1.));
+        let band = AnnotationBand::new(seg.font_size, lh, self.pill_radius);
 
-        // 1. Rounded pill underlays behind tags, mentions, dates, code spans, and internal links.
-        // Merge byte-contiguous slices of the same pill on each visual line before painting so
-        // adjacent tokens never double-blend across a 4px inner bleed overlap.
+        // 1. Use the ordinary editor's paint metrics on each visual line.
         for line in &seg.lines {
             let y = bounds.origin.y + line.y + line.text_y_offset;
-            let pill_y = y + ((lh - pill_h) * 0.5).floor();
-            let mut merged: Vec<(usize, Pixels, Pixels, Hsla, bool, bool)> = Vec::new();
-            for s in &line.segs {
-                if let LineSeg::Text { x, shaped, disp_range, pills, .. } = s {
-                    for pill in pills {
-                        let x0 = bounds.origin.x + *x + shaped.x_for_index(pill.disp_range.start);
-                        let x1 = bounds.origin.x + *x + shaped.x_for_index(pill.disp_range.end);
-                        if x1 <= x0 {
-                            continue;
-                        }
-                        let g_start = disp_range.start + pill.disp_range.start;
-                        let g_end = disp_range.start + pill.disp_range.end;
-                        if let Some(prev) = merged.iter_mut().rev().find(|(end, _, _, bg, _, _)| *end == g_start && *bg == pill.bg) {
-                            prev.0 = g_end;
-                            prev.2 = prev.2.max(x1);
-                            prev.5 = pill.cap_right;
-                        } else {
-                            merged.push((g_end, x0, x1, pill.bg, pill.cap_left, pill.cap_right));
-                        }
-                    }
-                }
-            }
-            for (_, x0, x1, bg, cap_left, cap_right) in merged {
-                let bleed_l = if cap_left { px(2.) } else { px(0.) };
-                let bleed_r = if cap_right { px(2.) } else { px(0.) };
-                let rl = if cap_left { self.pill_radius } else { px(0.) };
-                let rr = if cap_right { self.pill_radius } else { px(0.) };
-                let quad = Bounds::new(point(x0 - bleed_l, pill_y), size(x1 - x0 + bleed_l + bleed_r, pill_h));
-                let corners = gpui::Corners { top_left: rl, top_right: rr, bottom_right: rr, bottom_left: rl };
-                window.paint_quad(fill(quad, bg).corner_radii(corners));
+            for stroke in line_pill_strokes(line, bounds.origin.x) {
+                band.paint_bounds(y, stroke.x, stroke.caps, stroke.bg, window);
             }
         }
 
@@ -897,12 +981,17 @@ impl Element for SegmentedText {
             self.paint_raw_range(&seg, marked, self.sel_color.opacity(0.5), bounds, window);
         }
 
-        // 3. Text runs & glyphs and folded KaTeX formulas.
+        // 3. Text runs & glyphs, leading capsule icons, and folded KaTeX formulas.
         for line in &seg.lines {
             for s in &line.segs {
                 match s {
-                    LineSeg::Text { x, shaped, .. } => {
-                        let origin = point(bounds.origin.x + *x, bounds.origin.y + line.y + line.text_y_offset);
+                    LineSeg::Text { x, left_pad, shaped, pills, .. } => {
+                        let y = bounds.origin.y + line.y + line.text_y_offset;
+                        if let Some((icon, color)) = leading_pill_icon(pills) {
+                            let icon_x = bounds.origin.x + *x + PILL_OUTER_GAP + PILL_CAP_PAD_X;
+                            paint_pill_icon(icon, icon_x, y, seg.font_size, lh, color, window, cx);
+                        }
+                        let origin = point(bounds.origin.x + *x + *left_pad, y);
                         let _ = shaped.paint_background(origin, lh, TextAlign::Left, None, window, cx);
                         let _ = shaped.paint(origin, lh, TextAlign::Left, None, window, cx);
                     }
@@ -923,5 +1012,138 @@ impl Element for SegmentedText {
         if let Some(cb) = self.on_painted.take() {
             cb(seg, bounds, window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlight_joins_text_slices_but_never_paints_across_a_formula() {
+        let bg = gpui::black();
+        let mut line = LineAnnotations::default();
+        line.extend(0..1, px(0.)..px(7.), bg, [true, false]);
+        line.extend(1..2, px(7.)..px(14.), bg, [false, true]);
+        assert_eq!(line.strokes.len(), 1);
+        assert_eq!(line.strokes[0].caps, [true, true]);
+        // The formula occupies 12px but contributes zero display bytes.
+        line.math_boundary();
+        line.extend(2..3, px(26.)..px(33.), bg, [true, true]);
+        assert_eq!(line.strokes.len(), 2);
+        assert_eq!(line.strokes[0].x, px(0.)..px(14.));
+        assert_eq!(line.strokes[1].x, px(26.)..px(33.));
+        // Even an empty or repaired formula is a semantic boundary.
+        line.math_boundary();
+        line.extend(3..4, px(33.)..px(40.), bg, [true, true]);
+        assert_eq!(line.strokes.len(), 3);
+    }
+
+    #[gpui::test]
+    fn capsule_layout_reserves_padding_and_icon_space_without_neighbor_overlap(cx: &mut gpui::TestAppContext) {
+        use crate::text::editor::pill_icon_metrics;
+        let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        let theme = crate::ui::theme::Theme::light();
+        let font = gpui::font("Inter");
+        let font_size = px(15.);
+        let line_height = px(24.);
+        let band = AnnotationBand::new(font_size, line_height, theme.radius.sm);
+        let style = rich::Style {
+            theme: &theme,
+            font: font.clone(),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: Some("2099-01-01"),
+        };
+        let cases = [
+            "!!2026-12-20正式上线",
+            "!!#项目/设计!!",
+            "前@alex后",
+            "前[设计规范](flowie:0123456789abcdef0123456789abcdef)后",
+            "前==周五决定==后",
+            "前`code`后",
+            "#a#b",
+            "$x^2$!!2026-12-20后",
+        ];
+
+        cx.update(|window, _| {
+            for raw in cases {
+                for (edit, wrap_width) in [(false, None), (true, None), (true, Some(px(95.)))] {
+                    let (pieces, map) = if edit {
+                        let ev = rich::build_edit(raw, &(0..0), &style);
+                        (ev.pieces, ev.map)
+                    } else {
+                        rich::build_display(raw, &style)
+                    };
+                    let pre = build_pre_items(&pieces, &map, font_size, line_height);
+                    let layout =
+                        SegmentedLayout::build(&pre, &map, raw.len(), &font, font_size, line_height, MathAlign::Center, wrap_width, window);
+                    layout.bounds.set(Bounds::new(point(px(0.), px(0.)), layout.size()));
+
+                    for line in &layout.lines {
+                        let y = line.y + line.text_y_offset;
+                        let glyph_runs: Vec<(usize, Range<Pixels>)> = line
+                            .segs
+                            .iter()
+                            .enumerate()
+                            .map(|(ix, seg)| match seg {
+                                LineSeg::Text { x, left_pad, shaped, .. } => {
+                                    let gx = *x + *left_pad;
+                                    (ix, gx..(gx + shaped.width))
+                                }
+                                LineSeg::Math { x, width, .. } => (ix, *x..(*x + *width)),
+                            })
+                            .collect();
+
+                        for stroke in line_pill_strokes(line, px(0.)) {
+                            let sx = stroke.x.clone();
+                            let (pill_rect, _) = band.exact_bounds(y, stroke.x, stroke.caps);
+                            for (seg_ix, seg) in line.segs.iter().enumerate() {
+                                let LineSeg::Text { x, left_pad, shaped, pills, .. } = seg else { continue };
+                                let seg_left = *x + *left_pad;
+                                let seg_right = seg_left + shaped.width;
+                                // Neighboring non-pill glyph runs on the same line never intersect the pill rect.
+                                if pills.is_empty() {
+                                    let (_, run_x) = &glyph_runs[seg_ix];
+                                    assert!(
+                                        pill_rect.right() <= run_x.start || pill_rect.left() >= run_x.end,
+                                        "pill {pill_rect:?} overlaps neighbor glyph run {run_x:?} in `{raw}` (edit={edit})"
+                                    );
+                                } else if sx.start <= seg_left && seg_right <= sx.end {
+                                    let min_left =
+                                        if pills.iter().any(|p| p.disp_range.start == 0 && p.cap_left) { *x + PILL_OUTER_GAP } else { *x };
+                                    assert!(
+                                        pill_rect.left() >= min_left - px(0.01) && pill_rect.left() <= seg_left + px(0.01),
+                                        "pill left edge out of reserved bounds in `{raw}`: pill={pill_rect:?}, seg_x={x:?}"
+                                    );
+                                    if leading_pill_icon(pills).is_some() {
+                                        let icon_left = *x + PILL_OUTER_GAP + PILL_CAP_PAD_X + px(1.);
+                                        let icon_right = icon_left + pill_icon_metrics(font_size).0;
+                                        assert!(
+                                            icon_left >= pill_rect.left() && icon_right <= seg_left,
+                                            "icon {icon_left:?}..{icon_right:?} must sit inside pill {pill_rect:?} before text {seg_left:?}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Caret and hit-test offsets remain valid for `"!!2026-12-20正式上线"`.
+                    if raw == "!!2026-12-20正式上线" && wrap_width.is_none() {
+                        let c0 = layout.position_for_raw(0, &map).unwrap().0.x;
+                        let c_bang = layout.position_for_raw(2, &map).unwrap().0.x;
+                        let c_after = layout.position_for_raw(12, &map).unwrap().0.x;
+                        assert!(c_bang > c0);
+                        assert!(c_after > c_bang + pill_icon_metrics(font_size).2);
+                        assert_eq!(layout.display_index_at_point(point(c_bang + PILL_OUTER_GAP + px(2.), px(12.))), Some(2));
+                        assert_eq!(layout.display_index_at_point(point(c_after - PILL_OUTER_GAP - px(1.), px(12.))), Some(11));
+                        assert_eq!(layout.index_for_point(point(c_after + px(1.), px(12.)), true, &map, raw.len()), 12);
+                    }
+                }
+            }
+        });
     }
 }

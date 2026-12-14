@@ -9,40 +9,11 @@
 
 use std::ops::Range;
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Kind {
-    Text,
-    /// Syntax characters (`**`, `[`, `](url)`, …): hidden when rendered, dimmed when editing.
-    Marker,
-    Code,
-    /// Whole `$…$` / `$$…$$` span; `source` is the LaTeX inside.
-    Math {
-        source: Range<usize>,
-        display: bool,
-    },
-    Link {
-        url: String,
-    },
-    Tag,
-    Mention,
-    /// An ISO date (`2026-11-17`).
-    Date,
-}
-
-/// Text colors usable as `{name}…{/}`.
-pub const COLORS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Run {
-    pub range: Range<usize>,
-    pub kind: Kind,
-    pub bold: bool,
-    pub italic: bool,
-    pub strike: bool,
-    pub highlight: bool,
-    /// Index into `COLORS`.
-    pub color: Option<u8>,
-}
+pub use outlinemd::markup::{
+    date_len, internal_link_id, is_tag_char, is_valid_tag_body, parse, parse_markup, plain_text, plain_text_cow, plain_text_range,
+    tag_ancestors, tag_depth, tag_matches_hierarchy, tag_parent, tag_segments, tag_split_hierarchy, Kind, Markup, Run, Span, SpanKind,
+    COLORS,
+};
 
 /// The color after `current` when cycling: red, orange, …, gray, then none.
 pub fn next_color(current: Option<u8>) -> Option<u8> {
@@ -244,405 +215,6 @@ pub fn insert_link(s: &str, sel: Range<usize>) -> TextEdit {
     TextEdit { insert: format!("[{label}](https://)"), sel: start..start + "https://".len(), range: sel }
 }
 
-pub fn is_tag_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '-' || c == '/'
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric()
-}
-
-/// A stretch of inline markup whose syntax characters can be folded away while editing.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Span {
-    /// The whole span, syntax included.
-    pub range: Range<usize>,
-    /// The opening syntax (`**`, `{red}`, `[`, the `\` of an escape, …).
-    pub open: Range<usize>,
-    /// The closing syntax (`**`, `{/}`, `](url)`, …); `None` for escapes and for
-    /// a style whose closing marker was taken by other markup.
-    pub close: Option<Range<usize>>,
-    pub kind: SpanKind,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum SpanKind {
-    /// Bold, italic, strike, highlight or a color.
-    Style,
-    /// `\` plus the character it escapes.
-    Escape,
-    /// `` `code` ``.
-    Code,
-    /// `[label](url)`; `internal` when `url` is a valid `flowie:ID`.
-    Link { label: Range<usize>, internal: bool },
-    /// `$…$` or `$$…$$` formula.
-    Math { source: Range<usize>, display: bool },
-}
-
-impl Span {
-    /// The span's syntax characters.
-    pub fn markers(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        std::iter::once(self.open.clone()).chain(self.close.clone())
-    }
-
-    /// Whether the span has nothing between its markers (`****`, `{red}{/}`).
-    pub fn is_empty(&self) -> bool {
-        self.markers().map(|m| m.len()).sum::<usize>() == self.range.len()
-    }
-}
-
-/// Parsed inline markup: styled runs plus the foldable spans they form.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Markup {
-    pub runs: Vec<Run>,
-    /// In order of their closing marker.
-    pub spans: Vec<Span>,
-}
-
-#[derive(Clone, Copy)]
-enum Toggle {
-    Bold,
-    Italic,
-    Strike,
-    Highlight,
-}
-
-struct Parser<'a> {
-    s: &'a str,
-    runs: Vec<Run>,
-    spans: Vec<Span>,
-    bold: bool,
-    italic: bool,
-    strike: bool,
-    highlight: bool,
-    color: Option<u8>,
-    /// Opening marker of each open toggle (by `Toggle`) and of the open color.
-    opened: [Option<Range<usize>>; 5],
-    text_start: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn flush(&mut self, upto: usize) {
-        if upto > self.text_start {
-            self.push(self.text_start..upto, Kind::Text);
-        }
-        self.text_start = upto;
-    }
-
-    fn push(&mut self, range: Range<usize>, kind: Kind) {
-        if range.is_empty() {
-            return;
-        }
-        // Merge adjacent plain text runs with identical style.
-        if let Some(last) = self.runs.last_mut() {
-            if last.kind == Kind::Text
-                && kind == Kind::Text
-                && last.range.end == range.start
-                && (last.bold, last.italic, last.strike, last.highlight, last.color)
-                    == (self.bold, self.italic, self.strike, self.highlight, self.color)
-            {
-                last.range.end = range.end;
-                return;
-            }
-        }
-        self.runs.push(Run {
-            range,
-            kind,
-            bold: self.bold,
-            italic: self.italic,
-            strike: self.strike,
-            highlight: self.highlight,
-            color: self.color,
-        });
-    }
-
-    fn emit(&mut self, at: usize, range: Range<usize>, kind: Kind) {
-        self.flush(at);
-        let end = range.end;
-        self.push(range, kind);
-        self.text_start = end;
-    }
-
-    fn flag(&mut self, t: Toggle) -> &mut bool {
-        match t {
-            Toggle::Bold => &mut self.bold,
-            Toggle::Italic => &mut self.italic,
-            Toggle::Strike => &mut self.strike,
-            Toggle::Highlight => &mut self.highlight,
-        }
-    }
-
-    fn emit_toggle(&mut self, at: usize, len: usize, t: Toggle) {
-        let marker = at..at + len;
-        if *self.flag(t) {
-            self.flush(at);
-            *self.flag(t) = false;
-            self.emit(at, marker.clone(), Kind::Marker);
-            self.close_span(t as usize, marker);
-        } else {
-            self.emit(at, marker.clone(), Kind::Marker);
-            *self.flag(t) = true;
-            self.opened[t as usize] = Some(marker);
-        }
-    }
-
-    fn close_span(&mut self, slot: usize, close: Range<usize>) {
-        if let Some(open) = self.opened[slot].take() {
-            self.spans.push(Span { range: open.start..close.end, open, close: Some(close), kind: SpanKind::Style });
-        }
-    }
-
-    /// Styles still open at the end (their closing marker went to other markup)
-    /// run to the end of the text.
-    fn finish(mut self) -> Markup {
-        self.flush(self.s.len());
-        let end = self.s.len();
-        for open in self.opened.iter_mut().filter_map(Option::take) {
-            self.spans.push(Span { range: open.start..end, open, close: None, kind: SpanKind::Style });
-        }
-        Markup { runs: self.runs, spans: self.spans }
-    }
-
-    fn prev_char(&self, i: usize) -> Option<char> {
-        self.s[..i].chars().next_back()
-    }
-}
-
-pub fn parse(s: &str) -> Vec<Run> {
-    parse_markup(s).runs
-}
-
-/// Like `parse`, also pairing the syntax into foldable spans.
-pub fn parse_markup(s: &str) -> Markup {
-    const COLOR: usize = 4;
-    let mut p = Parser {
-        s,
-        runs: Vec::new(),
-        spans: Vec::new(),
-        bold: false,
-        italic: false,
-        strike: false,
-        highlight: false,
-        color: None,
-        opened: Default::default(),
-        text_start: 0,
-    };
-    let mut i = 0;
-    while i < s.len() {
-        let rest = &s[i..];
-        let c = rest.chars().next().unwrap();
-        // Escapes: hide the backslash, keep the next char literal.
-        if c == '\\' {
-            if let Some(n) = rest[1..].chars().next() {
-                if "$*_`[]#@~\\={".contains(n) {
-                    p.emit(i, i..i + 1, Kind::Marker);
-                    let end = i + 1 + n.len_utf8();
-                    p.spans.push(Span { range: i..end, open: i..i + 1, close: None, kind: SpanKind::Escape });
-                    i = end;
-                    continue;
-                }
-            }
-        }
-        // Display math $$…$$
-        if let Some(after) = rest.strip_prefix("$$") {
-            if let Some(end) = after.find("$$") {
-                if end > 0 {
-                    let src = i + 2..i + 2 + end;
-                    let full = i..src.end + 2;
-                    p.emit(i, full.clone(), Kind::Math { source: src.clone(), display: true });
-                    p.spans.push(Span {
-                        range: full,
-                        open: i..i + 2,
-                        close: Some(src.end..src.end + 2),
-                        kind: SpanKind::Math { source: src, display: true },
-                    });
-                    i = i + 2 + end + 2;
-                    continue;
-                }
-            }
-        }
-        // Inline math $…$ (pandoc rules: no space after opening / before closing,
-        // closing not followed by a digit — so "$5 and $6" stays text).
-        if c == '$' {
-            if let Some(end) = find_inline_math_end(s, i) {
-                let src = i + 1..end;
-                let full = i..end + 1;
-                p.emit(i, full.clone(), Kind::Math { source: src.clone(), display: false });
-                p.spans.push(Span {
-                    range: full,
-                    open: i..i + 1,
-                    close: Some(end..end + 1),
-                    kind: SpanKind::Math { source: src, display: false },
-                });
-                i = end + 1;
-                continue;
-            }
-        }
-        if c == '`' {
-            if let Some(end) = rest[1..].find('`') {
-                if end > 0 {
-                    let start = i;
-                    p.emit(start, start..start + 1, Kind::Marker);
-                    p.emit(start + 1, start + 1..start + 1 + end, Kind::Code);
-                    p.emit(start + 1 + end, start + 1 + end..start + 2 + end, Kind::Marker);
-                    p.spans.push(Span {
-                        range: start..start + 2 + end,
-                        open: start..start + 1,
-                        close: Some(start + 1 + end..start + 2 + end),
-                        kind: SpanKind::Code,
-                    });
-                    i = start + 2 + end;
-                    continue;
-                }
-            }
-        }
-        if c == '[' {
-            if let Some((label_end, url_end)) = find_link(rest) {
-                let url = rest[label_end + 2..url_end].to_string();
-                let internal = url.strip_prefix("flowie:").is_some_and(|id| id.parse::<crate::NodeId>().is_ok());
-                p.emit(i, i..i + 1, Kind::Marker);
-                p.emit(i + 1, i + 1..i + label_end, Kind::Link { url });
-                p.emit(i + label_end, i + label_end..i + url_end + 1, Kind::Marker);
-                p.spans.push(Span {
-                    range: i..i + url_end + 1,
-                    open: i..i + 1,
-                    close: Some(i + label_end..i + url_end + 1),
-                    kind: SpanKind::Link { label: i + 1..i + label_end, internal },
-                });
-                i += url_end + 1;
-                continue;
-            }
-        }
-        if (rest.starts_with("http://") || rest.starts_with("https://")) && p.prev_char(i).is_none_or(|c| !is_word_char(c)) {
-            let len = rest.find(|c: char| c.is_whitespace() || "<>\"".contains(c)).unwrap_or(rest.len());
-            let mut len = len;
-            while len > 0 && ".,;:!?)".contains(rest[..len].chars().next_back().unwrap()) {
-                len -= 1;
-            }
-            let url = rest[..len].to_string();
-            p.emit(i, i..i + len, Kind::Link { url });
-            i += len;
-            continue;
-        }
-        if (c == '#' || c == '@') && p.prev_char(i).is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c)) {
-            let body = rest[1..].find(|c: char| !is_tag_char(c)).unwrap_or(rest.len() - 1);
-            if body > 0 {
-                let kind = if c == '#' { Kind::Tag } else { Kind::Mention };
-                p.emit(i, i..i + 1 + body, kind);
-                i += 1 + body;
-                continue;
-            }
-        }
-        if rest.starts_with("==") && (p.highlight || rest[2..].contains("==")) {
-            p.emit_toggle(i, 2, Toggle::Highlight);
-            i += 2;
-            continue;
-        }
-        if c == '{' {
-            if p.color.is_some() && rest.starts_with("{/}") {
-                p.flush(i);
-                p.color = None;
-                p.emit(i, i..i + 3, Kind::Marker);
-                p.close_span(COLOR, i..i + 3);
-                i += 3;
-                continue;
-            }
-            if p.color.is_none() {
-                if let Some(close) = rest.find('}') {
-                    let name = &rest[1..close];
-                    if let Some(ix) = COLORS.iter().position(|c| *c == name) {
-                        if rest[close..].contains("{/}") {
-                            p.emit(i, i..i + close + 1, Kind::Marker);
-                            p.color = Some(ix as u8);
-                            p.opened[COLOR] = Some(i..i + close + 1);
-                            i += close + 1;
-                            continue;
-                        }
-                    }
-                }
-            }
-        }
-        if c.is_ascii_digit() && p.prev_char(i).is_none_or(|ch| !ch.is_alphanumeric()) {
-            if let Some(len) = date_len(rest) {
-                p.emit(i, i..i + len, Kind::Date);
-                i += len;
-                continue;
-            }
-        }
-        if p.bold
-            && p.italic
-            && rest.starts_with("***")
-            && p.opened[Toggle::Italic as usize]
-                .as_ref()
-                .zip(p.opened[Toggle::Bold as usize].as_ref())
-                .is_some_and(|(it, bd)| it.start > bd.start)
-        {
-            p.emit_toggle(i, 1, Toggle::Italic);
-            i += 1;
-            continue;
-        }
-        if rest.starts_with("**") && (p.bold || rest[2..].contains("**")) {
-            p.emit_toggle(i, 2, Toggle::Bold);
-            i += 2;
-            continue;
-        }
-        if rest.starts_with("~~") && (p.strike || rest[2..].contains("~~")) {
-            p.emit_toggle(i, 2, Toggle::Strike);
-            i += 2;
-            continue;
-        }
-        if c == '*' || c == '_' {
-            let prev = p.prev_char(i);
-            let next = rest[1..].chars().next();
-            // `**` or `__` that isn't bold yet (still being typed) is not an empty italic.
-            let can_open = !p.italic
-                && next.is_some_and(|n| !n.is_whitespace() && n != c)
-                && (c == '*' || prev.is_none_or(|ch| !is_word_char(ch)))
-                && rest[1..].contains(c);
-            let can_close = p.italic && prev.is_some_and(|ch| !ch.is_whitespace()) && (c == '*' || next.is_none_or(|ch| !is_word_char(ch)));
-            if can_open || can_close {
-                p.emit_toggle(i, 1, Toggle::Italic);
-                i += 1;
-                continue;
-            }
-        }
-        i += c.len_utf8();
-    }
-    p.finish()
-}
-
-/// Length of a valid Gregorian ISO date (`YYYY-MM-DD`) at the start of `s`, if any.
-pub fn date_len(s: &str) -> Option<usize> {
-    let b = s.as_bytes();
-    if b.len() < 10 {
-        return None;
-    }
-    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
-    if !(digits(0..4) && b[4] == b'-' && digits(5..7) && b[7] == b'-' && digits(8..10)) {
-        return None;
-    }
-    if b.get(10).is_some_and(|c| c.is_ascii_alphanumeric()) {
-        return None;
-    }
-    let year: u32 = s[0..4].parse().ok()?;
-    let month: u32 = s[5..7].parse().ok()?;
-    let day: u32 = s[8..10].parse().ok()?;
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
-            if leap {
-                29
-            } else {
-                28
-            }
-        }
-        _ => return None,
-    };
-    (1..=max_day).contains(&day).then_some(10)
-}
-
 /// Whether `s` holds the shape of an ISO date (`DDDD-DD-DD`, digits) anywhere: a cheap test
 /// before parsing it, since a dash alone is common in English text (a third of the bullets
 /// in an English Wikipedia outline).
@@ -670,71 +242,6 @@ pub fn dates(s: &str) -> Vec<&str> {
     parse(s).into_iter().filter(|r| r.kind == Kind::Date).map(|r| &s[r.range]).collect()
 }
 
-fn is_cjk_or_fullwidth_punct(c: char) -> bool {
-    matches!(
-        c,
-        '\u{3000}'..='\u{303F}'
-            | '\u{3040}'..='\u{30FF}'
-            | '\u{3400}'..='\u{4DBF}'
-            | '\u{4E00}'..='\u{9FFF}'
-            | '\u{AC00}'..='\u{D7AF}'
-            | '\u{FF00}'..='\u{FFEF}'
-            | '\u{20000}'..='\u{2FA1F}'
-    )
-}
-
-fn find_inline_math_end(s: &str, open: usize) -> Option<usize> {
-    let after = s[open + 1..].chars().next()?;
-    if after.is_whitespace() || after == '$' {
-        return None;
-    }
-    if after.is_ascii_digit() {
-        let mut k = open + 1;
-        let bytes = s.as_bytes();
-        while k < bytes.len() {
-            if bytes[k].is_ascii_digit() {
-                k += 1;
-            } else if matches!(bytes[k], b'.' | b',') && bytes.get(k + 1).is_some_and(u8::is_ascii_digit) {
-                k += 2;
-            } else {
-                break;
-            }
-        }
-        if s[k..].chars().next().is_some_and(is_cjk_or_fullwidth_punct) {
-            return None;
-        }
-    }
-    let mut j = open + 1;
-    while j < s.len() {
-        let rest = &s[j..];
-        let c = rest.chars().next()?;
-        if c == '\\' {
-            j += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
-            continue;
-        }
-        if c == '$' {
-            let before = s[..j].chars().next_back()?;
-            let next = rest[1..].chars().next();
-            return (!before.is_whitespace() && next.is_none_or(|n| !n.is_ascii_digit())).then_some(j);
-        }
-        j += c.len_utf8();
-    }
-    None
-}
-
-/// For `[label](url)` at the start of `s`: (index of `]`, index of `)`).
-fn find_link(s: &str) -> Option<(usize, usize)> {
-    let close = s.find(']')?;
-    if close < 2 || !s[close..].starts_with("](") {
-        return None;
-    }
-    let url_end = close + 2 + s[close + 2..].find(')')?;
-    if url_end == close + 2 || s[close + 2..url_end].contains(char::is_whitespace) {
-        return None;
-    }
-    Some((close, url_end))
-}
-
 /// If `text` (trimmed) is an inline embedded query `{{query ...}}`, return the inner query
 /// expression (trimmed). Matching on `query` is ASCII case-insensitive.
 pub fn parse_inline_query(text: &str) -> Option<&str> {
@@ -752,47 +259,6 @@ pub fn parse_inline_query(text: &str) -> Option<&str> {
         return Some("");
     }
     rest.chars().next()?.is_whitespace().then(|| rest.trim())
-}
-
-/// Text with markers removed, e.g. for window titles and breadcrumbs.
-pub fn plain_text(s: &str) -> String {
-    plain_text_cow(s).into_owned()
-}
-
-/// Borrow marker-free labels for callers that only compare them. Tags, dates, bare links
-/// and math retain their original text in `plain_text`.
-pub fn plain_text_cow(s: &str) -> std::borrow::Cow<'_, str> {
-    if s.bytes().any(|b| matches!(b, b'\\' | b'`' | b'[' | b'*' | b'_' | b'~' | b'=' | b'{')) {
-        std::borrow::Cow::Owned(parse(s).into_iter().filter(|r| r.kind != Kind::Marker).map(|r| &s[r.range]).collect())
-    } else {
-        std::borrow::Cow::Borrowed(s)
-    }
-}
-
-/// Marker-free plain text for `range` inside `full`, parsing `full` once so even partial
-/// selections inside `**bold**`, `{red}text{/}` or `[label](url)` strip enclosing markers.
-/// Leaves `code` blocks verbatim.
-pub fn plain_text_range(full: &str, range: Range<usize>, code: bool) -> String {
-    let start = full.floor_char_boundary(range.start.min(full.len()));
-    let end = full.floor_char_boundary(range.end.min(full.len())).max(start);
-    if start >= end {
-        return String::new();
-    }
-    if code || !full.bytes().any(|b| matches!(b, b'\\' | b'`' | b'[' | b'*' | b'_' | b'~' | b'=' | b'{')) {
-        return full[start..end].to_string();
-    }
-    let mut out = String::with_capacity(end - start);
-    for run in parse(full) {
-        if run.kind == Kind::Marker {
-            continue;
-        }
-        let s = run.range.start.max(start);
-        let e = run.range.end.min(end);
-        if s < e {
-            out.push_str(&full[s..e]);
-        }
-    }
-    out
 }
 
 /// What `rewrite_links` does with one `[label](url)` link.
@@ -856,10 +322,69 @@ pub fn tag_ranges(s: &str, tag: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// `s` with every occurrence of `tag` (see [`tag_ranges`]) replaced by `new`, or `None` if
-/// there is none.
+/// Byte ranges of occurrences of `tag` in `s`, matching `#tag` hierarchically (exact tag
+/// plus the parent prefix of any `#tag/…` descendant) and `@mention` strictly by exact token.
+///
+/// For `#work` against `"#Work #work/sub #workday"`:
+/// - `#Work` yields the range of `#Work`
+/// - `#work/sub` yields the range of `#work` (stopping before `/sub` so rewriting preserves the child path)
+/// - `#workday` is ignored.
+pub fn tag_hierarchy_prefix_ranges(s: &str, tag: &str) -> Vec<Range<usize>> {
+    let Some(sigil) = tag.bytes().next().filter(|b| matches!(b, b'#' | b'@')) else { return Vec::new() };
+    if memchr::memchr(sigil, s.as_bytes()).is_none() {
+        return Vec::new();
+    }
+    let want_body = tag[1..].trim_end_matches('/');
+    if want_body.is_empty() {
+        return Vec::new();
+    }
+    let is_hash = sigil == b'#';
+    let want_segs: Vec<String> = want_body.split('/').map(str::to_lowercase).collect();
+    let want_exact = tag.to_lowercase();
+
+    parse(s)
+        .into_iter()
+        .filter_map(|r| {
+            let matches_kind = matches!((is_hash, r.kind), (true, Kind::Tag) | (false, Kind::Mention));
+            if !matches_kind {
+                return None;
+            }
+            let raw = &s[r.range.clone()];
+            if !is_hash {
+                return (raw.to_lowercase() == want_exact).then_some(r.range);
+            }
+            let body = &raw[1..];
+            let mut offset = 0usize;
+            for (idx, want_seg) in want_segs.iter().enumerate() {
+                let rest = &body[offset..];
+                let seg_len = rest.find('/').unwrap_or(rest.len());
+                let seg = &rest[..seg_len];
+                if seg.to_lowercase() != *want_seg {
+                    return None;
+                }
+                offset += seg_len;
+                let has_more = offset < body.len();
+                if idx + 1 < want_segs.len() {
+                    if !has_more {
+                        return None;
+                    }
+                    offset += 1; // skip '/'
+                } else {
+                    // Must either end the tag or sit right on a `/` child boundary (with a non-empty child).
+                    if has_more && body[offset + 1..].is_empty() {
+                        return None;
+                    }
+                }
+            }
+            Some(r.range.start..r.range.start + 1 + offset)
+        })
+        .collect()
+}
+
+/// `s` with every occurrence of `tag` (including `#tag/…` descendant prefixes for `#` tags;
+/// see [`tag_hierarchy_prefix_ranges`]) replaced by `new`, or `None` if there is none.
 pub fn rewrite_tags(s: &str, tag: &str, new: &str) -> Option<String> {
-    let ranges = tag_ranges(s, tag);
+    let ranges = tag_hierarchy_prefix_ranges(s, tag);
     if ranges.is_empty() {
         return None;
     }

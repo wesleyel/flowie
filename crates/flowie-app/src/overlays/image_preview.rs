@@ -1,12 +1,12 @@
 //! Full-screen image lightbox modal in `OverlayStack`.
 
 use flowie_core::{markup, NodeId};
-use gpui::{div, img, prelude::*, px, Context, EventEmitter, FocusHandle, MouseButton, ObjectFit, Render, StyledImage, Window};
+use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
 use crate::services::session::DocumentSession;
+use flowie_ui::components::{ImagePreview, ImagePreviewIntent};
 use flowie_ui::i18n::t;
-use flowie_ui::ui::styled::v_flex;
-use flowie_ui::ui::theme::ActiveTheme;
+use flowie_ui::ui::anim::EnterAnim;
 
 #[derive(Clone, Debug)]
 pub enum ImagePreviewEvent {
@@ -18,9 +18,9 @@ pub struct ImagePreviewModal {
     pub node: Option<NodeId>,
     pub key: String,
     focus: FocusHandle,
+    caption_scroll: ScrollHandle,
+    pub(crate) entrance: EnterAnim,
 }
-
-use gpui::Entity;
 
 impl EventEmitter<ImagePreviewEvent> for ImagePreviewModal {}
 
@@ -28,7 +28,7 @@ impl ImagePreviewModal {
     pub fn new(session: Entity<DocumentSession>, key: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { session, node: None, key, focus }
+        Self { session, node: None, key, focus, caption_scroll: ScrollHandle::new(), entrance: EnterAnim::start(cx) }
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
@@ -38,10 +38,16 @@ impl ImagePreviewModal {
     pub fn focus_handle(&self) -> gpui::FocusHandle {
         self.focus.clone()
     }
+
+    fn on_intent(&mut self, intent: &ImagePreviewIntent, _: &mut Window, cx: &mut Context<Self>) {
+        match *intent {
+            ImagePreviewIntent::Close => cx.emit(ImagePreviewEvent::Close),
+        }
+    }
 }
 
 impl Render for ImagePreviewModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = self.session.read(cx);
         let Some(src) = s.image_source(&self.key) else {
             return div().into_any_element();
@@ -56,28 +62,14 @@ impl Render for ImagePreviewModal {
             })
             .unwrap_or_default();
 
-        v_flex()
-            .id("image-preview-modal")
-            .track_focus(&self.focus)
-            .absolute()
-            .inset_0()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p(px(32.))
-            .bg(gpui::black().opacity(0.82))
-            .occlude()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(ImagePreviewEvent::Close)))
-            .on_key_down(cx.listener(|_, ev: &gpui::KeyDownEvent, _, cx| {
-                if matches!(ev.keystroke.key.as_str(), "escape" | "space" | "enter") && !ev.keystroke.modifiers.modified() {
-                    cx.stop_propagation();
-                    cx.emit(ImagePreviewEvent::Close);
-                }
-            }))
-            .child(div().flex_1().min_h_0().w_full().child(img(src).size_full().object_fit(ObjectFit::ScaleDown)))
-            .when(!caption.is_empty(), |d| d.child(div().text_color(gpui::white()).text_size(px(14.)).child(caption)))
-            .child(div().text_size(cx.theme().font_size.xs).text_color(gpui::white().opacity(0.5)).child(t!("image.preview_hint")))
-            .into_any_element()
+        let motion = self.entrance.sample(window, cx);
+        ImagePreview::new(src, caption, t!("image.preview_hint")).paint_with_motion(
+            &self.focus,
+            &self.caption_scroll,
+            motion,
+            window,
+            cx,
+            cx.listener(Self::on_intent),
+        )
     }
 }

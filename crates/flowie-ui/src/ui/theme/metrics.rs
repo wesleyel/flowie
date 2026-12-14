@@ -4,6 +4,75 @@ use gpui::{point, px, BoxShadow, Hsla, Pixels};
 
 use super::color::black;
 
+/// Default maximum width of the reading column (`ContentWidth::Medium`), in logical pixels.
+pub const DEFAULT_CONTENT_WIDTH: f32 = 960.;
+/// Narrow reading-column maximum width (`ContentWidth::Narrow`), in logical pixels.
+pub const NARROW_CONTENT_WIDTH: f32 = 680.;
+/// Minimum horizontal side gutter on each side of a reading column at the default UI size.
+pub const DEFAULT_CONTENT_GUTTER: f32 = 28.;
+/// Minimum horizontal side gutter on each side in narrow windows at the default UI size.
+pub const COMPACT_CONTENT_GUTTER: f32 = 12.;
+
+/// Computed horizontal geometry of a centered reading column inside a pane of width `available_w`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContentColumnLayout {
+    /// Minimum horizontal side gutter reserved on each side of the column.
+    pub gutter: f32,
+    /// Effective width of the reading column: `min(max_width, available_w - 2 * gutter)`.
+    pub column: f32,
+    /// Distance from the pane's leading edge to the column's leading edge (`>= gutter`).
+    pub left: f32,
+}
+
+/// Computes the responsive side gutter for a pane of width `available_w` from a
+/// pre-scaled desktop gutter token (`base_gutter = theme.content_gutter`) and `ui_scale`.
+///
+/// Uses `base_gutter` on desktop panes (`>= 640 * k`), eases down to
+/// `COMPACT_CONTENT_GUTTER * ui_scale` on narrow windows (`<= 420 * k`), and caps
+/// each side at 25% of `available_w` so tiny viewports never collapse.
+pub fn content_gutter_for_base(base_gutter: f32, available_w: f32, ui_scale: f32) -> f32 {
+    let k = ui_scale.max(0.5);
+    let full = base_gutter.max(0.).round();
+    let compact = (COMPACT_CONTENT_GUTTER * k).round().min(full);
+    if available_w <= 0. {
+        return full;
+    }
+    let scale_bp = ui_scale.max(0.75);
+    let lo = 420. * scale_bp;
+    let hi = 640. * scale_bp;
+    let raw = if available_w <= lo {
+        compact
+    } else if available_w >= hi {
+        full
+    } else {
+        let t = (available_w - lo) / (hi - lo);
+        (compact + (full - compact) * t).round()
+    };
+    raw.min((available_w * 0.25).floor().max(0.))
+}
+
+/// Computes the responsive side gutter using [`DEFAULT_CONTENT_GUTTER`] scaled by `ui_scale`.
+pub fn content_gutter_for(available_w: f32, ui_scale: f32) -> f32 {
+    content_gutter_for_base((DEFAULT_CONTENT_GUTTER * ui_scale.max(0.5)).round(), available_w, ui_scale)
+}
+
+impl ContentColumnLayout {
+    /// Measures the centered reading column inside `available_w` using [`content_gutter_for`].
+    pub fn measure(available_w: f32, max_width: Option<f32>, ui_scale: f32) -> Self {
+        Self::measure_with_gutter(available_w, max_width, content_gutter_for(available_w, ui_scale))
+    }
+
+    /// Measures the centered reading column inside `available_w` with an explicit side `gutter`.
+    pub fn measure_with_gutter(available_w: f32, max_width: Option<f32>, gutter: f32) -> Self {
+        let available = available_w.max(0.);
+        let gutter = gutter.max(0.).min((available * 0.25).floor().max(0.));
+        let inner = (available - 2. * gutter).max(0.);
+        let column = max_width.map_or(inner, |max| inner.min(max.max(0.)));
+        let left = ((available - column) * 0.5).max(gutter);
+        Self { gutter, column, left }
+    }
+}
+
 /// Corner radii, smallest to largest. A theme may round or square them all.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Radii {
@@ -13,7 +82,7 @@ pub struct Radii {
     pub md: Pixels,
     /// Cards and toasts.
     pub lg: Pixels,
-    /// Menus, popovers and sheets.
+    /// Large sheets.
     pub xl: Pixels,
 }
 
@@ -97,11 +166,40 @@ pub enum Elevation {
     Flat,
     /// Slightly raised: selected segments, push buttons.
     Raised,
-    /// Floating: menus, popovers, sheets, toasts.
+    /// General overlay shadow for direct callers such as toasts.
     Overlay,
 }
 
-pub(super) fn shadow(x: f32, y: f32, blur: f32, color: Hsla) -> BoxShadow {
+/// The visual depth of a floating surface. A picker belongs to its field,
+/// a popover to the passage it annotates, and a sheet to the whole window.
+/// These are paint tokens only: never add spacing or change a hit target.
+#[derive(Clone, Copy)]
+pub(crate) enum FloatingLayer {
+    Flyout,
+    Popover,
+    Sheet,
+}
+
+impl FloatingLayer {
+    pub(crate) fn radius(self, radii: Radii) -> Pixels {
+        match self {
+            Self::Flyout => radii.md,
+            Self::Popover => radii.lg,
+            Self::Sheet => radii.xl,
+        }
+    }
+
+    pub(crate) fn lift(self, dark: bool) -> BoxShadow {
+        let (y, blur, alpha) = match self {
+            Self::Flyout => (2., 6., if dark { 0.18 } else { 0.08 }),
+            Self::Popover => (4., 12., if dark { 0.26 } else { 0.11 }),
+            Self::Sheet => (8., 22., if dark { 0.32 } else { 0.14 }),
+        };
+        shadow(0., y, blur, black(alpha))
+    }
+}
+
+fn shadow(x: f32, y: f32, blur: f32, color: Hsla) -> BoxShadow {
     BoxShadow { color, offset: point(px(x), px(y)), blur_radius: px(blur), spread_radius: Pixels::ZERO, inset: false }
 }
 
@@ -125,5 +223,36 @@ mod tests {
         assert!(big.medium > m.medium);
         assert_eq!(Radii::inner(px(6.)), px(5.));
         assert_eq!(Radii::inner(px(0.)), px(0.));
+    }
+
+    #[test]
+    fn content_column_keeps_side_gutters_across_widths_and_scales() {
+        // Desktop 1200px window with 240px sidebar -> 960px pane: Medium & Full both keep 28px gutters.
+        let med_tight = ContentColumnLayout::measure(960., Some(DEFAULT_CONTENT_WIDTH), 1.);
+        assert_eq!((med_tight.gutter, med_tight.column, med_tight.left), (28., 904., 28.));
+        let full_tight = ContentColumnLayout::measure(960., None, 1.);
+        assert_eq!((full_tight.gutter, full_tight.column, full_tight.left), (28., 904., 28.));
+        let narrow_tight = ContentColumnLayout::measure(960., Some(NARROW_CONTENT_WIDTH), 1.);
+        assert_eq!((narrow_tight.gutter, narrow_tight.column, narrow_tight.left), (28., 680., 140.));
+
+        // Wide pane (sidebar collapsed at 1280px): Medium centers at 960px, Full spans 1280 - 56 = 1224px.
+        let med_wide = ContentColumnLayout::measure(1280., Some(DEFAULT_CONTENT_WIDTH), 1.);
+        assert_eq!((med_wide.gutter, med_wide.column, med_wide.left), (28., 960., 160.));
+        let full_wide = ContentColumnLayout::measure(1280., None, 1.);
+        assert_eq!((full_wide.gutter, full_wide.column, full_wide.left), (28., 1224., 28.));
+
+        // Narrow windows ease down to the 12px floor while never letting content touch the edge.
+        let phone = ContentColumnLayout::measure(390., Some(DEFAULT_CONTENT_WIDTH), 1.);
+        assert_eq!((phone.gutter, phone.column, phone.left), (12., 366., 12.));
+        let narrow_win = ContentColumnLayout::measure(480., None, 1.);
+        assert!(narrow_win.gutter > 12. && narrow_win.gutter < 28.);
+        assert_eq!(narrow_win.column, 480. - 2. * narrow_win.gutter);
+        assert_eq!(narrow_win.left, narrow_win.gutter);
+
+        // Scaling with UI size grows both desktop gutter and narrow floor.
+        let big = ContentColumnLayout::measure(1280., None, 18. / 13.);
+        assert!(big.gutter > full_wide.gutter);
+        let big_compact = ContentColumnLayout::measure(390., None, 18. / 13.);
+        assert!(big_compact.gutter > phone.gutter);
     }
 }

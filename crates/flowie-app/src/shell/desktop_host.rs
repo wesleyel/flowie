@@ -18,6 +18,7 @@ use crate::agent;
 use crate::commands::{builtin::register_builtins, install_commands, CommandRegistry};
 use crate::debug_hooks::{self, HeadlessStart};
 use crate::overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel, PANEL_H, PANEL_W};
+use crate::services::config_store::ConfigEvent;
 use crate::services::file_service::FileService;
 use crate::share::{is_package, path_from_url};
 use crate::shell::agent_tools::start_agent;
@@ -25,40 +26,66 @@ use crate::shell::app_shell::AppShell;
 use crate::Assets;
 use flowie_ui::command_schema::DispatchTarget;
 use flowie_ui::components;
-use flowie_ui::config::ConfigEvent;
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform::desktop::hotkey::{active_display_id, CaptureOrigin, GlobalHotkey, HotkeyEvent};
 use flowie_ui::platform::desktop::tray::{Tray, TrayEvent, TrayLabels};
 use flowie_ui::platform::{self, desktop, Os};
 use flowie_ui::ui::theme::ActiveTheme;
 
-/// The outline database: `FLOWIE_DB`, or `flowie.sqlite` in the platform's data folder.
-pub fn data_path() -> PathBuf {
-    match std::env::var_os("FLOWIE_DB") {
-        Some(p) => PathBuf::from(p),
-        None => desktop::data_dir().join("flowie.sqlite"),
-    }
+type OpenWaiter = Box<dyn FnOnce(Option<WindowHandle<AppShell>>, &mut App)>;
+
+struct PendingOpen {
+    focus: bool,
+    waiters: Vec<OpenWaiter>,
 }
 
 #[derive(Clone)]
 struct WindowHost {
     shell: Entity<AppShell>,
     window: Rc<RefCell<Option<WindowHandle<AppShell>>>>,
+    opening: Rc<RefCell<Option<PendingOpen>>>,
+    quitting: Rc<Cell<bool>>,
     default_size: Size<Pixels>,
     min_size: Size<Pixels>,
 }
 
 impl WindowHost {
+    fn new(shell: Entity<AppShell>, default_size: Size<Pixels>, min_size: Size<Pixels>) -> Self {
+        Self {
+            shell,
+            window: Rc::new(RefCell::new(None)),
+            opening: Rc::new(RefCell::new(None)),
+            quitting: Rc::new(Cell::new(false)),
+            default_size,
+            min_size,
+        }
+    }
+
     fn is_open(&self, cx: &App) -> bool {
         self.window.borrow().is_some_and(|h| h.read(cx).is_ok())
     }
 
     fn is_active(&self, cx: &mut App) -> bool {
-        self.window.borrow().and_then(|h| h.update(cx, |_, w, _| w.is_window_active()).ok()).unwrap_or(false)
+        let handle = *self.window.borrow();
+        handle.and_then(|h| h.update(cx, |_, w, _| w.is_window_active()).ok()).unwrap_or(false)
     }
 
-    fn open(&self, focus: bool, cx: &mut App) -> Option<WindowHandle<AppShell>> {
-        if let Some(existing) = *self.window.borrow() {
+    fn open(&self, focus: bool, cx: &mut App) {
+        self.open_then(focus, cx, |_, _| {});
+    }
+
+    fn open_package(&self, path: PathBuf, cx: &mut App) {
+        let shell = self.shell.clone();
+        self.open_then(true, cx, move |handle, cx| {
+            if handle.is_some() {
+                shell.update(cx, |s, cx| s.open_package_file(&path, cx));
+            }
+        });
+    }
+
+    fn open_then(&self, focus: bool, cx: &mut App, on_ready: impl FnOnce(Option<WindowHandle<AppShell>>, &mut App) + 'static) {
+        let existing = *self.window.borrow();
+        if let Some(existing) = existing {
             if existing
                 .update(cx, |_, window, cx| {
                     if focus {
@@ -68,10 +95,21 @@ impl WindowHost {
                 })
                 .is_ok()
             {
-                return Some(existing);
+                on_ready(Some(existing), cx);
+                return;
             }
             *self.window.borrow_mut() = None;
         }
+        {
+            let mut opening = self.opening.borrow_mut();
+            if let Some(pending) = opening.as_mut() {
+                pending.focus |= focus;
+                pending.waiters.push(Box::new(on_ready));
+                return;
+            }
+            *opening = Some(PendingOpen { focus, waiters: vec![Box::new(on_ready)] });
+        }
+
         let ignore_saved_bounds =
             debug_hooks::is_shot_session() || (debug_hooks::hooks().is_some() && std::env::var_os("FLOWIE_WINDOW_SIZE").is_some());
         let saved = if ignore_saved_bounds {
@@ -82,44 +120,75 @@ impl WindowHost {
         let (display_id, window_bounds) =
             saved.map_or_else(|| (None, WindowBounds::Windowed(Bounds::centered(None, self.default_size, cx))), |(d, b)| (Some(d), b));
         let shell = self.shell.clone();
-        let handle = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(window_bounds),
-                    display_id,
-                    titlebar: Some(TitlebarOptions { title: Some("Flowie".into()), ..Default::default() }),
-                    window_min_size: Some(self.min_size),
-                    app_id: Some("flowie.spokey.cn".into()),
-                    window_decorations: Some(gpui::WindowDecorations::Server),
-                    focus,
-                    ..Default::default()
-                },
-                move |_, _| shell,
-            )
-            .ok()?;
-        *self.window.borrow_mut() = Some(handle);
-        let window_slot = Rc::clone(&self.window);
-        handle
-            .update(cx, |s, window, cx| {
-                s.attach_window(window, cx);
-                let weak = cx.weak_entity();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let close = weak.update(cx, |s, cx| s.handle_window_close(window, cx)).unwrap_or(true);
-                    if close {
-                        *window_slot.borrow_mut() = None;
+        let task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(window_bounds),
+                display_id,
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Flowie".into()),
+                    appears_transparent: platform::OS == Os::Mac,
+                    traffic_light_position: (platform::OS == Os::Mac).then(|| point(px(14.), px(12.))),
+                }),
+                window_min_size: Some(self.min_size),
+                app_id: Some("flowie.spokey.cn".into()),
+                window_decorations: Some(gpui::WindowDecorations::Server),
+                focus,
+                ..Default::default()
+            },
+            move |_, _| shell,
+        );
+        let this = self.clone();
+        cx.spawn(async move |cx| {
+            let result = task.await;
+            cx.update(|cx| {
+                let pending = this.opening.borrow_mut().take();
+                let want_focus = pending.as_ref().map_or(focus, |p| p.focus);
+                let handle = match result {
+                    Ok(handle) => {
+                        *this.window.borrow_mut() = Some(handle);
+                        let window_slot = Rc::clone(&this.window);
+                        let attached = handle
+                            .update(cx, |s, window, cx| {
+                                s.attach_window(window, cx);
+                                let weak = cx.weak_entity();
+                                window.on_window_should_close(cx, move |window, cx| {
+                                    let close = weak.update(cx, |s, cx| s.handle_window_close(window, cx)).unwrap_or(true);
+                                    if close {
+                                        *window_slot.borrow_mut() = None;
+                                    }
+                                    close
+                                });
+                                if want_focus {
+                                    cx.activate(true);
+                                    window.activate_window();
+                                }
+                            })
+                            .is_ok();
+                        if attached {
+                            Some(handle)
+                        } else {
+                            *this.window.borrow_mut() = None;
+                            None
+                        }
                     }
-                    close
-                });
-            })
-            .ok();
-        if focus {
-            cx.activate(true);
-        }
-        Some(handle)
+                    Err(err) => {
+                        eprintln!("flowie: failed to open window: {err:#}");
+                        None
+                    }
+                };
+                if let Some(pending) = pending {
+                    for waiter in pending.waiters {
+                        waiter(handle, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn close_window(&self, capture: &CaptureWindowHost, cx: &mut App) {
-        if let Some(cap) = *capture.window.borrow() {
+        let cap = *capture.window.borrow();
+        if let Some(cap) = cap {
             let active = cap.update(cx, |_, w, _| w.is_window_active()).unwrap_or(false);
             if active {
                 capture.dismiss(true, cx);
@@ -137,14 +206,22 @@ impl WindowHost {
     }
 
     fn quit(&self, capture: &CaptureWindowHost, cx: &mut App) {
+        if self.quitting.get() {
+            return;
+        }
         capture.close_without_restore(cx);
-        if let Some(handle) = *self.window.borrow() {
+        let handle = *self.window.borrow();
+        if let Some(handle) = handle {
             let window_slot = Rc::clone(&self.window);
+            let quitting = Rc::clone(&self.quitting);
             if handle
                 .update(cx, |shell, window, cx| {
                     if shell.request_quit(window, cx) {
+                        quitting.set(true);
                         *window_slot.borrow_mut() = None;
                         cx.quit();
+                    } else {
+                        cx.notify();
                     }
                 })
                 .is_ok()
@@ -153,13 +230,23 @@ impl WindowHost {
             }
             *self.window.borrow_mut() = None;
         }
-        if self.shell.update(cx, |shell, cx| shell.flush(cx)).is_ok() {
+        if self.shell.update(cx, |shell, cx| shell.flush_for_quit(cx)).is_ok() {
+            self.quitting.set(true);
             cx.quit();
-        } else if let Some(handle) = self.open(true, cx) {
-            let _ = handle.update(cx, |shell, window, cx| {
-                if shell.request_quit(window, cx) {
-                    cx.quit();
-                }
+        } else {
+            let window_slot = Rc::clone(&self.window);
+            let quitting = Rc::clone(&self.quitting);
+            self.open_then(true, cx, move |handle, cx| {
+                let Some(handle) = handle else { return };
+                let _ = handle.update(cx, |shell, window, cx| {
+                    if shell.request_quit(window, cx) {
+                        quitting.set(true);
+                        *window_slot.borrow_mut() = None;
+                        cx.quit();
+                    } else {
+                        cx.notify();
+                    }
+                });
             });
         }
     }
@@ -170,6 +257,8 @@ struct CaptureWindowHost {
     shell: Entity<AppShell>,
     main_host: WindowHost,
     window: Rc<RefCell<Option<WindowHandle<QuickCapturePanel>>>>,
+    opening: Rc<Cell<bool>>,
+    open_seq: Rc<Cell<u64>>,
     origin: Rc<RefCell<CaptureOrigin>>,
     panel_subs: Rc<RefCell<Vec<Subscription>>>,
 }
@@ -180,6 +269,8 @@ impl CaptureWindowHost {
             shell,
             main_host,
             window: Rc::new(RefCell::new(None)),
+            opening: Rc::new(Cell::new(false)),
+            open_seq: Rc::new(Cell::new(0)),
             origin: Rc::new(RefCell::new(CaptureOrigin::None)),
             panel_subs: Rc::new(RefCell::new(Vec::new())),
         }
@@ -190,7 +281,11 @@ impl CaptureWindowHost {
     }
 
     fn toggle(&self, cx: &mut App) {
-        if let Some(existing) = *self.window.borrow() {
+        if self.opening.get() {
+            return;
+        }
+        let existing = *self.window.borrow();
+        if let Some(existing) = existing {
             match existing.update(cx, |_, w, _| w.is_window_active()) {
                 Ok(true) => {
                     self.dismiss(true, cx);
@@ -213,6 +308,9 @@ impl CaptureWindowHost {
     }
 
     fn open(&self, cx: &mut App) {
+        if self.opening.get() {
+            return;
+        }
         if self.is_open(cx) {
             self.toggle(cx);
             return;
@@ -245,7 +343,11 @@ impl CaptureWindowHost {
         let kind = if platform::OS == Os::Linux { WindowKind::Floating } else { WindowKind::PopUp };
         let window_decorations = if platform::OS == Os::Linux { Some(WindowDecorations::Client) } else { None };
 
-        let Ok(handle) = cx.open_window(
+        let seq = self.open_seq.get().wrapping_add(1);
+        self.open_seq.set(seq);
+        self.opening.set(true);
+
+        let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id,
@@ -262,50 +364,71 @@ impl CaptureWindowHost {
                 ..Default::default()
             },
             move |window, cx| cx.new(|cx| QuickCapturePanel::new(session, Some(config), draft, load_error, true, window, cx)),
-        ) else {
-            return;
-        };
+        );
 
-        *self.window.borrow_mut() = Some(handle);
-        self.panel_subs.borrow_mut().clear();
-
-        let cap_for_events = self.clone();
-        let cap_for_close = self.clone();
-        let window_slot = Rc::clone(&self.window);
-        let origin_slot = Rc::clone(&self.origin);
-        let subs_slot = Rc::clone(&self.panel_subs);
-
-        let _ = handle.update(cx, |panel, window, cx| {
-            desktop::window_frame::hide_popup_border(window);
-            let entity = cx.entity();
-            let sub_ev = cx.subscribe(&entity, move |_, _, ev: &QuickCaptureEvent, cx| {
-                cap_for_events.handle_panel_event(ev.clone(), cx);
-            });
-            let seen_active = Cell::new(window.is_window_active());
-            let sub_act = cx.observe_window_activation(window, move |_, window, _| {
-                if window.is_window_active() {
-                    seen_active.set(true);
-                } else if seen_active.get() {
-                    *origin_slot.borrow_mut() = CaptureOrigin::None;
-                    *window_slot.borrow_mut() = None;
-                    window.remove_window();
+        let this = self.clone();
+        cx.spawn(async move |cx| {
+            let result = task.await;
+            cx.update(|cx| {
+                if this.open_seq.get() != seq {
+                    if let Ok(handle) = result {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                    return;
                 }
-            });
-            subs_slot.borrow_mut().extend([sub_ev, sub_act]);
+                this.opening.set(false);
+                let handle = match result {
+                    Ok(handle) => handle,
+                    Err(err) => {
+                        eprintln!("flowie: failed to open quick capture window: {err:#}");
+                        *this.origin.borrow_mut() = CaptureOrigin::None;
+                        return;
+                    }
+                };
 
-            window.on_window_should_close(cx, move |_, cx| {
-                *cap_for_close.window.borrow_mut() = None;
-                *cap_for_close.origin.borrow_mut() = CaptureOrigin::None;
-                let _ = cx;
-                true
+                *this.window.borrow_mut() = Some(handle);
+                this.panel_subs.borrow_mut().clear();
+
+                let cap_for_events = this.clone();
+                let cap_for_close = this.clone();
+                let window_slot = Rc::clone(&this.window);
+                let origin_slot = Rc::clone(&this.origin);
+                let subs_slot = Rc::clone(&this.panel_subs);
+
+                let _ = handle.update(cx, |panel, window, cx| {
+                    desktop::window_frame::hide_popup_border(window);
+                    let entity = cx.entity();
+                    let sub_ev = cx.subscribe(&entity, move |_, _, ev: &QuickCaptureEvent, cx| {
+                        cap_for_events.handle_panel_event(ev.clone(), cx);
+                    });
+                    let seen_active = Cell::new(window.is_window_active());
+                    let sub_act = cx.observe_window_activation(window, move |_, window, _| {
+                        if window.is_window_active() {
+                            seen_active.set(true);
+                        } else if seen_active.get() {
+                            *origin_slot.borrow_mut() = CaptureOrigin::None;
+                            *window_slot.borrow_mut() = None;
+                            window.remove_window();
+                        }
+                    });
+                    subs_slot.borrow_mut().extend([sub_ev, sub_act]);
+
+                    window.on_window_should_close(cx, move |_, cx| {
+                        *cap_for_close.window.borrow_mut() = None;
+                        *cap_for_close.origin.borrow_mut() = CaptureOrigin::None;
+                        let _ = cx;
+                        true
+                    });
+                    panel.focus_initial(window, cx);
+                });
+                cx.activate(true);
+                let _ = handle.update(cx, |panel, window, cx| {
+                    window.activate_window();
+                    panel.focus_initial(window, cx);
+                });
             });
-            panel.focus_initial(window, cx);
-        });
-        cx.activate(true);
-        let _ = handle.update(cx, |panel, window, cx| {
-            window.activate_window();
-            panel.focus_initial(window, cx);
-        });
+        })
+        .detach();
     }
 
     fn handle_panel_event(&self, event: QuickCaptureEvent, cx: &mut App) {
@@ -321,12 +444,14 @@ impl CaptureWindowHost {
                 let this = self.clone();
                 cx.defer(move |cx| {
                     this.close_without_restore(cx);
-                    let _ = this.main_host.open(true, cx);
-                    this.shell.update(cx, |s, cx| {
-                        if let Some(msg) = toast {
-                            s.show_toast(msg, cx);
-                        }
-                        s.reveal_captured_node(outcome.parent, outcome.first, cx);
+                    let shell = this.shell.clone();
+                    this.main_host.open_then(true, cx, move |_, cx| {
+                        shell.update(cx, |s, cx| {
+                            if let Some(msg) = toast {
+                                s.show_toast(msg, cx);
+                            }
+                            s.reveal_captured_node(outcome.parent, outcome.first, cx);
+                        });
                     });
                 });
             }
@@ -334,7 +459,7 @@ impl CaptureWindowHost {
                 let this = self.clone();
                 cx.defer(move |cx| {
                     this.close_without_restore(cx);
-                    let _ = this.main_host.open(true, cx);
+                    this.main_host.open(true, cx);
                 });
             }
             QuickCaptureEvent::Dismiss => {
@@ -345,17 +470,23 @@ impl CaptureWindowHost {
     }
 
     fn close_without_restore(&self, cx: &mut App) {
+        self.open_seq.set(self.open_seq.get().wrapping_add(1));
+        self.opening.set(false);
         *self.origin.borrow_mut() = CaptureOrigin::None;
         self.panel_subs.borrow_mut().clear();
-        if let Some(handle) = self.window.borrow_mut().take() {
+        let handle = self.window.borrow_mut().take();
+        if let Some(handle) = handle {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
 
     fn dismiss(&self, restore_focus: bool, cx: &mut App) {
+        self.open_seq.set(self.open_seq.get().wrapping_add(1));
+        self.opening.set(false);
         let origin = std::mem::replace(&mut *self.origin.borrow_mut(), CaptureOrigin::None);
         self.panel_subs.borrow_mut().clear();
-        if let Some(handle) = self.window.borrow_mut().take() {
+        let handle = self.window.borrow_mut().take();
+        if let Some(handle) = handle {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
         if !restore_focus {
@@ -363,11 +494,40 @@ impl CaptureWindowHost {
         }
         let main_visible = self.main_host.is_open(cx);
         if origin.restore_external(main_visible, cx) {
-            if let Some(main) = *self.main_host.window.borrow() {
+            let main = *self.main_host.window.borrow();
+            if let Some(main) = main {
                 let _ = main.update(cx, |_, window, _| window.activate_window());
             }
         }
     }
+}
+
+/// Installs weak host callbacks on `shell` so `AppShell` can trigger Quick Capture and
+/// explicit app quit without creating an `AppShell -> WindowHost -> Entity<AppShell>` cycle.
+/// Both defer onto `cx` because `CommandHost` invocations run while `AppShell` is being updated
+/// (e.g., `AppShell::render` flushing `PendingWindowOp`s or `on_dispatch_action`), whereas
+/// `CaptureWindowHost` and `WindowHost` read or update `Entity<AppShell>` directly.
+fn wire_shell_host_callbacks(shell: &mut AppShell, host: &Rc<WindowHost>, capture_host: &Rc<CaptureWindowHost>) {
+    let weak_cap = Rc::downgrade(capture_host);
+    shell.external_quick_capture = Some(Rc::new(move |cx| {
+        let weak_cap = weak_cap.clone();
+        cx.defer(move |cx| {
+            if let Some(cap) = weak_cap.upgrade() {
+                cap.toggle(cx);
+            }
+        });
+    }));
+    let weak_host = Rc::downgrade(host);
+    let weak_cap = Rc::downgrade(capture_host);
+    shell.external_quit = Some(Rc::new(move |cx| {
+        let weak_host = weak_host.clone();
+        let weak_cap = weak_cap.clone();
+        cx.defer(move |cx| {
+            if let (Some(host), Some(cap)) = (weak_host.upgrade(), weak_cap.upgrade()) {
+                host.quit(&cap, cx);
+            }
+        });
+    }));
 }
 
 fn stress_tree(n: usize) -> Tree {
@@ -481,8 +641,9 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction, String> {
 
 pub fn run_desktop() {
     let t0 = Instant::now();
+    let default_db = FileService::default_data_path();
     agent::mcp::configure(agent::mcp::HostConfig {
-        default_db: Some(data_path()),
+        default_db: Some(default_db.clone()),
         spoof_exe: debug_hooks::hooks().map(|_| debug_hooks::is_shot_session as fn() -> bool),
     });
     let args: Vec<String> = std::env::args().collect();
@@ -496,12 +657,12 @@ pub fn run_desktop() {
             std::process::exit(0);
         }
         Ok(CliAction::Mcp) => {
-            agent::mcp::run(&data_path());
+            agent::mcp::run(&default_db);
             return;
         }
         Ok(CliAction::Shot(sub_args)) => {
             let shot =
-                debug_hooks::hooks().map_or(Err("this build has no debug API".to_string()), |h| (h.cmd_shot)(&sub_args, &data_path()));
+                debug_hooks::hooks().map_or(Err("this build has no debug API".to_string()), |h| (h.cmd_shot)(&sub_args, &default_db));
             if let Err(e) = shot {
                 eprintln!("flowie shot: {e}");
                 std::process::exit(1);
@@ -529,14 +690,14 @@ pub fn run_desktop() {
 
     let listener = match stress {
         Some(_) => None,
-        None => match agent::claim(&data_path()) {
+        None => match agent::claim(&default_db) {
             agent::Claim::Owner(listener) => Some(listener),
             agent::Claim::Running(running) => {
                 agent::hand_off(running, background, capture, open_path.as_deref());
                 return;
             }
             agent::Claim::Unresponsive => {
-                eprintln!("flowie: another Flowie has {} open but isn't responding", data_path().display());
+                eprintln!("flowie: another Flowie has {} open but isn't responding", default_db.display());
                 std::process::exit(1);
             }
             agent::Claim::Unavailable(e) => {
@@ -553,7 +714,7 @@ pub fn run_desktop() {
     let opening = match stress {
         Some(n) => Opening::Ready(Workspace::new(stress_tree(n))),
         None => {
-            let path = data_path();
+            let path = default_db;
             let reading = path.clone();
             let thread = std::thread::Builder::new()
                 .name("flowie-open".into())
@@ -569,7 +730,7 @@ pub fn run_desktop() {
 
     let host_platform = platform::create_host();
     // The outline's own settings, as long as it opens.
-    let config_path = host_platform.config_path(opening.path());
+    let config_path = FileService::config_path_for(opening.path());
     let config = FileService::load_config_sync(&config_path);
     i18n::set(&config.language);
 
@@ -578,7 +739,7 @@ pub fn run_desktop() {
             eprintln!("flowie: --headless requires the flowie-debug binary");
             std::process::exit(1);
         };
-        let opened = opening.join(&host_platform, config_path, config);
+        let opened = opening.join(config_path, config);
         let listener = listener.filter(|_| opened.db_path.is_some());
         let Opened { ws, db_path, meta, config_path, config, load_error } = opened;
         (hooks.run_headless)(HeadlessStart { ws, db_path, meta, config_path, config, load_error, save_err_tx, save_err_rx, listener });
@@ -620,7 +781,7 @@ pub fn run_desktop() {
         app.on_reopen(move |cx| {
             let host = reopen_slot.borrow().clone();
             if let Some(h) = host {
-                let _ = h.open(true, cx);
+                h.open(true, cx);
             }
         });
     }
@@ -661,23 +822,22 @@ pub fn run_desktop() {
         platform::set_global_hotkey_error(initial_hk_err, cx);
         let mac_keep_alive = platform::OS == Os::Mac && global_hotkey.borrow().current_shortcut().is_some();
 
-        let Opened { ws, db_path, meta, config_path, config, load_error } = opening.join(&host_platform, config_path, config);
+        let Opened { ws, db_path, meta, config_path, config, load_error } = opening.join(config_path, config);
         let n = ws.tree.len();
         let loaded_at = t0.elapsed();
         let listener = listener.filter(|_| db_path.is_some());
         let shell =
             cx.new(|cx| AppShell::new(ws, db_path, meta, config_path, config, load_error, Some(save_err_tx), save_err_rx, background, cx));
-        let host = WindowHost { shell: shell.clone(), window: Rc::new(RefCell::new(None)), default_size: window_size, min_size };
-        *reopen_slot.borrow_mut() = Some(host.clone());
-        let capture_host = CaptureWindowHost::new(shell.clone(), host.clone());
+        let host = Rc::new(WindowHost::new(shell.clone(), window_size, min_size));
+        *reopen_slot.borrow_mut() = Some((*host).clone());
+        let capture_host = Rc::new(CaptureWindowHost::new(shell.clone(), (*host).clone()));
 
         shell.update(cx, |s, cx| {
             s.window_state.tray.set(tray_handle);
             let avail = s.window_state.tray_available();
             s.set_tray_available(avail, cx);
             s.keep_alive_on_close = mac_keep_alive;
-            let cap = capture_host.clone();
-            s.external_quick_capture = Some(Rc::new(move |cx| cap.toggle(cx)));
+            wire_shell_host_callbacks(s, &host, &capture_host);
         });
 
         {
@@ -705,9 +865,17 @@ pub fn run_desktop() {
         if capture && !background && !has_initial_open_path {
             capture_host.open(cx);
         } else if !background {
-            host.open(true, cx).expect("open window");
-        } else if platform::OS != Os::Mac {
-            host.open(false, cx).expect("open window");
+            host.open_then(true, cx, |handle, cx| {
+                if handle.is_none() {
+                    cx.quit();
+                }
+            });
+        } else if platform::OS != Os::Mac || debug_hooks::is_shot_session() {
+            host.open_then(false, cx, |handle, cx| {
+                if handle.is_none() {
+                    cx.quit();
+                }
+            });
         }
 
         {
@@ -738,8 +906,9 @@ pub fn run_desktop() {
             start_agent(
                 listener,
                 shell.clone(),
-                Rc::new(move |cx| {
-                    let _ = show_host.open(true, cx);
+                Rc::new(move |path, cx| match path {
+                    Some(path) => show_host.open_package(path, cx),
+                    None => show_host.open(true, cx),
                 }),
                 Rc::new(move |cx| {
                     cap_host.toggle(cx);
@@ -766,9 +935,7 @@ pub fn run_desktop() {
                 use futures::StreamExt;
                 while let Some(event) = tray_rx.next().await {
                     cx.update(|cx| match event {
-                        TrayEvent::Show => {
-                            let _ = host.open(true, cx);
-                        }
+                        TrayEvent::Show => host.open(true, cx),
                         TrayEvent::QuickCapture => cap.toggle(cx),
                         TrayEvent::Quit => host.quit(&cap, cx),
                     });
@@ -782,10 +949,7 @@ pub fn run_desktop() {
             cx.spawn(async move |cx| {
                 use futures::StreamExt;
                 while let Some(path) = open_rx.next().await {
-                    cx.update(|cx| {
-                        let _ = host.open(true, cx);
-                        host.shell.update(cx, |s, cx| s.open_package_file(&path, cx));
-                    });
+                    cx.update(|cx| host.open_package(path, cx));
                 }
             })
             .detach();
@@ -794,10 +958,13 @@ pub fn run_desktop() {
 
         cx.on_app_quit(move |cx| {
             let _ = global_hotkey.borrow_mut().set_shortcut(None);
+            let _host = &host;
             capture_host.close_without_restore(cx);
             shell.update(cx, |s, cx| {
+                s.external_quick_capture = None;
+                s.external_quit = None;
                 s.window_state.tray.clear();
-                if let Err(error) = s.flush(cx) {
+                if let Err(error) = s.flush_on_app_quit(cx) {
                     eprintln!("flowie: could not save before application shutdown: {error}");
                 }
             });
@@ -825,7 +992,7 @@ struct Opened {
     db_path: Option<PathBuf>,
     meta: Vec<(String, String)>,
     config_path: PathBuf,
-    config: flowie_ui::config::AppConfig,
+    config: crate::config::AppConfig,
     load_error: Option<String>,
 }
 
@@ -840,7 +1007,7 @@ impl Opening {
 
     /// Wait for the outline. One that fails to open leaves an empty outline, and settings
     /// read from where they are kept without a database.
-    fn join(self, host: &Rc<dyn platform::PlatformHost>, config_path: PathBuf, config: flowie_ui::config::AppConfig) -> Opened {
+    fn join(self, config_path: PathBuf, config: crate::config::AppConfig) -> Opened {
         let (path, opened) = match self {
             Opening::Ready(ws) => return Opened { ws, db_path: None, meta: Vec::new(), config_path, config, load_error: None },
             Opening::Reading(path, thread) => {
@@ -854,7 +1021,7 @@ impl Opening {
                 eprintln!("flowie: could not load {}: {e}", path.display());
                 let load_error =
                     Some(if e.is_too_new() { t!("outline.db_too_new").to_string() } else { t!("outline.load_error", error = e) });
-                let config_path = host.config_path(None);
+                let config_path = FileService::config_path_for(None);
                 let config = FileService::load_config_sync(&config_path);
                 Opened { ws: Workspace::new(Tree::new()), db_path: None, meta: Vec::new(), config_path, config, load_error }
             }
@@ -956,5 +1123,179 @@ mod tests {
         // A Cocoa flag immediately followed by another flag must not swallow that flag.
         let followed_by_flag = parse_cli_args(&argv(&["flowie", "-NSAppSleepDisabled", "--capture"]));
         assert_eq!(followed_by_flag, Ok(CliAction::Launch(LaunchOptions { capture: true, ..Default::default() })));
+    }
+
+    #[gpui::test]
+    fn window_host_quit_recovers_after_save_failure_keep_open_and_persists_final_edit(cx: &mut gpui::TestAppContext) {
+        // The real `flowie-store` writer thread signals save errors across an OS thread boundary.
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("quit_lifecycle.sqlite");
+        let writer_conn = flowie_core::store::open(&db).unwrap();
+        writer_conn.busy_timeout(std::time::Duration::from_millis(30)).unwrap();
+        let (save_err_tx, save_err_rx) = futures::channel::mpsc::unbounded::<Option<String>>();
+        let err_tx = save_err_tx.clone();
+        let writer = flowie_core::store::Writer::spawn_with_error_hook(writer_conn, move |status| {
+            let _ = err_tx.unbounded_send(status);
+        });
+
+        let mut tree = Tree::new();
+        let first = tree.create_at(ROOT, 0, "Initial bullet");
+        let mut ws = Workspace::new(tree);
+        ws.writer = Some(writer);
+        ws.persist();
+        ws.flush().unwrap();
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        let settings_path = dir.path().join("settings.json");
+        let db_for_shell = db.clone();
+        let handle = cx.open_window(size(px(920.), px(760.)), |window, cx| {
+            let mut s =
+                AppShell::new(ws, Some(db_for_shell), Vec::new(), settings_path, cfg, None, Some(save_err_tx), save_err_rx, false, cx);
+            s.attach_window(window, cx);
+            s
+        });
+        let shell = cx.update(|cx| handle.entity(cx).unwrap());
+        let mut vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
+        vcx.run_until_parked();
+
+        let host = Rc::new(WindowHost::new(shell.clone(), size(px(920.), px(760.)), size(px(420.), px(300.))));
+        *host.window.borrow_mut() = Some(handle);
+        let capture_host = Rc::new(CaptureWindowHost::new(shell.clone(), (*host).clone()));
+        shell.update(&mut vcx, |s, _| wire_shell_host_callbacks(s, &host, &capture_host));
+        assert_eq!(Rc::strong_count(&host), 1, "external_quit must not hold a strong cycle to WindowHost");
+        assert_eq!(Rc::strong_count(&capture_host), 1, "external callbacks must not hold a strong cycle to CaptureWindowHost");
+
+        // 1. Lock the isolated SQLite DB so the first explicit quit fails to save.
+        let blocker = flowie_core::store::open(&db).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        shell.update(&mut vcx, |s, cx| {
+            s.session.update(cx, |sess, _| {
+                sess.ws.tree.set_text(first, "Edited while locked");
+                sess.ws.persist();
+            });
+        });
+
+        vcx.dispatch_action(DispatchTarget::simple("app.quit"));
+        vcx.run_until_parked();
+        assert!(vcx.has_pending_prompt(), "save failure must prompt before quitting");
+        assert!(!host.quitting.get(), "quitting reentrancy guard must stay false after failed flush");
+        assert!(host.window.borrow().is_some(), "window slot must stay populated when quit is blocked");
+        shell.read_with(&vcx, |s, _| {
+            assert!(s.save_error.is_some());
+            assert!(!s.is_quit_flush_settled(), "failed quit flush must not mark quit_flush_settled");
+        });
+
+        // 2. Choose "Keep open", continue editing, then restore DB writability.
+        vcx.simulate_prompt_answer(t!("outline.keep_open"));
+        vcx.run_until_parked();
+        assert!(!vcx.has_pending_prompt());
+        assert!(!host.quitting.get());
+
+        shell.update(&mut vcx, |s, cx| {
+            s.session.update(cx, |sess, _| {
+                sess.ws.tree.set_text(first, "Final edit after keep open");
+                sess.ws.persist();
+            });
+        });
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+
+        // 3. Explicit quit again through the real host path must succeed, save, and avoid duplicate flush.
+        vcx.dispatch_action(DispatchTarget::simple("app.quit"));
+        vcx.run_until_parked();
+        assert!(!vcx.has_pending_prompt(), "second quit after DB recovery must succeed without prompting");
+        assert!(host.quitting.get(), "quitting guard must latch once explicit quit succeeds");
+        assert!(host.window.borrow().is_none(), "window slot must clear on successful quit");
+        let flushes_after_quit = shell.read_with(&vcx, |s, _| {
+            assert!(s.is_quit_flush_settled());
+            s.test_flush_calls.get()
+        });
+
+        // Reentrant host.quit and on_app_quit shutdown must both skip repeating flush.
+        vcx.update(|_, cx| host.quit(&capture_host, cx));
+        vcx.run_until_parked();
+        shell.update(&mut vcx, |s, cx| assert!(s.flush_on_app_quit(cx).is_ok()));
+        assert_eq!(shell.read_with(&vcx, |s, _| s.test_flush_calls.get()), flushes_after_quit);
+
+        // 4. Reopen the isolated DB fresh from disk and confirm the final edit persisted.
+        let verify_conn = flowie_core::store::open(&db).unwrap();
+        let (nodes, _) = flowie_core::store::load(&verify_conn).unwrap();
+        let saved = nodes.iter().find(|n| n.id == first).expect("persisted node");
+        assert_eq!(saved.text, "Final edit after keep open");
+    }
+
+    #[gpui::test]
+    fn quick_capture_from_palette_render_and_shell_action_defers_without_reentrant_panic(cx: &mut gpui::TestAppContext) {
+        use crate::command_schema::BindingTarget;
+        use crate::overlays::palette::{PaletteChoice, PaletteMode};
+        use crate::shell::overlay_stack::OverlayAction;
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = Tree::new();
+        let _ = tree.create_at(ROOT, 0, "Capture test item");
+        let (save_err_tx, save_err_rx) = futures::channel::mpsc::unbounded();
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        let settings_path = dir.path().join("settings.json");
+        let handle = cx.open_window(size(px(920.), px(760.)), |window, cx| {
+            let mut s =
+                AppShell::new(Workspace::new(tree), None, Vec::new(), settings_path, cfg, None, Some(save_err_tx), save_err_rx, false, cx);
+            s.attach_window(window, cx);
+            s
+        });
+        let shell = cx.update(|cx| handle.entity(cx).unwrap());
+        let mut vcx = gpui::VisualTestContext::from_window(handle.into(), cx);
+        vcx.run_until_parked();
+
+        let host = Rc::new(WindowHost::new(shell.clone(), size(px(920.), px(760.)), size(px(420.), px(300.))));
+        *host.window.borrow_mut() = Some(handle);
+        let capture_host = Rc::new(CaptureWindowHost::new(shell.clone(), (*host).clone()));
+        shell.update(&mut vcx, |s, _| wire_shell_host_callbacks(s, &host, &capture_host));
+        assert_eq!(Rc::strong_count(&capture_host), 1, "external callbacks must not hold a strong cycle to CaptureWindowHost");
+
+        // 1. Command palette choice path (repeated twice): OverlayAction::PaletteSelected
+        // -> PendingWindowOp::ApplyPaletteChoice -> AppShell::render -> flush_pending_window_ops
+        // -> apply_palette_choice -> dispatch(app.quick_capture).
+        for round in 0..2 {
+            shell.update(&mut vcx, |s, cx| {
+                s.overlays.update(cx, |_, cx| {
+                    cx.emit(OverlayAction::PaletteSelected {
+                        mode: PaletteMode::Commands,
+                        choice: PaletteChoice::Command(BindingTarget::simple("app.quick_capture")),
+                    });
+                });
+            });
+            vcx.run_until_parked();
+            assert!(vcx.update(|_, cx| capture_host.is_open(cx)), "Quick Capture window must open from command palette (round {round})");
+
+            vcx.update(|_, cx| capture_host.dismiss(true, cx));
+            vcx.run_until_parked();
+            assert!(!vcx.update(|_, cx| capture_host.is_open(cx)));
+        }
+
+        // 2. Direct action dispatch into AppShell::on_dispatch_action (while AppShell is being updated).
+        vcx.dispatch_action(DispatchTarget::simple("app.quick_capture"));
+        vcx.run_until_parked();
+        assert!(vcx.update(|_, cx| capture_host.is_open(cx)), "Quick Capture window must open from in-window action dispatch");
+
+        vcx.update(|_, cx| capture_host.dismiss(true, cx));
+        vcx.run_until_parked();
+        assert!(!vcx.update(|_, cx| capture_host.is_open(cx)));
     }
 }

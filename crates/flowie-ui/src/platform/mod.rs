@@ -5,6 +5,7 @@
 pub mod desktop;
 #[cfg(target_family = "wasm")]
 pub mod web;
+pub mod web_input_edit;
 
 #[cfg(not(target_family = "wasm"))]
 use desktop as imp;
@@ -30,6 +31,38 @@ pub enum Os {
     Windows,
     Linux,
     Web,
+}
+
+/// Decorative animations never override an explicit reduced-motion preference.
+pub fn prefers_reduced_motion(cx: &App) -> bool {
+    if cx.reduce_motion() {
+        return true;
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        web_sys::window()
+            .and_then(|window| window.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+            .is_some_and(|query| query.matches())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        // NSWorkspace returns an Objective-C BOOL from this AppKit accessibility property.
+        let reduced: objc2::runtime::Bool = unsafe { objc2::msg_send![&*workspace, accessibilityDisplayShouldReduceMotion] };
+        reduced.as_bool()
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+        let mut enabled = 1i32;
+        // Win32 documents a BOOL (i32) out parameter for this read-only query.
+        let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut enabled as *mut i32).cast(), 0) };
+        ok != 0 && enabled == 0
+    }
+    #[cfg(not(any(target_family = "wasm", target_os = "macos", windows)))]
+    {
+        false
+    }
 }
 
 pub const OS: Os = if cfg!(target_family = "wasm") {
@@ -76,6 +109,10 @@ impl PlatformCapabilities {
         self.update_kind != UpdateKind::None
     }
 
+    pub fn supports_desktop_update_badge(&self) -> bool {
+        matches!(self.update_kind, UpdateKind::Desktop | UpdateKind::AppStore)
+    }
+
     pub fn supports_prereleases(&self) -> bool {
         matches!(self.update_kind, UpdateKind::Desktop | UpdateKind::Web)
     }
@@ -83,7 +120,7 @@ impl PlatformCapabilities {
 
 /// Minimal visual tokens passed across the platform window-frame boundary so `platform`
 /// stays independent of `ui::theme`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowFrameStyle {
     pub dark: bool,
     pub bg: Hsla,
@@ -179,18 +216,14 @@ pub trait PlatformHost: 'static {
     fn update_native_menu_checks(&self, _menus: &[Menu], _cx: &mut App) -> bool {
         false
     }
-    fn github_stars_text(&self) -> Option<String>;
 
     // Native file pickers & clipboard
     fn pick_files(&self, spec: OpenSpec, cx: &mut App) -> Task<Result<Option<Vec<PickedFile>>, PlatformError>>;
     fn pick_save_target(&self, spec: SaveSpec, cx: &mut App) -> Task<Result<Option<SaveTarget>, PlatformError>>;
     fn read_clipboard(&self, cx: &mut App) -> Task<Option<ClipboardItem>>;
     fn write_clipboard(&self, item: ClipboardItem, cx: &mut App);
-    fn remember_copied_items(&self, text: String, items: Vec<flowie_core::Item>);
-    fn cached_copied_items(&self, text: &str) -> Option<Vec<flowie_core::Item>>;
 
-    // Storage labels & paths
-    fn config_path(&self, db: Option<&Path>) -> PathBuf;
+    // Storage labels
     fn db_label(&self, db: Option<&Path>, fallback_in_memory: &str) -> String;
     fn settings_label(&self, path: &Path) -> String;
 
@@ -288,6 +321,22 @@ pub const MONO_FONT: &str = match OS {
     Os::Windows => "Consolas",
     Os::Linux => "monospace",
     Os::Web => "Liberation Mono",
+};
+
+/// Default serif / Song heading font used for page titles and outline headings.
+pub const HEADING_FONT: &str = match OS {
+    Os::Mac => "Georgia",
+    Os::Windows => "Georgia",
+    Os::Linux => "serif",
+    Os::Web => "Georgia",
+};
+
+/// CJK Song / serif fallback chain paired with [`HEADING_FONT`].
+pub const HEADING_FALLBACKS: &[&str] = match OS {
+    Os::Mac => &["Songti SC", "Noto Serif CJK SC", "SimSun"],
+    Os::Windows => &["SimSun", "NSimSun", "Noto Serif CJK SC"],
+    Os::Linux => &["Noto Serif CJK SC", "Songti SC", "SimSun"],
+    Os::Web => &["Songti SC", "Noto Serif CJK SC", "SimSun"],
 };
 
 /// Monospace font with smaller optical x-height for inline `` `code` `` spans

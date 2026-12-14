@@ -2,7 +2,9 @@
 
 pub mod actions;
 pub mod agent;
+pub mod command_schema;
 pub mod commands;
+pub mod config;
 #[cfg(not(target_family = "wasm"))]
 pub mod debug_hooks;
 pub mod outline;
@@ -40,8 +42,8 @@ mod web {
     }
 
     #[wasm_bindgen]
-    pub fn start_flowie(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
+    pub async fn start_flowie(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) -> Result<(), JsValue> {
         flowie_ui::build_info::set_commit(option_env!("FLOWIE_COMMIT").unwrap_or("dev"));
-        crate::shell::web_host::start(boot_fonts, deferred_fonts);
+        crate::shell::web_host::start(boot_fonts, deferred_fonts).await
     }
 }

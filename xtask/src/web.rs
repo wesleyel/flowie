@@ -99,9 +99,11 @@ pub fn run_build(root: &Path) -> Result<()> {
     run_checked(&mut rustc_cmd, "cargo rustc wasm32")?;
 
     let wasm_bindgen = find_tool_in_path_env("wasm-bindgen", &augmented_path).context("wasm-bindgen not found after ensure_tools")?;
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| root.join("target"));
     run_checked(
         Command::new(wasm_bindgen)
-            .args(["--target", "web", "--out-dir", "web/pkg", "target/wasm32-unknown-unknown/release/flowie_app.wasm"])
+            .args(["--target", "web", "--out-dir", "web/pkg"])
+            .arg(target.join("wasm32-unknown-unknown/release/flowie_app.wasm"))
             .current_dir(root),
         "wasm-bindgen",
     )?;

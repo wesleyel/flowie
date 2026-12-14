@@ -13,12 +13,11 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use flowie_doc::utf16::{from_utf16, to_utf16};
+use outlinemd::utf16::{from_utf16, to_utf16};
 
 use crate::command_schema::{BindingTarget, DispatchTarget};
 use crate::components::button::IconButton;
-use crate::text::editor::{caret_index_for_position, layout_move_y, logical_line_edge, paint_selection};
-use crate::text::rich::EditMap;
+use crate::text::editor::{caret_index_for_position, logical_line_edge, paint_selection, plain_layout_move_y};
 use crate::ui::icons::{Icon, SM};
 use crate::ui::styled::h_flex;
 use crate::ui::theme::{ActiveTheme, ControlSize, Theme};
@@ -49,7 +48,6 @@ impl EventEmitter<TextFieldEvent> for TextField {}
 pub type TextCallback = Box<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 pub type VoidCallback = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 pub type KeyIntercept = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static>;
-pub type VerticalEdgeCallback = Box<dyn Fn(bool, &mut Window, &mut App) -> bool + 'static>;
 pub type PlaceholderCallback = Box<dyn Fn() -> SharedString + 'static>;
 
 pub struct TextField {
@@ -69,13 +67,17 @@ pub struct TextField {
     placeholder_fn: Option<PlaceholderCallback>,
     pub secret: bool,
     pub wrap: bool,
+    /// Follow the active caret horizontally in a single-line field.
+    pub single_line_viewport: bool,
     pub width_px: Option<f32>,
     pub leading_icon: Option<&'static str>,
     pub show_clear: bool,
+    pub status_suffix: Option<SharedString>,
     pub embedded: bool,
-    pub rich: bool,
     pub placeholder_when_focused: bool,
     pub allow_newlines: bool,
+    pub enter_inserts_newline: bool,
+    pub min_height_px: Option<f32>,
     escape_policy: EscapePolicy,
 
     on_change: Option<TextCallback>,
@@ -84,7 +86,6 @@ pub struct TextField {
     on_blur: Option<TextCallback>,
     on_tab: Option<Box<dyn Fn(bool, &mut Window, &mut App) + 'static>>,
     on_key: Option<KeyIntercept>,
-    on_vertical_edge: Option<VerticalEdgeCallback>,
 }
 
 impl TextField {
@@ -105,13 +106,16 @@ impl TextField {
             placeholder_fn: None,
             secret: false,
             wrap: false,
+            single_line_viewport: false,
             width_px: None,
             leading_icon: None,
             show_clear: false,
+            status_suffix: None,
             embedded: false,
-            rich: false,
             placeholder_when_focused: false,
             allow_newlines: false,
+            enter_inserts_newline: false,
+            min_height_px: None,
             escape_policy: EscapePolicy::Consume,
             on_change: None,
             on_submit: None,
@@ -119,7 +123,6 @@ impl TextField {
             on_blur: None,
             on_tab: None,
             on_key: None,
-            on_vertical_edge: None,
         }
     }
 
@@ -130,10 +133,6 @@ impl TextField {
 
     pub fn set_on_tab(&mut self, cb: impl Fn(bool, &mut Window, &mut App) + 'static) {
         self.on_tab = Some(Box::new(cb));
-    }
-
-    pub fn set_on_vertical_edge(&mut self, cb: impl Fn(bool, &mut Window, &mut App) -> bool + 'static) {
-        self.on_vertical_edge = Some(Box::new(cb));
     }
 
     pub fn with_text(mut self, text: impl Into<String>) -> Self {
@@ -171,6 +170,15 @@ impl TextField {
         self
     }
 
+    pub fn with_single_line_viewport(mut self, enabled: bool) -> Self {
+        self.single_line_viewport = enabled;
+        self
+    }
+
+    fn follows_caret_x(&self) -> bool {
+        self.single_line_viewport && !self.wrap && !self.allow_newlines
+    }
+
     pub fn with_width(mut self, width_px: f32) -> Self {
         self.width_px = Some(width_px);
         self
@@ -191,11 +199,6 @@ impl TextField {
         self
     }
 
-    pub fn with_rich(mut self, rich: bool) -> Self {
-        self.rich = rich;
-        self
-    }
-
     pub fn with_placeholder_when_focused(mut self, show: bool) -> Self {
         self.placeholder_when_focused = show;
         self
@@ -209,15 +212,23 @@ impl TextField {
         self
     }
 
-    pub fn with_escape_policy(mut self, policy: EscapePolicy) -> Self {
-        self.escape_policy = policy;
+    pub fn with_enter_inserts_newline(mut self, enabled: bool) -> Self {
+        self.enter_inserts_newline = enabled;
+        if enabled {
+            self.allow_newlines = true;
+            self.wrap = true;
+        }
         self
     }
 
-    pub fn with_cursor(mut self, offset: usize) -> Self {
-        let clamped = self.text.floor_char_boundary(offset.min(self.text.len()));
-        self.sel = clamped..clamped;
-        self.reversed = false;
+    pub fn with_min_height(mut self, height_px: f32) -> Self {
+        self.min_height_px = Some(height_px);
+        self.wrap = true;
+        self
+    }
+
+    pub fn with_escape_policy(mut self, policy: EscapePolicy) -> Self {
+        self.escape_policy = policy;
         self
     }
 
@@ -305,8 +316,7 @@ impl TextField {
         if let (Some(layout), Some(bounds)) = (self.layout.as_ref(), self.bounds) {
             let lh = layout.line_height();
             let dy = if down { lh } else { -lh };
-            let map = EditMap::default();
-            if let Some(next) = layout_move_y(&self.text, caret, dy, &map, layout, bounds) {
+            if let Some(next) = plain_layout_move_y(caret, dy, layout, bounds, self.text.len()) {
                 if next != caret {
                     self.move_caret(next, select, cx);
                 }
@@ -597,11 +607,16 @@ impl TextField {
                 }
             }
             "edit.newline" => {
-                let text = self.text.clone();
-                if let Some(cb) = &self.on_submit {
-                    cb(&text, window, cx);
+                if self.enter_inserts_newline && self.allow_newlines {
+                    let r = self.sel.clone();
+                    self.replace_range(r, "\n", false, window, cx);
+                } else {
+                    let text = self.text.clone();
+                    if let Some(cb) = &self.on_submit {
+                        cb(&text, window, cx);
+                    }
+                    cx.emit(TextFieldEvent::Submitted(text));
                 }
-                cx.emit(TextFieldEvent::Submitted(text));
             }
             "search.escape" => match self.escape_policy {
                 EscapePolicy::Consume => {
@@ -633,16 +648,41 @@ impl TextField {
         }
     }
 
+    /// Measure the original shaped line inside the real flex viewport. Translate
+    /// its *layout*, not just its ink: hit testing, composition, selection and the
+    /// input handler below all consume these same absolute glyph positions.
+    fn single_line(&self, styled: crate::text::editor::PilledText, window: &Window) -> AnyElement {
+        let last = self.bounds.zip(self.layout.as_ref()).map_or(px(0.), |(bounds, layout)| bounds.left() - layout.bounds().left());
+        let caret = self.caret();
+        let layout = styled.layout().clone();
+        canvas(
+            move |viewport, window, cx| {
+                let mut line = styled.into_any_element();
+                let max = gpui::AvailableSpace::MaxContent;
+                line.layout_as_root(size(max, max), window, cx);
+                let scroll = layout.line_layout_for_index(caret).map_or(px(0.), |row| {
+                    let glyphs = &row.unwrapped_layout;
+                    follow_caret(last, glyphs.x_for_index(caret), glyphs.width, viewport.size.width)
+                });
+                line.prepaint_at(point(viewport.left() - scroll, viewport.top()), window, cx);
+                line
+            },
+            |_, mut line, window, cx| line.paint(window, cx),
+        )
+        .w_full()
+        .h(window.line_height())
+        .into_any_element()
+    }
+
     fn render_editor_content(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let focused = self.focus.is_focused(window);
         if !focused && self.text.is_empty() {
-            return div()
-                .text_color(theme.colors.faint)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(self.resolved_placeholder())
-                .into_any_element();
+            let base = div().text_color(theme.colors.faint).child(self.resolved_placeholder());
+            return if self.wrap {
+                base.into_any_element()
+            } else {
+                base.overflow_hidden().whitespace_nowrap().text_ellipsis().into_any_element()
+            };
         }
         if !focused && self.secret {
             return div()
@@ -669,31 +709,6 @@ impl TextField {
                 vec![TextRun { len: 1, font, color: theme.colors.caret, background_color: None, underline: None, strikethrough: None }],
                 Vec::new(),
             )
-        } else if self.rich {
-            let style = crate::text::rich::Style {
-                theme: &theme,
-                font: font.clone(),
-                color: theme.colors.text,
-                completed: false,
-                highlights: &[],
-                code: false,
-                overdue_before: None,
-            };
-            match crate::text::rich::build(&self.text, true, &style).into_iter().next() {
-                Some(crate::text::rich::Piece::Text { text, runs, pills, .. }) if text.len() == self.text.len() => (text, runs, pills),
-                _ => (
-                    self.text.clone(),
-                    vec![TextRun {
-                        len: self.text.len(),
-                        font,
-                        color: theme.colors.text,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    }],
-                    Vec::new(),
-                ),
-            }
         } else {
             (
                 self.text.clone(),
@@ -708,6 +723,10 @@ impl TextField {
                 Vec::new(),
             )
         };
+        // Programmatic values can bypass replace_range's line-break filter.
+        // Keep byte offsets and the original value intact.
+        let single = self.follows_caret_x();
+        let shown = if single && shown.contains(['\n', '\r']) { shown.replace(['\n', '\r'], " ") } else { shown };
         let styled = crate::text::editor::PilledText::new(shown, runs, pills, theme.radius.sm);
         let layout = styled.layout().clone();
         let sel = self.sel.clone();
@@ -726,11 +745,12 @@ impl TextField {
         div()
             .relative()
             .w_full()
+            .when(single, |d| d.whitespace_nowrap())
             .when_some(focused_placeholder, |d, ph_text| {
                 let ph = div().absolute().top_0().left_0().right_0().text_color(theme.colors.faint).child(ph_text);
                 d.child(if self.wrap { ph } else { ph.overflow_hidden().whitespace_nowrap().text_ellipsis() })
             })
-            .child(styled)
+            .child(if single { self.single_line(styled, window) } else { styled.into_any_element() })
             .child(
                 canvas(
                     |_, _, _| {},
@@ -769,6 +789,13 @@ impl TextField {
             )
             .into_any_element()
     }
+}
+
+/// Keep the view still until the caret crosses an edge. Leave room for the
+/// caret stroke and release stale scroll when the line shrinks or the view grows.
+fn follow_caret(last: Pixels, caret: Pixels, width: Pixels, viewport: Pixels) -> Pixels {
+    let room = (viewport - px(2.)).max(px(0.));
+    last.max((caret - room).ceil()).min(caret.floor()).min((width - room).ceil()).max(px(0.))
 }
 
 impl Focusable for TextField {
@@ -848,6 +875,11 @@ impl EntityInputHandler for TextField {
         let layout = self.layout.as_ref()?;
         let lh = layout.line_height();
         let start = layout.position_for_index(range.start).unwrap_or(element_bounds.origin);
+        if self.follows_caret_x() && range.is_empty() {
+            // The start of a long composition may lie behind the left clip.
+            let x = start.x.clamp(element_bounds.left(), (element_bounds.right() - px(1.)).max(element_bounds.left()));
+            return Some(Bounds::new(point(x, start.y), size(px(1.), lh)));
+        }
         let end = layout.position_for_index(range.end).unwrap_or(start);
         let right = if (end.y - start.y).abs() < px(1.) { end.x } else { start.x + px(1.) };
         Some(Bounds::from_corners(start, point(right.max(start.x + px(1.)), start.y + lh)))
@@ -927,7 +959,31 @@ impl Render for TextField {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.dragging = false));
 
         let mut root = if self.embedded {
-            h_flex().id(self.id.clone()).w_full().gap_2().cursor_text()
+            let tight = self.follows_caret_x() && self.width_px.is_some_and(|w| w < 200. * theme.ui_scale);
+            h_flex().id(self.id.clone()).w_full().gap_2().when(tight, |d| d.gap(px(6.))).cursor_text()
+        } else if let Some(min_h) = self.min_height_px {
+            let mut f = div()
+                .id(self.id.clone())
+                .relative()
+                .flex()
+                .items_start()
+                .gap_2()
+                .h_auto()
+                .min_h(px(min_h * theme.ui_scale))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(theme.radius.sm)
+                .bg(theme.colors.input_bg)
+                .border_1()
+                .border_color(if focused { theme.colors.accent } else { theme.colors.border })
+                .text_size(theme.font_size.body)
+                .cursor_text();
+            if let Some(w) = self.width_px {
+                f = f.w(px(w));
+            } else {
+                f = f.w_full();
+            }
+            f
         } else {
             let mut f = crate::components::controls::search_field(theme, self.id.clone(), focused);
             if let Some(w) = self.width_px {
@@ -979,14 +1035,6 @@ impl Render for TextField {
                         cx.stop_propagation();
                         return;
                     }
-                    if !ks.modifiers.shift {
-                        if let Some(cb) = &this.on_vertical_edge {
-                            if cb(down, window, cx) {
-                                cx.stop_propagation();
-                                return;
-                            }
-                        }
-                    }
                 }
                 if ks.key == "tab" && !ks.modifiers.platform && !ks.modifiers.control && !ks.modifiers.alt {
                     if let Some(cb) = &this.on_tab {
@@ -997,6 +1045,9 @@ impl Render for TextField {
             }))
             .when_some(self.leading_icon, |d, name| d.child(Icon::new(name).size(SM).color(theme.colors.muted)))
             .child(body)
+            .when_some(self.status_suffix.clone(), |d, status| {
+                d.child(div().flex_shrink_0().text_size(theme.font_size.xs).text_color(theme.colors.muted).child(status))
+            })
             .when(show_clear, |d| {
                 d.child(
                     IconButton::new((self.id.clone(), 1usize), "circle-x")
@@ -1039,6 +1090,19 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[test]
+    fn single_line_scroll_follows_both_edges_and_releases_unneeded_offset() {
+        let offset = |old, x, end, view| follow_caret(px(old), px(x), px(end), px(view));
+        assert_eq!(offset(0., 141., 141., 158.), px(0.)); // fits
+        assert_eq!(offset(0., 241.5, 241.5, 158.), px(86.)); // End
+        assert_eq!(offset(86., 200., 241.5, 158.), px(86.)); // interior
+        assert_eq!(offset(86., 54.5, 241.5, 158.), px(54.)); // reverse selection
+        assert_eq!(offset(54., 0., 241.5, 158.), px(0.)); // Home
+        assert_eq!(offset(86., 241.5, 241.5, 280.), px(0.)); // wider
+        assert_eq!(offset(86., 15., 15., 158.), px(0.)); // replace all
+        assert_eq!(offset(86., 0., 0., 0.), px(0.)); // collapsed
+    }
 
     #[gpui::test]
     fn ime_composition_blocks_submit_and_escape_dispatch(cx: &mut TestAppContext) {
@@ -1097,5 +1161,23 @@ mod tests {
             assert!(!f.move_vertical(false, false, cx), "already on top line");
             assert_eq!(f.caret_offset(), "first".len());
         });
+    }
+
+    #[gpui::test]
+    fn enter_inserts_newline_when_configured_for_multiline_textarea(cx: &mut TestAppContext) {
+        let submitted = Rc::new(Cell::new(false));
+        let sub_flag = submitted.clone();
+        let (field, cx) = cx.add_window_view(move |_, cx| {
+            TextField::new(cx).with_enter_inserts_newline(true).with_min_height(88.).on_submit(move |_, _, _| sub_flag.set(true))
+        });
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "line one", window, cx);
+                f.handle_dispatch(&DispatchTarget::new(BindingTarget::simple("edit.newline")), window, cx);
+                f.replace_text_in_range(None, "line two", window, cx);
+            });
+        });
+        assert!(!submitted.get(), "Enter in textarea mode inserts a newline instead of submitting");
+        assert_eq!(field.read_with(cx, |f, _| f.text().to_string()), "line one\nline two");
     }
 }

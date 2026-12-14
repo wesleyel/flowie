@@ -10,7 +10,8 @@ interface StorageBridge {
   hasOpfs(): boolean;
   takeDb(): Uint8Array | null;
   takeImages(): ImageEntry[];
-  saveDb(bytes: Uint8Array): void;
+  saveDb(bytes: Uint8Array): boolean;
+  flushOnLeave(): boolean;
   saveSnapshot(name: string, bytes: Uint8Array): void;
   saveImage(name: string, bytes: Uint8Array): void;
   clearImages(): void;
@@ -27,7 +28,9 @@ declare global {
 function startStorageWorker(): Promise<StorageBridge> {
   return new Promise((resolve) => {
     const worker = new Worker(new URL("./storage-worker.ts", import.meta.url), { type: "module" });
+    // ID 0 is the fire-and-forget leave barrier. Explicit flushes always await their own ID.
     let flushId = 1;
+    let workerFailed = false;
     const pendingFlushes = new Map<number, () => void>();
     let readyResolved = false;
 
@@ -35,7 +38,8 @@ function startStorageWorker(): Promise<StorageBridge> {
       hasOpfs: () => false,
       takeDb: () => null,
       takeImages: () => [],
-      saveDb: () => {},
+      saveDb: () => false,
+      flushOnLeave: () => false,
       saveSnapshot: () => {},
       saveImage: () => {},
       clearImages: () => {},
@@ -43,6 +47,7 @@ function startStorageWorker(): Promise<StorageBridge> {
     });
 
     worker.onerror = () => {
+      workerFailed = true;
       if (!readyResolved) {
         readyResolved = true;
         resolve(fallback());
@@ -70,9 +75,15 @@ function startStorageWorker(): Promise<StorageBridge> {
             return imgs;
           },
           saveDb: (bytes: Uint8Array) => {
-            if (!hasOpfs) return;
+            if (!hasOpfs) return false;
             const copy = new Uint8Array(bytes);
             worker.postMessage({ type: "saveDb", bytes: copy }, [copy.buffer]);
+            return !workerFailed; // Queued, not a durability acknowledgement.
+          },
+          flushOnLeave: () => {
+            if (!hasOpfs || workerFailed) return false;
+            worker.postMessage({ type: "flush", id: 0 });
+            return true;
           },
           saveSnapshot: (name: string, bytes: Uint8Array) => {
             if (!hasOpfs) return;
@@ -115,7 +126,8 @@ function createMemoryStorageBridge(): StorageBridge {
     hasOpfs: () => false,
     takeDb: () => null,
     takeImages: () => [],
-    saveDb: () => {},
+    saveDb: () => false,
+    flushOnLeave: () => false,
     saveSnapshot: () => {},
     saveImage: () => {},
     clearImages: () => {},
@@ -158,7 +170,36 @@ function installSandboxLocalStorage(lang: string | null): void {
   }
 }
 
+function installEmulatedDprResizeGuard(): void {
+  if (typeof ResizeObserverEntry === "undefined") return;
+  const desc = Object.getOwnPropertyDescriptor(ResizeObserverEntry.prototype, "devicePixelContentBoxSize");
+  if (!desc?.get) return;
+  const getBox = desc.get;
+  try {
+    Object.defineProperty(ResizeObserverEntry.prototype, "devicePixelContentBoxSize", {
+      ...desc,
+      get(this: ResizeObserverEntry) {
+        const sizes = getBox.call(this) as ReadonlyArray<ResizeObserverSize> | undefined;
+        const first = sizes?.[0];
+        const dpr = window.devicePixelRatio || 1;
+        const rect = this.contentRect;
+        if (
+          !first ||
+          Math.abs(first.inlineSize / dpr - rect.width) > 2 ||
+          Math.abs(first.blockSize / dpr - rect.height) > 2
+        ) {
+          return [{ inlineSize: Math.round(rect.width * dpr), blockSize: Math.round(rect.height * dpr) }];
+        }
+        return sizes;
+      },
+    });
+  } catch {
+    // Ignore if the runtime freezes ResizeObserverEntry.prototype.
+  }
+}
+
 async function boot(): Promise<void> {
+  installEmulatedDprResizeGuard();
   const params = new URLSearchParams(window.location.search);
   const isSandbox = params.get("sandbox") === "1";
   if (isSandbox) {
@@ -182,7 +223,7 @@ async function boot(): Promise<void> {
   };
   globalThis.__flowieApplyWebUpdate = applyWebUpdate;
 
-  wasm.start_flowie(bootFonts, loadDeferredFonts());
+  await wasm.start_flowie(bootFonts, loadDeferredFonts());
 }
 
 boot().catch((err) => {

@@ -8,11 +8,11 @@ use flowie_core::{Item, Tree, ROOT};
 use flowie_doc::Workspace;
 use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, Render, Window};
 
+use crate::command_schema::{CommandArgs, CommandId, CommandState};
 use crate::outline::node_page::NodePage;
-use crate::page::{header_side_pad, render_auxiliary_header, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
+use crate::page::{render_auxiliary_header, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
+use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::session::{DocumentSession, SessionEvent};
-use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState};
-use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::{self, t};
 
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
@@ -240,18 +240,16 @@ impl Page for WhatsNewPage {
         self.node_page.read(cx).key_contexts(cx)
     }
 
-    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let np = self.node_page.read(cx);
         if np.model.zoom == ROOT && !np.search_open {
-            let max_width = self.config.read(cx).config().content_width.max_px();
-            let side_pad = header_side_pad(max_width, window);
-            render_auxiliary_header(t!("whats_new.title"), side_pad, side_pad, max_width, cx)
+            render_auxiliary_header(t!("whats_new.title"), can_back, can_forward, &self.config, window, cx)
         } else {
             self.node_page.update(cx, |np, cx| {
                 // Keep What's New read-only without exposing the outline's toggleable reading-mode pill.
                 np.reading_mode = false;
                 np.root_title = Some(t!("whats_new.title").into());
-                let bar = np.render_outline_top_bar(window, cx);
+                let bar = np.render_outline_top_bar_with_history(Some((can_back, can_forward)), window, cx);
                 np.root_title = None;
                 np.reading_mode = true;
                 bar

@@ -1,4 +1,4 @@
-<!-- Outline MD — bullets end with […] tag blocks; see crates/outlinemd/SPEC.md. Shortcut placeholders and date-style template variables are filled in later. -->
+<!-- Outline MD — bullets end with […] tag blocks; see crates/outlinemd/SPEC.md. Shortcut and day: placeholders are filled on insertion; bare template variables stay literal. -->
 - Flowie tutorial — start here  [id:tutorial, star]
   Four parts: "Quick start" takes five minutes; "Interactive labs" gives you live playgrounds to click and edit; "Example setups" are ready-made workflows to zoom into; "Reference & full documentation" stays separate for look-ups. Bullets with an arrow are folded ({{key:expand}} to open). Delete this page when you're done — Help → Flowie Tutorial brings it back.
   - # Quick start
@@ -15,9 +15,9 @@
       - Type /query inside any bullet to embed live search results right where you write. Click the query chip below to edit its filter (try changing it to #demo), check off a to-do in place, or flip pages when results exceed 20 items:
       - {{query is:todo is:open}}
       - Practice tasks to filter, tag, or tick off:
-        - [ ] Order coffee beans #demo @alex {{today}}
+        - [ ] Order coffee beans #demo @alex {{day:today}}
         - [ ] Review release checklist #demo
-      - Tip: press {{key:find}} to search any page or the whole outline, then click Save in the search header — saved searches appear in {{key:jump}} (`is:todo is:open` is already saved there).
+      - Tip: click the Search & Jump box in the sidebar (or press {{key:jump}}), type a query, and click the star to save it — saved searches appear under Starred in the sidebar (`is:todo is:open` is already saved there) and re-run across the whole outline when clicked.
     - ## Lab 2: Reusable templates (/)
       - Turn any bullet and its children into a template: right-click "Daily standup template" below → Save as Template, then type / on a blank bullet to insert a copy with live dates
       - Open /templates (or Outline → Manage Templates…) to jump to source templates, set custom names and /abbreviations (like /standup), or search `is:template` to list all templates
@@ -28,11 +28,11 @@
           Note: keep this short and actionable.
         - Blockers #standup
     - ## Lab 3: Links, backlinks & live mirrors  [collapsed]
-      - Click [Quick start: zooming](flowie:@zoom) to jump there, even while you're editing this line — this bullet appears at the bottom of that page under Backlinks
+      - Click [Quick start: zooming](flowie:@zoom) from view mode to jump there — this bullet appears at the bottom of that page under Backlinks
       - Type `[[` (or /link) to link to any bullet
-        - {{mod:alt}}-click a link to select it instead of opening it
-        - Right-click a link, #tag, date, or other capsule, or press F2 with the caret on it, to edit it in a panel
-        - Renaming a #tag in the panel renames it everywhere
+        - Inline capsules (links, #tags, @mentions, dates, and ==highlights==) stay styled while editing — click one (or press F2 / Enter inside it) to edit it in the popover below ({{mod:alt}}-click selects it instead)
+        - Renaming a #tag in the popover renames it everywhere (including nested #parent/child subtags)
+        - Group tags into hierarchies with `/` (such as #work/design): clicking or searching #work matches all of its subtags too
       - Live mirrors (/mirror) show the same bullet in multiple places — try editing either line below:
         - I'm the original — edit me and watch the copy update  [id:mirror]
         -  [mirror:mirror]
@@ -54,14 +54,14 @@
       Goal: ship the new home page this month. Tasks, live query, and meeting notes on one page.
       - ## Tasks
         - [x] Pick typography & color tokens #launch
-        - [ ] Ship new home page @sam {{tomorrow}}  [id:task]
+        - [ ] Ship new home page @sam {{day:tomorrow}}  [id:task]
           - [ ] Hero image & tagline
           - [ ] Mobile layout
         - [ ] Wire analytics #launch
       - ## Live #launch query
         - {{query #launch}}
       - ## Meeting notes
-        - {{today}} weekly sync — link directly to [Ship new home page](flowie:@task); ==copy freeze Friday==
+        - {{day:today}} weekly sync — link directly to [Ship new home page](flowie:@task); ==copy freeze Friday==
     - Reading notes: Principles  [collapsed]
       By Ray Dalio. Chapters are bullets; quotes and thoughts sit underneath.
       - ## Quotes
@@ -74,7 +74,9 @@
     - ## Quick reference  [collapsed]
       - Navigation & focus: {{key:page-back}} / {{key:page-forward}} history back/forward, {{key:home-page}} go Home, {{key:scroll-top}} / {{key:scroll-bottom}} top/bottom, {{key:typewriter-mode}} Typewriter mode, {{key:reading-mode}} Reading mode
       - Editing & organizing: {{key:move-up}} / {{key:move-down}} move bullets, Esc then Shift-↑/↓ multi-select, {{key:move-to}} move to page, {{key:duplicate}} duplicate subtree, {{key:copy-plain}} copy plain text, {{key:redo}} redo, {{key:delete-bullet}} Trash (kept 30 days in File → Trash)
-      - Quick Capture & Settings: {{global-capture}} opens Quick Capture anywhere on desktop; {{key:settings}} opens Settings (themes, fonts, width, shortcuts, sync, MCP)
+      - Outline text: use {{key:outline-text-increase}}, {{key:outline-text-decrease}}, or {{key:outline-text-reset}} without leaving the bullet you are editing.
+      - Quick Capture & Settings: {{global-capture}} opens Quick Capture anywhere on desktop; {{key:settings}} opens Settings (language, themes, fonts, width, shortcuts, sync, MCP)
+      - In Settings, open the section picker on narrow screens. In settings search, use ↑ / ↓ to browse matches and Enter to open a section.
       - Search operators: "exact phrase", -exclude, #tag, @person, is:todo, is:open, is:done, is:heading, is:quote, is:code, is:template, has:note, has:image, is:new, changed:7d, date:today, before:2026-12-31, after:today
       - Template placeholders: `{{date}}` / `{{today}}`, `{{tomorrow}}`, `{{time}}`, `{{datetime}}`, `{{weekday}}`
     - ## Full documentation on flowie.org
@@ -82,4 +84,4 @@
       - [Using Flowie](https://flowie.org/guide/usage/) — markup, math, search, OPML / Markdown / .flowie import & export, and local data paths
       - [Shortcuts & syntax cheat sheet](https://flowie.org/guide/cheatsheet/) — all shortcuts across platforms, / commands, and search filters
       - [Sync & self-hosting](https://flowie.org/guide/sync/) — iCloud sync and self-hosted Docker flowie-server
-      - [AI assistants (MCP)](https://flowie.org/guide/mcp/) — connect Claude Code, Claude Desktop, or Cursor with one-step undo
+      - [AI assistants (MCP)](https://flowie.org/guide/mcp/) — connect Claude Code, Claude Desktop, or Cursor with one-step undo, outline image reading, and custom instructions in Settings → Agent

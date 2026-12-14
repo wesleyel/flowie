@@ -7,8 +7,8 @@ edition.workspace = true
 publish.workspace = true
 
 # Desktop application crate (`flowie` binary, browser wasm `cdylib` exports, and internal
-# layered modules: services/agent/actions -> page -> commands/outline/settings/share ->
-# overlays -> shell). `flowie-debug` is a separate binary crate linking this library, so
+# layered modules: command_schema -> config -> services/agent/actions -> page ->
+# commands/outline/settings/share -> overlays -> shell). `flowie-debug` is a separate binary crate linking this library, so
 # release builds never pull GPUI's `test-support` tree.
 [lib]
 name = "flowie_app"
@@ -39,6 +39,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures = "0.3"
 unicode-segmentation = "1"
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
@@ -46,14 +47,17 @@ flowie-doc = { path = "../flowie-doc", default-features = false, features = ["na
 # iCloud sync on macOS (a no-op elsewhere: it builds without its Swift bridge).
 flowie-cloudkit = { path = "../flowie-cloudkit" }
 flowie-sync = { workspace = true, features = ["http"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 interprocess = "2.4"
-self-replace = "1.5"
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
 sha2 = "0.10"
 tempfile = "3"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui_web.workspace = true
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client.workspace = true
 sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -82,6 +86,7 @@ web-sys = { version = "0.3", features = [
     "History",
     "console",
 ] }
+uuid = { version = "1", features = ["v4", "js"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -91,6 +96,9 @@ gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+[target.'cfg(any(target_os = "windows", all(unix, not(target_os = "macos"))))'.dependencies]
+self-replace = "1.5"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

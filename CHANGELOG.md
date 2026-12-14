@@ -12,20 +12,60 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Added
 
+- **Outline**
+  - **Markers keep pace with text**: bullets, checkboxes and the marker column scale with the outline font without changing indentation. Fold arrows stay clear of checkboxes at every size.
+- **Editor**
+  - **Nested tags**: organize tags into hierarchies with `/` (such as `#work/design` or `#项目/设计`). Searching or clicking a parent tag also finds its subtags, tag completion displays the tree with indented children, and renaming a parent tag updates all of its subtags together.
 - **Agent**
   - **Write in several places at once**: hand the agent one outline and say whether it goes under an existing bullet, right after one, or at a position — no more counting depths and indexes.
   - **Mirrors, stars and folds on creation**: a new bullet can be a live mirror of another, join the starred list, start folded, or be created as a heading, todo or quote.
   - **Many small edits in one go**: send scattered changes across the outline (text, notes, stars, folds, moves, deletes, turning a bullet into a mirror) and either all of them land or none do — one undo restores everything. Inside a bullet you can also replace just a few words instead of rewriting it.
   - **Pictures included**: bullets can point at images in the image folder, and adding, swapping or deleting pictures can ship in the same batch.
+  - **Read outline images**: agents can inspect photos, screenshots and vector diagrams already inside your outline (including in read-only mode, without setting an image folder), automatically rendered and scaled to a comfortable size.
+  - **Custom agent instructions**: add your own rules in Settings → Agent (such as which page to check first or when to ask before deleting); Flowie appends them to its default MCP instructions whenever agent access is enabled.
+  - **Built-in HTTP MCP server**: connect remote or local HTTP/SSE AI clients directly from Settings → Agent (with port selection, loopback-only default, optional remote access, and a copyable Bearer token) without running a separate bridge script.
   - **Read, edit, write back**: reading a subtree to the agent can carry bullet identity, mirrors, folds and stars, so writing it back keeps them.
+- **Reading**
+  - **Resize outline text from the keyboard**: increase, decrease or reset the outline text size while keeping your place, without scaling the rest of the interface.
 
 ### Changed
 
+- **UI**
+  - **Smooth Paper motion**: Opening and closing the sidebar glides smoothly without shifting or rewrapping outline text, narrow windows slide the sidebar drawer with a fading backdrop, and menus, popovers, the command palette, dialogs, folds, checkboxes, page zooms, and scrolling settle gently while staying immediately responsive to typing and clicks and snapping instantly when Reduce Motion is enabled.
+  - **Comfortable page margins at every width**: Narrow, Medium, and Full reading widths now keep generous horizontal margins on both sides—never sitting flush against the sidebar or window edge—even on narrow windows or zoomed pages, with rounded editing and selection bands tucked inside the margins while the scrollbar stays at the window edge.
+  - **Unified top bar**: On Mac, the window controls, sidebar toggle, and Back and Forward arrows now share the top row of the sidebar, while the page header gives the full breadcrumb trail from Home on the left and Star and Calendar on the right. Collapsing the sidebar or narrowing the window moves those navigation buttons smoothly into the page header, and Settings, Trash, and What's New use the same top bar with a one-click Home link.
+  - **Cleaner, scrollable context and format menus**: Right-click bullet menus now open straight to the block-type icon bar and a single scrollable list of actions without repeating the bullet text or timestamps, dock directly above or below the row without covering it, scroll smoothly with the mouse wheel, arrow keys, or by resting the pointer near the top or bottom edge with subtle fade hints, and highlight the active item across the full row.
+  - **Update dot on collapsed sidebar toggle**: When a desktop update is available while the sidebar is collapsed or in narrow-window mode, a subtle accent dot now appears on the sidebar toggle button in the top bar.
+  - **Paper palette and seamless sidebar**: Updated Flowie Light and Flowie Dark to warm paper surfaces with pine-green accents, separated the sidebar and editor purely by background tone without a divider line, and softened the editing row highlight across light and dark themes.
+  - **Serif headings vs. sans body**: Page titles and outline headings (H1–H3) now use a serif/Song typeface to stand apart from sans-serif body text and notes.
+  - **Paper-styled inline capsules**: Dates now appear in warm amber-red with a calendar icon, switch to a clock icon in alert red when overdue and revert once completed; mentions share pine green with internal links; tags use soft gray, and highlights use rounded yellow capsules.
+- **Agent**
+  - **App icon in MCP clients**: connected AI assistants now display Flowie's icon alongside the server name and work smoothly with both the latest and earlier MCP clients.
+- **UI**
+  - **Sidebar search box, landscape, and tool dock**: The sidebar now leads with a "Search & Jump" box as the unified search entry, removes the border between sidebar and page, extends the mountain landscape seamlessly behind a left-aligned icon-only tool dock (Settings, Trash, Today, Command Palette) with shortcut tooltips, and falls back to a plain hairline-divided dock on short windows.
+  - **Saved searches in Starred**: Star a query directly in Search & Jump or its results to save it under Starred in the sidebar with a search icon; clicking a saved search runs it across the entire outline, and starred pages now use page icons.
+- **Updates**
+  - **Quiet update indicator in the sidebar dock**: Available updates now appear as a compact version pill on the right side of the sidebar dock (with download progress while updating) instead of a top banner, opening the release notes dialog on click while keeping Check for Updates available from the command palette and Settings → About.
+- **Editor**
+  - **Edit inline capsules without losing their pill styling**: dates, internal and external links, `@mentions`, `#tags`, and `==highlights==` now stay rendered as styled capsules while editing a bullet. Clicking a capsule (or pressing Enter or F2 on it) opens a compact popover directly beneath it to edit dates on a month calendar with Today, search pages or URLs and unlink links, pick `@mentions`, rename nested `#tags` with affected-count previews, or edit and clear highlights—with full Chinese IME support and single-step undo on commit.
+  - **Frameless selection and calm editing**: selected bullets highlight seamlessly without borders, and the bullet being edited shows a full-width light tint with no outline across both light and dark themes.
+- **Settings**
+  - **Clearer tab and section organization**: opening Settings now lands on General with Language right at the top, moves Data and the settings file into General, groups Editor options into Writing and Layout, and places About at the bottom of the sidebar.
+  - **More room on narrow screens**: use the section picker to give forms the full width. In settings search, use the arrow keys to move through matching sections and Enter to open your choice.
+- **Search**
+  - **A gentler command palette entrance**: the backdrop fades in briefly without moving the panel or delaying typing, and stays still with reduced motion.
+  - **A steadier command palette**: switch between bullets and commands without the search box shifting sideways. On narrow windows, results give the label and shortcut priority.
+  - **Match count at a glance**: the in-page search box shows how many bullets match, and tells you when it is still searching.
+- **iOS**
+  - **Outline preview on theme cards**: theme swatches in Settings now preview a miniature outline with an indentation guide and nested bullets, keeping the active checkmark and Eye-Care badge clear.
 - **macOS**
   - **Separate DMG installers**: Mac releases now ship as separate Apple Silicon and Intel `.dmg` disk images instead of a universal `.zip`.
 
 ### Fixed
 
+- **macOS**
+  - **Quit on first ⌘Q**: Pressing `⌘Q` (or choosing Quit from the menu or command palette, including from Quick Capture) now quits Flowie immediately instead of only closing the main window, while still prompting if saving fails.
+  - **Crisper small app icon**: Removed a light-gray outer rim around the app icon on standard-resolution Mac displays.
 - **Updates**
   - **macOS auto-update**: In-app updates on Mac now pick the package matching your chip architecture and install directly from the `.dmg` disk image.
 - **Browser**
@@ -33,6 +73,9 @@ Homebrew cask follows the newest version, including candidates.
 - **Editor**
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
   - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
+- **UI**
+  - **Inline capsules stay clear of surrounding text**: dates, links, `@mentions`, `#tags`, and highlights now reserve their horizontal padding and leading icon width in layout, so text immediately before or after a pill (such as `!!` before a date) is never covered in either reading or editing view.
+  - **Quick Capture from command palette**: Choosing Quick Capture from the command palette, menu bar, or in-window shortcut now opens the panel reliably instead of crashing.
 
 ## [1.2.3] - 2026-12-10
 

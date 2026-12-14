@@ -1,4 +1,4 @@
-//! The page abstraction shared across page crates (`flowie-outline`, `flowie-settings`),
+//! The page abstraction shared across page modules (`outline`, `settings`),
 //! overlays, and `PageHost`: routing types, scroll/zoom view state, `PageEvent`, the
 //! object-safe `PageSlot` wrapper, and shared outline/auxiliary page layout helpers.
 
@@ -6,21 +6,43 @@ use std::any::Any;
 use std::rc::Rc;
 
 use flowie_core::{BlockKind, NodeId};
-use gpui::{div, prelude::*, px, AnyElement, App, Context, Div, Entity, Pixels, Render, SharedString, Window};
+use gpui::{px, AnyElement, App, Context, Entity, Global, IntoElement, Pixels, Render, SharedString, Window};
 
+use crate::command_schema::{BindingTarget, CommandArgs, CommandId, CommandState, SettingsTabId};
 use crate::services::session::DocumentSession;
-use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandId, CommandState, OverlayRequest, PaletteRequest, SettingsTabId};
-use flowie_ui::components::Button;
 use flowie_ui::config::LineSpacing;
 use flowie_ui::i18n::t;
-use flowie_ui::ui::styled::h_flex;
 use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Theme};
 
-// Outline layout. Text sizes and line heights come from `theme.content`, which follows
-// the content font size; the gutters stay fixed so indentation reads the same at any size.
-pub const HEADER_H: f32 = 44.0;
-pub const PAD_X: f32 = 20.0;
-pub const INDENT: f32 = 24.0;
+pub use flowie_ui::components::outline::{
+    indent_guides, note_metrics, outline_marker_width, title_inset, OutlineGrid, INDENT, OUTLINE_MARKER_GAP, PAD_X,
+};
+pub use flowie_ui::components::page_chrome::{
+    header_side_pad, header_side_pad_for, in_content_column, render_auxiliary_title, AuxiliaryHeaderIntent, AuxiliaryHeaderProps,
+    ChromeNavProps, HEADER_H,
+};
+
+/// Section breaks belong to the page, not to the highlight behind the heading.
+pub fn section_gap(kind: BlockKind, content: &ContentMetrics) -> f32 {
+    match kind {
+        BlockKind::H1 => content.len(6.),
+        BlockKind::H2 => content.len(3.),
+        BlockKind::H3 => content.len(1.),
+        _ => 0.,
+    }
+}
+
+/// Font size, line height and top pad of an outline row of `kind`.
+pub fn row_metrics_with(kind: BlockKind, spacing: LineSpacing, content: &ContentMetrics) -> (f32, f32, f32) {
+    let m = match kind {
+        BlockKind::H1 => content.h1,
+        BlockKind::H2 => content.h2,
+        BlockKind::H3 => content.h3,
+        BlockKind::Code => content.code,
+        _ => content.body,
+    };
+    (m.size, spacing.scale_line_h(m.line_height), m.top_pad + spacing.extra_row_pad() + section_gap(kind, content))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollRow {
@@ -93,6 +115,30 @@ pub enum PageRoute {
     WhatsNew,
     Settings(SettingsTabId),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayRequest {
+    Calendar,
+    ExportPackage,
+    Templates(Option<NodeId>),
+    QuickCapture,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteRequest {
+    Jump,
+    Commands,
+    Link { editing_node: Option<NodeId> },
+    Mirror,
+    Move,
+    LinkToBullet,
+}
+
+/// One-shot hint from the outline to the Format menu: when `false`, the next menu opens with
+/// rich-text formatting disabled (the selection is inside a code span or block).
+pub struct FormatMenuAllowsFormatting(pub bool);
+
+impl Global for FormatMenuAllowsFormatting {}
 
 #[derive(Clone, Debug, Default)]
 pub struct PageKeyContext {
@@ -308,106 +354,74 @@ impl<P: Page> PageSlot for Entity<P> {
 
 // ------------------------------------------------------------------ shared UI helpers for pages
 
-/// Font size, line height and top pad of an outline row of `kind`.
-pub fn row_metrics_with(kind: BlockKind, spacing: LineSpacing, content: &ContentMetrics) -> (f32, f32, f32) {
-    let m = match kind {
-        BlockKind::H1 => content.h1,
-        BlockKind::H2 => content.h2,
-        BlockKind::H3 => content.h3,
-        BlockKind::Code => content.code,
-        _ => content.body,
+pub fn build_chrome_nav_props(
+    cfg: &crate::config::AppConfig,
+    show_sidebar_toggle: bool,
+    sidebar_open: bool,
+    can_back: bool,
+    can_forward: bool,
+    ui_scale: f32,
+) -> ChromeNavProps {
+    let tip = |key: &'static str, label: &'static str| -> SharedString {
+        crate::actions::keymap::shortcut_text(key, cfg).map_or_else(|| label.to_string(), |keys| format!("{label}    {keys}")).into()
     };
-    (m.size, spacing.scale_line_h(m.line_height), m.top_pad + spacing.extra_row_pad())
-}
-
-/// Font size and line height of a row's note.
-pub fn note_metrics(spacing: LineSpacing, content: &ContentMetrics) -> (f32, f32) {
-    (content.note.size, spacing.scale_line_h(content.note.line_height))
-}
-
-pub fn bullet_row_with(depth: u16, top_pad: f32, bottom_pad: f32) -> Div {
-    div().relative().flex().items_start().pl(px(PAD_X + depth as f32 * INDENT)).pr(px(PAD_X)).pt(px(top_pad)).pb(px(bottom_pad))
-}
-
-pub fn indent_guides(depth: u16, theme: Theme) -> impl Iterator<Item = Div> {
-    (0..depth).map(move |level| {
-        div().absolute().top_0().bottom_0().left(px(PAD_X + level as f32 * INDENT + 8.5)).w(px(1.)).bg(theme.colors.guide)
-    })
-}
-
-pub fn bullet_dot(theme: Theme, folded: bool, mirror: bool, completed: bool) -> Div {
-    div()
-        .size(px(17.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(folded, |dot| dot.bg(theme.colors.bullet_ring))
-        .when(mirror, |dot| dot.border_1().border_color(theme.colors.accent.opacity(0.7)))
-        .hover(|style| style.bg(theme.colors.bullet_ring))
-        .child(div().size(px(6.)).rounded_full().bg(if completed { theme.colors.faint } else { theme.colors.bullet }))
-}
-
-pub fn in_content_column(max_width_px: Option<f32>, item: AnyElement) -> AnyElement {
-    match max_width_px {
-        None => item,
-        Some(max) => div().w_full().flex().justify_center().child(div().w_full().max_w(px(max)).child(item)).into_any_element(),
+    let sidebar_label = t!("shortcut.sidebar");
+    let back_label = t!("shortcut.page-back");
+    let forward_label = t!("shortcut.page-forward");
+    ChromeNavProps {
+        show_sidebar_toggle,
+        sidebar_open,
+        sidebar_badge_dot: false,
+        sidebar_label: sidebar_label.into(),
+        sidebar_tip: tip("sidebar", sidebar_label),
+        can_back,
+        can_forward,
+        back_label: back_label.into(),
+        back_tip: tip("page-back", back_label),
+        forward_label: forward_label.into(),
+        forward_tip: tip("page-forward", forward_label),
+        tool_w: (28.0 * ui_scale).round(),
+        gap: (2.0 * ui_scale).round(),
     }
-}
-
-pub fn header_side_pad(max_width: Option<f32>, window: &Window) -> f32 {
-    header_side_pad_for(max_width, f32::from(window.viewport_size().width))
-}
-
-pub fn header_side_pad_for(max_width: Option<f32>, available_w: f32) -> f32 {
-    let outer_gap = max_width.map_or(0., |max| ((available_w - max) * 0.5).max(0.));
-    (16.0 - outer_gap).max(0.)
 }
 
 pub fn render_auxiliary_header<P: Page>(
     title: impl Into<SharedString>,
-    left_pad: f32,
-    right_pad: f32,
-    max_width: Option<f32>,
+    can_back: bool,
+    can_forward: bool,
+    config: &Entity<crate::services::config_store::ConfigStore>,
+    window: &Window,
     cx: &Context<P>,
 ) -> AnyElement {
     let theme = cx.theme();
-    let inner = h_flex()
-        .w_full()
-        .h(px(HEADER_H))
-        .pl(px(left_pad))
-        .pr(px(right_pad))
-        .gap_2()
-        .child(Button::plain("aux-back-btn", t!("common.back")).icon("arrow-left").on_click(cx.listener(|_, _, _, cx| {
-            cx.emit(PageEvent::GoBack);
-        })))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(theme.font_size.body)
-                .line_height(px(20.))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.colors.text)
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(title.into()),
-        )
-        .into_any_element();
-
-    div().w_full().flex_none().border_b_1().border_color(theme.colors.divider).child(in_content_column(max_width, inner)).into_any_element()
-}
-
-pub fn render_auxiliary_title(title: impl Into<SharedString>, theme: &Theme) -> Div {
-    let t = theme.content.title;
-    div().pt_2().pb_3().child(
-        div()
-            .font_family(theme.fonts.content)
-            .text_size(px(t.size))
-            .line_height(px(t.line_height))
-            .font_weight(gpui::FontWeight::BOLD)
-            .child(title.into()),
+    let (left_pad, right_pad) =
+        flowie_ui::components::page_chrome::auxiliary_bar_padding(f32::from(window.viewport_size().width), window, &theme);
+    let cfg = config.read(cx).config();
+    let tip = |key: &'static str, label: &'static str| -> SharedString {
+        crate::actions::keymap::shortcut_text(key, cfg).map_or_else(|| label.to_string(), |keys| format!("{label}    {keys}")).into()
+    };
+    let back_label = t!("shortcut.page-back");
+    let forward_label = t!("shortcut.page-forward");
+    flowie_ui::components::page_chrome::render_auxiliary_header(
+        AuxiliaryHeaderProps {
+            title: title.into(),
+            home_label: t!("common.home").into(),
+            can_back,
+            can_forward,
+            back_label: back_label.into(),
+            back_tip: tip("page-back", back_label),
+            forward_label: forward_label.into(),
+            forward_tip: tip("page-forward", forward_label),
+            left_pad,
+            right_pad,
+            max_width: None,
+        },
+        cx,
+        cx.listener(|_, intent: &AuxiliaryHeaderIntent, _, cx| match intent {
+            AuxiliaryHeaderIntent::GoBack => cx.emit(PageEvent::GoBack),
+            AuxiliaryHeaderIntent::GoForward => cx.emit(PageEvent::GoForward),
+            AuxiliaryHeaderIntent::GoHome => cx.emit(PageEvent::Navigate(PageRoute::Node(flowie_core::ROOT))),
+        }),
     )
 }
 

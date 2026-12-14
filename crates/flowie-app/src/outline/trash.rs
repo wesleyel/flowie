@@ -2,18 +2,17 @@
 //! supporting restore (jumping to the restored bullet) and permanent purge.
 
 use flowie_core::{markup, NodeId, Tree, ROOT};
-use gpui::{div, prelude::*, px, AnyElement, App, Context, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
+use gpui::{prelude::*, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
+use unicode_segmentation::UnicodeSegmentation;
 
+use crate::command_schema::{CommandArgs, CommandId, CommandState};
 use crate::page::{
-    header_side_pad, in_content_column, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext,
-    PageRoute, PageViewState,
+    render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute, PageViewState,
 };
+use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::session::{ago, DocumentSession, SessionEvent};
-use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState};
-use flowie_ui::components::{Button, ScrollArea};
-use flowie_ui::config::{ConfigEvent, ConfigStore};
+use flowie_ui::components::trash::{TrashCopy, TrashIntent, TrashList, TrashRowView};
 use flowie_ui::i18n::t;
-use flowie_ui::ui::styled::{h_flex, v_flex};
 use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
@@ -33,21 +32,32 @@ pub struct TrashPage {
     _subscriptions: Vec<gpui::Subscription>,
 }
 
-use gpui::Entity;
-
 fn trash_label(tree: &Tree, id: NodeId) -> String {
     let node = tree.node(id);
     let shown = (node.mirror != ROOT).then(|| tree.record(node.mirror)).flatten().unwrap_or(node);
-    let plain = markup::plain_text(&shown.text);
-    // Keep up to 240 single-line chars so GPUI's `.truncate_line()` supplies the responsive `…`
-    // ellipsis at the column edge rather than hard-clipping mid-word at 80 characters.
+    trash_summary(&markup::plain_text(&shown.text))
+}
+
+/// Prefer whole words, but never replace an unspaced title with just an
+/// ellipsis. The same label identifies the item in the confirmation prompt.
+fn trash_summary(plain: &str) -> String {
+    const LIMIT: usize = 240;
     let mut normalized = String::new();
     let mut chars = 0usize;
     let mut truncated = false;
     for word in plain.split_whitespace() {
-        let wlen = word.chars().count();
+        let wlen = word.chars().take(LIMIT + 1).count();
         let sep = usize::from(!normalized.is_empty());
-        if chars + sep + wlen > 240 {
+        if chars + sep + wlen > LIMIT {
+            if normalized.is_empty() {
+                for cluster in word.graphemes(true) {
+                    chars += cluster.chars().count();
+                    if chars > LIMIT {
+                        break;
+                    }
+                    normalized.push_str(cluster);
+                }
+            }
             truncated = true;
             break;
         }
@@ -164,10 +174,8 @@ impl Page for TrashPage {
         PageKeyContext::new(["Trash"]).with_var("Page", "Trash")
     }
 
-    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let max_width = self.config.read(cx).config().content_width.max_px();
-        let side_pad = header_side_pad(max_width, window);
-        render_auxiliary_header(t!("trash.title"), side_pad, side_pad, max_width, cx)
+    fn render_header(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        render_auxiliary_header(t!("trash.title"), can_back, can_forward, &self.config, window, cx)
     }
 
     fn capture_view_state(&self, _cx: &App) -> PageViewState {
@@ -225,80 +233,60 @@ impl Page for TrashPage {
 
 impl Render for TrashPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let spacing = self.config.read(cx).config().line_spacing;
-        let max_width = self.config.read(cx).config().content_width.max_px();
-        let side_pad = header_side_pad(max_width, window);
-        let row_line_h = spacing.line_h();
-        let meta_line_h = spacing.scale_line_h(18.);
-        let row_pad_y = 6. + spacing.extra_row_pad();
-
-        let rows = self.entries.iter().enumerate().map(|(ix, e)| {
-            let root = e.root;
-            div().border_b_1().border_color(theme.colors.divider).py(px(2.)).child(
-                h_flex()
-                    .gap_3()
-                    .px_2()
-                    .py(px(row_pad_y))
-                    .rounded(theme.radius.md)
-                    .hover(|s| s.bg(theme.colors.hover))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .line_height(px(row_line_h))
-                            .child(if e.label.trim().is_empty() { t!("common.untitled").to_string() } else { e.label.clone() }),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.font_size.caption)
-                            .line_height(px(meta_line_h))
-                            .text_color(theme.colors.muted)
-                            .whitespace_nowrap()
-                            .child(t!("trash.entry", count = e.count, ago = ago(e.deleted_at))),
-                    )
-                    .child(
-                        Button::secondary(("restore", ix), t!("trash.restore"))
-                            .icon("rotate-ccw")
-                            .on_click(cx.listener(move |this, _, _, cx| this.restore(root, cx))),
-                    )
-                    .child(
-                        Button::destructive(("purge", ix), t!("trash.delete_forever"))
-                            .icon("trash-2")
-                            .on_click(cx.listener(move |this, _, window, cx| this.confirm_purge(root, window, cx))),
-                    ),
-            )
-        });
-
-        let column = v_flex()
-            .w_full()
-            .px(px(side_pad))
-            .pt_4()
-            .pb_8()
-            .child(
-                div()
-                    .text_size(theme.font_size.caption)
-                    .line_height(px(meta_line_h))
-                    .text_color(theme.colors.muted)
-                    .pb_2()
-                    .child(t!("trash.retention")),
-            )
-            .when(self.entries.is_empty(), |d| {
-                d.child(div().py_4().line_height(px(row_line_h)).text_color(theme.colors.muted).child(t!("trash.empty")))
+        let cfg = self.config.read(cx).config();
+        let spacing = cfg.line_spacing;
+        let max_width = cfg.content_width.max_px_for_theme(&cx.theme());
+        let rows: Vec<TrashRowView> = self
+            .entries
+            .iter()
+            .map(|e| TrashRowView {
+                title: if e.label.trim().is_empty() { t!("common.untitled").into() } else { e.label.clone().into() },
+                meta: t!("trash.entry", count = e.count, ago = ago(e.deleted_at)).into(),
             })
-            .children(rows);
+            .collect();
 
-        let page = div()
-            .id("trash")
-            .track_focus(&self.focus)
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .child(in_content_column(max_width, column.into_any_element()));
+        TrashList {
+            rows: &rows,
+            copy: TrashCopy {
+                retention: t!("trash.retention").into(),
+                empty: t!("trash.empty").into(),
+                restore: t!("trash.restore").into(),
+                delete_forever: t!("trash.delete_forever").into(),
+            },
+            spacing,
+            max_width,
+        }
+        .paint(
+            window,
+            &self.scroll,
+            &self.focus,
+            cx,
+            cx.listener(|this, intent: &TrashIntent, window, cx| match *intent {
+                TrashIntent::Restore(ix) => {
+                    if let Some(root) = this.entries.get(ix).map(|e| e.root) {
+                        this.restore(root, cx);
+                    }
+                }
+                TrashIntent::DeleteForever(ix) => {
+                    if let Some(root) = this.entries.get(ix).map(|e| e.root) {
+                        this.confirm_purge(root, window, cx);
+                    }
+                }
+            }),
+        )
+    }
+}
 
-        ScrollArea::new("trash-bar", &self.scroll, page).size_full()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trash_summary_keeps_unspaced_titles_identifiable_without_cutting_clusters() {
+        let prefix = "题".repeat(239);
+        assert_eq!(trash_summary(&format!("{prefix}e\u{301}结尾")), format!("{prefix}…"));
+        assert_eq!(trash_summary(&"文".repeat(241)), format!("{}…", "文".repeat(240)));
+        assert_eq!(trash_summary("  Quick  start\n Notes "), "Quick start Notes");
+        assert_eq!(trash_summary("  "), "");
     }
 }

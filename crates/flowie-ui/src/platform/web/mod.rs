@@ -1,16 +1,12 @@
 //! Browser (`gpui_web`) platform implementation.
 
-pub mod images;
-pub mod opfs;
+pub mod gpui_compat;
 
-use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui::{AnyElement, App, ClipboardItem, Div, Menu, Stateful, Task, Window};
-use http_client::http::Request;
-use http_client::{AsyncBody, HttpClient};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -19,27 +15,6 @@ use crate::platform::{
     web_os_from_ua, OpenSpec, Os, PickedFile, PlatformCapabilities, PlatformError, PlatformHost, SaveSpec, SaveTarget, UpdateKind,
     WindowFrameStyle, MONO_FONT,
 };
-
-thread_local! {
-    static COPIED_ITEMS: RefCell<Option<(String, Vec<flowie_core::Item>)>> = const { RefCell::new(None) };
-    static GITHUB_STARS: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-const GITHUB_API_URL: &str = "https://api.github.com/repos/wesleyel/flowie";
-const STARS_STORAGE_KEY: &str = "flowie.stars";
-const STARS_FRESH_MS: f64 = 6.0 * 60.0 * 60.0 * 1000.0;
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct KeptStars {
-    stars: u64,
-    at: f64,
-}
-
-fn read_kept_stars() -> Option<KeptStars> {
-    let storage = web_sys::window()?.local_storage().ok().flatten()?;
-    let raw = storage.get_item(STARS_STORAGE_KEY).ok().flatten()?;
-    serde_json::from_str::<KeptStars>(&raw).ok()
-}
 
 pub fn web_os() -> Os {
     static WEB_OS: std::sync::OnceLock<Os> = std::sync::OnceLock::new();
@@ -99,7 +74,7 @@ impl WebPlatformHost {
             update_kind: if is_official_host() { UpdateKind::Web } else { UpdateKind::None },
             mono_font: MONO_FONT,
             os_display_name: "Browser",
-            file_manager_name: t!("settings.about.file_manager_other"),
+            file_manager_name: t!("settings.general.file_manager_other"),
             show_web_header_links: true,
         };
         Self { caps }
@@ -160,25 +135,6 @@ impl PlatformHost for WebPlatformHost {
 
     fn sync_native_menus(&self, menus: Vec<Menu>, cx: &mut App) {
         cx.set_menus(menus);
-    }
-
-    fn github_stars_text(&self) -> Option<String> {
-        let count = GITHUB_STARS.with(|cell| {
-            if cell.get().is_none() {
-                if let Some(kept) = read_kept_stars() {
-                    cell.set(Some(kept.stars));
-                }
-            }
-            cell.get()
-        })?;
-        if count >= 10_000 {
-            Some(format!("{}k", (count as f64 / 1000.0).round() as u64))
-        } else if count >= 1000 {
-            let s = format!("{:.1}", count as f64 / 1000.0);
-            Some(format!("{}k", s.strip_suffix(".0").unwrap_or(&s)))
-        } else {
-            Some(count.to_string())
-        }
     }
 
     fn pick_files(&self, spec: OpenSpec, cx: &mut App) -> Task<Result<Option<Vec<PickedFile>>, PlatformError>> {
@@ -262,23 +218,9 @@ impl PlatformHost for WebPlatformHost {
         cx.write_to_clipboard(item);
     }
 
-    fn remember_copied_items(&self, text: String, items: Vec<flowie_core::Item>) {
-        COPIED_ITEMS.with(|cell| {
-            *cell.borrow_mut() = Some((text, items));
-        });
-    }
-
-    fn cached_copied_items(&self, text: &str) -> Option<Vec<flowie_core::Item>> {
-        COPIED_ITEMS.with(|cell| cell.borrow().as_ref().filter(|(saved, _)| saved == text).map(|(_, items)| items.clone()))
-    }
-
-    fn config_path(&self, _db: Option<&Path>) -> PathBuf {
-        PathBuf::from("localStorage")
-    }
-
     fn db_label(&self, db: Option<&Path>, fallback_in_memory: &str) -> String {
         match db {
-            Some(_) => "OPFS (flowie.sqlite)".to_string(),
+            Some(path) => format!("OPFS ({})", path.display()),
             None => fallback_in_memory.to_string(),
         }
     }
@@ -316,41 +258,4 @@ pub fn download_bytes(filename: &str, bytes: &[u8], mime: &str) -> Result<(), St
     let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.as_ref().unchecked_ref(), 1000);
     revoke.forget();
     Ok(())
-}
-
-pub fn start_stars_fetch(http: Arc<dyn HttpClient>, on_done: impl FnOnce() + 'static) {
-    let now = js_sys::Date::now();
-    if let Some(kept) = read_kept_stars() {
-        GITHUB_STARS.with(|cell| cell.set(Some(kept.stars)));
-        if kept.at > now - STARS_FRESH_MS {
-            return;
-        }
-    }
-    wasm_bindgen_futures::spawn_local(async move {
-        use futures::AsyncReadExt as _;
-        let Ok(req) = Request::get(GITHUB_API_URL).header("Accept", "application/vnd.github+json").body(AsyncBody::empty()) else {
-            return;
-        };
-        let Ok(resp) = http.send(req).await else { return };
-        if !(200..300).contains(&resp.status().as_u16()) {
-            return;
-        }
-        let mut bytes = Vec::new();
-        if resp.into_body().read_to_end(&mut bytes).await.is_err() {
-            return;
-        }
-        #[derive(serde::Deserialize)]
-        struct Repo {
-            stargazers_count: Option<u64>,
-        }
-        let Ok(repo) = serde_json::from_slice::<Repo>(&bytes) else { return };
-        let Some(stars) = repo.stargazers_count else { return };
-        GITHUB_STARS.with(|cell| cell.set(Some(stars)));
-        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            if let Ok(json) = serde_json::to_string(&KeptStars { stars, at: js_sys::Date::now() }) {
-                let _ = storage.set_item(STARS_STORAGE_KEY, &json);
-            }
-        }
-        on_done();
-    });
 }

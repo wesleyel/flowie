@@ -36,6 +36,7 @@ jobs:
   prepare:
     name: Resolve package version
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.version.outputs.version }}
       marketing: ${{ steps.version.outputs.marketing }}
@@ -47,7 +48,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-xtask
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
@@ -90,6 +91,7 @@ jobs:
             arch: x64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
       FLOWIE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -105,7 +107,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: desktop-release-macos-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
@@ -126,6 +129,7 @@ jobs:
     needs: prepare
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-latest
+    timeout-minutes: 40
     env:
       FLOWIE_VERSION: ${{ needs.prepare.outputs.version }}
       RUSTFLAGS: -C target-feature=+crt-static
@@ -135,7 +139,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
       - run: rustup target add x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: desktop-release-windows-x64
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
@@ -157,7 +161,11 @@ jobs:
     name: Package (Linux x86_64)
     needs: prepare
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'linux'
+    # Stay on Ubuntu 22.04 (glibc 2.35) so the Linux tarball and AppImage run on older distros.
+    # When GitHub retires the ubuntu-22.04 runner image, migrate to `runs-on: ubuntu-latest`
+    # with `container: ubuntu:22.04` (and drop `sudo` in scripts/release/linux-deps.sh).
     runs-on: ubuntu-22.04
+    timeout-minutes: 40
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -167,7 +175,7 @@ jobs:
       - name: Install Linux packaging dependencies
         run: bash scripts/release/linux-deps.sh package
       - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: desktop-release-linux-x86_64
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
@@ -193,8 +201,11 @@ jobs:
     needs: [prepare, package-macos, package-windows, package-linux]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     concurrency:
       group: flowie-publish
       cancel-in-progress: false
@@ -206,7 +217,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-xtask
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
@@ -217,6 +228,12 @@ jobs:
           merge-multiple: true
       - name: Verify the complete asset set and generate checksums
         run: cargo xtask checksum --version "$VERSION" dist
+      - name: Attest build provenance for release artifacts
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/Flowie-*
+            dist/SHA256SUMS.txt
       - name: Publish from a draft after all uploads succeed
         run: |
           cargo xtask check-notes "$VERSION" --github > "$RUNNER_TEMP/notes.md"
@@ -260,6 +277,7 @@ jobs:
     name: Update Homebrew for the newest release
     needs: [prepare, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # The tap token lives in this environment, which only release tags can use.
     environment: homebrew
     concurrency:
@@ -282,12 +300,10 @@ jobs:
           if [[ "$latest" != "$GITHUB_REF_NAME" ]]; then exit 0; fi
           gh release download "$GITHUB_REF_NAME" --pattern "SHA256SUMS.txt" --dir "$RUNNER_TEMP"
           echo "checksum=$RUNNER_TEMP/SHA256SUMS.txt" >> "$GITHUB_OUTPUT"
-      - name: Update the cask
+      - name: Install Rust toolchain
         if: steps.newest.outputs.checksum != ''
-        run: |
-          rustup toolchain install --profile minimal
-        continue-on-error: false
-      - uses: Swatinem/rust-cache@v2
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.newest.outputs.checksum != ''
         with:
           key: release-xtask

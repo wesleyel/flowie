@@ -13,9 +13,32 @@ use flowie_editor::clipboard::{inside_math_span, is_structured_outline_text, ite
 
 use super::{BlockSel, Edit, NodePage, Target};
 
-fn items_to_clipboard(items: Vec<Item>, host: &dyn platform::PlatformHost) -> ClipboardItem {
+/// Fallback cache of the last copied [`Item`] subtree keyed by its markdown text.
+///
+/// Used when the system clipboard (such as in the browser) strips GPUI's JSON metadata
+/// on write, so pasting back inside Flowie still recovers structured items.
+#[derive(Default)]
+pub struct ClipboardItemCache {
+    last: Option<(String, Vec<Item>)>,
+}
+
+impl gpui::Global for ClipboardItemCache {}
+
+impl ClipboardItemCache {
+    pub fn remember(&mut self, text: String, items: Vec<Item>) {
+        self.last = Some((text, items));
+    }
+
+    pub fn get(&self, text: &str) -> Option<Vec<Item>> {
+        self.last.as_ref().filter(|(saved, _)| saved == text).map(|(_, items)| items.clone())
+    }
+}
+
+fn items_to_clipboard(items: Vec<Item>, cx: &mut App) -> ClipboardItem {
     let text = io::to_markdown(&items);
-    host.remember_copied_items(text.clone(), items.clone());
+    let mut cache = ClipboardItemCache::default();
+    cache.remember(text.clone(), items.clone());
+    cx.set_global(cache);
     ClipboardItem::new_string_with_json_metadata(text, items)
 }
 
@@ -34,10 +57,9 @@ impl NodePage {
     }
 
     pub fn copy_items(&self, ids: &[NodeId], cx: &mut Context<Self>) {
-        let host = platform::host(cx);
         let items = self.selected_items(ids, cx);
-        let clip = items_to_clipboard(items, host.as_ref());
-        host.write_clipboard(clip, cx);
+        let clip = items_to_clipboard(items, cx);
+        platform::host(cx).write_clipboard(clip, cx);
         if !ids.is_empty() {
             cx.emit(PageEvent::Toast(t!("toast.copied", count = ids.len())));
         }
@@ -92,10 +114,9 @@ impl NodePage {
             if roots.is_empty() {
                 return;
             }
-            let host = platform::host(cx);
             let items = self.session.read(cx).ws.tree.to_items(&roots);
-            let clip = items_to_clipboard(items, host.as_ref());
-            host.write_clipboard(clip, cx);
+            let clip = items_to_clipboard(items, cx);
+            platform::host(cx).write_clipboard(clip, cx);
             self.delete_node(cx);
             cx.emit(PageEvent::Toast(t!("toast.cut_kept_in_trash").to_string()));
         } else if let Some(e) = &self.edit {
@@ -129,7 +150,7 @@ impl NodePage {
                 gpui::ClipboardEntry::String(s) => s.metadata_json::<Vec<Item>>(),
                 _ => None,
             })
-            .or_else(|| platform::host(cx).cached_copied_items(&text));
+            .or_else(|| cx.try_global::<ClipboardItemCache>().and_then(|cache| cache.get(&text)));
 
         let edit = self.edit.as_ref().map(|e| (e.target, e.sel.clone()));
         if let (None, Some((target, sel))) = (&copied, &edit) {
@@ -246,5 +267,25 @@ mod tests {
         assert!(!tree.contains(image));
         assert!(!tree.contains(child));
         assert!(tree.trashed().contains(&image));
+    }
+
+    #[test]
+    fn clipboard_item_cache_matches_exact_text_and_replaces_previous_entry() {
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "first");
+        let b = tree.create_at(ROOT, 1, "second");
+        let first_items = tree.to_items(&[a]);
+        let second_items = tree.to_items(&[b]);
+
+        let mut cache = super::ClipboardItemCache::default();
+        assert!(cache.get("- first\n").is_none());
+
+        cache.remember("- first\n".into(), first_items.clone());
+        assert_eq!(cache.get("- first\n").as_ref().map(|v| v.len()), Some(1));
+        assert!(cache.get("- other\n").is_none());
+
+        cache.remember("- second\n".into(), second_items);
+        assert!(cache.get("- first\n").is_none());
+        assert_eq!(cache.get("- second\n").map(|v| v[0].text.clone()), Some("second".into()));
     }
 }

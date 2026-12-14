@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::actions::actions::BLOCK_KIND_ACTIONS;
 use crate::actions::icons;
-use flowie_ui::command_schema::BindingTarget;
+use crate::command_schema::BindingTarget;
 
 pub const COLORS: &[(&str, &str)] = &[
     ("red", "menu.format.color_red"),

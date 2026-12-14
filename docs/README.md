@@ -12,5 +12,6 @@ The files in `docs/dev/` document internal architecture, storage invariants, and
 | [Performance & Benchmarks](dev/performance.md) | Core (`bench-core`), desktop GPUI (`bench-app`), 100 MiB Wikipedia (`bench-wiki`), and sync (`bench-sync`) suites, plus pre-release `benchmarks.json` snapshots |
 | [Releases & Packaging](dev/releases.md) | Desktop releases (`release.yml`), Docker GHCR publishing (`docker.yml`), crates.io libraries (`crates.yml`), `web-preview` & `flowie.org` sync, and App Store packaging |
 | [iCloud Sync Internals](dev/icloud.md) | CloudKit container, record types, image files, and deploying schema changes |
+| [MCP Server Design Notes](dev/mcp.md) | Local MCP transport, `read_image` encoding/limits, and default/custom instructions |
 | [Versioning & Compatibility](dev/versioning.md) | SemVer rules, SQLite format migrations and backups, share packages, sync wire protocol, and MCP compatibility |
 | [Todo Wiki](dev/wiki.md) | The maintainer's todo list: local `wiki/` clone (`scripts/setup-wiki.sh`) and the `to` task CLI |

@@ -32,18 +32,21 @@ use gpui::{
 };
 
 use crate::actions::parse_block_kind;
+use crate::command_schema::{CommandArgs, CommandId, CommandState};
 use crate::page::{in_content_column, Page, PageEvent, PageKeyContext, PageRoute, PageScroll, PageViewState, SavedEdit};
+use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::session::{DocumentSession, SessionEvent};
-use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState};
+use flowie_ui::command_schema::DispatchTarget;
 use flowie_ui::components::{TextField, TextFieldEvent};
-use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::t;
-use flowie_ui::ui::anim::{Anims, Tween};
+use flowie_ui::platform::prefers_reduced_motion;
+use flowie_ui::ui::anim::{apply_enter_motion, KeyedAnims, MotionAxis, MotionFrame, Tween, PRESET};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use flowie_editor::page_model::PageModel;
 use flowie_editor::reconcile::{self, EditSpan};
 pub use flowie_editor::{BlockSel, Target};
+pub type Anims = KeyedAnims<NodeId>;
 use heights::Heights;
 use inline::Inline;
 use navigation::WheelScroll;
@@ -89,6 +92,18 @@ pub(crate) fn is_mutating_outline_command(id: &str) -> bool {
     )
 }
 
+/// The outline keeps its selection while a nested field owns input. GPUI
+/// resolves actions before key-down; let the field handle its own edits first,
+/// then stop leftover writes (e.g. Shift+Enter) before they reach the page.
+fn guard_outline_field_action(focus: FocusHandle) -> impl Fn(&DispatchTarget, &mut Window, &mut App) {
+    move |action, window, cx| {
+        let writes = action.target.command_id().is_some_and(|id| is_mutating_outline_command(id.as_str()));
+        if !writes || !focus.is_focused(window) {
+            cx.propagate();
+        }
+    }
+}
+
 pub struct Edit {
     pub target: Target,
     pub sel: Range<usize>,
@@ -118,6 +133,10 @@ impl Edit {
         }
     }
 
+    fn bookmark(&self) -> SavedEdit {
+        SavedEdit { target: self.target, selection: self.sel.clone(), reversed: self.reversed }
+    }
+
     pub fn caret(&self) -> usize {
         if self.reversed {
             self.sel.start
@@ -142,12 +161,16 @@ pub struct NodePage {
     restored_top: Option<gpui::ListOffset>,
     title_settle_suppressed: std::rc::Rc<std::cell::Cell<bool>>,
     pub search_field: Entity<TextField>,
+    /// Only populated when the search itself hid the editor. Never retain a live
+    /// input handler, composing range or layout while the row is off screen.
+    filtered_selection: Option<SavedEdit>,
     search_task: Option<gpui::Task<()>>,
     /// Refines a large page's height estimates between frames (`refine_when_idle`).
     refine_task: Option<gpui::Task<()>>,
     /// Numbers of the numbered-list rows drawn at this revision.
     numbering: flowie_doc::numbering::Numbering,
     last_completed_search: Option<navigation::CompletedSearch>,
+    search_count: navigation::SearchCountCache,
     submit_search_when_ready: bool,
     /// A breadcrumb asked to keep the search when the page zooms to this node.
     keep_search_for: Option<NodeId>,
@@ -164,6 +187,7 @@ pub struct NodePage {
     pub mouse_block: bool,
     pub anims: Anims,
     pub zoom_tween: Option<Tween>,
+    pub zoom_direction: i8,
     pub title_scroll: f32,
     pub title_collapsed: f32,
     pub title_settle: Option<gpui::Task<()>>,
@@ -179,7 +203,7 @@ pub struct NodePage {
     pub expanded_backlinks: HashSet<NodeId>,
     /// How many backlinks, and how many mirrors, the footer lists; "Show more" adds
     /// [`footer::FOOTER_PAGE`].
-    pub(crate) footer_shown: usize,
+    pub(crate) footer_shown: footer::FooterPages,
     /// The bullet the caret went into while it showed in the search results: it stays in them
     /// while edited, though edits make it stop matching. A bullet the caret was already in when
     /// the query changed gets no such pass.
@@ -203,8 +227,15 @@ pub struct NodePage {
     pub compact_capture: bool,
     pub reference_session: Option<Entity<DocumentSession>>,
     pub root_title: Option<gpui::SharedString>,
+    updater: Option<Entity<crate::services::updater::UpdateService>>,
+    _updater_sub: Option<gpui::Subscription>,
     /// Live sidebar width override during drag resize (in scaled pixels).
     pub sidebar_inset_override: Option<f32>,
+    /// Locked target reading-pane width while the desktop sidebar animates push/pull,
+    /// preventing per-frame height-map invalidation and text reflow flicker.
+    pub sidebar_motion_width: Option<f32>,
+    /// Current animated visible desktop sidebar width (used by top chrome clearance).
+    pub sidebar_visual_width: Option<f32>,
     /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
     history_seen: u64,
     /// `targets()` for one state of the tree, rows and selection (`selection::TargetsKey`).
@@ -248,17 +279,8 @@ impl NodePage {
                 this.set_query(next.clone(), cx);
             }
             TextFieldEvent::Submitted(_) => this.submit_search(cx),
-            TextFieldEvent::Escape => {
-                this.set_query(String::new(), cx);
-                if !this.reading_mode {
-                    if let Some(first) = this.model.rows.first().map(|r| r.id) {
-                        this.set_edit_only(Some(Edit::new(Target::Text(first), 0)), cx);
-                    }
-                }
-                cx.emit(PageEvent::StateInvalidated);
-                cx.notify();
-            }
-            TextFieldEvent::Blurred => {}
+            TextFieldEvent::Escape => this.dismiss_search(cx),
+            TextFieldEvent::Blurred => this.filtered_selection = None,
         });
 
         let sub_session = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| match event {
@@ -299,6 +321,7 @@ impl NodePage {
                 cx.notify();
             }
             SessionEvent::WorkspaceReset => {
+                this.heights.sync_template_slots(&this.session.read(cx).templates);
                 this.model.ghosts.clear();
                 this.anims.clear();
                 this.drop = None;
@@ -313,7 +336,7 @@ impl NodePage {
                 this.popover.close();
                 this.capsule_panel = None;
                 this.expanded_backlinks.clear();
-                this.footer_shown = footer::FOOTER_PAGE;
+                this.footer_shown = footer::FooterPages::default();
                 this.expanded_backlink_texts.clear();
                 this.inline_query_pages.clear();
                 this.model.block = None;
@@ -330,6 +353,7 @@ impl NodePage {
                 cx.notify();
             }
             SessionEvent::TemplatesChanged => {
+                this.heights.sync_template_slots(&this.session.read(cx).templates);
                 if !this.model.query.is_empty() && this.parse_query(&this.model.query, cx).needs_templates() {
                     this.filter_rows(cx);
                 }
@@ -375,10 +399,12 @@ impl NodePage {
             restored_top: None,
             title_settle_suppressed: std::rc::Rc::new(std::cell::Cell::new(false)),
             search_field,
+            filtered_selection: None,
             search_task: None,
             refine_task: None,
             numbering: Default::default(),
             last_completed_search: None,
+            search_count: navigation::SearchCountCache::default(),
             submit_search_when_ready: false,
             keep_search_for: None,
             search_open: false,
@@ -391,6 +417,7 @@ impl NodePage {
             mouse_block: false,
             anims: Anims::default(),
             zoom_tween: None,
+            zoom_direction: 1,
             title_scroll: 0.,
             title_collapsed: 0.,
             title_settle: None,
@@ -404,7 +431,7 @@ impl NodePage {
             popover_scroll: ScrollHandle::new(),
             capsule_panel: None,
             expanded_backlinks: HashSet::new(),
-            footer_shown: footer::FOOTER_PAGE,
+            footer_shown: footer::FooterPages::default(),
             search_keep: None,
             footer_refs: None,
             expanded_backlink_texts: HashSet::new(),
@@ -420,7 +447,11 @@ impl NodePage {
             compact_capture: false,
             reference_session: None,
             root_title: None,
+            updater: None,
+            _updater_sub: None,
             sidebar_inset_override: None,
+            sidebar_motion_width: None,
+            sidebar_visual_width: None,
             history_seen: 0,
             targets_cache: Default::default(),
             block_range_cache: Default::default(),
@@ -437,6 +468,26 @@ impl NodePage {
         self.ephemeral = true;
         self.root_title = Some(root_title.into());
         self
+    }
+
+    pub fn set_updater(&mut self, updater: Entity<crate::services::updater::UpdateService>, cx: &mut Context<Self>) {
+        let sub = cx.subscribe(&updater, |_, _, ev: &crate::services::updater::UpdateEvent, cx| {
+            if matches!(ev, crate::services::updater::UpdateEvent::StateChanged) {
+                cx.notify();
+            }
+        });
+        self._updater_sub = Some(sub);
+        self.updater = Some(updater);
+    }
+
+    /// Whether the top-bar sidebar toggle should surface the subtle accent update dot:
+    /// only on non-web hosts when an unskipped update is active and the desktop sidebar is hidden
+    /// (collapsed or in narrow-window drawer mode).
+    pub fn show_sidebar_update_dot(&self, desktop_sidebar_visible: bool, cx: &App) -> bool {
+        !self.ephemeral
+            && !desktop_sidebar_visible
+            && flowie_ui::platform::host(cx).capabilities().supports_desktop_update_badge()
+            && self.updater.as_ref().is_some_and(|u| u.read(cx).indicator_release(cx).is_some())
     }
 
     /// Configure this `NodePage` as a compact embedded Quick Capture editor backed by its scratch
@@ -510,7 +561,30 @@ impl NodePage {
         cx.notify();
     }
 
+    /// Search and page history can both outlive the text or the exact mirror
+    /// occurrence. Validate against the current (not filtered-out) rows.
+    fn edit_from_bookmark(&self, saved: &SavedEdit, cx: &App) -> Option<Edit> {
+        let tree = &self.session.read(cx).ws.tree;
+        let id = saved.target.node();
+        if !tree.contains(id) || (id != self.model.zoom && self.model.resolve_row_index_in(id, tree).is_none()) {
+            return None;
+        }
+        let content = tree.content(id);
+        let text = match saved.target {
+            Target::Text(_) => &content.text,
+            Target::Note(_) => &content.note,
+        };
+        let clamp = |offset: usize| text.floor_char_boundary(offset.min(text.len()));
+        let mut editor = Edit::new(saved.target, 0);
+        editor.sel = clamp(saved.selection.start)..clamp(saved.selection.end);
+        editor.reversed = saved.reversed;
+        Some(editor)
+    }
+
     pub fn set_edit_only(&mut self, edit: Option<Edit>, cx: &mut App) {
+        // Any explicit selection, zoom, workspace reset or switch to reading
+        // mode supersedes the editor suspended by a previous filter.
+        self.filtered_selection = None;
         let edit = if self.reading_mode { None } else { edit };
         let prev = self.edit.as_ref().map(|e| e.target);
         let next = edit.as_ref().map(|e| e.target);
@@ -574,6 +648,7 @@ impl NodePage {
         let block = if self.reading_mode { None } else { block };
         self.model.block = block;
         if self.model.block.is_some() {
+            self.filtered_selection = None;
             self.edit = None;
             self.clear_pending_rename();
             self.close_inline();
@@ -590,6 +665,9 @@ impl NodePage {
         });
         for n in removed {
             self.model.ghosts.insert(n.id, n);
+        }
+        if let Some(changes) = local_changes.as_deref() {
+            self.heights.invalidate_backlinks(&self.session.read(cx).ws.tree, changes);
         }
         let after = self.caret();
         let follow = after != before || (keep_caret && before.is_some_and(|c| self.row_on_screen(c.node)));
@@ -667,6 +745,15 @@ impl NodePage {
     pub fn commit_typing(&mut self, src: NodeId, before: Option<Caret>, cx: &mut Context<Self>) {
         let after = self.caret();
         let origin = cx.entity_id();
+        // The commit consumes the journal. Use the source edit itself, not
+        // other rows whose default labels followed this rename.
+        {
+            use flowie_core::tree::Field;
+            let tree = &self.session.read(cx).ws.tree;
+            if let Some(edit) = tree.journal().iter().find(|c| c.id == src && matches!(c.field(), Some(Field::Text | Field::Note))) {
+                self.heights.invalidate_backlinks(tree, std::slice::from_ref(edit));
+            }
+        }
         self.session.update(cx, |s, cx| s.commit_typing(origin, src, before, after, cx));
         self.heights.invalidate_row(src);
         let (rev, content_rev) = {
@@ -717,6 +804,9 @@ impl NodePage {
             let local_tree = &session.read(cx).ws.tree;
             let ref_tree = &ref_sess.read(cx).ws.tree;
             self.popover.close_if_gone_split(&|id| local_tree.contains(id), &|id| ref_tree.contains(id) || local_tree.contains(id));
+        }
+        if out.zoom_gone || self.filtered_selection.as_ref().is_some_and(|s| !session.read(cx).ws.tree.contains(s.target.node())) {
+            self.filtered_selection = None;
         }
         if out.edit_dropped {
             self.set_edit_only(None, cx);
@@ -855,6 +945,9 @@ impl NodePage {
     ) {
         let old_zoom = self.model.zoom;
         let zoom_gone = self.reconcile_with_tree(cx);
+        if let Some(changes) = applied_changes {
+            self.heights.invalidate_backlinks(&self.session.read(cx).ws.tree, changes);
+        }
         self.model.block = None;
         self.close_inline();
         self.clear_pending_rename();
@@ -1026,7 +1119,9 @@ impl NodePage {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reading_mode {
+        // A nested field can own the keystroke while the outline keeps its
+        // selection. Let the active text input handle it, especially Space.
+        if self.reading_mode || !self.focus.is_focused(window) {
             return;
         }
         if self.edit.is_some() {
@@ -1092,15 +1187,15 @@ impl Page for NodePage {
         PageKeyContext::new(names).with_var("Page", "Node")
     }
 
-    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.render_outline_top_bar(window, cx)
+    fn render_header(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_outline_top_bar_with_history(Some((can_back, can_forward)), window, cx)
     }
 
     fn capture_view_state(&self, cx: &App) -> PageViewState {
         PageViewState {
             scroll_y: self.scroll_px(cx),
             anchor: Some(self.scroll_anchor()),
-            edit: self.edit.as_ref().map(|e| SavedEdit { target: e.target, selection: e.sel.clone(), reversed: e.reversed }),
+            edit: self.edit.as_ref().map(Edit::bookmark),
             zoom_origin: self.zoom_origin.clone(),
             ..Default::default()
         }
@@ -1113,23 +1208,7 @@ impl Page for NodePage {
         } else {
             self.heights.scroll_to_px(&self.list, state.scroll_y);
         }
-        let tree = &self.session.read(cx).ws.tree;
-        let edit = state.edit.as_ref().and_then(|saved| {
-            let id = saved.target.node();
-            if !tree.contains(id) || (id != self.model.zoom && self.model.row_index(id).is_none()) {
-                return None;
-            }
-            let src = tree.node(tree.source(id));
-            let text = match saved.target {
-                Target::Note(_) => &src.note,
-                Target::Text(_) => &src.text,
-            };
-            let clamp = |offset: usize| text.floor_char_boundary(offset.min(text.len()));
-            let mut edit = Edit::new(saved.target, 0);
-            edit.sel = clamp(saved.selection.start)..clamp(saved.selection.end);
-            edit.reversed = saved.reversed;
-            Some(edit)
-        });
+        let edit = state.edit.as_ref().and_then(|saved| self.edit_from_bookmark(saved, cx));
         self.set_edit_only(edit, cx);
         self.focus_in(window, cx);
     }
@@ -1139,6 +1218,7 @@ impl Page for NodePage {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.filtered_selection = None;
         self.popover.close();
         self.capsule_panel = None;
         self.close_inline();
@@ -1335,7 +1415,7 @@ impl Render for NodePage {
         self.sync_scroll_top_row();
         self.tick(cx);
         let theme = cx.theme();
-        self.update_heights(window, cx);
+        let visible_edit = self.update_heights(window, cx);
         let mut drag_scrolled = false;
         if self.wheel.running() {
             let mut wheel = std::mem::take(&mut self.wheel);
@@ -1365,7 +1445,10 @@ impl Render for NodePage {
         self.watch_title_scroll(cx);
         self.sync_scroll_top_row();
         self.warm_block_selection(cx);
-        let max_width = self.config.read(cx).config().content_width.max_px();
+        let max_width = self.config.read(cx).config().content_width.max_px_for_theme(&theme);
+        let locked_motion_w = self.sidebar_motion_width;
+        let layout_pane_w = locked_motion_w.unwrap_or_else(|| self.pane_width(window, cx));
+        let gutter = self.column_layout_for(layout_pane_w, cx).gutter;
 
         let entity = cx.entity();
         let wheel_target = entity.clone();
@@ -1373,6 +1456,7 @@ impl Render for NodePage {
         let placement = canvas(
             move |bounds, window, cx| {
                 placement_target.update(cx, |page, cx| {
+                    page.sync_heights_for_bounds(f32::from(bounds.size.width), window, cx);
                     page.place_returned_child(bounds.size, window, cx);
                     page.premeasure_above_viewport(f32::from(bounds.size.width), window, cx);
                 });
@@ -1389,6 +1473,9 @@ impl Render for NodePage {
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
+                    if let Some(old) = visible_edit {
+                        page.update(cx, |this, cx| this.settle_visible_edit(old, window, cx));
+                    }
                     let editor_bounds = page.read(cx).edit.as_ref().and_then(|e| e.bounds).unwrap_or(bounds);
                     window.handle_input(&focus, gpui::ElementInputHandler::new(editor_bounds, page.clone()), cx);
                 },
@@ -1397,24 +1484,38 @@ impl Render for NodePage {
             .size_full()
         });
 
-        let list_body = div()
-            .id("outline-scroll")
-            .size_full()
-            .on_scroll(cx.listener(|this, _, _, cx| {
-                let closed = this.popover.close() | this.capsule_panel.take().is_some();
-                if closed {
-                    cx.notify();
-                }
-            }))
-            .child(
-                list(self.list.clone(), move |ix, window, cx| {
-                    entity.update(cx, |this, cx| {
-                        let item = this.render_row(ix, window, cx);
-                        in_content_column(max_width, item)
+        let thread = self.reading_thread(window);
+        let zoom_frame = self.zoom_tween.map_or(MotionFrame::SETTLED, |t| PRESET.enter_frame(t.t(), prefers_reduced_motion(cx)));
+        let zoom_axis = if self.zoom_direction < 0 { MotionAxis::XBack } else { MotionAxis::XForward };
+        let list_body = apply_enter_motion(
+            div()
+                .id("outline-scroll")
+                .size_full()
+                .on_scroll(cx.listener(|this, _, _, cx| {
+                    let closed = this.popover.close() | this.capsule_panel.take().is_some();
+                    if closed {
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    list(self.list.clone(), move |ix, window, cx| {
+                        entity.update(cx, |this, cx| {
+                            let item = this.render_ink_row(ix, thread, window, cx);
+                            match locked_motion_w {
+                                Some(pane_w) if max_width.is_none_or(|max| pane_w - gutter * 2.0 < max) => div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .child(div().flex_none().w(px(pane_w)).child(in_content_column(max_width, gutter, item)))
+                                    .into_any_element(),
+                                _ => in_content_column(max_width, gutter, item),
+                            }
+                        })
                     })
-                })
-                .size_full(),
-            );
+                    .size_full(),
+                ),
+            zoom_frame,
+            zoom_axis,
+        );
 
         let wheel_catcher = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -1427,7 +1528,7 @@ impl Render for NodePage {
                     let taken = dy != Pixels::ZERO
                         && wheel_target.update(cx, |this, cx| {
                             this.on_user_scroll();
-                            if !e.delta.precise() && this.config.read(cx).config().smooth_scroll {
+                            if !e.delta.precise() && this.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx) {
                                 this.wheel.push(-dy);
                             } else {
                                 this.wheel.stop();
@@ -1459,9 +1560,9 @@ impl Render for NodePage {
         .left_0()
         .size_full();
 
-        let inline_el = self.render_inline(cx);
+        let inline_el = self.render_inline(window, cx);
         let popover_el = self.render_popover(window, cx);
-        let capsule_panel_el = self.render_capsule_panel(cx);
+        let capsule_panel_el = self.render_capsule_panel(window, cx);
 
         let root = div()
             .id("node-page")
@@ -1529,6 +1630,7 @@ impl Render for NodePage {
         let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx);
         if is_anim {
             window.request_animation_frame();
+            flowie_ui::ui::probe::animating();
         }
         self.follow_edit_frame();
         self.follow_row_frame();

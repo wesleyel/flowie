@@ -1,8 +1,9 @@
 //! Modal & popup overlay stack isolating focus and key contexts (`Modal`) above `PageHost`.
 
-use flowie_core::{BlockKind, NodeId};
-use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, Pixels, Point, Subscription, Window};
+use flowie_core::NodeId;
+use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, Subscription, Window};
 
+use crate::command_schema::BindingTarget;
 use crate::overlays::calendar::{CalendarEvent, CalendarOverlay};
 use crate::overlays::close_dialog::{CloseDialog, CloseDialogEvent};
 use crate::overlays::context_menu::{BulletContextMenu, ContextMenuEvent};
@@ -15,7 +16,6 @@ use crate::overlays::update_dialog::{UpdateDialog, UpdateDialogEvent};
 use crate::services::updater::UpdateRelease;
 use crate::share::export::{PackageExportEvent, PackageExportModal};
 use crate::share::import::{PackageImportEvent, PackageImportModal};
-use flowie_ui::command_schema::BindingTarget;
 
 #[derive(Clone, Debug)]
 pub enum OverlayAction {
@@ -91,6 +91,38 @@ impl OverlayEntry {
         }
     }
 
+    fn settle_motion(&self, cx: &mut App) {
+        match self {
+            Self::Palette(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::Templates(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::QuickCapture(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::Calendar(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::ImagePreview(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::ContextMenu(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::FormatMenu(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::ExportPackage(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::ImportPackage(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::CloseDialog(e) => e.update(cx, |m, _| m.entrance.finish()),
+            Self::UpdateDialog(e) => e.update(cx, |m, _| m.entrance.finish()),
+        }
+    }
+
+    fn is_animating(&self, cx: &App) -> bool {
+        match self {
+            Self::Palette(e) => e.read(cx).entrance.is_running(),
+            Self::Templates(e) => e.read(cx).entrance.is_running(),
+            Self::QuickCapture(e) => e.read(cx).entrance.is_running(),
+            Self::Calendar(e) => e.read(cx).entrance.is_running(),
+            Self::ImagePreview(e) => e.read(cx).entrance.is_running(),
+            Self::ContextMenu(e) => e.read(cx).entrance.is_running(),
+            Self::FormatMenu(e) => e.read(cx).entrance.is_running(),
+            Self::ExportPackage(e) => e.read(cx).entrance.is_running(),
+            Self::ImportPackage(e) => e.read(cx).entrance.is_running(),
+            Self::CloseDialog(e) => e.read(cx).entrance.is_running(),
+            Self::UpdateDialog(e) => e.read(cx).entrance.is_running(),
+        }
+    }
+
     fn key_context_name(&self) -> &'static str {
         match self {
             Self::Palette(_) => "Palette",
@@ -122,8 +154,14 @@ impl OverlayStack {
         self.frames.is_empty()
     }
 
-    pub fn is_palette_open(&self) -> bool {
-        matches!(self.frames.last().map(|f| &f.entry), Some(OverlayEntry::Palette(_)))
+    pub fn settle_motion(&self, cx: &mut App) {
+        for frame in &self.frames {
+            frame.entry.settle_motion(cx);
+        }
+    }
+
+    pub fn is_animating(&self, cx: &App) -> bool {
+        self.frames.iter().any(|frame| frame.entry.is_animating(cx))
     }
 
     pub fn is_close_dialog_open(&self) -> bool {
@@ -152,13 +190,6 @@ impl OverlayStack {
         })
     }
 
-    pub fn active_quick_capture(&self) -> Option<&Entity<QuickCapturePanel>> {
-        self.frames.iter().rev().find_map(|f| match &f.entry {
-            OverlayEntry::QuickCapture(e) => Some(e),
-            _ => None,
-        })
-    }
-
     pub fn active_export(&self) -> Option<&Entity<PackageExportModal>> {
         self.frames.iter().rev().find_map(|f| match &f.entry {
             OverlayEntry::ExportPackage(e) => Some(e),
@@ -169,13 +200,6 @@ impl OverlayStack {
     pub fn active_import(&self) -> Option<&Entity<PackageImportModal>> {
         self.frames.iter().rev().find_map(|f| match &f.entry {
             OverlayEntry::ImportPackage(e) => Some(e),
-            _ => None,
-        })
-    }
-
-    pub fn active_close_dialog(&self) -> Option<&Entity<CloseDialog>> {
-        self.frames.iter().rev().find_map(|f| match &f.entry {
-            OverlayEntry::CloseDialog(e) => Some(e),
             _ => None,
         })
     }
@@ -445,6 +469,3 @@ impl OverlayStack {
         Some(div().key_context(top.entry.key_context_name()).absolute().inset_0().occlude().child(top.entry.render()).into_any_element())
     }
 }
-
-#[allow(dead_code)]
-fn _unused_markers(_: Point<Pixels>, _: BlockKind) {}

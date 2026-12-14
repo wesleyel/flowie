@@ -5,26 +5,28 @@
 //! section when non-empty. Expansion state is purely local (`HashSet<NodeId>`) and never
 //! mutates `node.collapsed`, undo history, or sync state.
 
+mod drawer;
+
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use flowie_core::{NodeId, NodeIdSet, Tree, ROOT};
-use gpui::{
-    div, prelude::*, px, uniform_list, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, UniformListScrollHandle,
-    Window,
-};
+use flowie_core::{NodeId, NodeIdMap, Tree, ROOT};
+use gpui::{div, prelude::*, px, AnyElement, Context, ElementId, SharedString, UniformListScrollHandle, Window};
 
-use crate::page::PageRoute;
+use crate::command_schema::{BindingTarget, SettingsTabId};
+use crate::config::AppConfig;
+use crate::page::{PageEvent, PageRoute, PaletteRequest};
 use crate::services::session::DocumentSession;
+use crate::services::updater::{UpdateService, UpdateState};
 use crate::shell::page_host::PageHost;
-use flowie_ui::components::{IconButton, ScrollArea};
-use flowie_ui::config::{clamp_sidebar_width, AppConfig, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
+use flowie_ui::components::landscape::landscape_visible;
+use flowie_ui::components::sidebar::{
+    Branch, DockIntent, DockUpdate, DockUpdateKind, GroupIntent, PageIntent, RailGroup, RailIntent, RailMarker, RailPage, RailRow,
+    ResizeIntent, SidebarChrome, SidebarDrawer, SidebarRail, SidebarResize,
+};
 use flowie_ui::i18n::t;
-use flowie_ui::ui::icons::icon;
-use flowie_ui::ui::styled::h_flex;
-use flowie_ui::ui::theme::{ActiveTheme, ControlSize, Theme};
-
-const MAX_VISUAL_DEPTH: usize = 10;
+use flowie_ui::platform;
+use flowie_ui::ui::theme::ActiveTheme;
 
 /// One flattened row in the sidebar's Outline tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +48,7 @@ enum SidebarSection {
 enum SidebarItem {
     SectionHeader(SidebarSection),
     Starred(NodeId),
+    SavedSearch(String),
     Home,
     Outline(SidebarRow),
 }
@@ -56,8 +59,106 @@ struct SidebarCache {
     content_rev: u64,
     expanded_gen: u64,
     sections: Sections,
-    starred_set: NodeIdSet,
+    star_keys: NodeIdMap<String>,
+    saved_searches: Vec<String>,
     items: Rc<Vec<SidebarItem>>,
+    pages: PageIndex,
+    trail: Rc<PageTrail>,
+}
+
+/// Index the visible projection, not the document. A page may occur in the
+/// shortcuts and again under several mirrors. Only one link carries the tab.
+#[derive(Default)]
+struct PageIndex {
+    targets: NodeIdMap<usize>,
+    saved_searches: Vec<(String, usize)>,
+    parents: Vec<usize>,
+    fallback: usize,
+}
+
+struct PageTrail {
+    zoom: NodeId,
+    active_query: String,
+    current: Option<usize>,
+    cursor: usize,
+    ancestors: Vec<usize>,
+}
+
+impl PageIndex {
+    fn new(tree: &Tree, items: &[SidebarItem]) -> Self {
+        let mut index = Self::default();
+        let mut branch = Vec::<(usize, bool)>::new();
+        for (ix, item) in items.iter().enumerate() {
+            let mut parent = ix;
+            match item {
+                SidebarItem::SectionHeader(SidebarSection::Outline) => index.fallback = ix,
+                SidebarItem::SectionHeader(SidebarSection::Starred) => {}
+                SidebarItem::Home => {
+                    index.targets.insert(ROOT, ix);
+                    index.fallback = ix;
+                }
+                SidebarItem::Starred(id) => {
+                    index.targets.insert(*id, ix);
+                }
+                SidebarItem::SavedSearch(query) => {
+                    index.saved_searches.push((query.clone(), ix));
+                }
+                SidebarItem::Outline(row) => {
+                    branch.truncate(row.depth);
+                    let (ancestor, projected) = branch.last().copied().unwrap_or((ix, false));
+                    parent = ancestor;
+                    // Prefer a real outline occurrence over a projected copy,
+                    // and either of those over a shortcut.
+                    let target = index.targets.entry(row.id).or_insert(ix);
+                    if !projected || matches!(items[*target], SidebarItem::Starred(_)) {
+                        *target = ix;
+                    }
+                    if row.expanded {
+                        branch.push((ix, projected || tree.source(row.id) != row.id));
+                    }
+                }
+            }
+            index.parents.push(parent);
+        }
+        index
+    }
+
+    /// A zoom change follows only the selected branch. A hidden leaf gives
+    /// its nearest visible parent emphasis, not a false current-page wash.
+    /// When running a whole-library search matching a saved search, highlight
+    /// that saved search directly.
+    fn trail(&self, tree: &Tree, zoom: NodeId, active_query: &str) -> Rc<PageTrail> {
+        let trimmed = active_query.trim();
+        if zoom == ROOT && !trimmed.is_empty() {
+            if let Some((_, ix)) = self.saved_searches.iter().find(|(q, _)| q == trimmed) {
+                return Rc::new(PageTrail {
+                    zoom,
+                    active_query: trimmed.to_owned(),
+                    current: Some(*ix),
+                    cursor: *ix,
+                    ancestors: Vec::new(),
+                });
+            }
+        }
+        let current = self.targets.get(&zoom).copied();
+        let nearest = current.or_else(|| tree.ancestors(zoom).iter().rev().find_map(|id| self.targets.get(id).copied()));
+        let cursor = nearest.unwrap_or(self.fallback);
+        let mut ancestors = Vec::new();
+        if let Some(mut ix) = nearest {
+            loop {
+                if Some(ix) != current {
+                    ancestors.push(ix);
+                }
+                let parent = self.parents[ix];
+                if parent == ix {
+                    break;
+                }
+                ix = parent;
+            }
+        }
+        ancestors.reverse();
+        Rc::new(PageTrail { zoom, active_query: trimmed.to_owned(), current, cursor, ancestors })
+    }
 }
 
 /// Which sections show only their header (kept in settings, so it survives a restart).
@@ -125,21 +226,15 @@ fn collect_children(
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ResizeDrag {
-    start_x: f32,
-    start_width_px: f32,
-    live_width_px: f32,
-}
-
 /// Persistent UI state for the outline sidebar owned by `PageHost`.
 pub struct OutlineSidebar {
     expanded: HashSet<NodeId>,
     expanded_gen: u64,
     scroll: UniformListScrollHandle,
-    resize_drag: Option<ResizeDrag>,
+    resize: SidebarResize,
     last_revealed_zoom: NodeId,
     cache: Option<SidebarCache>,
+    drawer: Option<drawer::Drawer>,
 }
 
 impl Default for OutlineSidebar {
@@ -154,9 +249,10 @@ impl OutlineSidebar {
             expanded: HashSet::new(),
             expanded_gen: 0,
             scroll: UniformListScrollHandle::new(),
-            resize_drag: None,
+            resize: SidebarResize::new(),
             last_revealed_zoom: ROOT,
             cache: None,
+            drawer: None,
         }
     }
 
@@ -222,53 +318,73 @@ impl OutlineSidebar {
         }
     }
 
-    pub fn clear_expanded(&mut self) {
+    /// Keep the current zoom revealed: a redraw of that same page must not
+    /// reopen the ancestors the user just folded.
+    pub(super) fn collapse_all(&mut self) {
         if !self.expanded.is_empty() {
             self.expanded.clear();
             self.expanded_gen = self.expanded_gen.wrapping_add(1);
         }
+    }
+
+    /// A workspace reset must also forget the previous navigation target.
+    pub fn clear_expanded(&mut self) {
+        self.collapse_all();
         self.last_revealed_zoom = ROOT;
         self.cache = None;
     }
 
-    fn ensure_items(&mut self, tree: &Tree, zoom: NodeId, sections: Sections) -> Rc<Vec<SidebarItem>> {
+    fn ensure_items(
+        &mut self,
+        tree: &Tree,
+        saved_searches: &[String],
+        zoom: NodeId,
+        active_query: &str,
+        sections: Sections,
+    ) -> Rc<Vec<SidebarItem>> {
         self.sync_revealed_zoom(tree, zoom);
         let tree_id = tree.instance_id();
         let structure_rev = tree.structure_rev();
         let content_rev = tree.content_rev();
         let expanded_gen = self.expanded_gen;
+        let trimmed_query = active_query.trim();
 
         if let Some(cache) = &mut self.cache {
             if cache.tree_id == tree_id
                 && cache.structure_rev == structure_rev
                 && cache.expanded_gen == expanded_gen
                 && cache.sections == sections
+                && cache.saved_searches.as_slice() == saved_searches
             {
-                if cache.content_rev == content_rev {
-                    return Rc::clone(&cache.items);
-                }
-                if let Some(mut changed) = tree.recent_records_since(cache.content_rev) {
-                    let stars_unchanged = changed.all(|id| {
-                        let now_starred = tree.contains(id) && tree.is_starred(id);
-                        now_starred == cache.starred_set.contains(&id)
+                let reusable = cache.content_rev == content_rev
+                    || tree.recent_records_since(cache.content_rev).is_some_and(|mut changed| {
+                        changed.all(|id| {
+                            // The key orders shortcuts. Moving a star without
+                            // adding/removing it also moves its page index.
+                            let key = tree.get(id).map(|node| &node.star).filter(|key| !key.is_empty());
+                            key == cache.star_keys.get(&id)
+                        })
                     });
-                    if stars_unchanged {
-                        cache.content_rev = content_rev;
-                        return Rc::clone(&cache.items);
+                if reusable {
+                    cache.content_rev = content_rev;
+                    if cache.trail.zoom != zoom || cache.trail.active_query != trimmed_query {
+                        cache.trail = cache.pages.trail(tree, zoom, trimmed_query);
                     }
+                    return Rc::clone(&cache.items);
                 }
             }
         }
 
         let starred: Vec<NodeId> = tree.starred().collect();
-        let starred_set: NodeIdSet = starred.iter().copied().collect();
+        let star_keys = starred.iter().map(|&id| (id, tree.node(id).star.clone())).collect();
         let outline = if sections.outline_collapsed { Vec::new() } else { visible_outline_rows(tree, &self.expanded) };
 
-        let mut items = Vec::with_capacity(starred.len() + outline.len() + 3);
-        if !starred.is_empty() {
+        let mut items = Vec::with_capacity(starred.len() + saved_searches.len() + outline.len() + 3);
+        if !starred.is_empty() || !saved_searches.is_empty() {
             items.push(SidebarItem::SectionHeader(SidebarSection::Starred));
             if !sections.starred_collapsed {
                 items.extend(starred.into_iter().map(SidebarItem::Starred));
+                items.extend(saved_searches.iter().cloned().map(SidebarItem::SavedSearch));
             }
         }
         items.push(SidebarItem::SectionHeader(SidebarSection::Outline));
@@ -277,332 +393,388 @@ impl OutlineSidebar {
             items.extend(outline.into_iter().map(SidebarItem::Outline));
         }
 
+        let pages = PageIndex::new(tree, &items);
+        let trail = pages.trail(tree, zoom, trimmed_query);
         let rc = Rc::new(items);
-        self.cache = Some(SidebarCache { tree_id, structure_rev, content_rev, expanded_gen, sections, starred_set, items: Rc::clone(&rc) });
+        self.cache = Some(SidebarCache {
+            tree_id,
+            structure_rev,
+            content_rev,
+            expanded_gen,
+            sections,
+            star_keys,
+            saved_searches: saved_searches.to_vec(),
+            items: Rc::clone(&rc),
+            pages,
+            trail,
+        });
         rc
     }
 
     pub fn is_resizing(&self) -> bool {
-        self.resize_drag.is_some()
+        self.resize.is_active()
     }
 
     pub fn begin_resize(&mut self, start_x: f32, start_width_px: f32) {
-        self.resize_drag = Some(ResizeDrag { start_x, start_width_px, live_width_px: start_width_px });
+        self.resize.begin(start_x, start_width_px);
     }
 
     pub fn update_resize(&mut self, cur_x: f32, ui_scale: f32, window_width: f32) -> Option<f32> {
-        let drag = self.resize_drag.as_mut()?;
-        let next = clamp_sidebar_width(drag.start_width_px + (cur_x - drag.start_x), ui_scale, window_width);
-        drag.live_width_px = next;
-        Some(next)
+        self.resize.update(cur_x, ui_scale, window_width)
     }
 
     pub fn finish_resize(&mut self, ui_scale: f32) -> Option<u16> {
-        let drag = self.resize_drag.take()?;
-        let unscaled = (drag.live_width_px / ui_scale.max(0.5)).round().clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
-        Some(unscaled as u16)
+        self.resize.finish(ui_scale)
     }
 
     pub fn cancel_resize(&mut self) {
-        self.resize_drag = None;
+        self.resize.cancel();
     }
 
     pub fn current_width(&self, cfg: &AppConfig, ui_scale: f32, window_width: f32) -> f32 {
-        match self.resize_drag {
-            Some(drag) => clamp_sidebar_width(drag.live_width_px, ui_scale, window_width),
-            None => cfg.effective_sidebar_width(ui_scale, window_width),
-        }
+        self.resize.live_width(ui_scale, window_width).unwrap_or_else(|| cfg.effective_sidebar_width(ui_scale, window_width))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
+        top_bar: AnyElement,
         session: &gpui::Entity<DocumentSession>,
-        config: &gpui::Entity<flowie_ui::config::ConfigStore>,
+        config: &gpui::Entity<crate::services::config_store::ConfigStore>,
+        updater: Option<&gpui::Entity<UpdateService>>,
         zoom: NodeId,
+        active_query: &str,
+        drawer_motion: Option<(f32, bool)>,
         window: &mut Window,
         cx: &mut Context<PageHost>,
     ) -> AnyElement {
         let theme = cx.theme();
         let k = theme.ui_scale;
-        let win_w = f32::from(window.viewport_size().width);
-        let width_px = self.current_width(config.read(cx).config(), k, win_w);
-        let sections = Sections::from_config(config.read(cx).config());
+        let viewport = window.viewport_size();
+        let win_w = f32::from(viewport.width);
+        let win_h = f32::from(viewport.height);
+        let overlay = flowie_ui::config::sidebar_drawer_width(k, win_w);
+        let closing_drawer = drawer_motion.is_some_and(|(_, closing)| closing);
+        let cfg = config.read(cx).config();
+        let width_px = overlay.unwrap_or_else(|| self.current_width(cfg, k, win_w));
+        let sections = Sections::from_config(cfg);
+        let search_shortcut = crate::actions::keymap::shortcut_text("jump", cfg);
+        let settings_shortcut = crate::actions::keymap::shortcut_text("settings", cfg);
+        let trash_shortcut = crate::actions::keymap::shortcut_text("trash", cfg);
+        let today_shortcut = crate::actions::keymap::shortcut_text("today", cfg);
+        let commands_shortcut = crate::actions::keymap::shortcut_text("command-palette", cfg);
+        let update = platform::host(cx)
+            .capabilities()
+            .supports_updates()
+            .then(|| updater.and_then(|u| project_dock_update(&u.read(cx).state, &cfg.skipped_update_version)))
+            .flatten();
         let items = {
             let sess = session.read(cx);
-            self.ensure_items(&sess.ws.tree, zoom, sections)
+            self.ensure_items(&sess.ws.tree, &sess.saved_searches, zoom, active_query, sections)
         };
-        let config_handle = config.clone();
+        let trail = Rc::clone(&self.cache.as_ref().expect("ensure_items populates the sidebar cache").trail);
+        let cursor = overlay.filter(|_| !closing_drawer).and_then(|_| self.prepare_drawer(&items, trail.cursor, config, window, cx));
+
+        let chrome = SidebarChrome {
+            search_label: t!("sidebar.search_and_jump"),
+            search_shortcut,
+            show_landscape: landscape_visible(width_px, (win_h - flowie_ui::components::page_chrome::chrome_height(k)).max(0.), k),
+            settings_label: t!("sidebar.dock_settings"),
+            settings_shortcut,
+            trash_label: t!("sidebar.dock_trash"),
+            trash_shortcut,
+            today_label: t!("sidebar.dock_today"),
+            today_shortcut,
+            commands_label: t!("sidebar.dock_commands"),
+            commands_shortcut,
+            update,
+        };
 
         let item_count = items.len();
+        let rows_items = Rc::clone(&items);
         let session_handle = session.clone();
-        let host_entity = cx.entity();
-        let item_h = theme.control.large + px(2. * k);
+        let intent_items = items;
+        let config_handle = config.clone();
+        let host = cx.weak_entity();
 
-        let scroll_list = uniform_list("outline-sidebar-list", item_count, move |range, _window, cx| {
-            let config = config_handle.clone();
-            let labels: Vec<String> = {
-                let sess = session_handle.read(cx);
-                range
-                    .clone()
-                    .map(|ix| match &items[ix] {
-                        SidebarItem::Starred(id) => sess.node_label(*id),
-                        SidebarItem::Outline(row) => sess.node_label(row.id),
-                        SidebarItem::SectionHeader(_) | SidebarItem::Home => String::new(),
-                    })
-                    .collect()
-            };
-            host_entity.update(cx, |_host, cx| {
-                range
-                    .zip(labels)
-                    .map(|(ix, label)| {
-                        let inner = match &items[ix] {
-                            SidebarItem::SectionHeader(sec) => {
-                                let title = match sec {
-                                    SidebarSection::Starred => t!("sidebar.starred"),
-                                    SidebarSection::Outline => t!("sidebar.outline"),
-                                };
-                                let collapsed = sections.collapsed(*sec);
-                                let actions =
-                                    (matches!(sec, SidebarSection::Outline) && !collapsed).then(|| render_outline_actions(theme, cx));
-                                let title = render_section_title(*sec, title, collapsed, theme, config.clone());
-                                div()
-                                    .h(theme.control.large)
-                                    .px(px(8. * k))
-                                    .pb(px(3. * k))
-                                    .flex()
-                                    .items_end()
-                                    .justify_between()
-                                    .text_size(theme.font_size.caption)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.colors.muted)
-                                    .child(title)
-                                    .children(actions)
-                                    .into_any_element()
+        let panel = SidebarRail::for_theme(width_px, theme)
+            .panel_with_chrome(
+                &self.scroll,
+                item_count,
+                chrome,
+                theme,
+                move |range, cx| {
+                    let sess = session_handle.read(cx);
+                    range.map(|ix| project_row(&rows_items, ix, sections, &trail, cursor, |id| sess.node_label(id))).collect::<Vec<_>>()
+                },
+                move |intent, window, cx| match intent {
+                    RailIntent::Group(ix, GroupIntent::ToggleGroup) => {
+                        if let Some(SidebarItem::SectionHeader(section)) = intent_items.get(ix) {
+                            let starred = *section == SidebarSection::Starred;
+                            config_handle.update(cx, |store, cx| store.toggle_sidebar_section(starred, cx));
+                        }
+                    }
+                    RailIntent::Group(_, GroupIntent::ExpandAll(expand)) => {
+                        let _ = host.update(cx, |host, cx| host.set_sidebar_expanded_all(expand, cx));
+                    }
+                    RailIntent::Page(ix, page_intent) => match intent_items.get(ix) {
+                        Some(SidebarItem::SavedSearch(query)) => {
+                            if page_intent == PageIntent::Open {
+                                let query = query.clone();
+                                let _ = host.update(cx, |host, cx| host.run_saved_search(query, window, cx));
                             }
-                            SidebarItem::Starred(id) => render_starred_row(ix, *id, label, zoom == *id, theme, cx),
-                            SidebarItem::Home => render_home_row(zoom == ROOT, theme, cx),
-                            SidebarItem::Outline(row) => render_outline_row(ix, row.clone(), label, zoom == row.id, theme, cx),
-                        };
-                        div().w_full().h(item_h).py(px(1. * k)).child(inner).into_any_element()
-                    })
-                    .collect::<Vec<AnyElement>>()
-            })
-        })
-        .absolute()
-        .inset_0()
-        .px(px(8. * k))
-        .py(px(8. * k))
-        .track_scroll(&self.scroll);
+                        }
+                        other => {
+                            let page = match other {
+                                Some(SidebarItem::Home) => ROOT,
+                                Some(SidebarItem::Starred(id)) => *id,
+                                Some(SidebarItem::Outline(row)) => row.id,
+                                _ => return,
+                            };
+                            let _ = host.update(cx, |host, cx| match page_intent {
+                                PageIntent::Toggle => host.toggle_sidebar_node(page, cx),
+                                PageIntent::Open => host.open_sidebar_page(page, window, cx),
+                            });
+                        }
+                    },
+                    RailIntent::OpenSearch => {
+                        let _ = host.update(cx, |host, cx| {
+                            host.dismiss_sidebar_drawer(window, cx);
+                            cx.emit(PageEvent::OpenPalette(PaletteRequest::Jump));
+                        });
+                    }
+                    RailIntent::Dock(dock_intent) => {
+                        let _ = host.update(cx, |host, cx| {
+                            host.dismiss_sidebar_drawer(window, cx);
+                            match dock_intent {
+                                DockIntent::OpenSettings => host.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx),
+                                DockIntent::OpenTrash => host.navigate(PageRoute::Trash, Some(window), cx),
+                                DockIntent::OpenToday => cx.emit(PageEvent::Dispatch(BindingTarget::simple("nav.today"))),
+                                DockIntent::OpenCommands => cx.emit(PageEvent::OpenPalette(PaletteRequest::Commands)),
+                                DockIntent::OpenUpdate => cx.emit(PageEvent::Dispatch(BindingTarget::simple("app.check_updates"))),
+                            }
+                        });
+                    }
+                },
+            )
+            .into_any_element();
 
-        let base_scroll = self.scroll.0.borrow().base_handle.clone();
-
-        div()
-            .id("outline-sidebar")
-            .relative()
+        let column = div()
             .flex_none()
-            .w(px(width_px))
+            .w(px(width_px.max(0.)))
             .h_full()
             .flex()
             .flex_col()
-            .bg(theme.colors.input_bg)
-            .border_r_1()
-            .border_color(theme.colors.divider)
-            .font_family(theme.fonts.ui)
-            .text_size(theme.font_size.body)
-            .text_color(theme.colors.text)
-            .child(ScrollArea::new("outline-sidebar-bar", &base_scroll, scroll_list).flex_1().min_h_0())
-            .into_any_element()
+            .bg(theme.colors.sidebar_bg)
+            .child(top_bar)
+            .child(div().flex_1().min_h_0().w_full().child(panel))
+            .into_any_element();
+
+        let drawer_progress = drawer_motion.map_or(1.0, |(p, _)| p);
+        if closing_drawer && overlay.is_some() {
+            SidebarDrawer::new(theme).with_progress(drawer_progress, width_px).wrap_closing(column).into_any_element()
+        } else if let Some(drawer) = self.drawer.as_ref() {
+            drawer.wrap(column, drawer_progress, width_px, theme, cx)
+        } else {
+            column
+        }
     }
 
     pub fn render_resize_handle(
         &self,
-        config: &gpui::Entity<flowie_ui::config::ConfigStore>,
+        config: &gpui::Entity<crate::services::config_store::ConfigStore>,
         window: &Window,
         cx: &mut Context<PageHost>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let k = theme.ui_scale;
         let win_w = f32::from(window.viewport_size().width);
-        let width_px = self.current_width(config.read(cx).config(), k, win_w);
-        let resizing = self.is_resizing();
-        div()
-            .id("outline-sidebar-resize")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(px(width_px - 3.))
-            .w(px(6.))
-            .cursor_col_resize()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(2.))
-                    .h_full()
-                    .when(resizing, |d| d.bg(theme.colors.accent.opacity(0.6)))
-                    .when(!resizing, |d| d.hover(|s| s.bg(theme.colors.accent.opacity(0.45)))),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |host, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    if ev.click_count >= 2 {
-                        host.reset_sidebar_width(cx);
-                    } else {
-                        host.start_sidebar_resize(f32::from(ev.position.x), width_px, cx);
-                    }
-                }),
-            )
+        let width_px = self.current_width(config.read(cx).config(), theme.ui_scale, win_w);
+        let host = cx.weak_entity();
+        SidebarRail::new(width_px, theme.ui_scale)
+            .resize_handle(self.is_resizing(), theme, move |intent, _window, cx| {
+                let _ = host.update(cx, |host, cx| match intent {
+                    ResizeIntent::Reset => host.reset_sidebar_width(cx),
+                    ResizeIntent::Begin { start_x, width_px } => host.start_sidebar_resize(start_x, width_px, cx),
+                });
+            })
             .into_any_element()
     }
 }
 
-/// Expand all / Collapse all for the Outline section: they change only what the sidebar
-/// shows, never the outline's own folds.
-/// A section's name, which folds or unfolds the section when clicked.
-fn render_section_title(
-    sec: SidebarSection,
-    title: impl Into<SharedString>,
-    collapsed: bool,
-    theme: Theme,
-    config: gpui::Entity<flowie_ui::config::ConfigStore>,
-) -> AnyElement {
-    let glyph = if collapsed { "chevron-right" } else { "chevron-down" };
-    h_flex()
-        .id(match sec {
-            SidebarSection::Starred => "outline-sidebar-starred-title",
-            SidebarSection::Outline => "outline-sidebar-outline-title",
-        })
-        .gap(px(2. * theme.ui_scale))
-        .cursor_pointer()
-        .hover(|s| s.text_color(theme.colors.text))
-        .child(title.into())
-        .child(icon(glyph, flowie_ui::ui::icons::KEY, theme.colors.faint))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, _, cx| {
-            config.update(cx, |store, cx| store.toggle_sidebar_section(matches!(sec, SidebarSection::Starred), cx));
-        })
-        .into_any_element()
+fn project_dock_update(state: &UpdateState, skipped_version: &str) -> Option<DockUpdate> {
+    match state {
+        UpdateState::Available { release, .. } if release.version != skipped_version => Some(DockUpdate {
+            kind: DockUpdateKind::Available,
+            badge: Some(release.version.clone().into()),
+            tooltip: t!("sidebar.dock_update_available", version = release.version.as_str()).into(),
+        }),
+        UpdateState::Downloading { downloaded, total, .. } => {
+            let percent = total.filter(|&tot| tot > 0).map(|tot| (downloaded * 100 / tot).min(100));
+            let (badge, tooltip): (Option<SharedString>, SharedString) = match percent {
+                Some(pct) => (Some(format!("{pct}%").into()), t!("settings.about.updates.downloading", percent = pct).into()),
+                None => (None, t!("sidebar.dock_update_downloading").into()),
+            };
+            Some(DockUpdate { kind: DockUpdateKind::Downloading, badge, tooltip })
+        }
+        UpdateState::Installing { .. } => {
+            Some(DockUpdate { kind: DockUpdateKind::Installing, badge: None, tooltip: t!("update_dialog.installing").into() })
+        }
+        UpdateState::Failed { release: Some(release), .. } => Some(DockUpdate {
+            kind: DockUpdateKind::Failed,
+            badge: Some(release.version.clone().into()),
+            tooltip: t!("sidebar.dock_update_failed", version = release.version.as_str()).into(),
+        }),
+        _ => None,
+    }
 }
 
-fn render_outline_actions(theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
-    let button = |id: &'static str, glyph: &'static str, expand: bool, cx: &mut Context<PageHost>| {
-        let host = cx.entity();
-        IconButton::new(id, glyph).control_size(ControlSize::Small).color(theme.colors.muted).on_click(move |_, _, cx| {
-            host.update(cx, |host, cx| {
-                host.set_sidebar_expanded_all(expand, cx);
-            })
-        })
+fn project_row(
+    items: &[SidebarItem],
+    ix: usize,
+    sections: Sections,
+    trail: &PageTrail,
+    cursor: Option<usize>,
+    mut label_of: impl FnMut(NodeId) -> String,
+) -> RailRow {
+    let cursor = cursor == Some(ix);
+    let (key, label, marker) = match &items[ix] {
+        SidebarItem::SectionHeader(section) => {
+            let (id, title) = match section {
+                SidebarSection::Starred => ("outline-sidebar-starred-title", t!("sidebar.starred")),
+                SidebarSection::Outline => ("outline-sidebar-outline-title", t!("sidebar.outline")),
+            };
+            return RailRow::Group(RailGroup {
+                id,
+                title,
+                collapsed: sections.collapsed(*section),
+                has_actions: *section == SidebarSection::Outline,
+                cursor,
+            });
+        }
+        SidebarItem::Home => ("sidebar-home".into(), t!("common.home").to_string(), RailMarker::Home),
+        SidebarItem::Starred(id) => (page_key(*b"star", *id), label_of(*id), RailMarker::Favourite),
+        SidebarItem::SavedSearch(query) => (saved_search_key(query), query.clone(), RailMarker::SavedSearch),
+        SidebarItem::Outline(row) => {
+            // Use projection neighbours, not the source tree's order.
+            let next_depth = match items.get(ix + 1) {
+                Some(SidebarItem::Outline(next)) => next.depth,
+                _ => 0,
+            };
+            let branch = Branch {
+                depth: row.depth,
+                next_depth,
+                expandable: row.has_qualifying_children,
+                expanded: row.expanded,
+                starred: row.starred,
+            };
+            (page_key(*b"tree", row.id), label_of(row.id), RailMarker::Tree(branch))
+        }
     };
-    h_flex()
-        .gap(px(2. * theme.ui_scale))
-        .child(button("outline-sidebar-expand-all", "list-chevrons-up-down", true, cx))
-        .child(button("outline-sidebar-collapse-all", "list-chevrons-down-up", false, cx))
-        .into_any_element()
+    RailRow::Page(RailPage {
+        key,
+        position: ix,
+        label,
+        marker,
+        current: trail.current == Some(ix),
+        ancestor: trail.ancestors.binary_search(&ix).is_ok(),
+        cursor,
+    })
 }
 
-fn render_starred_row(ix: usize, id: NodeId, label: String, active: bool, theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
-    let k = theme.ui_scale;
-    let icon_sz = 14. * k;
-    h_flex()
-        .id(("sidebar-starred", ix))
-        .flex_none()
-        .h(theme.control.large)
-        .px(px(8. * k))
-        .gap(px(6. * k))
-        .rounded(theme.radius.md)
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme.colors.row_selected).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.hover(|s| s.bg(theme.colors.hover)))
-        .child(h_flex().flex_none().size(px(16. * k)).justify_center().child(icon("star", icon_sz, theme.colors.star)))
-        .child(div().flex_1().min_w_0().truncate().child(label))
-        .on_click(cx.listener(move |host, _, window, cx| {
-            host.navigate(PageRoute::Node(id), Some(window), cx);
-        }))
-        .into_any_element()
+// Keep the entire identity, not a hash of the text or the visible offset.
+// A favourite and its tree occurrence are independent input targets.
+fn page_key(namespace: [u8; 4], id: NodeId) -> ElementId {
+    let mut key = [0u8; 20];
+    key[..4].copy_from_slice(&namespace);
+    key[4..].copy_from_slice(&id.0.to_le_bytes());
+    key.into()
 }
 
-fn render_home_row(active: bool, theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
-    let k = theme.ui_scale;
-    let icon_sz = 14. * k;
-    let icon_color = if active { theme.colors.accent } else { theme.colors.muted };
-    h_flex()
-        .id("sidebar-home")
-        .flex_none()
-        .h(theme.control.large)
-        .px(px(8. * k))
-        .gap(px(6. * k))
-        .rounded(theme.radius.md)
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme.colors.row_selected).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.hover(|s| s.bg(theme.colors.hover)))
-        .child(h_flex().flex_none().size(px(16. * k)).justify_center().child(icon("house", icon_sz, icon_color)))
-        .child(div().flex_1().min_w_0().truncate().child(t!("common.home")))
-        .on_click(cx.listener(|host, _, window, cx| {
-            host.navigate(PageRoute::Node(ROOT), Some(window), cx);
-        }))
-        .into_any_element()
-}
-
-fn render_outline_row(ix: usize, row: SidebarRow, label: String, active: bool, theme: Theme, cx: &mut Context<PageHost>) -> AnyElement {
-    let k = theme.ui_scale;
-    let id = row.id;
-    let indent = px((8. + row.depth.min(MAX_VISUAL_DEPTH) as f32 * 16.) * k);
-    let chevron_sz = f32::from(theme.control.icon_small);
-
-    let leading: AnyElement = if row.has_qualifying_children {
-        let chevron_name = if row.expanded { "chevron-down" } else { "chevron-right" };
-        h_flex()
-            .id(("sidebar-toggle", ix))
-            .flex_none()
-            .size(px(16. * k))
-            .justify_center()
-            .rounded(theme.radius.sm)
-            .hover(|s| s.bg(theme.colors.hover))
-            .child(icon(chevron_name, chevron_sz, theme.colors.muted))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |host, _, _, cx| {
-                cx.stop_propagation();
-                host.toggle_sidebar_node(id, cx);
-            }))
-            .into_any_element()
-    } else if row.starred {
-        h_flex().flex_none().size(px(16. * k)).justify_center().child(icon("star", 14. * k, theme.colors.star)).into_any_element()
-    } else {
-        let dot_color = if active { theme.colors.accent } else { theme.colors.bullet };
-        h_flex()
-            .flex_none()
-            .size(px(16. * k))
-            .justify_center()
-            .child(div().size(px(5. * k)).rounded_full().bg(dot_color))
-            .into_any_element()
-    };
-
-    h_flex()
-        .id(SharedString::from(format!("sidebar-node-{ix}")))
-        .flex_none()
-        .h(theme.control.large)
-        .pl(indent)
-        .pr(px(8. * k))
-        .gap(px(6. * k))
-        .rounded(theme.radius.md)
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme.colors.row_selected).font_weight(FontWeight::MEDIUM))
-        .when(!active, |d| d.hover(|s| s.bg(theme.colors.hover)))
-        .child(leading)
-        .child(div().flex_1().min_w_0().truncate().child(label))
-        .when(row.has_qualifying_children && row.starred, |d| {
-            d.child(h_flex().flex_none().size(px(14. * k)).justify_center().child(icon("star", chevron_sz, theme.colors.star)))
-        })
-        .on_click(cx.listener(move |host, _, window, cx| {
-            host.navigate(PageRoute::Node(id), Some(window), cx);
-        }))
-        .into_any_element()
+fn saved_search_key(query: &str) -> ElementId {
+    ElementId::Name(SharedString::from(format!("saved-search:{query}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_target_identity_keeps_the_role_and_high_bits() {
+        let a = NodeId(5);
+        let b = NodeId((1_u128 << 120) | 5);
+        assert_ne!(page_key(*b"tree", a), page_key(*b"tree", b));
+        assert_ne!(page_key(*b"tree", a), page_key(*b"star", a));
+    }
+
+    #[test]
+    fn only_one_tab_follows_the_page_between_outline_and_shortcuts() {
+        let mut tree = Tree::new();
+        let project = tree.create_at(ROOT, 0, "Project");
+        let sub = tree.create_at(project, 0, "Tasks");
+        tree.create_at(sub, 0, "Leaf");
+        tree.set_star(sub, "Tasks".into());
+        let mut sidebar = OutlineSidebar::new();
+        let items = sidebar.ensure_items(&tree, &[], sub, "", Sections::default());
+        let trail = Rc::clone(&sidebar.cache.as_ref().unwrap().trail);
+        assert!(matches!(&items[trail.current.unwrap()], SidebarItem::Outline(row) if row.id == sub));
+        assert!(matches!(&items[trail.ancestors[0]], SidebarItem::Outline(row) if row.id == project));
+        assert_eq!(trail.current, Some(trail.cursor));
+
+        tree.set_text(project, "Renamed");
+        let same = sidebar.ensure_items(&tree, &[], sub, "", Sections::default());
+        assert!(Rc::ptr_eq(&items, &same));
+        assert!(Rc::ptr_eq(&trail, &sidebar.cache.as_ref().unwrap().trail));
+
+        // Moving to another visible page updates only the trail.
+        let same = sidebar.ensure_items(&tree, &[], ROOT, "", Sections::default());
+        assert!(Rc::ptr_eq(&items, &same));
+        let current = sidebar.cache.as_ref().unwrap().trail.current.unwrap();
+        assert_eq!(same[current], SidebarItem::Home);
+
+        let folded = sidebar.ensure_items(&tree, &[], sub, "", Sections { outline_collapsed: true, ..Sections::default() });
+        let current = sidebar.cache.as_ref().unwrap().trail.current.unwrap();
+        assert_eq!(folded[current], SidebarItem::Starred(sub));
+    }
+
+    #[test]
+    fn reordering_shortcuts_moves_the_only_tab_without_changing_membership() {
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "A");
+        let b = tree.create_at(ROOT, 1, "B");
+        tree.set_star(a, "a".into());
+        tree.set_star(b, "b".into());
+        let mut sidebar = OutlineSidebar::new();
+        let folded = Sections { outline_collapsed: true, ..Sections::default() };
+        let items = sidebar.ensure_items(&tree, &[], a, "", folded);
+        assert_eq!(items[1], SidebarItem::Starred(a));
+        assert_eq!(sidebar.cache.as_ref().unwrap().trail.current, Some(1));
+        tree.set_text(a, "Renamed");
+        assert!(Rc::ptr_eq(&items, &sidebar.ensure_items(&tree, &[], a, "", folded)));
+        tree.set_star(a, "c".into());
+        let sorted = sidebar.ensure_items(&tree, &[], a, "", folded);
+        assert_eq!(sorted[1], SidebarItem::Starred(b));
+        assert_eq!(sorted[2], SidebarItem::Starred(a));
+        assert_eq!(sidebar.cache.as_ref().unwrap().trail.current, Some(2));
+    }
+
+    #[test]
+    fn a_mirror_before_the_real_page_does_not_steal_its_bookmark() {
+        let mut tree = Tree::new();
+        let source = tree.create_at(ROOT, 0, "Source");
+        let child = tree.create_at(source, 0, "Child");
+        tree.create_at(child, 0, "Task");
+        let mirror = tree.create_mirror(source, ROOT, 0).unwrap();
+        let mut sidebar = OutlineSidebar::new();
+        sidebar.expand_all(&tree);
+        let items = sidebar.ensure_items(&tree, &[], child, "", Sections::default());
+        let trail = &sidebar.cache.as_ref().unwrap().trail;
+        assert!(matches!(&items[trail.ancestors[0]], SidebarItem::Outline(row) if row.id == source));
+        assert_ne!(source, mirror);
+        sidebar.toggle_expanded(source);
+        let projected = sidebar.ensure_items(&tree, &[], child, "", Sections::default());
+        let trail = &sidebar.cache.as_ref().unwrap().trail;
+        assert!(matches!(&projected[trail.ancestors[0]], SidebarItem::Outline(row) if row.id == mirror));
+    }
 
     #[test]
     fn lists_only_children_or_starred_in_home_order_with_one_level_expanded_by_default() {
@@ -689,19 +861,31 @@ mod tests {
         let b = tree.create_at(ROOT, 1, "Leaf B");
 
         let mut sidebar = OutlineSidebar::new();
-        let first = sidebar.ensure_items(&tree, ROOT, Sections::default());
+        let first = sidebar.ensure_items(&tree, &[], ROOT, "", Sections::default());
         assert_eq!(first.len(), 3); // Outline header + Home + Project A
 
         // Typing into a node changes content_rev without changing star membership -> reuses Rc.
         tree.set_text(a, "Project A renamed");
-        let second = sidebar.ensure_items(&tree, ROOT, Sections::default());
+        let second = sidebar.ensure_items(&tree, &[], ROOT, "", Sections::default());
         assert!(Rc::ptr_eq(&first, &second));
 
         // Starring Leaf B changes star membership -> rebuilds cache with Starred section + Leaf B.
         tree.set_star(b, "Leaf B".into());
-        let third = sidebar.ensure_items(&tree, ROOT, Sections::default());
+        let third = sidebar.ensure_items(&tree, &[], ROOT, "", Sections::default());
         assert!(!Rc::ptr_eq(&second, &third));
         assert_eq!(third.len(), 6); // Starred header + Leaf B + Outline header + Home + Project A + Leaf B
+
+        // Adding a saved search invalidates the cache and appends it under Starred.
+        let saved = vec!["#design".to_string()];
+        let fourth = sidebar.ensure_items(&tree, &saved, ROOT, "", Sections::default());
+        assert!(!Rc::ptr_eq(&third, &fourth));
+        assert_eq!(fourth.len(), 7);
+        assert_eq!(fourth[2], SidebarItem::SavedSearch("#design".into()));
+
+        // Running that saved search on Home moves the active tab onto it without rebuilding items.
+        let fifth = sidebar.ensure_items(&tree, &saved, ROOT, "#design", Sections::default());
+        assert!(Rc::ptr_eq(&fourth, &fifth));
+        assert_eq!(sidebar.cache.as_ref().unwrap().trail.current, Some(2));
     }
 
     #[test]
@@ -721,10 +905,42 @@ mod tests {
         assert_eq!(ids, vec![a, b, c, mirror, c], "every level shows, through mirrors too");
         assert!(rows.iter().all(|r| r.expanded == r.has_qualifying_children), "{rows:?}");
 
-        sidebar.clear_expanded();
+        sidebar.collapse_all();
         let rows = visible_outline_rows(&tree, &sidebar.expanded);
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), vec![a, mirror]);
         assert!(tree.node(a).collapsed && !tree.node(b).collapsed, "the outline's own folds stay as they were");
+    }
+
+    #[test]
+    fn collapse_all_survives_redraw_but_navigation_and_workspace_reset_reveal_again() {
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "Tutorial");
+        let b = tree.create_at(a, 0, "Labs");
+        let c = tree.create_at(b, 0, "Lab 1");
+        tree.create_at(c, 0, "leaf");
+        let rev = tree.revision();
+        let mut sidebar = OutlineSidebar::new();
+        let rows = |sidebar: &mut OutlineSidebar, zoom| {
+            sidebar
+                .ensure_items(&tree, &[], zoom, "", Sections::default())
+                .iter()
+                .filter_map(|item| match item {
+                    SidebarItem::Outline(row) => Some(row.id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(rows(&mut sidebar, c), [a, b, c]);
+        sidebar.collapse_all();
+        assert_eq!(rows(&mut sidebar, c), [a]);
+        assert_eq!(rows(&mut sidebar, c), [a]);
+        assert_eq!(rows(&mut sidebar, b), [a, b]);
+
+        sidebar.clear_expanded();
+        assert!(sidebar.cache.is_none());
+        assert_eq!(rows(&mut sidebar, b), [a, b], "a new workspace can reuse the same page ID");
+        assert_eq!(tree.revision(), rev);
     }
 
     #[test]
@@ -734,25 +950,269 @@ mod tests {
         tree.create_at(page, 0, "child");
         tree.set_star(page, "Page".into());
         let mut sidebar = OutlineSidebar::new();
+        let saved = vec!["is:todo".to_string()];
         let kinds = |sidebar: &mut OutlineSidebar, sections: Sections| -> Vec<&'static str> {
             sidebar
-                .ensure_items(&tree, ROOT, sections)
+                .ensure_items(&tree, &saved, ROOT, "", sections)
                 .iter()
                 .map(|item| match item {
                     SidebarItem::SectionHeader(SidebarSection::Starred) => "starred:",
                     SidebarItem::SectionHeader(SidebarSection::Outline) => "outline:",
                     SidebarItem::Starred(_) => "star",
+                    SidebarItem::SavedSearch(_) => "saved",
                     SidebarItem::Home => "home",
                     SidebarItem::Outline(_) => "row",
                 })
                 .collect()
         };
-        assert_eq!(kinds(&mut sidebar, Sections::default()), ["starred:", "star", "outline:", "home", "row"]);
+        assert_eq!(kinds(&mut sidebar, Sections::default()), ["starred:", "star", "saved", "outline:", "home", "row"]);
         let starred = Sections { starred_collapsed: true, ..Sections::default() };
         assert_eq!(kinds(&mut sidebar, starred), ["starred:", "outline:", "home", "row"]);
         let outline = Sections { outline_collapsed: true, ..Sections::default() };
-        assert_eq!(kinds(&mut sidebar, outline), ["starred:", "star", "outline:"]);
+        assert_eq!(kinds(&mut sidebar, outline), ["starred:", "star", "saved", "outline:"]);
         let both = Sections { starred_collapsed: true, outline_collapsed: true };
         assert_eq!(kinds(&mut sidebar, both), ["starred:", "outline:"]);
+    }
+
+    #[test]
+    fn projection_maps_items_neighbours_and_row_metrics_to_ui_rows() {
+        use flowie_ui::ui::theme::{ThemeOptions, ThemeRegistry, UI_SIZES};
+
+        for ui_size in UI_SIZES {
+            let theme = ThemeRegistry::builtin().resolve(&ThemeOptions { ui_size, ..Default::default() });
+            assert_eq!(SidebarRail::item_height(theme), drawer::item_height(theme));
+        }
+
+        let mut tree = Tree::new();
+        let project = tree.create_at(ROOT, 0, "Project");
+        let sub = tree.create_at(project, 0, "Tasks");
+        tree.create_at(sub, 0, "Leaf");
+        tree.set_star(sub, "Tasks".into());
+
+        let mut sidebar = OutlineSidebar::new();
+        let sections = Sections::default();
+        let items = sidebar.ensure_items(&tree, &[], sub, "", sections);
+        let trail = Rc::clone(&sidebar.cache.as_ref().unwrap().trail);
+        let rows: Vec<RailRow> =
+            (0..items.len()).map(|ix| project_row(&items, ix, sections, &trail, Some(4), |id| tree.node(id).text.clone())).collect();
+
+        assert_eq!(
+            rows[0],
+            RailRow::Group(RailGroup {
+                id: "outline-sidebar-starred-title",
+                title: t!("sidebar.starred"),
+                collapsed: false,
+                has_actions: false,
+                cursor: false,
+            })
+        );
+        assert_eq!(
+            rows[1],
+            RailRow::Page(RailPage {
+                key: page_key(*b"star", sub),
+                position: 1,
+                label: "Tasks".into(),
+                marker: RailMarker::Favourite,
+                current: false,
+                ancestor: false,
+                cursor: false,
+            })
+        );
+        assert_eq!(
+            rows[2],
+            RailRow::Group(RailGroup {
+                id: "outline-sidebar-outline-title",
+                title: t!("sidebar.outline"),
+                collapsed: false,
+                has_actions: true,
+                cursor: false,
+            })
+        );
+        assert_eq!(
+            rows[3],
+            RailRow::Page(RailPage {
+                key: "sidebar-home".into(),
+                position: 3,
+                label: t!("common.home").to_string(),
+                marker: RailMarker::Home,
+                current: false,
+                ancestor: false,
+                cursor: false,
+            })
+        );
+        assert_eq!(
+            rows[4],
+            RailRow::Page(RailPage {
+                key: page_key(*b"tree", project),
+                position: 4,
+                label: "Project".into(),
+                marker: RailMarker::Tree(Branch { depth: 0, next_depth: 1, expandable: true, expanded: true, starred: false }),
+                current: false,
+                ancestor: true,
+                cursor: true,
+            })
+        );
+        assert_eq!(
+            rows[5],
+            RailRow::Page(RailPage {
+                key: page_key(*b"tree", sub),
+                position: 5,
+                label: "Tasks".into(),
+                marker: RailMarker::Tree(Branch { depth: 1, next_depth: 0, expandable: false, expanded: false, starred: true }),
+                current: true,
+                ancestor: false,
+                cursor: false,
+            })
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn main_app_sidebar_routes_panel_intents_resize_and_drawer_keys_end_to_end(cx: &mut gpui::TestAppContext) {
+        use std::{collections::HashMap, path::PathBuf};
+
+        use crate::services::config_store::ConfigStore;
+        use crate::services::file_service::FileService;
+        use flowie_doc::Workspace;
+        use flowie_ui::platform;
+        use flowie_ui::ui::theme::{Theme, ThemeRegistry};
+        use gpui::{point, px, size, Modifiers, MouseButton, MouseDownEvent};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+
+        let mut tree = Tree::new();
+        let project = tree.create_at(ROOT, 0, "Project");
+        let tasks = tree.create_at(project, 0, "Tasks");
+        tree.create_at(tasks, 0, "First task");
+        tree.set_star(tasks, "Tasks".into());
+
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.fonts.ui_size = 13;
+        cfg.sidebar_open = true;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(PathBuf::new(), None, config.clone(), rx, cx));
+
+        let (host, vcx) =
+            cx.add_window_view(|_, cx| PageHost::new(session.clone(), config.clone(), files, ROOT, HashMap::new(), false, None, cx));
+        vcx.simulate_resize(size(px(1200.), px(720.)));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let item_h = f32::from(SidebarRail::item_height(Theme::light()));
+        let top_h = flowie_ui::components::page_chrome::CHROME_H_BASE;
+        let list_top = top_h + f32::from(SidebarRail::search_box_outer_height(Theme::light())) + 4.;
+        // Visible items at ROOT: 0=Starred header, 1=Starred(tasks), 2=Outline header, 3=Home, 4=Outline(project).
+        // Click Starred header to fold Starred section in ConfigStore.
+        vcx.simulate_click(point(px(60.), px(list_top + item_h * 0.5)), Modifiers::default());
+        vcx.run_until_parked();
+        assert!(config.read_with(vcx, |s, _| s.config().sidebar_starred_collapsed));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Now: 0=Starred header (folded), 1=Outline header, 2=Home, 3=Outline(project).
+        // Click chevron on Outline(project) at row 3 to expand, then click row 4 (`Tasks`) to open page.
+        vcx.simulate_click(point(px(24.), px(list_top + item_h * 3.5)), Modifiers::default());
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, _| assert!(h.sidebar.is_expanded(project)));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        vcx.simulate_click(point(px(90.), px(list_top + item_h * 4.5)), Modifiers::default());
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| assert_eq!(h.current_zoom(cx), tasks));
+
+        // Unfold Starred, add a saved search, and click it in the sidebar -> jumps to ROOT and filters whole library.
+        config.update(vcx, |store, cx| store.toggle_sidebar_section(true, cx));
+        session.update(vcx, |s, cx| s.toggle_saved_search("First", "", cx));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        // Visible items: 0=Starred header, 1=Starred(tasks), 2=SavedSearch("First"), ...
+        vcx.simulate_click(point(px(90.), px(list_top + item_h * 2.5)), Modifiers::default());
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert_eq!(h.current_zoom(cx), ROOT, "saved search must run on the whole library (ROOT)");
+            assert_eq!(h.node_page.read(cx).model.query, "First");
+        });
+        // Re-zoom into tasks for the resize + drawer checks below.
+        host.update_in(vcx, |h, window, cx| {
+            h.node_page.update(cx, |np, cx| np.set_query(String::new(), cx));
+            h.navigate(PageRoute::Node(tasks), Some(window), cx);
+        });
+        session.update(vcx, |s, cx| s.toggle_saved_search("First", "", cx));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Drag `#outline-sidebar-resize` from 240px to 310px, then double-click to reset to 0 (default).
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.simulate_mouse_down(point(px(240.), px(200.)), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(point(px(310.), px(200.)), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(point(px(310.), px(200.)), MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(config.read_with(vcx, |s, _| s.config().sidebar_width), 310);
+
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.simulate_event(MouseDownEvent {
+            position: point(px(310.), px(200.)),
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        vcx.run_until_parked();
+        assert_eq!(config.read_with(vcx, |s, _| s.config().sidebar_width), 0);
+
+        // Shrink viewport into compact drawer mode: focus transfers to drawer and Escape dismisses it.
+        vcx.simulate_resize(size(px(420.), px(720.)));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.simulate_keystrokes("up enter");
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| assert_eq!(h.current_zoom(cx), project));
+        assert!(!config.read_with(vcx, |s, _| s.config().sidebar_open), "opening a page from the drawer closes it");
+    }
+
+    #[test]
+    fn dock_update_projection_tracks_updater_states_and_respects_skipped_version() {
+        use crate::services::updater::UpdateRelease;
+
+        let rel = UpdateRelease {
+            version: "1.3.0".into(),
+            tag: "v1.3.0".into(),
+            date: "2026-12-14".into(),
+            prerelease: false,
+            url: "https://flowie.org/changelog/#v1.3.0".into(),
+            notes_en: "### Added\n- Dock update indicator".into(),
+            notes_zh: "### 新增\n- 工具坞更新提示".into(),
+            history: Vec::new(),
+            asset: None,
+        };
+
+        assert_eq!(project_dock_update(&UpdateState::Idle, ""), None);
+        assert_eq!(project_dock_update(&UpdateState::Checking, ""), None);
+        assert_eq!(project_dock_update(&UpdateState::UpToDate { checked_manually: true }, ""), None);
+        assert_eq!(project_dock_update(&UpdateState::Failed { message: "offline".into(), release: None }, ""), None);
+
+        let avail = project_dock_update(&UpdateState::Available { release: rel.clone(), manual: false }, "").unwrap();
+        assert_eq!(avail.kind, DockUpdateKind::Available);
+        assert_eq!(avail.badge.as_deref(), Some("1.3.0"));
+        assert!(avail.tooltip.contains("1.3.0"));
+
+        // Skipped version stays hidden in the dock.
+        assert_eq!(project_dock_update(&UpdateState::Available { release: rel.clone(), manual: false }, "1.3.0"), None);
+
+        // Downloading reports progress percentage when total is known.
+        let dl_pct = project_dock_update(&UpdateState::Downloading { release: rel.clone(), downloaded: 42, total: Some(100) }, "").unwrap();
+        assert_eq!(dl_pct.kind, DockUpdateKind::Downloading);
+        assert_eq!(dl_pct.badge.as_deref(), Some("42%"));
+
+        let dl_indet = project_dock_update(&UpdateState::Downloading { release: rel.clone(), downloaded: 1024, total: None }, "").unwrap();
+        assert_eq!(dl_indet.kind, DockUpdateKind::Downloading);
+        assert_eq!(dl_indet.badge, None);
+
+        let inst = project_dock_update(&UpdateState::Installing { release: rel.clone() }, "").unwrap();
+        assert_eq!(inst.kind, DockUpdateKind::Installing);
+
+        let failed = project_dock_update(&UpdateState::Failed { message: "checksum".into(), release: Some(rel) }, "").unwrap();
+        assert_eq!(failed.kind, DockUpdateKind::Failed);
+        assert_eq!(failed.badge.as_deref(), Some("1.3.0"));
     }
 }

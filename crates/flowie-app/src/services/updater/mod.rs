@@ -16,8 +16,8 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::services::config_store::ConfigStore;
 use flowie_ui::build_info::compare_semver;
-use flowie_ui::config::ConfigStore;
 use flowie_ui::platform::Os;
 #[cfg(not(target_family = "wasm"))]
 use flowie_ui::platform::{self, UpdateKind};
@@ -287,7 +287,6 @@ pub struct UpdateService {
     pub state: UpdateState,
     config: Entity<ConfigStore>,
     generation: u64,
-    banner_dismissed: bool,
     task: Option<Task<()>>,
 }
 
@@ -295,11 +294,7 @@ impl EventEmitter<UpdateEvent> for UpdateService {}
 
 impl UpdateService {
     pub fn new(config: Entity<ConfigStore>) -> Self {
-        Self { state: UpdateState::Idle, config, generation: 0, banner_dismissed: false, task: None }
-    }
-
-    pub fn is_busy(&self) -> bool {
-        matches!(self.state, UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Installing { .. })
+        Self { state: UpdateState::Idle, config, generation: 0, task: None }
     }
 
     pub fn available_release(&self) -> Option<&UpdateRelease> {
@@ -312,10 +307,9 @@ impl UpdateService {
         }
     }
 
-    pub fn banner_release(&self, cx: &App) -> Option<&UpdateRelease> {
-        if self.banner_dismissed {
-            return None;
-        }
+    /// Release that should be surfaced by the sidebar dock update indicator
+    /// (excludes versions the user explicitly chose to skip).
+    pub fn indicator_release(&self, cx: &App) -> Option<&UpdateRelease> {
         let skipped = &self.config.read(cx).config().skipped_update_version;
         match &self.state {
             UpdateState::Available { release, .. } if release.version != *skipped => Some(release),
@@ -325,17 +319,10 @@ impl UpdateService {
         }
     }
 
-    pub fn dismiss_banner(&mut self, cx: &mut Context<Self>) {
-        self.banner_dismissed = true;
-        cx.emit(UpdateEvent::StateChanged);
-        cx.notify();
-    }
-
     pub fn skip_version(&mut self, version: String, cx: &mut Context<Self>) {
         self.config.update(cx, |store, cx| {
             store.update(cx, |c| c.skipped_update_version = version);
         });
-        self.banner_dismissed = true;
         cx.emit(UpdateEvent::StateChanged);
         cx.notify();
     }
@@ -357,9 +344,6 @@ impl UpdateService {
 
         self.generation += 1;
         let gen = self.generation;
-        if manual {
-            self.banner_dismissed = false;
-        }
         self.state = UpdateState::Checking;
         cx.emit(UpdateEvent::StateChanged);
         cx.notify();
@@ -392,9 +376,6 @@ impl UpdateService {
                         match res {
                             Ok(Some(release)) => {
                                 let should_prompt = manual || release.version != skipped;
-                                if should_prompt {
-                                    svc.banner_dismissed = false;
-                                }
                                 svc.state = UpdateState::Available { release: release.clone(), manual };
                                 cx.emit(UpdateEvent::StateChanged);
                                 if should_prompt {
@@ -445,7 +426,6 @@ impl UpdateService {
         }
         self.generation += 1;
         let gen = self.generation;
-        self.banner_dismissed = false;
         let total = release.asset.as_ref().and_then(|a| (a.size > 0).then_some(a.size));
         self.state = UpdateState::Downloading { release: release.clone(), downloaded: 0, total };
         cx.emit(UpdateEvent::StateChanged);

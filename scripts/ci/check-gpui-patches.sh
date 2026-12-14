@@ -8,7 +8,7 @@
 #
 # The upstream version is the `version` in the crate's own Cargo.toml (the patch is a copy of
 # that release). The pristine source comes from $CARGO_HOME/registry/src/*/<name>-<version>,
-# fetched with `cargo fetch` first if it is missing. Run it when bumping gpui-kit, to see what a
+# fetched with `cargo fetch` first if it is missing. Run it when bumping gpui, to see what a
 # new upstream release changes under the patches.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -20,7 +20,7 @@ case "${1:-}" in
     *) echo "usage: $0 [--check]" >&2; exit 2 ;;
 esac
 
-crates=(gpui-pre-macos gpui-pre-web)
+crates=(gpui_platform_macos)
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 if ! command -v cargo >/dev/null; then
     echo "cargo not found" >&2

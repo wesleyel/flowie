@@ -8,9 +8,9 @@ use gpui::{App, Context};
 use super::{AppShell, PendingWindowOp};
 use crate::commands::ExportKind;
 use crate::overlays::palette::PaletteMode;
+use crate::page::OverlayRequest;
 use crate::services::file_service::{FileEvent, FileService, PreparedPackage};
 use crate::services::session::SessionEvent;
-use flowie_ui::command_schema::OverlayRequest;
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, SaveSpec};
 
@@ -131,13 +131,14 @@ impl AppShell {
         cx.notify();
     }
 
-    pub fn shot_dispatch(&mut self, target: flowie_ui::command_schema::BindingTarget, cx: &mut Context<Self>) {
+    pub fn shot_dispatch(&mut self, target: crate::command_schema::BindingTarget, cx: &mut Context<Self>) {
         self.pending_ops.push(PendingWindowOp::Dispatch(target));
         cx.notify();
     }
 
     pub fn shot_open_format_menu(&mut self, anchor: gpui::Point<gpui::Pixels>, sel: std::ops::Range<usize>, cx: &mut Context<Self>) {
-        self.pending_ops.push(PendingWindowOp::OpenFormatMenu { anchor, sel });
+        let node = self.page_host.read(cx).active_node_page(cx).and_then(|np| np.read(cx).editing_node());
+        self.pending_ops.push(PendingWindowOp::OpenFormatMenu { anchor, node, sel });
         cx.notify();
     }
 

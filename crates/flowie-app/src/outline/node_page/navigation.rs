@@ -1,14 +1,14 @@
 //! Zoom navigation, scroll restoration, live search bar, and smooth wheel scroll.
 
-use flowie_core::{NodeId, Query, ViewOptions, ROOT};
-use gpui::{div, prelude::*, px, AnyElement, App, Context, Pixels, Window};
+use flowie_core::{NodeId, Query, Row, SearchRole, ViewOptions, ROOT};
+use gpui::{prelude::*, px, AnyElement, App, Context, Pixels, Window};
 
 use crate::outline::search_work;
 use crate::page::{PageEvent, PageRoute, PageScroll, ScrollRow, ZoomOrigin};
-use flowie_ui::components::IconButton;
+use flowie_ui::components::outline::header::{OutlineFindBar, OutlineFindIntent};
 use flowie_ui::i18n::t;
-use flowie_ui::platform::Instant;
-use flowie_ui::ui::anim::{self, Tween};
+use flowie_ui::platform::prefers_reduced_motion;
+use flowie_ui::ui::anim::{self, ScrollJourney, Tween};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use super::{Edit, NodePage, Target, HEAD};
@@ -59,51 +59,52 @@ fn find_ancestor_origin(
     None
 }
 
-pub(super) const SEARCH_CLOSED_W: f32 = 28.;
-pub(super) const SEARCH_OPEN_W: f32 = 240.;
+/// Cache counts by the installed row generation. Context, expansion and sticky
+/// rows do not count as matches, and drawing another frame is O(1).
+#[derive(Default)]
+pub(super) struct SearchCountCache {
+    cached: Option<(u64, usize)>,
+}
+
+impl SearchCountCache {
+    fn count(&mut self, generation: u64, rows: &[Row]) -> usize {
+        if let Some((_, count)) = self.cached.filter(|(old, _)| *old == generation) {
+            return count;
+        }
+        let count = rows.iter().filter(|row| row.role == SearchRole::Match).count();
+        self.cached = Some((generation, count));
+        count
+    }
+}
 
 #[derive(Default)]
 pub struct WheelScroll {
-    pending: Pixels,
-    last_frame: Option<Instant>,
+    journey: ScrollJourney,
 }
 
 impl WheelScroll {
-    const TAU: f32 = 0.06;
-
     pub fn stop(&mut self) {
-        self.pending = Pixels::ZERO;
+        self.journey.stop();
     }
 
     pub fn running(&self) -> bool {
-        self.pending != Pixels::ZERO
+        self.journey.running()
     }
 
     pub fn push(&mut self, distance: Pixels) {
-        if (distance > Pixels::ZERO) != (self.pending > Pixels::ZERO) {
-            self.pending = Pixels::ZERO;
-        }
-        if !self.running() {
-            self.last_frame = Some(Instant::now());
-        }
-        self.pending += distance;
+        self.journey.push(f32::from(distance));
+    }
+
+    pub fn push_with(&mut self, distance: Pixels, dur: std::time::Duration) {
+        self.journey.push_with(f32::from(distance), dur);
     }
 
     pub fn set(&mut self, distance: Pixels) {
-        if !self.running() {
-            self.last_frame = Some(Instant::now());
-        }
-        self.pending = distance;
+        self.journey.set_with(f32::from(distance), anim::SCROLL_MOTION.jump);
     }
 
-    pub(super) fn step_with(&mut self, apply: impl FnMut(Pixels) -> bool) {
-        if !self.running() {
-            return;
-        }
-        let now = Instant::now();
-        let dt = self.last_frame.map_or(1. / 60., |t| now.duration_since(t).as_secs_f32()).min(0.05);
-        self.last_frame = Some(now);
-        self.step_dt_with(dt, apply);
+    pub(super) fn step_with(&mut self, mut apply: impl FnMut(Pixels) -> bool) {
+        self.journey.step_with(|dy| apply(px(dy)));
     }
 
     #[cfg(test)]
@@ -112,18 +113,7 @@ impl WheelScroll {
     }
 
     pub(super) fn step_dt_with(&mut self, dt: f32, mut apply: impl FnMut(Pixels) -> bool) {
-        if !self.running() {
-            return;
-        }
-        let mut step = self.pending * (1. - (-dt / Self::TAU).exp());
-        if (self.pending - step).abs() < px(0.5) {
-            step = self.pending;
-        }
-        if apply(step) {
-            self.pending -= step;
-        } else {
-            self.stop();
-        }
+        self.journey.step_dt_with(dt, |dy| apply(px(dy)));
     }
 }
 
@@ -423,7 +413,7 @@ impl NodePage {
         if delta < px(0.) && self.scroll_px(cx) <= 0.5 {
             return;
         }
-        if self.config.read(cx).config().smooth_scroll {
+        if self.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx) {
             self.wheel.set(delta);
             cx.notify();
         } else {
@@ -534,7 +524,7 @@ impl NodePage {
         let keep_search = self.keep_search_for.take() == Some(id);
         if id != from {
             self.expanded_backlinks.clear();
-            self.footer_shown = super::footer::FOOTER_PAGE;
+            self.footer_shown = super::footer::FooterPages::default();
             self.expanded_backlink_texts.clear();
             if keep_search {
                 // Filter the new level by the same search: what the field shows is the query.
@@ -589,7 +579,8 @@ impl NodePage {
             }
             None => self.switch_zoom(id, cx),
         };
-        self.zoom_tween = Some(Tween::new(anim::ZOOM));
+        self.zoom_direction = if transition.returning { -1 } else { 1 };
+        self.zoom_tween = (transition.from != transition.id && !prefers_reduced_motion(cx)).then(|| Tween::new(anim::ZOOM));
         let has_saved_scroll = self.model.query.is_empty() && self.page_scrolls.contains_key(&self.model.zoom);
         let top = self.restore_scroll();
         if pick_default_caret {
@@ -743,7 +734,11 @@ impl NodePage {
             if s.ws.tree.contains(id) && query.matches(s.ws.tree.node(id)) {
                 self.search_keep = Some(id);
             } else {
+                // Keep this across further typing, including clearing the field
+                // by hand. Only Escape, not a change to the filter, returns it.
+                let hidden = self.edit.as_ref().map(Edit::bookmark);
                 self.set_edit_only(None, cx);
+                self.filtered_selection = hidden;
             }
         }
         if self.model.query.is_empty() {
@@ -869,7 +864,24 @@ impl NodePage {
         }
     }
 
+    /// Both the field event and the page command land here. Leave the list's
+    /// normal scroll restoration intact; revealing a row would move the page.
+    pub(super) fn dismiss_search(&mut self, cx: &mut Context<Self>) {
+        let selection = self.edit.as_ref().map(Edit::bookmark).or(self.filtered_selection.take());
+        self.set_query(String::new(), cx);
+        if !self.reading_mode {
+            let editor = selection.as_ref().and_then(|saved| self.edit_from_bookmark(saved, cx)).or_else(|| {
+                let first = self.model.rows.first()?.id;
+                self.session.read(cx).ws.tree.contains(first).then(|| Edit::new(Target::Text(first), 0))
+            });
+            self.set_edit_only(editor, cx);
+        }
+        cx.emit(PageEvent::StateInvalidated);
+        cx.notify();
+    }
+
     pub(super) fn submit_search(&mut self, cx: &mut Context<Self>) {
+        self.filtered_selection = None;
         if self.search_task.is_some() {
             self.submit_search_when_ready = true;
         } else if let Some(first) = self.model.rows.first().map(|r| r.id) {
@@ -953,7 +965,7 @@ impl NodePage {
         if open != self.search_open {
             let from = self.current_search_openness();
             self.search_open = open;
-            self.search_tween = Some((Tween::new(anim::SEARCH), from));
+            self.search_tween = (!prefers_reduced_motion(cx)).then(|| (Tween::new(anim::SEARCH), from));
         }
         self.current_search_openness()
     }
@@ -966,21 +978,46 @@ impl NodePage {
         }
     }
 
-    pub(super) fn render_search(&mut self, openness: f32, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_search(&mut self, opacity: Option<f32>, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        if openness <= 0. {
-            return IconButton::tool("search-icon", "search")
-                .color(theme.colors.muted)
-                .on_click(cx.listener(|this, _, window, cx| this.find(window, cx)))
-                .into_any_element();
-        }
-        let w = SEARCH_CLOSED_W + (SEARCH_OPEN_W - SEARCH_CLOSED_W) * openness;
-        self.search_field.update(cx, |f, _| {
-            f.width_px = Some(w);
+        let Some(openness) = opacity else {
+            return OutlineFindBar { opacity: None, width, active: false }.paint(
+                None,
+                cx,
+                cx.listener(|this, intent: &OutlineFindIntent, window, cx| match intent {
+                    OutlineFindIntent::Open => this.find(window, cx),
+                }),
+            );
+        };
+        let status = if openness < 0.75 || self.model.query.trim().is_empty() {
+            None
+        } else if self.search_task.is_some() {
+            Some(t!("outline.searching").into())
+        } else {
+            let count = self.search_count.count(self.model.rows_gen, &self.model.rows);
+            let label = t!("outline.search_count", count = count);
+            // Leave space to type next to the clear button with enlarged UI text.
+            let compact = width < (120. + 7. * label.chars().count() as f32) * theme.ui_scale;
+            Some(if compact { count.to_string() } else { label }.into())
+        };
+        let focus = self.search_field.update(cx, |f, _| {
+            // Keep the same editor and input context when the field changes rows.
+            f.embedded = true;
+            f.single_line_viewport = true;
+            f.width_px = Some(width);
+            f.status_suffix = status;
+            f.focus_handle().clone()
         });
-        // No clipping here: the field draws its focus ring as a spread shadow outside its box,
-        // and a clipped ring shows only in the gaps behind the rounded corners (a square frame).
-        div().w(px(w)).opacity(openness).child(self.search_field.clone()).into_any_element()
+        let active = focus.is_focused(window);
+        let guard_focus = focus.clone();
+        OutlineFindBar { opacity: Some(openness), width, active }.paint_with_scope(
+            Some((self.search_field.clone().into_any_element(), focus)),
+            cx,
+            cx.listener(|this, intent: &OutlineFindIntent, window, cx| match intent {
+                OutlineFindIntent::Open => this.find(window, cx),
+            }),
+            |d| d.on_action(super::guard_outline_field_action(guard_focus)),
+        )
     }
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
@@ -1002,16 +1039,20 @@ impl NodePage {
     }
 
     pub(super) fn outline_page_step(&self) -> f32 {
-        super::heights::Heights::page_step(&self.list, 40.)
+        super::heights::Heights::page_step(&self.list, anim::SCROLL_MOTION.page_fraction)
     }
 
-    pub(super) fn scroll_outline_page(&mut self, dir: isize) {
-        self.wheel.stop();
+    pub(super) fn scroll_outline_page(&mut self, dir: isize, cx: &App) {
         self.on_user_scroll();
         let step = self.outline_page_step();
         if step <= 0. {
             return;
         }
+        if self.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx) {
+            self.wheel.push_with(px(dir as f32 * step), anim::SCROLL_MOTION.page);
+            return;
+        }
+        self.wheel.stop();
         if let Some(top) = self.heights.scroll_top(&self.list, self.model.zoom) {
             if self.heights.scroll_to_px(&self.list, (top + dir as f32 * step).max(0.)) {
                 return;
@@ -1081,8 +1122,12 @@ impl NodePage {
 
     pub(super) fn pane_width(&self, window: &Window, cx: &App) -> f32 {
         let win = f32::from(window.viewport_size().width);
-        if self.ephemeral {
+        // Match PageHost: an overlaid directory takes no space from text or hit testing.
+        if self.ephemeral || flowie_ui::config::sidebar_drawer_width(cx.theme().ui_scale, win).is_some() {
             return win;
+        }
+        if let Some(w) = self.sidebar_motion_width {
+            return w;
         }
         let sidebar = if let Some(w) = self.sidebar_inset_override {
             w
@@ -1097,9 +1142,19 @@ impl NodePage {
         (win - sidebar).max(160.)
     }
 
+    pub(super) fn column_layout_for(&self, available_w: f32, cx: &App) -> flowie_ui::ui::theme::ContentColumnLayout {
+        let theme = cx.theme();
+        let max_width = self.config.read(cx).config().content_width.max_px_for_theme(&theme);
+        if self.compact_capture {
+            flowie_ui::ui::theme::ContentColumnLayout::measure_with_gutter(available_w, max_width, 0.)
+        } else {
+            theme.content_column(available_w, max_width)
+        }
+    }
+
     pub(super) fn content_width(&self, window: &Window, cx: &App) -> f32 {
         let pane = self.pane_width(window, cx);
-        self.config.read(cx).config().content_width.max_px().map_or(pane, |max| pane.min(max))
+        self.column_layout_for(pane, cx).column
     }
 
     pub fn push_wheel(&mut self, distance: Pixels) {
@@ -1121,5 +1176,27 @@ impl NodePage {
             self.on_user_scroll();
         }
         self.wheel.running()
+    }
+}
+
+// Counting published roles is independent of GPUI, row heights and animation.
+#[cfg(test)]
+mod search_count_tests {
+    use super::*;
+
+    #[test]
+    fn counts_only_hits_and_invalidates_on_new_rows() {
+        let hits = [
+            Row { id: ROOT, depth: 0, role: SearchRole::Ancestor },
+            Row { id: ROOT, depth: 1, role: SearchRole::Match },
+            Row { id: ROOT, depth: 2, role: SearchRole::ExpandedDescendant },
+            Row { id: ROOT, depth: 1, role: SearchRole::None },
+            Row { id: ROOT, depth: 1, role: SearchRole::Match },
+        ];
+        let mut cache = SearchCountCache::default();
+        assert_eq!(cache.count(1, &hits), 2);
+        assert_eq!(cache.count(1, &[]), 2, "do not rescan within one generation");
+        assert_eq!(cache.count(2, &[]), 0);
+        assert_eq!(cache.count(3, &hits[..2]), 1);
     }
 }

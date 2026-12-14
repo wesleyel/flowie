@@ -9,7 +9,7 @@ mod overlays;
 mod status;
 mod window_ops;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -22,13 +22,15 @@ use gpui::{
 };
 
 use crate::actions::keymap::NativeMenuSignature;
+use crate::command_schema::BindingTarget;
 use crate::commands::tutorial::insert_tutorial;
 use crate::commands::ShellRoute;
 use crate::outline::whats_new::{self, OnLaunch};
 use crate::overlays::context_menu::ContextMenuEvent;
 use crate::overlays::palette::{PaletteChoice, PaletteMode};
 use crate::overlays::quick_capture::{QuickCaptureDraft, SharedCaptureDraft};
-use crate::page::{PageEvent, PageRoute, PageScroll};
+use crate::page::{OverlayRequest, PageEvent, PageRoute, PageScroll, PaletteRequest};
+use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::file_service::{FileEvent, FileService, PreparedPackage};
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::services::updater::{UpdateEvent, UpdateRelease, UpdateService, UpdateState};
@@ -36,12 +38,10 @@ use crate::shell::menu_bar::{render_menu_bar, MenuBarState};
 use crate::shell::overlay_stack::{OverlayAction, OverlayStack};
 use crate::shell::page_host::PageHost;
 use crate::shell::window::{Place, WindowState};
-use flowie_ui::command_schema::{BindingTarget, OverlayRequest, PaletteRequest};
 use flowie_ui::components::{Banner, Button, Toast};
-use flowie_ui::config::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, WindowFrameStyle};
-use flowie_ui::ui::styled::{h_flex, v_flex};
+use flowie_ui::ui::styled::v_flex;
 use flowie_ui::ui::theme::{set_active_theme, ThemeRegistry};
 
 enum PendingWindowOp {
@@ -51,7 +51,7 @@ enum PendingWindowOp {
     InlineConfirm,
     OpenOverlay(OverlayRequest),
     OpenContextMenu { anchor: gpui::Point<gpui::Pixels>, root: NodeId, ids: Vec<NodeId> },
-    OpenFormatMenu { anchor: gpui::Point<gpui::Pixels>, sel: std::ops::Range<usize> },
+    OpenFormatMenu { anchor: gpui::Point<gpui::Pixels>, node: Option<NodeId>, sel: std::ops::Range<usize> },
     ShowImagePreview { key: String, node: Option<NodeId> },
     OpenPackageImport(PreparedPackage),
     Dispatch(BindingTarget),
@@ -87,9 +87,17 @@ pub struct AppShell {
     cached_can_back: bool,
     cached_can_forward: bool,
     pub window_handle: Option<AnyWindowHandle>,
+    #[cfg(not(target_family = "wasm"))]
+    titlebar_shield: Option<flowie_ui::platform::desktop::macos_titlebar::TitlebarShield>,
     pub quick_capture_draft: SharedCaptureDraft,
     pub(crate) external_quick_capture: Option<Rc<dyn Fn(&mut App)>>,
+    pub(crate) external_quit: Option<Rc<dyn Fn(&mut App)>>,
     pub(crate) keep_alive_on_close: bool,
+    quit_flush_settled: Rc<Cell<bool>>,
+    #[cfg(test)]
+    pub(crate) test_flush_calls: Rc<Cell<usize>>,
+    #[cfg(test)]
+    pub(crate) test_flush_error: Rc<RefCell<Option<String>>>,
     save_status_tx: Option<UnboundedSender<Option<String>>>,
     sync_pump_task: Option<Task<()>>,
     _startup_update_task: Option<Task<()>>,
@@ -106,7 +114,7 @@ impl AppShell {
         db_path: Option<PathBuf>,
         meta: Vec<(String, String)>,
         config_path: PathBuf,
-        initial_config: flowie_ui::config::AppConfig,
+        initial_config: crate::config::AppConfig,
         load_error: Option<String>,
         save_status_tx: Option<UnboundedSender<Option<String>>>,
         save_status_rx: futures::channel::mpsc::UnboundedReceiver<Option<String>>,
@@ -228,6 +236,7 @@ impl AppShell {
             }
             UpdateEvent::ReadyToRelaunch => {
                 let _ = this.flush(cx);
+                this.quit_flush_settled.set(true);
                 cx.quit();
             }
         }));
@@ -269,9 +278,17 @@ impl AppShell {
             cached_can_back,
             cached_can_forward,
             window_handle: None,
+            #[cfg(not(target_family = "wasm"))]
+            titlebar_shield: None,
             quick_capture_draft: Rc::new(RefCell::new(QuickCaptureDraft::default())),
             external_quick_capture: None,
+            external_quit: None,
             keep_alive_on_close: false,
+            quit_flush_settled: Rc::new(Cell::new(false)),
+            #[cfg(test)]
+            test_flush_calls: Rc::new(Cell::new(0)),
+            #[cfg(test)]
+            test_flush_error: Rc::new(RefCell::new(None)),
             save_status_tx,
             sync_pump_task: None,
             _startup_update_task,
@@ -335,20 +352,6 @@ impl AppShell {
             }),
         ))
     }
-
-    fn render_update_banner(&self, release: &UpdateRelease, cx: &mut Context<Self>) -> Banner {
-        let rel_view = release.clone();
-        let actions = h_flex()
-            .gap_2()
-            .child(Button::secondary("update-banner-view", t!("update_banner.view")).on_click(cx.listener(move |this, _, _, cx| {
-                this.pending_ops.push(PendingWindowOp::OpenUpdateDialog(rel_view.clone()));
-                cx.notify();
-            })))
-            .child(Button::plain("update-banner-dismiss", t!("update_banner.dismiss")).on_click(cx.listener(|this, _, _, cx| {
-                this.updater.update(cx, |u, cx| u.dismiss_banner(cx));
-            })));
-        Banner::accent(t!("update_banner.available", version = release.version)).action(actions)
-    }
 }
 
 impl Render for AppShell {
@@ -356,7 +359,7 @@ impl Render for AppShell {
         self.flush_pending_window_ops(window, cx);
         self.sync_window_title_and_menus(window, cx);
 
-        let base_theme = ThemeRegistry::global(cx).resolve(&self.config.read(cx).config().theme_options(window.appearance()));
+        let base_theme = ThemeRegistry::global(cx).resolve(&self.config.read(cx).theme_options(window.appearance()));
         // Rem-based spacing follows the interface size, like zooming a web page.
         window.set_rem_size(base_theme.rem_size());
         let theme = self.page_host.read(cx).resolve_theme(base_theme, cx);
@@ -372,13 +375,16 @@ impl Render for AppShell {
         let key_ctx = self.build_key_context(cx);
 
         let plat = platform::host(cx);
-        let frame_style = WindowFrameStyle {
-            dark: theme.dark,
-            bg: theme.colors.bg,
-            border: theme.colors.border,
-            divider: theme.colors.divider,
-            text: theme.colors.text,
-        };
+        let frame_style = WindowFrameStyle::from_theme(&theme);
+
+        let mut top_banners = Vec::new();
+        if let Some(err) = self.load_error.as_ref() {
+            top_banners.push(Banner::danger(err.clone()).into_any_element());
+        }
+        if let Some(err) = self.save_error.as_ref() {
+            top_banners.push(self.render_save_banner(err, cx).into_any_element());
+        }
+        self.page_host.read(cx).set_top_banners(top_banners);
 
         let content = v_flex()
             .key_context(key_ctx)
@@ -401,12 +407,6 @@ impl Render for AppShell {
             .bg(theme.colors.bg)
             .text_color(theme.colors.text)
             .when_some(menu_bar, |this, bar| this.child(bar))
-            .when_some(self.load_error.as_ref(), |this, err| this.child(Banner::danger(err.clone())))
-            .when_some(self.save_error.as_ref(), |this, err| this.child(self.render_save_banner(err, cx)))
-            .when_some(
-                (!self.overlays.read(cx).is_update_dialog_open()).then(|| self.updater.read(cx).banner_release(cx).cloned()).flatten(),
-                |this, rel| this.child(self.render_update_banner(&rel, cx)),
-            )
             .child(self.page_host.clone())
             .when_some(overlay_el, |this, ov| this.child(ov))
             .when_some(self.toast.as_ref(), |this, msg| this.child(Toast::new(msg.clone())))

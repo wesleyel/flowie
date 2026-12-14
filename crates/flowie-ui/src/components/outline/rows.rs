@@ -1,0 +1,306 @@
+//! Display-only outline row-ancillary chrome: [`DragPreview`],
+//! [`outline_drop_indicator`], [`outline_ghost_row`], inline-query
+//! [`QuerySourceTip`] / [`outline_query_source_margin`], and
+//! [`outline_query_pagination`].
+
+use std::rc::Rc;
+
+use gpui::{div, prelude::*, px, relative, AnyElement, App, Context, Div, MouseButton, Render, SharedString, Window};
+
+use super::{outline_marker_width, OUTLINE_MARKER_GAP, PAD_X};
+use crate::ui::icons::{icon, SM};
+use crate::ui::theme::{ActiveTheme, Theme};
+
+/// Insertion-line drop indicator painted at the top or bottom edge of a target row.
+pub fn outline_drop_indicator(theme: &Theme, left: f32, below: bool) -> Div {
+    let el = div().absolute().left(px(left)).right(px(PAD_X)).h(px(2.)).rounded_full().bg(theme.colors.accent);
+    if below {
+        el.bottom(px(-1.))
+    } else {
+        el.top(px(-1.))
+    }
+}
+
+/// Fading placeholder row rendered while a deleted or moved bullet collapses out.
+pub fn outline_ghost_row(theme: &Theme, left: f32, line_h: f32, pad_v: f32, est_h: f32, progress: f32, plain_text: String) -> AnyElement {
+    div()
+        .w_full()
+        .opacity(progress)
+        .max_h(px(est_h * progress))
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .pl(px(left))
+                .pr(px(PAD_X))
+                .py(px(pad_v))
+                .child(
+                    div()
+                        .w(px(outline_marker_width(&theme.content)))
+                        .h(px(line_h))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().size(px(theme.content.len(6.))).rounded_full().bg(theme.colors.faint)),
+                )
+                .child(div().pl(px(OUTLINE_MARKER_GAP)).text_color(theme.colors.muted).child(plain_text)),
+        )
+        .into_any_element()
+}
+
+/// Floating drag ghost pill for one or more dragged outline bullets.
+pub struct DragPreview {
+    pub label: SharedString,
+    pub count: usize,
+    pub theme: Theme,
+}
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .rounded(self.theme.radius.md)
+            .bg(self.theme.colors.bg)
+            .border_1()
+            .border_color(self.theme.colors.border)
+            .shadow(self.theme.popover_shadow())
+            .text_color(self.theme.colors.text)
+            .text_size(px(self.theme.content.body.size))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(self.label.clone())
+            .when(self.count > 1, |d| {
+                d.child(
+                    div()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(self.theme.colors.accent.opacity(0.14))
+                        .border_1()
+                        .border_color(self.theme.colors.accent.opacity(0.35))
+                        .text_size(self.theme.font_size.xs)
+                        .text_color(self.theme.colors.accent)
+                        .child(format!("+{}", self.count - 1)),
+                )
+            })
+    }
+}
+
+/// Tooltip displaying the full parent path/title of an inline query hit.
+pub struct QuerySourceTip {
+    pub label: SharedString,
+    pub width: f32,
+}
+
+impl QuerySourceTip {
+    pub fn available_width(view: f32, pointer: f32, scale: f32) -> f32 {
+        // Prefer the blank margin beside the reading column. At a window
+        // edge GPUI can flip the tip to the other side of the pointer.
+        let right = (view - pointer - 6.).max(0.);
+        let room = if right >= 120. * scale { right } else { right.max(pointer - 6.) };
+        room.min(320. * scale)
+    }
+}
+
+impl Render for QuerySourceTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .max_w(px(self.width))
+            .px_2()
+            .py_1()
+            .rounded(theme.radius.sm)
+            .bg(theme.colors.elevated)
+            .border_1()
+            .border_color(theme.colors.border)
+            .font_family(theme.fonts.ui)
+            .text_size(theme.font_size.caption)
+            .line_height(px(18. * theme.ui_scale))
+            .line_clamp(3)
+            .text_ellipsis()
+            .text_color(theme.colors.text)
+            .child(self.label.clone())
+    }
+}
+
+/// Projection for the trailing source-parent column of an inline query hit row.
+pub struct QuerySourceProps {
+    pub owner_id: u64,
+    pub label: SharedString,
+    pub continued: bool,
+    pub line_h: f32,
+}
+
+/// Renders the trailing parent source label (or vertical continuation tick) with
+/// hover [`QuerySourceTip`].
+pub fn outline_query_source_margin(theme: Theme, props: QuerySourceProps) -> AnyElement {
+    let source = props.label;
+    let res_line_h = props.line_h;
+    div()
+        .id(("query-source", props.owner_id))
+        .role(gpui::Role::Label)
+        .aria_value(source.clone())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_end()
+        .min_w_0()
+        .max_w(relative(1. / 3.))
+        .when(props.continued, |d| {
+            d.w(px(16.))
+                .h(px(res_line_h))
+                .pr(px(3.))
+                .child(div().w(px(1.)).h(px((res_line_h * 0.5).round())).bg(theme.colors.muted.opacity(0.55)))
+        })
+        .when(!props.continued, |d| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .max_w(px(140.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(theme.font_size.xs)
+                    .line_height(px(res_line_h))
+                    .text_color(theme.colors.muted)
+                    .child(source.clone()),
+            )
+        })
+        .tooltip(move |window, cx| {
+            let width = QuerySourceTip::available_width(
+                f32::from(window.viewport_size().width),
+                f32::from(window.mouse_position().x),
+                theme.ui_scale,
+            );
+            cx.new(|_| QuerySourceTip { label: source.clone(), width }).into()
+        })
+        .into_any_element()
+}
+
+/// Typed interaction intent emitted by [`outline_query_pagination`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryPaginationIntent {
+    Prev,
+    Next,
+    ShowAll,
+}
+
+/// Projection for an inline query's pagination footer bar.
+pub struct QueryPaginationProps {
+    pub id_salt: usize,
+    pub page: usize,
+    pub page_count: usize,
+    pub range_label: SharedString,
+    pub prev_label: &'static str,
+    pub next_label: &'static str,
+    pub show_all_label: &'static str,
+    pub width: f32,
+    pub line_h: f32,
+    pub row_pad: f32,
+}
+
+/// Renders the inline query pagination strip (`Prev`, range or `page/total`,
+/// `Next`, `Show all`), switching to compact icons on narrow columns.
+pub fn outline_query_pagination(
+    theme: &Theme,
+    props: QueryPaginationProps,
+    on_intent: impl Fn(&QueryPaginationIntent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let has_prev = props.page > 0;
+    let has_next = props.page + 1 < props.page_count;
+    // One physical footer row even on a deeply indented phone.
+    // Keep the full accessible names when the controls become icons.
+    let compact = props.width < 336. * theme.ui_scale;
+    let res_line_h = props.line_h;
+    let on_intent: Rc<dyn Fn(&QueryPaginationIntent, &mut Window, &mut App)> = Rc::new(on_intent);
+
+    let control = |name: &'static str, label: &'static str, glyph: &'static str, enabled: bool, intent: QueryPaginationIntent| {
+        let ink = if enabled { theme.colors.link } else { theme.colors.faint };
+        let on_click = Rc::clone(&on_intent);
+        div()
+            .id((name, props.id_salt))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(res_line_h))
+            .px(px(4.))
+            .rounded(theme.radius.sm)
+            .text_size(theme.font_size.xs)
+            .line_height(px(res_line_h))
+            .text_color(ink)
+            .whitespace_nowrap()
+            .when(compact, |d| d.child(icon(glyph, SM, ink)))
+            .when(!compact, |d| d.child(label))
+            .when(enabled, |d| {
+                d.role(gpui::Role::Button)
+                    .aria_label(label)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.colors.hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_click(&intent, window, cx);
+                    })
+            })
+    };
+
+    let prev_btn = control("query-prev", props.prev_label, "chevron-left", has_prev, QueryPaginationIntent::Prev);
+    let next_btn = control("query-next", props.next_label, "chevron-right", has_next, QueryPaginationIntent::Next);
+    let show_all_btn = control("query-more", props.show_all_label, "search", true, QueryPaginationIntent::ShowAll);
+
+    div()
+        .py(px(props.row_pad))
+        .flex()
+        .items_center()
+        .gap(px(if compact { 2. } else { 4. }))
+        .child(prev_btn)
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(theme.font_size.xs)
+                .line_height(px(res_line_h))
+                .text_color(theme.colors.muted)
+                .child(if compact { format!("{}/{}", props.page + 1, props.page_count) } else { props.range_label.to_string() }),
+        )
+        .child(next_btn)
+        .when(!compact, |d| {
+            d.child(div().text_size(theme.font_size.xs).line_height(px(res_line_h)).text_color(theme.colors.faint).child("·"))
+        })
+        .child(show_all_btn)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Refineable, Style};
+
+    #[test]
+    fn query_source_tip_prefers_the_desktop_margin_but_can_flip_at_the_edge() {
+        assert_eq!(QuerySourceTip::available_width(1280., 1095., 1.), 179.);
+        assert_eq!(QuerySourceTip::available_width(1440., 1175., 1.), 259.);
+        assert_eq!(QuerySourceTip::available_width(1280., 1215., 1.), 320.);
+        assert_eq!(QuerySourceTip::available_width(320., 298., 1.4), 292.);
+    }
+
+    #[test]
+    fn drop_indicator_anchors_to_top_or_bottom_edge() {
+        let theme = Theme::light();
+        let mut above_style = Style::default();
+        above_style.refine(outline_drop_indicator(&theme, 44., false).style());
+        assert_eq!(above_style.inset.top, px(-1.).into());
+        assert_eq!(above_style.inset.left, px(44.).into());
+
+        let mut below_style = Style::default();
+        below_style.refine(outline_drop_indicator(&theme, 68., true).style());
+        assert_eq!(below_style.inset.bottom, px(-1.).into());
+        assert_eq!(below_style.inset.left, px(68.).into());
+    }
+}

@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Local POSIX build scheduler. All linked worktrees share ten job tokens."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import tempfile
+
+CAPACITY = 10
+
+
+def git_path(flag):
+    return Path(subprocess.check_output(["git", "rev-parse", flag], text=True).strip()).resolve()
+
+
+def leases(pool):
+    # Probe kernel locks, never infer liveness from a PID or a heartbeat.
+    live = []
+    for path in pool.glob("job-*"):
+        with path.open("r+") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                live.append(json.load(stream))
+            else:
+                path.unlink()
+    return sorted(live, key=lambda job: job["order"])
+
+
+def grant(jobs, request):
+    active = [job for job in jobs if job["jobs"]]
+    free = CAPACITY - sum(job["jobs"] for job in active)
+    busy = {job["cache"] for job in active if job["cache"]}
+    for job in jobs:
+        if job["jobs"] or job["cache"] in busy:
+            continue
+        # FIFO among runnable caches. Reserve capacity for an older large job.
+        if job["pid"] != request["pid"] or free < request["minimum"]:
+            return 0
+        return min(free, request["limit"])
+    return 0
+
+
+def save(stream, job):
+    stream.seek(0)
+    json.dump(job, stream)
+    stream.truncate()
+    stream.flush()
+
+
+def acquire(pool, request, timeout):
+    deadline = time.monotonic() + timeout if timeout is not None else None
+    lease = None
+    while True:
+        with (pool / "gate").open("a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            jobs = leases(pool)
+            if request is None:
+                print(f"{sum(j['jobs'] for j in jobs)}/{CAPACITY} tokens in use")
+                for job in jobs:
+                    state = str(job["jobs"]) if job["jobs"] else "waiting"
+                    print(f"{job['pid']} {state}/{job['limit']} {job['tool']} {job['cache'] or '-'}")
+                return
+            if lease is None:
+                lease = tempfile.NamedTemporaryFile(dir=pool, prefix="job-", mode="w+", delete=False)
+                fcntl.flock(lease, fcntl.LOCK_EX)
+                request["order"] = max((job["order"] for job in jobs), default=0) + 1
+                jobs.append(request)
+                save(lease, request)
+            count = grant(jobs, request)
+            if count:
+                request["jobs"] = count
+                save(lease, request)
+                return lease
+            if deadline is not None and time.monotonic() >= deadline:
+                raise SystemExit(75)
+        time.sleep(0.15)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--status", action="store_true")
+    parser.add_argument("-j", "--jobs", type=int, default=6, help="maximum jobs (default 6)")
+    parser.add_argument("--min", type=int, default=1, help="minimum grant, e.g. 10 with -j10 for exclusive timing")
+    parser.add_argument("--timeout", type=float, help="seconds to wait, exit 75 on timeout")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--target-dir", type=Path, help="reuse a specific warm Cargo target directory")
+    group.add_argument("--cpu-only", action="store_true", help="non-Cargo task without shared artifacts")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    pool = git_path("--git-common-dir") / "flowie-build-pool"
+    pool.mkdir(exist_ok=True)
+    if args.status:
+        return acquire(pool, None, None)
+    cmd = args.command
+    if cmd[:1] == ["--"]:
+        cmd = cmd[1:]
+    if not cmd or not 1 <= args.min <= args.jobs <= CAPACITY:
+        parser.error("expected 1 <= --min <= --jobs <= 10 and a command after --")
+    if os.environ.get("FLOWIE_BUILD_TOKENS"):
+        parser.error("nested build-pool invocation; run the inner command directly")
+    tool = Path(cmd[0]).name
+    if tool in ("cargo", "rustup"):
+        if args.cpu_only or any(arg.startswith(("-j", "--jobs", "--build-jobs", "--target-dir", "--test-threads"))
+                                for arg in cmd[1:]):
+            parser.error("set jobs and target directory on build-pool only")
+    cache = None
+    if not args.cpu_only:
+        cache = str((args.target_dir or Path(os.getenv("CARGO_TARGET_DIR") or git_path("--show-toplevel") / "target")).resolve())
+        os.environ["CARGO_TARGET_DIR"] = cache
+    job = dict(pid=os.getpid(), jobs=0, minimum=args.min, limit=args.jobs, cache=cache, tool=tool)
+    lease = acquire(pool, job, args.timeout)
+    n = str(job["jobs"])
+    for key in ("FLOWIE_BUILD_TOKENS", "CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "RAYON_NUM_THREADS",
+                "NEXTEST_TEST_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL"):
+        os.environ[key] = n
+    if tool == "xcodebuild":
+        if "-jobs" in cmd:
+            parser.error("set jobs on build-pool only")
+        cmd.extend(["-jobs", n])
+    print(f"build-pool: {n}/{CAPACITY} tokens, target={cache or '-'}", file=sys.stderr)
+    # exec keeps exit codes, terminal signals and the lease tied to the same process.
+    os.set_inheritable(lease.fileno(), True)
+    os.execvp(cmd[0], cmd)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,6 @@
 # Flowie — agent guide
 
-Flowie is a keyboard-first outliner written in Rust on GPUI (`gpui-kit`'s `gpui-pre` snapshots).
+Flowie is a keyboard-first outliner written in Rust on GPUI (`gpui` `0.3.0`, with `third_party/gpui_platform_macos` patched for Mac App Store compliance).
 It ships on macOS (App Store, GitHub releases, Homebrew cask), with Windows and Linux previews,
 an in-development iOS app (`apple/`), and a browser preview (`web/`). It's a solo project; release
 candidates use `X.Y.Z-rc.N` tags.
@@ -14,6 +14,26 @@ live in the companion website repository (`FLOWIE_SITE_DIR`), and App Store publ
 the private release repository (`FLOWIE_PRIVATE_DIR`).
 
 ## Commands
+
+For local parallel agent work, prefix build and test commands below with
+`scripts/build-pool --`. All linked worktrees share 10 tokens. Let the pool
+schedule jobs directly without asking another agent for a slot.
+
+```bash
+scripts/build-pool --status
+scripts/build-pool -j6 -- cargo test -p flowie-app --lib --locked
+FLOWIE_WEB_FAST=1 scripts/build-pool -j6 --target-dir "${WEB_TARGET_DIR:?}" -- cargo xtask web build
+scripts/build-pool -j10 --min 10 -- python3 scripts/bench/record.py --check
+```
+
+The default request takes 1–6 free tokens. Set job limits on the wrapper only.
+Use a stable absolute WEB_TARGET_DIR pointing to the warm WASM target. The
+wrapper otherwise keeps CARGO_TARGET_DIR or the current worktree's target.
+Reuse the same directory, toolchain, flags and features across iterations.
+Avoid cargo clean and per-run target directories. A busy target waits without
+holding tokens. Use --cpu-only for independent non-Cargo commands and --timeout
+SECONDS to exit with code 75 if still queued. Only participating commands count.
+For an older linked checkout, invoke the main checkout's script by absolute path.
 
 ```bash
 cargo run -p flowie-app                         # dev run; FLOWIE_DB=/tmp/x.sqlite for a scratch outline

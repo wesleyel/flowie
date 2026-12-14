@@ -5,8 +5,8 @@ use std::time::Duration;
 use gpui::{App, Context};
 
 use super::AppShell;
+use crate::command_schema::SettingsTabId;
 use crate::page::PageRoute;
-use flowie_ui::command_schema::SettingsTabId;
 
 impl AppShell {
     pub fn sync_cached_page_state(&mut self, cx: &App) {
@@ -18,6 +18,13 @@ impl AppShell {
     }
 
     pub fn flush(&mut self, cx: &mut App) -> Result<(), String> {
+        #[cfg(test)]
+        {
+            self.test_flush_calls.set(self.test_flush_calls.get() + 1);
+            if let Some(err) = self.test_flush_error.borrow().clone() {
+                return Err(err);
+            }
+        }
         self.sync_cached_page_state(cx);
         let zoom = self.cached_zoom;
         let place = self.window_state.observed_place().cloned();
@@ -32,6 +39,28 @@ impl AppShell {
             }
             s.flush()
         })
+    }
+
+    /// Flushes pending state right before an explicit `cx.quit()`, recording that
+    /// `cx.on_app_quit` does not need to repeat the same disk flush.
+    pub fn flush_for_quit(&mut self, cx: &mut App) -> Result<(), String> {
+        self.flush(cx)?;
+        self.quit_flush_settled.set(true);
+        Ok(())
+    }
+
+    /// Flushes pending state during `cx.on_app_quit`, skipping duplicate work when
+    /// an explicit quit path already flushed or the user chose to quit without saving.
+    pub fn flush_on_app_quit(&mut self, cx: &mut App) -> Result<(), String> {
+        if self.quit_flush_settled.replace(false) {
+            return Ok(());
+        }
+        self.flush(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_quit_flush_settled(&self) -> bool {
+        self.quit_flush_settled.get()
     }
 
     pub fn set_tray_available(&mut self, available: bool, cx: &mut App) {

@@ -2,6 +2,7 @@
 
 pub mod folder_access;
 pub mod hotkey;
+pub mod macos_titlebar;
 pub mod tray;
 pub mod window_frame;
 pub mod window_place;
@@ -50,9 +51,9 @@ impl DesktopPlatform {
                 Os::Linux | Os::Web => "Linux",
             },
             file_manager_name: match OS {
-                Os::Mac => t!("settings.about.file_manager_macos"),
-                Os::Windows => t!("settings.about.file_manager_windows"),
-                Os::Linux | Os::Web => t!("settings.about.file_manager_other"),
+                Os::Mac => t!("settings.general.file_manager_macos"),
+                Os::Windows => t!("settings.general.file_manager_windows"),
+                Os::Linux | Os::Web => t!("settings.general.file_manager_other"),
             },
             show_web_header_links: false,
         };
@@ -122,10 +123,6 @@ impl PlatformHost for DesktopPlatform {
         update_menu_checks(menus)
     }
 
-    fn github_stars_text(&self) -> Option<String> {
-        None
-    }
-
     fn pick_files(&self, spec: OpenSpec, cx: &mut App) -> Task<Result<Option<Vec<PickedFile>>, PlatformError>> {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -160,19 +157,6 @@ impl PlatformHost for DesktopPlatform {
         cx.write_to_clipboard(item);
     }
 
-    fn remember_copied_items(&self, _text: String, _items: Vec<flowie_core::Item>) {}
-
-    fn cached_copied_items(&self, _text: &str) -> Option<Vec<flowie_core::Item>> {
-        None
-    }
-
-    fn config_path(&self, db: Option<&Path>) -> PathBuf {
-        match db.and_then(|p| p.parent()) {
-            Some(dir) => dir.join("settings.json"),
-            None => data_path().with_file_name("settings.json"),
-        }
-    }
-
     fn db_label(&self, db: Option<&Path>, fallback_in_memory: &str) -> String {
         db.map_or_else(|| fallback_in_memory.to_string(), |p| p.display().to_string())
     }
@@ -191,14 +175,6 @@ impl PlatformHost for DesktopPlatform {
 
     fn open_file(&self, path: &Path, cx: &mut App) {
         cx.open_with_system(path);
-    }
-}
-
-/// The outline database: `FLOWIE_DB`, or `flowie.sqlite` in the platform's data folder.
-pub fn data_path() -> PathBuf {
-    match std::env::var_os("FLOWIE_DB") {
-        Some(p) => PathBuf::from(p),
-        None => data_dir().join("flowie.sqlite"),
     }
 }
 

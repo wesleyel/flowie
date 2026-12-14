@@ -1,8 +1,10 @@
 //! Guards the desktop 4-crate layering and `flowie-app` internal module layering documented in
 //! `docs/dev/workspace.md`:
-//! - Crate level: `flowie-editor` stays GPUI-free; `flowie-ui` -> `flowie-app` -> `flowie-debug`.
-//! - Module level inside `flowie-app`: modules only depend downwards (`services`/`agent`/`actions`
-//!   -> `page` -> `commands`/`outline`/`settings`/`share` -> `overlays` -> `shell`/`debug_hooks`).
+//! - Crate level: `flowie-editor` stays UI/DB/sync-free; `flowie-ui` stays a pure UI crate
+//!   (no domain, persistence, sync, or `app-host` feature); `flowie-ui` -> `flowie-app` -> `flowie-debug`.
+//! - Module level inside `flowie-app`: modules only depend downwards (`command_schema`
+//!   -> `config` -> `services`/`agent`/`actions` -> `page` -> `commands`/`outline`/
+//!   `settings`/`share` -> `overlays` -> `shell`/`debug_hooks`).
 
 use std::fs;
 use std::path::Path;
@@ -12,6 +14,8 @@ const CRATE_LAYERS: &[&[&str]] = &[&["flowie-ui"], &["flowie-app"], &["flowie-de
 
 /// Internal modules of `flowie-app` from the bottom up.
 const MOD_LAYERS: &[&[&str]] = &[
+    &["command_schema"],
+    &["config"],
     &["services", "agent", "actions"],
     &["page"],
     &["commands", "outline", "settings", "share"],
@@ -47,6 +51,29 @@ fn dependencies(manifest: &str) -> Vec<String> {
     found
 }
 
+/// All dependency entries (`name`, `raw_line`) across normal, dev, and build dependency tables.
+fn all_dependency_entries(manifest: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut in_deps = false;
+    for line in manifest.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            let table = t.trim_matches(|c| c == '[' || c == ']');
+            in_deps = matches!(table, "dependencies" | "dev-dependencies" | "build-dependencies")
+                || (table.starts_with("target.")
+                    && (table.ends_with(".dependencies")
+                        || table.ends_with(".dev-dependencies")
+                        || table.ends_with(".build-dependencies")));
+        } else if in_deps && !t.starts_with('#') && t.contains('=') {
+            let name: String = t.chars().take_while(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect();
+            if !name.is_empty() {
+                found.push((name, t.to_owned()));
+            }
+        }
+    }
+    found
+}
+
 #[test]
 fn crates_only_depend_downwards() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -62,12 +89,67 @@ fn crates_only_depend_downwards() {
             }
         }
     }
-    let editor_manifest = fs::read_to_string(crates.join("flowie-editor/Cargo.toml")).unwrap();
-    for dep in dependencies(&editor_manifest) {
-        if matches!(dep.as_str(), "gpui" | "gpui_platform" | "gpui_web" | "flowie-ui" | "flowie-app" | "flowie-debug") {
-            violations.push(format!("flowie-editor must remain GPUI-free, found dependency `{dep}`"));
+
+    let ui_manifest = fs::read_to_string(crates.join("flowie-ui/Cargo.toml")).unwrap();
+    if ui_manifest.contains("app-host") {
+        violations.push("flowie-ui must not define or reference `app-host`".to_owned());
+    }
+    for (dep, _) in all_dependency_entries(&ui_manifest) {
+        if matches!(
+            dep.as_str(),
+            "flowie-core"
+                | "flowie-doc"
+                | "flowie-sync"
+                | "sqlite-wasm-rs"
+                | "rusqlite"
+                | "libsqlite3-sys"
+                | "midrank"
+                | "treeloom"
+                | "flowie-app"
+                | "flowie-debug"
+                | "flowie-editor"
+                | "flowie-cloudkit"
+                | "flowie-server"
+                | "flowie-ffi"
+                | "flowie-wasm"
+                | "flowie-bench-support"
+                | "gpui_platform"
+                | "gpui_web"
+        ) {
+            violations.push(format!("flowie-ui must stay pure UI without domain/DB/sync/host dependency `{dep}`"));
         }
     }
+
+    let editor_manifest = fs::read_to_string(crates.join("flowie-editor/Cargo.toml")).unwrap();
+    for (dep, raw_line) in all_dependency_entries(&editor_manifest) {
+        if matches!(
+            dep.as_str(),
+            "gpui"
+                | "gpui_platform"
+                | "gpui_web"
+                | "flowie-ui"
+                | "flowie-app"
+                | "flowie-debug"
+                | "mathglyph"
+                | "rusqlite"
+                | "libsqlite3-sys"
+                | "sqlite-wasm-rs"
+                | "flowie-doc"
+                | "flowie-sync"
+                | "treeloom"
+        ) {
+            violations.push(format!("flowie-editor must remain UI/DB/sync-free, found dependency `{dep}`"));
+        }
+        if dep == "flowie-core"
+            && (!raw_line.contains("default-features = false") || raw_line.contains("store") || raw_line.contains("writer-thread"))
+        {
+            violations.push(format!("flowie-editor must keep `flowie-core` free of DB/store features: {raw_line}"));
+        }
+        if dep == "scrollmap" && raw_line.contains("gpui") {
+            violations.push(format!("flowie-editor must keep `scrollmap` free of `gpui`: {raw_line}"));
+        }
+    }
+
     assert!(violations.is_empty(), "crate layering violations (see docs/dev/workspace.md):\n{}", violations.join("\n"));
 }
 

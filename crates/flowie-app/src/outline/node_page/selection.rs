@@ -207,7 +207,7 @@ impl NodePage {
         let step = self.outline_page_step();
         if self.page_in_editor(dir, select, step, cx) {
             if dir != 0 && step > 0. {
-                self.scroll_outline_page(dir);
+                self.scroll_outline_page(dir, cx);
             }
             return;
         }
@@ -221,7 +221,7 @@ impl NodePage {
                     return;
                 }
             }
-            self.scroll_outline_page(dir);
+            self.scroll_outline_page(dir, cx);
             cx.notify();
             return;
         };

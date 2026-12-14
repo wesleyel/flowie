@@ -58,8 +58,10 @@
 //! ```
 
 pub mod markdown;
+pub mod markup;
 #[cfg(feature = "opml")]
 pub mod opml;
+pub mod utf16;
 
 pub use markdown::{
     image_path, is_fenced_display_math_block, parse_document, parse_text, strip_inline_markup, to_markdown, to_plain_text,

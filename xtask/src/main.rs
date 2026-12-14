@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Result};
 use lexopt::{Arg, Parser};
-use xtask::{checksum, crates_release, formats, notes, package, smoke, tap_update, web};
+use xtask::{checksum, crates_release, formats, notes, package, private_apis, smoke, tap_update, web};
 
 const HELP_ROOT: &str = "\
 Flowie engineering and release automation
@@ -12,9 +12,10 @@ Flowie engineering and release automation
 Usage: cargo xtask <command> [options]
 
 Commands:
-  check-notes    Validate or render bilingual release notes from CHANGELOG*.md
-  check-formats  Check SQLite format snapshots, SemVer freezes, and SQL writes
-  smoke-mcp      Smoke-test a built `flowie` binary over MCP stdio JSON-RPC
+  check-notes        Validate or render bilingual release notes from CHANGELOG*.md
+  check-formats      Check SQLite format snapshots, SemVer freezes, and SQL writes
+  check-private-apis Check macOS GPUI patch & optionally scan a binary for private APIs
+  smoke-mcp          Smoke-test a built `flowie` binary over MCP stdio JSON-RPC
   package        Package, optionally smoke-test, and output a desktop archive
   bundle-macos   Wrap a macOS binary into a minimal `.app` bundle
   sign-macos     Sign and notarize a macOS `.app` bundle into `.dmg` or `.zip`
@@ -39,6 +40,7 @@ enum Command {
     Help(String),
     CheckNotes { print_version: bool, check: bool, github: bool, version: Option<String> },
     CheckFormats { version: Option<String> },
+    CheckPrivateApis { binary: Option<PathBuf> },
     SmokeMcp { binary: PathBuf },
     Package { platform: package::Platform, smoke_test: bool, binary: PathBuf, outdir: Option<PathBuf> },
     BundleMacos { binary: PathBuf, app_name: String, bundle_id: String, outdir: Option<PathBuf> },
@@ -70,6 +72,7 @@ fn main() -> Result<()> {
             notes::run(&root, mode)
         }
         Command::CheckFormats { version } => formats::run(&root, version.as_deref()),
+        Command::CheckPrivateApis { binary } => private_apis::run(&root, binary.as_deref()),
         Command::SmokeMcp { binary } => smoke::run(&binary),
         Command::Package { platform, smoke_test, binary, outdir } => {
             package::run_package(&root, platform, &binary, outdir.as_deref(), smoke_test)
@@ -116,6 +119,18 @@ fn parse(mut parser: Parser) -> Result<Command> {
         "check-formats" => {
             let free = scan(&mut parser, |_, _| Ok(false))?;
             Ok(Command::CheckFormats { version: at_most_one(free, "check-formats")?.into_iter().next() })
+        }
+        "check-private-apis" => {
+            let mut binary: Option<PathBuf> = None;
+            let free = scan(&mut parser, |flag, parser| {
+                match flag {
+                    "--binary" => binary = Some(PathBuf::from(value(parser)?)),
+                    _ => return Ok(false),
+                }
+                Ok(true)
+            })?;
+            no_args(free, "check-private-apis [--binary <path>]")?;
+            Ok(Command::CheckPrivateApis { binary })
         }
         "smoke-mcp" => {
             let free = scan(&mut parser, |_, _| Ok(false))?;
@@ -342,6 +357,11 @@ mod tests {
             parse_args(&["check-notes", "1.2.3", "--github"]).unwrap(),
             Command::CheckNotes { print_version: false, check: false, github: true, version: Some("1.2.3".to_owned()) }
         );
+        assert_eq!(
+            parse_args(&["check-private-apis", "--binary", "target/release/flowie"]).unwrap(),
+            Command::CheckPrivateApis { binary: Some(PathBuf::from("target/release/flowie")) }
+        );
+        assert_eq!(parse_args(&["check-private-apis"]).unwrap(), Command::CheckPrivateApis { binary: None });
         assert_eq!(
             parse_args(&["package", "--platform", "macos-arm64", "--smoke-test", "bin/flowie"]).unwrap(),
             Command::Package {

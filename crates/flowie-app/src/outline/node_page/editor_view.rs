@@ -5,50 +5,44 @@ use std::ops::Range;
 use flowie_core::{markup, BlockKind, NodeId, SearchRole};
 use flowie_doc::utf16::{from_utf16, to_utf16};
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, AnyElement, App, Bounds, ClipboardItem, Context, EntityInputHandler, FontWeight, Hsla,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, TextRun, UTF16Selection, Window,
+    div, point, prelude::*, px, AnyElement, App, Bounds, ClipboardItem, Context, EntityInputHandler, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, TextRun, UTF16Selection, Window,
 };
 use mathglyph::math;
 
-use crate::page::{note_metrics, row_metrics_with, PageEvent};
-use flowie_ui::command_schema::FormatMenuAllowsFormatting;
+use crate::page::{note_metrics, row_metrics_with, FormatMenuAllowsFormatting, PageEvent};
+use flowie_ui::components::outline::{
+    outline_editor_frame, outline_editor_placeholder, outline_empty_display_row, outline_math_preview_item, outline_math_preview_strip,
+    outline_plain_editor, outline_row_ink, OutlinePlainEditorProps,
+};
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
-use flowie_ui::text::editor::{caret_index_for_position, paint_selection, EditLayout, PilledText};
+use flowie_ui::text::display::{render_rich_pieces_with, MathDisplayLayout, RichDisplayOptions, RichMathClick};
+use flowie_ui::text::editor::{caret_index_for_position, EditLayout, PilledText, PILL_OUTER_GAP};
 use flowie_ui::text::rich::{self, Click, EditMap, Piece, PillSpan, Style, MATH_SCALE};
 use flowie_ui::text::segmented::SegmentedText;
+use flowie_ui::ui::anim::{Channel, PRESET};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use super::popover::PopoverKind;
 use super::{NodePage, Target};
 
 impl NodePage {
-    fn base_style(&self, window: &Window, completed: bool, cx: &App) -> (gpui::Font, Hsla) {
-        let theme = cx.theme();
-        let mut font = window.text_style().font();
-        font.family = theme.fonts.content.into();
-        let color = if completed { theme.colors.muted } else { theme.colors.text };
-        (font, color)
-    }
-
     pub fn render_text(&mut self, id: NodeId, note: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let target = if note { Target::Note(id) } else { Target::Text(id) };
-        self.render_node_text_with_role(id, target, SearchRole::None, window, cx)
-    }
-
-    pub fn render_row_text(&mut self, id: NodeId, role: SearchRole, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.render_node_text_with_role(id, Target::Text(id), role, window, cx)
+        self.render_node_text_with_role(id, target, SearchRole::None, false, window, cx)
     }
 
     pub fn render_node_text(&mut self, id: NodeId, target: Target, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.render_node_text_with_role(id, target, SearchRole::None, window, cx)
+        self.render_node_text_with_role(id, target, SearchRole::None, false, window, cx)
     }
 
-    fn render_node_text_with_role(
+    pub(super) fn render_node_text_with_role(
         &mut self,
         id: NodeId,
         target: Target,
         role: SearchRole,
+        selected: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -68,19 +62,18 @@ impl NodePage {
         let is_title = !note && id == self.model.zoom;
         let is_image_caption = !note && !is_title && kind == BlockKind::Image;
         let is_journal_date_title = is_title && is_standalone_iso_date(&raw);
-        let (mut font, mut color) = self.base_style(window, completed, cx);
-        if is_title && kind == BlockKind::Code {
-            font.family = theme.fonts.mono.into();
-        }
+        let mut font = window.text_style().font();
         let heading =
             (is_title && kind != BlockKind::Code) || (!note && !is_title && matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3));
-        if heading {
+        if is_title && kind == BlockKind::Code {
+            font.family = theme.fonts.mono.into();
+        } else if heading {
             font.weight = FontWeight::BOLD;
+            font = theme.heading_font(font);
+        } else {
+            font.family = theme.fonts.content.into();
         }
         let ancestor = !note && !is_title && role == SearchRole::Ancestor;
-        if note || ancestor || is_image_caption || (kind == BlockKind::Quote && !completed && !is_journal_date_title) {
-            color = theme.colors.muted;
-        }
         let (font_size, line_h) = if note || is_image_caption {
             note_metrics(spacing, &theme.content)
         } else if is_title {
@@ -91,6 +84,16 @@ impl NodePage {
             (fs, lh)
         };
         let editing_sel = self.edit.as_ref().filter(|e| e.target == target).map(|e| e.sel.clone());
+        let editing_focused_note = note && editing_sel.is_some() && self.focus.is_focused(window);
+        let is_secondary = note || ancestor || is_image_caption || (kind == BlockKind::Quote && !completed && !is_journal_date_title);
+        let color = outline_row_ink(
+            &theme,
+            completed,
+            self.anims.t(id, Channel::Complete).map(|t| PRESET.curve.sample(t)),
+            is_secondary,
+            selected,
+            editing_focused_note,
+        );
         let terms = self.model.highlight_terms.clone();
         let code = !note && kind == BlockKind::Code;
         let today = (!note && kind == BlockKind::Todo && !completed).then(flowie_core::search::today);
@@ -105,29 +108,25 @@ impl NodePage {
         };
 
         let show_capture_placeholder = self.compact_capture && !note && raw.is_empty() && self.model.rows.len() <= 1;
-        let capture_placeholder = || {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_color(theme.colors.faint)
-                .child(t!("quick_capture.placeholder"))
-        };
+        let capture_placeholder = || outline_editor_placeholder(&theme, t!("quick_capture.placeholder").into());
 
         if let Some(sel) = editing_sel {
-            let rich::EditView { mut pieces, map, preview } = rich::build_edit(&raw, &sel, &style);
+            let panel_open_here = self
+                .capsule_panel
+                .as_ref()
+                .is_some_and(|p| p.capsule.target == target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
+            let folded_sel = (raw.len() + 1)..(raw.len() + 1);
+            let build_sel = if panel_open_here { &folded_sel } else { &sel };
+            let rich::EditView { mut pieces, map, preview } = rich::build_edit(&raw, build_sel, &style);
             if is_journal_date_title {
                 strip_journal_title_date_pill(&mut pieces, color, terms.is_empty(), theme.colors.search_hit);
             }
             if let Some(e) = self.edit.as_mut() {
-                e.cached_map = Some((revision, sel, code, map.clone()));
+                e.cached_map = (!panel_open_here).then(|| (revision, sel, code, map.clone()));
             }
             let has_folded_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
-            let editor = if !has_folded_math {
+            let has_pills = pieces.iter().any(|p| matches!(p, Piece::Text { pills, .. } if !pills.is_empty()));
+            let editor = if !has_folded_math && !has_pills {
                 let (text, runs, pills) = match pieces.pop() {
                     Some(Piece::Text { text, runs, pills, .. }) => (text, runs, pills),
                     _ => (String::new(), Vec::new(), Vec::new()),
@@ -177,27 +176,20 @@ impl NodePage {
                             .font_size(px(theme.content.body.size * MATH_SCALE))
                             .color(theme.colors.text)
                             .with_layout(laid);
-                        div().flex().items_center().gap(px(4.)).child(math_el).children(badge).into_any_element()
+                        outline_math_preview_item(math_el.into_any_element(), badge).into_any_element()
                     })
                     .collect();
-                div()
-                    .mt(px(2.))
-                    .mb(px(2.))
-                    .px_2()
-                    .py(px(4.))
-                    .rounded_md()
-                    .bg(theme.colors.code_bg)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_4()
-                    .children(items)
+                outline_math_preview_strip(&theme, items).into_any_element()
             });
-            return div()
-                .w_full()
-                .child(self.editor_mouse(cx).relative().when(show_capture_placeholder, |d| d.child(capture_placeholder())).child(editor))
-                .children(strip)
-                .into_any_element();
+            return outline_editor_frame(
+                self.editor_mouse(cx)
+                    .relative()
+                    .when(show_capture_placeholder, |d| d.child(capture_placeholder()))
+                    .child(editor)
+                    .into_any_element(),
+                strip,
+            )
+            .into_any_element();
         }
 
         // Clicks map through the same folded view the editor opens with, so a
@@ -207,18 +199,14 @@ impl NodePage {
             strip_journal_title_date_pill(&mut pieces, color, terms.is_empty(), theme.colors.search_hit);
         }
         let has_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
+        let has_pills = pieces.iter().any(|p| matches!(p, Piece::Text { pills, .. } if !pills.is_empty()));
         let raw_len = raw.len();
 
         let reading_mode = self.reading_mode;
-        if !has_math {
+        if !has_math && !has_pills {
             let Some(Piece::Text { text, runs, map, clicks, pills }) = pieces.into_iter().next() else {
-                return div()
-                    .relative()
-                    .w_full()
-                    .h(px(if note { 0. } else { line_h }))
-                    .when(!reading_mode, |d| d.cursor_text())
-                    .when(reading_mode, |d| d.cursor_default())
-                    .when(show_capture_placeholder, |d| d.child(capture_placeholder()))
+                let placeholder = show_capture_placeholder.then(|| capture_placeholder().into_any_element());
+                return outline_empty_display_row(if note { 0. } else { line_h }, reading_mode, placeholder)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -258,7 +246,7 @@ impl NodePage {
                             Err(i) => (i, false),
                         };
                         let click = inside.then(|| clicks.iter().find(|(r, _)| r.contains(&d)).map(|(_, c)| c.clone())).flatten();
-                        let raw_hit = inside.then(|| rich::display_to_raw(&map, d).min(raw_len));
+                        let raw_hit = if inside { rich::glyph_to_raw(&map, d) } else { None };
                         let caret = match caret_index_for_position(&layout, ev.position) {
                             Ok(i) | Err(i) => i,
                         };
@@ -270,7 +258,7 @@ impl NodePage {
                     MouseButton::Right,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         if let Ok(d) = right_layout.index_for_position(ev.position) {
-                            let raw_hit = rich::display_to_raw(&right_map, d).min(raw_len);
+                            let Some(raw_hit) = rich::glyph_to_raw(&right_map, d) else { return };
                             if this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx) {
                                 cx.stop_propagation();
                             }
@@ -282,194 +270,123 @@ impl NodePage {
         }
 
         let folded = std::rc::Rc::new(folded);
-
         let fs = px(font_size);
         let line_h_px = px(line_h);
-        let ref_run = TextRun { len: 1, font: style.font.clone(), color, background_color: None, underline: None, strikethrough: None };
-        let ref_line = window.text_system().layout_line(" ", fs, &[ref_run], None);
-        let base_from_bottom = (line_h_px - ref_line.ascent - ref_line.descent) / 2. + ref_line.descent;
-        let mfs = font_size * MATH_SCALE;
-        enum ResolvedPiece {
-            Text {
-                text: String,
-                runs: Vec<TextRun>,
-                map: Vec<(usize, usize, usize)>,
-                clicks: Vec<(Range<usize>, Click)>,
-                pills: Vec<PillSpan>,
+        let page = cx.entity();
+        let children = render_rich_pieces_with(
+            pieces,
+            &RichDisplayOptions {
+                font: &style.font,
+                font_size,
+                line_h,
+                color,
+                pill_radius: theme.radius.sm,
+                math_layout: MathDisplayLayout::BaselineAligned { align: math_align },
             },
-            Math {
-                source: gpui::SharedString,
-                display: bool,
-                raw_range: Range<usize>,
-                laid: Result<std::sync::Arc<mathglyph::MathLayout>, String>,
-                diagnostics: std::sync::Arc<[mathglyph::RepairDiagnostic]>,
-            },
-        }
-        let resolved: Vec<ResolvedPiece> = pieces
-            .into_iter()
-            .map(|p| match p {
-                Piece::Text { text, runs, map, clicks, pills } => ResolvedPiece::Text { text, runs, map, clicks, pills },
-                Piece::Math { source, display, raw_range, layout, diagnostics } => {
-                    let (laid, diagnostics) = match layout {
-                        Some(l) => (Ok(l), diagnostics),
-                        None => match rich::layout_math_tolerant(&source, display) {
-                            Ok(tol) => (Ok(tol.layout), tol.diagnostics),
-                            Err(e) => (Err(e), std::sync::Arc::from([])),
-                        },
-                    };
-                    ResolvedPiece::Math { source, display, raw_range, laid, diagnostics }
-                }
-            })
-            .collect();
-        let extra_depth = resolved
-            .iter()
-            .filter_map(|p| match p {
-                ResolvedPiece::Math { display: false, laid: Ok(l), .. } => Some((px(l.depth * mfs) - base_from_bottom).max(px(0.))),
-                _ => None,
-            })
-            .fold(px(0.), Pixels::max);
-
-        let mut children: Vec<AnyElement> = Vec::new();
-        for piece in resolved {
-            match piece {
-                ResolvedPiece::Text { text, runs, map, clicks, pills } => {
-                    let map = std::rc::Rc::new(map);
-                    let clicks = std::rc::Rc::new(clicks);
-                    for tok in rich::tokens_preserving_pills(&text, &pills) {
-                        let t_str = text[tok.clone()].to_string();
-                        let start = tok.start;
-                        let r = rich::slice_runs(&runs, tok.clone());
-                        let p = rich::slice_pills(&pills, tok);
-                        let styled = PilledText::new(t_str, r, p, theme.radius.sm);
-                        let layout = styled.layout().clone();
-                        let (map, clicks, folded) = (map.clone(), clicks.clone(), folded.clone());
-                        let right_layout = layout.clone();
-                        let right_map = map.clone();
-                        let hover = (layout.clone(), clicks.clone());
-                        children.push(
-                            div()
-                                .id((if note { "note-token" } else { "row-token" }, id.as_usize() ^ start))
-                                .pb(extra_depth)
-                                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                                    let link = match hover.0.index_for_position(ev.position) {
-                                        Ok(i) => link_target(&hover.1, start + i),
-                                        Err(_) => None,
-                                    };
-                                    this.popover_hover_at(link.map(PopoverKind::Link), ev.position, cx);
-                                }))
-                                .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                                    if !*hovered {
-                                        this.popover_hover_at(None, window.mouse_position(), cx);
-                                    }
-                                }))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                        let (d, inside) = match layout.index_for_position(ev.position) {
-                                            Ok(i) => (start + i, true),
-                                            Err(i) => (start + i, false),
-                                        };
-                                        let click =
-                                            inside.then(|| clicks.iter().find(|(r, _)| r.contains(&d)).map(|(_, c)| c.clone())).flatten();
-                                        let raw_hit = inside.then(|| rich::display_to_raw(&map, d).min(raw_len));
-                                        let caret = start
-                                            + match caret_index_for_position(&layout, ev.position) {
-                                                Ok(i) | Err(i) => i,
-                                            };
-                                        let raw_ix = folded.snap_nearest(rich::display_to_raw(&map, caret).min(raw_len));
-                                        this.press_text(id, target, raw_ix, raw_hit, click, ev, window, cx);
-                                    }),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                        if let Ok(i) = right_layout.index_for_position(ev.position) {
-                                            let raw_hit = rich::display_to_raw(&right_map, start + i).min(raw_len);
-                                            if this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx) {
-                                                cx.stop_propagation();
-                                            }
-                                        }
-                                    }),
-                                )
-                                .child(div().h(line_h_px).child(styled))
-                                .into_any_element(),
-                        );
-                    }
-                }
-                ResolvedPiece::Math { source, display, raw_range, laid, diagnostics } => {
-                    let pad = if display {
-                        px(0.)
-                    } else {
-                        match &laid {
-                            Ok(layout) => (base_from_bottom + extra_depth - px(layout.depth * mfs)).max(px(0.)),
-                            Err(_) => extra_depth,
+            window,
+            |tok| {
+                let start = tok.start;
+                let layout = tok.layout;
+                let map = tok.map;
+                let clicks = tok.clicks;
+                let leading_icon_pad = tok.leading_icon_pad;
+                let trailing_pill_pad = tok.trailing_pill_pad;
+                let last_glyph_offset = tok.last_glyph_offset;
+                let caret_layout = layout.clone();
+                let hit_disp = move |pos: Point<Pixels>| -> (usize, bool) {
+                    let b = layout.bounds();
+                    if pos.y >= b.top() && pos.y <= b.bottom() {
+                        if leading_icon_pad > px(0.) && pos.x >= b.left() - leading_icon_pad + PILL_OUTER_GAP && pos.x < b.left() {
+                            return (start, true);
                         }
-                    };
-                    let hard_error = laid.as_ref().err().map(|e| gpui::SharedString::from(e.clone()));
-                    let warn_badge = self.render_math_warning_badge(
-                        (if note { "note-math-warn" } else { "row-math-warn" }, id.as_usize() ^ raw_range.start),
-                        Some(id),
-                        source.clone(),
-                        display,
-                        diagnostics,
-                        hard_error,
-                        true,
-                        cx,
-                    );
-                    let math_bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-                    let mb_record = math_bounds.clone();
-                    let el = div()
-                        .relative()
-                        .child(math(source, display).font_size(px(mfs)).color(color).with_layout(laid))
-                        .child(canvas(move |b, _, _| mb_record.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
-                    let click_math = cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                        let b = math_bounds.get();
-                        let raw_ix = if ev.position.x - b.origin.x < b.size.width * 0.5 { raw_range.start } else { raw_range.end };
-                        this.press_text(id, target, raw_ix.min(raw_len), None, None, ev, window, cx);
-                    });
-                    if display {
-                        let row = div()
-                            .id((if note { "note-math" } else { "row-math" }, id.as_usize() ^ raw_range.start))
-                            .w_full()
-                            .flex()
-                            .py_1()
-                            .on_mouse_down(MouseButton::Left, click_math)
-                            .child(div().flex().items_center().gap(px(6.)).child(el).children(warn_badge));
-                        let row = match math_align {
-                            flowie_ui::config::MathAlign::Center => row.justify_center(),
-                            flowie_ui::config::MathAlign::Left => row.justify_start(),
-                        };
-                        children.push(row.into_any_element());
-                    } else {
-                        // A full line tall with the formula at its foot, so `pad` puts the math
-                        // baseline on the text baseline even on a line with no text to set it.
-                        let math_hit = div()
-                            .id((if note { "note-math" } else { "row-math" }, id.as_usize() ^ raw_range.start))
-                            .min_h(line_h_px)
-                            .flex()
-                            .flex_col()
-                            .justify_end()
-                            .pb(pad)
-                            .px(px(1.))
-                            .on_mouse_down(MouseButton::Left, click_math)
-                            .child(el);
-                        if let Some(badge) = warn_badge {
-                            children.push(
-                                div()
-                                    .flex()
-                                    .items_end()
-                                    .gap(px(1.))
-                                    .child(math_hit)
-                                    .child(div().pb(extra_depth).h(line_h_px).flex().items_center().child(badge))
-                                    .into_any_element(),
-                            );
-                        } else {
-                            children.push(math_hit.into_any_element());
+                        if trailing_pill_pad > px(0.) && pos.x > b.right() && pos.x <= b.right() + trailing_pill_pad - PILL_OUTER_GAP {
+                            return (start + last_glyph_offset, true);
                         }
                     }
-                }
-            }
-        }
+                    match layout.index_for_position(pos) {
+                        Ok(i) => (start + i, true),
+                        Err(i) => (start + i, false),
+                    }
+                };
+                let folded = folded.clone();
+                let hit_move = hit_disp.clone();
+                let hit_left = hit_disp.clone();
+                let hit_right = hit_disp;
+                let right_map = map.clone();
+                let hover_clicks = clicks.clone();
+                let page_move = page.clone();
+                let page_hover = page.clone();
+                let page_left = page.clone();
+                let page_right = page.clone();
+                div()
+                    .id((if note { "note-token" } else { "row-token" }, id.as_usize() ^ start))
+                    .pb(tok.extra_depth)
+                    .on_mouse_move(move |ev: &MouseMoveEvent, _, app| {
+                        let (d, inside) = hit_move(ev.position);
+                        let link = if inside { link_target(&hover_clicks, d) } else { None };
+                        page_move.update(app, |this, cx| {
+                            this.popover_hover_at(link.map(PopoverKind::Link), ev.position, cx);
+                        });
+                    })
+                    .on_hover(move |hovered: &bool, window, app| {
+                        if !*hovered {
+                            let pos = window.mouse_position();
+                            page_hover.update(app, |this, cx| {
+                                this.popover_hover_at(None, pos, cx);
+                            });
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, app| {
+                        let (d, inside) = hit_left(ev.position);
+                        let click = inside.then(|| clicks.iter().find(|(r, _)| r.contains(&d)).map(|(_, c)| c.clone())).flatten();
+                        let raw_hit = if inside { rich::glyph_to_raw(&map, d) } else { None };
+                        let caret = start
+                            + match caret_index_for_position(&caret_layout, ev.position) {
+                                Ok(i) | Err(i) => i,
+                            };
+                        let raw_ix = folded.snap_nearest(rich::display_to_raw(&map, caret).min(raw_len));
+                        page_left.update(app, |this, cx| {
+                            this.press_text(id, target, raw_ix, raw_hit, click, ev, window, cx);
+                        });
+                    })
+                    .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, app| {
+                        let (d, inside) = hit_right(ev.position);
+                        if inside {
+                            let Some(raw_hit) = rich::glyph_to_raw(&right_map, d) else { return };
+                            let opened = page_right
+                                .update(app, |this, cx| this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx));
+                            if opened {
+                                app.stop_propagation();
+                            }
+                        }
+                    })
+                    .child(tok.element)
+                    .into_any_element()
+            },
+            |math| {
+                self.render_math_warning_badge(
+                    (if note { "note-math-warn" } else { "row-math-warn" }, id.as_usize() ^ math.raw_range.start),
+                    Some(id),
+                    math.source.clone(),
+                    math.display,
+                    math.diagnostics.clone(),
+                    math.hard_error.clone(),
+                    true,
+                    cx,
+                )
+            },
+            |math| {
+                let page = page.clone();
+                Some(RichMathClick {
+                    id: (if note { "note-math" } else { "row-math" }, id.as_usize() ^ math.raw_range.start).into(),
+                    on_click: Box::new(move |raw_ix, ev, window, app| {
+                        page.update(app, |this, cx| {
+                            this.press_text(id, target, raw_ix.min(raw_len), None, None, ev, window, cx);
+                        });
+                    }),
+                })
+            },
+        );
         div()
             .w_full()
             .text_size(fs)
@@ -527,8 +444,10 @@ impl NodePage {
                 platform::host(cx).open_url(&url, cx);
                 return;
             }
-            Some(Click::Node(n)) if !self.compact_capture => {
-                self.open_internal_link(n, window, cx);
+            Some(Click::Node(id)) if !self.compact_capture => {
+                if let Ok(n) = id.parse::<NodeId>() {
+                    self.open_internal_link(n, window, cx);
+                }
                 return;
             }
             Some(Click::Date(date)) if !self.compact_capture => {
@@ -572,23 +491,13 @@ impl NodePage {
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     let cap = this.capsule_at_edit_point(ev.position, cx);
                     if let Some(cap) = cap.filter(|_| !ev.modifiers.shift) {
-                        // A click opens a capsule, as on a line that is not being edited; ⌥-click
-                        // selects it instead (⌥-double-click renames a link). One whose markup the
-                        // caret touches is being typed or shows its source, so the click edits it.
-                        let internal = matches!(cap.kind, super::capsule::CapsuleKind::InternalLink { .. });
-                        let touched = !internal
-                            && this.edit.as_ref().is_some_and(|e| e.sel.start <= cap.raw_range.end && cap.raw_range.start <= e.sel.end);
-                        if !ev.modifiers.alt && !touched && this.can_activate_capsule(&cap) {
-                            this.activate_capsule(&cap, window, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        if ev.modifiers.alt || (!touched && (internal || ev.click_count >= 2)) {
+                        if ev.modifiers.alt {
                             this.popover_hover_at(None, ev.position, cx);
                             this.capsule_panel = None;
                             if ev.click_count >= 2 {
                                 this.open_capsule_panel(cap, ev.position, window, cx);
                             } else if let Some(e) = this.edit.as_mut() {
+                                let internal = matches!(cap.kind, super::capsule::CapsuleKind::InternalLink { .. });
                                 e.sel = cap.raw_range.clone();
                                 e.reversed = false;
                                 e.marked = None;
@@ -600,6 +509,23 @@ impl NodePage {
                             this.reveal_input_caret = true;
                             cx.stop_propagation();
                             cx.notify();
+                            return;
+                        }
+                        // Clicking a rendered capsule while editing opens its inline popover below
+                        // the capsule. Only when an external link, highlight, or inline code span
+                        // already expanded its raw syntax around the caret does a plain click place
+                        // the caret inside that syntax.
+                        let expanded_syntax =
+                            matches!(
+                                cap.kind,
+                                super::capsule::CapsuleKind::ExternalLink { bare: false, .. }
+                                    | super::capsule::CapsuleKind::Highlight(_)
+                                    | super::capsule::CapsuleKind::Code(_)
+                            ) && this.edit.as_ref().is_some_and(|e| e.sel.start <= cap.raw_range.end && cap.raw_range.start <= e.sel.end);
+                        if !expanded_syntax {
+                            this.popover_hover_at(None, ev.position, cx);
+                            this.open_capsule_panel(cap, ev.position, window, cx);
+                            cx.stop_propagation();
                             return;
                         }
                     }
@@ -716,10 +642,12 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(edit) = self.edit.as_ref() else { return div().into_any_element() };
+        let theme = cx.theme();
+        let text_len = text.len();
         let (shown, runs, pills) = if text.is_empty() {
             let mut run = runs.first().cloned().unwrap_or_else(|| TextRun {
                 len: 0,
-                font: gpui::font(cx.theme().fonts.content),
+                font: gpui::font(theme.fonts.content),
                 color: caret_color,
                 background_color: None,
                 underline: None,
@@ -728,79 +656,54 @@ impl NodePage {
             run.len = " ".len();
             (" ".to_string(), vec![run], Vec::new())
         } else {
-            (text.clone(), runs, pills)
+            (text, runs, pills)
         };
-        let styled = PilledText::new(shown, runs, pills, cx.theme().radius.sm);
+        let styled = PilledText::new(shown, runs, pills, theme.radius.sm);
         let layout = styled.layout().clone();
-        let sel = map.to_display(edit.sel.start)..map.to_display(edit.sel.end);
+        let panel_open_here = self
+            .capsule_panel
+            .as_ref()
+            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
+        let sel = if panel_open_here { 0..0 } else { map.to_display(edit.sel.start)..map.to_display(edit.sel.end) };
         let caret = map.to_display(edit.caret());
         let marked = edit.marked.as_ref().map(|m| map.to_display(m.start)..map.to_display(m.end));
-        let text_len = text.len();
         let typewriter = self.config.read(cx).config().typewriter_mode;
-        let reveal_layout = (self.reveal_input_caret && !typewriter).then(|| layout.clone());
+        let reveal_caret = self.reveal_input_caret && !typewriter;
         let entity = cx.entity();
-        let focus = self.focus.clone();
-        div()
-            .relative()
-            .w_full()
-            .child(styled)
-            .child(
-                canvas(
-                    move |_, window, _| {
-                        if let Some(layout) = reveal_layout {
-                            if let Some(point) = layout.position_for_index(caret.min(text_len)) {
-                                window.request_autoscroll(Bounds::new(point, gpui::size(px(1.), layout.line_height())));
-                            }
-                        }
-                    },
-                    move |bounds, _, window, cx| {
-                        let lh = layout.line_height();
-                        let pos = |ix: usize| layout.position_for_index(ix.min(text_len));
-                        let caret_center_y = pos(caret).map(|p| p.y + lh * 0.5);
-                        if !sel.is_empty() {
-                            if let (Some(a), Some(b)) = (pos(sel.start), pos(sel.end)) {
-                                paint_selection(a, b, lh, bounds, sel_color, window);
-                            }
-                        }
-                        if let Some(m) = &marked {
-                            if let (Some(a), Some(b)) = (pos(m.start), pos(m.end)) {
-                                paint_selection(a, b, lh, bounds, sel_color.opacity(0.5), window);
-                            }
-                        }
-                        if sel.is_empty() && focus.is_focused(window) {
-                            if let Some(p) = pos(caret) {
-                                window.paint_quad(fill(
-                                    Bounds::new(point(p.x - px(0.5), p.y + lh * 0.12), gpui::size(px(2.), lh * 0.76)),
-                                    caret_color,
-                                ));
-                            }
-                        }
-                        let reveal = entity.update(cx, |this, _| {
-                            let reveal = std::mem::take(&mut this.reveal_input_caret);
-                            if let Some(e) = this.edit.as_mut() {
-                                e.layout = Some(EditLayout::Plain { layout, bounds });
-                                e.bounds = Some(bounds);
-                            }
-                            reveal
+        outline_plain_editor(
+            OutlinePlainEditorProps {
+                content: styled.into_any_element(),
+                layout,
+                text_len,
+                sel,
+                caret,
+                marked,
+                caret_color,
+                sel_color,
+                focus: self.focus.clone(),
+                reveal_caret,
+            },
+            move |layout, bounds, caret_center_y, window, cx| {
+                let reveal = entity.update(cx, |this, _| {
+                    let reveal = std::mem::take(&mut this.reveal_input_caret);
+                    if let Some(e) = this.edit.as_mut() {
+                        e.layout = Some(EditLayout::Plain { layout, bounds });
+                        e.bounds = Some(bounds);
+                    }
+                    reveal
+                });
+                if reveal && typewriter {
+                    if let Some(cy) = caret_center_y {
+                        let target = entity.clone();
+                        window.defer(cx, move |window, cx| {
+                            target.update(cx, |this, cx| {
+                                this.align_caret_typewriter(cy, window, cx);
+                            });
                         });
-                        if reveal && typewriter {
-                            if let Some(cy) = caret_center_y {
-                                let target = entity.clone();
-                                window.defer(cx, move |window, cx| {
-                                    target.update(cx, |this, cx| {
-                                        this.align_caret_typewriter(cy, window, cx);
-                                    });
-                                });
-                            }
-                        }
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .into_any_element()
+                    }
+                }
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -820,7 +723,11 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(edit) = self.edit.as_ref() else { return div().into_any_element() };
-        let sel_raw = edit.sel.clone();
+        let panel_open_here = self
+            .capsule_panel
+            .as_ref()
+            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
+        let sel_raw = if panel_open_here { 0..0 } else { edit.sel.clone() };
         let marked_raw = edit.marked.clone();
         let caret_raw = edit.caret();
         let entity = cx.entity();
@@ -1005,7 +912,7 @@ impl EntityInputHandler for NodePage {
 
 fn link_target(clicks: &[(Range<usize>, Click)], d: usize) -> Option<NodeId> {
     clicks.iter().find_map(|(r, c)| match c {
-        Click::Node(n) if r.contains(&d) => Some(*n),
+        Click::Node(id) if r.contains(&d) => id.parse::<NodeId>().ok(),
         _ => None,
     })
 }
@@ -1021,10 +928,14 @@ fn strip_journal_title_date_pill(pieces: &mut [Piece], color: Hsla, clear_all_pi
                 pills.clear();
             } else {
                 pills.retain(|p| p.bg == search_hit);
+                for p in pills.iter_mut() {
+                    p.icon = None;
+                }
             }
             clicks.retain(|(_, c)| !matches!(c, Click::Date(_)));
             for run in runs {
                 run.color = color;
+                run.underline = None;
             }
         }
     }

@@ -1,11 +1,15 @@
 //! Window lifecycle, close/quit, deferred window operations, and menu/mouse dispatch for `AppShell`.
 
+use std::rc::Rc;
+
 use gpui::{prelude::*, App, Context, MouseButton, NavigationDirection, Window};
 
 use super::{AppShell, PendingWindowOp};
 use crate::actions::keymap;
+use crate::command_schema::{BindingTarget as AppBindingTarget, MouseNavButton};
 use crate::commands::dispatcher::CommandDispatcher;
 use crate::commands::{build_native_menus, commands, CommandHost, ShellRoute};
+use crate::config::{decide_close, CloseDecision};
 use crate::overlays::close_dialog::CloseDialog;
 use crate::overlays::context_menu::BulletContextMenu;
 use crate::overlays::format_menu::FormatMenu;
@@ -16,13 +20,13 @@ use crate::share::export::PackageExportModal;
 use crate::share::import::PackageImportModal;
 use crate::shell::menu_bar::MenuBarAction;
 use flowie_ui::command_schema::DispatchTarget;
-use flowie_ui::config::{decide_close, CloseDecision};
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
 
 impl AppShell {
     pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_handle = Some(window.window_handle());
+        self.quit_flush_settled.set(false);
         self.menu_bar.close();
         self.overlays.update(cx, |ov, cx| {
             ov.clear(Some(window), cx);
@@ -49,6 +53,10 @@ impl AppShell {
             }),
         ];
         self.window_state.attach(window, cx, subs);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.titlebar_shield = flowie_ui::platform::desktop::macos_titlebar::install_transparent_titlebar_shield(window, cx);
+        }
         self.sync_window_title_and_menus(window, cx);
         cx.notify();
     }
@@ -64,18 +72,24 @@ impl AppShell {
                     return false;
                 }
                 self.window_handle = None;
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    self.titlebar_shield = None;
+                }
                 true
             }
             CloseDecision::Quit => {
-                if self.flush(cx).is_ok() {
+                let res = if self.keep_alive_on_close { self.flush(cx) } else { self.flush_for_quit(cx) };
+                if let Err(err) = res {
+                    self.save_error = Some(err);
+                    cx.notify();
+                    false
+                } else {
                     self.window_handle = None;
                     if !self.keep_alive_on_close {
                         cx.quit();
                     }
                     true
-                } else {
-                    cx.notify();
-                    false
                 }
             }
             CloseDecision::Ask => {
@@ -88,7 +102,7 @@ impl AppShell {
     }
 
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut App) -> bool {
-        match self.flush(cx) {
+        match self.flush_for_quit(cx) {
             Ok(()) => true,
             Err(err) => {
                 self.save_error = Some(err.clone());
@@ -100,8 +114,10 @@ impl AppShell {
                     &[gpui::PromptButton::cancel(t!("outline.keep_open")), gpui::PromptButton::new(t!("outline.quit_without_saving"))],
                     cx,
                 );
+                let settled = Rc::clone(&self.quit_flush_settled);
                 cx.spawn(async move |cx| {
                     if matches!(answer.await, Ok(1)) {
+                        settled.set(true);
                         cx.update(|cx| cx.quit());
                     }
                 })
@@ -174,12 +190,15 @@ impl AppShell {
             }
             PendingWindowOp::OpenContextMenu { anchor, root, ids } => {
                 let sess = self.page_host.read(cx).active_session(cx);
-                let menu = cx.new(|cx| BulletContextMenu::new(sess, self.config.clone(), anchor, root, ids, window, cx));
+                let row_bounds = self.resolve_menu_row_bounds(Some(root), anchor.y, window, cx);
+                let menu = cx
+                    .new(|cx| BulletContextMenu::new(sess, self.config.clone(), anchor, root, ids, window, cx).with_row_bounds(row_bounds));
                 self.overlays.update(cx, |ov, cx| ov.push_context_menu(menu, cx));
             }
-            PendingWindowOp::OpenFormatMenu { anchor, sel } => {
+            PendingWindowOp::OpenFormatMenu { anchor, node, sel } => {
                 let has_sel = sel.start != sel.end;
-                let menu = cx.new(|cx| FormatMenu::new(self.config.clone(), anchor, has_sel, window, cx));
+                let row_bounds = self.resolve_menu_row_bounds(node, anchor.y, window, cx);
+                let menu = cx.new(|cx| FormatMenu::new(self.config.clone(), anchor, has_sel, window, cx).with_row_bounds(row_bounds));
                 self.overlays.update(cx, |ov, cx| ov.push_format_menu(menu, cx));
             }
             PendingWindowOp::ShowImagePreview { key, node } => {
@@ -279,7 +298,9 @@ impl AppShell {
                 }
             }
             PendingWindowOp::RestorePageFocus => {
-                self.page_host.update(cx, |ph, cx| ph.focus_active(window, cx));
+                if self.overlays.read(cx).is_empty() {
+                    self.page_host.update(cx, |ph, cx| ph.focus_active(window, cx));
+                }
             }
         }
     }
@@ -291,7 +312,11 @@ impl AppShell {
             }
             return;
         }
-        if let Err(err) = CommandDispatcher::dispatch(&action.target, self, window, cx) {
+        let dispatch_res = match AppBindingTarget::from_dispatch(action) {
+            Ok(target) => CommandDispatcher::dispatch(&target, self, window, cx).map(|_| ()),
+            Err(err) => Err(err.to_string()),
+        };
+        if let Err(err) = dispatch_res {
             self.show_toast(err, cx);
         }
         self.sync_window_title_and_menus(window, cx);
@@ -309,8 +334,8 @@ impl AppShell {
             return;
         }
         let mouse_btn = match dir {
-            NavigationDirection::Back => flowie_ui::command_schema::MouseNavButton::MouseBack,
-            NavigationDirection::Forward => flowie_ui::command_schema::MouseNavButton::MouseForward,
+            NavigationDirection::Back => MouseNavButton::MouseBack,
+            NavigationDirection::Forward => MouseNavButton::MouseForward,
         };
         let snap = self.context_snapshot(window, cx);
         let cfg = self.config.read(cx).config().clone();
@@ -325,6 +350,7 @@ impl AppShell {
     pub(super) fn handle_menu_bar_action(&mut self, act: MenuBarAction, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             MenuBarAction::ToggleMenu(ix) => {
+                self.page_host.update(cx, |ph, cx| ph.dismiss_sidebar_drawer(window, cx));
                 self.overlays.update(cx, |ov, cx| {
                     ov.clear(Some(window), cx);
                 });
@@ -356,5 +382,209 @@ impl AppShell {
                 platform::host(cx).open_url(url, cx);
             }
         }
+    }
+
+    fn resolve_menu_row_bounds(
+        &self,
+        node: Option<flowie_core::NodeId>,
+        anchor_y: gpui::Pixels,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let id = node?;
+        let np = self.page_host.read(cx).active_node_page(cx)?;
+        let bounds = np.read(cx).row_bounds(id)?;
+        let win_h = window.viewport_size().height;
+        if bounds.size.height > win_h * 0.6 {
+            let line = gpui::px(flowie_ui::ui::theme::active_theme(cx).content.body.line_height.max(22.0));
+            let half = line * 0.5;
+            let top = (anchor_y - half).clamp(bounds.top(), bounds.bottom());
+            let bottom = (anchor_y + half).clamp(top, bounds.bottom());
+            Some(gpui::Bounds::new(gpui::point(bounds.left(), top), gpui::size(bounds.size.width, (bottom - top).max(gpui::px(1.0)))))
+        } else {
+            Some(bounds)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    use flowie_core::{Tree, ROOT};
+    use flowie_doc::Workspace;
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::command_schema::BindingTarget;
+    use crate::commands::builtin::register_builtins;
+    use crate::commands::{install_commands, CommandRegistry};
+    use crate::config::AppConfig;
+    use crate::overlays::palette::{PaletteChoice, PaletteMode};
+
+    fn setup_shell(cx: &mut TestAppContext) -> (Entity<AppShell>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+        let mut tree = Tree::new();
+        let _ = tree.create_at(ROOT, 0, "Quit test item");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let mut cfg = AppConfig::default();
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                PathBuf::from("/tmp/flowie-quit-test.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+        (shell, vcx)
+    }
+
+    #[gpui::test]
+    fn quit_routes_from_action_palette_and_menu_bar_unify_through_host_without_closing_window(cx: &mut TestAppContext) {
+        let (shell, vcx) = setup_shell(cx);
+        let quit_calls = Rc::new(Cell::new(0usize));
+        let quit_calls_cb = Rc::clone(&quit_calls);
+        shell.update(vcx, |s, _| {
+            s.external_quit = Some(Rc::new(move |_| {
+                quit_calls_cb.set(quit_calls_cb.get() + 1);
+            }));
+        });
+
+        // 1. Main window Cmd+Q / native menu action dispatch.
+        vcx.dispatch_action(DispatchTarget::simple("app.quit"));
+        vcx.run_until_parked();
+        assert_eq!(quit_calls.get(), 1);
+        assert_eq!(vcx.update(|_, cx| cx.windows().len()), 1, "app.quit must delegate to host quit, not only close the window");
+
+        // 2. Command Palette selecting Quit.
+        shell.update_in(vcx, |s, window, cx| {
+            s.apply_palette_choice(PaletteMode::Commands, PaletteChoice::Command(BindingTarget::simple("app.quit")), window, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(quit_calls.get(), 2);
+
+        // 3. In-window MenuBar selecting Quit.
+        shell.update_in(vcx, |s, window, cx| {
+            s.handle_menu_bar_action(MenuBarAction::Dispatch(BindingTarget::simple("app.quit")), window, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(quit_calls.get(), 3);
+        assert_eq!(vcx.update(|_, cx| cx.windows().len()), 1);
+    }
+
+    #[gpui::test]
+    fn explicit_quit_keeps_window_for_app_quit_and_skips_duplicate_flush_on_shutdown(cx: &mut TestAppContext) {
+        let (shell, vcx) = setup_shell(cx);
+
+        // Direct CommandHost::quit (fallback without desktop_host) must explicitly quit
+        // instead of removing the window on macOS, and must mark flush settled for on_app_quit.
+        vcx.dispatch_action(DispatchTarget::simple("app.quit"));
+        vcx.run_until_parked();
+
+        assert_eq!(vcx.update(|_, cx| cx.windows().len()), 1, "CommandHost::quit must call cx.quit(), not window.remove_window()");
+        shell.update(vcx, |s, cx| {
+            assert_eq!(s.test_flush_calls.get(), 1);
+            assert!(s.flush_on_app_quit(cx).is_ok());
+            assert_eq!(s.test_flush_calls.get(), 1, "on_app_quit must not duplicate flush after explicit quit");
+            // A subsequent OS-initiated terminate (settled flag cleared) flushes once.
+            assert!(s.flush_on_app_quit(cx).is_ok());
+            assert_eq!(s.test_flush_calls.get(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn save_failure_blocks_quit_prompts_user_and_avoids_duplicate_flush_on_force_quit(cx: &mut TestAppContext) {
+        let (shell, vcx) = setup_shell(cx);
+        shell.update(vcx, |s, _| {
+            *s.test_flush_error.borrow_mut() = Some("disk full".into());
+        });
+
+        let allowed = shell.update_in(vcx, |s, window, cx| s.request_quit(window, cx));
+        assert!(!allowed, "save failure must block immediate quit");
+        assert!(vcx.has_pending_prompt());
+        shell.read_with(vcx, |s, _| {
+            assert_eq!(s.save_error.as_deref(), Some("disk full"));
+            assert_eq!(s.test_flush_calls.get(), 1);
+        });
+
+        // Choosing "Keep open" leaves the prompt dismissed without settling quit flush.
+        vcx.simulate_prompt_answer(t!("outline.keep_open"));
+        vcx.run_until_parked();
+        assert!(!vcx.has_pending_prompt());
+        shell.read_with(vcx, |s, _| assert!(!s.quit_flush_settled.get()));
+
+        // Retrying quit and choosing "Quit without saving" marks flush settled so on_app_quit skips it.
+        let allowed = shell.update_in(vcx, |s, window, cx| s.request_quit(window, cx));
+        assert!(!allowed);
+        assert!(vcx.has_pending_prompt());
+        vcx.simulate_prompt_answer(t!("outline.quit_without_saving"));
+        vcx.run_until_parked();
+        shell.update(vcx, |s, cx| {
+            assert!(s.quit_flush_settled.get());
+            assert_eq!(s.test_flush_calls.get(), 2);
+            assert!(s.flush_on_app_quit(cx).is_ok());
+            assert_eq!(s.test_flush_calls.get(), 2, "force-quit must not retry failing flush in on_app_quit");
+        });
+    }
+
+    #[gpui::test]
+    fn red_button_close_preserves_keep_alive_and_flush_error_guards(cx: &mut TestAppContext) {
+        let (shell, vcx) = setup_shell(cx);
+
+        // Save failure prevents closing the window and records save_error.
+        shell.update(vcx, |s, _| {
+            *s.test_flush_error.borrow_mut() = Some("readonly".into());
+        });
+        let closed = shell.update_in(vcx, |s, window, cx| s.handle_window_close(window, cx));
+        assert!(!closed);
+        shell.read_with(vcx, |s, _| assert_eq!(s.save_error.as_deref(), Some("readonly")));
+
+        // With keep_alive_on_close (e.g., macOS Quick Capture hotkey active), red-button close
+        // flushes and allows closing without settling app-quit flush.
+        shell.update(vcx, |s, _| {
+            *s.test_flush_error.borrow_mut() = None;
+            s.save_error = None;
+            s.keep_alive_on_close = true;
+            s.test_flush_calls.set(0);
+        });
+        let closed = shell.update_in(vcx, |s, window, cx| s.handle_window_close(window, cx));
+        assert!(closed);
+        shell.update(vcx, |s, cx| {
+            assert_eq!(s.test_flush_calls.get(), 1);
+            assert!(!s.quit_flush_settled.get(), "keep_alive_on_close must stay resident rather than marking app quit");
+            assert!(s.flush_on_app_quit(cx).is_ok());
+            assert_eq!(s.test_flush_calls.get(), 2);
+        });
+
+        // Without keep_alive_on_close, red-button close triggers explicit quit and avoids duplicate flush.
+        shell.update(vcx, |s, _| {
+            s.keep_alive_on_close = false;
+            s.test_flush_calls.set(0);
+        });
+        let closed = shell.update_in(vcx, |s, window, cx| s.handle_window_close(window, cx));
+        assert!(closed);
+        shell.update(vcx, |s, cx| {
+            assert_eq!(s.test_flush_calls.get(), 1);
+            assert!(s.quit_flush_settled.get());
+            assert!(s.flush_on_app_quit(cx).is_ok());
+            assert_eq!(s.test_flush_calls.get(), 1);
+        });
     }
 }

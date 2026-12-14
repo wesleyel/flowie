@@ -1,19 +1,24 @@
 //! Outline row rendering: bullets, checkboxes, numbers, fold chevrons, and ghost rows.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use flowie_core::{markup, search::OutlineCursor, BlockKind, NodeId, NodeIdSet, SearchRole, ROOT};
-use gpui::{
-    div, prelude::*, px, radians, svg, AnyElement, App, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Render,
-    SharedString, Transformation, Window,
-};
+use gpui::{div, prelude::*, AnyElement, App, Context, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString, Window};
 
-use crate::page::{bullet_dot, bullet_row_with, indent_guides, row_metrics_with, PageEvent, INDENT, PAD_X};
-use flowie_ui::components::Checkbox;
+use crate::page::{row_metrics_with, section_gap, OutlineGrid, PageEvent};
+use flowie_ui::components::outline::{
+    disclosure_gap, fold_chevron_geometry, outline_checkbox_glyph_with_progress, outline_disclosure, outline_dot, outline_ghost_row,
+    outline_hover_dot_glyph, outline_marker, outline_note_slot, outline_number_glyph, outline_query_chip, outline_query_empty,
+    outline_query_hit_marker, outline_query_hit_row, outline_query_pagination, outline_query_results_container,
+    outline_query_source_margin, outline_row_content, outline_row_with_motion, outline_text_row, DragPreview, OutlineContentStyle,
+    OutlineDisclosureProps, OutlineDotStyle, OutlineMarkerProps, OutlineRowProps, QueryPaginationIntent, QueryPaginationProps,
+    QuerySourceProps,
+};
 use flowie_ui::i18n::t;
-use flowie_ui::ui::anim::{ease_in_out, ease_out, Channel};
-use flowie_ui::ui::icons::{icon, SM};
+use flowie_ui::platform::prefers_reduced_motion;
+use flowie_ui::ui::anim::{ease_in_out, Channel, MotionFrame, PRESET};
 use flowie_ui::ui::theme::{ActiveTheme, Theme};
 
 use super::popover::PopoverKind;
@@ -21,6 +26,160 @@ use super::{BlockSel, NodePage, Target, HEAD};
 
 pub(super) const INLINE_QUERY_LIMIT: usize = 20;
 const INLINE_QUERY_CACHE_CAP: usize = 64;
+
+// These are physical row metrics, shared by prediction and rendering.
+// They follow note typography rather than the surrounding heading.
+const QUERY_TOP: f32 = 4.;
+const QUERY_GAP: f32 = 2.;
+const QUERY_ROW_PAD: f32 = 2.;
+
+pub(super) fn query_chip_height(body_h: f32, note_h: f32) -> f32 {
+    // One line of note text with the same 2px inset above and below.
+    body_h.max(note_h.max(20.) + 4.)
+}
+
+pub(super) use flowie_ui::components::outline::MarkLayout;
+
+/// Slots are keyed by source. Mirrors and projected rows get their own
+/// width, but must still point at the same template and backlinks.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RowMarks {
+    pub template: Option<usize>,
+    pub references: usize,
+}
+
+impl RowMarks {
+    pub fn present(self) -> bool {
+        self.template.is_some() || self.references > 0
+    }
+
+    pub fn layout(self, width: f32, theme: &Theme, line_h: f32, caption: bool) -> MarkLayout {
+        MarkLayout::measure(self.template.is_some(), self.references, width, theme, line_h, caption)
+    }
+}
+
+fn time_sensitive(expr: &str) -> bool {
+    let lower = expr.to_ascii_lowercase();
+    ["changed:", "today", "tomorrow", "yesterday"].iter().any(|part| lower.contains(*part))
+}
+
+fn query_hit_label(text: &str, note: &str) -> SharedString {
+    // Match the first nonblank body line. A blank bullet can still be an
+    // important hit: its note is searchable and may be its only content.
+    for value in [text, note] {
+        let plain = markup::plain_text_cow(value);
+        if let Some(line) = plain.lines().find(|line| !line.trim().is_empty()) {
+            return line.to_owned().into();
+        }
+    }
+    t!("common.untitled").into()
+}
+
+/// Only the immediately preceding source on this page can carry over.
+/// Different nodes with the same title must start separate runs.
+fn query_source(
+    previous: &mut Option<(NodeId, SharedString)>,
+    parent: NodeId,
+    resolve: impl FnOnce(NodeId) -> String,
+) -> (SharedString, bool) {
+    if let Some((_, label)) = previous.as_ref().filter(|(id, _)| *id == parent) {
+        return (label.clone(), true);
+    }
+    let label: SharedString = resolve(parent).into();
+    *previous = Some((parent, label.clone()));
+    (label, false)
+}
+
+/// GPUI keeps both delayed and visible tips with their original source bounds.
+/// Retire only the tip owner when its projection moves or changes, even if
+/// the pointer never moved. Never hash the (possibly very long) source text.
+struct QueryTipScope(DefaultHasher);
+
+impl QueryTipScope {
+    fn new(tree: &flowie_core::Tree, viewport: (u64, u64), page: usize, width: f32, line_h: f32, scale: f32) -> Self {
+        let mut state = DefaultHasher::new();
+        (tree.instance_id(), tree.revision(), flowie_ui::i18n::active(), viewport, page).hash(&mut state);
+        (width.to_bits(), line_h.to_bits(), scale.to_bits()).hash(&mut state);
+        Self(state)
+    }
+
+    fn owner(&self, hit: NodeId, parent: NodeId, slot: usize, continued: bool) -> u64 {
+        let mut state = self.0.clone();
+        (hit, parent, slot, continued).hash(&mut state);
+        state.finish()
+    }
+}
+
+/// Non-dot mirrors keep their own marker and show a secondary mirror ring
+/// in the gap instead of replacing the checkbox, number, or paragraph slot.
+fn shows_side_mirror(kind: BlockKind, is_mirror: bool) -> bool {
+    is_mirror && matches!(kind, BlockKind::Todo | BlockKind::Numbered | BlockKind::Paragraph)
+}
+
+fn dot_style_for_kind(kind: BlockKind, folded: bool, mirror: bool, completed: bool, active: bool) -> OutlineDotStyle {
+    let size = match kind {
+        BlockKind::H1 => 9.,
+        BlockKind::H2 => 8.,
+        BlockKind::H3 => 7.,
+        _ => 6.,
+    };
+    OutlineDotStyle {
+        size,
+        primary_ink: matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3),
+        folded,
+        mirror,
+        completed,
+        active,
+        hover_only: kind == BlockKind::Quote && !folded && !mirror,
+    }
+}
+
+fn row_content_style(kind: BlockKind, font_size: f32, line_h: f32) -> OutlineContentStyle {
+    let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
+    OutlineContentStyle {
+        font_size,
+        line_h,
+        bold: heading,
+        heading,
+        quote_bar: kind == BlockKind::Quote,
+        code_surface: kind == BlockKind::Code,
+    }
+}
+
+/// The visible branch leading to the current insertion point or block head.
+/// Work exclusively in display order: a mirror and its source can both be
+/// visible, and filtering can hide intermediate rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReadingThread {
+    start: usize,
+    end: usize,
+    level: u16,
+}
+
+impl ReadingThread {
+    fn at(rows: &[flowie_core::DisplayRow], end: usize) -> Option<Self> {
+        let head = rows.get(end)?;
+        if head.leaving {
+            return None;
+        }
+        let level = head.row.depth.checked_sub(1)?;
+        // Styling must not build a whole-outline index or scan an arbitrarily
+        // long sibling list. Only the painted neighborhood needs a thread.
+        let from = end.saturating_sub(128);
+        let mut start = from;
+        for i in (from..end).rev() {
+            let row = rows[i];
+            if !row.leaving && row.row.depth <= level {
+                if row.row.depth != level {
+                    return None;
+                }
+                start = i;
+                break;
+            }
+        }
+        Some(Self { start, end, level })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct InlineQueryCache {
@@ -39,6 +198,9 @@ struct InlineQueryMemo {
     structure_rev: u64,
     content_rev: u64,
     hide_completed: bool,
+    // Only expressions independent of time, imports and template preferences
+    // can return on a revision hit before parsing their terms.
+    static_visibility: Option<bool>,
     time_bucket: i64,
     unread: Vec<NodeId>,
     templates: Vec<NodeId>,
@@ -91,53 +253,10 @@ pub struct InlineQueryPageView {
     pub end: usize,
 }
 
-struct DragPreview {
-    label: SharedString,
-    count: usize,
-    theme: Theme,
-}
-
-impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_1()
-            .rounded(self.theme.radius.md)
-            .bg(self.theme.colors.bg)
-            .border_1()
-            .border_color(self.theme.colors.border)
-            .shadow(self.theme.popover_shadow())
-            .text_color(self.theme.colors.text)
-            .text_size(px(self.theme.content.body.size))
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(self.label.clone())
-            .when(self.count > 1, |d| {
-                d.child(
-                    div()
-                        .px_1p5()
-                        .py(px(1.))
-                        .rounded_full()
-                        .bg(self.theme.colors.accent.opacity(0.14))
-                        .border_1()
-                        .border_color(self.theme.colors.accent.opacity(0.35))
-                        .text_size(self.theme.font_size.xs)
-                        .text_color(self.theme.colors.accent)
-                        .child(format!("+{}", self.count - 1)),
-                )
-            })
-    }
-}
-
 impl NodePage {
     pub(super) fn eval_inline_query_all(&self, id: NodeId, expr: &str, cx: &App) -> Rc<Vec<NodeId>> {
         let trimmed = expr.trim();
         if trimmed.is_empty() {
-            return Rc::new(Vec::new());
-        }
-        let query = self.parse_query(trimmed, cx);
-        if query.is_empty() {
             return Rc::new(Vec::new());
         }
         let s = self.session.read(cx);
@@ -145,11 +264,24 @@ impl NodePage {
         let tree_id = tree.instance_id();
         let structure_rev = tree.structure_rev();
         let content_rev = tree.content_rev();
+        let key = (id, trimmed.to_string());
+        if let Some(memo) = self.inline_query_cache.borrow().entries.get(&key) {
+            if memo.static_visibility == Some(s.hide_completed)
+                && memo.tree_id == tree_id
+                && memo.structure_rev == structure_rev
+                && memo.content_rev == content_rev
+            {
+                return Rc::clone(&memo.all_matches);
+            }
+        }
+        let query = self.parse_query(trimmed, cx);
+        if query.is_empty() {
+            return Rc::new(Vec::new());
+        }
         let hide_completed = s.hide_completed && !query.wants_completed();
         let self_src = tree.source(id);
         let now = flowie_core::tree::now_millis();
-        let lower = trimmed.to_ascii_lowercase();
-        let uses_time = lower.contains("changed:") || lower.contains("today");
+        let uses_time = time_sensitive(trimmed);
         let time_bucket = if uses_time { now / 15_000 } else { 0 };
         let unread = if query.needs_new() {
             let mut ids: Vec<NodeId> = s.unread_roots().into_iter().collect();
@@ -160,7 +292,7 @@ impl NodePage {
         };
         let templates = if query.needs_templates() { s.active_templates() } else { Vec::new() };
 
-        let key = (id, trimmed.to_string());
+        let static_visibility = (!uses_time && !query.needs_new() && !query.needs_templates()).then_some(s.hide_completed);
         {
             let mut cache = self.inline_query_cache.borrow_mut();
             if let Some(memo) = cache.entries.get_mut(&key) {
@@ -170,6 +302,7 @@ impl NodePage {
                     && memo.unread == unread
                     && memo.templates == templates
                 {
+                    memo.static_visibility = static_visibility;
                     if memo.structure_rev == structure_rev && memo.content_rev == content_rev {
                         return Rc::clone(&memo.all_matches);
                     }
@@ -260,6 +393,7 @@ impl NodePage {
                 structure_rev,
                 content_rev,
                 hide_completed,
+                static_visibility,
                 time_bucket,
                 unread,
                 templates,
@@ -301,24 +435,22 @@ impl NodePage {
     }
 
     pub(super) fn inline_query_metrics(&self, id: NodeId, cx: &App) -> Option<InlineQueryMetrics> {
-        let (collapsed, expr) = {
-            let s = self.session.read(cx);
-            let node = s.ws.tree.get(id)?;
-            if s.ws.tree.kind(id) == BlockKind::Code {
-                return None;
-            }
-            let src = s.ws.tree.node(s.ws.tree.source(id));
-            if !src.text.contains("{{") {
-                return None;
-            }
-            let expr = markup::parse_inline_query(&src.text)?;
-            (node.collapsed, expr.to_string())
-        };
-        let editing_text = self.edit.as_ref().is_some_and(|e| e.target == Target::Text(id));
-        if editing_text || collapsed || expr.is_empty() {
+        // Editing displays the literal query, not the ellipsized chip.
+        // Returning None also keeps its height key distinct from a folded hit.
+        if self.edit_target() == Some(Target::Text(id)) {
+            return None;
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        let node = tree.get(id)?;
+        let src = tree.content(id);
+        if src.kind == BlockKind::Code {
+            return None;
+        }
+        let expr = markup::parse_inline_query(&src.text)?;
+        if node.collapsed || expr.is_empty() {
             return Some(InlineQueryMetrics { expanded: false, result_count: 0, has_more: false });
         }
-        let view = self.eval_inline_query_page(id, &expr, cx);
+        let view = self.eval_inline_query_page(id, expr, cx);
         let shown_count = view.end - view.start;
         let has_footer = view.all.len() > INLINE_QUERY_LIMIT;
         Some(InlineQueryMetrics { expanded: true, result_count: shown_count, has_more: has_footer })
@@ -328,11 +460,8 @@ impl NodePage {
         if !m.expanded {
             return 0.0;
         }
-        if m.result_count == 0 {
-            return note_line_h + 6.0;
-        }
-        let row_step = note_line_h + 6.0;
-        4.0 + m.result_count as f32 * row_step + if m.has_more { note_line_h + 4.0 } else { 0.0 }
+        let rows = m.result_count.max(1) + usize::from(m.has_more);
+        QUERY_TOP + rows as f32 * (note_line_h + 2. * QUERY_ROW_PAD) + (rows - 1) as f32 * QUERY_GAP
     }
 
     pub(super) fn locate_query_match(&mut self, hit_id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,104 +490,74 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let label = if expr.is_empty() {
-            div().text_size(px(theme.content.note.size)).text_color(theme.colors.muted).child(t!("outline.query_empty"))
-        } else {
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(theme.content.note.size))
-                .text_color(theme.colors.text)
-                .child(expr.to_string())
-        };
-        div()
-            .id(("inline-query-chip", id.as_usize()))
-            .min_h(px(line_h))
-            .flex()
-            .items_center()
-            .max_w_full()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .max_w_full()
-                    .px_2()
-                    .py(px(1.))
-                    .line_height(px(20.))
-                    .rounded_md()
-                    .bg(theme.colors.input_bg)
-                    .border_1()
-                    .border_color(theme.colors.divider)
-                    .cursor_text()
-                    .child(icon("search", SM, theme.colors.muted))
-                    .child(label)
-                    .children(count_label.map(|count| {
-                        div().flex_none().text_size(theme.font_size.xs).text_color(theme.colors.muted).child(format!("· {count}"))
-                    })),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    if ev.modifiers.shift {
-                        this.shift_click(id, cx);
-                        return;
-                    }
-                    this.begin_edit(Target::Text(id), raw_len, false, cx);
-                    window.focus(&this.focus, cx);
-                }),
-            )
-            .into_any_element()
+        let note_h = self.config.read(cx).config().line_spacing.scale_line_h(theme.content.note.line_height);
+        outline_query_chip(
+            &theme,
+            ("inline-query-chip", id.as_usize()).into(),
+            expr,
+            t!("outline.query_empty"),
+            query_chip_height(line_h, note_h),
+            note_h,
+            count_label,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                if ev.modifiers.shift {
+                    this.shift_click(id, cx);
+                    return;
+                }
+                this.begin_edit(Target::Text(id), raw_len, false, cx);
+                window.focus(&this.focus, cx);
+            }),
+        )
+        .into_any_element()
     }
 
-    fn render_inline_query_results(&self, id: NodeId, expr: &str, view: &InlineQueryPageView, cx: &mut Context<Self>) -> AnyElement {
+    fn render_inline_query_results(
+        &self,
+        id: NodeId,
+        expr: &str,
+        view: &InlineQueryPageView,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let res_line_h = self.config.read(cx).config().line_spacing.scale_line_h(theme.content.note.line_height);
         let matches = &view.all[view.start..view.end];
         let total = view.all.len();
         let has_footer = total > INLINE_QUERY_LIMIT;
         let rows: Vec<AnyElement> = if matches.is_empty() {
-            vec![div()
-                .py(px(2.))
-                .text_size(theme.font_size.xs)
-                .line_height(px(res_line_h))
-                .text_color(theme.colors.muted)
-                .child(t!("outline.query_no_matches"))
-                .into_any_element()]
+            vec![outline_query_empty(&theme, res_line_h, QUERY_ROW_PAD, t!("outline.query_no_matches"))]
         } else {
-            let items: Vec<(NodeId, BlockKind, bool, String, String)> = {
-                let s = self.session.read(cx);
-                let tree = &s.ws.tree;
-                matches
-                    .iter()
-                    .copied()
-                    .map(|hit_id| {
-                        let kind = tree.kind(hit_id);
-                        let src = tree.content(hit_id);
-                        let snippet = s.node_label(hit_id);
-                        let parent = tree.parent(hit_id);
-                        let crumb = s.crumb_label(parent);
-                        (hit_id, kind, src.completed, snippet, crumb)
-                    })
-                    .collect()
-            };
-            items
-                .into_iter()
-                .map(|(hit_id, hit_kind, hit_done, snippet, crumb)| {
+            let session = self.session.read(cx);
+            let tree = &session.ws.tree;
+            let tips = QueryTipScope::new(tree, self.heights.viewport_epoch(), view.page, width, res_line_h, theme.ui_scale);
+            // Adjacent hits often share a parent. Reuse just this pass's
+            // label; a rename must be visible on the very next paint.
+            let mut last_parent: Option<(NodeId, SharedString)> = None;
+            matches
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(slot, hit_id)| {
+                    let src = tree.content(hit_id);
+                    let hit_kind = src.kind;
+                    let hit_done = src.completed;
+                    let snippet = query_hit_label(&src.text, &src.note);
+                    let parent = tree.parent(hit_id);
+                    let (source, continued) = query_source(&mut last_parent, parent, |id| session.crumb_label(id));
+                    let marker_el = outline_query_hit_marker(
+                        &theme,
+                        ("query-hit-cb", id.as_usize() ^ hit_id.as_usize()).into(),
+                        hit_kind == BlockKind::Todo,
+                        hit_done,
+                        res_line_h,
+                        snippet.clone(),
+                    );
                     let marker = if hit_kind == BlockKind::Todo {
-                        div()
-                            .id(("query-hit-cb", id.as_usize() ^ hit_id.as_usize()))
-                            .flex_none()
-                            .w(px(16.))
-                            .h(px(res_line_h))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .child(Checkbox::new(hit_done))
+                        marker_el
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -466,59 +565,35 @@ impl NodePage {
                             }))
                             .into_any_element()
                     } else {
-                        div()
-                            .flex_none()
-                            .w(px(16.))
-                            .h(px(res_line_h))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(div().size(px(5.)).rounded_full().bg(if hit_done { theme.colors.faint } else { theme.colors.muted }))
-                            .into_any_element()
+                        marker_el.into_any_element()
                     };
-                    div()
-                        .id(("query-hit", id.as_usize() ^ hit_id.as_usize()))
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .py(px(2.))
-                        .px(px(4.))
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.colors.hover))
-                        .child(marker)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(theme.content.note.size))
-                                .line_height(px(res_line_h))
-                                .text_color(if hit_done { theme.colors.muted } else { theme.colors.text })
-                                .child(snippet),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .max_w(px(140.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(theme.font_size.xs)
-                                .line_height(px(res_line_h))
-                                .text_color(theme.colors.muted)
-                                .child(crumb),
-                        )
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.locate_query_match(hit_id, window, cx);
-                        }))
-                        .into_any_element()
+                    // Reveal the full source only from the margin. Neither
+                    // hovering nor scrolling should reflow a hit or steal its click.
+                    let source_el = outline_query_source_margin(
+                        theme,
+                        QuerySourceProps {
+                            owner_id: tips.owner(hit_id, parent, slot, continued),
+                            label: source,
+                            continued,
+                            line_h: res_line_h,
+                        },
+                    );
+                    outline_query_hit_row(
+                        &theme,
+                        ("query-hit", id.as_usize() ^ hit_id.as_usize()).into(),
+                        hit_done,
+                        res_line_h,
+                        QUERY_ROW_PAD,
+                        marker,
+                        snippet,
+                        source_el,
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.locate_query_match(hit_id, window, cx);
+                    }))
+                    .into_any_element()
                 })
                 .collect()
         };
@@ -526,87 +601,30 @@ impl NodePage {
         let more_btn = has_footer.then(|| {
             let expr_owned = expr.to_string();
             let cur_page = view.page;
-            let has_prev = cur_page > 0;
-            let has_next = cur_page + 1 < view.page_count;
             let range_label = t!("outline.query_page_range", start = view.start + 1, end = view.end, total = total);
-
-            let prev_btn = div()
-                .id(("query-prev", id.as_usize()))
-                .px(px(4.))
-                .rounded_sm()
-                .text_size(theme.font_size.xs)
-                .line_height(px(res_line_h))
-                .when(has_prev, |d| {
-                    d.cursor_pointer()
-                        .text_color(theme.colors.link)
-                        .hover(|s| s.bg(theme.colors.hover))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.set_inline_query_page(id, cur_page.saturating_sub(1), cx);
-                        }))
-                })
-                .when(!has_prev, |d| d.text_color(theme.colors.faint))
-                .child(t!("outline.query_prev"));
-
-            let next_btn = div()
-                .id(("query-next", id.as_usize()))
-                .px(px(4.))
-                .rounded_sm()
-                .text_size(theme.font_size.xs)
-                .line_height(px(res_line_h))
-                .when(has_next, |d| {
-                    d.cursor_pointer()
-                        .text_color(theme.colors.link)
-                        .hover(|s| s.bg(theme.colors.hover))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.set_inline_query_page(id, cur_page + 1, cx);
-                        }))
-                })
-                .when(!has_next, |d| d.text_color(theme.colors.faint))
-                .child(t!("outline.query_next"));
-
-            let show_all_btn = div()
-                .id(("query-more", id.as_usize()))
-                .px(px(4.))
-                .rounded_sm()
-                .cursor_pointer()
-                .text_size(theme.font_size.xs)
-                .line_height(px(res_line_h))
-                .text_color(theme.colors.link)
-                .hover(|s| s.bg(theme.colors.hover))
-                .child(t!("outline.query_show_all"))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.search_for(&expr_owned, window, cx);
-                }));
-
-            div()
-                .py(px(2.))
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(prev_btn)
-                .child(div().text_size(theme.font_size.xs).line_height(px(res_line_h)).text_color(theme.colors.muted).child(range_label))
-                .child(next_btn)
-                .child(div().text_size(theme.font_size.xs).line_height(px(res_line_h)).text_color(theme.colors.faint).child("·"))
-                .child(show_all_btn)
+            outline_query_pagination(
+                &theme,
+                QueryPaginationProps {
+                    id_salt: id.as_usize(),
+                    page: cur_page,
+                    page_count: view.page_count,
+                    range_label: range_label.into(),
+                    prev_label: t!("outline.query_prev"),
+                    next_label: t!("outline.query_next"),
+                    show_all_label: t!("outline.query_show_all"),
+                    width,
+                    line_h: res_line_h,
+                    row_pad: QUERY_ROW_PAD,
+                },
+                cx.listener(move |this, intent: &QueryPaginationIntent, window, cx| match intent {
+                    QueryPaginationIntent::Prev => this.set_inline_query_page(id, cur_page.saturating_sub(1), cx),
+                    QueryPaginationIntent::Next => this.set_inline_query_page(id, cur_page + 1, cx),
+                    QueryPaginationIntent::ShowAll => this.search_for(&expr_owned, window, cx),
+                }),
+            )
         });
 
-        div()
-            .mt_1()
-            .pl_2()
-            .border_l_1()
-            .border_color(theme.colors.guide)
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(rows)
-            .children(more_btn)
-            .into_any_element()
+        outline_query_results_container(&theme, QUERY_TOP, QUERY_GAP, rows, more_btn)
     }
 
     fn render_marker(
@@ -615,6 +633,7 @@ impl NodePage {
         role: SearchRole,
         leaving: bool,
         selected: bool,
+        active: bool,
         line_h: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -632,30 +651,44 @@ impl NodePage {
                 if kind == BlockKind::Numbered { Some(self.numbering.number(&s.ws.tree, id, s.hide_completed) as usize) } else { None };
             (kind, node.mirror != ROOT, src.completed, s.ws.tree.has_children(src_id), node.collapsed, number, s.unread(id).is_some())
         };
-        let base = div()
-            .id(("bullet", id.as_usize()))
-            .flex_none()
-            .w(px(18.))
-            .h(px(line_h))
-            .when(kind == BlockKind::Code, |d| d.mt(px(4.)))
-            .flex()
-            .items_center()
-            .when(number.is_some(), |d| d.justify_end().pr(px(2.)))
-            .when(number.is_none(), |d| d.justify_center())
-            .cursor_pointer();
+        let folded_dot = !searching && collapsed && has_kids;
+        let dot_completed = completed || ancestor;
+        let side_mirror_color =
+            shows_side_mirror(kind, is_mirror).then_some(if dot_completed { theme.colors.muted } else { theme.colors.accent });
+        let glyph = if kind == BlockKind::Todo {
+            let complete_p = self.anims.t(id, Channel::Complete).map(|t| PRESET.curve.sample(t));
+            outline_checkbox_glyph_with_progress(&theme, completed, complete_p)
+        } else if let Some(n) = number {
+            outline_number_glyph(&theme, n)
+        } else if kind == BlockKind::Paragraph {
+            outline_hover_dot_glyph(&theme)
+        } else {
+            outline_dot(theme, &theme.content, dot_style_for_kind(kind, folded_dot, is_mirror, dot_completed, active)).into_any_element()
+        };
+        let marker = outline_marker(
+            &theme,
+            OutlineMarkerProps {
+                id: ("bullet", id.as_usize()).into(),
+                line_h,
+                top_offset: if kind == BlockKind::Code { 4. } else { 0. },
+                align_end: number.is_some(),
+                side_mirror_color,
+                unread,
+                checkbox_label: (kind == BlockKind::Todo).then(|| t!("menu.format.todo")),
+                checkbox_checked: completed,
+                glyph,
+            },
+        );
         if kind == BlockKind::Todo {
-            let todo = base
-                .child(Checkbox::new(completed))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_checkbox(id, cx)))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        if !this.compact_capture {
-                            this.open_bullet_menu(id, ev.position, cx);
-                        }
-                    }),
-                );
+            let todo = marker.on_click(cx.listener(move |this, _, _, cx| this.toggle_checkbox(id, cx))).on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if !this.compact_capture {
+                        this.open_bullet_menu(id, ev.position, cx);
+                    }
+                }),
+            );
             return if !can_drag {
                 todo.into_any_element()
             } else {
@@ -673,39 +706,8 @@ impl NodePage {
                 .into_any_element()
             };
         }
-        let folded_dot = !searching && collapsed && has_kids;
-        let inner = if let Some(n) = number {
-            div()
-                .whitespace_nowrap()
-                .font_family(theme.fonts.content)
-                .text_size(px(theme.content.note.size))
-                .text_color(theme.colors.muted)
-                .child(format!("{n}."))
-                .into_any_element()
-        } else if kind == BlockKind::Paragraph {
-            div().size(px(5.)).rounded_full().bg(theme.colors.faint).opacity(0.).group_hover("row", |s| s.opacity(1.)).into_any_element()
-        } else {
-            let dot = bullet_dot(theme, folded_dot, is_mirror, completed || ancestor);
-            let dot = if kind == BlockKind::Quote && !folded_dot && !is_mirror {
-                dot.opacity(0.).group_hover("row", |s| s.opacity(1.))
-            } else {
-                dot
-            };
-            dot.into_any_element()
-        };
-        let base = if unread {
-            self.popover_anchor(
-                base.relative()
-                    .child(div().absolute().top(px(line_h / 2. - 9.)).right(px(-3.)).size(px(7.)).rounded_full().bg(theme.colors.accent)),
-                PopoverKind::Import(id),
-                false,
-                cx,
-            )
-        } else {
-            base
-        };
+        let base = if unread { self.popover_anchor(marker, PopoverKind::Import(id), false, cx) } else { marker };
         let dot = base
-            .child(inner)
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.compact_capture {
                     if !this.reading_mode {
@@ -749,51 +751,54 @@ impl NodePage {
         }
     }
 
-    fn render_ghost(&self, ix: usize, cx: &App) -> AnyElement {
+    fn render_ghost(&self, ix: usize, left: f32, cx: &App) -> AnyElement {
         let d = self.model.display[ix];
         let real = self.session.read(cx).ws.tree.resolve(d.row.id);
         let Some(node) = self.model.ghosts.get(&real) else { return div().into_any_element() };
         let theme = cx.theme();
         let spacing = self.config.read(cx).config().line_spacing;
-        let p = 1.0 - ease_out(self.anims.t(d.row.id, Channel::Leave).unwrap_or(1.0));
-        let left = PAD_X + d.row.depth as f32 * INDENT;
+        let p = 1.0 - PRESET.curve.sample(self.anims.t(d.row.id, Channel::Leave).unwrap_or(1.0));
         let line_h = spacing.line_h();
         let pad_v = 3.0 + spacing.extra_row_pad();
         let est_h = line_h * (1.0 + (node.text.len() as f32 / 90.0).floor()) + 2.0 * pad_v;
-        div()
-            .w_full()
-            .opacity(p)
-            .max_h(px(est_h * p))
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .pl(px(left))
-                    .pr(px(PAD_X))
-                    .py(px(pad_v))
-                    .child(
-                        div()
-                            .w(px(18.))
-                            .h(px(line_h))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(div().size(px(6.)).rounded_full().bg(theme.colors.faint)),
-                    )
-                    .child(div().pl(px(6.)).text_color(theme.colors.muted).child(markup::plain_text(&node.text))),
-            )
-            .into_any_element()
+        outline_ghost_row(&theme, left, line_h, pad_v, est_h, p, markup::plain_text(&node.text))
     }
 
+    pub(super) fn reading_thread(&self, window: &Window) -> Option<ReadingThread> {
+        if self.reading_mode || !self.focus.is_focused(window) {
+            return None;
+        }
+        let id = self.edit_target().map(|target| target.node()).or_else(|| self.model.block.map(|b| b.head))?;
+        let rows = &self.model.display;
+        let index = self.model.display_pos.fast_window_lookup(rows, id)?;
+        ReadingThread::at(rows, index)
+    }
+
+    // Offscreen height prediction needs no active path.
     pub(super) fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_ink_row(ix, None, window, cx)
+    }
+
+    pub(super) fn render_ink_row(
+        &mut self,
+        ix: usize,
+        thread: Option<ReadingThread>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(ix) = ix.checked_sub(HEAD) else { return self.render_page_header(window, cx) };
         if ix >= self.model.display.len() {
             return self.render_footer(window, cx);
         }
         let d = self.model.display[ix];
         let id = d.row.id;
-        let Some((src_id, kind, collapsed, has_kids, completed, has_note, text_len, inline_query)) = ({
+        let theme = cx.theme();
+        // A resize must reflow before the first click; the height cache still
+        // describes the previous paint at the start of this frame.
+        let column = self.content_width(window, cx);
+        let grid = OutlineGrid::new(column, &theme.content);
+        let left = grid.row_left(d.row.depth);
+        let Some((src_id, kind, collapsed, has_kids, has_note, text_len, inline_query)) = ({
             let s = self.session.read(cx);
             s.ws.tree.get(id).map(|node| {
                 let src_id = s.ws.tree.source(id);
@@ -801,14 +806,12 @@ impl NodePage {
                 let src = s.ws.tree.node(src_id);
                 let kind = src.kind;
                 let inline_query = (kind != BlockKind::Code).then(|| markup::parse_inline_query(&src.text).map(str::to_string)).flatten();
-                (src_id, kind, node.collapsed, has_kids, src.completed, !src.note.is_empty(), src.text.len(), inline_query)
+                (src_id, kind, node.collapsed, has_kids, !src.note.is_empty(), src.text.len(), inline_query)
             })
         }) else {
-            return self.render_ghost(ix, cx);
+            return self.render_ghost(ix, left, cx);
         };
 
-        let theme = cx.theme();
-        let depth = d.row.depth as f32;
         let editing_text = self.edit.as_ref().is_some_and(|e| e.target == Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == Target::Note(id));
         let selected = !d.leaving && self.is_display_row_block_selected(ix, cx);
@@ -818,23 +821,27 @@ impl NodePage {
         let bottom_pad = 3.0 + spacing.extra_row_pad();
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
 
+        let reduced = prefers_reduced_motion(cx);
         let mut p = 1.0;
+        let mut row_motion: Option<MotionFrame> = None;
         if d.leaving {
-            p = 1.0 - ease_out(self.anims.t(id, Channel::Leave).unwrap_or(1.0));
+            let frame = PRESET.exit_frame(self.anims.t(id, Channel::Leave).unwrap_or(1.0), reduced);
+            p = 1.0 - frame.progress;
+            row_motion = Some(frame);
         } else if let Some(t) = self.anims.t(id, Channel::Enter) {
-            p = ease_out(t);
+            let frame = PRESET.enter_frame(t, reduced);
+            p = frame.progress;
+            row_motion = Some(frame);
         }
         let est_lines = 1.0 + (text_len as f32 / 90.0).floor();
-        let image_h =
-            self.row_image(id, cx).map_or(0., |(_, info)| Self::scaled_image_frame(info, self.heights.column, d.row.depth).1 + 6.);
+        let image_h = self
+            .row_image(id, cx)
+            .map_or(0., |(_, info)| Self::scaled_image_frame(info, self.heights.column, d.row.depth, &theme.content).1 + 6.);
         let est_h = line_h * est_lines + top_pad + bottom_pad + if has_note { note_line_h + 2.0 } else { 0.0 } + image_h;
 
-        let done_p = self.anims.t(id, Channel::Complete).map(ease_out).unwrap_or(1.0);
-        let text_opacity = if completed { 1.0 - 0.45 * done_p } else { 0.55 + 0.45 * done_p };
-        let fold_p = self.anims.t(id, Channel::Fold).map(ease_in_out).unwrap_or(1.0);
+        let fold_p = self.anims.t(id, Channel::Fold).map(|t| PRESET.curve.sample(t)).unwrap_or(1.0);
         let angle = if collapsed { 90.0 * (1.0 - fold_p) } else { 90.0 * fold_p };
 
-        let left = PAD_X + depth * INDENT;
         let searching = !self.model.query.is_empty();
         let is_expanded_in_search = searching && (self.model.search_expanded.contains(&id) || self.model.search_expanded.contains(&src_id));
         let foldable = has_kids || inline_query.is_some();
@@ -846,7 +853,8 @@ impl NodePage {
                 let view = self.eval_inline_query_page(id, expr, cx);
                 let count = view.all.len().to_string();
                 let chip = self.render_inline_query_chip(id, expr, text_len, line_h, Some(count), cx);
-                let results = self.render_inline_query_results(id, expr, &view, cx);
+                let width = super::heights::row_text_width(column, d.row.depth, kind, &theme.content);
+                let results = self.render_inline_query_results(id, expr, &view, width, cx);
                 (Some(chip), Some(results))
             } else {
                 let chip = self.render_inline_query_chip(id, expr, text_len, line_h, None, cx);
@@ -855,172 +863,441 @@ impl NodePage {
         } else if hide_empty_caption {
             (None, None)
         } else {
-            (Some(self.render_row_text(id, d.row.role, window, cx)), None)
+            (Some(self.render_node_text_with_role(id, Target::Text(id), d.row.role, selected, window, cx)), None)
         };
-        let note_el = (has_note || editing_note).then(|| self.render_text(id, true, window, cx));
-        let marker = self.render_marker(id, d.row.role, d.leaving, selected, line_h, cx);
-        let template_badge = self.render_template_badge(id, cx);
-        let references = self.render_reference_count(id, cx);
+        let note_el = (has_note || editing_note)
+            .then(|| self.render_node_text_with_role(id, Target::Note(id), SearchRole::None, selected, window, cx));
+        let track = thread.filter(|t| !d.leaving && (t.start..=t.end).contains(&ix)).map(|t| t.level);
+        let active = !self.reading_mode
+            && !d.leaving
+            && self.focus.is_focused(window)
+            && (editing_row || self.model.block.is_some_and(|b| b.head == id) || track == Some(d.row.depth));
+        let marker = self.render_marker(id, d.row.role, d.leaving, selected, active, line_h, cx);
+        let marks = self.row_marks(id, cx);
+        let width = super::heights::row_text_width(column, d.row.depth, kind, &theme.content);
+        let layout = marks.layout(width, &theme, line_h, has_picture || (inline_query.is_some() && !editing_text));
+        let mut rail = self.render_row_marks(id, marks, layout, cx);
 
-        let drop_line = (!d.leaving).then(|| self.drop.filter(|t| t.node == id)).flatten().map(|t| {
-            let el = div()
-                .absolute()
-                .left(px(PAD_X + t.depth as f32 * INDENT))
-                .right(px(PAD_X))
-                .h(px(2.))
-                .rounded_full()
-                .bg(theme.colors.accent);
-            if t.below {
-                el.bottom(px(-1.))
+        let drop_indicator = (!d.leaving).then(|| self.drop.filter(|t| t.node == id)).flatten().map(|t| {
+            // The upper half of this row and lower half of the preceding
+            // live row must paint exactly the same gap, even during a fold.
+            let above = if t.below {
+                d.row.depth
             } else {
-                el.top(px(-1.))
-            }
+                let live = ix - self.model.leaving_indices.partition_point(|&leaving| leaving < ix);
+                live.checked_sub(1).and_then(|i| self.model.rows.get(i)).map_or(0, |row| row.depth)
+            };
+            (grid.drop_left_after(above, t.depth), t.below)
         });
 
         let gutter_offset = if kind == BlockKind::Code { 4. } else { 0. };
-        let chevron = div()
-            .id(("chevron", id.as_usize()))
-            .absolute()
-            .left(px(left - 20.))
-            .top(px(top_pad + gutter_offset))
-            .w(px(18.))
-            .h(px(line_h))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .when(!searching, |d| d.opacity(0.).when(foldable, |d| d.group_hover("row", |s| s.opacity(1.))))
-            .when(searching && !has_kids, |d| d.opacity(0.))
-            .child(if searching {
-                svg()
-                    .path(flowie_ui::ui::icons::path(if is_expanded_in_search { "chevron-down" } else { "chevron-right" }))
-                    .size(px(10.))
-                    .text_color(theme.colors.muted)
-            } else {
-                svg()
-                    .path(flowie_ui::ui::icons::path("chevron-right"))
-                    .size(px(10.))
-                    .text_color(theme.colors.muted)
-                    .with_transformation(Transformation::rotate(radians(angle.to_radians())))
-            })
+        let (chevron_left, hit_width, glyph_size) = fold_chevron_geometry(left, &theme.content);
+        // Use the visible projection, not the document: a folded or filtered
+        // branch must not leave a dangling line beside its note.
+        let branch_start = (!d.leaving
+            && !matches!(kind, BlockKind::Paragraph | BlockKind::Quote)
+            && self.model.display.get(ix + 1).is_some_and(|next| !next.leaving && next.row.depth > d.row.depth))
+        .then(|| top_pad + gutter_offset + line_h * 0.5 + theme.content.len(10.));
+        let can_fold = if searching { has_kids } else { foldable };
+        let expanded = if searching { is_expanded_in_search } else { !collapsed };
+        let gap = can_fold.then(|| disclosure_gap(top_pad + gutter_offset, line_h, glyph_size));
+        // A real branch must be discoverable without hover. Leaves neither
+        // draw a chevron nor intercept clicks in the parent guide.
+        let chevron = can_fold.then(|| {
+            let angle = match (searching, expanded) {
+                (true, true) => 90.,
+                (true, false) => 0.,
+                _ => angle,
+            };
+            outline_disclosure(
+                &theme,
+                OutlineDisclosureProps {
+                    id: ("chevron", id.as_usize()).into(),
+                    left: chevron_left,
+                    top: top_pad + gutter_offset,
+                    width: hit_width,
+                    height: line_h,
+                    glyph_size,
+                    expanded,
+                    angle_deg: angle,
+                    label: if expanded { t!("menu.outline.collapse") } else { t!("menu.outline.expand") },
+                },
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.click_fold_arrow(id, window, cx);
                 }),
-            );
+            )
+            .into_any_element()
+        });
 
         let is_caption_style = has_picture && inline_query.is_none();
-        let text_row = if let Some(text_el) = text_el {
-            Some(
-                div()
-                    .flex()
-                    .items_start()
-                    .when(is_caption_style, |d| {
-                        d.text_size(px(theme.content.note.size)).line_height(px(note_line_h)).text_color(theme.colors.muted)
-                    })
-                    .child(div().flex_1().min_w_0().child(text_el))
-                    .children(template_badge)
-                    .children(references),
-            )
-        } else if template_badge.is_some() || references.is_some() {
-            Some(div().flex().items_center().children(template_badge).children(references))
-        } else {
-            None
-        };
+        let text_row = text_el.map(|text_el| {
+            outline_text_row(&theme, is_caption_style, note_line_h, text_el, (!layout.below).then(|| rail.take()).flatten())
+        });
 
-        let content = div()
-            .flex_1()
-            .min_w_0()
-            .pl(px(6.))
-            .opacity(text_opacity)
-            .flex()
-            .flex_col()
-            .font_family(theme.fonts.content)
-            .text_size(px(font_size))
-            .line_height(px(line_h))
-            .when(matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3), |d| d.font_weight(FontWeight::BOLD))
-            .when(kind == BlockKind::Quote, |d| d.border_l_2().border_color(theme.colors.quote_bar).pl(px(10.)))
-            .when(kind == BlockKind::Code, |d| d.ml(px(6.)).bg(theme.colors.code_bg).rounded_md().px_2().py(px(4.)))
+        let content = outline_row_content(&theme, row_content_style(kind, font_size, line_h))
             .children(picture)
             .children(text_row)
-            .children(note_el.map(|n| div().pt(px(2.)).text_size(px(theme.content.note.size)).line_height(px(note_line_h)).child(n)))
-            .children(query_results_el);
+            .children(rail)
+            .children(note_el.map(|n| outline_note_slot(&theme, note_line_h, n)))
+            .children(query_results_el)
+            .into_any_element();
 
-        let rest_bg = if selected {
-            Some(theme.colors.row_selected)
-        } else if editing_row {
-            Some(theme.colors.row_selected.opacity(0.35))
-        } else {
-            None
-        };
-        let row_bg = match self.anims.t(id, Channel::Flash) {
-            Some(t) => {
-                let k = (1.0 - ease_in_out(t)).clamp(0.0, 1.0);
-                let flash = gpui::Rgba::from(theme.colors.accent.opacity(0.18));
-                let rest = rest_bg.map(gpui::Rgba::from).unwrap_or(gpui::Rgba { r: flash.r, g: flash.g, b: flash.b, a: 0.0 });
-                let a = rest.a + (flash.a - rest.a) * k;
-                (a > 1e-4).then(|| {
-                    let r = (rest.r * rest.a * (1.0 - k) + flash.r * flash.a * k) / a;
-                    let g = (rest.g * rest.a * (1.0 - k) + flash.g * flash.a * k) / a;
-                    let b = (rest.b * rest.a * (1.0 - k) + flash.b * flash.a * k) / a;
-                    gpui::Hsla::from(gpui::Rgba { r, g, b, a })
-                })
-            }
-            None => rest_bg,
-        };
-        let highlight_underlay =
-            row_bg.map(|bg| div().absolute().top_0().bottom_0().left(px(8.)).right(px(8.)).rounded(theme.radius.sm).bg(bg));
+        let flash_k = self.anims.t(id, Channel::Flash).map(|t| (1.0 - ease_in_out(t)).clamp(0.0, 1.0));
+        let continuing_prev = selected && ix > 0 && !self.model.display[ix - 1].leaving && self.is_display_row_block_selected(ix - 1, cx);
+        let continuing_next = selected
+            && ix + 1 < self.model.display.len()
+            && !self.model.display[ix + 1].leaving
+            && self.is_display_row_block_selected(ix + 1, cx);
 
-        let row = div()
-            .id(("row", id.as_usize()))
-            .group("row")
-            .relative()
-            .w_full()
-            .children(highlight_underlay)
-            .children(indent_guides(d.row.depth, theme))
-            .child(bullet_row_with(d.row.depth, top_pad, bottom_pad).child(chevron).child(marker).child(content))
-            .children(drop_line)
-            .when(!d.leaving, |el| {
-                el.on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
-                    if this.reading_mode {
-                        return;
-                    }
-                    let images: Vec<std::path::PathBuf> =
-                        paths.paths().iter().filter(|p| flowie_ui::image::is_image_path(p)).cloned().collect();
-                    let (parent, index) = {
-                        let s = this.session.read(cx);
-                        (s.ws.tree.parent(id), s.ws.tree.index_in_parent(id) + 1)
-                    };
-                    this.insert_image_files(&images, Some((parent, index)), cx);
-                }))
-            })
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if this.reading_mode || ev.pressed_button != Some(MouseButton::Left) {
+        outline_row_with_motion(
+            OutlineRowProps {
+                id: ("row", id.as_usize()).into(),
+                depth: d.row.depth,
+                top_pad,
+                bottom_pad,
+                section_gap: section_gap(kind, &theme.content),
+                grid,
+                selected,
+                continuing_prev,
+                continuing_next,
+                editing: editing_row,
+                interactive: !self.reading_mode && !d.leaving,
+                flash_k,
+                clip_progress: p,
+                est_height: est_h + layout.spare,
+                disclosure_gap: gap,
+                branch_start,
+                active_thread_level: track,
+                drop_indicator,
+                chevron,
+                marker,
+                content,
+                theme: &theme,
+            },
+            row_motion,
+        )
+        .when(!d.leaving && !self.compact_capture, |el| {
+            el.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_bullet_menu(id, ev.position, cx);
+                }),
+            )
+        })
+        .when(!d.leaving, |el| {
+            el.on_drop(cx.listener(move |this, paths: &gpui::ExternalPaths, _, cx| {
+                if this.reading_mode {
                     return;
                 }
-                if let Some(e) = this.edit.as_ref() {
-                    if e.selecting_with_mouse {
-                        if let Target::Text(from) = e.target {
-                            if from != id && from != this.model.zoom && this.model.row_index(from).is_some() {
-                                this.set_block_only(Some(BlockSel { anchor: from, head: id }), cx);
-                                this.mouse_block = true;
-                                cx.notify();
-                            }
-                        }
-                    }
-                } else if this.mouse_block {
-                    if let Some(b) = this.model.block.as_mut() {
-                        if b.head != id {
-                            b.head = id;
+                let images: Vec<std::path::PathBuf> =
+                    paths.paths().iter().filter(|p| flowie_ui::image::is_image_path(p)).cloned().collect();
+                let (parent, index) = {
+                    let s = this.session.read(cx);
+                    (s.ws.tree.parent(id), s.ws.tree.index_in_parent(id) + 1)
+                };
+                this.insert_image_files(&images, Some((parent, index)), cx);
+            }))
+        })
+        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+            if this.reading_mode || ev.pressed_button != Some(MouseButton::Left) {
+                return;
+            }
+            if let Some(e) = this.edit.as_ref() {
+                if e.selecting_with_mouse {
+                    if let Target::Text(from) = e.target {
+                        if from != id && from != this.model.zoom && this.model.row_index(from).is_some() {
+                            this.set_block_only(Some(BlockSel { anchor: from, head: id }), cx);
+                            this.mouse_block = true;
                             cx.notify();
                         }
                     }
                 }
-            }));
+            } else if this.mouse_block {
+                if let Some(b) = this.model.block.as_mut() {
+                    if b.head != id {
+                        b.head = id;
+                        cx.notify();
+                    }
+                }
+            }
+        }))
+        .into_any_element()
+    }
+}
 
-        let row = if p < 1.0 { row.opacity(p).max_h(px(est_h * p)).overflow_hidden() } else { row };
-        row.into_any_element()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page::{indent_guides, outline_marker_width, OUTLINE_MARKER_GAP, PAD_X};
+    use flowie_ui::components::outline::mirror_annotation_geometry;
+    use flowie_ui::ui::theme::{ContentMetrics, CONTENT_SIZES};
+
+    #[test]
+    fn margin_rail_keeps_the_text_column_and_unbroken_two_digit_counts() {
+        let marks = RowMarks { template: Some(0), references: 12 };
+        for (column, depth) in [(320., 6), (390., 5), (320., 0), (390., 0)] {
+            for size in [15., 24.] {
+                let mut theme = Theme::light();
+                theme.content = ContentMetrics::from_base(size);
+                theme.ui_scale = 18. / 13.;
+                let width = super::super::heights::row_text_width(column, depth, BlockKind::Bullet, &theme.content);
+                let plan = marks.layout(width, &theme, theme.content.body.line_height, false);
+                assert!(plan.below);
+                assert_eq!(plan.text_width, width);
+                assert!(plan.links >= 44. * theme.ui_scale);
+                assert!(plan.template > 0. && plan.template <= width);
+                if !plan.split {
+                    assert!(plan.template + MarkLayout::GAP + plan.links <= width);
+                }
+                assert_eq!(plan.spare, (plan.line + MarkLayout::TOP) * if plan.split { 2. } else { 1. });
+            }
+        }
+        let wide = marks.layout(900., &Theme::light(), 24., false);
+        assert!(!wide.below);
+        assert_eq!(wide.text_width + 2. * MarkLayout::GAP + wide.template + wide.links, 900.);
+        assert_eq!(wide.spare, 0.);
+    }
+
+    #[test]
+    fn margin_rail_is_real_height_even_without_an_image_caption() {
+        let theme = Theme::light();
+        let image = 140. + 6.;
+        let empty = RowMarks::default().layout(900., &theme, 24., true);
+        let labels = RowMarks { template: None, references: 12 }.layout(900., &theme, 24., true);
+        assert_eq!(empty.body_height(image, 24.), image);
+        assert!(labels.below);
+        assert_eq!(labels.body_height(image, 24.), image + MarkLayout::TOP + labels.line);
+        assert_eq!(labels.body_height(image + 40., 24.), image + 40. + MarkLayout::TOP + labels.line);
+        assert_eq!(labels.text_width, 900.);
+    }
+
+    #[test]
+    fn inline_query_grid_counts_only_the_gaps_between_visible_rows() {
+        let extra = |expanded, result_count, has_more| {
+            NodePage::inline_query_extra_height(InlineQueryMetrics { expanded, result_count, has_more }, 20.)
+        };
+        assert_eq!(extra(false, 0, false), 0.);
+        assert_eq!(extra(true, 0, false), 28.); // empty message
+        assert_eq!(extra(true, 1, false), 28.);
+        assert_eq!(extra(true, 20, false), 522.);
+        assert_eq!(extra(true, 20, true), 548.);
+        assert_eq!(extra(true, 5, true), 158.);
+        assert_eq!(query_chip_height(19., 16.), 24.);
+        assert_eq!(query_chip_height(38., 32.), 38.);
+    }
+
+    #[test]
+    fn query_sources_follow_adjacent_parent_ids_and_restart_each_page() {
+        let mut tree = flowie_core::Tree::new();
+        let a = tree.create_at(ROOT, 0, "Notes");
+        let b = tree.create_at(ROOT, 1, "Notes");
+        let mut previous = None;
+        let title = |_| "Notes".to_string();
+        assert_eq!(query_source(&mut previous, a, title), ("Notes".into(), false));
+        assert_eq!(query_source(&mut previous, a, |_| unreachable!()), ("Notes".into(), true));
+        assert!(!query_source(&mut previous, b, title).1);
+        assert!(!query_source(&mut previous, a, title).1);
+
+        // A page change or repaint starts with a fresh label, even when
+        // the parent straddles two pages or was renamed in the meantime.
+        previous = None;
+        assert_eq!(query_source(&mut previous, a, |_| "便笺".into()), ("便笺".into(), false));
+    }
+
+    #[test]
+    fn query_tip_owner_survives_paint_not_scroll_reflow_or_rename() {
+        let mut tree = flowie_core::Tree::new();
+        let parent = tree.create_at(ROOT, 0, "Indigo");
+        let next = tree.create_at(ROOT, 1, "Indigo");
+        let hit = tree.create_at(parent, 0, "Task");
+        let heights = super::super::heights::Heights::default();
+        let scope = |tree: &flowie_core::Tree, page, width| QueryTipScope::new(tree, heights.viewport_epoch(), page, width, 20., 1.);
+        let owner = |scope: QueryTipScope| scope.owner(hit, parent, 1, true);
+        let tips = scope(&tree, 0, 900.);
+        let initial = tips.owner(hit, parent, 1, true);
+        assert_eq!(initial, owner(scope(&tree, 0, 900.)));
+        assert_ne!(initial, tips.owner(hit, next, 1, true));
+        assert_ne!(initial, tips.owner(hit, parent, 2, true));
+        assert_ne!(initial, tips.owner(hit, parent, 1, false));
+        assert_ne!(initial, owner(scope(&tree, 1, 900.)));
+        assert_ne!(initial, owner(scope(&tree, 0, 700.)));
+
+        heights.note_scroll();
+        let scrolled = owner(scope(&tree, 0, 900.));
+        assert_ne!(initial, scrolled);
+        assert_eq!(scrolled, owner(scope(&tree, 0, 900.)));
+        heights.note_layout_reset();
+        let reset = owner(scope(&tree, 0, 900.));
+        assert_ne!(scrolled, reset);
+        tree.set_text(parent, "Mounts");
+        assert_ne!(reset, owner(scope(&tree, 0, 900.)));
+    }
+
+    #[test]
+    fn inline_query_labels_use_notes_only_when_the_body_is_blank() {
+        assert_eq!(&*query_hit_label("**Task**", "Hidden"), "Task");
+        assert_eq!(&*query_hit_label("  \n", "\n**备注**\nsecond"), "备注");
+        assert!(time_sensitive("date:Tomorrow"));
+        assert!(time_sensitive("before:YESTERDAY"));
+        assert!(time_sensitive("changed:1d"));
+        assert!(!time_sensitive("is:todo is:open"));
+    }
+
+    #[gpui::test]
+    fn inline_query_folded_chip_and_literal_editor_use_different_height_keys(cx: &mut gpui::TestAppContext) {
+        use crate::config::AppConfig;
+        use crate::services::config_store::ConfigStore;
+        use crate::services::session::DocumentSession;
+        use flowie_core::Tree;
+        use flowie_doc::Workspace;
+        use gpui::AppContext as _;
+
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let id = session.update(cx, |s, cx| {
+            let id = s.ws.tree.create_at(ROOT, 0, "{{query is:todo is:open #important #project #this-week}}");
+            s.commit_structure(None, None, None, false, false, cx);
+            id
+        });
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+        cx.simulate_resize(gpui::size(gpui::px(320.), gpui::px(600.)));
+        cx.run_until_parked();
+        page.update(cx, |p, cx| p.toggle_fold(id, cx));
+        cx.run_until_parked();
+        let chip = page.read_with(cx, |p, cx| {
+            assert!(!p.inline_query_metrics(id, cx).unwrap().expanded);
+            p.row_key(id, 0, cx).unwrap().0
+        });
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(id), 0, window, cx));
+        page.read_with(cx, |p, cx| {
+            assert!(p.inline_query_metrics(id, cx).is_none());
+            assert_ne!(p.row_key(id, 0, cx).unwrap().0, chip);
+        });
+    }
+
+    #[test]
+    fn thread_uses_the_visible_parent_and_stops_at_the_focused_occurrence() {
+        use flowie_core::{DisplayRow, Row};
+        let row = |depth| DisplayRow { row: Row { id: ROOT, depth, role: SearchRole::None }, leaving: false };
+        let mut rows = [0, 1, 2, 3, 1, 2, 1, 0].map(row);
+        assert_eq!(ReadingThread::at(&rows, 0), None);
+        assert_eq!(ReadingThread::at(&rows, 5), Some(ReadingThread { start: 4, end: 5, level: 1 }));
+        assert_eq!(ReadingThread::at(&rows, 6), Some(ReadingThread { start: 0, end: 6, level: 0 }));
+        rows[4].leaving = true;
+        assert_eq!(ReadingThread::at(&rows, 5), Some(ReadingThread { start: 1, end: 5, level: 1 }));
+        assert_eq!(ReadingThread::at(&rows, 4), None);
+        assert_eq!(ReadingThread::at(&rows, rows.len()), None);
+    }
+
+    #[test]
+    fn title_and_first_row_share_a_text_edge_without_starving_a_split_pane() {
+        use crate::page::title_inset;
+        for size in CONTENT_SIZES {
+            let c = ContentMetrics::from_base(f32::from(size));
+            for column in [320., 390., 960.] {
+                assert_eq!(title_inset(column, &c), OutlineGrid::new(column, &c).left(0) + outline_marker_width(&c) + OUTLINE_MARKER_GAP);
+            }
+        }
+        assert_eq!(title_inset(160., &ContentMetrics::from_base(24.)), PAD_X);
+    }
+
+    #[test]
+    fn section_breaks_keep_the_original_heading_highlight_and_body_rhythm() {
+        use flowie_ui::config::LineSpacing;
+        for size in CONTENT_SIZES {
+            let c = ContentMetrics::from_base(f32::from(size));
+            let headings = [(BlockKind::H1, c.h1), (BlockKind::H2, c.h2), (BlockKind::H3, c.h3)];
+            let gaps = headings.map(|(kind, _)| section_gap(kind, &c));
+            assert!(gaps[0] > gaps[1] && gaps[1] > gaps[2] && gaps[2] > 0.);
+            for spacing in LineSpacing::ALL {
+                for (kind, metric) in headings.into_iter().chain([(BlockKind::Bullet, c.body), (BlockKind::Todo, c.body)]) {
+                    let (_, _, top) = row_metrics_with(kind, spacing, &c);
+                    assert_eq!(top - section_gap(kind, &c), metric.top_pad + spacing.extra_row_pad());
+                }
+            }
+            assert_eq!(section_gap(BlockKind::Bullet, &c), 0.);
+            assert_eq!(section_gap(BlockKind::Todo, &c), 0.);
+        }
+    }
+
+    #[test]
+    fn disclosure_interrupts_only_the_nearest_spine_inside_the_first_line() {
+        let mut theme = Theme::light();
+        for size in CONTENT_SIZES {
+            theme.content = ContentMetrics::from_base(f32::from(size));
+            let (_, _, glyph) = fold_chevron_geometry(PAD_X, &theme.content);
+            for metric in [theme.content.body, theme.content.h1, theme.content.code] {
+                let (start, end) = disclosure_gap(metric.top_pad, metric.line_height, glyph);
+                assert!(start >= metric.top_pad && end <= metric.top_pad + metric.line_height);
+                assert_eq!(start + end, 2. * metric.top_pad + metric.line_height);
+                let gap = Some((start, end));
+                let grid = OutlineGrid::new(320., &theme.content);
+                assert_eq!(indent_guides(0, grid, theme, gap, None, None).count(), 0);
+                assert_eq!(indent_guides(3, grid, theme, None, None, None).count(), 3);
+                assert_eq!(indent_guides(3, grid, theme, gap, None, None).count(), 4);
+                assert_eq!(indent_guides(3, grid, theme, gap, Some(end), None).count(), 5);
+            }
+        }
+    }
+
+    #[test]
+    fn mirror_annotation_leaves_the_marker_unread_pip_and_text_clear() {
+        use flowie_ui::config::LineSpacing;
+        for size in CONTENT_SIZES {
+            let content = ContentMetrics::from_base(f32::from(size));
+            let width = outline_marker_width(&content);
+            for spacing in LineSpacing::ALL {
+                let h = spacing.scale_line_h(content.body.line_height);
+                assert!(!shows_side_mirror(BlockKind::Bullet, true));
+                for kind in [BlockKind::Todo, BlockKind::Numbered, BlockKind::Paragraph] {
+                    assert!(!shows_side_mirror(kind, false));
+                    assert!(shows_side_mirror(kind, true));
+                    let (left, top, side) = mirror_annotation_geometry(width, h);
+                    assert_eq!((left - width, width + OUTLINE_MARKER_GAP - left - side), (1., 1.));
+                    let unread_bottom = h * 0.5 - 9. + 7.;
+                    assert!(top >= unread_bottom + 2. && top + side <= h);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn domain_kind_maps_to_expected_outline_dot_and_content_styles() {
+        assert_eq!(dot_style_for_kind(BlockKind::H1, false, false, false, false).size, 9.);
+        assert_eq!(dot_style_for_kind(BlockKind::H2, false, false, false, false).size, 8.);
+        assert_eq!(dot_style_for_kind(BlockKind::H3, false, false, false, false).size, 7.);
+        assert!(dot_style_for_kind(BlockKind::H1, false, false, false, false).primary_ink);
+        assert!(!dot_style_for_kind(BlockKind::Bullet, false, false, false, false).primary_ink);
+        assert!(dot_style_for_kind(BlockKind::Quote, false, false, false, false).hover_only);
+        assert!(!dot_style_for_kind(BlockKind::Quote, true, false, false, false).hover_only);
+        assert!(!dot_style_for_kind(BlockKind::Quote, false, true, false, false).hover_only);
+        assert!(!dot_style_for_kind(BlockKind::Bullet, false, false, false, false).hover_only);
+
+        let quote = row_content_style(BlockKind::Quote, 15., 22.);
+        assert!(quote.quote_bar && !quote.bold && !quote.heading && !quote.code_surface);
+        let code = row_content_style(BlockKind::Code, 13., 20.);
+        assert!(code.code_surface && !code.bold && !code.heading && !code.quote_bar);
+        let h1 = row_content_style(BlockKind::H1, 24., 32.);
+        assert!(h1.bold && h1.heading && !h1.quote_bar && !h1.code_surface);
+    }
+
+    #[test]
+    fn fold_target_stays_in_the_gutter_at_every_outline_size() {
+        for size in CONTENT_SIZES {
+            let content = ContentMetrics::from_base(f32::from(size));
+            let grid = OutlineGrid::new(320., &content);
+            for depth in [0, 1, 8] {
+                let marker_left = grid.left(depth);
+                let (left, width, glyph) = fold_chevron_geometry(marker_left, &content);
+                assert!(left >= 0., "clipped at {size}px, depth {depth}");
+                assert_eq!(marker_left - (left + width), 2., "gap at {size}px, depth {depth}");
+                assert!(glyph <= width, "glyph overflows at {size}px");
+            }
+        }
     }
 }

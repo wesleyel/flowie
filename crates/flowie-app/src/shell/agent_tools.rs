@@ -9,19 +9,20 @@ use std::rc::Rc;
 use gpui::{App, Context, Entity};
 use serde_json::{json, Value};
 
-use crate::agent::{self as agent, Listener};
+use crate::agent::{self as agent, Listener, Prepared, Reply};
+use crate::config::AgentMode;
 use crate::outline::node_page::Target;
 use crate::page::PageRoute;
 use crate::shell::app_shell::AppShell;
-use flowie_ui::config::AgentMode;
 use flowie_ui::ui::anim::{self, Channel};
 
-/// Answer agent requests on `listener` for `shell`; `show` opens or focuses the window,
-/// and `toggle_capture` opens or dismisses Quick Capture (`flowie --capture`).
+/// Answer agent requests on `listener` for `shell`; `show` opens or focuses the window
+/// (and, when a `.flowie` package path is passed, opens its import dialog once the window is
+/// attached), and `toggle_capture` opens or dismisses Quick Capture (`flowie --capture`).
 pub fn start_agent(
     listener: Listener,
     shell: Entity<AppShell>,
-    show: Rc<dyn Fn(&mut App)>,
+    show: Rc<dyn Fn(Option<std::path::PathBuf>, &mut App)>,
     toggle_capture: Rc<dyn Fn(&mut App)>,
     cx: &mut App,
 ) {
@@ -29,50 +30,92 @@ pub fn start_agent(
         let shell = shell.clone();
         Rc::new(move |req: &agent::Request, cx: &mut App| image_read(req, &shell, cx)) as agent::Prepare
     };
-    agent::start(
+    let shell_for_handler = shell.clone();
+    let job_tx = agent::start(
         listener,
         Rc::new(move |req, cx| {
             if req.method == agent::APP_CAPTURE {
                 toggle_capture(cx);
-                Ok("ok".to_string())
+                Ok(Reply::Plain("ok".to_string()))
             } else if req.method == agent::APP_ACTIVATE || req.method == agent::APP_OPEN {
-                show(cx);
                 // Only opens the import dialog: nothing changes until the user says so.
-                if let Some(path) =
-                    req.params.get("path").and_then(Value::as_str).map(std::path::Path::new).filter(|p| crate::share::is_package(p))
-                {
-                    shell.update(cx, |s, cx| s.open_package_file(path, cx));
-                }
-                Ok("ok".to_string())
+                let path =
+                    req.params.get("path").and_then(Value::as_str).map(std::path::PathBuf::from).filter(|p| crate::share::is_package(p));
+                show(path, cx);
+                Ok(Reply::Plain("ok".to_string()))
             } else {
-                if let Some(res) = crate::debug_hooks::hooks().and_then(|h| (h.live_rpc)(&shell, &req.method, &req.params, cx)) {
-                    return res;
+                if let Some(res) = crate::debug_hooks::hooks().and_then(|h| (h.live_rpc)(&shell_for_handler, &req.method, &req.params, cx))
+                {
+                    return res.map(Reply::Plain);
                 }
-                shell.update(cx, |s, cx| s.handle_agent(&req.method, &req.params, req.file.clone(), cx))
+                shell_for_handler
+                    .update(cx, |s, cx| s.handle_agent_reply(&req.method, &req.params, req.file.clone(), req.prepared_reply.clone(), cx))
             }
         }),
         prepare,
         cx,
     );
+
+    // Drive the built-in MCP HTTP server from ConfigStore changes and shut it down on quit.
+    let (config_store, db_path, initial_mode, initial_http) = {
+        let s = shell.read(cx);
+        let cfg = s.config.read(cx).config().clone();
+        let db = s.session.read(cx).db_path.clone().unwrap_or_else(|| std::path::PathBuf::from("flowie.sqlite"));
+        (s.config.clone(), db, cfg.agent, cfg.agent_http)
+    };
+    let http_ctrl = agent::http_server::McpHttpController::new(db_path, agent::http_server::dispatch_via_agent_queue(job_tx));
+    http_ctrl.apply(initial_mode, &initial_http);
+    agent::http_server::register_live_controller(http_ctrl.clone());
+
+    let http_for_sub = http_ctrl.clone();
+    cx.subscribe(&config_store, move |store, ev: &crate::services::config_store::ConfigEvent, cx| {
+        if matches!(ev, crate::services::config_store::ConfigEvent::Changed { agent: true, .. }) {
+            let cfg = store.read(cx).config().clone();
+            http_for_sub.apply(cfg.agent, &cfg.agent_http);
+        }
+    })
+    .detach();
+
+    cx.on_app_quit(move |_| {
+        http_ctrl.shutdown();
+        async {}
+    })
+    .detach();
 }
 
-/// `attach_image {path}` reads the file before the call runs, off the UI thread, and only
-/// inside the folder the user chose for agents. Other modes leave the refusal to the handler.
-pub fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &App) -> Option<agent::FileRead> {
-    if req.method != "attach_image" {
-        return None;
+/// Prepare blocking agent work off the UI thread:
+/// - `attach_image {path}` reads an external file inside the user's chosen image folder.
+/// - `read_image {id|ids}` reads, downscales and base64-encodes stored outline images.
+///
+/// Refusals for disabled/read-only modes stay on the main handler path.
+pub fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &mut App) -> Option<agent::FileRead> {
+    let cfg = shell.read(cx).config.read(cx).config().clone();
+    match req.method.as_str() {
+        "attach_image" => {
+            if cfg.agent != AgentMode::ReadWrite {
+                return None;
+            }
+            let path = s(&req.params, "path")?.to_string();
+            let folder = cfg.agent_image_folder;
+            Some(Box::new(move || {
+                let folder = folder.ok_or(NO_IMAGE_FOLDER)?;
+                let root = std::path::PathBuf::from(&folder.path);
+                crate::services::folder_access::read_file_in(&root, &folder.bookmark_bytes(), &path, flowie_core::images::MAX_BYTES)
+                    .map(Prepared::File)
+            }))
+        }
+        "read_image" => {
+            if cfg.agent == AgentMode::Off {
+                return None;
+            }
+            let resolved = shell.update(cx, |s, cx| s.resolve_read_image_targets(&req.params, cx));
+            Some(Box::new(move || {
+                let (targets, opts) = resolved?;
+                agent::image_codec::build_read_image_blocks(&targets, opts).map(Reply::Content).map(Prepared::Reply)
+            }))
+        }
+        _ => None,
     }
-    let path = s(&req.params, "path")?.to_string();
-    let cfg = shell.read(cx).config.read(cx).config();
-    if cfg.agent != AgentMode::ReadWrite {
-        return None;
-    }
-    let folder = cfg.agent_image_folder.clone();
-    Some(Box::new(move || {
-        let folder = folder.ok_or(NO_IMAGE_FOLDER)?;
-        let root = std::path::PathBuf::from(&folder.path);
-        flowie_ui::platform::desktop::folder_access::read_file_in(&root, &folder.bookmark_bytes(), &path, flowie_core::images::MAX_BYTES)
-    }))
 }
 
 const NO_IMAGE_FOLDER: &str = "No image folder is set. The user can choose one in Flowie → Settings → Agent → Image folder; attach_image reads files only from there.";
@@ -80,15 +123,27 @@ const NO_IMAGE_FOLDER: &str = "No image folder is set. The user can choose one i
 const WRITES: [&str; 9] = ["create", "patch", "update", "move", "delete", "journal", "complete", "attach_image", "batch"];
 
 impl AppShell {
-    /// `file` is what [`image_read`] read for the request, if anything.
+    /// Text-only convenience wrapper around [`Self::handle_agent_reply`].
     pub fn handle_agent(&mut self, method: &str, p: &Value, file: Option<Vec<u8>>, cx: &mut Context<Self>) -> Result<String, String> {
+        self.handle_agent_reply(method, p, file, None, cx).and_then(Reply::into_text)
+    }
+
+    /// `file` and `prepared_reply` are populated off the UI thread by [`image_read`] when needed.
+    pub fn handle_agent_reply(
+        &mut self,
+        method: &str,
+        p: &Value,
+        file: Option<Vec<u8>>,
+        prepared_reply: Option<Reply>,
+        cx: &mut Context<Self>,
+    ) -> Result<Reply, String> {
         if let Some(handle_shot) = crate::debug_hooks::hooks().map(|h| h.handle_shot) {
             if method == "shot.idle" {
-                return handle_shot(self, "idle", p, cx);
+                return handle_shot(self, "idle", p, cx).map(Reply::Plain);
             }
             flowie_ui::ui::probe::called();
             if let Some(m) = method.strip_prefix("shot.") {
-                let result = handle_shot(self, m, p, cx);
+                let result = handle_shot(self, m, p, cx).map(Reply::Plain);
                 cx.notify();
                 return result;
             }
@@ -101,20 +156,24 @@ impl AppShell {
             _ => {}
         }
         let result = match method {
-            "current" => Ok(self.agent_current(cx)),
-            "search" => self.agent_search(p, cx),
-            "read" => self.agent_read(p, cx),
-            "starred" => Ok(self.agent_starred(cx)),
-            "open" => self.agent_open(p, cx),
-            "create" => self.agent_create(p, cx),
-            "patch" => self.agent_patch(p, cx),
-            "update" => self.agent_update(p, cx),
-            "complete" => self.agent_complete(p, cx),
-            "move" => self.agent_move(p, cx),
-            "delete" => self.agent_delete(p, cx),
-            "journal" => self.agent_journal(p, cx),
-            "attach_image" => self.agent_attach_image(p, file, cx),
-            "batch" => self.agent_batch(p, cx),
+            "current" => Ok(Reply::Plain(self.agent_current(cx))),
+            "search" => self.agent_search(p, cx).map(Reply::Plain),
+            "read" => self.agent_read(p, cx).map(Reply::Plain),
+            "read_image" => match prepared_reply {
+                Some(reply) => Ok(reply),
+                None => self.agent_read_image(p, cx),
+            },
+            "starred" => Ok(Reply::Plain(self.agent_starred(cx))),
+            "open" => self.agent_open(p, cx).map(Reply::Plain),
+            "create" => self.agent_create(p, cx).map(Reply::Plain),
+            "patch" => self.agent_patch(p, cx).map(Reply::Plain),
+            "update" => self.agent_update(p, cx).map(Reply::Plain),
+            "complete" => self.agent_complete(p, cx).map(Reply::Plain),
+            "move" => self.agent_move(p, cx).map(Reply::Plain),
+            "delete" => self.agent_delete(p, cx).map(Reply::Plain),
+            "journal" => self.agent_journal(p, cx).map(Reply::Plain),
+            "attach_image" => self.agent_attach_image(p, file, cx).map(Reply::Plain),
+            "batch" => self.agent_batch(p, cx).map(Reply::Plain),
             _ => Err(format!("unknown method {method}")),
         };
         cx.notify();
@@ -353,7 +412,13 @@ impl AppShell {
         if node.mirror != ROOT {
             tags.push(format!("mirror of id:{}", self.sid(node.mirror, cx)));
         }
-        if !matches!(
+        if kind == BlockKind::Image {
+            if let Some(info) = sess.ws.blobs.get(&src.image).filter(|b| b.width > 0 && b.height > 0) {
+                tags.push(format!("image {}×{}", info.width, info.height));
+            } else {
+                tags.push("image".to_string());
+            }
+        } else if !matches!(
             kind,
             BlockKind::Bullet | BlockKind::H1 | BlockKind::H2 | BlockKind::H3 | BlockKind::Todo | BlockKind::Quote | BlockKind::Code
         ) {
@@ -373,6 +438,8 @@ impl AppShell {
             }
             if kind == BlockKind::Paragraph {
                 block.push("kind:paragraph".into());
+            } else if kind == BlockKind::Image && !src.image.is_empty() {
+                block.push(format!("image:{}", src.image));
             }
             return format!("{body}  [{}]", block.join(", "));
         }
@@ -451,6 +518,52 @@ impl AppShell {
             out.push_str("(empty)\n");
         }
         Ok(out)
+    }
+
+    pub(super) fn resolve_read_image_targets(
+        &mut self,
+        p: &Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(Vec<agent::image_codec::ImageTarget>, agent::image_codec::ReadImageOptions), String> {
+        let raw_ids = Self::id_list(p)?;
+        if raw_ids.len() > agent::image_codec::MAX_IMAGES_PER_CALL {
+            return Err(format!(
+                "too many images requested ({}); read at most {} per call",
+                raw_ids.len(),
+                agent::image_codec::MAX_IMAGES_PER_CALL
+            ));
+        }
+        let opts = agent::image_codec::ReadImageOptions {
+            max_edge: agent::image_codec::clamp_max_edge(n(p, "max_edge")),
+            include_source: p.get("include_source").and_then(Value::as_bool).unwrap_or(false),
+        };
+        let mut targets = Vec::with_capacity(raw_ids.len());
+        for raw in raw_ids {
+            let id = self.agent_existing_node(&json!({ "id": raw }), "id", cx)?;
+            if id == ROOT {
+                return Err("Home is not an image bullet.".into());
+            }
+            let short_id = self.sid(id, cx);
+            let (caption, path) = {
+                let sess = self.session.read(cx);
+                let src = sess.ws.tree.source(id);
+                let kind = sess.ws.tree.kind(src);
+                let node = sess.ws.tree.node(src);
+                if kind != BlockKind::Image || node.image.is_empty() {
+                    return Err(format!("Bullet id:{short_id} is not an image bullet (it is {}).", kind.name()));
+                }
+                let caption = self.shorten_links(&node.text, cx);
+                let path = sess.ws.image_dir.as_ref().and_then(|d| d.path(&node.image));
+                (caption, path)
+            };
+            targets.push(agent::image_codec::ImageTarget { short_id, caption, path });
+        }
+        Ok((targets, opts))
+    }
+
+    pub(super) fn agent_read_image(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<Reply, String> {
+        let (targets, opts) = self.resolve_read_image_targets(p, cx)?;
+        agent::image_codec::build_read_image_blocks(&targets, opts).map(Reply::Content)
     }
 
     pub(super) fn agent_search(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
@@ -541,6 +654,11 @@ impl AppShell {
             }
         }
         out.push_str(&self.image_folder_line(cx));
+        if let Some(custom) = crate::config::normalized_agent_instructions(&self.config.read(cx).config().agent_instructions) {
+            out.push_str("\nUser instructions:\n");
+            out.push_str(&custom);
+            out.push('\n');
+        }
         out
     }
 
@@ -716,10 +834,11 @@ impl AppShell {
                     let sess = self.session.read(cx);
                     done.completed.iter().copied().filter(|id| sess.ws.tree.contains(*id)).collect()
                 };
+                let reduced = flowie_ui::platform::prefers_reduced_motion(cx);
                 self.page_host.update(cx, |ph, cx| {
                     ph.node_page.update(cx, |np, _| {
                         for id in live_completed {
-                            np.anims.start(id, Channel::Complete, anim::FLAG);
+                            np.anims.start_respecting(id, Channel::Complete, anim::FLAG, reduced);
                         }
                     });
                 });
@@ -844,8 +963,7 @@ impl AppShell {
                     if self.session.read(cx).has_image(&path) {
                         continue;
                     }
-                    let Ok(bytes) =
-                        flowie_ui::platform::desktop::folder_access::read_file_in(&root, &bookmark, &path, flowie_core::images::MAX_BYTES)
+                    let Ok(bytes) = crate::services::folder_access::read_file_in(&root, &bookmark, &path, flowie_core::images::MAX_BYTES)
                     else {
                         continue;
                     };

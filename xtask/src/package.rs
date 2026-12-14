@@ -81,6 +81,7 @@ fn package_macos(root: &Path, arch: &str, binary: &Path, outdir_in: &Path, smoke
     };
     let bin_abs = resolve_executable(binary, "package-macos")?;
     verify_lipo_arch(&bin_abs, expected_lipo)?;
+    crate::private_apis::verify_binary(&bin_abs)?;
 
     fs::create_dir_all(outdir_in).with_context(|| format!("creating {}", outdir_in.display()))?;
     let outdir = outdir_in.canonicalize()?;

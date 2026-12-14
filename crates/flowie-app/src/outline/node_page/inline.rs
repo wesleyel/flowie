@@ -6,20 +6,22 @@ use std::rc::Rc;
 
 use flowie_core::{search::today, template::TemplateVars, NodeId, TemplateEntry, ROOT};
 use flowie_doc::find::QuickFind;
-use gpui::{div, point, prelude::*, px, AnyElement, App, Context, Task, Window};
+use gpui::{point, AnyElement, App, Context, Pixels, ScrollStrategy, Task, UniformListScrollHandle, Window};
 
 use crate::actions::actions::{ActionId, SLASH_ACTIONS};
 use crate::actions::{color_target, icons, keymap};
-use crate::page::{PageEvent, PageRoute};
-use flowie_ui::command_schema::{BindingTarget, OverlayRequest, PaletteRequest};
-use flowie_ui::components::list::detail_color;
-use flowie_ui::components::menu::place;
-use flowie_ui::components::{ListRow, Popover, ScrollArea, ShortcutCaps, VisualIcon, VisualIconSlot};
+use crate::command_schema::BindingTarget;
+use crate::page::{OverlayRequest, PageEvent, PageRoute, PaletteRequest};
+use flowie_ui::components::outline::inline::{
+    inline_completion_popover_with_motion, InlineCompletionItem, InlineCompletionProps, InlineFrame,
+};
+use flowie_ui::components::VisualIcon;
 use flowie_ui::i18n::t;
-use flowie_ui::ui::icons::MD;
+use flowie_ui::platform;
+use flowie_ui::ui::anim::EnterAnim;
 use flowie_ui::ui::theme::ActiveTheme;
 
-use flowie_editor::slash::{slash_match_rank, slash_trigger, trigger_len};
+use flowie_editor::slash::{format_tag_completions, slash_match_rank, slash_trigger, trigger_len};
 
 use super::{NodePage, Target};
 
@@ -37,10 +39,18 @@ pub enum InlineExec {
 
 #[derive(Clone, Debug)]
 pub struct InlineEntry {
+    pub prefix: String,
     pub label: String,
     pub detail: String,
+    pub indent: u8,
     pub icon: VisualIcon,
     pub exec: InlineExec,
+}
+
+impl InlineEntry {
+    fn plain(label: String, detail: String, icon: VisualIcon, exec: InlineExec) -> Self {
+        Self { prefix: String::new(), label, detail, indent: 0, icon, exec }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,11 +71,23 @@ struct InlineKey {
 pub(super) struct InlineCache {
     memo: Option<(InlineKey, Rc<[InlineEntry]>)>,
     pub(super) computes: u64,
+    list: UniformListScrollHandle,
+    viewport: Option<(Pixels, Pixels)>,
+    session_key: Option<(InlineKind, NodeId, usize)>,
+    pub(super) entrance: EnterAnim,
+    #[cfg(test)]
+    largest_slice: usize,
 }
 
 impl InlineCache {
+    fn reveal(&self, index: usize) {
+        self.list.scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+
     pub(super) fn clear(&mut self) {
         self.memo = None;
+        self.session_key = None;
+        self.entrance.finish();
     }
 }
 
@@ -105,26 +127,21 @@ fn build_link_entries(
         .into_iter()
         .filter(|id| Some(*id) != exclude_node && Some(*id) != exclude_src)
         .take(8)
-        .map(|id| InlineEntry {
-            label: s.node_label(id),
-            detail: String::new(),
-            icon: icons::INTERNAL_LINK,
-            exec: InlineExec::LinkNode(id),
-        })
+        .map(|id| InlineEntry::plain(s.node_label(id), String::new(), icons::INTERNAL_LINK, InlineExec::LinkNode(id)))
         .collect();
     let name = q_raw.trim();
     if allow_new_page && !name.is_empty() && !has_exact_label {
-        entries.push(InlineEntry {
-            label: t!("palette.new_page", name = name),
-            detail: t!("palette.on_home").into(),
-            icon: icons::NEW_PAGE,
-            exec: InlineExec::LinkNewPage(name.to_string()),
-        });
+        entries.push(InlineEntry::plain(
+            t!("palette.new_page", name = name),
+            t!("palette.on_home").into(),
+            icons::NEW_PAGE,
+            InlineExec::LinkNewPage(name.to_string()),
+        ));
     }
     entries
 }
 
-fn slash_entry_shortcut(exec: &InlineExec, cfg: &flowie_ui::config::AppConfig) -> Option<String> {
+fn slash_entry_shortcut(exec: &InlineExec, cfg: &crate::config::AppConfig) -> Option<String> {
     match exec {
         InlineExec::Dispatch(bt) => {
             if bt.simple_command_id() == Some("nav.today") {
@@ -146,8 +163,11 @@ impl NodePage {
     pub(super) fn close_inline(&mut self) {
         let was_link = self.inline.take().is_some_and(|i| i.kind == InlineKind::Link);
         self.inline_link_search = None;
+        let mut cache = self.inline_cache.borrow_mut();
+        cache.session_key = None;
+        cache.entrance.finish();
         if was_link {
-            self.inline_cache.borrow_mut().clear();
+            cache.clear();
         }
     }
 
@@ -161,7 +181,7 @@ impl NodePage {
         let text = s.ws.tree.content(i.node).text.as_str();
         let from = i.start + trigger_len(i.kind);
         let caret = e.caret();
-        (caret >= from && caret <= text.len()).then(|| text[from..caret].to_string())
+        text.get(from..caret).map(str::to_owned)
     }
 
     fn cached_inline_entries(&self, cx: &App) -> Rc<[InlineEntry]> {
@@ -172,11 +192,10 @@ impl NodePage {
             let s = self.session.read(cx);
             (s.ws.tree.instance_id(), s.ws.tree.content_rev())
         };
-        let (lookup_tree_id, lookup_content_rev, templates) = {
-            let s = self.lookup_session().read(cx);
-            let tpl = if matches!(i.kind, InlineKind::Slash(_)) { s.active_template_entries() } else { Vec::new() };
-            (s.ws.tree.instance_id(), s.ws.tree.content_rev(), tpl)
-        };
+        let lookup = self.lookup_session().read(cx);
+        let (lookup_tree_id, lookup_content_rev) = (lookup.ws.tree.instance_id(), lookup.ws.tree.content_rev());
+        // Compare the borrowed metadata on redraws. Tree revisions already invalidate liveness.
+        let templates: &[TemplateEntry] = if matches!(i.kind, InlineKind::Slash(_)) { &lookup.templates } else { &[] };
         if let Some((key, entries)) = &self.inline_cache.borrow().memo {
             if key.tree_id == tree_id
                 && key.content_rev == content_rev
@@ -216,9 +235,21 @@ impl NodePage {
                         }
                         _ => InlineExec::Dispatch(bt),
                     };
-                    InlineEntry { label: act.slash_label().into(), detail: String::new(), icon: act.icon(), exec }
+                    InlineEntry::plain(act.slash_label().into(), String::new(), act.icon(), exec)
                 };
-                let s = self.lookup_session().read(cx);
+                let s = lookup;
+                let active = templates.iter().filter(|t| t.id != ROOT && s.ws.tree.contains(t.id));
+                // Ordinary template entries are already in hand. Only a mirror needs a lookup
+                // for its source's custom name rather than its own.
+                let title = |entry: &TemplateEntry, fallback: Option<&str>| {
+                    if s.ws.tree.source(entry.id) != entry.id {
+                        s.template_display_name(entry.id)
+                    } else if entry.name.is_empty() {
+                        fallback.map_or_else(|| s.node_label(entry.id), str::to_owned)
+                    } else {
+                        entry.name.clone()
+                    }
+                };
                 let make_tpl_detail = |entry: &TemplateEntry| -> String {
                     if entry.abbr.is_empty() {
                         tpl_badge.to_string()
@@ -229,14 +260,14 @@ impl NodePage {
                 if q.is_empty() {
                     let mut entries: Vec<InlineEntry> =
                         SLASH_ACTIONS.iter().filter(|&&act| !compact_capture || allowed_in_compact_capture(act)).map(make_slash).collect();
-                    for entry in &templates {
-                        let label = s.template_display_name(entry.id);
-                        entries.push(InlineEntry {
+                    for entry in active {
+                        let label = title(entry, None);
+                        entries.push(InlineEntry::plain(
                             label,
-                            detail: make_tpl_detail(entry),
-                            icon: icons::TEMPLATE,
-                            exec: InlineExec::InsertTemplate(entry.id),
-                        });
+                            make_tpl_detail(entry),
+                            icons::TEMPLATE,
+                            InlineExec::InsertTemplate(entry.id),
+                        ));
                     }
                     entries
                 } else {
@@ -252,9 +283,9 @@ impl NodePage {
                             ranked.push(((rank, 1), make_slash(&act)));
                         }
                     }
-                    for entry in &templates {
+                    for entry in active {
                         let fallback = s.node_label(entry.id);
-                        let label = s.template_display_name(entry.id);
+                        let label = title(entry, Some(&fallback));
                         let label_lower = label.to_lowercase();
                         let abbr_lower = entry.abbr.to_lowercase();
                         let full_aliases = format!("{} {tpl_aliases}", fallback.to_lowercase());
@@ -262,12 +293,7 @@ impl NodePage {
                             let sub = u8::from(!(!abbr_lower.is_empty() && abbr_lower == q));
                             ranked.push((
                                 (rank, sub),
-                                InlineEntry {
-                                    label,
-                                    detail: make_tpl_detail(entry),
-                                    icon: icons::TEMPLATE,
-                                    exec: InlineExec::InsertTemplate(entry.id),
-                                },
+                                InlineEntry::plain(label, make_tpl_detail(entry), icons::TEMPLATE, InlineExec::InsertTemplate(entry.id)),
                             ));
                         }
                     }
@@ -277,26 +303,34 @@ impl NodePage {
             }
             InlineKind::Tag(sigil) => {
                 let hits = if self.reference_session.is_some() {
-                    let mut merged: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-                    for (tag, n) in self.lookup_session().read(cx).ws.complete_tags(sigil, &q_raw, usize::MAX) {
-                        *merged.entry(tag).or_insert(0) += n;
-                    }
+                    let mut merged: Vec<(String, usize)> = self.lookup_session().read(cx).ws.complete_tags(sigil, &q_raw, usize::MAX);
                     for (tag, n) in self.session.read(cx).ws.complete_tags(sigil, &q_raw, usize::MAX) {
-                        *merged.entry(tag).or_insert(0) += n;
+                        if let Some((_, existing)) = merged.iter_mut().find(|(t, _)| *t == tag) {
+                            *existing += n;
+                        } else {
+                            merged.push((tag, n));
+                        }
                     }
-                    let mut merged: Vec<(String, usize)> = merged.into_iter().collect();
-                    merged.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                    merged.truncate(8);
+                    let mut merged: Vec<(String, usize)> = if sigil == '#' {
+                        flowie_doc::find::order_tags_hierarchically(merged)
+                    } else {
+                        merged.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                        merged
+                    };
+                    merged.truncate(10);
                     merged
                 } else {
-                    self.session.read(cx).ws.complete_tags(sigil, &q_raw, 8)
+                    self.session.read(cx).ws.complete_tags(sigil, &q_raw, 10)
                 };
-                hits.into_iter()
-                    .map(|(tag, n)| InlineEntry {
-                        label: tag.clone(),
-                        detail: format!("{n}"),
+                format_tag_completions(sigil, &hits)
+                    .into_iter()
+                    .map(|row| InlineEntry {
+                        prefix: row.prefix,
+                        label: row.leaf,
+                        detail: format!("{}", row.count),
+                        indent: row.indent,
                         icon: if sigil == '@' { icons::MENTION } else { icons::TAG },
-                        exec: InlineExec::InsertText(format!("{tag} ")),
+                        exec: InlineExec::InsertText(format!("{} ", row.tag)),
                     })
                     .collect()
             }
@@ -333,7 +367,7 @@ impl NodePage {
             lookup_tree_id,
             lookup_content_rev,
             compact_capture,
-            templates,
+            templates: templates.to_vec(),
             kind: i.kind,
             node: i.node,
             start: i.start,
@@ -526,6 +560,7 @@ impl NodePage {
             if cur.selected >= entries.len() {
                 cur.selected = 0;
             }
+            self.inline_cache.borrow().reveal(cur.selected);
         }
         self.inline_link_search = None;
         cx.notify();
@@ -627,7 +662,7 @@ impl NodePage {
             self.inline_cache.borrow_mut().clear();
         }
         self.inline = Some(Inline { kind, node, start, selected: 0 });
-        self.popup_scroll.scroll_to_item(0);
+        self.inline_cache.borrow().reveal(0);
         self.ensure_inline_link_search(cx);
         self.inline_entries_len = self.cached_inline_entries(cx).len();
         if self.inline_entries_len == 0 && kind != InlineKind::Link {
@@ -666,7 +701,7 @@ impl NodePage {
                     if let Some(i) = self.inline.as_mut() {
                         i.selected = 0;
                     }
-                    self.popup_scroll.scroll_to_item(0);
+                    self.inline_cache.borrow().reveal(0);
                     self.ensure_inline_link_search(cx);
                     self.inline_entries_len = self.cached_inline_entries(cx).len();
                     return;
@@ -688,7 +723,7 @@ impl NodePage {
                 if let Some(i) = self.inline.as_mut() {
                     i.selected = 0;
                 }
-                self.popup_scroll.scroll_to_item(0);
+                self.inline_cache.borrow().reveal(0);
                 self.ensure_inline_link_search(cx);
                 self.inline_entries_len = self.cached_inline_entries(cx).len();
                 if self.inline_entries_len == 0 && !matches!(self.inline.as_ref().map(|i| i.kind), Some(InlineKind::Link)) {
@@ -752,7 +787,7 @@ impl NodePage {
         let len = self.inline_entries_len;
         if len > 0 {
             i.selected = (i.selected as isize + delta).rem_euclid(len as isize) as usize;
-            self.popup_scroll.scroll_to_item(i.selected);
+            self.inline_cache.borrow().reveal(i.selected);
         }
         cx.notify();
         true
@@ -763,10 +798,26 @@ impl NodePage {
         let len = self.inline_entries_len;
         if len > 0 {
             i.selected = (i.selected as isize + dir * 8).clamp(0, (len - 1) as isize) as usize;
-            self.popup_scroll.scroll_to_item(i.selected);
+            self.inline_cache.borrow().reveal(i.selected);
         }
         cx.notify();
         true
+    }
+
+    /// A pointer addresses an item in the immutable batch it actually saw. While a new
+    /// `[[` scan runs we keep the old rows painted, but never reinterpret their offsets
+    /// against a fresh batch (in particular, an existing link could become New Page).
+    fn pick_inline_row(&mut self, shown: &Rc<[InlineEntry]>, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(i) = self.inline.as_ref() else { return false };
+        if ix >= shown.len() || self.edit_target() != Some(Target::Text(i.node)) || self.inline_query(cx).is_none() {
+            return false;
+        }
+        self.ensure_inline_link_search(cx);
+        if self.inline_link_search.is_some() || !Rc::ptr_eq(shown, &self.cached_inline_entries(cx)) {
+            cx.notify();
+            return false;
+        }
+        self.inline_confirm(Some(ix), window, cx)
     }
 
     pub fn inline_confirm(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1020,62 +1071,206 @@ impl NodePage {
         cx.emit(PageEvent::Toast(t!("toast.page_created", name = page_name)));
     }
 
-    pub fn render_inline(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_inline(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let i = self.inline.clone()?;
-        self.edit.as_ref()?.layout.as_ref()?;
-        let text_len = self.edit_text(cx).len();
-        let _ = self.ensure_edit_map(cx);
-        let layout = self.edit.as_ref()?.layout.clone()?;
-        let (pos, lh) = layout.position_for_raw(i.start.min(text_len), &self.edit_map(cx))?;
+        let edit = self.edit.as_ref()?;
+        let layout = edit.layout.clone()?;
+        let caret = edit.caret();
+        let map = self.ensure_edit_map(cx);
+        let (trigger, line) = layout.position_for_raw(i.start.min(caret), map)?;
+        // Keep the left edge steady as the query grows, but avoid covering a wrapped caret.
+        let (cursor, line) = layout.position_for_raw(caret, map).unwrap_or((trigger, line));
+        let anchor = point(trigger.x, cursor.y);
         self.ensure_inline_link_search(cx);
         let entries = self.cached_inline_entries(cx);
         if entries.is_empty() {
             return None;
         }
-        let theme = cx.theme();
-        let is_slash = matches!(i.kind, InlineKind::Slash(_));
-        let cfg = self.config.read(cx).config();
-        let at = point(pos.x - px(8.), pos.y + lh + px(2.));
-        let items = entries.iter().enumerate().map(|(ix, en)| {
-            let on = ix == i.selected;
-            let shortcut = is_slash.then(|| slash_entry_shortcut(&en.exec, cfg)).flatten();
-            ListRow::new(("inline", ix), on)
-                .h(px(30.))
-                .child(VisualIconSlot::new(en.icon).size(MD).selected(on))
-                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(en.label.clone()))
-                .when(!en.detail.is_empty(), |d| {
-                    d.child(div().flex_none().text_size(theme.font_size.xs).text_color(detail_color(theme, on)).child(en.detail.clone()))
+        let slash = matches!(i.kind, InlineKind::Slash(_));
+        let frame = InlineFrame::measure(window.viewport_size(), anchor, line, cx.theme().ui_scale, entries.len(), slash);
+        let selected = i.selected.min(entries.len() - 1);
+        let (handle, motion) = {
+            let mut cache = self.inline_cache.borrow_mut();
+            let key = (i.kind, i.node, i.start);
+            if cache.session_key != Some(key) {
+                cache.session_key = Some(key);
+                cache.entrance = EnterAnim::start(cx);
+            }
+            let motion = cache.entrance.sample(window, cx);
+            // Only an explicit cursor move or a changed viewport should follow the cursor.
+            // An ordinary redraw must leave wheel / touch scrolling alone.
+            if cache.viewport.replace((frame.height, frame.row)) != Some((frame.height, frame.row)) {
+                cache.reveal(selected);
+            }
+            (cache.list.clone(), motion)
+        };
+        let page_for_range = cx.entity();
+        let page_for_pick = cx.entity();
+        let entries_for_range = Rc::clone(&entries);
+        let entries_for_pick = Rc::clone(&entries);
+        Some(inline_completion_popover_with_motion(
+            InlineCompletionProps { frame, count: entries.len(), selected, list_handle: handle, bar_handle: self.popup_scroll.clone() },
+            motion,
+            move |visible, app| {
+                page_for_range.update(app, |page, cx| {
+                    #[cfg(test)]
+                    {
+                        let mut cache = page.inline_cache.borrow_mut();
+                        cache.largest_slice = cache.largest_slice.max(visible.len());
+                    }
+                    visible
+                        .map(|ix| {
+                            let entry = &entries_for_range[ix];
+                            let shortcut = slash.then(|| slash_entry_shortcut(&entry.exec, page.config.read(cx).config())).flatten();
+                            let detail = shortcut.as_deref().map(platform::key_text);
+                            let detail = detail.as_deref().unwrap_or(&entry.detail);
+                            InlineCompletionItem {
+                                icon: entry.icon,
+                                prefix: entry.prefix.clone().into(),
+                                label: entry.label.clone().into(),
+                                detail: detail.to_owned().into(),
+                                indent: entry.indent,
+                            }
+                        })
+                        .collect()
                 })
-                .when_some(shortcut, |d, keys| d.child(ShortcutCaps::new(keys, on)))
-                .on_left_mouse_down(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.inline_confirm(Some(ix), window, cx);
-                }))
-        });
-        Some(place(
-            at,
-            Popover::new("inline-popup").w(px(if is_slash { 276. } else { 250. })).p(px(6.)).child(ScrollArea::new(
-                "inline-bar",
-                &self.popup_scroll,
-                div().id("inline-list").max_h(px(300.)).overflow_y_scroll().track_scroll(&self.popup_scroll).children(items),
-            )),
+            },
+            move |ix, window, app| {
+                let shown = Rc::clone(&entries_for_pick);
+                page_for_pick.update(app, |this, cx| {
+                    this.pick_inline_row(&shown, ix, window, cx);
+                });
+            },
         ))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::services::config_store::ConfigStore;
+    use crate::services::session::DocumentSession;
+    use flowie_core::Tree;
+    use flowie_doc::Workspace;
+    use gpui::{px, size, AppContext, TestAppContext};
+
+    #[gpui::test]
+    fn stale_link_row_cannot_create_a_page_or_steal_the_next_enter(cx: &mut TestAppContext) {
+        let mut tree = crate::outline::search_work::large_test_tree();
+        let draft = tree.create_at(ROOT, 0, "");
+        let roots = tree.children(ROOT).len();
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        cx.run_until_parked();
+        page.update_in(cx, |page, window, cx| {
+            page.start_edit(Target::Text(draft), 0, window, cx);
+            page.replace_edit_text(0..0, "[", false, cx);
+            page.replace_edit_text(1..1, "[", false, cx);
+            page.replace_edit_text(2..2, "item 4096", false, cx);
+        });
+        cx.run_until_parked();
+        let old = page.read_with(cx, |page, cx| page.cached_inline_entries(cx));
+        assert!(matches!(old[0].exec, InlineExec::LinkNode(NodeId(4096))));
+        page.update_in(cx, |page, window, cx| {
+            let end = page.edit_text(cx).len();
+            page.replace_edit_text(end..end, " fresh", false, cx);
+            assert!(Rc::ptr_eq(&old, &page.cached_inline_entries(cx)));
+            assert!(!page.pick_inline_row(&old, 0, window, cx));
+            assert!(page.inline_link_search.is_some(), "a stale click must not force a synchronous scan");
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |page, window, cx| {
+            let create = page.cached_inline_entries(cx);
+            assert!(matches!(create[0].exec, InlineExec::LinkNewPage(_)));
+            assert!(!page.pick_inline_row(&old, 0, window, cx));
+            assert_eq!(page.edit_text(cx), "[[item 4096 fresh");
+            page.replace_edit_text(2.."[[item 4096 fresh".len(), "item 4095", false, cx);
+            assert!(!page.pick_inline_row(&create, 0, window, cx));
+            assert!(page.inline_confirm(None, window, cx), "Enter resolves only the newest query");
+        });
+        cx.run_until_parked();
+        session.read_with(cx, |s, _| {
+            assert_eq!(s.ws.tree.children(ROOT).len(), roots);
+            assert_eq!(s.ws.tree.node(draft).text, format!("[item 4095](flowie:{})", NodeId(4095)));
+        });
+    }
+
+    #[gpui::test]
+    fn inline_templates_window_follow_filter_and_pick_the_same_row(cx: &mut TestAppContext) {
+        let mut tree = Tree::new();
+        let draft = tree.create_at(ROOT, 0, "");
+        let mut templates = Vec::new();
+        let long = "W".repeat(40);
+        for ix in 1..=96 {
+            let id = tree.create_at(ROOT, ix, &format!("Source {ix}"));
+            let abbr = if ix == 96 { long.clone() } else { format!("q{ix}") };
+            templates.push(TemplateEntry::with_meta(id, &format!("Heading {ix}"), &abbr));
+        }
+        let session = cx.new(|_| {
+            let mut s = DocumentSession::new(Workspace::new(tree), None, &[], None);
+            s.templates = templates;
+            s
+        });
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        cx.simulate_resize(size(px(320.), px(600.)));
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(draft), 0, window, cx));
+        cx.run_until_parked();
+        page.update(cx, |p, cx| p.replace_edit_text(0..0, "/", false, cx));
+        cx.run_until_parked();
+        page.update(cx, |p, cx| assert!(p.inline_move(-1, cx)));
+        cx.run_until_parked();
+        let tail = SLASH_ACTIONS.len() + 95;
+        let visible = |p: &NodePage, index: usize| {
+            let cache = p.inline_cache.borrow();
+            let size = cache.list.0.borrow().last_item_size.expect("inline list was measured");
+            let height = px(f32::from(size.contents.height) / p.inline_entries_len as f32);
+            let top = p.popup_scroll.offset().y + height * index as f32;
+            assert_eq!(p.inline.as_ref().unwrap().selected, index);
+            assert!(height > px(0.) && top >= px(0.) && top + height <= p.popup_scroll.bounds().size.height);
+            assert!((1..=11).contains(&cache.largest_slice));
+        };
+        page.read_with(cx, |p, _| visible(p, tail));
+        page.update(cx, |p, cx| assert!(p.inline_page(-1, cx)));
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| visible(p, tail - 8));
+        page.update(cx, |p, cx| {
+            p.popup_scroll.set_offset(point(px(0.), px(-40.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.update(cx, |p, cx| {
+            assert_eq!(p.popup_scroll.offset().y, px(-40.), "a redraw must not snap back to the keyboard cursor");
+            assert_eq!(p.inline_cache.borrow().computes, 1);
+            p.replace_edit_text(1..1, &long, false, cx);
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            visible(p, 0);
+            assert_eq!(p.popup_scroll.offset().y, px(0.));
+            let current = p.cached_inline_entries(cx);
+            assert_eq!(current.len(), 1);
+            assert_eq!(current[0].label, "Heading 96");
+            assert!(current[0].detail.starts_with(&format!("/{long}")));
+            assert!(p.pick_inline_row(&current, 0, window, cx));
+        });
+        session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(draft).text, "Source 96"));
+    }
+
     #[test]
     fn slash_menu_resolves_bound_and_user_overridden_shortcuts() {
         use super::{slash_entry_shortcut, InlineExec};
         use crate::actions::{kind_target, wrap_target};
+        use crate::config::AppConfig;
         use flowie_core::BlockKind;
-        use flowie_ui::config::AppConfig;
 
         let mut cfg = AppConfig::default();
         assert!(slash_entry_shortcut(&InlineExec::Dispatch(wrap_target("**", "**")), &cfg).is_some());
         assert!(slash_entry_shortcut(&InlineExec::Dispatch(wrap_target("$", "$")), &cfg).is_some());
-        assert!(slash_entry_shortcut(&InlineExec::Dispatch(flowie_ui::command_schema::BindingTarget::simple("nav.today")), &cfg).is_none());
+        assert!(slash_entry_shortcut(&InlineExec::Dispatch(BindingTarget::simple("nav.today")), &cfg).is_none());
         assert!(slash_entry_shortcut(&InlineExec::Dispatch(kind_target(BlockKind::H1)), &cfg).is_none());
 
         cfg.set_shortcut_override("kind-h1", vec!["alt-1".into()]);

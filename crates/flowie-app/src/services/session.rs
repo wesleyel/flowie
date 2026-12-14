@@ -13,17 +13,12 @@ use flowie_doc::{ManualTx, Outcome, Workspace};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{Context, EntityId, EventEmitter, ImageSource};
 
+use crate::config::{Author, SyncConfig};
 use crate::services::file_service::FileService;
 use crate::services::sync::{imp as sync_imp, DriverStatus, SyncRuntime, SyncSession, SyncStatus, IDLE_PUMP, ZONE};
-use flowie_ui::config::SyncConfig;
 use flowie_ui::i18n::t;
 
-#[cfg(not(target_family = "wasm"))]
-#[path = "session_images/native.rs"]
-mod host_images;
-#[cfg(target_family = "wasm")]
-#[path = "session_images/web.rs"]
-mod host_images;
+use crate::services::session_images as host_images;
 
 const MISMATCHED_TX: &str = "transaction finished on a different document than it began on";
 
@@ -89,7 +84,7 @@ impl DocumentSession {
             }
         }
         if device_id.is_empty() {
-            device_id = flowie_ui::config::Author::new_id();
+            device_id = Author::new_id();
             ws.set_meta("device", &device_id);
         }
         let saved_searches = Self::saved_searches_in(&ws);
@@ -575,16 +570,6 @@ impl DocumentSession {
 
     pub fn read_image_bytes(&self, name: &str) -> Option<Vec<u8>> {
         host_images::read(&self.ws, name)
-    }
-
-    pub fn row_image_source(&self, id: NodeId) -> Option<(ImageSource, Option<&BlobInfo>)> {
-        let n = self.ws.tree.node(self.ws.tree.source(id));
-        if n.image.is_empty() || self.ws.tree.kind(id) != flowie_core::BlockKind::Image {
-            return None;
-        }
-        let info = self.ws.blobs.get(&n.image);
-        let src = self.image_source(&n.image)?;
-        Some((src, info))
     }
 
     pub fn image_source(&self, name: &str) -> Option<ImageSource> {

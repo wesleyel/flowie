@@ -6,8 +6,8 @@ use flowie_core::{BlockKind, NodeId, ROOT};
 use gpui::{App, Context, Pixels, Window};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::config::ParagraphEnter;
 use crate::page::PageEvent;
-use flowie_ui::config::ParagraphEnter;
 use flowie_ui::text::editor::EditLayout;
 use flowie_ui::text::rich::EditMap;
 
@@ -67,6 +67,13 @@ impl NodePage {
         };
         let s = self.session.read(cx);
         let (rev, code, raw) = self.edit_state(s, e.target);
+        if self
+            .capsule_panel
+            .as_ref()
+            .is_some_and(|p| p.capsule.target == e.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
+        {
+            return std::borrow::Cow::Owned(EditMap::folded(raw, code));
+        }
         if let Some((cached_rev, cached_sel, cached_code, map)) = &e.cached_map {
             if *cached_rev == rev && *cached_sel == e.sel && *cached_code == code {
                 return std::borrow::Cow::Borrowed(map);
@@ -837,15 +844,11 @@ impl NodePage {
             return;
         }
         if self.search_field.read(cx).is_focused(window) {
-            self.set_query(String::new(), cx);
-            window.focus(&self.focus, cx);
-            if !self.reading_mode {
-                if let Some(first) = self.model.rows.first().map(|r| r.id) {
-                    self.set_edit_only(Some(Edit::new(Target::Text(first), 0)), cx);
-                }
+            // Match TextField's handling of Escape during IME composition.
+            if !self.search_field.read(cx).is_composing() {
+                window.focus(&self.focus, cx);
+                self.dismiss_search(cx);
             }
-            cx.emit(PageEvent::StateInvalidated);
-            cx.notify();
             return;
         }
         match self.edit_target() {

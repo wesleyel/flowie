@@ -1,16 +1,16 @@
 //! Standalone right-click text format menu driven by `ActionId` + `ConfigStore`.
 
-use flowie_core::markup::COLORS;
-use gpui::{div, prelude::*, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Pixels, Point, Render, ScrollHandle, Window};
+use gpui::{prelude::*, Bounds, Context, Entity, EventEmitter, FocusHandle, Pixels, Point, Render, ScrollHandle, Window};
 
-use crate::actions::{color_target, icons, keymap, ActionId};
-use flowie_ui::command_schema::BindingTarget;
-use flowie_ui::components::menu::{max_menu_height, place, ColorSwatch, MenuCard, MenuCell, MenuHeading, MenuItem, MenuSeparator};
-use flowie_ui::components::VisualIconSlot;
-use flowie_ui::config::ConfigStore;
-use flowie_ui::i18n::t;
-use flowie_ui::ui::icons::SM;
-use flowie_ui::ui::theme::ActiveTheme;
+use crate::actions::{color_target, icons, keymap, ActionId, COLORS};
+use crate::command_schema::BindingTarget;
+use crate::page::FormatMenuAllowsFormatting;
+use crate::services::config_store::ConfigStore;
+use flowie_ui::components::menu::reading::{
+    MenuCursor, ReadingCell, ReadingItem, ReadingMenu, ReadingMenuDock, ReadingMenuIntent, StripCellTone,
+};
+use flowie_ui::i18n::{self, t};
+use flowie_ui::ui::anim::EnterAnim;
 
 #[derive(Clone, Debug)]
 pub enum FormatMenuEvent {
@@ -23,15 +23,16 @@ const CLIPBOARD: &[ActionId] = &[ActionId::Cut, ActionId::Copy, ActionId::CopyPl
 const STYLES: &[ActionId] =
     &[ActionId::Bold, ActionId::Italic, ActionId::Strikethrough, ActionId::Highlight, ActionId::InlineCode, ActionId::Math, ActionId::Link];
 
-use flowie_ui::command_schema::FormatMenuAllowsFormatting;
-
 pub struct FormatMenu {
     config: Entity<ConfigStore>,
     pub at: Point<Pixels>,
+    pub row_bounds: Option<Bounds<Pixels>>,
     pub has_selection: bool,
     pub allow_formatting: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
+    cursor: MenuCursor,
+    pub(crate) entrance: EnterAnim,
 }
 
 impl EventEmitter<FormatMenuEvent> for FormatMenu {}
@@ -42,11 +43,21 @@ impl FormatMenu {
         cx.set_global(FormatMenuAllowsFormatting(true));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { config, at, has_selection, allow_formatting, scroll: ScrollHandle::new(), focus }
+        Self {
+            config,
+            at,
+            row_bounds: None,
+            has_selection,
+            allow_formatting,
+            scroll: ScrollHandle::new(),
+            focus,
+            cursor: MenuCursor::default(),
+            entrance: EnterAnim::start(cx),
+        }
     }
 
-    pub fn with_allow_formatting(mut self, allow: bool) -> Self {
-        self.allow_formatting = allow;
+    pub fn with_row_bounds(mut self, row_bounds: Option<Bounds<Pixels>>) -> Self {
+        self.row_bounds = row_bounds;
         self
     }
 
@@ -57,69 +68,108 @@ impl FormatMenu {
     pub fn focus_handle(&self) -> gpui::FocusHandle {
         self.focus.clone()
     }
+
+    fn on_intent(&mut self, intent: &ReadingMenuIntent<BindingTarget>, _: &mut Window, cx: &mut Context<Self>) {
+        match intent {
+            ReadingMenuIntent::CursorChanged(cursor) => {
+                self.cursor = *cursor;
+                cx.notify();
+            }
+            ReadingMenuIntent::Pick(target) => cx.emit(FormatMenuEvent::Run(target.clone())),
+            ReadingMenuIntent::Close => cx.emit(FormatMenuEvent::Close),
+        }
+    }
 }
 
 impl Render for FormatMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let cfg = self.config.read(cx).config();
 
-        let clipboard =
-            CLIPBOARD.iter().copied().enumerate().filter(|(_, act)| self.has_selection || *act == ActionId::Paste).map(|(i, act)| {
-                let bt = act.target();
-                MenuItem::new(("format-clip", i), act.icon(), act.label())
-                    .shortcut(keymap::primary_key_for_action(act, cfg))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(bt.clone()))))
-            });
-
-        let mut c = MenuCard::new("format-menu")
-            .track_focus(&self.focus)
-            .scrollable("menu-bar", &self.scroll, max_menu_height(window))
-            .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(FormatMenuEvent::Close)))
-            .on_key_down(cx.listener(|_, ev: &gpui::KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
-                    cx.stop_propagation();
-                    cx.emit(FormatMenuEvent::Close);
-                }
-            }))
-            .children(clipboard);
-
+        let dock = match self.row_bounds {
+            Some(row) => ReadingMenuDock::Row { anchor_x: self.at.x, row },
+            None => ReadingMenuDock::Selection(self.at),
+        };
+        let mut menu = ReadingMenu::new("format-menu", dock, self.cursor);
         if self.has_selection && self.allow_formatting {
-            let styles = STYLES.iter().copied().enumerate().map(|(i, act)| {
-                let bt = act.target();
-                MenuItem::new(("format-item", i), act.icon(), act.label())
-                    .shortcut(keymap::primary_key_for_action(act, cfg))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(FormatMenuEvent::Run(bt.clone()))))
+            let styles = STYLES
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, act)| ReadingCell {
+                    id: ("format-item", i).into(),
+                    icon: act.icon(),
+                    tone: StripCellTone::Text,
+                    selected: false,
+                    round: false,
+                    label: act.label().into(),
+                    shortcut: keymap::primary_key_for_action(act, cfg),
+                    token: act.target(),
+                })
+                .collect();
+            menu.strip("format-item", t!("menu.format.title"), styles);
+
+            let mut colors: Vec<_> = COLORS
+                .iter()
+                .enumerate()
+                .map(|(i, &(name, label))| {
+                    let target = color_target(name);
+                    ReadingCell {
+                        id: ("format-color", i).into(),
+                        icon: icons::color(name),
+                        tone: StripCellTone::Muted,
+                        selected: false,
+                        round: true,
+                        label: i18n::text(label).into(),
+                        shortcut: keymap::primary_key_for_target(&target, cfg),
+                        token: target,
+                    }
+                })
+                .collect();
+            let clear = color_target("none");
+            colors.push(ReadingCell {
+                id: "format-color-none".into(),
+                icon: icons::color("none"),
+                tone: StripCellTone::Muted,
+                selected: false,
+                round: true,
+                label: t!("menu.format.color_none").into(),
+                shortcut: keymap::primary_key_for_target(&clear, cfg),
+                token: clear,
             });
-            let swatches = COLORS.iter().enumerate().map(|(i, &name)| {
-                ColorSwatch::new(("format-color", i), theme.colors.palette()[i]).on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(FormatMenuEvent::Run(color_target(name)));
-                }))
-            });
-            let clear_color = MenuCell::new("format-color-none", false)
-                .rounded_full()
-                .child(VisualIconSlot::new(icons::color("none")).size(SM).color(theme.colors.muted))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(FormatMenuEvent::Run(color_target("none")));
-                }));
-            c = c
-                .child(MenuSeparator::new())
-                .children(styles)
-                .child(MenuSeparator::new())
-                .child(MenuHeading::new(t!("format_menu.color")))
-                .child(div().flex().justify_between().px_1().py_1().children(swatches).child(clear_color));
+            menu.strip("format-color", t!("menu.format.color_menu"), colors);
+            menu.separator();
         }
 
-        place(self.at, c)
+        for (i, act) in CLIPBOARD.iter().copied().enumerate() {
+            if self.has_selection || act == ActionId::Paste {
+                menu.item(ReadingItem::new(
+                    ("format-clip", i),
+                    act.icon(),
+                    act.label(),
+                    keymap::primary_key_for_action(act, cfg),
+                    act.target(),
+                ));
+            }
+        }
+
+        let motion = self.entrance.sample(window, cx);
+        menu.with_motion(motion).paint(&self.focus, &self.scroll, window, cx, cx.listener(Self::on_intent))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{point, px, TestAppContext};
+    use gpui::{div, point, px, size, TestAppContext};
 
     use super::*;
-    use flowie_ui::config::AppConfig;
+    use crate::config::AppConfig;
+    use flowie_ui::ui::theme::{set_active_theme, Theme};
+
+    #[test]
+    fn every_named_swatch_matches_its_markup_color() {
+        let names: Vec<_> = COLORS.iter().map(|&(name, _)| name).collect();
+        assert_eq!(names, flowie_core::markup::COLORS);
+    }
 
     struct Root;
 
@@ -143,5 +193,29 @@ mod tests {
                 assert!(default_menu.read(cx).allow_formatting);
             })
             .unwrap();
+    }
+
+    struct FormatHost(Entity<FormatMenu>);
+
+    impl Render for FormatHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().relative().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn format_menu_docks_outside_selected_row_bounds_without_covering_it(cx: &mut TestAppContext) {
+        cx.update(|app| set_active_theme(Theme::light(), app));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let row_bounds = Bounds::new(point(px(100.), px(520.)), size(px(400.), px(28.)));
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            let menu = cx.new(|cx| FormatMenu::new(config, point(px(160.), px(534.)), true, window, cx).with_row_bounds(Some(row_bounds)));
+            FormatHost(menu)
+        });
+        vcx.simulate_resize(size(px(800.), px(600.)));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let card = host.read_with(vcx, |h, cx| h.0.read(cx).scroll.bounds());
+        assert!(card.bottom() <= row_bounds.top(), "format menu near bottom must flip above row ({card:?} vs {row_bounds:?})");
     }
 }

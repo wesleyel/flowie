@@ -4,12 +4,118 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use image::ImageEncoder;
 use interprocess::local_socket::prelude::*;
 use serde_json::{json, Value};
 
-const PROTOCOL: &str = "2025-06-18";
+use crate::config::{normalized_agent_instructions, AgentMode, AppConfig};
+
+use super::image_codec::{DEFAULT_MAX_EDGE, MAX_IMAGES_PER_CALL, MAX_MAX_EDGE, MIN_MAX_EDGE};
+use super::Reply;
+
+/// Latest MCP specification version implemented by Flowie.
+pub const LATEST_PROTOCOL: &str = "2025-11-25";
+/// Supported MCP protocol versions, ordered newest first.
+pub const SUPPORTED_PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../../assets/icon.png");
+
+/// Negotiate the MCP protocol version per the lifecycle specification:
+/// echo the client's requested version only when supported; otherwise return [`LATEST_PROTOCOL`].
+pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
+    requested.and_then(|v| SUPPORTED_PROTOCOLS.iter().copied().find(|&s| s == v)).unwrap_or(LATEST_PROTOCOL)
+}
+
+/// Built-in multi-size PNG icons for MCP `serverInfo.icons` (2025-11-25 / SEP-973).
+pub fn server_icons() -> &'static [Value] {
+    static ICONS: LazyLock<Vec<Value>> = LazyLock::new(|| build_server_icons(APP_ICON_PNG));
+    &ICONS
+}
+
+fn build_server_icons(png_bytes: &[u8]) -> Vec<Value> {
+    let mut icons = Vec::with_capacity(3);
+    if let Ok(img) = image::load_from_memory(png_bytes) {
+        for size in [48u32, 96, 128] {
+            let resized = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).to_rgba8();
+            let mut encoded = Vec::new();
+            if image::codecs::png::PngEncoder::new(&mut encoded).write_image(&resized, size, size, image::ColorType::Rgba8.into()).is_ok() {
+                icons.push(json!({
+                    "src": format!("data:image/png;base64,{}", super::image_codec::base64_encode(&encoded)),
+                    "mimeType": "image/png",
+                    "sizes": [format!("{size}x{size}")]
+                }));
+            }
+        }
+    }
+    icons
+}
+
+/// Build the MCP `initialize` result payload aligned with protocol `2025-11-25`.
+pub fn initialize_result(params: &Value, db: &Path) -> Value {
+    let version = negotiate_protocol_version(params.get("protocolVersion").and_then(Value::as_str));
+    let cfg = load_config_for_db(db);
+    let instructions = compose_instructions(cfg.agent, &cfg.agent_instructions);
+    json!({
+        "protocolVersion": version,
+        "capabilities": {
+            "tools": {"listChanged": false}
+        },
+        "serverInfo": {
+            "name": "flowie",
+            "title": "Flowie outliner",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "Keyboard-first local outliner with Markdown editing, search, journal, and image attachments.",
+            "websiteUrl": "https://flowie.org",
+            "icons": server_icons()
+        },
+        "instructions": instructions
+    })
+}
+
+/// Public view of the MCP tool catalog (`tools/list`).
+pub fn list_tools() -> Value {
+    tools()
+}
+
+/// Built-in server instructions returned on MCP `initialize`.
+pub const BUILTIN_INSTRUCTIONS: &str = "\
+Flowie is the user's outliner. Start with `current` to see the open page, focused/selected bullet(s), \
+whether an image folder is set, and any user-configured instructions (pass `id: \"current\"` to read or \
+write there). Use `read` (no id = Home; `ids` for several subtrees; `format: \"outline\"` for lossless \
+round-trips), `search`, and `starred` to explore. Every bullet shows a short id like [id:3f9a1c] (any \
+unique 4+ hex prefix works as `id`); link to a bullet with [label](flowie:3f9a1c). \
+Images already inside the outline are marked `image` in `read`—inspect them with `read_image` (`id` or \
+`ids`, works in read-only mode without an image folder). To add external images, use `attach_image` or \
+`[image:…]` (requires an image folder configured in Settings → Agent, reported by `current`). \
+Write with `create` (Outline MD: Markdown lists plus `[…]` tag blocks), `patch` (one atomic document \
+editing many bullets), `update`, `move`, `complete`, `delete` (to Trash), and `journal`, and navigate \
+the window with `open`. Each write call is one undo step for the user, so prefer a single `patch` or \
+`batch` (all or nothing, one undo step) whenever a change touches more than one bullet; `read`, \
+`read_image`, and `move` also accept `ids`. Writing requires Read & Write access in Flowie → Settings → Agent.";
+
+/// Compose the `initialize` instructions from built-in guidance and optional user instructions.
+/// User instructions are omitted when agent access is turned off or when blank.
+pub fn compose_instructions(mode: AgentMode, user_instructions: &str) -> String {
+    if mode == AgentMode::Off {
+        return BUILTIN_INSTRUCTIONS.to_string();
+    }
+    match normalized_agent_instructions(user_instructions) {
+        Some(custom) => format!("{BUILTIN_INSTRUCTIONS}\n\nUser instructions (follow these rules for this outline):\n{custom}"),
+        None => BUILTIN_INSTRUCTIONS.to_string(),
+    }
+}
+
+/// Read `settings.json` beside `db` without waking the GUI app (so `initialize` stays fast and headless-safe).
+fn load_config_for_db(db: &Path) -> AppConfig {
+    let path = match db.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join("settings.json"),
+        _ => db.with_file_name("settings.json"),
+    };
+    std::fs::read_to_string(path).ok().and_then(|s| AppConfig::from_json_str(&s).ok()).unwrap_or_default()
+}
 
 static EXTRA_TOOLS: std::sync::OnceLock<fn() -> Vec<Value>> = std::sync::OnceLock::new();
 
@@ -23,7 +129,7 @@ fn tools() -> Value {
     let mut list = json!([
         {
             "name": "current",
-            "description": "Report where the user currently is in Flowie: the zoomed page, any active search filter, the focused or selected bullet(s), and whether an image folder is set (the only place attach_image and `[image:…]` may read from).",
+            "description": "Report where the user currently is in Flowie: the zoomed page, any active search filter, the focused or selected bullet(s), whether an image folder is set (for attach_image and `[image:…]`), and any user instructions configured in Settings → Agent.",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true}
         },
@@ -35,8 +141,14 @@ fn tools() -> Value {
         },
         {
             "name": "read",
-            "description": "Read an outline as Markdown with [id:…] after every bullet (a short id; any unique prefix of 4+ hex digits works as input). Without `id`, reads Home; pass `ids` to read several subtrees in one call. Deeper levels are summarized; read that id to expand. `format: \"outline\"` emits Outline MD (`[…]` tag blocks with id, mirror, collapsed and star) that can be fed straight back to `create` or `patch`.",
+            "description": "Read an outline as Markdown with [id:…] after every bullet (a short id; any unique prefix of 4+ hex digits works as input). Without `id`, reads Home; pass `ids` to read several subtrees in one call. Deeper levels are summarized; read that id to expand. Image bullets are marked `image` (use `read_image` to inspect their pixels). `format: \"outline\"` emits Outline MD (`[…]` tag blocks with id, mirror, collapsed, star and image) that can be fed straight back to `create` or `patch`.",
             "inputSchema": {"type": "object", "properties": {"id": id, "ids": {"type": "array", "items": id}, "depth": {"type": "integer", "default": 3, "minimum": 1, "maximum": 20}, "format": {"type": "string", "enum": ["read", "outline"], "default": "read"}}},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "read_image",
+            "description": "Read the image(s) attached to one or more image bullets (marked `image` in `read` or `search`). Pass `id` for one bullet or `ids` for up to 5 bullets. Returns MCP image content blocks (raster images downscaled and SVG images rasterized to PNG within `max_edge` px and byte limits; pass `include_source: true` to also return raw SVG XML text). Works in read-only mode and does not require an image folder.",
+            "inputSchema": {"type": "object", "properties": {"id": id, "ids": {"type": "array", "items": id, "maxItems": MAX_IMAGES_PER_CALL}, "max_edge": {"type": "integer", "default": DEFAULT_MAX_EDGE, "minimum": MIN_MAX_EDGE, "maximum": MAX_MAX_EDGE, "description": "Maximum width or height in pixels; larger raster and SVG images are scaled proportionally."}, "include_source": {"type": "boolean", "default": false, "description": "When true, also include the raw UTF-8 XML source as a text block for SVG images (capped at 256 KB)."}}},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -196,8 +308,20 @@ struct Link {
     next: u64,
 }
 
+fn parse_ipc_reply(resp: &Value) -> Result<Reply, String> {
+    match (resp.get("result"), resp.get("error")) {
+        (Some(Value::String(t)), _) => Ok(Reply::Plain(t.clone())),
+        (Some(Value::Object(obj)), _) => match obj.get("content") {
+            Some(Value::Array(blocks)) => Ok(Reply::Content(blocks.clone())),
+            _ => Err("malformed reply from Flowie".into()),
+        },
+        (_, Some(Value::String(e))) => Err(e.clone()),
+        _ => Err("malformed reply from Flowie".into()),
+    }
+}
+
 impl Link {
-    fn call(&mut self, method: &str, params: Value) -> Result<String, String> {
+    fn call(&mut self, method: &str, params: Value) -> Result<Reply, String> {
         for attempt in 0..2 {
             if self.conn.is_none() {
                 let s = connect(&self.db)?;
@@ -218,11 +342,7 @@ impl Link {
                 return Err("lost connection to Flowie".into());
             }
             let resp: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-            return match (resp.get("result"), resp.get("error")) {
-                (Some(Value::String(t)), _) => Ok(t.clone()),
-                (_, Some(Value::String(e))) => Err(e.clone()),
-                _ => Err("malformed reply from Flowie".into()),
-            };
+            return parse_ipc_reply(&resp);
         }
         Err("lost connection to Flowie".into())
     }
@@ -245,15 +365,7 @@ pub fn run(db: &Path) {
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         let result: Result<Value, (i64, String)> = match method {
-            "initialize" => {
-                let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL).to_string();
-                Ok(json!({
-                    "protocolVersion": version,
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "flowie", "title": "Flowie outliner", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": "Flowie is the user's outliner. Use `current` to see the page and bullet the user is currently looking at (and pass `id: \"current\"` to read or write there), `read` (no id = Home) and `search` to find bullets; every bullet is shown with a short id like [id:3f9a1c], which any tool takes as `id`; link to a bullet with [label](flowie:3f9a1c). Write with `create` (Outline MD: Markdown lists plus `[…]` tag blocks), `patch` (one document editing many bullets), `update`, `move`, `complete`, `delete` (to Trash) and `journal`, and navigate the window with `open`. `current` also reports whether an image folder is set, so `attach_image` and `[image:…]` are usable. Each write call is one undo step for the user, so when a change touches more than one bullet, send all of it as one `batch` (all or nothing, one undo step) instead of many single calls; `read` and `move` also take `ids`. Writing needs the user to allow it in Flowie → Settings → Agent."
-                }))
-            }
+            "initialize" => Ok(initialize_result(&params, db)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools()})),
             "tools/call" => {
@@ -262,7 +374,8 @@ pub fn run(db: &Path) {
                 // `app.*` requests are the app's own (a second launch), not tools.
                 let called = if name.starts_with("app.") { Err(format!("unknown tool {name}")) } else { link.call(&name, args) };
                 match called {
-                    Ok(text) => Ok(json!({"content": [{"type": "text", "text": text}], "isError": false})),
+                    Ok(Reply::Plain(text)) => Ok(json!({"content": [{"type": "text", "text": text}], "isError": false})),
+                    Ok(Reply::Content(blocks)) => Ok(json!({"content": blocks, "isError": false})),
                     Err(e) => Ok(json!({"content": [{"type": "text", "text": e}], "isError": true})),
                 }
             }
@@ -301,5 +414,94 @@ mod tests {
         let ops = &tool("batch")["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"];
         assert!(ops.as_array().is_some_and(|o| o.iter().any(|v| v == "patch")), "batch accepts a patch op");
         assert!(tool("create")["description"].as_str().unwrap().contains("[mirror:"));
+    }
+
+    #[test]
+    fn read_image_tool_schema_and_ipc_reply_decoding() {
+        let t = tool("read_image");
+        assert_eq!(t["inputSchema"]["type"], "object");
+        assert_eq!(t["annotations"]["readOnlyHint"], true);
+        let props = &t["inputSchema"]["properties"];
+        assert!(props.get("id").is_some());
+        assert_eq!(props["ids"]["maxItems"], MAX_IMAGES_PER_CALL);
+        assert_eq!(props["max_edge"]["default"], DEFAULT_MAX_EDGE);
+        assert_eq!(props["max_edge"]["minimum"], MIN_MAX_EDGE);
+        assert_eq!(props["max_edge"]["maximum"], MAX_MAX_EDGE);
+        assert_eq!(props["include_source"]["type"], "boolean");
+        assert_eq!(props["include_source"]["default"], false);
+
+        assert_eq!(parse_ipc_reply(&json!({"id": 1, "result": "hello"})), Ok(Reply::Plain("hello".into())));
+        let blocks = vec![json!({"type": "text", "text": "meta"}), json!({"type": "image", "data": "AA==", "mimeType": "image/png"})];
+        assert_eq!(parse_ipc_reply(&json!({"id": 2, "result": {"content": blocks.clone()}})), Ok(Reply::Content(blocks)));
+        assert_eq!(parse_ipc_reply(&json!({"id": 3, "error": "nope"})), Err("nope".into()));
+    }
+
+    #[test]
+    fn instructions_composition_respects_mode_blank_and_limit() {
+        assert_eq!(compose_instructions(AgentMode::ReadOnly, ""), BUILTIN_INSTRUCTIONS);
+        assert_eq!(compose_instructions(AgentMode::ReadWrite, "  \n\t "), BUILTIN_INSTRUCTIONS);
+        assert_eq!(compose_instructions(AgentMode::Off, "Secret rule"), BUILTIN_INSTRUCTIONS);
+
+        let ro = compose_instructions(AgentMode::ReadOnly, "  Always check Inbox first.\n");
+        assert!(ro.starts_with(BUILTIN_INSTRUCTIONS));
+        assert!(ro.contains("User instructions"));
+        assert!(ro.ends_with("Always check Inbox first."));
+        assert!(ro.contains("read_image"));
+
+        let huge = "x".repeat(crate::config::MAX_AGENT_INSTRUCTIONS_CHARS + 500);
+        let capped = compose_instructions(AgentMode::ReadWrite, &huge);
+        assert!(capped.len() < BUILTIN_INSTRUCTIONS.len() + crate::config::MAX_AGENT_INSTRUCTIONS_CHARS + 128);
+
+        let dir = std::env::temp_dir().join(format!("flowie-mcp-cfg-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db = dir.join("flowie.sqlite");
+        assert!(load_config_for_db(&db).agent_instructions.is_empty());
+        std::fs::write(dir.join("settings.json"), r#"{"agent":"read-write","agent_instructions":"Keep titles short."}"#).unwrap();
+        let loaded = load_config_for_db(&db);
+        assert_eq!(loaded.agent, AgentMode::ReadWrite);
+        assert_eq!(loaded.agent_instructions, "Keep titles short.");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protocol_version_negotiation_handles_supported_older_missing_and_unknown() {
+        assert_eq!(negotiate_protocol_version(Some("2025-11-25")), "2025-11-25");
+        assert_eq!(negotiate_protocol_version(Some("2025-06-18")), "2025-06-18");
+        assert_eq!(negotiate_protocol_version(Some("2025-03-26")), "2025-03-26");
+        assert_eq!(negotiate_protocol_version(Some("2024-11-05")), "2024-11-05");
+        assert_eq!(negotiate_protocol_version(None), LATEST_PROTOCOL);
+        assert_eq!(negotiate_protocol_version(Some("2099-01-01")), LATEST_PROTOCOL);
+        assert_eq!(negotiate_protocol_version(Some("bogus")), LATEST_PROTOCOL);
+    }
+
+    #[test]
+    fn server_icons_are_valid_multi_size_data_uri_pngs_and_tools_omit_icons() {
+        let icons = server_icons();
+        assert_eq!(icons.len(), 3, "expected 48x48, 96x96, and 128x128 icons");
+        let mut sizes = Vec::new();
+        for icon in icons {
+            let src = icon["src"].as_str().expect("icon src is string");
+            assert!(src.starts_with("data:image/png;base64,"), "icon src must be PNG data URI");
+            assert_eq!(icon["mimeType"], "image/png");
+            let sz = icon["sizes"].as_array().expect("sizes array");
+            assert_eq!(sz.len(), 1);
+            sizes.push(sz[0].as_str().unwrap().to_string());
+        }
+        assert_eq!(sizes, vec!["48x48", "96x96", "128x128"]);
+
+        let dir = std::env::temp_dir().join(format!("flowie-mcp-init-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let init = initialize_result(&json!({"protocolVersion": "2099-01-01"}), &dir.join("flowie.sqlite"));
+        assert_eq!(init["protocolVersion"], "2025-11-25");
+        assert_eq!(init["capabilities"]["tools"]["listChanged"], false);
+        assert_eq!(init["serverInfo"]["name"], "flowie");
+        assert_eq!(init["serverInfo"]["websiteUrl"], "https://flowie.org");
+        assert_eq!(init["serverInfo"]["icons"].as_array().unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Per-tool icons are intentionally omitted.
+        for t in tools().as_array().unwrap() {
+            assert!(t.get("icons").is_none(), "tool {} should not include icons", t["name"]);
+        }
     }
 }

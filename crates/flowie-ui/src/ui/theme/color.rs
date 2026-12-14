@@ -105,6 +105,8 @@ color_tokens! {
     Primitive accent = |c, dark| if dark { hex(0x0a84ff) } else { hex(0x007aff) };
     /// Text and icons drawn on an accent (or danger) fill.
     Primitive on_accent = |c, dark| white(1.);
+    /// Warm accent: dates, stars.
+    Primitive warm = |c, dark| if dark { hex(0xebb280) } else { hex(0x94491e) };
     /// The seven markup colors (`{red}…{/}`), also used for status.
     Primitive red = |c, dark| if dark { hex(0xff453a) } else { hex(0xff3b30) };
     Primitive orange = |c, dark| if dark { hex(0xff9f0a) } else { hex(0xdc6f00) };
@@ -119,6 +121,8 @@ color_tokens! {
     Surface elevated = |c, dark| c.bg;
     /// Inset fields (search), key caps and cards.
     Surface input_bg = |c, dark| over(c.bg, c.text.opacity(if dark { 0.04 } else { 0.035 }));
+    /// Sidebar surface, slightly recessed relative to `bg`.
+    Surface sidebar_bg = |c, _dark| c.input_bg;
     /// Code spans, code blocks and status chips.
     Surface code_bg = |c, dark| over(c.bg, c.text.opacity(0.06));
     /// Track of segmented controls.
@@ -150,6 +154,8 @@ color_tokens! {
     State selection = |c, dark| c.accent.opacity(if dark { 0.45 } else { 0.3 });
     /// Selected rows and list items.
     State row_selected = |c, dark| c.accent.opacity(if dark { 0.25 } else { 0.12 });
+    /// Full-width gentle wash behind the bullet currently being edited.
+    State editing_bg = |c, dark| c.text.opacity(if dark { 0.05 } else { 0.04 });
     /// Keyboard focus ring around fields.
     State focus = |c, dark| c.accent.opacity(0.35);
 
@@ -161,10 +167,13 @@ color_tokens! {
     Outline guide = |c, dark| c.text.opacity(if dark { 0.095 } else { 0.08 });
     Outline tag = |c, dark| c.muted;
     Outline tag_bg = |c, dark| c.text.opacity(if dark { 0.095 } else { 0.07 });
+    Outline link_bg = |c, dark| c.link.opacity(if dark { 0.15 } else { 0.11 });
+    Outline mention = |c, _dark| c.link;
+    Outline mention_bg = |c, dark| c.mention.opacity(if dark { 0.15 } else { 0.11 });
     Outline quote_bar = |c, dark| c.text.opacity(if dark { 0.24 } else { 0.18 });
-    Outline date = |c, dark| if dark { hex(0x5eead4) } else { hex(0x0f766e) };
-    Outline date_bg = |c, dark| over(c.bg, c.date.opacity(if dark { 0.16 } else { 0.1 }));
-    Outline date_overdue_bg = |c, dark| over(c.bg, c.danger.opacity(if dark { 0.16 } else { 0.10 }));
+    Outline date = |c, _dark| c.warm;
+    Outline date_bg = |c, dark| over(c.bg, c.date.opacity(if dark { 0.14 } else { 0.10 }));
+    Outline date_overdue_bg = |c, dark| over(c.bg, c.danger.opacity(if dark { 0.14 } else { 0.10 }));
     Outline star = |c, dark| if dark { c.yellow } else { hex(0xf4b400) };
     /// Highlighted text (`==mark==`).
     Outline mark = |c, dark| if dark { hsla(50. / 360., 0.9, 0.5, 0.35) } else { hsla(50. / 360., 1.0, 0.6, 0.45) };
@@ -195,6 +204,15 @@ impl Colors {
         }
         if derived("link") {
             self.link = accent;
+        }
+        if derived("link_bg") {
+            self.link_bg = self.link.opacity(if dark { 0.15 } else { 0.11 });
+        }
+        if derived("mention") {
+            self.mention = self.link;
+        }
+        if derived("mention_bg") {
+            self.mention_bg = self.mention.opacity(if dark { 0.15 } else { 0.11 });
         }
         if derived("caret") {
             self.caret = accent;

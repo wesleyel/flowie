@@ -20,6 +20,11 @@
     "no_match": "No bullets match “{query}”",
     "link_count": "Linked from · {count}",
     "template_badge": "Template",
+    "searching": "Searching…",
+    "search_count": {
+      "one": "{count} match",
+      "other": "{count} matches"
+    },
     "query_empty": "Type a search query…",
     "query_no_matches": "No matching bullets",
     "query_prev": "‹ Prev",
@@ -140,11 +145,14 @@
     },
     "placeholder": "Type to search bullets…",
     "placeholder_commands": "Type a command…",
+    "bullets": "Bullets",
     "no_commands": "No matching commands",
     "group": {
       "custom": "Custom"
     },
     "saved_search": "Saved search",
+    "save_search": "Save search",
+    "unsave_search": "Remove saved search",
     "search_for": "Search for “{query}”",
     "filter_outline": "Filter the outline",
     "top_level": "Top level",
@@ -217,13 +225,18 @@
     },
     "nav": {
       "options": "Options",
-      "integrations": "Integrations"
+      "integrations": "Integrations",
+      "app": "App"
     },
     "search": {
       "placeholder": "Search settings…",
       "no_match": "No matching settings"
     },
     "editor": {
+      "group": {
+        "writing": "Writing",
+        "layout": "Layout"
+      },
       "paragraph_enter": {
         "label": "Enter in paragraph",
         "newline": "New line",
@@ -261,6 +274,16 @@
       }
     },
     "general": {
+      "group": {
+        "behavior": "Language & Behavior",
+        "author": "Author",
+        "storage": "Data & Files"
+      },
+      "language": {
+        "label": "Language",
+        "hint": "Follow {os}, or always use one language.",
+        "system": "System"
+      },
       "author_name": {
         "label": "Author name",
         "hint": "Share packages you export carry this name. Empty uses your name from {os}."
@@ -287,7 +310,17 @@
         "quit": "Quit",
         "tray_unavailable": "System tray is unavailable, so closing the window will quit Flowie.",
         "tray_unavailable_linux": "No system tray host detected, so closing the window will quit Flowie. On GNOME, install an AppIndicator extension to enable the tray."
-      }
+      },
+      "data": "Data",
+      "data_hint": "The outline database and its images.",
+      "reveal": "Show in {manager}",
+      "in_memory": "In memory (not saved)",
+      "settings_file": "Settings file",
+      "settings_file_hint": "settings.json, which also holds your custom themes.",
+      "settings_file_open": "Open",
+      "file_manager_macos": "Finder",
+      "file_manager_windows": "Explorer",
+      "file_manager_other": "File Manager"
     },
     "shortcuts": {
       "search": "Search shortcuts",
@@ -367,10 +400,14 @@
         }
       },
       "group": {
-        "text": "Text"
+        "theme": "Theme",
+        "text": "Typography"
       }
     },
     "agent": {
+      "group": {
+        "access": "Access & Behavior"
+      },
       "intro": "AI agents (Claude Code, Claude Desktop, other MCP clients) can work with your outline through Flowie's MCP server. Flowie starts in the background if it isn't open.",
       "mode": {
         "off": "Off",
@@ -394,12 +431,49 @@
         "none": "Agents can add images only from a folder you choose here.",
         "set": "Agents can add images from {path} and the folders inside it."
       },
+      "instructions": {
+        "label": "Custom instructions",
+        "hint": "Added to Flowie's default MCP instructions and returned by `current` (plain text, up to {max} characters). Ignored when access is Off.",
+        "hint_count": "Added to Flowie's default MCP instructions and returned by `current` ({used}/{max} characters). Ignored when access is Off.",
+        "placeholder": "e.g. Check my Inbox page before adding tasks, keep titles concise, and ask before deleting bullets."
+      },
+      "http": {
+        "title": "HTTP transport",
+        "description": "Expose Flowie's MCP server over Streamable HTTP (/mcp) and legacy HTTP+SSE (/sse) without a separate bridge script.",
+        "enabled": {
+          "label": "Enable HTTP server",
+          "hint": "Binds 127.0.0.1 only by default. Requires agent access above Off."
+        },
+        "endpoint": {
+          "label": "Endpoint",
+          "listening": "Listening on {addr} (Streamable HTTP: /mcp, legacy SSE: /sse).",
+          "stopped": "Stopped (enable agent access above Off to start).",
+          "error": "Could not start HTTP server: {error}"
+        },
+        "port": {
+          "label": "Port",
+          "hint": "TCP port between 1024 and 65535 (default 38123)."
+        },
+        "remote": {
+          "label": "Allow remote connections",
+          "hint": "Bind 0.0.0.0 so tunnels or LAN clients can connect. Always requires the Bearer token below."
+        },
+        "token": {
+          "label": "Bearer token",
+          "hint": "Pass as a Bearer header; checked in constant time and never written to logs.",
+          "regenerate": "Regenerate"
+        }
+      },
       "other_clients": "Other MCP clients",
-      "tools": "Tools: current, search, read, starred, create, update, complete, move, delete, attach_image, journal, batch, open.",
+      "tools": "Tools: current, search, read, read_image, starred, create, patch, update, complete, move, delete, attach_image, journal, batch, open.",
       "clients": "Connect a client",
       "copied": "Copied"
     },
     "sync": {
+      "group": {
+        "connection": "Connection",
+        "reset": "Reset"
+      },
       "beta": "Beta",
       "intro": "Keep this outline the same on all your devices. Each bullet syncs on its own, so edits made on different devices at once, even offline, all come through.",
       "mode": {
@@ -467,22 +541,8 @@
     "about": {
       "version": "Version",
       "bullets": "Bullets",
-      "data": "Data",
-      "settings": "Settings file",
-      "in_memory": "In memory (not saved)",
-      "reveal": "Show in {manager}",
-      "file_manager_macos": "Finder",
-      "file_manager_windows": "Explorer",
-      "file_manager_other": "File Manager",
       "feedback": "Send feedback",
-      "language": {
-        "label": "Language",
-        "hint": "Follow {os}, or always use one language.",
-        "system": "System"
-      },
-      "settings_hint": "settings.json, which also holds your custom themes.",
       "open": "Open",
-      "data_hint": "The outline database and its images.",
       "group": {
         "contact": "Contact",
         "updates": "Updates"
@@ -503,7 +563,7 @@
         "view": "View Update…"
       },
       "feedback_hint": "Report a problem or suggest an idea by email.",
-      "write": "Write…",
+      "write": "Write Email…",
       "github": "GitHub",
       "github_hint": "Source code, issues and releases."
     }
@@ -703,6 +763,9 @@
     "page-down": "Page down",
     "page-back": "Page back",
     "page-forward": "Page forward",
+    "outline-text-increase": "Increase Outline Text Size",
+    "outline-text-decrease": "Decrease Outline Text Size",
+    "outline-text-reset": "Reset Outline Text Size",
     "zoom-in": "Zoom in",
     "zoom-out": "Zoom out",
     "home-page": "Go home",
@@ -769,14 +832,7 @@
     "search": "Search",
     "app": "App"
   },
-  "format_menu": {
-    "color": "Color"
-  },
   "bullet_menu": {
-    "selected": {
-      "one": "{count} bullet selected",
-      "other": "{count} bullets selected"
-    },
     "expand_all": "Expand all below",
     "collapse_all": "Collapse all below",
     "uncomplete": "Mark as not done",
@@ -785,8 +841,6 @@
     "save_template": "Save as Template",
     "edit_template": "Edit Template…",
     "remove_template": "Remove Template",
-    "kind": "Type",
-    "kind_current": "Type · {kind}",
     "copy": "Copy bullet",
     "copy_link": "Copy link",
     "duplicate": "Duplicate",
@@ -798,20 +852,6 @@
     "delete_count": {
       "one": "Delete {count} bullet",
       "other": "Delete {count} bullets"
-    },
-    "created": "Created {date}",
-    "modified": "Edited {ago}",
-    "descendants": {
-      "one": "{count} bullet below",
-      "other": "{count} bullets below"
-    },
-    "links": {
-      "one": "linked from {count} place",
-      "other": "linked from {count} places"
-    },
-    "mirrors": {
-      "one": "{count} mirror",
-      "other": "{count} mirrors"
     },
     "mark_seen": "Mark as Seen"
   },
@@ -904,25 +944,43 @@
   },
   "sidebar": {
     "starred": "Starred",
-    "outline": "Outline"
+    "outline": "Outline",
+    "search_and_jump": "Search & Jump",
+    "dock_settings": "Settings",
+    "dock_trash": "Trash",
+    "dock_today": "Today",
+    "dock_commands": "Command Palette",
+    "dock_update_available": "Flowie {version} is available",
+    "dock_update_downloading": "Downloading update…",
+    "dock_update_failed": "Update to Flowie {version} failed"
   },
   "capsule": {
     "copied": "Copied",
     "reset_title": "Use page title",
+    "search_page": "Search pages…",
     "field": {
       "label": "Text",
+      "target": "Target",
       "url": "URL",
       "tag": "Name",
+      "mention": "Mention",
       "date": "Date",
+      "highlight": "Highlight",
       "code": "Code",
       "caption": "Caption"
     },
     "action": {
+      "apply": "Apply",
+      "open_page": "Open page",
+      "open_url": "Open link",
+      "open_journal": "Open journal",
+      "find_related": "Find related",
       "copy_url": "Copy URL",
       "copy_link": "Copy link",
       "copy_code": "Copy as code",
       "copy_text": "Copy",
       "unlink": "Unlink",
+      "remove_highlight": "Remove highlight",
       "unwrap": "Plain text",
       "today": "Today",
       "replace_image": "Replace…",
@@ -933,7 +991,9 @@
     "error": {
       "url": "Enter a web address, e.g. example.com",
       "tag": "Use letters, digits, - _ or / only, no spaces",
+      "mention": "Use letters, digits, - or _ only, no spaces",
       "date": "Enter a real date as YYYY-MM-DD",
+      "target_not_found": "No matching page",
       "backtick": "Inline code can't contain a backtick"
     },
     "tag_uses": {
@@ -969,15 +1029,12 @@
     "starred_section": "Starred",
     "save": "Save",
     "save_and_open": "Save & Open",
+    "clear_draft": "Clear draft",
+    "keep_draft": "Close and keep draft",
     "open_flowie": "Open Flowie",
     "hint": "{save} save · {open} open · Esc close",
     "hint_draft": "{save} save · {open} open · {clear} clear",
     "target_missing": "Destination was deleted; saved to Today’s Journal"
-  },
-  "update_banner": {
-    "available": "Flowie {version} is available",
-    "view": "View & Update",
-    "dismiss": "Dismiss"
   },
   "update_dialog": {
     "title": "Flowie {version} is available",

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -13,7 +13,7 @@ use anyhow::{bail, Context, Result};
 
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(60);
 const MCP_REQUESTS: &str = concat!(
-    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
     "\n",
     r#"{"jsonrpc":"2.0","id":2,"method":"ping","params":{}}"#,
     "\n",
@@ -38,6 +38,13 @@ fn run_inner(binary: &Path, to_stderr: bool) -> Result<()> {
         .spawn()
         .with_context(|| format!("spawning {} mcp", resolved.display()))?;
 
+    let mut stdout_pipe = child.stdout.take().context("taking child stdout")?;
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let res = stdout_pipe.read_to_end(&mut buf);
+        res.map(|_| buf)
+    });
+
     {
         let mut stdin = child.stdin.take().context("taking child stdin")?;
         stdin.write_all(MCP_REQUESTS.as_bytes())?;
@@ -45,9 +52,9 @@ fn run_inner(binary: &Path, to_stderr: bool) -> Result<()> {
     }
 
     let deadline = Instant::now() + SMOKE_TIMEOUT;
-    loop {
-        if let Some(_status) = child.try_wait()? {
-            break;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -55,18 +62,18 @@ fn run_inner(binary: &Path, to_stderr: bool) -> Result<()> {
             bail!("MCP smoke test timed out after {}s", SMOKE_TIMEOUT.as_secs());
         }
         thread::sleep(Duration::from_millis(25));
-    }
+    };
 
-    let output = child.wait_with_output()?;
-    let stdout = String::from_utf8(output.stdout).context("MCP stdout was not UTF-8")?;
+    let raw_stdout = reader.join().map_err(|_| anyhow::anyhow!("stdout reader panicked"))??;
+    let stdout = String::from_utf8(raw_stdout).context("MCP stdout was not UTF-8")?;
     if to_stderr {
         eprint!("{stdout}");
     } else {
         print!("{stdout}");
     }
 
-    if !output.status.success() {
-        bail!("{} mcp exited with {}", resolved.display(), output.status);
+    if !status.success() {
+        bail!("{} mcp exited with {}", resolved.display(), status);
     }
     validate_replies(&stdout)
 }
@@ -80,10 +87,19 @@ fn validate_replies(stdout: &str) -> Result<()> {
         }
     }
 
+    let protocol = replies.get(&1).and_then(|v| v.pointer("/result/protocolVersion")).and_then(JsonValue::string);
     let server_name = replies.get(&1).and_then(|v| v.pointer("/result/serverInfo/name")).and_then(JsonValue::string);
+    let icons_ok =
+        replies.get(&1).and_then(|v| v.pointer("/result/serverInfo/icons")).and_then(|v| v.get::<Vec<JsonValue>>()).is_some_and(|icons| {
+            !icons.is_empty()
+                && icons.iter().all(|icon| {
+                    icon.pointer("/src").and_then(JsonValue::string).is_some_and(|s| s.starts_with("data:image/png;base64,"))
+                        && icon.pointer("/mimeType").and_then(JsonValue::string).as_deref() == Some("image/png")
+                })
+        });
     let ping_ok = replies.get(&2).and_then(|v| object(v)?.get("result")).and_then(JsonValue::object).is_some_and(HashMap::is_empty);
 
-    if server_name.as_deref() != Some("flowie") || !ping_ok {
+    if protocol.as_deref() != Some("2025-11-25") || server_name.as_deref() != Some("flowie") || !icons_ok || !ping_ok {
         bail!("MCP smoke test failed");
     }
     Ok(())
@@ -127,7 +143,7 @@ mod tests {
     #[test]
     fn accepts_valid_initialize_and_ping_replies() {
         let stdout = concat!(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"flowie","version":"1.2.3"},"instructions":"Line1\n\"quoted\" [id:abc]"}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"flowie","version":"1.2.3","icons":[{"src":"data:image/png;base64,AA==","mimeType":"image/png","sizes":["48x48"]}]},"instructions":"Line1\n\"quoted\" [id:abc]"}}"#,
             "\n",
             r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,
             "\n",

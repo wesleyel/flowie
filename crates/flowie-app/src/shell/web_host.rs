@@ -1,8 +1,9 @@
 //! Browser (`wasm32-unknown-unknown`) application host via `gpui_web` + OPFS SQLite `memvfs`.
 
+pub(super) mod stars;
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use flowie_core::{images::ImageDir, BlockKind, Caret, NodeId, Tree, ROOT};
@@ -18,12 +19,12 @@ use crate::actions::keymap::KeymapEngine;
 use crate::commands::{builtin::register_builtins, install_commands, CommandHost, CommandRegistry, ShellRoute};
 use crate::outline::node_page::Target;
 use crate::services::file_service::FileService;
+use crate::services::{session_images as images, web_opfs as opfs};
 use crate::shell::app_shell::AppShell;
 use crate::Assets;
 use flowie_ui::components;
 use flowie_ui::i18n::{self, t};
 use flowie_ui::image::is_image_path;
-use flowie_ui::platform::web::{self, images, opfs};
 use flowie_ui::platform::{self};
 
 fn extract_font_buffers(array: &js_sys::Array) -> Vec<Cow<'static, [u8]>> {
@@ -154,22 +155,30 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
 
     let shell_hide = shell.clone();
     let mut cx_hide = cx.clone();
+    let doc_hide = doc.clone();
     let pagehide = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
-        let _ = shell_hide.update(&mut cx_hide, |s, cx| {
-            let _ = s.flush(cx);
-        });
-        opfs::flush_db_to_opfs();
+        let saved = shell_hide.update(&mut cx_hide, |s, cx| s.flush(cx));
+        if matches!(saved, Ok(Ok(()))) && !doc_hide.hidden() {
+            opfs::flush_for(opfs::FlushReason::VisiblePageHide);
+        } else {
+            opfs::flush_db_to_opfs();
+        }
     });
+    let pageshow = Closure::<dyn FnMut(web_sys::Event)>::new(|_: web_sys::Event| opfs::clear_leave_copy());
 
     let shell_vis = shell.clone();
     let mut cx_vis = cx.clone();
     let doc_vis = doc.clone();
     let vischange = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
         if doc_vis.hidden() {
-            let _ = shell_vis.update(&mut cx_vis, |s, cx| {
-                let _ = s.flush(cx);
-            });
-            opfs::flush_db_to_opfs();
+            let saved = shell_vis.update(&mut cx_vis, |s, cx| s.flush(cx));
+            if matches!(saved, Ok(Ok(()))) {
+                opfs::flush_for(opfs::FlushReason::Hidden);
+            } else {
+                opfs::flush_db_to_opfs();
+            }
+        } else {
+            opfs::clear_leave_copy();
         }
     });
 
@@ -177,12 +186,14 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
     let _ = doc.add_event_listener_with_callback("drop", drop.as_ref().unchecked_ref());
     let _ = window.add_event_listener_with_callback("hashchange", hashchange.as_ref().unchecked_ref());
     let _ = window.add_event_listener_with_callback("pagehide", pagehide.as_ref().unchecked_ref());
+    let _ = window.add_event_listener_with_callback("pageshow", pageshow.as_ref().unchecked_ref());
     let _ = doc.add_event_listener_with_callback("visibilitychange", vischange.as_ref().unchecked_ref());
 
     dragover.forget();
     drop.forget();
     hashchange.forget();
     pagehide.forget();
+    pageshow.forget();
     vischange.forget();
 
     let inspect = Closure::<dyn Fn() -> String>::new(move || {
@@ -293,7 +304,9 @@ pub fn flush_db() {
 
 /// Starts the browser app with the fonts it needs for the first frame; `deferred_fonts`
 /// resolves to the rest.
-pub fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) {
+pub async fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>) -> Result<(), JsValue> {
+    // Subscribe to both outcomes now; applying the fonts can wait for the window.
+    let deferred_fonts = deferred_fonts.map(wasm_bindgen_futures::JsFuture::from);
     let initial_fonts = extract_font_buffers(&boot_fonts);
     drop(boot_fonts);
     gpui_platform::web_init();
@@ -320,7 +333,7 @@ pub fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>)
     };
 
     let host_platform = platform::create_host();
-    let config_path = host_platform.config_path(db_path.as_deref());
+    let config_path = FileService::config_path_for(db_path.as_deref());
     let config = FileService::load_config_sync(&config_path);
     i18n::set(&config.language);
 
@@ -329,8 +342,12 @@ pub fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>)
 
     let web_plat = WebPlatform::new_with_backend_and_font_fallback(false, WebBackendPreference::Auto, CanvasFontFallback::EmojiAndCjk);
     let http_client: Arc<dyn HttpClient> = Arc::new(web_plat.fetch_http_client());
-    let app = gpui::Application::with_platform(Rc::new(web_plat)).with_http_client(http_client).with_assets(Assets);
+    let (platform, web_compat) = flowie_ui::platform::web::gpui_compat::wrap_platform(web_plat);
+    let app = gpui::Application::with_platform(platform).with_http_client(http_client).with_assets(Assets);
 
+    // Web launch is asynchronous. If graphics initialization fails, GPUI shows
+    // its diagnostic and drops this callback, closing the channel instead.
+    let (launch, launched) = futures::channel::oneshot::channel();
     app.run(move |cx: &mut App| {
         add_web_fonts(cx, initial_fonts);
         components::prompt::install(cx);
@@ -347,23 +364,38 @@ pub fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>)
         opfs::flush_db_to_opfs();
 
         let shell_for_win = shell.clone();
-        if let Ok(handle) = cx.open_window(WindowOptions::default(), move |_, _| shell_for_win) {
-            let _ = handle.update(cx, |s, window, cx| {
+        let web_compat_for_win = web_compat.clone();
+        let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
+            web_compat_for_win.bind_window(window.to_async(cx));
+            shell_for_win
+        });
+        if launch.send((cx.to_async(), shell, opening)).is_err() {
+            opfs::web_error("flowie: window launch was cancelled");
+        }
+    });
+
+    // Dropping an unfinished GPUI open task cancels it. Await outside the App
+    // borrow and publish browser hooks only after the shell is attached.
+    let (app, shell, opening) = launched.await.map_err(|_| JsValue::from_str("GPUI stopped before window creation"))?;
+    let handle = opening.await.map_err(|err| JsValue::from_str(&format!("could not open the Flowie window: {err:#}")))?;
+    app.update(|cx| {
+        handle
+            .update(cx, |s, window, cx| {
                 s.attach_window(window, cx);
                 if let Some(id) = zoom_from_location_hash() {
                     if id != s.current_zoom() {
                         s.navigate(ShellRoute::Node(id), window, cx);
                     }
                 }
-            });
-        }
+            })
+            .map_err(|err| JsValue::from_str(&format!("could not attach the Flowie window: {err:#}")))?;
 
         attach_browser_listeners(shell.downgrade(), cx.to_async());
-        if let Some(promise) = deferred_fonts {
+        if let Some(fonts) = deferred_fonts {
             let shell_fonts = shell.downgrade();
             let mut cx_fonts = cx.to_async();
             wasm_bindgen_futures::spawn_local(async move {
-                match wasm_bindgen_futures::JsFuture::from(promise).await {
+                match fonts.await {
                     Ok(val) => {
                         let fonts = extract_font_buffers(&js_sys::Array::from(&val));
                         let _ = shell_fonts.update(&mut cx_fonts, |s, cx| {
@@ -385,8 +417,9 @@ pub fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Promise>)
         }
         let shell_stars = shell.downgrade();
         let mut cx_stars = cx.to_async();
-        web::start_stars_fetch(cx.http_client(), move || {
+        stars::start_stars_fetch(cx.http_client(), move || {
             let _ = shell_stars.update(&mut cx_stars, |_, cx| cx.notify());
         });
-    });
+        Ok(())
+    })
 }

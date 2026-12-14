@@ -7,13 +7,15 @@ use flowie_core::tree::Change;
 use flowie_core::{merge_leaving, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Row, ROOT};
 use gpui::{px, App};
 
-use crate::page::{row_metrics_with, INDENT, PAD_X};
+use crate::page::row_metrics_with;
+use flowie_ui::platform::prefers_reduced_motion;
 use flowie_ui::ui::anim::{self, Channel};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use flowie_editor::page_refresh::{RowPlan, SearchRefresh, MAX_SPLICES};
 use flowie_editor::row_find::{changed_ranges, find_insert_pos_excluding, sample_indices};
 
+use super::heights::row_text_width;
 use super::{NodePage, HEAD};
 
 const MAX_ANIMATED_ROWS: usize = 150;
@@ -214,7 +216,7 @@ impl NodePage {
         let old_display = std::mem::take(&mut self.model.display);
         let (removed, inserted) = changed_ranges(&old_display, &new_rows, |a, b| !a.leaving && a.row == *b);
         let middle = &new_rows[inserted.clone()];
-        let replacement = if animate && removed.len().max(inserted.len()) <= MAX_ANIMATED_ROWS {
+        let replacement = if animate && !prefers_reduced_motion(cx) && removed.len().max(inserted.len()) <= MAX_ANIMATED_ROWS {
             self.animate_splice(&old_display[removed.clone()], middle, cx)
         } else {
             middle.iter().map(|&row| DisplayRow { row, leaving: false }).collect()
@@ -348,7 +350,7 @@ impl NodePage {
         let tree = &s.ws.tree;
         let list_w = f32::from(self.list.viewport_bounds().size.width);
         let list_w = if list_w > 0. { list_w } else { 900. };
-        let column = cfg.content_width.max_px().map_or(list_w, |max| list_w.min(max));
+        let column = self.column_layout_for(list_w, cx).column;
         let bottom_pad = 3.0 + spacing.extra_row_pad();
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let (mut total, mut count) = (0.0f32, 0usize);
@@ -369,11 +371,13 @@ impl NodePage {
             }
             let src = tree.content(d.row.id);
             let (font_size, line_h, top_pad) = row_metrics_with(src.kind, spacing, &theme.content);
-            let text_w = column - 2. * PAD_X - d.row.depth as f32 * INDENT - 24.;
+            let text_w = row_text_width(column, d.row.depth, src.kind, &theme.content);
             let per_line = (text_w / (font_size * 0.5)).max(20.);
             let lines = (src.text.chars().count() as f32 / per_line).ceil().max(1.);
             let note = if src.note.is_empty() { 0.0 } else { note_line_h };
-            let image = self.row_image(d.row.id, cx).map_or(0.0, |(_, info)| flowie_ui::image::image_box(info).1 + 6.0);
+            let image = self
+                .row_image(d.row.id, cx)
+                .map_or(0.0, |(_, info)| flowie_ui::image::image_box(super::images::image_dimensions(info)).1 + 6.0);
             total += line_h * lines + top_pad + bottom_pad + note + image;
             count += 1;
         }
@@ -439,10 +443,10 @@ impl NodePage {
         if !self.model.ghosts.is_empty() && self.model.leaving_indices.is_empty() {
             self.model.ghosts.clear();
         }
-        if self.zoom_tween.is_some_and(|t| t.done()) {
+        if self.zoom_tween.is_some_and(|t| t.done() || prefers_reduced_motion(cx)) {
             self.zoom_tween = None;
         }
-        if self.search_tween.is_some_and(|(t, _)| t.done()) {
+        if self.search_tween.is_some_and(|(t, _)| t.done() || prefers_reduced_motion(cx)) {
             self.search_tween = None;
         }
     }
@@ -457,6 +461,26 @@ impl NodePage {
             || self.follow_row.is_some()
     }
 
+    /// Snap all active node-page animations (row tweens, zoom, search, wheel,
+    /// popovers, capsule, and inline completion) to their settled end state.
+    pub fn settle_motion(&mut self, cx: &mut gpui::Context<Self>) {
+        self.anims.clear();
+        self.zoom_tween = None;
+        self.search_tween = None;
+        self.wheel.stop();
+        self.follow_edit = 0;
+        self.follow_row = None;
+        self.popover.settle_motion();
+        if let Some(panel) = self.capsule_panel.as_mut() {
+            panel.entrance.finish();
+        }
+        self.inline_cache.borrow_mut().entrance.finish();
+        if !self.model.leaving_indices.is_empty() {
+            self.refresh(false, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn sync_scroll_top_row(&self) {
         self.model.display_pos.set_scroll_top_row(self.list.logical_scroll_top().item_ix.saturating_sub(HEAD));
     }
@@ -466,6 +490,11 @@ impl NodePage {
             return Some(0);
         }
         self.model.display_index(id).map(|ix| ix + HEAD)
+    }
+
+    /// Rendered window-space bounds of `id`'s row when currently visible in the virtual list.
+    pub fn row_bounds(&self, id: NodeId) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.list_item(id).and_then(|ix| self.list.bounds_for_item(ix))
     }
 
     pub fn row_on_screen(&self, id: NodeId) -> bool {

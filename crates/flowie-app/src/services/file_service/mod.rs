@@ -15,7 +15,8 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
 use gpui::{Context, Entity, EventEmitter, Task};
 
-use flowie_ui::config::{AppConfig, ConfigEvent, ConfigStore};
+use crate::config::AppConfig;
+use crate::services::config_store::{ConfigEvent, ConfigStore};
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{PickedFile, SaveTarget};
 
@@ -43,7 +44,6 @@ pub enum FileEvent {
     ImageGcComplete { removed: usize },
     DocumentsImported(Vec<Vec<io::Item>>),
     PackageParsed { package: Arc<Package>, bytes: usize },
-    ImagesLoaded(Vec<(String, Vec<u8>)>),
     ExportFinished(Result<String, String>),
     ErrorToast(String),
 }
@@ -144,11 +144,15 @@ impl FileService {
         &self.storage_health
     }
 
-    pub fn set_storage_health(&mut self, health: StorageHealth, cx: &mut Context<Self>) {
-        if self.storage_health != health {
-            self.storage_health = health.clone();
-            cx.emit(FileEvent::StorageHealthChanged(health));
-        }
+    /// Default outline database path on desktop (`FLOWIE_DB` or `flowie.sqlite` in the data dir).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn default_data_path() -> PathBuf {
+        imp::data_path()
+    }
+
+    /// Settings path corresponding to `db`, or the default location when `db` is `None`.
+    pub fn config_path_for(db: Option<&Path>) -> PathBuf {
+        imp::config_path(db)
     }
 
     /// Load `AppConfig` synchronously at startup before GPUI window creation.
@@ -250,32 +254,6 @@ impl FileService {
             let _ = this.update(cx, |_, cx| match result {
                 Ok((package, bytes)) => cx.emit(FileEvent::PackageParsed { package: Arc::new(package), bytes }),
                 Err(msg) => cx.emit(FileEvent::ErrorToast(msg)),
-            });
-        })
-        .detach();
-    }
-
-    /// Read picked image files off the UI thread and emit [`FileEvent::ImagesLoaded`].
-    pub fn load_image_files(&self, files: Vec<PickedFile>, cx: &mut Context<Self>) {
-        if files.is_empty() {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let loaded = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut out = Vec::new();
-                    for file in files {
-                        let name = file.name_path().to_string_lossy().to_string();
-                        if let Some(bytes) = imp::read_picked_bytes(file) {
-                            out.push((name, bytes));
-                        }
-                    }
-                    out
-                })
-                .await;
-            let _ = this.update(cx, |_, cx| {
-                cx.emit(FileEvent::ImagesLoaded(loaded));
             });
         })
         .detach();

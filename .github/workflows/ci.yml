@@ -34,7 +34,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
@@ -43,6 +43,7 @@ jobs:
   lint:
     name: Fast checks, deny and change plan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
       linux_all: ${{ steps.changes.outputs.linux_all }}
@@ -55,7 +56,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dorny/paths-filter@v4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: changes
         with:
           filters: |
@@ -84,7 +85,7 @@ jobs:
               - 'rust-toolchain.toml'
               - 'assets/icon.png'
               - 'assets/AppIcon.ico'
-              - 'third_party/gpui-pre-macos/**'
+              - 'third_party/gpui_platform_macos/**'
               - 'crates/flowie-ui/**'
               - 'crates/flowie-app/**'
               - 'crates/flowie-debug/**'
@@ -119,7 +120,6 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
-              - 'third_party/gpui-pre-web/**'
               - 'web/**'
               - 'xtask/Cargo.toml'
               - 'xtask/src/lib.rs'
@@ -161,9 +161,15 @@ jobs:
               - 'crates/**/Cargo.toml'
               - 'xtask/Cargo.toml'
               - '.github/workflows/ci.yml'
+            gpui_patches:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'third_party/gpui_platform_macos/**'
+              - 'scripts/ci/check-gpui-patches.sh'
+              - '.github/workflows/ci.yml'
       - name: Install Rust toolchain
         run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: lint-xtask
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -171,6 +177,8 @@ jobs:
         run: cargo xtask check-notes --check
       - name: Check database formats
         run: cargo xtask check-formats
+      - name: Check macOS private API guard
+        run: cargo xtask check-private-apis
       - name: Check standalone crates metadata
         run: cargo xtask crate check --quick
       - name: Check Rust formatting
@@ -178,20 +186,26 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Check licenses and advisories
         if: steps.changes.outputs.deny == 'true'
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
+      - name: Check patched GPUI crates
+        if: steps.changes.outputs.gpui_patches == 'true'
+        run: bash scripts/ci/check-gpui-patches.sh --check
 
   web:
     name: Browser version
     needs: lint
     if: needs.lint.outputs.web == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: rustup toolchain install --profile minimal
       - run: rustup target add wasm32-unknown-unknown && rustup component add llvm-tools
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: web
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -211,12 +225,21 @@ jobs:
         run: cargo xtask web build
       - name: Build flowie-server for end-to-end tests
         run: cargo build -p flowie-server --locked
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          ver=$(node -p "JSON.parse(require('fs').readFileSync('web/package-lock.json','utf8')).packages['node_modules/@playwright/test'].version")
+          if [[ -z "$ver" || "$ver" == "undefined" ]]; then
+            echo "::error::Could not resolve @playwright/test version from web/package-lock.json" >&2
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright browsers
         id: playwright-cache
         uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('web/package-lock.json') }}
+          key: ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}
       - name: Install Playwright system dependencies
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         working-directory: web
@@ -243,17 +266,22 @@ jobs:
     needs: lint
     if: needs.lint.outputs.linux_all == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Linux build dependencies
         run: bash scripts/release/linux-deps.sh
       - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: linux-full
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --exclude flowie-ffi --all-targets --locked
-      - uses: taiki-e/install-action@nextest
+      - run: cargo clippy --workspace --exclude flowie-ffi --all-targets --locked -- -D warnings
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
       - run: cargo nextest run --workspace --exclude flowie-ffi --locked
       - name: Test standalone crates feature matrix and doctests
         if: needs.lint.outputs.crates_io == 'true'
@@ -267,15 +295,20 @@ jobs:
     needs: lint
     if: needs.lint.outputs.desktop_ui == 'true'
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-platform
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked -p flowie-ui -p flowie-app -p flowie-core --lib --tests
-      - uses: taiki-e/install-action@nextest
+      - run: cargo clippy --locked -p flowie-ui -p flowie-app -p flowie-core --lib --tests -- -D warnings
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
       - run: cargo nextest run --locked -p flowie-ui -p flowie-app -p flowie-core
 
   test-macos:
@@ -283,23 +316,60 @@ jobs:
     needs: lint
     if: needs.lint.outputs.desktop_ui == 'true' || needs.lint.outputs.apple == 'true'
     runs-on: macos-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: macos-platform
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Clippy and test macOS desktop crates
+      - name: Clippy macOS desktop crates
         if: needs.lint.outputs.desktop_ui == 'true'
         run: |
-          cargo clippy --locked -p flowie-ui -p flowie-app -p flowie-cloudkit --lib --tests
-      - uses: taiki-e/install-action@nextest
+          cargo clippy --locked -p flowie-ui -p flowie-app -p flowie-debug -p flowie-cloudkit --lib --bins --tests -- -D warnings
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
       - name: Run macOS desktop tests
         if: needs.lint.outputs.desktop_ui == 'true'
-        run: cargo nextest run --locked -p flowie-ui -p flowie-app -p flowie-cloudkit
+        run: cargo nextest run --locked -p flowie-ui -p flowie-app -p flowie-debug -p flowie-cloudkit
       - name: Clippy and test flowie-ffi
         if: needs.lint.outputs.apple == 'true'
         run: |
-          cargo clippy --locked -p flowie-ffi --lib --tests
+          cargo clippy --locked -p flowie-ffi --lib --tests -- -D warnings
           cargo nextest run --locked -p flowie-ffi
+
+  ci-pass:
+    name: CI Pass
+    if: always()
+    needs: [lint, web, test-linux, test-windows, test-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify all CI jobs succeeded or were skipped
+        env:
+          RESULT_LINT: ${{ needs.lint.result }}
+          RESULT_WEB: ${{ needs.web.result }}
+          RESULT_LINUX: ${{ needs.test-linux.result }}
+          RESULT_WINDOWS: ${{ needs.test-windows.result }}
+          RESULT_MACOS: ${{ needs.test-macos.result }}
+        run: |
+          failed=0
+          for pair in \
+            "lint:$RESULT_LINT" \
+            "web:$RESULT_WEB" \
+            "test-linux:$RESULT_LINUX" \
+            "test-windows:$RESULT_WINDOWS" \
+            "test-macos:$RESULT_MACOS"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            echo "$job: $res"
+            if [[ "$res" != "success" && "$res" != "skipped" ]]; then
+              echo "::error::Job '$job' ended with status '$res'" >&2
+              failed=1
+            fi
+          done
+          exit "$failed"

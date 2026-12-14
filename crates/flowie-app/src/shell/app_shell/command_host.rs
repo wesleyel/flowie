@@ -5,18 +5,18 @@ use gpui::{prelude::*, App, Entity, Window};
 
 use super::AppShell;
 use crate::actions::{keymap, parse_block_kind};
+use crate::command_schema::{CommandArgs, CommandId, CommandState, ContextSnapshot};
 use crate::commands::tutorial::append_and_commit_tutorial;
 use crate::commands::{ActiveRouteKind, CommandHost, ExportKind, ShellRoute};
 use crate::overlays::calendar::CalendarOverlay;
 use crate::overlays::palette::{PaletteModal, PaletteMode};
 use crate::overlays::quick_capture::QuickCapturePanel;
 use crate::overlays::templates::TemplatesModal;
-use crate::page::PageRoute;
+use crate::page::{OverlayRequest, PageRoute, PaletteRequest};
+use crate::services::config_store::ConfigStore;
 use crate::services::file_service::{FileEvent, FileService};
 use crate::services::session::DocumentSession;
 use crate::share::export::PackageExportModal;
-use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState, ContextSnapshot, OverlayRequest, PaletteRequest};
-use flowie_ui::config::ConfigStore;
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, OpenSpec};
 
@@ -352,7 +352,7 @@ impl CommandHost for AppShell {
         if !platform::host(cx).capabilities().supports_updates() {
             return;
         }
-        if let Some(release) = self.updater.read(cx).banner_release(cx).cloned() {
+        if let Some(release) = self.updater.read(cx).indicator_release(cx).cloned() {
             self.pending_ops.push(super::PendingWindowOp::OpenUpdateDialog(release));
             return;
         }
@@ -361,12 +361,12 @@ impl CommandHost for AppShell {
     }
 
     fn quit(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(quit) = self.external_quit.clone() {
+            quit(cx);
+            return;
+        }
         if self.request_quit(window, cx) {
-            if platform::host(cx).capabilities().os == platform::Os::Mac {
-                window.remove_window();
-            } else {
-                cx.quit();
-            }
+            cx.quit();
         }
     }
 

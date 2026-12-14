@@ -27,10 +27,13 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use flowie_app::actions::keymap::KeymapEngine;
+use flowie_app::command_schema::CommandId;
 use flowie_app::commands::{builtin::register_builtins, install_commands, CommandRegistry};
+use flowie_app::config::AppConfig;
 use flowie_app::outline::node_page::{Edit, NodePage, Target, HEAD};
 use flowie_app::overlays::palette::{PaletteChoice, PaletteModal, PaletteMode};
 use flowie_app::page::{Page, PageRoute};
+use flowie_app::services::config_store::ConfigStore;
 use flowie_app::services::file_service::FileService;
 use flowie_app::services::session::DocumentSession;
 use flowie_app::shell::outline_sidebar::visible_outline_rows;
@@ -38,10 +41,8 @@ use flowie_app::shell::page_host::PageHost;
 use flowie_bench_support::{format_mb as mb, CountingAllocator, Report, Words};
 use flowie_core::{images::ImageDir, store, BlockKind, Item, NodeId, Tree, ROOT};
 use flowie_doc::{find, Workspace};
-use flowie_ui::command_schema::CommandId;
-use flowie_ui::config::{AppConfig, ConfigStore};
-use flowie_ui::ui::theme::ThemeRegistry;
-use gpui::{px, size, AppContext as _, Entity, TestAppContext, TestDispatcher, WindowBounds, WindowOptions};
+use flowie_ui::ui::theme::{ActiveTheme, ThemeRegistry};
+use gpui::{px, size, AppContext as _, Entity, TestAppContext, TestDispatcher};
 use serde_json::json;
 
 #[global_allocator]
@@ -111,16 +112,7 @@ fn test_session(ws: Workspace) -> (TestAppContext, Entity<DocumentSession>) {
 
 fn open_outline(cx: &mut TestAppContext, session: &Entity<DocumentSession>) -> (gpui::WindowHandle<NodePage>, Entity<NodePage>) {
     let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(1280.), px(800.))))),
-                ..Default::default()
-            },
-            |_, cx| cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx)),
-        )
-        .unwrap()
-    });
+    let window = cx.open_window(size(px(1280.), px(800.)), |_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
     let page = cx.update(|cx| window.entity(cx).unwrap());
     (window, page)
 }
@@ -757,7 +749,7 @@ fn main() {
     let (over_bounds, (dragged_id, dragged_bounds, drag_bullet_center)) = page.read_with(&cx, |p, cx| {
         let view = p.list.viewport_bounds();
         let list_w = f32::from(view.size.width);
-        let max_w = p.config.read(cx).config().content_width.max_px();
+        let max_w = p.config.read(cx).config().content_width.max_px_for_theme(&cx.theme());
         let col_left = match max_w {
             Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
             _ => f32::from(view.left()),
@@ -852,22 +844,10 @@ fn main() {
     let settings_tmp = std::env::temp_dir().join(format!("flowie_bench_settings_{}.json", std::process::id()));
     let file_service = cx.new(|cx| FileService::new(settings_tmp.clone(), None, sb_config.clone(), rx, cx));
     let host_win = r.step("PageHost::new + open ~19k-item virtualized sidebar + render", || {
-        let win = cx.update(|cx| {
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::new(gpui::point(px(0.), px(0.)), size(px(1280.), px(800.))))),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    cx.new(|cx| {
-                        let mut host =
-                            PageHost::new(session.clone(), sb_config.clone(), file_service, mid_article, HashMap::new(), false, None, cx);
-                        host.navigate(PageRoute::Node(ROOT), None, cx);
-                        host
-                    })
-                },
-            )
-            .unwrap()
+        let win = cx.open_window(size(px(1280.), px(800.)), |_, cx| {
+            let mut host = PageHost::new(session.clone(), sb_config.clone(), file_service, mid_article, HashMap::new(), false, None, cx);
+            host.navigate(PageRoute::Node(ROOT), None, cx);
+            host
         });
         let any_win: gpui::AnyWindowHandle = win.into();
         cx.run_until_parked();

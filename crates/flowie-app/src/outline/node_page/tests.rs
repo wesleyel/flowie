@@ -8,10 +8,11 @@ use gpui::{AppContext as _, Context, Entity, IntoElement, Render, TestAppContext
 use serde_json::json;
 
 use super::{BlockSel, Edit, NodePage, Target};
+use crate::command_schema::CommandId;
+use crate::config::AppConfig;
 use crate::page::Page;
+use crate::services::config_store::ConfigStore;
 use crate::services::session::DocumentSession;
-use flowie_ui::command_schema::CommandId;
-use flowie_ui::config::{AppConfig, ConfigStore};
 
 struct Root;
 
@@ -2001,6 +2002,120 @@ fn reading_mode_locks_edits_while_keeping_folding_todos_links_and_search_working
 }
 
 #[gpui::test]
+fn find_escape_resumes_the_same_end_of_a_selection(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let field = h.page.read_with(cx, |p, _| p.search_field.clone());
+    h.edit(cx, Target::Text(h.b), 3..6);
+    h.page.update(cx, |p, _| p.edit.as_mut().unwrap().reversed = true);
+
+    // Stay visible, get filtered out, then manually clear a fruitless search.
+    for query in ["second", "wörld", "absent"] {
+        h.page.update(cx, |p, cx| {
+            p.set_query(query.into(), cx);
+            assert_eq!(p.editing_node(), (query == "second").then_some(h.b));
+            if query == "absent" {
+                p.set_query(String::new(), cx);
+                assert!(p.edit.is_none(), "clearing the field is not leaving it");
+            }
+        });
+        field.update(cx, |_, cx| cx.emit(super::TextFieldEvent::Escape));
+        cx.run_until_parked();
+        h.page.read_with(cx, |p, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!((e.target, e.sel.clone(), e.caret()), (Target::Text(h.b), 3..6, 3));
+            assert!(e.reversed && e.marked.is_none());
+            assert!(p.model.query.is_empty() && p.filtered_selection.is_none());
+            assert_eq!(h.session.read(cx).editing_node(), Some(h.b));
+        });
+    }
+}
+
+#[gpui::test]
+fn find_escape_command_leaves_composition_to_the_ime(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    h.edit(cx, Target::Text(h.b), 1..5);
+    h.window
+        .update(cx, |_, window, cx| {
+            let field = h.page.read(cx).search_field.clone();
+            h.page.update(cx, |p, cx| p.find(window, cx));
+            field.update(cx, |f, cx| f.replace_and_mark_text_in_range(None, "查", None, window, cx));
+            h.page.update(cx, |p, cx| p.escape(window, cx));
+            assert!(field.read(cx).is_focused(window) && field.read(cx).is_composing());
+            field.update(cx, |f, cx| f.unmark_text(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(h.page.read_with(cx, |p, _| p.editing_node()), None);
+    h.command(cx, "search.escape");
+    h.page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!((e.target, e.sel.clone()), (Target::Text(h.b), 1..5));
+    });
+    assert!(h.window.update(cx, |_, window, cx| h.page.read(cx).focus.is_focused(window)).unwrap());
+}
+
+#[gpui::test]
+fn find_escape_validates_the_mirrored_note_after_external_changes(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let mirror = h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.b, "abcdef");
+        let id = s.ws.tree.create_mirror(h.b, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    cx.run_until_parked();
+    h.edit(cx, Target::Note(mirror), 2..6);
+    h.page.update(cx, |p, cx| p.set_query("absent".into(), cx));
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.b, "中");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.page.update(cx, |p, cx| {
+        p.dismiss_search(cx);
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!((e.target, e.sel.clone()), (Target::Note(mirror), 0..3));
+        p.set_query("absent".into(), cx);
+    });
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.trash(mirror);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.page.update(cx, |p, cx| {
+        p.dismiss_search(cx);
+        assert_eq!(p.editing_node(), Some(h.a), "never resume on the surviving source");
+    });
+}
+
+#[gpui::test]
+fn find_escape_does_not_resurrect_an_abandoned_selection(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.page.update(cx, |p, cx| {
+        let hide = |p: &mut NodePage, cx: &mut Context<NodePage>| {
+            p.set_edit_only(Some(Edit::new(Target::Text(h.b), 4)), cx);
+            p.set_query("wörld".into(), cx);
+            assert!(p.filtered_selection.is_some());
+        };
+        hide(p, cx);
+        p.set_edit_only(Some(Edit::new(Target::Text(h.a), 3)), cx);
+        p.dismiss_search(cx);
+        assert_eq!(p.caret(), Some(flowie_core::Caret::text(h.a, 3)));
+        hide(p, cx);
+        p.set_reading_mode(true, cx);
+        p.dismiss_search(cx);
+        assert!(p.edit.is_none() && p.filtered_selection.is_none());
+        p.set_reading_mode(false, cx);
+        hide(p, cx);
+        p.prepare_zoom(ROOT, cx);
+        p.dismiss_search(cx);
+        assert_eq!(p.editing_node(), Some(h.zoomed));
+    });
+}
+
+#[gpui::test]
 fn a_new_search_leaves_out_the_bullet_the_caret_was_in_unless_it_matches(cx: &mut TestAppContext) {
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (plain, hit) = session.update(cx, |s, cx| {
@@ -2439,11 +2554,15 @@ fn journal_date_title_image_caption_heights_and_proportional_scaling(cx: &mut Te
     assert!(!super::editor_view::is_standalone_iso_date("abcd-ef-gh"));
 
     let info = BlobInfo { name: "wide.png".into(), mime: "image/png".into(), width: 1120, height: 560, size: 1024 };
-    let (wide_w, wide_h) = NodePage::scaled_image_frame(Some(&info), 800., 0);
+    let default = flowie_ui::ui::theme::ContentMetrics::from_base(15.);
+    let (wide_w, wide_h) = NodePage::scaled_image_frame(Some(&info), 800., 0, &default);
     assert_eq!((wide_w, wide_h), (564., 284.));
-    let (narrow_w, narrow_h) = NodePage::scaled_image_frame(Some(&info), 368., 0);
+    let (narrow_w, narrow_h) = NodePage::scaled_image_frame(Some(&info), 368., 0, &default);
     // avail_w = 368 - 40 - 24 = 304 -> max_inner_w = 300 -> 300x150 inner + 4px frame = 304x154
     assert_eq!((narrow_w, narrow_h), (304., 154.));
+    let large = flowie_ui::ui::theme::ContentMetrics::from_base(24.);
+    let (large_type_w, large_type_h) = NodePage::scaled_image_frame(Some(&info), 368., 0, &large);
+    assert_eq!((large_type_w, large_type_h), (293., 149.));
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let img_node = session.update(cx, |s, cx| {
@@ -4210,6 +4329,136 @@ fn note_shift_vertical_selection_reaches_note_boundaries_without_block_escalatio
     });
 }
 
+#[test]
+fn deep_outline_body_and_drop_bands_share_the_gutter() {
+    use super::heights::row_text_width;
+    use crate::page::{outline_marker_width, OutlineGrid, OUTLINE_MARKER_GAP, PAD_X};
+    use flowie_core::BlockKind;
+    use flowie_ui::ui::theme::{ContentMetrics, CONTENT_SIZES};
+
+    for size in CONTENT_SIZES {
+        let content = ContentMetrics::from_base(f32::from(size));
+        let marker = outline_marker_width(&content);
+        for column in [320., 390., 960.] {
+            let grid = OutlineGrid::new(column, &content);
+            for depth in 0..=6 {
+                assert_eq!(grid.row_left(depth), grid.left(depth));
+            }
+            for depth in [7, 14, 30, u16::MAX] {
+                let x = grid.row_left(depth);
+                let width = row_text_width(column, depth, BlockKind::Todo, &content);
+                assert_eq!(x + marker + OUTLINE_MARKER_GAP + width + PAD_X, column);
+                assert!(width >= content.len(85.));
+                assert_eq!(grid.drop_depth_after(depth, x + marker / 2.), depth);
+            }
+
+            let pitch = grid.left(1) - grid.left(0);
+            let x = grid.row_left(14);
+            for (depth, start) in [(13, x - pitch), (14, x), (15, x + pitch)] {
+                assert_eq!(grid.drop_left_after(14, depth), start);
+                assert_eq!(grid.drop_depth_after(14, start), depth);
+                assert_eq!(grid.drop_depth_after(14, start + pitch - 0.5), depth);
+            }
+            for depth in 0..=15 {
+                assert_eq!(grid.drop_depth_after(14, grid.drop_left_after(14, depth)), depth);
+            }
+        }
+    }
+
+    let normal = ContentMetrics::from_base(15.);
+    assert_eq!(OutlineGrid::new(316.75, &normal).row_left(14), 164.);
+    assert_eq!(OutlineGrid::new(317., &normal).row_left(14), 188.);
+    // Even when there are fewer gutter pixels than ancestors, a real
+    // pointer destination has a stable inverse and left margin escape.
+    for column in [100., 175., 320.] {
+        let grid = OutlineGrid::new(column, &normal);
+        for x in 0..=column as u16 {
+            let depth = grid.drop_depth_after(u16::MAX, f32::from(x));
+            assert_eq!(grid.drop_depth_after(u16::MAX, grid.drop_left_after(u16::MAX, depth)), depth);
+        }
+    }
+}
+
+#[test]
+fn deep_outline_drag_preserves_the_outer_path_through_a_mirror() {
+    use crate::page::OutlineGrid;
+    use flowie_doc::drop::{place_in_rows, Place};
+    use flowie_ui::ui::theme::ContentMetrics;
+
+    let mut tree = Tree::new();
+    let mut branch = ROOT;
+    for _ in 0..12 {
+        branch = tree.create_at(branch, 0, "branch");
+    }
+    let source = tree.create_at(ROOT, 1, "source");
+    let child = tree.create_at(source, 0, "child");
+    let leaf = tree.create_at(child, 0, "leaf");
+    tree.create_mirror(source, branch, 0).unwrap();
+    let dragged = tree.create_at(ROOT, 2, "dragged");
+    let (rows, map) = flowie_core::flatten_mapped(&tree, ROOT, &Default::default());
+    tree.add_virtuals(map);
+    let gap = rows.iter().position(|r| r.id == source).unwrap();
+    let above = rows[gap - 1];
+    assert!(above.id.is_virtual());
+    assert_eq!((above.depth, tree.resolve(above.id)), (14, leaf));
+    let grid = OutlineGrid::new(320., &ContentMetrics::from_base(24.));
+    for (depth, parent, index) in [(12, branch, 1), (13, source, 1), (14, child, 1), (15, leaf, 0)] {
+        let x = grid.drop_left_after(above.depth, depth);
+        let want = grid.drop_depth_after(above.depth, x);
+        assert_eq!(place_in_rows(&tree, ROOT, &rows, gap, want, &[dragged]), Some(Place { depth, parent, index }));
+    }
+    assert!(place_in_rows(&tree, ROOT, &rows, gap, grid.drop_depth_after(14, 146.), &[source]).is_none());
+}
+
+#[gpui::test]
+fn deep_outline_drag_targets_the_same_gap_from_either_side_and_undoes(cx: &mut TestAppContext) {
+    use crate::page::{outline_marker_width, OutlineGrid};
+    use flowie_ui::ui::theme::ActiveTheme;
+    use gpui::{point, px, size};
+
+    let mut tree = Tree::new();
+    let mut branch = Vec::new();
+    let mut leaf = ROOT;
+    for _ in 0..=14 {
+        leaf = tree.create_at(leaf, 0, "a");
+        branch.push(leaf);
+    }
+    let next = tree.create_at(ROOT, 1, "next");
+    let dragged = tree.create_at(ROOT, 2, "drag");
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(320.), px(1000.)));
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        let view = p.list.viewport_bounds();
+        let grid = OutlineGrid::new(f32::from(view.size.width), &cx.theme().content);
+        let center = grid.row_left(14) + outline_marker_width(&cx.theme().content) / 2.;
+        assert!(center < grid.left(14));
+        let pitch = grid.left(1) - grid.left(0);
+        let a = p.list.bounds_for_item(p.list_item(leaf).unwrap()).unwrap();
+        let b = p.list.bounds_for_item(p.list_item(next).unwrap()).unwrap();
+        for (x, depth, parent, index) in
+            [(5., 0, ROOT, 1), (center - pitch, 13, branch[12], 1), (center + pitch, 15, leaf, 0), (center, 14, branch[13], 1)]
+        {
+            for (y, node, below) in [(a.bottom() - px(2.), leaf, true), (b.top() + px(2.), next, false)] {
+                let pos = point(view.left() + px(x), y);
+                p.update_drop_at_point(pos, &[dragged], cx);
+                let t = p.drop.expect("same live gap");
+                assert_eq!((t.node, t.below, t.depth, t.parent, t.index), (node, below, depth, parent, index));
+                assert!(!p.sync_drop_at_point(pos, &[dragged], cx));
+            }
+        }
+        p.perform_drop_nodes(None, &[dragged], cx);
+    });
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(branch[13]).to_vec()), [leaf, dragged]);
+    session.update(cx, |s, cx| s.undo(cx));
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(ROOT).to_vec()), [branch[0], next, dragged]);
+}
+
 #[gpui::test]
 fn drag_hit_testing_narrow_column_margins_updates_without_freezing(cx: &mut TestAppContext) {
     use flowie_ui::config::ContentWidth;
@@ -4346,11 +4595,7 @@ fn drag_guards_reject_search_foreign_session_and_heal_stale_drop(cx: &mut TestAp
     let (a_center, b_bullet) = page.read_with(cx, |p, cx| {
         let view = p.list.viewport_bounds();
         let list_w = f32::from(view.size.width);
-        let max_w = p.config.read(cx).config().content_width.max_px();
-        let col_left = match max_w {
-            Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
-            _ => f32::from(view.left()),
-        };
+        let col_left = f32::from(view.left()) + p.column_layout_for(list_w, cx).left;
         let a_bounds = p.list.bounds_for_item(p.list_item(a).unwrap()).unwrap();
         let b_bounds = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap();
         let b_bullet = point(px(col_left + crate::page::PAD_X + 9.0), b_bounds.center().y);
@@ -4420,6 +4665,60 @@ fn drag_guards_reject_search_foreign_session_and_heal_stale_drop(cx: &mut TestAp
     page.update(cx, |p, cx| {
         p.update_drop_at_point(a_center, &[b], cx);
         assert!(p.drop.is_none(), "search mode must refuse to set drop target");
+    });
+}
+
+#[gpui::test]
+fn outline_column_keeps_side_gutters_and_synced_heights_across_widths(cx: &mut TestAppContext) {
+    use flowie_ui::config::ContentWidth;
+    use flowie_ui::ui::theme::{DEFAULT_CONTENT_GUTTER, DEFAULT_CONTENT_WIDTH, NARROW_CONTENT_WIDTH};
+    use gpui::{px, size};
+
+    let mut tree = Tree::new();
+    let long = tree.create_at(ROOT, 0, &"word ".repeat(80));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let mut cfg = AppConfig::default();
+    cfg.sidebar_open = false;
+    cfg.content_width = ContentWidth::Medium;
+    let config = cx.new(|_| ConfigStore::new(cfg));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config.clone(), ROOT, Default::default(), cx));
+
+    // At 960px pane width, Medium (960) and Full must both shrink by 2*gutter instead of sitting flush.
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+    page.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let expected_col = 960. - 2. * DEFAULT_CONTENT_GUTTER;
+        assert_eq!(p.heights.column, expected_col);
+        assert_eq!(p.content_width(window, cx), expected_col);
+        let ix = p.list_item(long).unwrap();
+        let drawn_h = f64::from(f32::from(p.list.bounds_for_item(ix).unwrap().size.height));
+        let map_h = p.heights.current_map(p.model.zoom).expect("height map").sums.get(ix);
+        assert!((drawn_h - map_h).abs() < 1.0, "drawn={drawn_h} map={map_h}");
+    });
+
+    // Full width at 1280px still reserves side gutters on both sides.
+    config.update(cx, |store, cx| store.update_mut(cx, |c| c.content_width = ContentWidth::Full));
+    cx.simulate_resize(size(px(1280.), px(640.)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.heights.column, 1280. - 2. * DEFAULT_CONTENT_GUTTER);
+    });
+
+    // Narrow width at 1280px keeps 680px centered; at 480px narrows smoothly with compact gutter.
+    config.update(cx, |store, cx| store.update_mut(cx, |c| c.content_width = ContentWidth::Narrow));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert_eq!(p.heights.column, NARROW_CONTENT_WIDTH));
+
+    cx.simulate_resize(size(px(480.), px(640.)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let layout = p.column_layout_for(480., cx);
+        assert!(layout.gutter >= 12. && layout.gutter < DEFAULT_CONTENT_GUTTER);
+        assert_eq!(p.heights.column, layout.column);
+        assert_eq!(layout.column, 480. - 2. * layout.gutter);
+        assert!(layout.column < DEFAULT_CONTENT_WIDTH);
     });
 }
 
@@ -5199,7 +5498,8 @@ fn folding_several_bullets_in_a_row_undoes_in_one_step(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn click_on_a_capsule_in_the_edited_line_opens_it(cx: &mut TestAppContext) {
+fn click_on_a_capsule_in_the_edited_line_opens_its_popover_below_it(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleAction, CapsuleKind};
     use gpui::{point, px, size, Modifiers, MouseButton};
 
     let mut tree = Tree::new();
@@ -5234,37 +5534,251 @@ fn click_on_a_capsule_in_the_edited_line_opens_it(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
 
-    // ⌥-click selects the whole link instead of opening it.
+    // ⌥-click selects the whole link instead of opening the popover or page.
     edit_at(&page, cx, 0);
     let on_link = point_at(&page, cx, link_start + 2);
     click(cx, on_link, Modifiers::alt());
     page.read_with(cx, |p, _| {
         assert_eq!(p.model.zoom, ROOT);
+        assert!(p.capsule_panel.is_none());
         assert_eq!(p.edit.as_ref().map(|e| e.sel.clone()), Some(link_start..link_start + link.len()));
     });
 
-    // A tag the caret touches is being typed, so a click there edits it.
-    edit_at(&page, cx, raw.len());
-    let on_tag = point_at(&page, cx, tag_start + 2);
-    click(cx, on_tag, Modifiers::none());
-    page.read_with(cx, |p, _| {
-        assert!(p.model.query.is_empty(), "a click inside the tag being typed must not search");
-        assert_eq!(p.edit_target(), Some(Target::Text(row)));
-    });
-
-    // A plain click on the link opens its page, even though the caret is in this line.
+    // Plain click on the internal link while editing opens its capsule popover below it.
     edit_at(&page, cx, 0);
     let on_link = point_at(&page, cx, link_start + 2);
     click(cx, on_link, Modifiers::none());
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.model.zoom, ROOT);
+        let panel = p.capsule_panel.as_ref().expect("link popover opened");
+        assert!(matches!(panel.capsule.kind, CapsuleKind::InternalLink { .. }));
+    });
+    // Running "Open page" from inside the popover jumps to the target page.
+    page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::Open, window, cx));
+    cx.run_until_parked();
     page.read_with(cx, |p, _| assert_eq!(p.model.zoom, target));
 
-    // Back home, with the caret elsewhere in the line, a click on the tag searches it.
+    // Back home: plain click on #tag while editing opens the tag popover (even when caret is elsewhere).
     page.update_in(cx, |p, window, cx| p.zoom_to(ROOT, window, cx));
     cx.run_until_parked();
     edit_at(&page, cx, 0);
     let on_tag = point_at(&page, cx, tag_start + 2);
     click(cx, on_tag, Modifiers::none());
+    page.read_with(cx, |p, _| {
+        assert!(p.model.query.is_empty());
+        let panel = p.capsule_panel.as_ref().expect("tag popover opened");
+        assert_eq!(panel.capsule.kind, CapsuleKind::Tag("#tag".into()));
+    });
+
+    // Outside edit mode (view mode), clicking #tag still searches it.
+    page.update_in(cx, |p, window, cx| {
+        p.close_capsule_overlays(window, cx);
+        p.set_edit_only(None, cx);
+    });
+    cx.run_until_parked();
+    click(cx, on_tag, Modifiers::none());
     page.read_with(cx, |p, _| assert_eq!(p.model.query, "#tag"));
+}
+
+#[gpui::test]
+fn paper_capsule_editing_covers_links_mentions_tags_highlights_ime_and_undo(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleAction, CapsuleError, CapsuleField, CapsuleKind, CapsuleSuggestionItem};
+    use gpui::{point, px, size, EntityInputHandler, Modifiers, MouseButton};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (page_a, page_b, row, other_mention, subtag_row) = session.update(cx, |s, cx| {
+        let page_a = s.ws.tree.create_at(ROOT, 0, "Alpha Notes");
+        let page_b = s.ws.tree.create_at(ROOT, 1, "Beta Spec");
+        let row =
+            s.ws.tree.create_at(ROOT, 2, &format!("check [Alpha Notes](flowie:{page_a}) with @sam #项目/设计 ==重要结论== 2026-12-20"));
+        let other_mention = s.ws.tree.create_at(ROOT, 3, "ping @alex and @sam");
+        let subtag_row = s.ws.tree.create_at(ROOT, 4, "also #项目/设计/细节 and #项目");
+        s.commit_structure(None, None, None, false, false, cx);
+        (page_a, page_b, row, other_mention, subtag_row)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    let point_at = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, raw_ix: usize| {
+        page.read_with(cx, |p, app| {
+            let e = p.edit.as_ref().expect("editing row");
+            let (pt, lh) = e.layout.as_ref().unwrap().position_for_raw(raw_ix, &p.edit_map(app)).expect("glyph position");
+            point(pt.x + px(1.), pt.y + lh * 0.5)
+        })
+    };
+    let click = |cx: &mut gpui::VisualTestContext, at| {
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    };
+
+    // 1. Clicking ==highlight== while editing keeps it folded and opens its popover directly below.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let hl_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("重要结论").unwrap() + 1);
+    let hl_pt = point_at(&page, cx, hl_ix);
+    click(cx, hl_pt);
+    page.read_with(cx, |p, cx| {
+        let panel = p.capsule_panel.as_ref().expect("highlight popover");
+        assert_eq!(panel.capsule.kind, CapsuleKind::Highlight("重要结论".into()));
+        // While open, == markers stay folded in edit_map (capsule stays rendered!).
+        let map = p.edit_map(cx);
+        let raw = p.edit_text(cx);
+        assert!(map.display_len() < raw.len());
+    });
+
+    // Test Chinese IME composition inside the highlight field: Esc/Enter during composition must not close/commit.
+    let hl_field = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
+    hl_field.update_in(cx, |f, window, cx| {
+        f.set_text("", false, cx);
+        f.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+        assert!(f.is_composing());
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.capsule_panel.is_some(), "Enter during IME must not close popover"));
+    hl_field.update_in(cx, |f, window, cx| {
+        f.replace_text_in_range(None, "最终方案", window, cx);
+        assert!(!f.is_composing());
+    });
+    // Commit via Enter (and verify 1 undo step + focus & caret after capsule).
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.capsule_panel.is_none());
+        assert!(p.focus.is_focused(window));
+        let txt = p.edit_text(cx);
+        assert!(txt.contains("==最终方案=="));
+        let expected_caret = txt.find("==最终方案==").unwrap() + "==最终方案==".len();
+        assert_eq!(p.edit.as_ref().unwrap().sel, expected_caret..expected_caret);
+    });
+    // Undo restores ==重要结论== in one step.
+    session.update(cx, |s, cx| s.undo(cx));
+    session.read_with(cx, |s, _| assert!(s.ws.tree.node(row).text.contains("==重要结论==")));
+
+    // Remove highlight unwraps ==重要结论== into plain text in one undo step.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let hl_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("重要结论").unwrap() + 1);
+    let hl_pt = point_at(&page, cx, hl_ix);
+    click(cx, hl_pt);
+    page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::RemoveHighlight, window, cx));
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        let t = &s.ws.tree.node(row).text;
+        assert!(t.contains(" 重要结论 ") && !t.contains("==重要结论=="));
+    });
+    session.update(cx, |s, cx| s.undo(cx));
+
+    // 2. Mention popover: lists existing @mentions and replaces ONLY the clicked mention in place.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let m_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("@sam").unwrap() + 2);
+    let m_pt = point_at(&page, cx, m_ix);
+    click(cx, m_pt);
+    let alex_ix = page.read_with(cx, |p, _| {
+        let panel = p.capsule_panel.as_ref().expect("mention popover");
+        assert_eq!(panel.capsule.kind, CapsuleKind::Mention("@sam".into()));
+        panel
+            .suggestions
+            .iter()
+            .position(|s| matches!(s, CapsuleSuggestionItem::Mention { name, .. } if name == "@alex"))
+            .expect("@alex suggestion")
+    });
+    page.update_in(cx, |p, window, cx| {
+        p.apply_capsule_suggestion(alex_ix, true, window, cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert!(s.ws.tree.node(row).text.contains("@alex"));
+        // The other row's @sam must remain untouched!
+        assert_eq!(s.ws.tree.node(other_mention).text, "ping @alex and @sam");
+    });
+
+    // 3. Internal link: change target page via page search + custom label, 1 undo step.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let l_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("[Alpha Notes]").unwrap() + 2);
+    let l_pt = point_at(&page, cx, l_ix);
+    click(cx, l_pt);
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().unwrap();
+        let target_field = panel.fields.iter().find(|(f, _)| *f == CapsuleField::Target).unwrap().1.clone();
+        target_field.update(cx, |f, cx| {
+            f.focus(window, cx);
+            f.set_text("Beta", false, cx);
+        });
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().unwrap();
+        assert!(panel.suggestions.iter().any(|s| matches!(s, CapsuleSuggestionItem::Page { id, .. } if *id == page_b)));
+        p.apply_capsule_suggestion(0, false, window, cx);
+        p.commit_capsule_panel(false, window, cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert!(s.ws.tree.node(row).text.contains(&format!("[Beta Spec](flowie:{page_b})")));
+    });
+
+    // 4. Hierarchical #父/子 tag rename shows affected count and updates child tags too.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let tag_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("#项目/设计").unwrap() + 2);
+    let tag_pt = point_at(&page, cx, tag_ix);
+    click(cx, tag_pt);
+    page.read_with(cx, |p, _| {
+        let panel = p.capsule_panel.as_ref().expect("tag popover");
+        assert_eq!(panel.tag_usage, Some((2, 2)));
+    });
+    // Esc cancels without changes and places caret right after the capsule!
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert!(p.capsule_panel.is_none());
+        let txt = p.edit_text(cx);
+        let expected_caret = txt.find("#项目/设计").unwrap() + "#项目/设计".len();
+        assert_eq!(p.edit.as_ref().unwrap().sel, expected_caret..expected_caret);
+    });
+    // Reopen via Enter when caret is strictly inside #项目/设计, then rename!
+    page.update_in(cx, |p, window, cx| {
+        let caret = p.edit_text(cx).find("#项目/设计").unwrap() + 2;
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = caret..caret;
+        }
+        p.newline(window, cx);
+        let field = p.capsule_panel.as_ref().expect("Enter inside tag opens popover").fields[0].1.clone();
+        field.update(cx, |f, cx| f.set_text("#产品/视觉", false, cx));
+        p.commit_capsule_panel(false, window, cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert!(s.ws.tree.node(row).text.contains("#产品/视觉"));
+        assert_eq!(s.ws.tree.node(subtag_row).text, "also #产品/视觉/细节 and #项目");
+    });
+
+    // Enter at the END of a line after #tag still creates a new bullet instead of opening popover.
+    let end_caret = session.read_with(cx, |s, _| s.ws.tree.node(subtag_row).text.len());
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(subtag_row), end_caret, window, cx);
+        p.newline(window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(p.capsule_panel.is_none());
+        assert_ne!(p.editing_node(), Some(subtag_row));
+    });
+    let _ = (CapsuleError::TargetNotFound, page_a);
 }
 
 #[gpui::test]
@@ -5273,7 +5787,7 @@ fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppConte
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (a, b) = session.update(cx, |s, cx| {
-        let a = s.ws.tree.create_at(ROOT, 0, "plan #work and #Work/sub");
+        let a = s.ws.tree.create_at(ROOT, 0, "plan #work and #Work/sub, not #workday");
         let b = s.ws.tree.create_at(ROOT, 1, "later #WORK");
         s.commit_structure(None, None, None, false, false, cx);
         (a, b)
@@ -5289,7 +5803,7 @@ fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppConte
         let cap = p.capsule_at_caret(cx).expect("caret is in the tag");
         p.open_capsule_panel(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
         let panel = p.capsule_panel.as_ref().unwrap();
-        assert_eq!(panel.tag_usage, Some((2, 2)));
+        assert_eq!(panel.tag_usage, Some((3, 2)));
         let field = panel.fields[0].1.clone();
 
         // A tag with a space is refused and the panel stays open on it.
@@ -5305,13 +5819,13 @@ fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     session.read_with(cx, |s, _| {
-        assert_eq!(s.ws.tree.node(a).text, "plan #job and #Work/sub");
+        assert_eq!(s.ws.tree.node(a).text, "plan #job and #job/sub, not #workday");
         assert_eq!(s.ws.tree.node(b).text, "later #job");
     });
 
     session.update(cx, |s, cx| s.undo(cx));
     session.read_with(cx, |s, _| {
-        assert_eq!(s.ws.tree.node(a).text, "plan #work and #Work/sub");
+        assert_eq!(s.ws.tree.node(a).text, "plan #work and #Work/sub, not #workday");
         assert_eq!(s.ws.tree.node(b).text, "later #WORK");
     });
 }
@@ -5407,4 +5921,100 @@ fn right_to_left_drag_on_a_math_row_reaches_the_first_character(cx: &mut TestApp
         assert_eq!(e.sel, 0..end_of_jixian, "dragging left past 比 selects from the first character");
         assert!(e.reversed);
     });
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui::test]
+fn outline_rows_preserve_fold_indent_todo_note_mirror_ime_undo_save_across_light_and_dark(cx: &mut TestAppContext) {
+    use flowie_core::images::ImageDir;
+    use flowie_core::BlockKind;
+    use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, Theme};
+    use gpui::{px, size, EntityInputHandler as _};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("outline.sqlite");
+    let (ws, _) = Workspace::open(&db, ImageDir::beside(&db), |_| {}).unwrap();
+    let session = cx.new(|_| DocumentSession::new(ws, Some(db.clone()), &[], None));
+    let (parent, child, todo, mirror) = session.update(cx, |s, cx| {
+        let parent = s.ws.tree.create_at(ROOT, 0, "Parent");
+        let child = s.ws.tree.create_at(parent, 0, "Child");
+        let todo = s.ws.tree.create_at(ROOT, 1, "Task");
+        s.ws.tree.set_kind(todo, BlockKind::Todo);
+        s.ws.tree.set_note(todo, "initial note");
+        let mirror = s.ws.tree.create_mirror(todo, ROOT, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (parent, child, todo, mirror)
+    });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+
+    // Multi-row frameless block selection renders cleanly in both light and dark themes.
+    for dark in [false, true] {
+        cx.update(|window, app| {
+            set_active_theme(if dark { Theme::dark() } else { Theme::light() }, app);
+            window.refresh();
+        });
+        page.update(cx, |p, cx| {
+            p.set_block_only(Some(BlockSel { anchor: parent, head: todo }), cx);
+            assert_eq!(cx.theme().dark, dark);
+        });
+        cx.run_until_parked();
+    }
+
+    // Fold and unfold keep indented subtree consistent.
+    page.update(cx, |p, cx| {
+        p.set_block_only(None, cx);
+        p.toggle_fold(parent, cx);
+        assert!(p.model.row_index(child).is_none());
+        p.toggle_fold(parent, cx);
+        assert!(p.model.row_index(child).is_some());
+    });
+    cx.run_until_parked();
+
+    // Indent moves `todo` under `parent`, then undo restores its level.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(todo), 0, window, cx);
+        p.handle_command(&CommandId::new("edit.indent"), &json!({}), window, cx).unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.parent(todo)), parent);
+    page.update_in(cx, |p, window, cx| {
+        p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.parent(todo)), ROOT);
+
+    // Todo checkbox updates source and mirror; IME composition in note commits, undoes/redoes, and persists.
+    page.update_in(cx, |p, window, cx| {
+        p.toggle_checkbox(todo, cx);
+        assert!(session.read(cx).ws.tree.content(mirror).completed);
+
+        let note_len = session.read(cx).ws.tree.content(todo).note.len();
+        p.start_edit(Target::Note(todo), note_len, window, cx);
+        window.refresh();
+        p.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+        assert!(p.marked_text_range(window, cx).is_some());
+        p.replace_text_in_range(None, "中文", window, cx);
+        assert!(p.marked_text_range(window, cx).is_none());
+        assert_eq!(session.read(cx).ws.tree.content(mirror).note, "initial note中文");
+    });
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap();
+    });
+    assert!(session.read_with(cx, |s, _| s.ws.tree.content(mirror).note == "initial note"));
+    page.update_in(cx, |p, window, cx| {
+        p.handle_command(&CommandId::new("edit.redo"), &json!({}), window, cx).unwrap();
+    });
+    assert!(session.read_with(cx, |s, _| s.ws.tree.content(mirror).note == "initial note中文"));
+
+    session.update(cx, |s, _| s.ws.flush().unwrap());
+    let (reopened, _) = Workspace::open(&db, ImageDir::beside(&db), |_| {}).unwrap();
+    assert!(reopened.tree.content(todo).completed);
+    assert_eq!(reopened.tree.content(todo).note, "initial note中文");
+    assert_eq!(reopened.tree.content(mirror).note, "initial note中文");
 }

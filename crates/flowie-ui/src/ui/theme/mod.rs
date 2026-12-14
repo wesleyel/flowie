@@ -19,10 +19,13 @@ pub mod metrics;
 pub mod registry;
 pub mod typography;
 
-use gpui::{px, App, BoxShadow, Global, Pixels};
+use gpui::{px, App, BoxShadow, Font, FontFallbacks, Global, Pixels};
 
 pub use color::{Colors, COLOR_TOKENS};
-pub use metrics::{ControlMetrics, ControlSize, Elevation, Radii};
+pub use metrics::{
+    content_gutter_for, ContentColumnLayout, ControlMetrics, ControlSize, Elevation, Radii, COMPACT_CONTENT_GUTTER, DEFAULT_CONTENT_GUTTER,
+    DEFAULT_CONTENT_WIDTH, NARROW_CONTENT_WIDTH,
+};
 pub use registry::{Appearance, ThemeEntry, ThemeOptions, ThemeRegistry, ThemeSpec, ThemeSwatch, ACCENTS, DEFAULT_DARK, DEFAULT_LIGHT};
 pub use typography::{
     ContentMetrics, FontSizes, Fonts, TextMetric, CONTENT_SIZES, DEFAULT_CONTENT_SIZE, DEFAULT_UI_SIZE, SYSTEM_UI_FONT, UI_SIZES,
@@ -67,6 +70,10 @@ pub struct Theme {
     pub content: ContentMetrics,
     pub radius: Radii,
     pub control: ControlMetrics,
+    /// Default reading-column maximum width (`ContentWidth::Medium`), in logical pixels.
+    pub content_width: f32,
+    /// Minimum desktop horizontal gutter on each side of the reading column, scaled with `ui_scale`.
+    pub content_gutter: f32,
     /// Interface size / 13: how far the interface is zoomed.
     pub ui_scale: f32,
 }
@@ -88,6 +95,16 @@ impl Theme {
         px((16. * self.ui_scale).round())
     }
 
+    /// Minimum horizontal gutter on each side of a reading column inside a pane of width `available_w`.
+    pub fn content_gutter_for(&self, available_w: f32) -> f32 {
+        metrics::content_gutter_for_base(self.content_gutter, available_w, self.ui_scale)
+    }
+
+    /// Centered reading-column geometry (`gutter`, `column`, `left`) inside a pane of width `available_w`.
+    pub fn content_column(&self, available_w: f32, max_width: Option<f32>) -> ContentColumnLayout {
+        ContentColumnLayout::measure_with_gutter(available_w, max_width, self.content_gutter_for(available_w))
+    }
+
     pub fn shadow(&self, elevation: Elevation) -> Vec<BoxShadow> {
         metrics::elevation_shadow(elevation, self.dark)
     }
@@ -97,14 +114,30 @@ impl Theme {
         self.shadow(Elevation::Overlay)
     }
 
-    /// The selected segment of a segmented control, push buttons.
-    pub fn control_shadow(&self) -> Vec<BoxShadow> {
-        self.shadow(Elevation::Raised)
+    /// CJK Song / serif fallback chain when `fonts.heading` uses the built-in heading font.
+    pub fn heading_fallbacks(&self) -> Option<FontFallbacks> {
+        if (self.fonts.heading == crate::platform::HEADING_FONT || self.fonts.heading == "Georgia")
+            && !crate::platform::HEADING_FALLBACKS.is_empty()
+        {
+            Some(FontFallbacks::from_fonts(crate::platform::HEADING_FALLBACKS.iter().map(|s| (*s).to_string()).collect()))
+        } else {
+            None
+        }
     }
 
-    /// Keyboard focus around a field: a spread shadow, so focus never changes the
-    /// field's box.
-    pub fn focus_ring(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow { spread_radius: px(3.), ..metrics::shadow(0., 0., 0., self.colors.focus) }]
+    /// Derive a GPUI `Font` for page titles and outline headings from `base`.
+    pub fn heading_font(&self, mut base: Font) -> Font {
+        base.family = self.fonts.heading.into();
+        if let Some(fallbacks) = self.heading_fallbacks() {
+            base.fallbacks = Some(fallbacks);
+        }
+        base
+    }
+}
+
+impl crate::platform::WindowFrameStyle {
+    /// Project minimal window-frame colors from a resolved [`Theme`].
+    pub fn from_theme(theme: &Theme) -> Self {
+        Self { dark: theme.dark, bg: theme.colors.bg, border: theme.colors.border, divider: theme.colors.divider, text: theme.colors.text }
     }
 }

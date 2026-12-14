@@ -1,6 +1,6 @@
 //! Canonical user-facing action catalog, structured icons, target argument builders,
-//! and keymap engine shared across `flowie-commands`, `flowie-outline`, `flowie-settings`,
-//! `flowie-overlays`, and `flowie-shell`.
+//! and keymap engine shared across `commands`, `outline`, `settings`, `overlays`,
+//! and `shell`.
 
 #[allow(clippy::module_inception)]
 pub mod actions;

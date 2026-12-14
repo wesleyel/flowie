@@ -117,6 +117,32 @@ fn compact(changes: Vec<Change>) -> Vec<Change> {
     kept
 }
 
+/// Share the boundary of two independent edits, never the steps or their carets.
+/// A content change may also stamp Modified (in reverse order after a redo).
+/// Skip batches rather than scanning them, and check the actual bytes: a sync
+/// between edits can replace this field without creating a local undo step.
+fn share_text_boundary(previous: &[Change], next: &mut [Change]) {
+    fn index(step: &[Change]) -> Option<usize> {
+        match step {
+            [_] => Some(0),
+            [a, b] if a.id == b.id && b.field() == Some(Field::Modified) => Some(0),
+            [a, b] if a.id == b.id && a.field() == Some(Field::Modified) => Some(1),
+            _ => None,
+        }
+    }
+
+    let (Some(i), Some(j)) = (index(previous), index(next)) else { return };
+    let (a, b) = (&previous[i], &mut next[j]);
+    if a.id != b.id {
+        return;
+    }
+    let (Edit::Set(old), Edit::Set(new)) = (&a.edit, &mut b.edit) else { return };
+    match (&old.after, &mut new.before) {
+        (Value::Text(from), Value::Text(to)) | (Value::Note(from), Value::Note(to)) if from.as_ref() == to.as_ref() => to.clone_from(from),
+        _ => {}
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct History {
     undo: Vec<Step>,
@@ -182,7 +208,10 @@ impl History {
                 return;
             }
         }
-        let changes = if needs_compact { compact(changes) } else { changes };
+        let mut changes = if needs_compact { compact(changes) } else { changes };
+        if let Some(last) = self.undo.last() {
+            share_text_boundary(&last.changes, &mut changes);
+        }
         self.undo.push(Step { imports, changes, kind, folds, caret_before, caret_after, at: Instant::now() });
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
@@ -314,6 +343,83 @@ mod tests {
         assert_eq!(t.node(a).text, "");
         h.redo(&mut t).unwrap();
         assert_eq!(t.node(a).text, "x".repeat(50));
+    }
+
+    /// Count live UTF-8 storage once per backing allocation, not once per handle.
+    fn text_bytes(steps: &[Step]) -> usize {
+        let mut buffers = HashMap::new();
+        for change in steps.iter().flat_map(|s| &s.changes) {
+            let Edit::Set(patch) = &change.edit else { continue };
+            for value in [&patch.before, &patch.after] {
+                if let Value::Text(s) | Value::Note(s) = value {
+                    buffers.insert(s.as_ptr(), s.len());
+                }
+            }
+        }
+        buffers.values().sum()
+    }
+
+    #[test]
+    fn sealed_edits_share_boundaries_without_sharing_undo_steps() {
+        const STEPS: usize = 64;
+        let prefix = format!("{}页🙂", "a".repeat(8181));
+        let version = |n: usize| format!("{prefix}{n:04}");
+        let expected = (STEPS + 1) * version(0).len();
+        for note in [false, true] {
+            let mut t = Tree::new();
+            let id = t.create_at(ROOT, 0, "");
+            let set = |t: &mut Tree, n| if note { t.set_note(id, &version(n)) } else { t.set_text(id, &version(n)) };
+            let caret = |n| Some(if note { Caret::note(id, n) } else { Caret::text(id, n) });
+            set(&mut t, 0);
+            t.take_journal();
+            let mut h = History::new();
+            for n in 1..=STEPS {
+                set(&mut t, n);
+                h.commit(&mut t, Kind::Typing(id), caret(n - 1), caret(n));
+                h.seal();
+            }
+            assert_eq!(h.undo.len(), STEPS);
+            assert_eq!(text_bytes(&h.undo), expected);
+            for n in (1..=STEPS).rev() {
+                assert_eq!(h.undo(&mut t), Some(caret(n - 1)));
+                let node = t.node(id);
+                assert_eq!(if note { &node.note } else { &node.text }, &version(n - 1));
+            }
+            assert!(!h.can_undo());
+            assert_eq!(text_bytes(&h.redo), expected);
+            for n in 1..=STEPS {
+                assert_eq!(h.redo(&mut t), Some(caret(n)));
+                let node = t.node(id);
+                assert_eq!(if note { &node.note } else { &node.text }, &version(n));
+            }
+            assert!(!h.can_redo());
+            assert_eq!(text_bytes(&h.undo), expected);
+        }
+    }
+
+    #[test]
+    fn independent_edits_preserve_intervening_remote_text() {
+        let mut t = Tree::new();
+        let id = t.create_at(ROOT, 0, "original");
+        t.take_journal();
+        let mut h = History::new();
+        let prefix = "行".repeat(1024);
+        t.set_text(id, &format!("{prefix}A"));
+        h.commit(&mut t, Kind::Structure, None, None);
+        let remote = format!("{prefix}B");
+        t.set_text(id, &remote);
+        t.take_journal(); // Not part of local undo.
+        let local = format!("{prefix}C");
+        t.set_text(id, &local);
+        h.commit(&mut t, Kind::Structure, None, None);
+        h.undo(&mut t).unwrap();
+        assert_eq!(t.node(id).text, remote);
+        h.undo(&mut t).unwrap();
+        assert_eq!(t.node(id).text, remote);
+        h.redo(&mut t).unwrap();
+        assert_eq!(t.node(id).text, remote);
+        h.redo(&mut t).unwrap();
+        assert_eq!(t.node(id).text, local);
     }
 
     #[test]

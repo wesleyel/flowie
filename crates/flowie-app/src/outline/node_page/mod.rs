@@ -772,8 +772,13 @@ impl NodePage {
         let after = self.caret();
         let follow = after != before || (keep_caret && before.is_some_and(|c| self.row_on_screen(c.node)));
         let origin = cx.entity_id();
-        self.session.update(cx, |s, cx| {
+        let mirror_step = self.session.update(cx, |s, cx| {
+            // No-op commands and open transactions don't create a history step of their own.
+            let mirror_step = before.zip(after).filter(|(from, to)| {
+                from.node.is_virtual() && !to.node.is_virtual() && !s.ws.in_transaction() && !s.ws.tree.journal().is_empty()
+            });
             s.commit_edit(Some(origin), true, follow, cx, |ws| ws.commit_with_imports(before, after, None));
+            mirror_step
         });
         if !self.model.query.is_empty() {
             if let Some(changes) = local_changes {
@@ -792,7 +797,11 @@ impl NodePage {
         } else {
             self.refresh(true, cx);
         }
-        self.settle_edit_on_row(before.map(|c| c.node), cx);
+        // Only the refreshed outline knows which visible occurrence the edit actually landed on.
+        let remapped = self.settle_edit_on_row(before.map(|c| c.node), cx);
+        if let (Some((from, to)), Some(row)) = (mirror_step, remapped.filter(|id| id.is_virtual())) {
+            self.session.update(cx, |s, _| s.ws.history.settle_mirror_caret(&s.ws.tree, from, to, row));
+        }
         self.trace_edit(before.map(|c| c.node), cx);
         if follow {
             self.follow_edit();
@@ -806,15 +815,15 @@ impl NodePage {
     /// Structural edits put the caret on the real node they touched, but inside a mirror that node
     /// is shown under a virtual row id (and possibly also at its own place on the page). Move the
     /// edit onto the visible row for that node closest to the row it came from (`near`).
-    fn settle_edit_on_row(&mut self, near: Option<NodeId>, cx: &mut App) {
-        let Some(e) = self.edit.as_ref() else { return };
+    fn settle_edit_on_row(&mut self, near: Option<NodeId>, cx: &mut App) -> Option<NodeId> {
+        let e = self.edit.as_ref()?;
         let id = e.target.node();
         if id == self.model.zoom {
-            return;
+            return None;
         }
         let from_mirror = near.is_some_and(|n| n.is_virtual());
         if !from_mirror && self.model.row_index(id).is_some() {
-            return;
+            return None;
         }
         let best = {
             let tree = &self.session.read(cx).ws.tree;
@@ -828,7 +837,7 @@ impl NodePage {
                 .min_by_key(|(ix, _)| anchor.map_or(0, |a| ix.abs_diff(a)))
                 .map(|(_, r)| r.id)
         };
-        let Some(row) = best.filter(|&row| row != id) else { return };
+        let row = best.filter(|&row| row != id)?;
         let mut moved = Edit::new(
             match e.target {
                 Target::Note(_) => Target::Note(row),
@@ -840,6 +849,7 @@ impl NodePage {
         moved.reversed = e.reversed;
         self.trace_remap(id, row);
         self.set_edit_only(Some(moved), cx);
+        Some(row)
     }
 
     pub fn commit_typing(&mut self, src: NodeId, before: Option<Caret>, cx: &mut Context<Self>) {

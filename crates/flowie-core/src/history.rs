@@ -189,6 +189,21 @@ impl History {
         }
     }
 
+    /// Remember where the just-committed structural edit landed after flattening a mirror.
+    /// Change only the occurrence of the same real node, never the undo caret or the text offset.
+    pub fn settle_mirror_caret(&mut self, tree: &Tree, before: Caret, after: Caret, row: NodeId) {
+        let Some(step) = self.undo.last_mut() else { return };
+        if step.kind == Kind::Structure
+            && !step.folds
+            && step.caret_before == Some(before)
+            && step.caret_after == Some(after)
+            && row.is_virtual()
+            && tree.resolve(row) == after.node
+        {
+            step.caret_after = Some(Caret { node: row, ..after });
+        }
+    }
+
     /// Stop the current typing step from absorbing further keystrokes. A run of folds goes
     /// on across caret moves, so folding bullet after bullet stays one step.
     pub fn seal(&mut self) {

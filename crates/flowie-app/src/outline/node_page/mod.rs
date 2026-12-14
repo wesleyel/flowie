@@ -1360,13 +1360,9 @@ impl NodePage {
             if self.is_composing() {
                 return;
             }
-            if ev.keystroke.key == "f2" && !ev.keystroke.modifiers.modified() {
-                if let Some(cap) = self.capsule_at_caret(cx) {
-                    let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
-                    self.open_capsule_panel(cap, fallback, window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
+            if ev.keystroke.key == "f2" && !ev.keystroke.modifiers.modified() && self.edit_capsule_with_f2(window, cx) {
+                cx.stop_propagation();
+                return;
             }
             if let Some(ch) = ev.keystroke.key_char.as_deref() {
                 if !ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.alt && ch == " " {

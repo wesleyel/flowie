@@ -89,6 +89,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Follow the system selection**: Type, paste or start composing immediately after selecting text in the outline or Find. The edit now replaces the selected text, even next to emoji, instead of landing at the previous caret.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
+  - **Keep the link selected**: Press Esc after opening a link with F2 to discard changes and keep the whole link selected. Enter still saves and leaves the caret after the link.
   - **Chinese punctuation**: In entries with tags or formulas, sentence-ending punctuation stays with the preceding Chinese character, and opening brackets wrap with the following one. Clicking just before a full stop keeps the caret outside a preceding bold span.
   - **Keep a stale formula draft from overwriting edits**: If the original text changes or a mirror points elsewhere while the LaTeX bar is open, Flowie blocks the save and keeps the draft available to copy.
   - **Steadier Chinese IME input**: While composing with an input method, Flowie pauses automatic formatting, inline link popups, and fullwidth bracket conversions until you commit your text, aligns the candidate window beside bold markers, links, and formulas, and drops unfinished composition without committing stray pinyin or overwriting newer edits when you press Esc, switch windows or pages, or open a menu or palette.

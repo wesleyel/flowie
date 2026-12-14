@@ -39,6 +39,9 @@ pub enum CapsuleSuggestionItem {
 /// The capsule panel: one row per field, optional picker/calendar, and secondary actions.
 pub struct CapsulePanel {
     pub capsule: CapsuleSpan,
+    /// F2 selects the whole link. Cancel keeps the live selection; accepting
+    /// or invoking a secondary action still puts the caret after the capsule.
+    keep_selection_on_cancel: bool,
     pub at: Point<Pixels>,
     above_y: Pixels,
     scroll: ScrollHandle,
@@ -247,14 +250,17 @@ impl NodePage {
             closed = true;
             cx.notify();
         }
-        if let Some(panel) = self.capsule_panel.take() {
+        self.close_capsule_panel(true, window, cx) || closed
+    }
+
+    fn close_capsule_panel(&mut self, cancelled: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.capsule_panel.take() else { return false };
+        if !cancelled || !panel.keep_selection_on_cancel {
             self.place_caret_after_capsule(&panel.capsule, panel.capsule.raw_range.end, cx);
-            window.focus(&self.focus, cx);
-            cx.notify();
-            true
-        } else {
-            closed
         }
+        window.focus(&self.focus, cx);
+        cx.notify();
+        true
     }
 
     pub(super) fn try_dismiss_capsule_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -375,6 +381,23 @@ impl NodePage {
             self.session.read(cx).ws.complete_tags('@', q, 6)
         };
         hits.into_iter().map(|(name, count)| CapsuleSuggestionItem::Mention { name, count }).collect()
+    }
+
+    pub(super) fn edit_capsule_with_f2(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(cap) = self.capsule_at_caret(cx) else { return false };
+        let Some(edit) = self.edit.as_ref() else { return false };
+        let fallback = edit.bounds.map(|b| b.origin).unwrap_or_default();
+        let reversed = !edit.sel.is_empty() && edit.reversed;
+        self.open_capsule_panel(cap, fallback, window, cx);
+        if let Some(panel) = self.capsule_panel.as_mut().filter(|p| p.capsule.is_link()) {
+            panel.keep_selection_on_cancel = true;
+            // begin_edit resets the active end. Keep it on the live range
+            // rather than replaying stale byte offsets when focus returns.
+            if let Some(edit) = self.edit.as_mut() {
+                edit.reversed = reversed;
+            }
+        }
+        true
     }
 
     /// Open the capsule panel for `cap`, directly below it when it is in the edited line,
@@ -572,6 +595,7 @@ impl NodePage {
         };
         self.capsule_panel = Some(CapsulePanel {
             capsule: cap,
+            keep_selection_on_cancel: false,
             at: anchor,
             above_y,
             scroll: ScrollHandle::new(),
@@ -918,7 +942,7 @@ impl NodePage {
                 return;
             }
         }
-        self.close_capsule_overlays(window, cx);
+        self.close_capsule_panel(false, window, cx);
     }
 
     fn pick_replacement_image(&mut self, id: NodeId, cx: &mut Context<Self>) {

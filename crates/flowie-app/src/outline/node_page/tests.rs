@@ -6625,6 +6625,73 @@ fn click_on_a_capsule_in_the_edited_line_opens_its_popover_below_it(cx: &mut Tes
 }
 
 #[gpui::test]
+fn f2_link_capsule_escape_keeps_the_link_and_its_active_end_but_enter_commits(cx: &mut TestAppContext) {
+    let cfg = AppConfig::default();
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host.as_ref(), cx);
+    });
+    let mut tree = Tree::new();
+    let target = tree.create_at(ROOT, 0, "笔记");
+    let web = "[主页](https://example.invalid)";
+    let internal = format!("[笔记](flowie:{target})");
+    let raw = format!("前文 {web} 然后 {internal} 后文");
+    let row = tree.create_at(ROOT, 1, &raw);
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(cfg));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(720.)));
+    cx.run_until_parked();
+
+    // Enter F2 from a caret touching a link and from a backward selection.
+    for (link, reversed) in [(web, false), (internal.as_str(), true)] {
+        let start = raw.find(link).unwrap();
+        let range = start..start + link.len();
+        page.update_in(cx, |p, window, cx| {
+            p.start_edit(Target::Text(row), range.end, window, cx);
+            if reversed {
+                let e = p.edit.as_mut().unwrap();
+                e.sel = range.clone();
+                e.reversed = true;
+            }
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        let label = page.read_with(cx, |p, _| {
+            assert_eq!(p.edit.as_ref().unwrap().sel, range);
+            p.capsule_panel.as_ref().expect("F2 opened the link").fields[0].1.clone()
+        });
+        label.update(cx, |f, cx| f.set_text("未提交", false, cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.focus.is_focused(window));
+            assert!(p.capsule_panel.is_none());
+            assert_eq!(p.edit_text(cx), raw);
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!(e.sel, range);
+            assert_eq!(e.reversed, reversed);
+        });
+    }
+
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    let label = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
+    label.update(cx, |f, cx| f.set_text("新标题", false, cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let renamed = format!("[新标题](flowie:{target})");
+        let end = raw.find(&internal).unwrap() + renamed.len();
+        assert!(p.capsule_panel.is_none());
+        assert_eq!(p.edit_text(cx), raw.replace(&internal, &renamed));
+        assert_eq!(p.edit.as_ref().unwrap().sel, end..end);
+    });
+}
+
+#[gpui::test]
 fn paper_capsule_editing_covers_links_mentions_tags_highlights_ime_and_undo(cx: &mut TestAppContext) {
     use super::capsule::{CapsuleAction, CapsuleError, CapsuleField, CapsuleKind, CapsuleSuggestionItem};
     use gpui::{point, px, size, EntityInputHandler, Modifiers, MouseButton};

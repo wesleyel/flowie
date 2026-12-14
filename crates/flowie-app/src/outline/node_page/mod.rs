@@ -1143,6 +1143,19 @@ impl NodePage {
         self.close_inline();
         self.clear_pending_rename();
 
+        // Undo can reopen a mirror. Check its exact occurrence *after* projecting
+        // the fold, before ancestry would redirect the caret to an external source.
+        // An oversized batch omits its change list; require the same exact row.
+        let projected_fold = !zoom_gone
+            && self.model.query.is_empty()
+            && caret.is_some_and(|c| c.node.is_virtual())
+            && outcome.structure_changed
+            && outcome.changes.as_deref().is_none_or(|changes| {
+                !changes.is_empty() && changes.iter().all(|c| matches!(c.edit, flowie_core::tree::Edit::Fold { .. }))
+            });
+        if projected_fold {
+            self.refresh(true, cx);
+        }
         if let Some(c) = caret {
             let zoom_target = {
                 let s = self.session.read(cx);
@@ -1150,8 +1163,9 @@ impl NodePage {
                     let zoom_src = if self.model.zoom == ROOT { ROOT } else { s.ws.tree.source(self.model.zoom) };
                     // Content edits below a mirror request a structural refresh with no moved rows.
                     // Trust the exact visible occurrence: is_ancestor resolves it to the source on another page.
-                    let visible_mirror =
-                        c.node.is_virtual() && matches!(outcome.changes.as_deref(), Some([])) && self.model.row_index(c.node).is_some();
+                    let visible_mirror = c.node.is_virtual()
+                        && (projected_fold || matches!(outcome.changes.as_deref(), Some([])))
+                        && self.model.row_index(c.node).is_some();
                     let needs_zoom = !visible_mirror
                         && c.node != self.model.zoom
                         && s.ws.tree.source(c.node) != zoom_src
@@ -1197,12 +1211,14 @@ impl NodePage {
             if !spliced {
                 self.filter_rows_keeping(false, cx);
             }
-        } else if let Some(changes) = applied_changes {
-            if !self.try_incremental_outline_refresh(changes, true, cx) {
+        } else if !projected_fold {
+            let spliced = match applied_changes {
+                Some(changes) => self.try_incremental_outline_refresh(changes, true, cx),
+                None => self.splice_external(outcome, true, cx),
+            };
+            if !spliced {
                 self.refresh(true, cx);
             }
-        } else if !self.splice_external(outcome, true, cx) {
-            self.refresh(true, cx);
         }
 
         match caret {

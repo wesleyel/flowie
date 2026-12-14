@@ -282,4 +282,19 @@ mod tests {
         assert_eq!(filter_command_items(&items, "app opml"), vec![0]);
         assert!(filter_command_items(&items, "nonexistent").is_empty());
     }
+
+    #[test]
+    fn toggle_theme_is_searchable_by_theme_light_dark_and_chinese_keywords() {
+        let cfg = AppConfig::default();
+        let items = build_command_catalog(Os::Mac, &cfg, |_| CommandState::default());
+        let target = BindingTarget::simple("app.toggle_theme");
+        let entry = items.iter().find(|it| it.target == target).expect("toggle_theme missing from catalog");
+        assert_eq!(entry.shortcut_keys.as_deref(), Some("cmd-shift-l"));
+        assert_eq!(entry.icon, VisualIcon::Svg("sun-moon"));
+
+        for query in ["主题", "明暗", "黑白", "浅色", "深色", "theme", "light", "dark", "appearance", "cmd-shift-l"] {
+            let hits = filter_command_items(&items, query);
+            assert!(hits.iter().any(|&ix| items[ix].target == target), "query {query:?} did not match app.toggle_theme");
+        }
+    }
 }

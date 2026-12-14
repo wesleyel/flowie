@@ -4,7 +4,7 @@
 use gpui::{App, Context, Entity, EventEmitter, Global, WindowAppearance};
 
 use crate::config::{AppConfig, Author};
-use flowie_ui::config::ContentWidth;
+use flowie_ui::config::{ContentWidth, ThemeMode};
 use flowie_ui::i18n;
 use flowie_ui::ui::theme::ThemeOptions;
 
@@ -74,6 +74,12 @@ impl ConfigStore {
     pub fn cycle_content_width(&mut self, cx: &mut Context<Self>) -> ContentWidth {
         let next = self.config.content_width.next();
         self.update(cx, |c| c.content_width = next);
+        next
+    }
+
+    pub fn toggle_theme(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) -> ThemeMode {
+        let next = self.config.toggled_theme(appearance, forced_dark_from_env());
+        self.update(cx, |c| c.theme = next);
         next
     }
 
@@ -199,5 +205,44 @@ mod tests {
                 persist: true,
             }]
         );
+    }
+
+    #[gpui::test]
+    fn toggle_theme_emits_theme_persist_diff_and_preserves_custom_variants(cx: &mut gpui::TestAppContext) {
+        let mut initial = AppConfig::default();
+        initial.theme = ThemeMode::System;
+        initial.light_theme = "celadon-light".into();
+        initial.dark_theme = "tokyonight".into();
+        let store = cx.new(|_| ConfigStore::new(initial));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen_sub = seen.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&store, move |_, ev: &ConfigEvent, _| {
+                seen_sub.borrow_mut().push(ev.clone());
+            })
+        });
+
+        let first = store.update(cx, |s, cx| s.toggle_theme(WindowAppearance::Dark, cx));
+        assert_eq!(first, ThemeMode::Light);
+        let second = store.update(cx, |s, cx| s.toggle_theme(WindowAppearance::Dark, cx));
+        assert_eq!(second, ThemeMode::Dark);
+        cx.run_until_parked();
+
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.config().theme, ThemeMode::Dark);
+            assert_eq!(s.config().light_theme, "celadon-light");
+            assert_eq!(s.config().dark_theme, "tokyonight");
+        });
+        let expected = ConfigEvent::Changed {
+            theme: true,
+            language: false,
+            bindings: false,
+            global_hotkey: false,
+            layout: false,
+            sync: false,
+            agent: false,
+            persist: true,
+        };
+        assert_eq!(*seen.borrow(), vec![expected.clone(), expected]);
     }
 }

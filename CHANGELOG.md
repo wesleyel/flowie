@@ -28,6 +28,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Read, edit, write back**: reading a subtree to the agent can carry bullet identity, mirrors, folds and stars, so writing it back keeps them.
 - **Reading**
   - **Resize outline text from the keyboard**: increase, decrease or reset the outline text size while keeping your place, without scaling the rest of the interface.
+- **UI**
+  - **Quick light/dark mode toggle**: switch between light and dark mode anytime from the command palette or with `⌘⇧L` (`Ctrl+Shift+L` on Windows and Linux), keeping your chosen light and dark themes and customizable in Settings → Shortcuts.
 
 ### Changed
 

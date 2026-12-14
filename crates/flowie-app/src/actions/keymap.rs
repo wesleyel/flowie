@@ -678,6 +678,9 @@ mod tests {
         }
         assert_eq!(keys_on(Os::Mac, "jump", &cfg), vec!["cmd-k"]);
         assert_eq!(keys_on(Os::Mac, "command-palette", &cfg), vec!["cmd-shift-k"]);
+        assert_eq!(keys_on(Os::Mac, "toggle-theme", &cfg), vec!["cmd-shift-l"]);
+        assert_eq!(keys_on(Os::Windows, "toggle-theme", &cfg), vec!["ctrl-shift-l"]);
+        assert_eq!(keys_on(Os::Linux, "toggle-theme", &cfg), vec!["ctrl-shift-l"]);
         assert_eq!(keys_on(Os::Mac, "reading-mode", &cfg), vec!["cmd-alt-r"]);
         assert_eq!(keys_on(Os::Mac, "typewriter-mode", &cfg), vec!["cmd-alt-t"]);
         assert_eq!(keys_on(Os::Mac, "today", &cfg), vec!["cmd-shift-t"]);

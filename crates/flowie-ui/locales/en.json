@@ -783,6 +783,7 @@
     "export-package": "Export as Package…",
     "trash": "Trash",
     "settings": "Settings",
+    "toggle-theme": "Toggle light / dark mode",
     "command-palette": "Command palette",
     "quick-capture": "Quick capture",
     "quit": "Quit",

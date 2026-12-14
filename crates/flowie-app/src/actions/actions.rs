@@ -140,7 +140,10 @@ impl ActionSpec {
     pub const fn aliases(&self) -> &'static str {
         match self.slash {
             Some(s) => s.aliases,
-            None => "",
+            None => match self.id {
+                ActionId::ToggleTheme => "theme appearance light dark night day 主题 外观 明暗 黑白 浅色 深色 暗黑 日间 夜间",
+                _ => "",
+            },
         }
     }
 }
@@ -269,6 +272,7 @@ pub enum ActionId {
     Trash,
     Settings,
     About,
+    ToggleTheme,
     CommandPalette,
     WhatsNew,
     CheckUpdates,
@@ -1938,6 +1942,20 @@ pub static ACTIONS: &[ActionSpec] = &[
         shortcut_id: None,
         default_when: None,
         chords: &[],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
+        id: ActionId::ToggleTheme,
+        group: ActionGroup::App,
+        icon: svg("sun-moon"),
+        target: || BindingTarget::simple("app.toggle_theme"),
+        label_key: "shortcut.toggle-theme",
+        menu_label_key: None,
+        shortcut_id: Some("toggle-theme"),
+        default_when: None,
+        chords: &[c!(primary "shift-l", None)],
         in_text_field: false,
         in_palette: true,
         slash: None,

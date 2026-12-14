@@ -339,6 +339,11 @@ mod tests {
         moved.set_shortcut_override("bold", vec!["ctrl-alt-shift-9".to_string()]);
         assert!(super::matches_query(bold, "ctrl-alt-shift-9", &moved));
         assert!(super::matches_global_query("quick capture", &none));
+
+        let toggle_theme = ActionId::ToggleTheme.spec();
+        for query in ["主题", "明暗", "黑白", "theme", "light", "dark", "toggle-theme"] {
+            assert!(super::matches_query(toggle_theme, query, &none), "{query:?}");
+        }
     }
 
     #[gpui::test]
@@ -374,5 +379,17 @@ mod tests {
             page.update(cx, |p, cx| p.finish_recording(RecordTarget::GlobalQuickCapture, Some(def.into()), cx));
             assert_eq!(config.read_with(cx, |s, _| s.config().quick_capture_hotkey.clone()), None);
         }
+
+        // Customizing and resetting the toggle-theme shortcut via Settings → Shortcuts.
+        let default_theme_key = keymap::keys_for("toggle-theme", &AppConfig::default());
+        assert_eq!(default_theme_key, vec![if platform::OS == platform::Os::Mac { "cmd-shift-l" } else { "ctrl-shift-l" }]);
+        page.update(cx, |p, cx| {
+            p.finish_recording(RecordTarget::Shortcut { id: "toggle-theme", index: Some(0) }, Some("alt-shift-l".into()), cx)
+        });
+        assert_eq!(config.read_with(cx, |s, _| keymap::keys_for("toggle-theme", s.config())), vec!["alt-shift-l"]);
+        assert_eq!(config.read_with(cx, |s, _| s.config().override_keys_for("toggle-theme")), Some(vec!["alt-shift-l".to_string()]));
+        page.update(cx, |p, cx| p.reset_binding("toggle-theme", cx));
+        assert_eq!(config.read_with(cx, |s, _| keymap::keys_for("toggle-theme", s.config())), default_theme_key);
+        assert_eq!(config.read_with(cx, |s, _| s.config().override_keys_for("toggle-theme")), None);
     }
 }

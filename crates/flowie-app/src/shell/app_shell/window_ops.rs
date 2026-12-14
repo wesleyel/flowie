@@ -588,4 +588,118 @@ mod tests {
             assert_eq!(s.test_flush_calls.get(), 1);
         });
     }
+
+    #[gpui::test]
+    fn toggle_theme_command_flips_system_appearance_persists_and_respects_custom_shortcut(cx: &mut TestAppContext) {
+        use flowie_ui::config::ThemeMode;
+        use flowie_ui::ui::theme::ActiveTheme;
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+        let cfg_path = std::env::temp_dir().join(format!("flowie-toggle-theme-test-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&cfg_path);
+
+        let mut tree = Tree::new();
+        let _ = tree.create_at(ROOT, 0, "Theme toggle test item");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let mut cfg = AppConfig::default();
+        cfg.theme = ThemeMode::System;
+        cfg.light_theme = "celadon-light".into();
+        cfg.dark_theme = "tokyonight".into();
+        cfg.sidebar_open = true;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        cx.update(|cx| {
+            let plat = platform::host(cx);
+            keymap::KeymapEngine::install(&cfg, plat.as_ref(), cx);
+        });
+
+        let cfg_path_for_shell = cfg_path.clone();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(Workspace::new(tree), None, Vec::new(), cfg_path_for_shell, cfg, None, Some(tx), rx, false, cx);
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        let initial_dark = vcx.update(|_, cx| cx.theme().dark);
+        let expected_first_mode = if initial_dark { ThemeMode::Light } else { ThemeMode::Dark };
+        let expected_first_id = if initial_dark { "celadon-light" } else { "tokyonight" };
+
+        // 1. Default shortcut toggles from System to the opposite explicit mode.
+        let default_stroke = if platform::OS == platform::Os::Mac { "cmd-shift-l" } else { "ctrl-shift-l" };
+        vcx.simulate_keystrokes(default_stroke);
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        shell.read_with(vcx, |s, cx| {
+            let c = s.config.read(cx).config();
+            assert_eq!(c.theme, expected_first_mode);
+            assert_eq!(c.light_theme, "celadon-light");
+            assert_eq!(c.dark_theme, "tokyonight");
+        });
+        vcx.update(|_, cx| {
+            assert_eq!(cx.theme().dark, !initial_dark);
+            assert_eq!(cx.theme().id, expected_first_id);
+        });
+
+        // Persisted settings.json records the toggled mode and retains selected themes.
+        shell.update(vcx, |s, cx| {
+            s.file_service.update(cx, |fs, cx| fs.flush_config_sync(cx));
+        });
+        let saved = AppConfig::from_json_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(saved.theme, expected_first_mode);
+        assert_eq!(saved.light_theme, "celadon-light");
+        assert_eq!(saved.dark_theme, "tokyonight");
+
+        // 2. Command Palette execution flips back to the opposite mode.
+        let expected_second_mode = if initial_dark { ThemeMode::Dark } else { ThemeMode::Light };
+        let expected_second_id = if initial_dark { "tokyonight" } else { "celadon-light" };
+        shell.update_in(vcx, |s, window, cx| {
+            s.apply_palette_choice(PaletteMode::Commands, PaletteChoice::Command(BindingTarget::simple("app.toggle_theme")), window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, expected_second_mode);
+        });
+        vcx.update(|_, cx| {
+            assert_eq!(cx.theme().dark, initial_dark);
+            assert_eq!(cx.theme().id, expected_second_id);
+        });
+
+        // 3. Custom shortcut override takes effect through ConfigStore -> KeymapEngine.
+        shell.update(vcx, |s, cx| {
+            s.config.update(cx, |store, cx| {
+                store.update_mut(cx, |c| c.set_shortcut_override("toggle-theme", vec!["alt-shift-l".into()]));
+            });
+        });
+        vcx.run_until_parked();
+
+        // Old default stroke no longer toggles.
+        vcx.simulate_keystrokes(default_stroke);
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, expected_second_mode);
+        });
+
+        // New custom stroke toggles theme again.
+        vcx.simulate_keystrokes("alt-shift-l");
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, expected_first_mode);
+        });
+        vcx.update(|_, cx| {
+            assert_eq!(cx.theme().dark, !initial_dark);
+            assert_eq!(cx.theme().id, expected_first_id);
+        });
+
+        let _ = std::fs::remove_file(&cfg_path);
+    }
 }

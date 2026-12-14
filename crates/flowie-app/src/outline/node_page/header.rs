@@ -173,6 +173,7 @@ impl NodePage {
         let collapse = self.title_collapse(cx);
         self.title_collapsed = collapse;
         let ephemeral = self.ephemeral;
+        let has_host_sidebar = !ephemeral || self.shares_host_sidebar;
         let win_w = f32::from(window.viewport_size().width);
         let in_drawer_mode = sidebar_drawer_width(theme.ui_scale, win_w).is_some();
 
@@ -184,7 +185,7 @@ impl NodePage {
             let saved = !ephemeral && !self.model.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.model.query.trim());
             let sync_enabled = !ephemeral && cfg.sync.enabled;
             let sync_status = sync_enabled.then(|| s.sync_status(&cfg.sync));
-            let sidebar_open = !ephemeral && cfg.sidebar_open;
+            let sidebar_open = has_host_sidebar && cfg.sidebar_open;
             let tip = |key: &'static str, label: &'static str| -> SharedString {
                 crate::actions::keymap::shortcut_text(key, cfg)
                     .map_or_else(|| label.to_string(), |keys| format!("{label}    {keys}"))
@@ -193,7 +194,7 @@ impl NodePage {
             let star_tip = tip("star", t!("shortcut.star"));
             let calendar_tip = tip("calendar", t!("shortcut.calendar"));
             let (can_back, can_forward) = history.unwrap_or((false, false));
-            let nav_props = build_chrome_nav_props(cfg, !ephemeral, sidebar_open, can_back, can_forward, theme.ui_scale);
+            let nav_props = build_chrome_nav_props(cfg, has_host_sidebar, sidebar_open, can_back, can_forward, theme.ui_scale);
             (refs, starred, saved, sync_enabled, sync_status, sidebar_open, star_tip, calendar_tip, nav_props)
         };
 
@@ -202,7 +203,7 @@ impl NodePage {
         nav_props.sidebar_badge_dot = sidebar_badge_dot;
         let vis_w = self.sidebar_visual_width.unwrap_or(0.0);
         let traffic_pad = traffic_reserve(window, theme.ui_scale);
-        let show_leading_nav = !self.compact_capture && !desktop_sidebar_visible && (!ephemeral || history.is_some());
+        let show_leading_nav = !self.compact_capture && !desktop_sidebar_visible && (has_host_sidebar || history.is_some());
         let column = self.sidebar_visual_width.map_or_else(|| self.pane_width(window, cx), |w| (win_w - w).max(160.));
         let (base_left_pad, right_pad) = content_bar_padding(column, desktop_sidebar_visible, window, &theme);
         let gutter = theme.content_gutter_for(column);

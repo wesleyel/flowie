@@ -115,6 +115,7 @@ impl OutlineSidebar {
         items: &Rc<Vec<SidebarItem>>,
         current: usize,
         config: &Entity<ConfigStore>,
+        modal_open: bool,
         window: &mut Window,
         cx: &mut Context<PageHost>,
     ) -> Option<usize> {
@@ -177,7 +178,7 @@ impl OutlineSidebar {
             Drawer { focus, previous: None, cursor, items: Rc::clone(items), keyboard: false, _keys: keys }
         });
         // Do not seize focus from a palette or dialog opened before a resize.
-        if !drawer.focus.is_focused(window) && !window.context_stack().iter().any(|context| context.contains("Modal")) {
+        if !drawer.focus.is_focused(window) && !modal_open {
             drawer.previous = window.focused(cx).map(|h| h.downgrade());
             window.focus(&drawer.focus, cx);
         }

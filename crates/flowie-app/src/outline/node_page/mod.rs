@@ -225,6 +225,9 @@ pub struct NodePage {
     reveal_input_caret: bool,
     pub reading_mode: bool,
     pub ephemeral: bool,
+    /// True when hosted inside `PageHost` alongside the shared `OutlineSidebar`
+    /// (including ephemeral built-in readers like What's New, excluding modal popups).
+    pub shares_host_sidebar: bool,
     pub compact_capture: bool,
     pub reference_session: Option<Entity<DocumentSession>>,
     pub root_title: Option<gpui::SharedString>,
@@ -448,6 +451,7 @@ impl NodePage {
             reveal_input_caret: false,
             reading_mode: false,
             ephemeral: false,
+            shares_host_sidebar: false,
             compact_capture: false,
             reference_session: None,
             root_title: None,
@@ -489,7 +493,7 @@ impl NodePage {
     /// only on non-web hosts when an unskipped update is active and the desktop sidebar is hidden
     /// (collapsed or in narrow-window drawer mode).
     pub fn show_sidebar_update_dot(&self, desktop_sidebar_visible: bool, cx: &App) -> bool {
-        !self.ephemeral
+        (!self.ephemeral || self.shares_host_sidebar)
             && !desktop_sidebar_visible
             && flowie_ui::platform::host(cx).capabilities().supports_desktop_update_badge()
             && self.updater.as_ref().is_some_and(|u| u.read(cx).indicator_release(cx).is_some())

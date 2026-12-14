@@ -1123,8 +1123,8 @@ impl NodePage {
 
     pub(super) fn pane_width(&self, window: &Window, cx: &App) -> f32 {
         let win = f32::from(window.viewport_size().width);
-        // Match PageHost: an overlaid directory takes no space from text or hit testing.
-        if self.ephemeral || flowie_ui::config::sidebar_drawer_width(cx.theme().ui_scale, win).is_some() {
+        // Match PageHost: an overlaid directory or modal ephemeral reader takes no space from text or hit testing.
+        if (!self.shares_host_sidebar && self.ephemeral) || flowie_ui::config::sidebar_drawer_width(cx.theme().ui_scale, win).is_some() {
             return win;
         }
         if let Some(w) = self.sidebar_motion_width {

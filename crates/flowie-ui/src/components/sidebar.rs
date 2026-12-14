@@ -1016,13 +1016,32 @@ impl SidebarRail {
     where
         R: IntoIterator<Item = RailRow>,
     {
+        self.panel_with_active_dock(scroll, item_count, chrome, None, theme, rows, on_intent)
+    }
+
+    /// Like [`Self::panel_with_chrome`], highlighting `active_dock` when an auxiliary
+    /// page (such as Trash) shares the outline sidebar.
+    #[allow(clippy::too_many_arguments)]
+    pub fn panel_with_active_dock<R>(
+        self,
+        scroll: &UniformListScrollHandle,
+        item_count: usize,
+        chrome: SidebarChrome,
+        active_dock: Option<DockIntent>,
+        theme: Theme,
+        rows: impl Fn(Range<usize>, &App) -> R + 'static,
+        on_intent: impl Fn(RailIntent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div>
+    where
+        R: IntoIterator<Item = RailRow>,
+    {
         let rail = Self { secondary_ink: Some(self.secondary_ink(theme)), ..self };
         let k = rail.scale;
         let item_h = Self::item_height(theme);
         let idle_ink = rail.secondary_ink(theme);
         let on_intent = Rc::new(on_intent);
 
-        let dock_chrome = chrome.dock_chrome(None);
+        let dock_chrome = chrome.dock_chrome(active_dock);
         let on_search = Rc::clone(&on_intent);
         let search_box = div().flex_none().w_full().px(px(8. * k)).pt(px(8. * k)).pb(px(4. * k)).child(
             h_flex()

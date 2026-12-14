@@ -7,7 +7,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::command_schema::{CommandArgs, CommandId, CommandState};
 use crate::page::{
-    render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute, PageViewState,
+    render_auxiliary_header_with_sidebar, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute,
+    PageSidebarChrome, PageViewState,
 };
 use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::session::{ago, DocumentSession, SessionEvent};
@@ -26,6 +27,7 @@ struct TrashEntry {
 pub struct TrashPage {
     session: Entity<DocumentSession>,
     config: Entity<ConfigStore>,
+    pub(crate) sidebar_chrome: PageSidebarChrome,
     entries: Vec<TrashEntry>,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -90,6 +92,7 @@ impl TrashPage {
         let mut page = Self {
             session,
             config,
+            sidebar_chrome: PageSidebarChrome::default(),
             entries: Vec::new(),
             scroll: ScrollHandle::new(),
             focus,
@@ -175,7 +178,7 @@ impl Page for TrashPage {
     }
 
     fn render_header(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        render_auxiliary_header(t!("trash.title"), can_back, can_forward, &self.config, window, cx)
+        render_auxiliary_header_with_sidebar(t!("trash.title"), self.sidebar_chrome, can_back, can_forward, &self.config, window, cx)
     }
 
     fn capture_view_state(&self, _cx: &App) -> PageViewState {
@@ -245,6 +248,14 @@ impl Render for TrashPage {
             })
             .collect();
 
+        let win_w = f32::from(window.viewport_size().width);
+        let inset = if self.sidebar_chrome.desktop_sidebar_visible {
+            self.sidebar_chrome.sidebar_visual_width.unwrap_or(self.sidebar_chrome.desktop_sidebar_width)
+        } else {
+            0.0
+        };
+        let avail_w = (win_w - inset).max(160.0);
+
         TrashList {
             rows: &rows,
             copy: TrashCopy {
@@ -256,7 +267,8 @@ impl Render for TrashPage {
             spacing,
             max_width,
         }
-        .paint(
+        .paint_in_width(
+            avail_w,
             window,
             &self.scroll,
             &self.focus,

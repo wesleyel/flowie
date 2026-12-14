@@ -71,8 +71,22 @@ impl TrashList<'_> {
         cx: &App,
         on_intent: impl Fn(&TrashIntent, &mut Window, &mut App) + 'static,
     ) -> ScrollArea {
+        self.paint_in_width(f32::from(window.viewport_size().width), window, scroll, focus, cx, on_intent)
+    }
+
+    /// Paint the Trash reading column against an explicit `available_width` (e.g.
+    /// `main_pane` width when a desktop sidebar is open alongside the Trash page).
+    pub fn paint_in_width(
+        self,
+        available_width: f32,
+        _window: &Window,
+        scroll: &ScrollHandle,
+        focus: &FocusHandle,
+        cx: &App,
+        on_intent: impl Fn(&TrashIntent, &mut Window, &mut App) + 'static,
+    ) -> ScrollArea {
         let theme = cx.theme();
-        let col = theme.content_column(f32::from(window.viewport_size().width), self.max_width);
+        let col = theme.content_column(available_width, self.max_width);
         let body = theme.content.body;
         let layout = TrashLayout::measure(col.column, None, 0., body.size, f32::from(theme.font_size.body));
         let row_line_h = self.spacing.scale_line_h(body.line_height);

@@ -409,6 +409,7 @@ impl Render for AppShell {
             top_banners.push(self.render_save_banner(err, cx).into_any_element());
         }
         self.page_host.read(cx).set_top_banners(top_banners);
+        self.page_host.read(cx).set_modal_overlay_open(!self.overlays.read(cx).is_empty());
 
         let content = v_flex()
             .key_context(key_ctx)

@@ -14,6 +14,7 @@ use gpui::{
 
 use crate::components::sidebar::{DockIntent, SidebarDockChrome, SidebarRail};
 use crate::components::{Badge, Button, CodeBlock, HoverRow, IconButton, Keycap, ScrollArea, TextField, Toggle, Variant};
+use crate::ui::anim::{apply_enter_motion, MotionAxis, MotionFrame};
 use crate::ui::icons::{icon, VisualIcon, VisualIconSlot, MD};
 use crate::ui::styled::{h_flex, v_flex, StyledExt};
 use crate::ui::theme::{ActiveTheme, Theme, ThemeSwatch};
@@ -930,6 +931,18 @@ pub fn settings_content_pane(
     self_scrolling_body: bool,
     theme: &Theme,
 ) -> gpui::Div {
+    settings_content_pane_with_motion(active_label, body, body_scroll, self_scrolling_body, theme, MotionFrame::SETTLED)
+}
+
+/// The heading, navigation and their hit targets never move or fade.
+pub fn settings_content_pane_with_motion(
+    active_label: Option<SharedString>,
+    body: AnyElement,
+    body_scroll: &ScrollHandle,
+    self_scrolling_body: bool,
+    theme: &Theme,
+    frame: MotionFrame,
+) -> gpui::Div {
     let k = theme.ui_scale;
     let wrapped =
         if self_scrolling_body { body } else { ScrollArea::new("settings-bar", body_scroll, body).size_full().into_any_element() };
@@ -957,7 +970,11 @@ pub fn settings_content_pane(
                     .child(h_flex().w_full().max_w(px(760. * k)).mx_auto().pt(px(16. * k)).pb(px(6. * k)).gap(px(8. * k)).child(title_el)),
             )
         })
-        .child(v_flex().relative().flex_1().min_h_0().child(wrapped))
+        .child(settings_form(wrapped, frame))
+}
+
+fn settings_form(content: AnyElement, frame: MotionFrame) -> gpui::Div {
+    apply_enter_motion(v_flex().relative().flex_1().min_h_0(), frame, MotionAxis::None).child(content)
 }
 
 /// One projected destination in the Settings navigation rail.
@@ -1010,6 +1027,18 @@ impl<Id: Copy + PartialEq + 'static> SettingsShell<'_, Id> {
     pub fn paint(
         self,
         content: Option<AnyElement>,
+        window: &Window,
+        cx: &App,
+        on_intent: impl Fn(SettingsShellIntent<Id>, &mut Window, &mut App) + 'static,
+    ) -> (gpui::Div, bool) {
+        self.paint_with_tab_motion(content, MotionFrame::SETTLED, window, cx, on_intent)
+    }
+
+    /// Apply the same form-only entrance as the shared-sidebar layout.
+    pub fn paint_with_tab_motion(
+        self,
+        content: Option<AnyElement>,
+        frame: MotionFrame,
         window: &Window,
         cx: &App,
         on_intent: impl Fn(SettingsShellIntent<Id>, &mut Window, &mut App) + 'static,
@@ -1127,7 +1156,7 @@ impl<Id: Copy + PartialEq + 'static> SettingsShell<'_, Id> {
                                     .child(selected_title),
                             )
                         })
-                        .child(v_flex().relative().flex_1().min_h_0().child(content)),
+                        .child(settings_form(content, frame)),
                 )
             });
 

@@ -203,6 +203,18 @@ pub const RAIL_MOTION: RailMotion = RailMotion {
     drawer: RailSpec { duration: Duration::from_millis(235), curve: CubicBezier::RAIL_DRAWER },
 };
 
+/// Fade the incoming form on the shorter rail beat. Keep it legible and
+/// stationary throughout, including when stepping through several tabs.
+pub const TAB: MotionPreset = MotionPreset {
+    name: "Tab",
+    duration: RAIL_MOTION.close.duration,
+    curve: CubicBezier::EASE_OUT_CUBIC,
+    distance: 0.0,
+    opacity: 0.82,
+    scale: 1.0,
+    spring: 0.0,
+};
+
 /// Approved discrete scroll timing tokens (`motion.json` -> `scrollMotion`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollMotion {
@@ -396,12 +408,9 @@ impl EnterAnim {
 
     /// Sample the current frame and request the next animation frame iff still active.
     pub fn sample(&mut self, window: &gpui::Window, cx: &gpui::App) -> MotionFrame {
-        if prefers_reduced_motion(cx) {
-            self.tween = None;
-            return MotionFrame::SETTLED;
-        }
+        // Don't query the platform's accessibility settings on idle renders.
         match self.tween {
-            Some(tween) if !tween.done() => {
+            Some(tween) if !tween.done() && !prefers_reduced_motion(cx) => {
                 window.request_animation_frame();
                 crate::ui::probe::animating();
                 self.preset.enter_frame(tween.t(), false)
@@ -804,6 +813,17 @@ mod tests {
         let exit_reduced = PRESET.exit_frame(0.0, true);
         assert_eq!(exit_reduced.opacity, 0.0);
         assert_eq!(exit_reduced.offset_px, PRESET.distance);
+    }
+
+    #[test]
+    fn tab_fade_keeps_the_form_legible_and_stationary() {
+        let first = TAB.enter_frame(0.0, false);
+        let middle = TAB.enter_frame(0.5, false);
+        assert_eq!(TAB.duration, RAIL_MOTION.close.duration);
+        assert!(first.opacity >= 0.8 && first.opacity < middle.opacity && middle.opacity < 1.0);
+        assert_eq!((first.offset_px, first.scale), (0.0, 1.0));
+        assert_eq!(TAB.enter_frame(1.0, false), MotionFrame::SETTLED);
+        assert_eq!(TAB.enter_frame(0.0, true), MotionFrame::SETTLED);
     }
 
     #[test]

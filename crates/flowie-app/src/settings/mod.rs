@@ -413,6 +413,10 @@ impl SettingsPage {
         cx.notify();
     }
 
+    pub(crate) fn settle_motion(&mut self) {
+        self.tab_motion.finish();
+    }
+
     pub fn set_tab(&mut self, tab: SettingsTabId, cx: &mut Context<Self>) {
         self.switch_tab(tab, true, cx);
     }
@@ -1196,6 +1200,11 @@ mod tests {
             p.close_compact_navigation(true, window, cx);
             assert_eq!(p.tab, Editor);
             assert_eq!(started(p), !reduced);
+            assert!(p.focus.is_focused(window));
+
+            p.settle_motion();
+            assert!(!started(p));
+            assert_eq!(p.tab, Editor);
             assert!(p.focus.is_focused(window));
 
             p.switch_tab(General, false, cx);

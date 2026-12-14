@@ -726,8 +726,11 @@ impl PageHost {
         }
     }
 
-    /// Snap any active sidebar/drawer motion to its target state (used by deterministic headless screenshots).
+    /// Snap sidebar, drawer and form motion for deterministic headless screenshots.
     pub fn settle_motion(&mut self, cx: &mut Context<Self>) {
+        if let Some(settings) = self.active_settings() {
+            settings.update(cx, |s, _| s.settle_motion());
+        }
         let mode = self.sidebar_mode(cx);
         let narrow = self.sidebar_last_narrow == Some(true);
         let want_open = match mode {

@@ -19,6 +19,7 @@ pub struct MarkLayout {
     pub text_width: f32,
     pub template: f32,
     pub links: f32,
+    pub source: f32,
     pub line: f32,
     pub below: bool,
     pub split: bool,
@@ -34,8 +35,22 @@ impl MarkLayout {
     }
 
     pub fn measure(has_template: bool, references: usize, width: f32, theme: &Theme, line_h: f32, caption: bool) -> Self {
+        Self::measure_with_source(has_template, references, false, width, theme, line_h, caption)
+    }
+
+    /// Give a mirror a stable right margin, never more than a quarter of a
+    /// wide row. Narrow rows keep their full text width and put marks below.
+    pub fn measure_with_source(
+        has_template: bool,
+        references: usize,
+        has_source: bool,
+        width: f32,
+        theme: &Theme,
+        line_h: f32,
+        caption: bool,
+    ) -> Self {
         let mut plan = Self { text_width: width, ..Default::default() };
-        if !has_template && references == 0 {
+        if !has_template && references == 0 && !has_source {
             return plan;
         }
         let k = theme.ui_scale;
@@ -48,16 +63,25 @@ impl MarkLayout {
             let digits = (references.ilog10() + 1).max(3);
             plan.links = ((26. + 8. * digits as f32) * k).ceil().min(width);
         }
-        let rail = reserve + gap + plan.links;
+        let other = reserve + gap + plan.links;
+        let source_gap = if has_source && other > 0. { Self::GAP } else { 0. };
+        if has_source {
+            plan.source = (width * 0.25).min(240. * k).floor();
+        }
+        let rail = other + source_gap + plan.source;
         // Never narrow the note, query results, or an image to make room
         // for metadata. A caption can be entirely absent and still have a rail.
         plan.below = caption || line_h < plan.line || width - rail - Self::GAP < (16. * theme.content.body.size).max(304.);
         plan.split = both && width - plan.links - gap < (46. * k).round();
         if plan.below {
-            plan.spare = Self::TOP + plan.line;
-            if plan.split {
-                plan.spare += Self::TOP + plan.line;
+            if has_source {
+                // Keep the terminal page name legible next to template and link marks.
+                let remaining = width - other - source_gap;
+                plan.split |= other > 0. && remaining < 80. * k;
+                plan.source = (320. * k).min(if plan.split { width } else { remaining }).max(0.);
             }
+            let rows = if plan.split { usize::from(has_template) + usize::from(references > 0) + usize::from(has_source) } else { 1 };
+            plan.spare = (Self::TOP + plan.line) * rows as f32;
         } else {
             plan.text_width -= rail + Self::GAP;
         }
@@ -186,10 +210,21 @@ pub fn outline_row_marks_strip(
     template_badge: Option<AnyElement>,
     reference_chip: Option<AnyElement>,
 ) -> AnyElement {
+    outline_row_marks_with_source(theme, layout, template_badge, reference_chip, None)
+}
+
+pub fn outline_row_marks_with_source(
+    theme: &Theme,
+    layout: MarkLayout,
+    template_badge: Option<AnyElement>,
+    reference_chip: Option<AnyElement>,
+    source: Option<AnyElement>,
+) -> AnyElement {
     div()
         .flex_none()
         .flex()
         .items_start()
+        .when(layout.below && source.is_some(), |el| el.w_full().justify_end().when(layout.split, |el| el.items_end()))
         .font_family(theme.fonts.ui)
         .font_weight(FontWeight::NORMAL)
         .line_height(px(layout.line))
@@ -199,6 +234,7 @@ pub fn outline_row_marks_strip(
         .when(!layout.split, |el| el.gap(px(MarkLayout::GAP)))
         .children(template_badge)
         .children(reference_chip)
+        .children(source)
         .into_any_element()
 }
 
@@ -367,6 +403,24 @@ mod tests {
         assert!(!wide.below);
         assert_eq!(wide.text_width + 2. * MarkLayout::GAP + wide.template + wide.links, 900.);
         assert_eq!(wide.spare, 0.);
+    }
+
+    #[test]
+    fn mirror_source_rail_preserves_body_and_accounts_for_every_stacked_mark() {
+        let theme = Theme::light();
+        for width in [960., 1440.] {
+            let rail = MarkLayout::measure_with_source(true, 12, true, width, &theme, 24., false);
+            assert!(!rail.below && !rail.split);
+            assert!(rail.source <= 240.);
+            assert_eq!(rail.text_width + rail.template + rail.links + rail.source + 3. * MarkLayout::GAP, width);
+            assert_eq!(rail.spare, 0.);
+        }
+        for (width, template, links, lines) in [(960., true, 12, 1.), (320., false, 0, 1.), (104., false, 12, 2.), (88., true, 12, 3.)] {
+            let rail = MarkLayout::measure_with_source(template, links, true, width, &theme, 24., width == 960.);
+            assert!(rail.below && rail.source > 0. && rail.source <= width);
+            assert_eq!(rail.text_width, width);
+            assert_eq!(rail.spare, (rail.line + MarkLayout::TOP) * lines);
+        }
     }
 
     #[test]

@@ -701,6 +701,7 @@ mod tests {
         "kind-quote",
         "kind-code",
         "mirror",
+        "mirror-source",
         "link-to",
         "toggle-completed",
         "content-width",

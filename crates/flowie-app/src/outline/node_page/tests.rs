@@ -2149,6 +2149,144 @@ fn internal_link_zooms_parents_and_top_level_but_locates_nested_leaves(cx: &mut 
 }
 
 #[gpui::test]
+fn mirror_source_command_follows_the_original_and_gates_stale_or_hidden_targets(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let mirror = h.session.update(cx, |s, cx| {
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        mirror
+    });
+    cx.run_until_parked();
+    let enabled = |cx: &mut TestAppContext| {
+        h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("nav.mirror_source"), &json!({}), cx).enabled)
+    };
+    h.edit(cx, Target::Text(mirror), 0..0);
+    assert!(enabled(cx));
+    h.command(cx, "nav.mirror_source");
+    h.page.read_with(cx, |p, _| assert_eq!(p.editing_node(), Some(h.a), "the command must focus the real row, not zoom into the mirror"));
+    assert!(!enabled(cx));
+    h.edit(cx, Target::Text(mirror), 0..0);
+    // An in-progress composition on a mirror lives in the preedit buffer,
+    // not in the mirror record (whose own text is empty).
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                use gpui::EntityInputHandler as _;
+                p.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+                assert!(p.is_composing());
+            })
+        })
+        .unwrap();
+    assert!(!enabled(cx));
+    h.command(cx, "nav.mirror_source");
+    h.page.read_with(cx, |p, cx| {
+        assert!(p.is_composing());
+        assert_eq!(p.editing_node(), Some(mirror));
+        assert_eq!(p.edit_text(cx), "zhonghéllo wörld");
+        assert_eq!(h.session.read(cx).ws.tree.node(h.a).text, "héllo wörld");
+    });
+    h.page.update(cx, |p, cx| p.cancel_composition(None, cx));
+    h.edit(cx, Target::Text(mirror), 0..0);
+    h.session.update(cx, |s, _| {
+        s.ws.tree.set_completed(h.a, true);
+        s.hide_completed = true;
+    });
+    assert!(!enabled(cx));
+    h.session.update(cx, |s, _| s.hide_completed = false);
+    assert!(enabled(cx));
+    h.session.update(cx, |s, _| s.ws.tree.trash(h.a));
+    assert!(!enabled(cx));
+}
+
+#[gpui::test]
+fn mirror_source_command_requests_the_canonical_leaf_on_another_page(cx: &mut TestAppContext) {
+    use crate::page::PageEvent;
+    use std::{cell::Cell, rc::Rc};
+
+    let h = Harness::new(cx);
+    let (folder, leaf, mirror) = h.session.update(cx, |s, cx| {
+        let folder = s.ws.tree.create_at(ROOT, 1, "Original page");
+        let leaf = s.ws.tree.create_at(folder, 0, "Original leaf");
+        let mirror = s.ws.tree.create_mirror(leaf, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (folder, leaf, mirror)
+    });
+    cx.run_until_parked();
+    let request = Rc::new(Cell::new(None));
+    let sink = request.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&h.page, move |_, event: &PageEvent, _| {
+            if let PageEvent::FocusRestoreAndOpen { parent, focus_node } = event {
+                sink.set(Some((*parent, *focus_node)));
+            }
+        })
+    });
+    h.edit(cx, Target::Text(mirror), 0..0);
+    h.command(cx, "nav.mirror_source");
+    cx.run_until_parked();
+    assert_eq!(request.get(), Some((folder, leaf)));
+}
+
+#[gpui::test]
+fn mirror_source_path_tracks_canonical_ancestors_without_marking_virtual_children(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (folder, original, child, mirror) = h.session.update(cx, |s, cx| {
+        let shelf = s.ws.tree.create_at(ROOT, 1, "**Library**");
+        let folder = s.ws.tree.create_at(shelf, 0, "2025");
+        let original = s.ws.tree.create_at(folder, 0, "Problem");
+        let child = s.ws.tree.create_at(original, 0, "Answer");
+        let mirror = s.ws.tree.create_mirror(original, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (folder, original, child, mirror)
+    });
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, cx| {
+        let projected = p.model.rows.iter().find(|r| r.id.is_virtual() && h.session.read(cx).ws.tree.resolve(r.id) == child).unwrap();
+        assert_eq!(p.row_marks(projected.id, cx).mirror_source, None);
+        assert_eq!(p.row_marks(original, cx).mirror_source, None);
+        assert_eq!(p.row_marks(mirror, cx).mirror_source, Some(original));
+        assert_eq!(p.mirror_source_path(original, cx), "Library › 2025");
+    });
+    h.session.update(cx, |s, _| s.ws.tree.set_text(folder, "2026"));
+    h.page.read_with(cx, |p, cx| assert_eq!(p.mirror_source_path(original, cx), "Library › 2026"));
+    h.page.update(cx, |p, cx| {
+        p.compact_capture = true;
+        assert_eq!(p.row_marks(mirror, cx).mirror_source, None);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn mirror_source_path_click_locates_a_parent_row_instead_of_zooming_into_it(cx: &mut TestAppContext) {
+    use gpui::{px, size, Modifiers};
+
+    let mut tree = Tree::new();
+    let parent = tree.create_at(ROOT, 0, &"Notes › 章节 › ".repeat(12));
+    let original = tree.create_at(parent, 0, "Original");
+    tree.create_at(original, 0, "Child");
+    let page_id = tree.create_at(ROOT, 1, "Reading");
+    let mirror = tree.create_mirror(original, page_id, 0).unwrap();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, page_id, Default::default(), cx).with_ephemeral("Home"));
+    for width in [320., 1440., 960.] {
+        cx.simulate_resize(size(px(width), px(520.)));
+        cx.run_until_parked();
+        let path = cx.debug_bounds("mirror-source").expect("mirrors must expose a clickable source path");
+        let row = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(mirror).unwrap()).unwrap());
+        assert!(row.contains(&path.center()) && path.right() <= row.right(), "path {path:?} outside {row:?}");
+        assert!(path.size.width > px(0.) && path.size.width <= px(320.));
+    }
+    let path = cx.debug_bounds("mirror-source").unwrap();
+    cx.simulate_click(path.center(), Modifiers::none());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.model.zoom, parent);
+        assert_eq!(p.editing_node(), Some(original));
+    });
+}
+
+#[gpui::test]
 fn open_and_locate_expands_collapsed_ancestors_and_flashes_target(cx: &mut TestAppContext) {
     use flowie_ui::ui::anim::Channel;
 

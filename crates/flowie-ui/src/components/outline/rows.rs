@@ -105,25 +105,74 @@ impl QuerySourceTip {
     }
 }
 
+fn source_tip_surface(width: f32, theme: &Theme) -> Div {
+    div()
+        .max_w(px(width))
+        .px_2()
+        .py_1()
+        .rounded(theme.radius.sm)
+        .bg(theme.colors.elevated)
+        .border_1()
+        .border_color(theme.colors.border)
+        .font_family(theme.fonts.ui)
+        .text_size(theme.font_size.caption)
+        .line_height(px(18. * theme.ui_scale))
+        .text_color(theme.colors.text)
+}
+
 impl Render for QuerySourceTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .max_w(px(self.width))
-            .px_2()
-            .py_1()
-            .rounded(theme.radius.sm)
-            .bg(theme.colors.elevated)
-            .border_1()
-            .border_color(theme.colors.border)
-            .font_family(theme.fonts.ui)
-            .text_size(theme.font_size.caption)
-            .line_height(px(18. * theme.ui_scale))
-            .line_clamp(3)
-            .text_ellipsis()
-            .text_color(theme.colors.text)
-            .child(self.label.clone())
+        source_tip_surface(self.width, &cx.theme()).line_clamp(3).text_ellipsis().child(self.label.clone())
     }
+}
+
+struct MirrorSourceTip(QuerySourceTip);
+
+impl Render for MirrorSourceTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        source_tip_surface(self.0.width, &cx.theme()).child(self.0.label.clone())
+    }
+}
+
+/// Right-justify a source path in its reserved slot, but only make the
+/// printed label clickable. Keep the nearest page when the prefix overflows.
+pub fn outline_mirror_source(
+    theme: &Theme,
+    id: gpui::ElementId,
+    path: SharedString,
+    full_path: SharedString,
+    layout: super::MarkLayout,
+    on_locate: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let scale = theme.ui_scale;
+    let label = div()
+        .id(id)
+        .debug_selector(|| "mirror-source".into())
+        .role(gpui::Role::Button)
+        .aria_label(crate::i18n::t!("shortcut.mirror-source"))
+        .aria_value(full_path.clone())
+        .max_w(px(layout.source))
+        .h(px(layout.line))
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_start()
+        .text_size(theme.font_size.xs)
+        .text_color(theme.colors.muted)
+        .cursor_pointer()
+        .hover(|s| s.text_color(theme.colors.link))
+        .child(path)
+        .tooltip(move |window, cx| {
+            let width =
+                QuerySourceTip::available_width(f32::from(window.viewport_size().width), f32::from(window.mouse_position().x), scale);
+            cx.new(|_| MirrorSourceTip(QuerySourceTip { label: full_path.clone(), width })).into()
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |ev, window, cx| {
+            cx.stop_propagation();
+            on_locate(ev, window, cx);
+        });
+    div().flex_none().flex().justify_end().w(px(layout.source)).child(label).into_any_element()
 }
 
 /// Projection for the trailing source-parent column of an inline query hit row.

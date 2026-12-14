@@ -1,11 +1,16 @@
 // - Embed every SVG in assets/icons (Lucide, ISC license) as `icons/<name>.svg`.
 // - Embed every locales/<code>.json (English first: the source and fallback).
 use std::fmt::Write;
+use std::path::PathBuf;
 
 fn main() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
-    println!("cargo:rerun-if-changed={}", dir.display());
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
+    // A shared target can reuse both this executable and its generated tables across checkouts.
+    // Enumerate this invocation's files; resolve the contents when the UI crate is compiled.
+    let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+
+    println!("cargo:rerun-if-changed=assets/icons");
+    let mut names: Vec<String> = std::fs::read_dir(root.join("assets/icons"))
         .expect("assets/icons")
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().to_string())
@@ -14,16 +19,14 @@ fn main() {
     names.sort();
     let mut src = String::from("pub static ICONS: &[(&str, &[u8])] = &[\n");
     for n in &names {
-        let path = dir.join(n);
-        writeln!(src, "    (\"icons/{n}\", include_bytes!({:?})),", path.to_string_lossy()).unwrap();
+        let key = format!("icons/{n}");
+        writeln!(src, r#"    ({key:?}, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/", {key:?}))),"#).unwrap();
     }
     src.push_str("];\n");
-    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("icons.rs");
-    std::fs::write(out, src).unwrap();
+    std::fs::write(out.join("icons.rs"), src).unwrap();
 
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
-    println!("cargo:rerun-if-changed={}", dir.display());
-    let mut codes: Vec<String> = std::fs::read_dir(&dir)
+    println!("cargo:rerun-if-changed=locales");
+    let mut codes: Vec<String> = std::fs::read_dir(root.join("locales"))
         .expect("locales")
         .filter_map(|e| e.ok())
         .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(String::from))
@@ -32,10 +35,8 @@ fn main() {
     assert_eq!(codes.first().map(String::as_str), Some("en"), "locales/en.json is required");
     let mut src = String::from("pub static LOCALES: &[(&str, &str)] = &[\n");
     for c in &codes {
-        let path = dir.join(format!("{c}.json"));
-        writeln!(src, "    (\"{c}\", include_str!({:?})),", path.to_string_lossy()).unwrap();
+        writeln!(src, r#"    ({c:?}, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/", {c:?}, ".json"))),"#).unwrap();
     }
     src.push_str("];\n");
-    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("locales.rs");
-    std::fs::write(out, src).unwrap();
+    std::fs::write(out.join("locales.rs"), src).unwrap();
 }

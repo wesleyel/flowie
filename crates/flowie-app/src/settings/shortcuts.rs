@@ -171,33 +171,54 @@ impl SettingsPage {
             ShortcutRowIntent::Reset => self.reset_global_hotkey(cx),
             ShortcutRowIntent::ToggleRow | ShortcutRowIntent::SelectSlot(_) | ShortcutRowIntent::AddBinding => {
                 self.global_hotkey_reject = false;
-                self.recording =
+                let next =
                     if self.recording == Some(RecordTarget::GlobalQuickCapture) { None } else { Some(RecordTarget::GlobalQuickCapture) };
+                self.set_recording(next, cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn begin_recording_shortcut(&mut self, id: &'static str, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let intent = match index {
+            Some(i) => ShortcutRowIntent::SelectSlot(i),
+            None => ShortcutRowIntent::AddBinding,
+        };
+        self.on_action_shortcut_intent(id, intent, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shortcut_search_field(&self) -> gpui::Entity<flowie_ui::components::TextField> {
+        self.shortcut_search_field.clone()
+    }
+
     fn on_action_shortcut_intent(&mut self, id: &'static str, intent: ShortcutRowIntent, window: &mut Window, cx: &mut Context<Self>) {
         match intent {
             ShortcutRowIntent::SelectSlot(index) => {
-                self.recording = Some(RecordTarget::Shortcut { id, index: Some(index) });
+                self.set_recording(Some(RecordTarget::Shortcut { id, index: Some(index) }), cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
             ShortcutRowIntent::AddBinding => {
-                self.recording = Some(RecordTarget::Shortcut { id, index: None });
+                self.set_recording(Some(RecordTarget::Shortcut { id, index: None }), cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
             ShortcutRowIntent::Reset => self.reset_binding(id, cx),
             ShortcutRowIntent::ToggleRow => {
-                self.recording = if matches!(self.recording, Some(RecordTarget::Shortcut { id: rid, .. }) if rid == id) {
+                let next = if matches!(self.recording, Some(RecordTarget::Shortcut { id: rid, .. }) if rid == id) {
                     None
                 } else {
                     Some(RecordTarget::Shortcut { id, index: None })
                 };
+                self.set_recording(next, cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }

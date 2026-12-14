@@ -406,7 +406,7 @@ impl SettingsPage {
                 return;
             }
             tab.remember();
-            self.recording = None;
+            self.set_recording(None, cx);
             self.open_select = None;
             self.scroll = ScrollHandle::new();
             cx.notify();
@@ -470,6 +470,14 @@ impl SettingsPage {
         e
     }
 
+    fn set_recording(&mut self, next: Option<RecordTarget>, cx: &mut Context<Self>) {
+        let was_active = self.recording.is_some();
+        self.recording = next;
+        if was_active != self.recording.is_some() {
+            cx.emit(PageEvent::StateInvalidated);
+        }
+    }
+
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(recording) = self.recording else {
             return;
@@ -478,12 +486,12 @@ impl SettingsPage {
         let m = &ks.modifiers;
         let plain = !(m.platform || m.control || m.alt || m.shift);
         if plain && ks.key == "escape" {
-            self.recording = None;
+            self.set_recording(None, cx);
         } else if plain && ks.key == "backspace" {
-            self.recording = None;
+            self.set_recording(None, cx);
             self.finish_recording(recording, None, cx);
         } else if !["shift", "control", "alt", "platform", "function", "fn"].contains(&ks.key.as_str()) {
-            self.recording = None;
+            self.set_recording(None, cx);
             let mut stroke = String::new();
             if m.platform {
                 stroke.push_str("cmd-");
@@ -511,9 +519,10 @@ impl SettingsPage {
         if self.recording == Some(RecordTarget::GlobalQuickCapture) {
             return false;
         }
-        let Some(recording) = self.recording.take() else {
+        let Some(recording) = self.recording else {
             return false;
         };
+        self.set_recording(None, cx);
         let key = match direction {
             gpui::NavigationDirection::Back => "mouse-back",
             gpui::NavigationDirection::Forward => "mouse-forward",
@@ -560,7 +569,7 @@ impl Page for SettingsPage {
             self.tab = tab;
             tab.remember();
         }
-        self.recording = None;
+        self.set_recording(None, cx);
         self.scroll.set_offset(gpui::point(px(0.), px(-state.scroll_y)));
         self.focus_in(window, cx);
     }
@@ -570,7 +579,7 @@ impl Page for SettingsPage {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.recording = None;
+        self.set_recording(None, cx);
         self.open_select = None;
         self.finish_navigation(false);
         self.search_field.update(cx, |f, cx| f.set_text("", false, cx));
@@ -595,7 +604,7 @@ impl Page for SettingsPage {
                     &self.shortcut_search_field
                 } else {
                     if compact {
-                        self.begin_navigation();
+                        self.begin_navigation(cx);
                     }
                     &self.search_field
                 };
@@ -607,7 +616,8 @@ impl Page for SettingsPage {
                 Ok(true)
             }
             "search.escape" => {
-                if self.recording.take().is_some() {
+                if self.recording.is_some() {
+                    self.set_recording(None, cx);
                     cx.notify();
                     return Ok(true);
                 }
@@ -734,11 +744,11 @@ impl SettingsPage {
             .collect()
     }
 
-    fn begin_navigation(&mut self) {
+    fn begin_navigation(&mut self, cx: &mut Context<Self>) {
         self.navigation_origin.get_or_insert(self.tab);
         self.compact_navigation_open = true;
         self.reveal_destination = true;
-        self.recording = None;
+        self.set_recording(None, cx);
         self.open_select = None;
     }
 
@@ -848,7 +858,7 @@ impl SettingsPage {
                 if self.compact_navigation_open {
                     self.close_compact_navigation(false, window, cx);
                 } else {
-                    self.begin_navigation();
+                    self.begin_navigation(cx);
                     self.search_field.update(cx, |f, cx| f.focus(window, cx));
                     cx.notify();
                 }
@@ -911,6 +921,7 @@ impl Render for SettingsPage {
         div()
             .id("settings-page")
             .track_focus(&self.focus)
+            .when(self.recording.is_some(), |d| d.key_context("ShortcutRecorder"))
             .size_full()
             .flex()
             .justify_center()

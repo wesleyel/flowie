@@ -361,6 +361,11 @@ impl PageHost {
         self.history.clear();
     }
 
+    #[cfg(test)]
+    pub(crate) fn active_settings_page(&self) -> Option<Entity<SettingsPage>> {
+        self.active.as_any().downcast_ref::<Entity<SettingsPage>>().cloned()
+    }
+
     pub fn try_capture_settings_mouse(&mut self, dir: gpui::NavigationDirection, cx: &mut Context<Self>) -> bool {
         if let Some(settings) = self.active.as_any().downcast_ref::<Entity<SettingsPage>>() {
             settings.update(cx, |s, cx| s.try_capture_mouse(dir, cx))

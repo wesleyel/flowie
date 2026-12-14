@@ -2140,6 +2140,9 @@ struct SettingsView: View {
 }
 
 private struct ThemePaletteStrip: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var scaledNameWidth: CGFloat = 84
+
     let title: String
     let themes: [FlowieThemeInfo]
     let selectedID: String
@@ -2190,6 +2193,12 @@ private struct ThemePaletteStrip: View {
                                 UISelectionFeedbackGenerator().selectionChanged()
                                 onSelect(theme.id)
                             }
+                            // The preview stays 124 pt. Give long names about seven em at
+                            // accessibility sizes, without making a card wider than the strip.
+                            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
+                                guard dynamicTypeSize.isAccessibilitySize else { return 124 }
+                                return max(124, min(scaledNameWidth.rounded(.up), width - 32))
+                            }
                             .id(theme.id)
                         }
                     }
@@ -2199,6 +2208,9 @@ private struct ThemePaletteStrip: View {
                 // Reveal a saved choice without recentering cards already in view.
                 .onChange(of: selectedID, initial: true) { _, id in
                     proxy.scrollTo(id)
+                }
+                .onChange(of: dynamicTypeSize) {
+                    proxy.scrollTo(selectedID)
                 }
             }
         }
@@ -2313,7 +2325,7 @@ private struct ThemeSwatchCard: View {
                     .foregroundStyle(isSelected ? Color(uiColor: FlowieTheme.accent) : Color(uiColor: FlowieTheme.text))
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 124, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .contentShape(Rectangle())
         }

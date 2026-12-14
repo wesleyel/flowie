@@ -366,7 +366,10 @@ test.describe("CJK composition", () => {
       return png;
     };
     const before = await capture("before");
-    const original = await measureCells(page, before, edges);
+    // The 2px caret starts half a CSS pixel to the left of its insertion
+    // point. Keep that one raster column out of the ink comparison only.
+    const prefix = [...edges.slice(0, -1), boundary - 1];
+    const original = await measureCells(page, before, prefix);
     expect(Math.min(...original.map((cell) => cell.ink))).toBeGreaterThan(5);
     expect(new Set(original.map((cell) => cell.ink)).size).toBeGreaterThan(1);
 
@@ -391,7 +394,7 @@ test.describe("CJK composition", () => {
     const empty = await measureCells(page, before, suffixEdges);
     expect(empty[1].ink + empty[2].ink).toBe(0);
     for (const frame of [during, after]) {
-      expect(await measureCells(page, frame, edges)).toEqual(original);
+      expect(await measureCells(page, frame, prefix)).toEqual(original);
       const suffix = await measureCells(page, frame, suffixEdges);
       expect(Math.min(suffix[1].ink, suffix[2].ink)).toBeGreaterThan(5);
     }

@@ -215,6 +215,10 @@ pub const TAB: MotionPreset = MotionPreset {
     spring: 0.0,
 };
 
+/// New auxiliary pages cover more of the reading pane than a tab. Use a
+/// lighter, shorter version of the same stationary fade, never a translation.
+pub const PAGE: MotionPreset = MotionPreset { name: "Page", duration: Duration::from_millis(140), opacity: 0.86, ..TAB };
+
 /// Approved discrete scroll timing tokens (`motion.json` -> `scrollMotion`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollMotion {
@@ -824,6 +828,19 @@ mod tests {
         assert_eq!((first.offset_px, first.scale), (0.0, 1.0));
         assert_eq!(TAB.enter_frame(1.0, false), MotionFrame::SETTLED);
         assert_eq!(TAB.enter_frame(0.0, true), MotionFrame::SETTLED);
+    }
+
+    #[test]
+    fn page_fade_is_lighter_and_shorter_than_a_tab_and_never_moves_the_body() {
+        let duration = PAGE.duration;
+        assert!((120..=160).contains(&duration.as_millis()));
+        assert!(duration < TAB.duration);
+        let first = PAGE.enter_frame(0.0, false);
+        let middle = PAGE.enter_frame(0.5, false);
+        assert!(first.opacity >= TAB.opacity && first.opacity < middle.opacity && middle.opacity < 1.0);
+        assert_eq!((first.offset_px, first.scale), (0.0, 1.0));
+        assert_eq!(PAGE.enter_frame(1.0, false), MotionFrame::SETTLED);
+        assert_eq!(PAGE.enter_frame(0.0, true), MotionFrame::SETTLED);
     }
 
     #[test]

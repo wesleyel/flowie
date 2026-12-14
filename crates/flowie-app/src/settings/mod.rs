@@ -45,7 +45,8 @@ pub struct SettingsPage {
     config: Entity<ConfigStore>,
     file_service: Entity<FileService>,
     pub tab: SettingsTabId,
-    tab_motion: EnterAnim,
+    // A committed tab replaces any unfinished page entrance; never multiply the two fades.
+    pub(crate) body_motion: EnterAnim,
     scroll: ScrollHandle,
     focus: FocusHandle,
     tray_available: bool,
@@ -358,7 +359,7 @@ impl SettingsPage {
             config,
             file_service,
             tab,
-            tab_motion: EnterAnim::settled(),
+            body_motion: EnterAnim::settled(),
             scroll: ScrollHandle::new(),
             focus,
             tray_available,
@@ -414,7 +415,7 @@ impl SettingsPage {
     }
 
     pub(crate) fn settle_motion(&mut self) {
-        self.tab_motion.finish();
+        self.body_motion.finish();
     }
 
     pub fn set_tab(&mut self, tab: SettingsTabId, cx: &mut Context<Self>) {
@@ -429,7 +430,7 @@ impl SettingsPage {
                 cx.notify();
                 return;
             }
-            self.tab_motion = EnterAnim::start_with(TAB, !animate || platform::prefers_reduced_motion(cx));
+            self.body_motion = EnterAnim::start_with(TAB, !animate || platform::prefers_reduced_motion(cx));
             tab.remember();
             self.set_recording(None, cx);
             self.open_select = None;
@@ -590,7 +591,7 @@ impl Page for SettingsPage {
     }
 
     fn restore_view_state(&mut self, state: &PageViewState, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_motion.finish();
+        self.body_motion.finish();
         if let Some(tab) = state.settings_tab {
             self.tab = tab;
             tab.remember();
@@ -607,7 +608,7 @@ impl Page for SettingsPage {
     fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.set_recording(None, cx);
         self.open_select = None;
-        self.tab_motion.finish();
+        self.body_motion.finish();
         self.finish_navigation(false);
         self.search_field.update(cx, |f, cx| f.set_text("", false, cx));
         self.apply_sync_config(cx);
@@ -866,7 +867,7 @@ impl SettingsPage {
     }
 
     fn begin_navigation(&mut self, cx: &mut Context<Self>) {
-        self.tab_motion.finish();
+        self.body_motion.finish();
         self.navigation_origin.get_or_insert(self.tab);
         self.compact_navigation_open = true;
         self.navigation_keyboard = false;
@@ -892,7 +893,7 @@ impl SettingsPage {
         let origin = self.navigation_origin;
         self.finish_navigation(accept);
         if origin.is_some_and(|tab| tab != self.tab) {
-            self.tab_motion = EnterAnim::start_with(TAB, platform::prefers_reduced_motion(cx));
+            self.body_motion = EnterAnim::start_with(TAB, platform::prefers_reduced_motion(cx));
         }
         self.search_field.update(cx, |f, cx| f.set_text("", false, cx));
         window.focus(&self.focus, cx);
@@ -1005,7 +1006,7 @@ impl Render for SettingsPage {
         // Drawer arrows preview a destination; leave the underlying form and scroll
         // range intact until confirmation, even when the preview is a shorter page.
         let tab = self.navigation_origin.unwrap_or(self.tab);
-        let frame = self.tab_motion.sample(window, cx);
+        let frame = self.body_motion.sample(window, cx);
         let query = self.search_field.read(cx).text().to_string();
         let (sections, active_label) = self.project_nav_sections(&query, &caps, cx);
 
@@ -1181,7 +1182,7 @@ mod tests {
         let (page, vcx) = cx.add_window_view(|_, cx| SettingsPage::new(General, session, config, file_service, false, cx));
         page.update_in(vcx, |p, window, cx| {
             let reduced = platform::prefers_reduced_motion(cx);
-            let started = |p: &SettingsPage| !p.tab_motion.sample_at(0.0, false).is_settled();
+            let started = |p: &SettingsPage| !p.body_motion.sample_at(0.0, false).is_settled();
             assert!(!started(p));
             p.select_nav_tab(Appearance, window, cx);
             assert_eq!(started(p), !reduced);

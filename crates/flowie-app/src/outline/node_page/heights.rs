@@ -231,7 +231,7 @@ impl Heights {
                 _ => continue,
             };
             if change.id != ROOT && (old.contains("flowie:") || new.contains("flowie:")) {
-                originals.entry(change.id).or_default()[field].get_or_insert(old.as_str());
+                originals.entry(change.id).or_default()[field].get_or_insert(old.as_ref());
             }
         }
 

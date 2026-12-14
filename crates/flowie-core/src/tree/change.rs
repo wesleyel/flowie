@@ -6,6 +6,8 @@
 //! device, through sync), and it leaves the other fields of the node alone. The same patches
 //! tell what changed for saving and for refreshing the view.
 
+use std::sync::Arc;
+
 use super::{BlockKind, Node, NodeId};
 use crate::hlc::Reg;
 
@@ -76,8 +78,8 @@ impl Field {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Position { parent: NodeId, rank: String },
-    Text(String),
-    Note(String),
+    Text(Arc<str>),
+    Note(Arc<str>),
     Completed(bool),
     Collapsed(bool),
     Kind(BlockKind),
@@ -92,8 +94,8 @@ impl Value {
     pub fn of(node: &Node, field: Field) -> Value {
         match field {
             Field::Position => Value::Position { parent: node.parent, rank: node.rank.clone() },
-            Field::Text => Value::Text(node.text.clone()),
-            Field::Note => Value::Note(node.note.clone()),
+            Field::Text => Value::Text(Arc::from(node.text.as_str())),
+            Field::Note => Value::Note(Arc::from(node.note.as_str())),
             Field::Completed => Value::Completed(node.completed),
             Field::Collapsed => Value::Collapsed(node.collapsed),
             Field::Kind => Value::Kind(node.kind),
@@ -126,8 +128,8 @@ impl Value {
                 node.parent = parent;
                 node.rank = rank;
             }
-            Value::Text(v) => node.text = v,
-            Value::Note(v) => node.note = v,
+            Value::Text(v) => v.as_ref().clone_into(&mut node.text),
+            Value::Note(v) => v.as_ref().clone_into(&mut node.note),
             Value::Completed(v) => node.completed = v,
             Value::Collapsed(v) => node.collapsed = v,
             Value::Kind(v) => node.kind = v,

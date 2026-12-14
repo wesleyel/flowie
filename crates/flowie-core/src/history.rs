@@ -117,6 +117,32 @@ fn compact(changes: Vec<Change>) -> Vec<Change> {
     kept
 }
 
+/// Share the boundary of two independent edits, never the steps or their carets.
+/// A content change may also stamp Modified (in reverse order after a redo).
+/// Skip batches rather than scanning them, and check the actual bytes: a sync
+/// between edits can replace this field without creating a local undo step.
+fn share_text_boundary(previous: &[Change], next: &mut [Change]) {
+    fn index(step: &[Change]) -> Option<usize> {
+        match step {
+            [_] => Some(0),
+            [a, b] if a.id == b.id && b.field() == Some(Field::Modified) => Some(0),
+            [a, b] if a.id == b.id && a.field() == Some(Field::Modified) => Some(1),
+            _ => None,
+        }
+    }
+
+    let (Some(i), Some(j)) = (index(previous), index(next)) else { return };
+    let (a, b) = (&previous[i], &mut next[j]);
+    if a.id != b.id {
+        return;
+    }
+    let (Edit::Set(old), Edit::Set(new)) = (&a.edit, &mut b.edit) else { return };
+    match (&old.after, &mut new.before) {
+        (Value::Text(from), Value::Text(to)) | (Value::Note(from), Value::Note(to)) if from.as_ref() == to.as_ref() => to.clone_from(from),
+        _ => {}
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct History {
     undo: Vec<Step>,
@@ -182,7 +208,10 @@ impl History {
                 return;
             }
         }
-        let changes = if needs_compact { compact(changes) } else { changes };
+        let mut changes = if needs_compact { compact(changes) } else { changes };
+        if let Some(last) = self.undo.last() {
+            share_text_boundary(&last.changes, &mut changes);
+        }
         self.undo.push(Step { imports, changes, kind, folds, caret_before, caret_after, at: Instant::now() });
         if self.undo.len() > LIMIT {
             self.undo.remove(0);

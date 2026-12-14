@@ -99,6 +99,144 @@ fn search_latest_input_and_submit_share_the_same_results(cx: &mut TestAppContext
     });
 }
 
+#[gpui::test]
+fn page_find_refinement_discards_stale_results_before_submitting(cx: &mut TestAppContext) {
+    use crate::outline::search_work::{large_test_tree, LARGE_OUTLINE};
+    use flowie_core::{flatten, SearchRole};
+
+    for change in ["revision", "tree", "rows"] {
+        let mut tree = large_test_tree();
+        tree.set_text(NodeId(1), "unrelated");
+        let last = NodeId(LARGE_OUTLINE as u128);
+        tree.set_text(last, "item needle");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        page.update(cx, |p, cx| p.set_query("item".into(), cx));
+        cx.run_until_parked();
+        page.update(cx, |p, cx| {
+            assert_eq!(p.model.rows.len(), LARGE_OUTLINE - 1);
+            assert!(p.last_completed_search.is_some());
+            p.set_query("item missing".into(), cx);
+            p.submit_search(cx);
+            p.set_query("item needle".into(), cx);
+            assert!(!p.submit_search_when_ready);
+            p.submit_search(cx);
+            assert!(p.search_task.is_some() && p.submit_search_when_ready);
+            assert_eq!(p.editing_node(), None);
+            assert_eq!(p.model.rows.len(), LARGE_OUTLINE - 1);
+
+            // No session event: the scheduled worker itself must spot the invalidation.
+            match change {
+                "revision" => session.update(cx, |s, _| {
+                    s.ws.tree.set_text(NodeId(1), "item needle");
+                }),
+                "tree" => session.update(cx, |s, _| {
+                    let mut replacement = large_test_tree();
+                    replacement.set_text(NodeId(1), "item needle");
+                    replacement.set_text(last, "item needle");
+                    assert_eq!(replacement.revision(), s.ws.tree.revision());
+                    assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+                    s.ws.tree = replacement;
+                }),
+                _ => {
+                    let mut rows = p.model.rows.clone();
+                    rows.last_mut().unwrap().role = SearchRole::Ancestor;
+                    p.apply_rows(rows, false, false, cx);
+                }
+            }
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            let expected = flatten(&session.read(cx).ws.tree, ROOT, &p.view_options(cx));
+            assert_eq!(p.model.rows, expected, "{change}");
+            assert_eq!(p.editing_node(), Some(if change == "rows" { last } else { NodeId(1) }), "{change}");
+            assert!(p.search_task.is_none() && !p.submit_search_when_ready);
+        });
+    }
+}
+
+// Opt into a 65,536-row sample with FLOWIE_MEASURE_FIND=1 and --nocapture.
+#[gpui::test]
+fn page_find_broad_refinement_and_early_next_match_use_current_results(cx: &mut TestAppContext) {
+    use flowie_core::flatten::{flatten, refine_filtered_rows};
+    use flowie_core::search::Query;
+    use flowie_core::{Node, ViewOptions};
+    use flowie_ui::platform::Instant;
+
+    let measure = std::env::var_os("FLOWIE_MEASURE_FIND").is_some();
+    let count = if measure { 65_536 } else { crate::outline::search_work::LARGE_OUTLINE };
+    let tree = Tree::from_nodes((1..=count).map(|i| {
+        let mut node = Node::new(NodeId(i as u128), ROOT, format!("{i:05}"));
+        node.text = format!("复习计划 {i}");
+        if i % 4 == 0 {
+            node.note = "归纳章节常见题型，复述条件，检查解法的适用范围。专项附记。".into();
+        }
+        if i % 1024 == 0 {
+            node.text.push_str(" 独有");
+        }
+        node
+    }));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    let window = cx.add_window(|_, _| Root);
+
+    page.update(cx, |p, cx| p.set_query("计划".into(), cx));
+    cx.run_until_parked();
+    let refined = page.read_with(cx, |p, cx| {
+        assert_eq!(p.model.rows.len(), count);
+        assert!(p.last_completed_search.is_some());
+        let tree = &p.session.read(cx).ws.tree;
+        let prev = Query::parse("计划");
+        let query = Query::parse("计划 附记");
+        let hide_completed = p.session.read(cx).hide_completed;
+        assert!(query.is_refinement_of(&prev, hide_completed));
+        let started = Instant::now();
+        let refined = refine_filtered_rows(tree, &p.model.rows, &query, &prev, None);
+        let elapsed = started.elapsed();
+        if measure {
+            eprintln!("page find refinement: {count} retained rows, {} matches, {elapsed:?} in a single call", refined.len());
+        }
+        assert_eq!(refined, flatten(tree, ROOT, &ViewOptions { hide_completed, query: Some(query), ..Default::default() }));
+        refined
+    });
+
+    page.update(cx, |p, cx| p.set_query("计划 附记".into(), cx));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert_eq!(p.model.rows, refined));
+
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.find(window, cx);
+                p.set_query("独有".into(), cx);
+                assert!(p.search_task.is_some(), "next-match must race an outstanding query");
+                let before = p.full_refreshes;
+                let started = Instant::now();
+                p.jump_match(1, window, cx);
+                let elapsed = started.elapsed();
+                if measure {
+                    eprintln!(
+                        "page find early next-match: {count} outline rows, {elapsed:?} in key handler, {} full refreshes",
+                        p.full_refreshes - before
+                    );
+                }
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert!(p.search_task.is_none());
+        assert_eq!(p.model.rows.len(), count / 1024);
+        assert!(p.model.rows.iter().enumerate().all(|(i, r)| r.id == NodeId(((i + 1) * 1024) as u128)));
+        let first = NodeId(1024);
+        let len = p.session.read(cx).ws.tree.node(first).text.len();
+        assert_eq!(p.editing_node(), Some(first));
+        assert_eq!(p.edit.as_ref().unwrap().sel, len..len);
+    });
+}
+
 /// The 1.1.5 crash: undo the step that created the page you are zoomed into and editing in.
 #[gpui::test]
 fn undoing_the_zoomed_page_returns_home_without_crashing(cx: &mut TestAppContext) {

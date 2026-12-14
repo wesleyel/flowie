@@ -169,7 +169,7 @@ impl CommandHost for AppShell {
         self.cancel_active_composition(Some(window), cx);
         // Snapshot live command states before opening the palette steals focus from the active page.
         let commands_snapshot = if matches!(request, PaletteRequest::Jump | PaletteRequest::Commands) {
-            let os = platform::host(cx).capabilities().shortcut_os;
+            let os = platform::host(cx).capabilities().os;
             let cfg = self.config.read(cx).config().clone();
             let reg = crate::commands::commands(cx);
             Some(crate::commands::catalog::build_command_catalog(os, &cfg, |bt| reg.evaluate(bt, self, cx)))

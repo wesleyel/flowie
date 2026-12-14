@@ -50,6 +50,9 @@ pub fn build_command_catalog(
     let mut seen: HashSet<String> = HashSet::with_capacity(actions::ACTIONS.len());
     let mut items: Vec<CommandPaletteItem> = Vec::with_capacity(actions::ACTIONS.len());
 
+    // Use the browser keymap for lookup, but the host's modifier names for searching.
+    let display_os = if os == Os::Web { platform::key_os() } else { os };
+
     // 1. Built-in user actions declared in `actions::ACTIONS`.
     for spec in actions::ACTIONS.iter().filter(|a| a.in_palette) {
         if os == Os::Web && spec.id == ActionId::Quit {
@@ -59,7 +62,7 @@ pub fn build_command_catalog(
         seen.insert(target_dedup_key(&target));
         let state = evaluate(&target);
         let keys = keymap::keys_for_action_on(os, spec.id, config);
-        let (shortcut_keys, shortcut_text) = format_shortcut_pair(os, &keys);
+        let (shortcut_keys, shortcut_text) = format_shortcut_pair(display_os, &keys);
         items.push(CommandPaletteItem {
             target,
             label: state.label_override.unwrap_or_else(|| spec.label().to_string()),
@@ -103,9 +106,9 @@ pub fn build_command_catalog(
         let label = state.label_override.unwrap_or(fallback_label);
         let raw_chord = rule.chord.as_str();
         let (shortcut_keys, shortcut_text) = if raw_chord.is_empty() || rule.chord.is_mouse() {
-            (None, if raw_chord.is_empty() { String::new() } else { platform::key_text_on(os, raw_chord) })
+            (None, if raw_chord.is_empty() { String::new() } else { platform::key_text_on(display_os, raw_chord) })
         } else {
-            (Some(raw_chord.to_string()), platform::key_text_on(os, raw_chord))
+            (Some(raw_chord.to_string()), platform::key_text_on(display_os, raw_chord))
         };
         let icon = icons::target(&target);
         items.push(CommandPaletteItem {

@@ -61,6 +61,8 @@ impl ActionGroup {
 pub struct ChordSpec {
     pub mac: &'static str,
     pub other: &'static str,
+    /// None inherits the host key. Some("") leaves this trigger unbound in a browser.
+    pub web: Option<&'static str>,
     pub when: Option<&'static str>,
 }
 
@@ -69,13 +71,7 @@ impl ChordSpec {
         match os {
             Os::Mac => self.mac,
             Os::Windows | Os::Linux => self.other,
-            Os::Web => {
-                if platform::is_mac_like() {
-                    self.mac
-                } else {
-                    self.other
-                }
-            }
+            Os::Web => self.web.unwrap_or_else(|| if platform::is_mac_like() { self.mac } else { self.other }),
         }
     }
 }
@@ -332,13 +328,16 @@ impl ActionId {
 
 macro_rules! c {
     (primary $keys:literal, $when:expr) => {
-        ChordSpec { mac: concat!("cmd-", $keys), other: concat!("ctrl-", $keys), when: $when }
+        ChordSpec { mac: concat!("cmd-", $keys), other: concat!("ctrl-", $keys), web: None, when: $when }
+    };
+    (mac $mac:literal, other $other:literal, web $web:literal, $when:expr) => {
+        ChordSpec { web: Some($web), ..c!(mac $mac, other $other, $when) }
     };
     (mac $mac:literal, other $other:literal, $when:expr) => {
-        ChordSpec { mac: $mac, other: $other, when: $when }
+        ChordSpec { mac: $mac, other: $other, web: None, when: $when }
     };
     ($keys:literal, $when:expr) => {
-        ChordSpec { mac: $keys, other: $keys, when: $when }
+        c!(mac $keys, other $keys, $when)
     };
 }
 
@@ -1551,7 +1550,8 @@ pub static ACTIONS: &[ActionSpec] = &[
         menu_label_key: None,
         shortcut_id: Some("page-back"),
         default_when: P,
-        chords: &[c!("mouse-back", None), c!(mac "cmd-alt-left", other "alt-left", P)],
+        // Browsers use the desktop history keys for tab switching on Mac and URL history elsewhere.
+        chords: &[c!("mouse-back", None), c!(mac "cmd-alt-left", other "alt-left", web "", P)],
         in_text_field: false,
         in_palette: true,
         slash: None,
@@ -1565,7 +1565,7 @@ pub static ACTIONS: &[ActionSpec] = &[
         menu_label_key: None,
         shortcut_id: Some("page-forward"),
         default_when: P,
-        chords: &[c!("mouse-forward", None), c!(mac "cmd-alt-right", other "alt-right", P)],
+        chords: &[c!("mouse-forward", None), c!(mac "cmd-alt-right", other "alt-right", web "", P)],
         in_text_field: false,
         in_palette: true,
         slash: None,

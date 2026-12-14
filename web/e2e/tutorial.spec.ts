@@ -75,7 +75,7 @@ function byPrefix(rows: Row[], prefix: string): Row {
   return row!;
 }
 
-// Use the editor's own caret bounds to crop just the glyphs around 保存 (and leading 提示：).
+// Use the editor's own caret bounds to crop just the glyphs around 收藏 (and leading 提示：).
 // A correct model or a nonblank canvas alone cannot detect tofu boxes.
 type CellMetrics = { ink: number; x: number; y: number };
 
@@ -101,7 +101,7 @@ async function measureCells(page: Page, png: Buffer, edges: number[]): Promise<C
 }
 
 async function cornerInk(page: Page, hint: Row) {
-  const start = hint.text.indexOf("「保存」");
+  const start = hint.text.indexOf("「收藏」");
   expect(start).toBeGreaterThan(3);
   expect(hint.text.startsWith("提示：")).toBe(true);
   await page.mouse.click(260, 603); // Final tip beneath Lab 1's live query at 1280×800.
@@ -169,20 +169,20 @@ async function cornerInk(page: Page, hint: Row) {
     Math.abs(ti.ink - colon.ink) > 3 || Math.abs(ti.x - colon.x) > 0.05 || Math.abs(ti.y - colon.y) > 0.5,
   ).toBe(true);
 
-  await page.keyboard.press("Home"); // Keep the blinking caret out of the 「保存」 sample.
+  await page.keyboard.press("Home"); // Keep the blinking caret out of the 「收藏」 sample.
   await paint(page);
   const clip = { x: edges[0], y, width: edges[4] - edges[0], height };
   const png = await page.screenshot({ clip, scale: "css" });
-  await test.info().attach("tutorial-save-glyphs", { body: png, contentType: "image/png" });
-  const [left, bao, cun, right] = await measureCells(page, png, edges);
+  await test.info().attach("tutorial-starred-glyphs", { body: png, contentType: "image/png" });
+  const [left, shou, cang, right] = await measureCells(page, png, edges);
   // Full-width 「 has ink in its upper right, 」 in its lower left.
   // Identical replacement squares have the same centroid in both cells.
   expect(Math.min(left.ink, right.ink)).toBeGreaterThan(5);
   expect(left.x - right.x).toBeGreaterThan(0.16);
   expect(right.y - left.y).toBeGreaterThan(1);
-  expect(Math.min(bao.ink, cun.ink)).toBeGreaterThan(5);
+  expect(Math.min(shou.ink, cang.ink)).toBeGreaterThan(5);
   expect(
-    Math.abs(bao.ink - cun.ink) > 2 || Math.abs(bao.x - cun.x) > 0.03 || Math.abs(bao.y - cun.y) > 0.3,
+    Math.abs(shou.ink - cang.ink) > 2 || Math.abs(shou.x - cang.x) > 0.03 || Math.abs(shou.y - cang.y) > 0.3,
   ).toBe(true);
 }
 
@@ -230,7 +230,9 @@ for (const locale of ["en-US", "zh-CN"]) {
       });
       expect(lab.rows.some((r) => r.text === "{{query is:todo is:open}}")).toBe(true);
       const tip = byPrefix(lab.rows, zh ? "提示：" : "Tip:");
-      expect(tip.text).toContain(home.macLike ? "⌘F" : "Ctrl+F");
+      // Lab 1 saves an outline-wide query from Search & Jump, not the in-page Find bar.
+      const jump = home.macLike ? "⌘K" : "Ctrl+K";
+      expect(tip.text).toContain(jump);
       const coffee = byPrefix(lab.rows, zh ? "补货咖啡豆" : "Order coffee beans");
       const today = coffee.text.slice(-10);
       expect([before, after]).toContain(today); // Allow a launch straddling midnight.
@@ -306,6 +308,9 @@ for (const locale of ["en-US", "zh-CN"]) {
         zoomNote: quick.zoomNote,
         contextLabel: `${locale} / quick`,
       });
+      // Quick start still teaches both bindings together.
+      const shortcuts = quick.rows.find((row) => row.text.includes(jump));
+      expect(shortcuts?.text).toContain(home.macLike ? "⌘F" : "Ctrl+F");
       const note = quick.rows[1];
       expect(note.text).toContain(home.macLike ? "⌥Enter" : "Alt+Enter");
       await page.mouse.click(295, 171);

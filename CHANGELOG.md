@@ -16,6 +16,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Fold controls**: Hover over a row with children to reveal a circled arrow for expanding or collapsing it. Indent guides stay continuous when the arrow is hidden.
   - **Markers keep pace with text**: bullets, checkboxes and the marker column scale with the outline font without changing indentation. Fold arrows stay clear of checkboxes at every size.
 - **Editor**
+  - **Floating format bar**: Select text with the mouse or keyboard to apply bold, italic, strikethrough, highlighting, inline code or a link. Press Esc once to hide the bar without losing your selection.
   - **Nested tags**: organize tags into hierarchies with `/` (such as `#work/design` or `#项目/设计`). Searching or clicking a parent tag also finds its subtags, tag completion displays the tree with indented children, and renaming a parent tag updates all of its subtags together.
 - **Agent**
   - **Write in several places at once**: hand the agent one outline and say whether it goes under an existing bullet, right after one, or at a position — no more counting depths and indexes.
@@ -41,7 +42,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Cleaner, scrollable context and format menus**: Right-click bullet menus now open straight to the block-type icon bar and a single scrollable list of actions without repeating the bullet text or timestamps, dock directly above or below the row without covering it, scroll smoothly with the mouse wheel, arrow keys, or by resting the pointer near the top or bottom edge with subtle fade hints, and highlight the active item across the full row.
   - **Update dot on collapsed sidebar toggle**: When a desktop update is available while the sidebar is collapsed or in narrow-window mode, a subtle accent dot now appears on the sidebar toggle button in the top bar.
   - **Paper palette and seamless sidebar**: Updated Flowie Light and Flowie Dark to warm paper surfaces with pine-green accents, separated the sidebar and editor purely by background tone without a divider line, and softened the editing row highlight across light and dark themes.
-  - **Serif headings vs. sans body**: Page titles and outline headings (H1–H3) now use a serif/Song typeface to stand apart from sans-serif body text and notes.
+  - **Heading fonts**: Page titles and H1–H3 headings default to a serif face on desktop. The web app uses the bundled IBM Plex Sans in bold instead of requesting an unavailable font. Your custom heading font still takes precedence.
   - **Paper-styled inline capsules**: Dates now appear in warm amber-red with a calendar icon, switch to a clock icon in alert red when overdue and revert once completed; mentions share pine green with internal links; tags use soft gray, and highlights use rounded yellow capsules.
 - **Agent**
   - **App icon in MCP clients**: connected AI assistants now display Flowie's icon alongside the server name and work smoothly with both the latest and earlier MCP clients.
@@ -61,11 +62,14 @@ Homebrew cask follows the newest version, including candidates.
   - **Clearer tab and section organization**: opening Settings now lands on General with Language right at the top, moves Data and the settings file into General, groups Editor options into Writing and Layout, and places About at the bottom of the sidebar.
   - **More room on narrow screens**: use the section picker to give forms the full width. In settings search, use the arrow keys to move through matching sections and Enter to open your choice.
 - **Search**
+  - **See the match in context**: Search & Jump shows the matching line of a multiline bullet. Long lines shift to show the hit without splitting accented letters or emoji. Opening the result still takes you to the original bullet.
+  - **Page through visible results**: In Search & Jump and the command palette, Page Up and Page Down move by the number of full rows that fit, even after you resize the window or change the text size.
   - **A gentler command palette entrance**: the backdrop fades in briefly without moving the panel or delaying typing, and stays still with reduced motion.
   - **A steadier command palette**: switch between bullets and commands without the search box shifting sideways. On narrow windows, results give the label and shortcut priority.
   - **Match count at a glance**: the in-page search box shows how many bullets match, and tells you when it is still searching.
 - **iOS**
-  - **Outline preview on theme cards**: theme swatches in Settings now preview a miniature outline with an indentation guide and nested bullets, keeping the active checkmark and Eye-Care badge clear.
+  - **Paper colors**: The default light and dark themes use the desktop Paper palette. Selected dates and Quick Capture buttons use contrasting text and icons.
+  - **Theme picker**: Settings scrolls the current theme into view. Cards preview a miniature outline, make room for larger text and show the Eye-Care label only once.
 - **macOS**
   - **Separate DMG installers**: Mac releases now ship as separate Apple Silicon and Intel `.dmg` disk images instead of a universal `.zip`.
 
@@ -78,8 +82,10 @@ Homebrew cask follows the newest version, including candidates.
 - **Updates**
   - **macOS auto-update**: In-app updates on Mac now pick the package matching your chip architecture and install directly from the `.dmg` disk image.
 - **Browser**
+  - **Follow the system selection**: Replacing text in the outline or deleting text in Find now affects the range selected through the system, not the previous caret position, even next to emoji.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
+  - **Keep a stale formula draft from overwriting edits**: If the original text changes or a mirror points elsewhere while the LaTeX bar is open, Flowie blocks the save and keeps the draft available to copy.
   - **Steadier Chinese IME input**: While composing with an input method, Flowie pauses automatic formatting, inline link popups, and fullwidth bracket conversions until you commit your text, aligns the candidate window beside bold markers, links, and formulas, and drops unfinished composition without committing stray pinyin or overwriting newer edits when you press Esc, switch windows or pages, or open a menu or palette.
   - **Nested formatting and link creation while editing**: Toggling bold, italic, or other inline styles inside colored or styled text no longer duplicates outer markers or produces malformed asterisks, creating a link from styled text keeps its label clean without leaking formatting symbols, and formatting or link actions over bracketed labels or unsupported partial ranges inside inline code, formulas, or existing links are safely ignored without losing brackets, breaking URLs, or clearing your selection.
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
@@ -92,8 +98,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Quick Capture from command palette**: Choosing Quick Capture from the command palette, menu bar, or in-window shortcut now opens the panel reliably instead of crashing.
   - **Recording and typing with custom shortcuts**: Pressing an active global shortcut such as `⌘⇧L` while recording in Settings → Shortcuts now captures the key instead of running the command, and binding a plain or shifted character key no longer swallows typing in bullets or text fields.
 - **Outline**
-  - **Steadier, cleaner outline scrolling**: trackpad scrolling follows your fingers directly without trailing or background layout stutter on long pages, discrete mouse wheel ticks settle smoothly across 60Hz and 120Hz displays without losing small steps, reversing direction responds immediately, and scrolling past the top or bottom stops cleanly without idle jitter.
-  - **Quieter scrolling on long pages**: continuous scrolling no longer keeps background layout timers or extra idle redraws running once the visible page has settled.
+  - **Trackpad and wheel scrolling**: Trackpad motion follows your fingers. Mouse wheel scrolling keeps small steps on 60 Hz and 120 Hz displays, changes direction without trailing and stops at the top or bottom. Flowie respects Reduce Motion.
+  - **Long outlines**: Once the visible rows are laid out, Flowie stops polling for more layout work and redrawing idle pages. The CJK scroll benchmark covers long Chinese text, the same layout with a tag or a formula, and both sidebar states.
   - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.
 
 ## [1.2.3] - 2026-12-10

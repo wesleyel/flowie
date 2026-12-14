@@ -715,6 +715,28 @@ mod tests {
     ];
 
     #[test]
+    fn page_depth_step_is_in_menus_and_palette_and_accepts_custom_outline_bindings() {
+        for (sid, command) in [("expand-one-level", "outline.expand_one_level"), ("collapse-one-level", "outline.collapse_one_level")] {
+            let spec = actions::by_shortcut_id(sid).expect("missing page-depth action");
+            assert!(spec.in_palette && !spec.in_text_field && spec.chords.is_empty());
+            let target = BindingTarget::simple(command);
+            assert_eq!((spec.target)(), target);
+            let mut cfg = AppConfig::default();
+            cfg.set_shortcut_override(sid, vec!["ctrl-shift-f9".into()]);
+            for os in [Os::Mac, Os::Windows, Os::Linux, Os::Web] {
+                let mut items = Vec::new();
+                for menu in app_menus_for(os) {
+                    AppMenuItem::collect_actions(&menu.items, &mut items);
+                }
+                assert_eq!(items.iter().filter(|&&id| id == spec.id).count(), 1);
+                let entry = effective_entries(os, &cfg).into_iter().find(|e| e.target == target).unwrap();
+                assert_eq!(entry.when.as_deref(), actions::by_shortcut_id("level-1").unwrap().default_when);
+                assert_eq!(entry.chord.as_str(), "ctrl-shift-f9");
+            }
+        }
+    }
+
+    #[test]
     fn core_shortcuts_have_defaults_and_low_frequency_commands_stay_unbound_by_default() {
         let cfg = AppConfig::default();
         for r in rows() {

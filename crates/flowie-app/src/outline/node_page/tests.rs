@@ -205,6 +205,172 @@ fn history_events_apply_once_each(cx: &mut TestAppContext) {
     });
 }
 
+const MORE_DEPTH: &str = "outline.expand_one_level";
+const LESS_DEPTH: &str = "outline.collapse_one_level";
+
+#[gpui::test]
+fn page_depth_step_walks_ragged_branches_without_a_depth_cap_or_hidden_undo(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (child, grandchild, leaf, side, outside) = h.session.update(cx, |s, cx| {
+        let t = &mut s.ws.tree;
+        let child = t.create_at(h.a, 0, "child");
+        let grandchild = t.create_at(child, 0, "grandchild");
+        let leaf = t.create_at(grandchild, 0, "leaf");
+        let side = t.create_at(h.b, 0, "shallow sibling");
+        let outside = t.create_at(ROOT, 1, "other page");
+        t.create_at(outside, 0, "out of scope");
+        // Stale open flags under a manually folded branch must not reveal three levels at once.
+        t.set_collapsed(h.a, true);
+        t.set_collapsed(outside, true);
+        s.commit_structure(None, None, None, false, false, cx);
+        (child, grandchild, leaf, side, outside)
+    });
+    cx.run_until_parked();
+    let rows = |cx: &mut TestAppContext| h.page.read_with(cx, |p, _| p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+    let rev = |cx: &mut TestAppContext| h.session.read_with(cx, |s, _| s.ws.tree.revision());
+    h.edit(cx, Target::Text(h.b), 1..4);
+    h.page.update(cx, |p, _| p.edit.as_mut().unwrap().reversed = true);
+    h.command(cx, MORE_DEPTH);
+    assert_eq!(rows(cx), [h.a, child, h.b, side]);
+    h.command(cx, MORE_DEPTH);
+    assert_eq!(rows(cx), [h.a, child, grandchild, h.b, side]);
+    h.command(cx, MORE_DEPTH);
+    assert_eq!(rows(cx), [h.a, child, grandchild, leaf, h.b, side]);
+    let full = rev(cx);
+    h.command(cx, MORE_DEPTH);
+    assert_eq!(rev(cx), full);
+    h.command(cx, LESS_DEPTH);
+    assert_eq!(rows(cx), [h.a, child, grandchild, h.b, side]);
+    h.page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Text(h.b), 1..4, true));
+    });
+    h.command(cx, LESS_DEPTH);
+    h.command(cx, LESS_DEPTH);
+    assert_eq!(rows(cx), [h.a, h.b]);
+    let folded = rev(cx);
+    h.command(cx, LESS_DEPTH);
+    assert_eq!(rev(cx), folded);
+    h.command(cx, "edit.undo");
+    assert_eq!(rows(cx), [h.a, child, h.b, side], "one undo restores both branches");
+    h.command(cx, "edit.redo");
+    assert_eq!(rows(cx), [h.a, h.b]);
+    h.session.read_with(cx, |s, _| assert!(s.ws.tree.node(outside).collapsed));
+}
+
+#[gpui::test]
+fn page_depth_step_excludes_filtered_and_hidden_branches_and_does_not_write_through_mirrors(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (source, child, mirror, hidden) = h.session.update(cx, |s, cx| {
+        s.hide_completed = true;
+        let t = &mut s.ws.tree;
+        let source = t.create_at(ROOT, 1, "external source");
+        let child = t.create_at(source, 0, "source child");
+        t.create_at(child, 0, "source grandchild");
+        let mirror = t.create_mirror(source, h.zoomed, 2).unwrap();
+        t.set_collapsed(mirror, true);
+        let hidden = t.create_at(h.a, 0, "completed branch");
+        t.create_at(hidden, 0, "not shown");
+        t.set_completed(hidden, true);
+        t.set_collapsed(h.a, true);
+        t.set_completed(h.b, true);
+        t.create_at(h.b, 0, "more hidden work");
+        s.commit_structure(None, None, None, false, false, cx);
+        (source, child, mirror, hidden)
+    });
+    cx.run_until_parked();
+    h.command(cx, MORE_DEPTH);
+    h.page.read_with(cx, |p, _| assert_eq!(p.model.virtual_rows.len(), 2));
+    h.command(cx, LESS_DEPTH);
+    h.session.read_with(cx, |s, _| {
+        let tree = &s.ws.tree;
+        assert!(tree.node(mirror).collapsed && tree.node(h.a).collapsed);
+        for id in [source, child, hidden, h.b] {
+            assert!(!tree.node(id).collapsed, "must not rewrite {id}");
+        }
+    });
+    h.page.update(cx, |p, cx| p.set_query("external".into(), cx));
+    cx.run_until_parked();
+    let rev = h.session.read_with(cx, |s, _| s.ws.tree.revision());
+    for command in [MORE_DEPTH, LESS_DEPTH] {
+        h.page.read_with(cx, |p, cx| assert!(!p.command_state(&CommandId::new(command), &json!({}), cx).enabled));
+        h.command(cx, command);
+    }
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.revision(), rev));
+}
+
+#[gpui::test]
+fn page_depth_step_keeps_the_edit_on_a_visible_parent_and_never_cancels_a_draft(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let child = h.session.update(cx, |s, cx| {
+        let child = s.ws.tree.create_at(h.a, 0, "ab $x$");
+        s.commit_structure(None, None, None, false, false, cx);
+        child
+    });
+    cx.run_until_parked();
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                let target = Target::Text(child);
+                p.start_edit(target, 0, window, cx);
+                p.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+                let less = CommandId::new(LESS_DEPTH);
+                assert!(!p.command_state(&less, &json!({}), cx).enabled);
+                p.handle_command(&less, &json!({}), window, cx).unwrap();
+                assert!(p.is_composing());
+                assert_eq!(p.edit_text(cx), "zhongab $x$");
+                p.cancel_composition(Some(window), cx);
+                p.start_edit(target, 3, window, cx);
+                p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
+                p.replace_text_in_range(None, "y", window, cx);
+                assert!(!p.command_state(&less, &json!({}), cx).enabled);
+                p.handle_command(&less, &json!({}), window, cx).unwrap();
+                assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), "y");
+                assert!(p.model.row_index(child).is_some());
+                assert!(p.cancel_math_bar(window, cx));
+                p.start_edit(target, 1, window, cx);
+            });
+        })
+        .unwrap();
+    h.command(cx, LESS_DEPTH);
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.editing_node(), Some(h.a));
+        assert!(p.model.row_index(child).is_none());
+    });
+    h.command(cx, "edit.undo");
+    h.page.read_with(cx, |p, _| assert_eq!(p.editing_node(), Some(child)));
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.content(child).text, "ab $x$"));
+}
+
+#[gpui::test]
+fn page_depth_step_reads_the_live_page_in_reading_mode_not_a_stale_snapshot(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.command(cx, "outline.reading_mode");
+    h.window
+        .update(cx, |_, window, cx| {
+            let moved = h.session.update(cx, |s, cx| {
+                let t = &mut s.ws.tree;
+                let moved = t.create_at(h.zoomed, 0, "just added");
+                t.create_at(moved, 0, "child");
+                t.set_collapsed(moved, true);
+                s.commit_structure(None, None, None, false, false, cx);
+                moved
+            });
+            h.page.update(cx, |p, cx| {
+                let more = CommandId::new(MORE_DEPTH);
+                assert!(p.command_state(&more, &json!({}), cx).enabled);
+                p.handle_command(&more, &json!({}), window, cx).unwrap();
+                assert!(!h.session.read(cx).ws.tree.node(moved).collapsed);
+                assert!(p.edit.is_none());
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, _| assert_eq!(p.model.rows.len(), 4));
+}
+
 #[gpui::test]
 fn folding_selected_subtrees_refreshes_each_page_once(cx: &mut TestAppContext) {
     let h = Harness::new(cx);

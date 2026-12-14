@@ -35,6 +35,13 @@ impl NodePage {
         if !self.session.update(cx, |s, _| self.model.step_depth(&mut s.ws.tree, step, s.hide_completed)) {
             return;
         }
+        // Individual fold clicks coalesce. A whole-page step is instead one
+        // explicit depth choice: undo it without consuming earlier/later clicks.
+        // A macro owns its own history boundary; a no-op above must not seal one.
+        let standalone = !self.session.read(cx).ws.in_transaction();
+        if standalone {
+            self.session.update(cx, |s, _| s.ws.history.seal_all());
+        }
         if step == PageDepthStep::Less {
             let tree = &self.session.read(cx).ws.tree;
             if let Some(parent) = self.editing_node().and_then(|id| self.model.folded_parent(id, tree)) {
@@ -46,6 +53,9 @@ impl NodePage {
             }
         }
         self.commit_structure(before, false, cx);
+        if standalone {
+            self.session.update(cx, |s, _| s.ws.history.seal_all());
+        }
     }
 
     pub fn show_levels(&mut self, levels: usize, cx: &mut Context<Self>) {

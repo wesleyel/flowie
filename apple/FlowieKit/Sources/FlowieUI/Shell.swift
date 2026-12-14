@@ -2149,36 +2149,57 @@ private struct ThemePaletteStrip: View {
         themes.first { $0.id == selectedID }?.localizedName
     }
 
+    @ViewBuilder private var heading: some View {
+        let label = Text(title)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color(uiColor: FlowieTheme.text))
+        if let activeThemeName {
+            let name = Text(verbatim: activeThemeName)
+                .font(.footnote)
+                .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    label.fixedSize()
+                    Spacer(minLength: 8)
+                    name.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    label
+                    name
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            label
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color(uiColor: FlowieTheme.text))
-                Spacer()
-                if let activeThemeName {
-                    Text(verbatim: activeThemeName)
-                        .font(.footnote)
-                        .foregroundStyle(Color(uiColor: FlowieTheme.muted))
-                }
-            }
-            .padding(.horizontal, 16)
+            heading
+                .padding(.horizontal, 16)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(themes) { theme in
-                        ThemeSwatchCard(
-                            theme: theme,
-                            isSelected: theme.id == selectedID,
-                            onTap: {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(themes) { theme in
+                            ThemeSwatchCard(theme: theme, isSelected: theme.id == selectedID) {
+                                guard theme.id != selectedID else { return }
                                 UISelectionFeedbackGenerator().selectionChanged()
                                 onSelect(theme.id)
                             }
-                        )
+                            .id(theme.id)
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 2)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 2)
+                // Reveal a saved choice without recentering cards already in view.
+                .onChange(of: selectedID, initial: true) { _, id in
+                    proxy.scrollTo(id)
+                }
             }
         }
     }
@@ -2191,6 +2212,12 @@ private struct ThemeSwatchCard: View {
 
     private var eyeCareLabel: String {
         NSLocalizedString("Eye-Care", comment: "Badge shown on eye-care themes")
+    }
+
+    private var spokenName: String {
+        let name = theme.localizedName
+        guard theme.eyeCare, !name.localizedCaseInsensitiveContains(eyeCareLabel) else { return name }
+        return "\(name), \(eyeCareLabel)"
     }
 
     private func previewLine(_ length: CGFloat) -> some View {
@@ -2284,14 +2311,15 @@ private struct ThemeSwatchCard: View {
                 Text(verbatim: theme.localizedName)
                     .font(.caption.weight(isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? Color(uiColor: FlowieTheme.accent) : Color(uiColor: FlowieTheme.text))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(width: 124, alignment: .leading)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("theme.\(theme.id)")
-        .accessibilityLabel(theme.eyeCare ? "\(theme.localizedName), \(eyeCareLabel)" : theme.localizedName)
+        .accessibilityLabel(Text(verbatim: spokenName))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }

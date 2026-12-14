@@ -51,7 +51,7 @@ class AssetRoots(unittest.TestCase):
 
         run(a, rustc, '--edition=2021', BUILD_RS, '-o', generator)
         run(a, generator)
-        expected = ['en="B-en"', 'aa="B-aa"', 'zh-CN="B-zh"', 'icons/a one.svg=<svg id="B"/>']
+        expected = ['en="B-en"', 'aa="B-aa"', 'zh-CN="B-zh-CN"', 'icons/a one.svg=<svg id="B"/>']
         with self.subTest(reused='tables'):
             # Even if the generator does not run again, compilation in B must read B's contents.
             self.assertEqual(consume(), expected)

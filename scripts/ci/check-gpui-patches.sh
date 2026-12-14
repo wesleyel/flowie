@@ -60,11 +60,12 @@ for name in "${crates[@]}"; do
     echo "   pristine: $pristine"
     # `diff -rq` lines: "Files A and B differ" / "Only in DIR: FILE".
     changed=$({ diff -rq "${excludes[@]}" "$pristine" "$dir" || true; } | while IFS= read -r line; do
+        # Balance each pattern inside $(...) for the macOS system Bash (3.2).
         case "$line" in
-            "Files "*" differ") line=${line#Files $pristine/}; echo "${line%% and *}" ;;
-            "Only in $pristine"*) line=${line#Only in $pristine}; line=${line#/}; line=${line/: //}; echo "${line#/}" ;;
-            "Only in $dir"*) line=${line#Only in $dir}; line=${line#/}; line=${line/: //}; echo "${line#/}" ;;
-            *) echo "$line" ;;
+            ("Files "*" differ") line=${line#Files "$pristine"/}; echo "${line%% and *}" ;;
+            ("Only in $pristine"*) line=${line#Only in "$pristine"}; line=${line#/}; line=${line/: //}; echo "${line#/}" ;;
+            ("Only in $dir"*) line=${line#Only in "$dir"}; line=${line#/}; line=${line/: //}; echo "${line#/}" ;;
+            (*) echo "$line" ;;
         esac
     done | sort)
     if [ -z "$changed" ]; then

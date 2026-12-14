@@ -291,6 +291,8 @@ struct Folding {
     hidden: Vec<Range<usize>>,
     /// Hidden non-atomic syntax marker ranges (sorted, adjacent merged; excludes internal links and math).
     hidden_markers: Vec<Range<usize>>,
+    /// Hidden backslash ranges of folded `SpanKind::Escape` spans (`\` in `\$`, `\*`, …).
+    escape_opens: Vec<Range<usize>>,
     /// Closing marker ranges of folded non-internal capsules (external links, inline code, `==highlight==`)
     /// where a display click/cursor at the right edge should land outside the capsule.
     capsule_closes: Vec<Range<usize>>,
@@ -313,6 +315,7 @@ impl Folding {
         let mut f = Folding {
             hidden: Vec::new(),
             hidden_markers: Vec::new(),
+            escape_opens: Vec::new(),
             capsule_closes: Vec::new(),
             internal_links: Vec::new(),
             folded_links: Vec::new(),
@@ -374,6 +377,9 @@ impl Folding {
             }
             f.hidden.extend(span.markers());
             f.hidden_markers.extend(span.markers());
+            if span.kind == markup::SpanKind::Escape {
+                f.escape_opens.push(span.open.clone());
+            }
             let is_capsule = matches!(span.kind, markup::SpanKind::Link { .. } | markup::SpanKind::Code)
                 || (span.kind == markup::SpanKind::Style && raw.get(span.open.clone()) == Some("=="));
             if is_capsule {
@@ -389,13 +395,14 @@ impl Folding {
         f.hidden_markers.sort_unstable_by_key(|r| r.start);
         let mut merged_markers: Vec<Range<usize>> = Vec::with_capacity(f.hidden_markers.len());
         for m in f.hidden_markers {
-            if let Some(last) = merged_markers.last_mut().filter(|l| m.start <= l.end) {
+            if let Some(last) = merged_markers.last_mut().filter(|l| m.start < l.end) {
                 last.end = last.end.max(m.end);
             } else {
                 merged_markers.push(m);
             }
         }
         f.hidden_markers = merged_markers;
+        f.escape_opens.sort_unstable_by_key(|r| r.start);
         f.capsule_closes.sort_unstable_by_key(|r| r.start);
         f.folded_math.sort_unstable_by_key(|r| r.start);
         f.math_layouts.sort_unstable_by_key(|(s, _)| *s);
@@ -419,6 +426,8 @@ pub struct EditMap {
     segs: Vec<(usize, usize, usize)>,
     /// Hidden non-atomic syntax marker ranges (sorted and merged).
     hidden_markers: Vec<Range<usize>>,
+    /// Hidden backslash ranges of folded `SpanKind::Escape` spans.
+    escape_opens: Vec<Range<usize>>,
     /// Closing marker ranges of folded capsules (`[…](url)`, `` `code` ``, `==…==`).
     capsule_closes: Vec<Range<usize>>,
     /// Each internal link's raw range and its label's display range.
@@ -519,7 +528,8 @@ impl EditMap {
     }
 
     fn from_folding(raw: &str, folding: Folding) -> EditMap {
-        let Folding { hidden, hidden_markers, capsule_closes, internal_links, folded_links, folded_math, tokens, .. } = folding;
+        let Folding { hidden, hidden_markers, escape_opens, capsule_closes, internal_links, folded_links, folded_math, tokens, .. } =
+            folding;
         let mut segs = Vec::new();
         let (mut at, mut disp) = (0, 0);
         for m in hidden {
@@ -542,7 +552,7 @@ impl EditMap {
                 (link, d0..d0 + label.len())
             })
             .collect();
-        EditMap { raw_len: raw.len(), segs, hidden_markers, capsule_closes, atoms, folded_links, folded_math, tokens }
+        EditMap { raw_len: raw.len(), segs, hidden_markers, escape_opens, capsule_closes, atoms, folded_links, folded_math, tokens }
     }
 
     /// Where the shown text ends.
@@ -625,11 +635,15 @@ impl EditMap {
             Some((l, _)) => l.start,
             None => raw,
         };
-        match self.hidden_markers.iter().find(|m| m.start < raw && raw < m.end) {
+        let raw = match self.hidden_markers.iter().find(|m| m.start < raw && raw < m.end) {
             Some(m) if forward => m.end,
             Some(m) => m.start,
             None => raw,
+        };
+        if let Some(esc) = self.escape_opens.iter().find(|e| e.end == raw) {
+            return esc.start;
         }
+        raw
     }
 
     /// Move a raw offset out of an internal link or hidden syntax marker to its nearer side:
@@ -646,7 +660,7 @@ impl EditMap {
             }
             None => raw,
         };
-        match self.hidden_markers.iter().find(|m| m.start < raw && raw < m.end) {
+        let raw = match self.hidden_markers.iter().find(|m| m.start < raw && raw < m.end) {
             Some(m) => {
                 if raw - m.start <= m.end - raw {
                     m.start
@@ -655,7 +669,11 @@ impl EditMap {
                 }
             }
             None => raw,
+        };
+        if let Some(esc) = self.escape_opens.iter().find(|e| e.end == raw) {
+            return esc.start;
         }
+        raw
     }
 
     /// Step left over any adjacent hidden non-atomic syntax markers ending at (or containing) `raw`.
@@ -719,6 +737,9 @@ impl EditMap {
             if self.visual_key(pos) < start_key {
                 break;
             }
+        }
+        while let Some(esc) = self.escape_opens.iter().find(|e| e.end == pos) {
+            pos = esc.start;
         }
         let skipped = self.skip_hidden_left(pos);
         if self.folded_math.iter().any(|m| m.end == skipped) {
@@ -1469,6 +1490,16 @@ mod tests {
         assert_eq!(m.snap_word(1, true), 5);
         assert_eq!(m.snap_word(9, false), 8);
         assert_eq!(m.snap_word(5, false), 5);
+
+        // Stepping left across `\$` or `**\$5**` never lands between `\` and `$`.
+        let esc_raw = "price \\$5";
+        let esc_map = EditMap::for_selection(esc_raw, false, &(0..0));
+        assert_eq!(esc_map.prev_cursor(esc_raw, 8), 6);
+        assert_eq!(esc_map.snap_nearest(7), 6);
+
+        let bold_esc = "a **\\$5**";
+        let bold_esc_map = EditMap::for_selection(bold_esc, false, &(0..0));
+        assert_eq!(bold_esc_map.prev_cursor(bold_esc, 6), 4);
     }
 
     #[test]

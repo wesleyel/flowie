@@ -104,10 +104,9 @@ impl NodePage {
             let (rev, preedit_rev, code, raw) = self.edit_state(s, target);
             let e = self.edit.as_ref().expect("checked above");
             let display_sel = e.display_sel();
-            if e.cached_map
-                .as_ref()
-                .is_some_and(|(r, pr, sel, c, _)| *r == rev && *pr == preedit_rev && *c == code && (*sel == display_sel || !raw.contains('$')))
-            {
+            if e.cached_map.as_ref().is_some_and(|(r, pr, sel, c, _)| {
+                *r == rev && *pr == preedit_rev && *c == code && (*sel == display_sel || !raw.contains('$'))
+            }) {
                 (rev, preedit_rev, display_sel, code, None)
             } else {
                 let built = EditMap::for_selection(&raw, code, &display_sel);
@@ -794,7 +793,9 @@ impl NodePage {
         let parsed = flowie_core::markup::parse_markup(&text);
         let caret = caret.min(text.len());
         let mut end = caret;
-        while let Some(span) = parsed.spans.iter().find(|s| flowie_editor::rich_edit::is_folded_rich_span(s) && s.open.end == end) {
+        while let Some(span) =
+            parsed.spans.iter().find(|s| flowie_editor::rich_edit::is_folded_rich_span(s) && s.close.is_some() && s.open.end == end)
+        {
             end = span.open.start;
         }
         let caret_shift = caret - end;
@@ -805,7 +806,13 @@ impl NodePage {
         if start >= end {
             return;
         }
-        let final_sel = (caret_shift > 0).then_some(start + caret_shift..start + caret_shift);
+        let final_sel = (caret_shift > 0).then(|| {
+            let preview = flowie_editor::rich_edit::apply_rich_edit(&text, start..end, "", false);
+            let tail_from_caret = text.len() - caret;
+            let raw_pos = preview.text.floor_char_boundary(preview.text.len().saturating_sub(tail_from_caret));
+            let pos = EditMap::for_selection(&preview.text, false, &(raw_pos..raw_pos)).snap(raw_pos, true);
+            pos..pos
+        });
         self.replace_edit_text_opts(start..end, "", false, false, false, final_sel, cx);
     }
 

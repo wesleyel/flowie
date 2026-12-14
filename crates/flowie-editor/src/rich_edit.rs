@@ -48,6 +48,9 @@ fn inner_range(span: &Span) -> Range<usize> {
 
 fn snap_point_out_of_hidden(pos: usize, spans: &[&Span]) -> usize {
     for sp in spans {
+        if sp.kind == SpanKind::Escape && pos == sp.open.end {
+            return sp.open.start;
+        }
         if matches!(sp.kind, SpanKind::Link { internal: true, .. }) && sp.range.start < pos && pos < sp.range.end {
             return if pos - sp.range.start <= sp.range.end - pos { sp.range.start } else { sp.range.end };
         }
@@ -63,6 +66,10 @@ fn snap_point_out_of_hidden(pos: usize, spans: &[&Span]) -> usize {
 /// Replace `range` in `old` with `new`, keeping hidden inline markup balanced and removing
 /// wrapper markers whose entire visible content was deleted.
 pub fn apply_rich_edit(old: &str, range: Range<usize>, new: &str, code: bool) -> RichTextEdit {
+    apply_rich_edit_with_reopened(old, range, new, code).0
+}
+
+fn apply_rich_edit_with_reopened(old: &str, range: Range<usize>, new: &str, code: bool) -> (RichTextEdit, usize) {
     let mut s = old.floor_char_boundary(range.start.min(old.len()));
     let mut e = old.floor_char_boundary(range.end.min(old.len())).max(s);
 
@@ -73,7 +80,7 @@ pub fn apply_rich_edit(old: &str, range: Range<usize>, new: &str, code: bool) ->
         text.push_str(new);
         let ins_end = text.len();
         text.push_str(&old[e..]);
-        return RichTextEdit { text, inserted_range: ins_start..ins_end };
+        return (RichTextEdit { text, inserted_range: ins_start..ins_end }, 0);
     }
 
     let parsed = markup::parse_markup(old);
@@ -87,7 +94,7 @@ pub fn apply_rich_edit(old: &str, range: Range<usize>, new: &str, code: bool) ->
         text.push_str(new);
         let ins_end = text.len();
         text.push_str(&old[pos..]);
-        return RichTextEdit { text, inserted_range: ins_start..ins_end };
+        return (RichTextEdit { text, inserted_range: ins_start..ins_end }, 0);
     }
 
     // Expand `s..e` to avoid slicing mid-marker or mid-internal-link, and clean up emptied spans.
@@ -172,7 +179,8 @@ pub fn apply_rich_edit(old: &str, range: Range<usize>, new: &str, code: bool) ->
     opens.sort_unstable_by_key(|r| r.start);
     opens.dedup();
 
-    let extra: usize = closes.iter().chain(&opens).map(Range::len).sum();
+    let reopened_len: usize = opens.iter().map(Range::len).sum();
+    let extra: usize = closes.iter().map(Range::len).sum::<usize>() + reopened_len;
     let mut text = String::with_capacity(old.len() - (e - s) + new.len() + extra);
     text.push_str(&old[..s]);
     for c in closes {
@@ -185,7 +193,7 @@ pub fn apply_rich_edit(old: &str, range: Range<usize>, new: &str, code: bool) ->
         text.push_str(&old[o]);
     }
     text.push_str(&old[e..]);
-    RichTextEdit { text, inserted_range: ins_start..ins_end }
+    (RichTextEdit { text, inserted_range: ins_start..ins_end }, reopened_len)
 }
 
 /// Extract a self-contained, balanced Markdown substring for `range` in `raw` (for Copy / Kill).
@@ -704,6 +712,9 @@ pub fn rich_insert_link(raw: &str, sel: Range<usize>) -> TextEdit {
     let norm = normalize_sel(raw, sel);
     let (s, e) = (norm.start, norm.end);
     if !has_potential_markup(raw) {
+        if s < e && raw[s..e].contains(['[', ']']) {
+            return noop_edit(norm);
+        }
         return markup::insert_link(raw, s..e);
     }
 
@@ -724,8 +735,10 @@ pub fn rich_insert_link(raw: &str, sel: Range<usize>) -> TextEdit {
 
     let plain_label =
         if selection_avoids_markers(&folded_spans, s, e) { raw[s..e].to_string() } else { markup::plain_text_range(raw, s..e, false) };
-    let clean_label = plain_label.replace(['[', ']'], "");
-    let label = if clean_label.is_empty() { "link" } else { clean_label.as_str() };
+    if plain_label.contains(['[', ']']) {
+        return noop_edit(norm);
+    }
+    let label = if plain_label.is_empty() { "link" } else { plain_label.as_str() };
     let link = format!("[{label}](https://)");
 
     if selection_avoids_markers(&folded_spans, s, e) {
@@ -798,8 +811,8 @@ pub fn prepare_rich_split(raw: &str, sel: Range<usize>) -> RichSplit {
     }
 
     let head = copy_rich_range(&clean, 0..at, false);
-    let tail = copy_rich_range(&clean, at..clean.len(), false);
-    RichSplit::Middle { head, tail, tail_caret: 0 }
+    let (tail_edit, tail_caret) = apply_rich_edit_with_reopened(&clean, 0..at, "", false);
+    RichSplit::Middle { head, tail: tail_edit.text, tail_caret }
 }
 
 #[cfg(test)]
@@ -903,12 +916,21 @@ mod tests {
         assert_eq!(cancel.apply("see **** end"), "see  end");
         assert_eq!(cancel.sel, 4..4);
 
-        // Splitting at visual edges vs mid-style keeps both resulting bullets valid Markdown.
+        // Splitting at visual edges vs mid-style keeps both resulting bullets valid Markdown
+        // and places `tail_caret` past reopened style openers so continued typing preserves formatting.
         assert_eq!(prepare_rich_split("**bold**", 2..2), RichSplit::AtStart { text: "**bold**".into() });
         assert_eq!(prepare_rich_split("**bold**", 6..6), RichSplit::AtEnd { text: "**bold**".into() });
         assert_eq!(
             prepare_rich_split("see **{red}bold world{/}** end", 15..15),
-            RichSplit::Middle { head: "see **{red}bold{/}**".into(), tail: "**{red} world{/}** end".into(), tail_caret: 0 }
+            RichSplit::Middle { head: "see **{red}bold{/}**".into(), tail: "**{red} world{/}** end".into(), tail_caret: 7 }
+        );
+        assert_eq!(
+            prepare_rich_split("hello **world**", 6..6),
+            RichSplit::Middle { head: "hello ".into(), tail: "**world**".into(), tail_caret: 0 }
+        );
+        assert_eq!(
+            prepare_rich_split("hello **world**", 8..8),
+            RichSplit::Middle { head: "hello ".into(), tail: "**world**".into(), tail_caret: 2 }
         );
     }
 
@@ -1097,5 +1119,26 @@ mod tests {
         assert!(cjk_link_reject.range.is_empty() && cjk_link_reject.insert.is_empty());
         assert_eq!(cjk_link_reject.sel, link_part_s..link_part_e);
         assert_eq!(cjk_link_reject.apply(cjk_link_raw), cjk_link_raw);
+
+        // 7. User-visible literal square brackets (`[示例]`, `**[示例]**`, `\[示例\]`, `示例]`) refuse link insertion
+        //    rather than silently stripping `[` / `]` or emitting unparseable `[示例]](https://)` syntax.
+        for (raw, sel) in [
+            ("见 [示例] 文", 4..12),
+            ("见 [示例] 文", 12..4),
+            ("见 [示例] 文", 0..16),
+            ("见 **[示例]** 文", 6..14),
+            ("见 **[示例]** 文", 14..6),
+            ("见 **[示例]** 文", 4..16),
+            ("**见 [示例] 文**", 6..14),
+            ("见 \\[示例\\] 文", 4..14),
+            ("见 **\\[示例\\]** 文", 6..16),
+            ("见 示例] 文", 4..11),
+        ] {
+            let norm = sel.start.min(sel.end)..sel.start.max(sel.end);
+            let res = rich_insert_link(raw, sel.clone());
+            assert!(res.range.is_empty() && res.insert.is_empty(), "expected noop for {raw:?} {sel:?}, got {res:?}");
+            assert_eq!(res.sel, norm, "preserved normalized sel for {raw:?} {sel:?}");
+            assert_eq!(res.apply(raw), raw);
+        }
     }
 }

@@ -6949,3 +6949,193 @@ fn rich_wrap_and_insert_link_preserve_styles_reject_invalid_nesting_and_undo_cle
         assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(link_row).text.clone()), "see [Docs](https://a.com) end");
     }
 }
+
+#[gpui::test]
+fn rich_counterexamples_ime_empty_mark_delete_word_escape_step_split_and_bracket_links(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let (
+        r_ime_a,
+        r_ime_b,
+        r_ime_c,
+        r_ime_d,
+        r_dwl,
+        r_dwl_nested,
+        r_esc,
+        r_esc_bold,
+        r_split,
+        r_split_nested,
+        r_split_outside,
+        r_br_plain,
+        r_br_bold,
+        r_br_esc,
+    ) = h.session.update(cx, |s, cx| {
+        let r_ime_a = s.ws.tree.create_at(h.zoomed, 2, "**a**🎉");
+        let r_ime_b = s.ws.tree.create_at(h.zoomed, 3, "**a**🎉");
+        let r_ime_c = s.ws.tree.create_at(h.zoomed, 4, "**b**🎉");
+        let r_ime_d = s.ws.tree.create_at(h.zoomed, 5, "**a**");
+        let r_dwl = s.ws.tree.create_at(h.zoomed, 6, "{red}a{/} **bold**");
+        let r_dwl_nested = s.ws.tree.create_at(h.zoomed, 7, "{red}a **bold**{/}");
+        let r_esc = s.ws.tree.create_at(h.zoomed, 8, "price \\$5");
+        let r_esc_bold = s.ws.tree.create_at(h.zoomed, 9, "a **\\$5**");
+        let r_split = s.ws.tree.create_at(h.zoomed, 10, "**tail**");
+        let r_split_nested = s.ws.tree.create_at(h.zoomed, 11, "see **{red}bold world{/}** end");
+        let r_split_outside = s.ws.tree.create_at(h.zoomed, 12, "hello **world**");
+        let r_br_plain = s.ws.tree.create_at(h.zoomed, 13, "见 [示例] 文");
+        let r_br_bold = s.ws.tree.create_at(h.zoomed, 14, "见 **[示例]** 文");
+        let r_br_esc = s.ws.tree.create_at(h.zoomed, 15, "见 \\[示例\\] 文");
+        s.commit_structure(None, None, None, false, false, cx);
+        (
+            r_ime_a,
+            r_ime_b,
+            r_ime_c,
+            r_ime_d,
+            r_dwl,
+            r_dwl_nested,
+            r_esc,
+            r_esc_bold,
+            r_split,
+            r_split_nested,
+            r_split_outside,
+            r_br_plain,
+            r_br_bold,
+            r_br_esc,
+        )
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    cx.run_until_parked();
+
+    let page = h.page.clone();
+
+    // 1. `**a**🎉` deleting `a` + empty setMarkedText + UTF16 0..0 keeps selection on valid UTF-8 boundaries and in-bounds.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(r_ime_a), 3, window, cx);
+                p.handle_command(&CommandId::new("edit.backspace"), &json!({}), window, cx).unwrap();
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                p.replace_and_mark_text_in_range(Some(0..0), "", Some(0..0), window, cx);
+                let t = p.edit_text(cx);
+                let sel = p.edit.as_ref().unwrap().sel.clone();
+                assert_eq!(t, "🎉");
+                assert_eq!(sel, 0..0);
+                assert!(t.is_char_boundary(sel.start) && sel.end <= t.len());
+                assert_eq!(p.selected_text_range(false, window, cx).map(|s| s.range), Some(0..0));
+
+                p.start_edit(Target::Text(r_ime_b), 3, window, cx);
+                p.replace_and_mark_text_in_range(Some(2..3), "", Some(0..0), window, cx);
+                assert_eq!(p.edit_text(cx), "🎉");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+                assert_eq!(p.selected_text_range(false, window, cx).map(|s| s.range), Some(0..0));
+
+                p.start_edit(Target::Text(r_ime_c), 2, window, cx);
+                p.edit.as_mut().unwrap().sel = 2..3;
+                p.replace_and_mark_text_in_range(None, "a", Some(1..1), window, cx);
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                assert_eq!(p.edit_text(cx), "🎉");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+
+                p.start_edit(Target::Text(r_ime_d), 3, window, cx);
+                p.replace_and_mark_text_in_range(Some(2..3), "", Some(0..0), window, cx);
+                assert_eq!(p.edit_text(cx), "");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+            });
+        })
+        .unwrap();
+
+    // 2. `{red}a{/} **bold**` at 12: `edit.delete_word` removes `{red}a{/} ` and lands at `**|bold**` (byte 2), not inside `**`.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(r_dwl), 12, window, cx);
+                p.handle_command(&CommandId::new("edit.delete_word"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit_text(cx), "**bold**");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 2..2);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "**xbold**");
+
+                p.start_edit(Target::Text(r_dwl_nested), 9, window, cx);
+                p.handle_command(&CommandId::new("edit.delete_word"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit_text(cx), "{red}**bold**{/}");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 7..7);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "{red}**xbold**{/}");
+            });
+        })
+        .unwrap();
+
+    // 3. `price \$5` after `$` (byte 8): `edit.left` steps before `\$` (byte 6) so typing `x` does not tear the escape.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(r_esc), 8, window, cx);
+                p.handle_command(&CommandId::new("edit.left"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 6..6);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "price x\\$5");
+
+                p.start_edit(Target::Text(r_esc_bold), 6, window, cx);
+                p.handle_command(&CommandId::new("edit.left"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 4..4);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "a **x\\$5**");
+            });
+        })
+        .unwrap();
+
+    // 4. Splitting mid-format (`**ta|il**` at 4, nested at 15) places caret inside reopened format on new bullet;
+    //    splitting outside format (`hello |**world**` at 6) keeps caret outside `**world**`.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(r_split), 4, window, cx);
+                p.handle_command(&CommandId::new("edit.newline"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 2..2);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "**xil**");
+
+                p.start_edit(Target::Text(r_split_nested), 15, window, cx);
+                p.handle_command(&CommandId::new("edit.newline"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 7..7);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "**{red}x world{/}** end");
+
+                p.start_edit(Target::Text(r_split_outside), 6, window, cx);
+                p.handle_command(&CommandId::new("edit.newline"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "x**world**");
+            });
+        })
+        .unwrap();
+
+    // 5. Literal `[示例]` in plain, bold, and escaped paths refuses link insertion without losing brackets or reversed selection.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                for (row, expected, sel, reversed) in [
+                    (r_br_plain, "见 [示例] 文", 4..12, true),
+                    (r_br_bold, "见 **[示例]** 文", 6..14, true),
+                    (r_br_bold, "见 **[示例]** 文", 4..16, false),
+                    (r_br_esc, "见 \\[示例\\] 文", 4..14, true),
+                ] {
+                    p.start_edit(Target::Text(row), sel.start, window, cx);
+                    if let Some(e) = p.edit.as_mut() {
+                        e.sel = sel.clone();
+                        e.reversed = reversed;
+                    }
+                    let rev_before = h.session.read(cx).ws.tree.revision();
+                    p.insert_markdown_link(cx);
+                    p.link_or_edit_capsule(window, cx);
+                    assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                    assert!(p.capsule_panel.is_none());
+                    assert_eq!(p.edit_text(cx), expected);
+                    let e = p.edit.as_ref().unwrap();
+                    assert_eq!(e.sel, sel);
+                    assert_eq!(e.reversed, reversed);
+                }
+            });
+        })
+        .unwrap();
+}

@@ -25,7 +25,7 @@ const ELLIPSIS_COLS: usize = 1;
 const MIN_ROOT_COLS: usize = 6;
 const MIN_PARENT_COLS: usize = 6;
 const MAX_TITLE_GRAPHEMES: usize = 120;
-const EXCERPT_LEAD_GRAPHEMES: usize = 24;
+const EXCERPT_LEAD_GRAPHEMES: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchResultKind {
@@ -342,6 +342,10 @@ pub(crate) fn path_column_budget(layout: PaletteLayout, theme: &Theme, reserve_s
     ((avail_px / col_px).floor() as usize).clamp(18, 72)
 }
 
+fn folded_cluster_len(cluster: &str) -> usize {
+    cluster.chars().flat_map(char::to_lowercase).map(char::len_utf8).sum()
+}
+
 /// Case-insensitive byte ranges of `terms` inside `text`, sorted and merged.
 /// Always produces valid, non-overlapping UTF-8 char-boundary ranges even when
 /// Unicode case folding changes byte lengths (for example `İ` or `ẞ`).
@@ -349,19 +353,14 @@ pub(crate) fn find_match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize
     if text.is_empty() || terms.is_empty() {
         return Vec::new();
     }
-    let mut folded = String::with_capacity(text.len());
-    let mut byte_map: Vec<usize> = Vec::with_capacity(text.len() + 1);
-    for (orig_idx, ch) in text.char_indices() {
-        for lc in ch.to_lowercase() {
-            let mut buf = [0u8; 4];
-            let encoded = lc.encode_utf8(&mut buf);
-            folded.push_str(encoded);
-            for _ in 0..encoded.len() {
-                byte_map.push(orig_idx);
-            }
-        }
+    // Only the bounded, visible excerpt needs byte mapping. Keep styling
+    // stops on whole graphemes, including combining marks and joined emoji.
+    let folded = text.to_lowercase();
+    let mut byte_map = Vec::with_capacity(folded.len());
+    for (idx, cluster) in text.grapheme_indices(true) {
+        let len = folded_cluster_len(cluster);
+        byte_map.extend(std::iter::repeat_n(idx..idx + cluster.len(), len));
     }
-    byte_map.push(text.len());
 
     let mut raw: Vec<Range<usize>> = Vec::new();
     for term in terms {
@@ -369,27 +368,9 @@ pub(crate) fn find_match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize
         if needle.is_empty() {
             continue;
         }
-        let needle_folded: String = needle.chars().flat_map(char::to_lowercase).collect();
-        if needle_folded.is_empty() {
-            continue;
-        }
-        let mut search_from = 0;
-        while let Some(rel) = folded[search_from..].find(needle_folded.as_str()) {
-            let f_start = search_from + rel;
-            let f_end = f_start + needle_folded.len();
-            let orig_start = byte_map[f_start];
-            let orig_end = if f_end == folded.len() {
-                text.len()
-            } else if byte_map[f_end] > orig_start {
-                byte_map[f_end]
-            } else {
-                let last_orig = byte_map[f_end - 1];
-                last_orig + text[last_orig..].chars().next().map_or(0, char::len_utf8)
-            };
-            if orig_start < orig_end && text.is_char_boundary(orig_start) && text.is_char_boundary(orig_end) {
-                raw.push(orig_start..orig_end);
-            }
-            search_from = f_start + needle_folded.len();
+        let needle_folded = needle.to_lowercase();
+        for (start, _) in folded.match_indices(&needle_folded) {
+            raw.push(byte_map[start].start..byte_map[start + needle_folded.len() - 1].end);
         }
     }
 
@@ -407,38 +388,90 @@ pub(crate) fn find_match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize
     merged
 }
 
-/// Bound shaping work while keeping a late match visible inside a long bullet.
-pub(crate) fn title_excerpt(label: &str, terms: &[String]) -> (String, Vec<Range<usize>>) {
-    let line = first_non_empty_line(label);
-    let graphemes: Vec<(usize, &str)> = line.grapheme_indices(true).collect();
-    if graphemes.len() <= MAX_TITLE_GRAPHEMES {
-        let text = line.to_owned();
-        let hits = find_match_ranges(&text, terms);
-        return (text, hits);
+// Translate the leading hit in folded bytes back to the original clusters.
+// Do not build a byte map for an entire pasted paragraph. Leave room for
+// the continuation marker when a row renders this preview a second time.
+fn preview_start(line: &str, hit: Range<usize>, continuation: bool) -> usize {
+    let mut folded = 0;
+    let mut start = None;
+    for (i, (byte, cluster)) in line.grapheme_indices(true).enumerate() {
+        folded += folded_cluster_len(cluster);
+        if folded <= hit.start {
+            continue;
+        }
+        let (first, at) = *start.get_or_insert((i, byte));
+        if folded >= hit.end {
+            if i + usize::from(continuation) < MAX_TITLE_GRAPHEMES {
+                return 0;
+            }
+            let lead = EXCERPT_LEAD_GRAPHEMES.min(MAX_TITLE_GRAPHEMES.saturating_sub(i - first + 2));
+            return line[..at].grapheme_indices(true).rev().take(lead).last().map_or(at, |(idx, _)| idx);
+        }
     }
-    let full_hits = find_match_ranges(line, terms);
-    let start_grapheme = full_hits.first().and_then(|first| {
-        let match_g = graphemes.partition_point(|&(idx, _)| idx < first.start);
-        (match_g >= MAX_TITLE_GRAPHEMES.saturating_sub(EXCERPT_LEAD_GRAPHEMES)).then(|| match_g.saturating_sub(EXCERPT_LEAD_GRAPHEMES))
-    });
-    let text = match start_grapheme {
-        Some(start_g) if start_g > 0 => {
-            let byte_start = graphemes[start_g].0;
-            let end_g = (start_g + MAX_TITLE_GRAPHEMES).min(graphemes.len());
-            let byte_end = if end_g < graphemes.len() { graphemes[end_g].0 } else { line.len() };
-            let slice = line[byte_start..byte_end].trim();
-            if end_g < graphemes.len() {
-                format!("{ELLIPSIS}{slice}{ELLIPSIS}")
-            } else {
-                format!("{ELLIPSIS}{slice}")
+    0
+}
+
+/// Project a plain-text bullet to a single-line, bounded label for the
+/// result index. Prefer the line with the most distinct query terms, breaking
+/// ties in reading order. A leading ellipsis marks a Shift-Enter continuation.
+/// The supplied terms are already lowercased and deduplicated by the owner.
+pub fn result_label(plain: &str, terms: &[String]) -> String {
+    // Ordinary titles and previously projected short labels need no scan.
+    if plain.len() <= MAX_TITLE_GRAPHEMES && !plain.contains('\n') {
+        return plain.trim().to_string();
+    }
+    let first = first_non_empty_line(plain);
+    if terms.is_empty() {
+        return preview_line(first);
+    }
+    let mut best = (first, 0, None, false);
+    for (i, line) in plain.lines().map(str::trim).filter(|line| !line.is_empty()).enumerate() {
+        let folded = line.to_lowercase();
+        let mut score = 0;
+        let mut earliest = usize::MAX..usize::MAX;
+        for term in terms.iter().filter(|term| !term.is_empty()) {
+            if let Some(at) = folded.find(term) {
+                score += 1;
+                let end = at + term.len();
+                if at < earliest.start || (at == earliest.start && end > earliest.end) {
+                    earliest = at..end;
+                }
             }
         }
-        _ => {
-            let cut = graphemes[MAX_TITLE_GRAPHEMES].0;
-            format!("{}{ELLIPSIS}", &line[..cut])
+        if score > best.1 {
+            best = (line, score, Some(earliest), i != 0);
+            if score == terms.len() {
+                break;
+            }
         }
-    };
-    let hits = find_match_ranges(&text, terms);
+    }
+    let (line, _, hit, continuation) = best;
+    let start = hit
+        .filter(|_| line.len() + usize::from(continuation) > MAX_TITLE_GRAPHEMES)
+        .map_or(0, |range| preview_start(line, range, continuation));
+    let text = preview_line(&line[start..]);
+    if continuation || start > 0 {
+        format!("{ELLIPSIS}{text}")
+    } else {
+        text
+    }
+}
+
+/// Keep the first hit inside the actual title lane, not just somewhere in
+/// the 120-grapheme shaping cap. Wide glyphs consume two display columns.
+fn title_excerpt(label: &str, terms: &[String], columns: usize) -> (String, Vec<Range<usize>>) {
+    let mut text = result_label(label, terms);
+    let mut hits = find_match_ranges(&text, terms);
+    if let Some(hit) = hits.first() {
+        if display_columns(&text[..hit.end]) > columns {
+            let lead = EXCERPT_LEAD_GRAPHEMES.min(columns / 4).min(columns.saturating_sub(display_columns(&text[hit.clone()]) + 1) / 2);
+            let start = text[..hit.start].grapheme_indices(true).rev().take(lead).last().map_or(hit.start, |(i, _)| i);
+            if start > 0 {
+                text = format!("{ELLIPSIS}{}", text[start..].trim_start());
+                hits = find_match_ranges(&text, terms);
+            }
+        }
+    }
     (text, hits)
 }
 
@@ -488,7 +521,10 @@ impl SearchResultRow<'_> {
         let theme = cx.theme();
         let ink = RowInk::resolve(theme, kind, active, disabled);
         let apply_highlights = !disabled && !matches!(kind, SearchResultKind::Action) && !highlight_terms.is_empty();
-        let (title_text, title_hits) = if apply_highlights { title_excerpt(label, highlight_terms) } else { title_excerpt(label, &[]) };
+        let terms = if apply_highlights { highlight_terms } else { &[] };
+        let budget = path_column_budget(layout, &theme, shortcut.is_some() && !layout.is_stacked());
+        let title_columns = (budget * 3 / 4).saturating_sub(usize::from(save_star.is_some() || checked) * 4).max(8);
+        let (title_text, title_hits) = title_excerpt(label, terms, title_columns);
 
         let title_el: AnyElement = if title_hits.is_empty() {
             div().truncate_line().child(title_text).into_any_element()
@@ -692,10 +728,58 @@ mod tests {
     fn late_match_in_long_bullet_windows_excerpt_around_hit() {
         let prefix = "alpha ".repeat(24);
         let long_label = format!("{prefix}saffron4701 trailing context");
-        let (excerpt, hits) = title_excerpt(&long_label, &segs(&["saffron4701"]));
+        let (excerpt, hits) = title_excerpt(&long_label, &segs(&["saffron4701"]), 48);
         assert!(excerpt.starts_with('…'));
         assert_eq!(hits.len(), 1);
         assert_eq!(&excerpt[hits[0].clone()], "saffron4701");
+    }
+
+    #[test]
+    fn continuation_hit_survives_the_preview_boundary_and_a_second_projection() {
+        let word = "saffron-very-long-4701";
+        let terms = segs(&[word]);
+        for prefix in ["x", "İ", "👩‍💻"] {
+            for count in [MAX_TITLE_GRAPHEMES - word.len(), 108] {
+                let raw = format!("Title\n{}{word} tail", prefix.repeat(count));
+                let label = result_label(&raw, &terms);
+                assert!(label.contains(word), "lost the tail of the match: {label}");
+                let (text, hits) = title_excerpt(&label, &terms, 48);
+                assert_eq!(hits.len(), 1, "{text}");
+                assert_eq!(&text[hits[0].clone()], word);
+                assert!(display_columns(&text[..hits[0].end]) <= 48);
+            }
+        }
+    }
+
+    #[test]
+    fn best_line_respects_query_terms_without_losing_the_normal_page_name() {
+        let plain = "\n  Agenda \n  Lunch time \n  Check TRAIN time \n  Train time later";
+        assert_eq!(result_label(plain, &[]), "Agenda");
+        assert_eq!(result_label(plain, &segs(&["elsewhere"])), "Agenda");
+        assert_eq!(result_label(plain, &segs(&["time", "train"])), "…Check TRAIN time");
+        assert_eq!(result_label(plain, &segs(&["agenda", "lunch"])), "Agenda");
+    }
+
+    #[test]
+    fn title_lane_keeps_late_cjk_hits_and_graphemes_visible_in_each_width() {
+        for cols in [12, 22, 44] {
+            let label = format!("标题\n{}车票明细", "👩‍💻".repeat(48));
+            let (excerpt, hits) = title_excerpt(&label, &segs(&["车票"]), cols);
+            assert!(excerpt.starts_with('…'));
+            assert_eq!(&excerpt[hits[0].clone()], "车票");
+            assert!(display_columns(&excerpt[..hits[0].end]) <= cols);
+            assert!(!excerpt.contains("…\u{200d}"));
+        }
+    }
+
+    #[test]
+    fn highlights_cover_whole_clusters_and_the_last_expanding_letter() {
+        for (text, needle, expected) in
+            [("Aİx", "ai", "Aİ"), ("e\u{301}clair", "e", "e\u{301}"), ("👩‍💻 project", "💻", "👩‍💻"), ("ΟΣ", "ος", "ΟΣ")]
+        {
+            let hits = find_match_ranges(text, &segs(&[needle]));
+            assert_eq!(&text[hits[0].clone()], expected);
+        }
     }
 
     #[test]

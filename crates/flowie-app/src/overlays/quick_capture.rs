@@ -420,6 +420,7 @@ impl QuickCapturePanel {
         self.refresh_destinations(cx);
         self.picker_open = !self.picker_open;
         if self.picker_open {
+            self.capture_page.update(cx, |p, cx| p.cancel_composition(Some(window), cx));
             if let Some(pos) = self.destinations.iter().position(|d| d.target == self.target) {
                 self.picker_index = pos;
             }
@@ -481,6 +482,10 @@ impl QuickCapturePanel {
         }
         self.capture_page.update(cx, |p, cx| p.on_deactivate(window, cx));
         cx.emit(QuickCaptureEvent::Dismiss);
+    }
+
+    pub fn cancel_composition(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.capture_page.update(cx, |p, cx| p.cancel_composition(window, cx));
     }
 
     pub fn can_save(&self, cx: &App) -> bool {
@@ -1244,6 +1249,59 @@ mod tests {
             let np = p.capture_page.read(cx);
             assert!(!np.is_composing());
             assert_eq!(np.edit_text(cx), "");
+        });
+    }
+
+    #[gpui::test]
+    fn quick_capture_ime_dismiss_and_picker_cancel_uncommitted_pinyin_and_keep_confirmed_draft(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
+        let cfg = AppConfig::default();
+        let host_plat = flowie_ui::platform::create_host();
+        cx.update(|cx| {
+            flowie_ui::platform::install_platform(host_plat.clone(), cx);
+            KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let draft: SharedCaptureDraft = Rc::new(RefCell::new(QuickCaptureDraft::default()));
+        let sess1 = session.clone();
+        let draft1 = draft.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| QuickCapturePanel::new(sess1, None, draft1, None, false, window, cx));
+        vcx.run_until_parked();
+
+        // Commit "已确认", then start uncommitted "pinyin".
+        panel.update_in(vcx, |p, window, cx| {
+            p.capture_page.update(cx, |np, cx| {
+                np.replace_text_in_range(None, "已确认", window, cx);
+                np.replace_and_mark_text_in_range(None, "pinyin", None, window, cx);
+                assert!(np.is_composing());
+            });
+            // Opening destination picker cancels uncommitted pinyin without committing it.
+            p.toggle_picker(window, cx);
+        });
+        vcx.run_until_parked();
+        panel.read_with(vcx, |p, cx| {
+            let np = p.capture_page.read(cx);
+            assert!(!np.is_composing());
+            assert_eq!(np.edit_text(cx), "已确认");
+        });
+
+        // Close picker, compose again, then dismiss: draft keeps "已确认" only.
+        panel.update_in(vcx, |p, window, cx| {
+            p.toggle_picker(window, cx);
+            p.capture_page.update(cx, |np, cx| {
+                np.replace_and_mark_text_in_range(None, "weiqueren", None, window, cx);
+                assert!(np.is_composing());
+            });
+            p.dismiss(window, cx);
+        });
+        vcx.run_until_parked();
+        panel.read_with(vcx, |p, cx| {
+            let np = p.capture_page.read(cx);
+            assert!(!np.is_composing());
+            assert_eq!(np.edit_text(cx), "已确认");
+            let first = p.scratch_session.read(cx).ws.tree.children(ROOT)[0];
+            assert_eq!(p.scratch_session.read(cx).ws.tree.node(first).text, "已确认");
         });
     }
 }

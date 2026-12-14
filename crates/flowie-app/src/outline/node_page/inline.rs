@@ -825,6 +825,7 @@ impl NodePage {
 
     pub fn inline_confirm(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(i) = self.inline.clone() else { return false };
+        self.cancel_composition(Some(window), cx);
         if i.kind == InlineKind::Link {
             self.finish_inline_link_search_now(cx);
         }

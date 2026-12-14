@@ -6549,3 +6549,263 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
         assert_eq!(during_b.origin.x, origin_b.origin.x, "empty row bounds_for_range must not jump past placeholder space");
     });
 }
+
+#[gpui::test]
+fn ime_plain_editor_bounds_and_hit_test_use_real_raw_len_across_hidden_markup_and_links(cx: &mut TestAppContext) {
+    use flowie_ui::text::editor::EditLayout;
+    use gpui::{point, px, size, Bounds, EntityInputHandler as _};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, bold_row, link_row) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
+        let bold_row = s.ws.tree.create_at(zoomed, 0, "**加粗**末尾中文");
+        let link_row = s.ws.tree.create_at(zoomed, 1, "[外链](https://example.com)结尾");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, bold_row, link_row)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    for (row_id, raw) in [(bold_row, "**加粗**末尾中文"), (link_row, "[外链](https://example.com)结尾")] {
+        let raw_len = raw.len();
+        let u16_len = flowie_doc::utf16::to_utf16(raw, raw_len);
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_id), raw_len, window, cx));
+        cx.run_until_parked();
+
+        page.update_in(cx, |p, window, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert!(matches!(e.layout, Some(EditLayout::Plain { .. })));
+            assert_eq!(e.layout_raw_len, raw_len, "Plain editor must store raw byte len, not folded display len");
+
+            let b_prev = p.bounds_for_range((u16_len - 2)..(u16_len - 1), Bounds::default(), window, cx).unwrap();
+            let b_last = p.bounds_for_range((u16_len - 1)..u16_len, Bounds::default(), window, cx).unwrap();
+            let b_end = p.bounds_for_range(u16_len..u16_len, Bounds::default(), window, cx).unwrap();
+            assert!(b_last.origin.x > b_prev.origin.x, "trailing multibyte char must advance past previous char");
+            assert!(b_end.origin.x > b_last.origin.x, "line end must advance past last multibyte char");
+
+            let hit_end = p.character_index_for_point(point(b_end.right() + px(24.), b_end.center().y), window, cx);
+            assert_eq!(hit_end, Some(u16_len), "point past line end must map to full UTF-16 length");
+
+            // Also verify during active IME preedit at the end of folded markup/link.
+            p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+        });
+        cx.run_until_parked();
+
+        let composed = format!("{raw}nihao");
+        let comp_u16 = flowie_doc::utf16::to_utf16(&composed, composed.len());
+        page.update_in(cx, |p, window, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert!(matches!(e.layout, Some(EditLayout::Plain { .. })));
+            assert_eq!(e.layout_raw_len, composed.len());
+            let b_pre_end = p.bounds_for_range(comp_u16..comp_u16, Bounds::default(), window, cx).unwrap();
+            let hit_pre_end = p.character_index_for_point(point(b_pre_end.right() + px(24.), b_pre_end.center().y), window, cx);
+            assert_eq!(hit_pre_end, Some(comp_u16));
+            p.cancel_composition(Some(window), cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn ime_reconcile_external_update_drops_marked_and_stale_ranges_without_overwriting_new_text(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let (row_caret, row_sel) = h.session.update(cx, |s, cx| {
+        let row_caret = s.ws.tree.create_at(h.zoomed, 2, "旧文本");
+        let row_sel = s.ws.tree.create_at(h.zoomed, 3, "旧选区");
+        s.commit_structure(None, None, None, false, false, cx);
+        (row_caret, row_sel)
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    cx.run_until_parked();
+
+    let page = h.page.clone();
+
+    // 1. External update while composing at caret drops preedit AND marked range, restores base_sel,
+    //    and subsequent IME commit inserts without overwriting the external text.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(row_caret), "旧文本".len(), window, cx);
+                p.replace_and_mark_text_in_range(None, "pingyin", None, window, cx);
+                assert!(p.is_composing());
+                assert_eq!(p.edit.as_ref().unwrap().marked, Some(9..16));
+            });
+        })
+        .unwrap();
+
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(row_caret, "外部更新后的全新内容");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                assert!(!p.is_composing(), "external update must clear both preedit and marked");
+                assert_eq!(p.marked_text_range(window, cx), None);
+                assert_eq!(p.edit_text(cx), "外部更新后的全新内容");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 9..9, "caret must not keep stale preedit offset 16");
+                p.replace_text_in_range(None, "。", window, cx);
+                assert_eq!(p.edit_text(cx), "外部更。新后的全新内容");
+            });
+        })
+        .unwrap();
+
+    // 2. External update while composing over an initial selection collapses base_sel rather than selecting new text.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(row_sel), 0, window, cx);
+                p.edit.as_mut().unwrap().sel = 0.."旧选区".len();
+                p.replace_and_mark_text_in_range(None, "xuanqu", None, window, cx);
+                assert!(p.is_composing());
+            });
+        })
+        .unwrap();
+
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(row_sel, "全新的外部文本");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                assert!(!p.is_composing());
+                assert_eq!(p.edit.as_ref().unwrap().marked, None);
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0, "must not leave stale 0..9 selection over external text");
+                p.replace_text_in_range(None, "前-", window, cx);
+                assert_eq!(p.edit_text(cx), "前-全新的外部文本");
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn ime_page_switch_reading_mode_selection_and_empty_marked_text_protect_confirmed_text(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let row = h.a;
+    let page = h.page.clone();
+
+    // 1. Page switch (on_deactivate), reading mode, and nav/search commands must cancel uncommitted pinyin,
+    //    protecting confirmed text and capturing clean view state.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(row), 0, window, cx);
+                p.replace_edit_text(0.."héllo wörld".len(), "已确认", false, cx);
+                let confirmed_len = "已确认".len();
+
+                // on_deactivate
+                p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                let state = p.capture_view_state(cx);
+                assert_eq!(state.edit.as_ref().map(|s| s.selection.clone()), Some(confirmed_len..confirmed_len));
+                p.on_deactivate(window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "已确认");
+                assert_eq!(h.session.read(cx).ws.tree.node(row).text, "已确认");
+
+                // Reading mode
+                p.replace_and_mark_text_in_range(None, "ceshi", None, window, cx);
+                p.set_reading_mode(true, cx);
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(row).text, "已确认");
+                p.set_reading_mode(false, cx);
+
+                // Non-editing command while composing (e.g. search.find)
+                p.start_edit(Target::Text(row), confirmed_len, window, cx);
+                p.replace_and_mark_text_in_range(None, "weiqueren", None, window, cx);
+                p.handle_command(&CommandId::new("search.find"), &json!({}), window, cx).unwrap();
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(row).text, "已确认");
+
+                // 2. Empty setMarkedText when NOT composing must not delete selected text or collapse caret.
+                p.start_edit(Target::Text(row), confirmed_len, window, cx);
+                p.edit.as_mut().unwrap().sel = 0..confirmed_len;
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                assert_eq!(p.edit_text(cx), "已确认");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..confirmed_len);
+
+                // 3. Selection replacement with IME: Escape restores selection, commit replaces once, undo restores.
+                p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                assert_eq!(p.edit_text(cx), "xin");
+                p.handle_command(&CommandId::new("search.escape"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit_text(cx), "已确认");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..confirmed_len);
+
+                // Explicit empty-range setMarkedText("") during active composition must not commit marked pinyin.
+                p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                p.replace_and_mark_text_in_range(Some(0..0), "", Some(0..0), window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(row).text, "已确认");
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn ime_inline_confirm_and_empty_marked_text_keep_popup_and_caret_consistent(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let (target, row_link, row_new, row_empty_sel) = h.session.update(cx, |s, cx| {
+        let target = s.ws.tree.create_at(ROOT, 1, "概念");
+        let row_link = s.ws.tree.create_at(h.zoomed, 2, "[[概念 尾");
+        let row_new = s.ws.tree.create_at(h.zoomed, 3, "[[新页 尾");
+        let row_empty_sel = s.ws.tree.create_at(h.zoomed, 4, "[[old");
+        s.commit_structure(None, None, None, false, false, cx);
+        (target, row_link, row_new, row_empty_sel)
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    cx.run_until_parked();
+
+    let page = h.page.clone();
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                // 1. inline_confirm while composing LinkNode must cancel uncommitted pinyin and preserve trailing text.
+                let query_end = "[[概念".len();
+                p.start_edit(Target::Text(row_link), 0, window, cx);
+                p.replace_edit_text(0..2, "[[", false, cx);
+                p.replace_edit_text(2..query_end, "概念", false, cx);
+                assert!(p.inline.is_some());
+                p.replace_and_mark_text_in_range(None, "pinyin", None, window, cx);
+                assert!(p.inline_confirm(Some(0), window, cx));
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(row_link).text, format!("[概念](flowie:{target}) 尾"));
+
+                // 2. inline_confirm while composing LinkNewPage must cancel uncommitted pinyin and preserve trailing text.
+                let new_end = "[[新页".len();
+                p.start_edit(Target::Text(row_new), 0, window, cx);
+                p.replace_edit_text(0..2, "[[", false, cx);
+                p.replace_edit_text(2..new_end, "新页", false, cx);
+                assert!(p.inline.is_some());
+                p.replace_and_mark_text_in_range(None, "pinyin", None, window, cx);
+                assert!(p.inline_confirm(Some(0), window, cx));
+                assert!(!p.is_composing());
+                let new_text = &h.session.read(cx).ws.tree.node(row_new).text;
+                assert!(new_text.ends_with(" 尾") && !new_text.contains("pinyin"), "got {new_text:?}");
+
+                // 3. Empty setMarkedText after deleting inline query must update/close popup and place caret cleanly.
+                p.start_edit(Target::Text(row_empty_sel), 0, window, cx);
+                p.replace_edit_text(0..2, "[[", false, cx);
+                p.replace_edit_text(2.."[[old".len(), "old", false, cx);
+                assert!(p.inline.is_some());
+                p.edit.as_mut().unwrap().sel = 0.."[[old".len();
+                p.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+                assert!(p.inline.is_none(), "inline popup must close when empty setMarkedText clears trigger");
+            });
+        })
+        .unwrap();
+}

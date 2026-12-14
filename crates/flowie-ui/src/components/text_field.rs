@@ -852,9 +852,13 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16.as_ref().map(|r| self.range_from_utf16(r)).or(self.marked.clone()).unwrap_or(self.sel.clone());
+        let range = range_utf16.as_ref().map(|r| self.range_from_utf16(r));
+        if new_text.is_empty() && self.marked.is_none() && range.as_ref().is_none_or(Range::is_empty) {
+            return;
+        }
+        let range = range.or_else(|| self.marked.clone()).unwrap_or_else(|| self.sel.clone());
         self.replace_range(range.clone(), new_text, true, window, cx);
-        if let Some(sel) = new_selected_range_utf16 {
+        if let Some(sel) = new_selected_range_utf16.filter(|_| !new_text.is_empty()) {
             let start = self.text.floor_char_boundary((range.start + from_utf16(new_text, sel.start)).min(self.text.len()));
             let end = self.text.floor_char_boundary((range.start + from_utf16(new_text, sel.end)).min(self.text.len()));
             self.sel = start..end;
@@ -897,6 +901,7 @@ impl Render for TextField {
         let focused = self.focus.is_focused(window);
         if self.was_focused && !focused {
             self.dragging = false;
+            self.marked = None;
             if let Some(cb) = &self.on_blur {
                 let text = self.text.clone();
                 cb(&text, window, cx);

@@ -134,6 +134,7 @@ impl CommandHost for AppShell {
     }
 
     fn open_overlay(&mut self, overlay: OverlayRequest, window: &mut Window, cx: &mut App) {
+        self.cancel_active_composition(Some(window), cx);
         match overlay {
             OverlayRequest::Calendar => {
                 let menu_bar_h = platform::host(cx).menu_bar_height();
@@ -164,6 +165,7 @@ impl CommandHost for AppShell {
     }
 
     fn open_palette(&mut self, request: PaletteRequest, window: &mut Window, cx: &mut App) {
+        self.cancel_active_composition(Some(window), cx);
         // Snapshot live command states before opening the palette steals focus from the active page.
         let commands_snapshot = if matches!(request, PaletteRequest::Jump | PaletteRequest::Commands) {
             let os = platform::host(cx).capabilities().shortcut_os;

@@ -867,6 +867,7 @@ impl NodePage {
         if !was_block_drag && self.model.block.is_some() {
             self.set_block_only(None, cx);
         }
+        self.cancel_composition(None, cx);
         let old_edit_target = self.edit.as_mut().map(|e| {
             e.marked = None;
             e.bounds = None;

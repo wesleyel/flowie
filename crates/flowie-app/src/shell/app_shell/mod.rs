@@ -316,6 +316,20 @@ impl AppShell {
 }
 
 impl AppShell {
+    pub(super) fn cancel_active_composition(&self, mut window: Option<&mut Window>, cx: &mut App) {
+        let main_np = self.page_host.read(cx).node_page.clone();
+        let active_np = self.page_host.read(cx).active_node_page(cx);
+        if let Some(active) = active_np {
+            let same = active.entity_id() == main_np.entity_id();
+            active.update(cx, |np, cx| np.cancel_composition(window.as_deref_mut(), cx));
+            if !same {
+                main_np.update(cx, |np, cx| np.cancel_composition(window, cx));
+            }
+        } else {
+            main_np.update(cx, |np, cx| np.cancel_composition(window, cx));
+        }
+    }
+
     pub(super) fn sync_menu_target(&self, cx: &mut App) {
         let active_root = self.overlays.read(cx).active_context_menu().map(|m| m.read(cx).root);
         let main_np = self.page_host.read(cx).node_page.clone();

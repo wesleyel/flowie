@@ -18,6 +18,7 @@ impl AppShell {
     }
 
     pub fn flush(&mut self, cx: &mut App) -> Result<(), String> {
+        self.cancel_active_composition(None, cx);
         #[cfg(test)]
         {
             self.test_flush_calls.set(self.test_flush_calls.get() + 1);

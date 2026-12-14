@@ -282,7 +282,7 @@ impl NodePage {
         self.commit_edit_buffer(target, &p.base_text, &p.text, &committed, p.before_caret, false, cx);
     }
 
-    pub(super) fn cancel_composition(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn cancel_composition(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let Some((target, preedit, had_marked)) = self.edit.as_mut().and_then(|e| {
             if e.marked.is_none() && e.preedit.is_none() {
                 return None;
@@ -305,7 +305,10 @@ impl NodePage {
         if preedit.is_some() || had_marked {
             self.reveal_input_caret = true;
             if let Some(w) = window {
+                self.pending_text_input_sync = false;
                 w.notify_text_input_changed(&self.focus);
+            } else {
+                self.pending_text_input_sync = true;
             }
             cx.notify();
         }
@@ -365,13 +368,22 @@ impl NodePage {
                         let src = self.session.read(cx).ws.tree.source(target.node());
                         self.heights.invalidate_row(src);
                         self.reveal_input_caret = true;
+                        if matches!(target, Target::Text(_)) {
+                            self.check_inline("", cx);
+                        }
                         cx.notify();
                     }
                     Some(p) => {
                         self.commit_edit_buffer(target, &p.base_text, &text, "", p.before_caret, false, cx);
+                        if matches!(target, Target::Text(_)) {
+                            self.check_inline("", cx);
+                        }
                     }
                     None if text != old => {
                         self.commit_edit_buffer(target, &old, &text, "", before, false, cx);
+                        if matches!(target, Target::Text(_)) {
+                            self.check_inline("", cx);
+                        }
                     }
                     None => {}
                 }

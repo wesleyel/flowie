@@ -46,6 +46,7 @@ impl AppShell {
                     this.session.update(cx, |s, cx| s.pump_sync(cx));
                 } else {
                     cx.stop_active_drag(window);
+                    this.cancel_active_composition(Some(window), cx);
                 }
             }),
             cx.observe_window_appearance(window, |_this, _window, cx| {
@@ -62,6 +63,7 @@ impl AppShell {
     }
 
     pub fn handle_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.cancel_active_composition(Some(window), cx);
         let plat = platform::host(cx);
         let action = self.config.read(cx).config().close_action;
         match decide_close(plat.capabilities().os, action, self.window_state.tray_available()) {
@@ -102,6 +104,7 @@ impl AppShell {
     }
 
     pub fn request_quit(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        self.cancel_active_composition(Some(window), cx);
         match self.flush_for_quit(cx) {
             Ok(()) => true,
             Err(err) => {
@@ -170,6 +173,7 @@ impl AppShell {
                 self.open_palette(req, window, cx);
             }
             PendingWindowOp::OpenPaletteWithQuery { mode, query } => {
+                self.cancel_active_composition(Some(window), cx);
                 let modal = cx.new(|cx| PaletteModal::new(mode, self.session.clone(), window, cx));
                 if !query.is_empty() {
                     modal.update(cx, |m, cx| {
@@ -190,6 +194,7 @@ impl AppShell {
                 self.open_overlay(req, window, cx);
             }
             PendingWindowOp::OpenContextMenu { anchor, root, ids } => {
+                self.cancel_active_composition(Some(window), cx);
                 let sess = self.page_host.read(cx).active_session(cx);
                 let row_bounds = self.resolve_menu_row_bounds(Some(root), anchor.y, window, cx);
                 let menu = cx
@@ -197,12 +202,14 @@ impl AppShell {
                 self.overlays.update(cx, |ov, cx| ov.push_context_menu(menu, cx));
             }
             PendingWindowOp::OpenFormatMenu { anchor, node, sel } => {
+                self.cancel_active_composition(Some(window), cx);
                 let has_sel = sel.start != sel.end;
                 let row_bounds = self.resolve_menu_row_bounds(node, anchor.y, window, cx);
                 let menu = cx.new(|cx| FormatMenu::new(self.config.clone(), anchor, has_sel, window, cx).with_row_bounds(row_bounds));
                 self.overlays.update(cx, |ov, cx| ov.push_format_menu(menu, cx));
             }
             PendingWindowOp::ShowImagePreview { key, node } => {
+                self.cancel_active_composition(Some(window), cx);
                 let sess = self.page_host.read(cx).active_session(cx);
                 let modal = cx.new(|cx| {
                     let mut m = ImagePreviewModal::new(sess, key, window, cx);
@@ -586,6 +593,66 @@ mod tests {
             assert!(s.quit_flush_settled.get());
             assert!(s.flush_on_app_quit(cx).is_ok());
             assert_eq!(s.test_flush_calls.get(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn ime_window_blur_close_and_quit_cancel_uncommitted_pinyin_and_preserve_confirmed_text(cx: &mut TestAppContext) {
+        use crate::outline::node_page::Target;
+        use gpui::EntityInputHandler as _;
+
+        let (shell, vcx) = setup_shell(cx);
+        let row = shell.update(vcx, |s, cx| {
+            s.session.update(cx, |sess, cx| {
+                let id = sess.ws.tree.create_at(ROOT, 1, "已确认");
+                sess.commit_structure(None, None, None, false, false, cx);
+                id
+            })
+        });
+        let np = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
+        np.update_in(vcx, |p, _window, cx| p.refresh(false, cx));
+        vcx.run_until_parked();
+
+        // 1. Window deactivation cancels uncommitted pinyin without committing it.
+        np.update_in(vcx, |p, window, cx| {
+            window.activate_window();
+            p.start_edit(Target::Text(row), "已确认".len(), window, cx);
+            p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+            assert!(p.is_composing());
+        });
+        vcx.run_until_parked();
+        vcx.deactivate_window();
+        vcx.run_until_parked();
+        np.read_with(vcx, |p, cx| {
+            assert!(!p.is_composing(), "window blur must cancel uncommitted composition");
+            assert_eq!(p.edit_text(cx), "已确认");
+            assert_eq!(p.session.read(cx).ws.tree.node(row).text, "已确认");
+        });
+
+        // 2. Window close with keep_alive_on_close cancels composition before hiding.
+        np.update_in(vcx, |p, window, cx| {
+            p.start_edit(Target::Text(row), "已确认".len(), window, cx);
+            p.replace_and_mark_text_in_range(None, "shijie", None, window, cx);
+        });
+        shell.update(vcx, |s, _| s.keep_alive_on_close = true);
+        let closed = shell.update_in(vcx, |s, window, cx| s.handle_window_close(window, cx));
+        assert!(closed);
+        np.read_with(vcx, |p, cx| {
+            assert!(!p.is_composing(), "window close must cancel uncommitted composition");
+            assert_eq!(p.edit_text(cx), "已确认");
+            assert_eq!(p.session.read(cx).ws.tree.node(row).text, "已确认");
+        });
+
+        // 3. Explicit quit cancels composition without committing uncommitted pinyin.
+        np.update_in(vcx, |p, window, cx| {
+            p.start_edit(Target::Text(row), "已确认".len(), window, cx);
+            p.replace_and_mark_text_in_range(None, "tuichu", None, window, cx);
+        });
+        let allowed = shell.update_in(vcx, |s, window, cx| s.request_quit(window, cx));
+        assert!(allowed);
+        np.read_with(vcx, |p, cx| {
+            assert!(!p.is_composing(), "quit must cancel uncommitted composition");
+            assert_eq!(p.session.read(cx).ws.tree.node(row).text, "已确认");
         });
     }
 }

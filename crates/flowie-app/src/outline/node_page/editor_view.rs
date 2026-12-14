@@ -138,7 +138,7 @@ impl NodePage {
                     Some(Piece::Text { text, runs, pills, .. }) => (text, runs, pills),
                     _ => (String::new(), Vec::new(), Vec::new()),
                 };
-                self.editor_element(text, runs, pills, map, theme.colors.caret, theme.colors.selection, cx)
+                self.editor_element(text, runs, pills, map, raw.len(), theme.colors.caret, theme.colors.selection, cx)
             } else {
                 let line_h_px = window.pixel_snap(px(line_h));
                 let focused = self.focus.is_focused(window);
@@ -632,12 +632,14 @@ impl NodePage {
             }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn editor_element(
         &self,
         text: String,
         runs: Vec<TextRun>,
         pills: Vec<PillSpan>,
         map: EditMap,
+        raw_len: usize,
         caret_color: Hsla,
         sel_color: Hsla,
         cx: &mut Context<Self>,
@@ -691,7 +693,7 @@ impl NodePage {
                     if let Some(e) = this.edit.as_mut() {
                         e.layout = Some(EditLayout::Plain { layout, bounds });
                         e.layout_map = Some(layout_map);
-                        e.layout_raw_len = text_len;
+                        e.layout_raw_len = raw_len;
                         e.bounds = Some(bounds);
                     }
                     reveal
@@ -852,11 +854,11 @@ impl EntityInputHandler for NodePage {
         self.commit_composition(cx);
     }
 
-    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading_mode {
             return;
         }
-        self.commit_composition(cx);
+        self.cancel_composition(Some(window), cx);
         self.paste_clipboard_item(&item, cx);
     }
 
@@ -875,34 +877,54 @@ impl EntityInputHandler for NodePage {
         range_utf16: Option<Range<usize>>,
         new_text: &str,
         new_selected_range_utf16: Option<Range<usize>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.reading_mode {
             return;
         }
-        let Some((target, range)) = self.edit.as_ref().map(|e| {
-            let range =
-                range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());
-            (e.target, range)
-        }) else {
+        let Some((target, has_composition, marked, sel)) =
+            self.edit.as_ref().map(|e| (e.target, e.marked.is_some() || e.preedit.is_some(), e.marked.clone(), e.sel.clone()))
+        else {
             return;
         };
         let old = self.edit_text(cx);
+        let explicit_range = range_utf16.as_ref().map(|r| {
+            let r = self.range_from_utf16(r, cx);
+            let s = old.floor_char_boundary(r.start.min(old.len()));
+            let e = old.floor_char_boundary(r.end.min(old.len())).max(s);
+            s..e
+        });
+        let range = explicit_range.clone().or(marked.clone()).unwrap_or(sel);
         let range_start = old.floor_char_boundary(range.start.min(old.len()));
         let range_end = old.floor_char_boundary(range.end.min(old.len())).max(range_start);
         let range = range_start..range_end;
         let clean_new = self.sanitize_edit_input(target, &old, &range, new_text, false, cx);
+        if clean_new.is_empty() {
+            // An empty setMarkedText with no active composition must preserve any existing
+            // selection and caret rather than deleting selected text or jumping to offset 0.
+            if !has_composition && (range_utf16.is_none() || range.is_empty()) {
+                return;
+            }
+            // If composing and the caller sent an explicit empty range while marked text
+            // exists elsewhere, cancel composition rather than committing leftover pinyin.
+            if has_composition && explicit_range.as_ref().is_some_and(|r| marked.as_ref() != Some(r) && r.is_empty()) {
+                self.cancel_composition(Some(window), cx);
+                return;
+            }
+        }
         self.replace_edit_text(range, &clean_new, true, cx);
         if let Some(sel) = new_selected_range_utf16 {
-            let text = self.edit_text(cx);
-            let base = self.edit.as_ref().and_then(|e| e.marked.as_ref().map(|m| m.start)).unwrap_or(range_start);
-            let start = text.floor_char_boundary((base + from_utf16(&clean_new, sel.start)).min(text.len()));
-            let end = text.floor_char_boundary((base + from_utf16(&clean_new, sel.end)).min(text.len())).max(start);
-            if let Some(e) = self.edit.as_mut() {
-                e.sel = start..end;
-                e.reversed = false;
-                e.cached_map = None;
+            if !clean_new.is_empty() {
+                let text = self.edit_text(cx);
+                let base = self.edit.as_ref().and_then(|e| e.marked.as_ref().map(|m| m.start)).unwrap_or(range_start);
+                let start = text.floor_char_boundary((base + from_utf16(&clean_new, sel.start)).min(text.len()));
+                let end = text.floor_char_boundary((base + from_utf16(&clean_new, sel.end)).min(text.len())).max(start);
+                if let Some(e) = self.edit.as_mut() {
+                    e.sel = start..end;
+                    e.reversed = false;
+                    e.cached_map = None;
+                }
             }
         }
         if clean_new.is_empty() {

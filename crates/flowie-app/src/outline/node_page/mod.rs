@@ -150,7 +150,10 @@ impl Edit {
     }
 
     fn bookmark(&self) -> SavedEdit {
-        SavedEdit { target: self.target, selection: self.sel.clone(), reversed: self.reversed }
+        match &self.preedit {
+            Some(p) => SavedEdit { target: self.target, selection: p.base_sel.clone(), reversed: p.base_reversed },
+            None => SavedEdit { target: self.target, selection: self.sel.clone(), reversed: self.reversed },
+        }
     }
 
     pub fn caret(&self) -> usize {
@@ -249,6 +252,9 @@ pub struct NodePage {
     pub follow_row: Option<(NodeId, u8)>,
     /// Request the edited line once it has been laid out after text input.
     reveal_input_caret: bool,
+    pending_text_input_sync: bool,
+    focus_subs_window: Option<gpui::AnyWindowHandle>,
+    _focus_subscriptions: Vec<gpui::Subscription>,
     pub reading_mode: bool,
     pub ephemeral: bool,
     pub compact_capture: bool,
@@ -471,6 +477,9 @@ impl NodePage {
             follow_edit: 0,
             follow_row: None,
             reveal_input_caret: false,
+            pending_text_input_sync: false,
+            focus_subs_window: None,
+            _focus_subscriptions: Vec::new(),
             reading_mode: false,
             ephemeral: false,
             compact_capture: false,
@@ -582,7 +591,7 @@ impl NodePage {
             return;
         }
         if enabled {
-            self.commit_composition(cx);
+            self.cancel_composition(None, cx);
         }
         self.reading_mode = enabled;
         if enabled {
@@ -852,15 +861,41 @@ impl NodePage {
                 popover: if ref_session.is_some() { &mut dummy_popover } else { &mut self.popover },
             },
         );
+        let mut dropped_preedit_node = None;
         if !out.edit_dropped {
             if let Some(e) = self.edit.as_mut() {
                 if let (Some((sel, marked)), Some(p)) = (preserved_preedit, e.preedit.as_ref()) {
                     let clamp = |at: usize| p.text.floor_char_boundary(at.min(p.text.len()));
                     e.sel = clamp(sel.start)..clamp(sel.end);
                     e.marked = marked.map(|m| clamp(m.start)..clamp(m.end)).filter(|m| !m.is_empty());
-                } else if e.preedit.take().is_some() {
+                } else if let Some(p) = e.preedit.take() {
+                    let s = session.read(cx);
+                    let id = e.target.node();
+                    let src_id = s.ws.tree.source(id);
+                    let tree_text = s.ws.tree.get(src_id).map_or("", |n| match e.target {
+                        Target::Text(_) => n.text.as_str(),
+                        Target::Note(_) => n.note.as_str(),
+                    });
+                    let at = tree_text.floor_char_boundary(p.base_sel.start.min(tree_text.len()));
+                    e.sel = at..at;
+                    e.reversed = false;
+                    e.marked = None;
                     e.cached_map = None;
+                    e.layout = None;
+                    e.layout_map = None;
+                    e.layout_raw_len = 0;
+                    dropped_preedit_node = Some((src_id, matches!(e.target, Target::Text(_))));
+                } else if e.marked.take().is_some() {
+                    e.cached_map = None;
+                    self.pending_text_input_sync = true;
                 }
+            }
+        }
+        if let Some((src_id, is_text)) = dropped_preedit_node {
+            self.heights.invalidate_row(src_id);
+            self.pending_text_input_sync = true;
+            if is_text && self.inline.as_ref().is_some_and(|i| session.read(cx).ws.tree.source(i.node) == src_id) {
+                self.close_inline();
             }
         }
         if let Some(ref_sess) = ref_session {
@@ -1300,8 +1335,8 @@ impl Page for NodePage {
         window.focus(&self.focus, cx);
     }
 
-    fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_composition(cx);
+    fn on_deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_composition(Some(window), cx);
         self.filtered_selection = None;
         self.menu_target = None;
         self.popover.close();
@@ -1375,6 +1410,9 @@ impl Page for NodePage {
         if self.reconcile_with_tree(cx) {
             self.refresh_reset(cx);
         }
+        if std::mem::take(&mut self.pending_text_input_sync) {
+            window.notify_text_input_changed(&self.focus);
+        }
         if id.as_str() == "outline.reading_mode" {
             let next = !self.reading_mode;
             self.set_reading_mode(next, cx);
@@ -1404,7 +1442,7 @@ impl Page for NodePage {
                 {
                     return Ok(true);
                 }
-                _ => self.commit_composition(cx),
+                _ => self.cancel_composition(Some(window), cx),
             }
         }
         match id.as_str() {
@@ -1514,6 +1552,22 @@ impl Page for NodePage {
 
 impl Render for NodePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_subs_window != Some(window.window_handle()) {
+            self.focus_subs_window = Some(window.window_handle());
+            self._focus_subscriptions = vec![
+                cx.on_focus_out(&self.focus, window, |this, _ev, window, cx| {
+                    this.cancel_composition(Some(window), cx);
+                }),
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.cancel_composition(Some(window), cx);
+                    }
+                }),
+            ];
+        }
+        if std::mem::take(&mut self.pending_text_input_sync) {
+            window.notify_text_input_changed(&self.focus);
+        }
         let stale_drag = !cx.has_active_drag() && self.drag_state.as_ref().is_none_or(|s| s.saw_active_drag);
         if (stale_drag || !self.model.query.is_empty() || self.search_task.is_some() || self.reading_mode)
             && (self.drop.is_some() || self.drag_state.is_some())

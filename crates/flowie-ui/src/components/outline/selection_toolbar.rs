@@ -363,6 +363,10 @@ mod tests {
         assert_eq!(right_p.bounds.right(), narrow_vp.width - TOOLBAR_EDGE_MARGIN);
         assert!(right_p.bounds.left() >= TOOLBAR_EDGE_MARGIN);
 
+        // No placement should escape into a protected header/footer when the list is tiny.
+        let cramped = Bounds::new(point(px(90.), px(140.)), size(px(80.), px(24.)));
+        assert!(SelectionToolbarPlacement::resolve(cramped, viewport, px(128.), px(180.), bar).is_none());
+
         // 5. Selection scrolled completely out of the visible list band is suppressed.
         let offscreen_above = Bounds::new(point(px(120.), px(10.)), size(px(80.), px(24.)));
         assert!(SelectionToolbarPlacement::resolve(offscreen_above, viewport, safe_top, safe_bottom, bar).is_none());

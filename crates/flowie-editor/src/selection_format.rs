@@ -212,12 +212,14 @@ pub fn inspect_selection_formats(raw: &str, sel: Range<usize>) -> Option<Selecti
     let mut all_highlight = true;
     let mut all_code = true;
     let mut all_markdown_link = true;
+    let mut label_contains_brackets = false;
 
     for run in &parsed.runs {
         if run.kind == Kind::Marker || run.range.end <= s || e <= run.range.start {
             continue;
         }
         has_visible = true;
+        label_contains_brackets |= raw[run.range.start.max(s)..run.range.end.min(e)].contains(['[', ']']);
         all_bold &= run.bold;
         all_italic &= run.italic;
         all_strike &= run.strike;
@@ -242,7 +244,8 @@ pub fn inspect_selection_formats(raw: &str, sel: Range<usize>) -> Option<Selecti
     let strike_ok = style_enabled(raw, &parsed, &folded_spans, s, e, "~~", "~~");
     let highlight_ok = style_enabled(raw, &parsed, &folded_spans, s, e, "==", "==");
     let code_ok = code_enabled(raw, &parsed, &folded_spans, s, e);
-    let link_ok = !parsed.spans.iter().any(|sp| s < sp.range.end && sp.range.start < e && is_atomic_non_nesting_span(sp));
+    let link_ok =
+        !label_contains_brackets && !parsed.spans.iter().any(|sp| s < sp.range.end && sp.range.start < e && is_atomic_non_nesting_span(sp));
 
     Some(SelectionFormatState {
         bold: FormatSlotState::new(all_bold, bold_ok),
@@ -289,6 +292,15 @@ mod tests {
         assert_eq!(nested.highlight, FormatSlotState::new(true, true));
         assert_eq!(nested.code, FormatSlotState::new(false, true));
         assert_eq!(nested.link, FormatSlotState::new(false, true));
+    }
+
+    #[test]
+    fn link_slot_matches_the_editors_literal_bracket_guard() {
+        for raw in ["见 [示例] 文", "见 **[示例]** 文", r"见 \[示例\] 文", "见 示例] 文"] {
+            let formats = inspect_selection_formats(raw, 0..raw.len()).expect("visible label");
+            assert!(!formats.link.enabled, "{raw}");
+            assert!(formats.bold.enabled);
+        }
     }
 
     #[test]

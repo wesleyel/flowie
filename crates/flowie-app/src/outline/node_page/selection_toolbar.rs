@@ -186,7 +186,7 @@ impl NodePage {
             && !cx.has_active_drag()
             && !self.wheel.running()
             && !cx.try_global::<ShellOverlayActive>().is_some_and(|g| g.0)
-            && (self.focus.is_focused(window) || window.focused(cx).is_none())
+            && self.focus.is_focused(window)
             && self.edit.as_ref().is_some_and(|e| {
                 !e.sel.is_empty()
                     && !e.selecting_with_mouse
@@ -322,8 +322,100 @@ impl NodePage {
         let entity = cx.entity();
         Some(selection_format_toolbar(&theme, metrics, placement, motion, items, move |action, window, cx| {
             entity.update(cx, |this, cx| {
-                this.apply_selection_toolbar_action(action, window, cx);
+                // An undo, remote change, or focus switch may land between down and up.
+                if this.selection_toolbar.last_placement.is_some()
+                    && this.edit.as_ref().is_some_and(|e| e.target == target && e.sel == sel)
+                    && this.session.read(cx).ws.tree.revision() == revision
+                {
+                    this.apply_selection_toolbar_action(action, window, cx);
+                }
             });
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::services::config_store::ConfigStore;
+    use crate::services::session::DocumentSession;
+    use flowie_core::{BlockKind, Tree, ROOT};
+    use flowie_doc::Workspace;
+    use gpui::{point, size, EntityInputHandler, Modifiers, TestAppContext};
+
+    #[gpui::test]
+    fn selection_toolbar_clicks_preserve_focus_escape_and_one_step_undo(cx: &mut TestAppContext) {
+        let host = flowie_ui::platform::create_host();
+        cx.update(|cx| {
+            flowie_ui::platform::install_platform(host.clone(), cx);
+            keymap::KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let (row, code) = session.update(cx, |s, cx| {
+            let row = s.ws.tree.create_at(ROOT, 0, "中文 Flowie");
+            let code = s.ws.tree.create_at(ROOT, 1, "let n = 1;");
+            s.ws.tree.set_kind(code, BlockKind::Code);
+            s.commit_structure(None, None, None, false, false, cx);
+            (row, code)
+        });
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (page, cx) =
+            cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+        cx.simulate_resize(size(px(960.), px(700.)));
+        cx.run_until_parked();
+
+        // Start a reversed selection. Its first painted frame should be followed by an
+        // anchored toolbar, without another mouse event to force a refresh.
+        page.update_in(cx, |p, window, cx| {
+            p.start_edit(Target::Text(row), "中文".len(), window, cx);
+            p.move_caret(0, true, cx);
+        });
+        cx.run_until_parked();
+        let bold = page.read_with(cx, |p, app| {
+            let bar = p.selection_toolbar.last_placement.expect("new selection is anchored");
+            let edit = p.edit.as_ref().unwrap();
+            let bounds = edit.layout.as_ref().unwrap().selection_bounds(&edit.sel, &p.edit_map(app)).unwrap();
+            assert!(bar.bounds.bottom() <= bounds.top() || bar.bounds.top() >= bounds.bottom());
+            assert!(edit.reversed);
+            assert!(!p.selection_toolbar.last_formats.unwrap().bold.active);
+            point(bar.origin.x + bar.bounds.size.height * 0.5, bar.bounds.center().y)
+        });
+        cx.simulate_click(bold, Modifiers::none());
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert_eq!(p.edit_text(cx), "**中文** Flowie");
+            assert!(p.focus.is_focused(window));
+            assert!(p.selection_toolbar.last_formats.unwrap().bold.active);
+            let selected = p.edit.as_ref().unwrap().sel.clone();
+            assert_eq!(&p.edit_text(cx)[selected.clone()], "中文");
+            p.escape(window, cx);
+            assert_eq!(p.edit.as_ref().unwrap().sel, selected);
+            assert!(p.selection_toolbar.last_placement.is_none());
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert!(p.selection_toolbar.last_placement.is_none()));
+        session.update(cx, |s, cx| s.undo(cx));
+        cx.run_until_parked();
+        assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "中文 Flowie");
+
+        // No stale button can rewrite an IME draft, a code block, or an inactive editor.
+        page.update_in(cx, |p, window, cx| {
+            p.start_edit(Target::Text(row), 0, window, cx);
+            p.move_caret("中文".len(), true, cx);
+            p.replace_and_mark_text_in_range(None, "zhong", Some(0..5), window, cx);
+            assert!(p.is_composing());
+            p.apply_selection_toolbar_action(SelectionToolbarAction::Bold, window, cx);
+            assert!(p.is_composing());
+            assert_eq!(p.edit_text(cx), "zhong Flowie");
+            p.cancel_composition(Some(window), cx);
+            assert_eq!(p.edit_text(cx), "中文 Flowie");
+            p.start_edit(Target::Text(code), 0, window, cx);
+            p.move_caret(3, true, cx);
+            p.apply_selection_toolbar_action(SelectionToolbarAction::Bold, window, cx);
+            assert_eq!(p.edit_text(cx), "let n = 1;");
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert!(p.selection_toolbar.last_placement.is_none()));
     }
 }

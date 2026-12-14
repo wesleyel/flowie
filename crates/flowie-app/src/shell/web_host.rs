@@ -38,13 +38,15 @@ fn extract_font_buffers(array: &js_sys::Array) -> Vec<Cow<'static, [u8]>> {
     fonts
 }
 
-fn add_web_fonts(cx: &App, fonts: Vec<Cow<'static, [u8]>>) {
+fn add_web_fonts(cx: &App, fonts: Vec<Cow<'static, [u8]>>) -> bool {
     if fonts.is_empty() {
-        return;
+        return false;
     }
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         opfs::web_error(&format!("flowie: failed to load web fonts: {err}"));
+        return false;
     }
+    true
 }
 
 fn zoom_from_location_hash() -> Option<NodeId> {
@@ -399,8 +401,11 @@ pub async fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Pro
                     Ok(val) => {
                         let fonts = extract_font_buffers(&js_sys::Array::from(&val));
                         let _ = shell_fonts.update(&mut cx_fonts, |s, cx| {
-                            add_web_fonts(cx, fonts);
+                            let loaded = add_web_fonts(cx, fonts);
                             s.page_host.update(cx, |ph, cx| {
+                                if loaded {
+                                    ph.refresh_bundled_font_names(cx);
+                                }
                                 ph.node_page.update(cx, |np, cx| {
                                     np.heights.invalidate_fonts();
                                     cx.notify();

@@ -36,7 +36,7 @@ pub mod update_dialog;
 
 pub use banner::{Banner, BannerTone};
 pub use button::{Button, IconButton, Variant};
-pub use calendar::{CalendarDay, CalendarIntent, CalendarLayout, CalendarProps};
+pub use calendar::{CalendarAnchor, CalendarDay, CalendarIntent, CalendarLayout, CalendarProps};
 pub use choice_list::{Choice, ChoiceList, Swatch};
 pub use confirm_dialog::{ConfirmDialog, ConfirmDialogIntent, ConfirmLayout, Confirmation};
 pub use controls::{Badge, Checkbox, CheckboxRow, Keycap, Shortcut, ShortcutCaps, Toggle};

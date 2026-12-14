@@ -171,33 +171,54 @@ impl SettingsPage {
             ShortcutRowIntent::Reset => self.reset_global_hotkey(cx),
             ShortcutRowIntent::ToggleRow | ShortcutRowIntent::SelectSlot(_) | ShortcutRowIntent::AddBinding => {
                 self.global_hotkey_reject = false;
-                self.recording =
+                let next =
                     if self.recording == Some(RecordTarget::GlobalQuickCapture) { None } else { Some(RecordTarget::GlobalQuickCapture) };
+                self.set_recording(next, cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn begin_recording_shortcut(&mut self, id: &'static str, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let intent = match index {
+            Some(i) => ShortcutRowIntent::SelectSlot(i),
+            None => ShortcutRowIntent::AddBinding,
+        };
+        self.on_action_shortcut_intent(id, intent, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shortcut_search_field(&self) -> gpui::Entity<flowie_ui::components::TextField> {
+        self.shortcut_search_field.clone()
+    }
+
     fn on_action_shortcut_intent(&mut self, id: &'static str, intent: ShortcutRowIntent, window: &mut Window, cx: &mut Context<Self>) {
         match intent {
             ShortcutRowIntent::SelectSlot(index) => {
-                self.recording = Some(RecordTarget::Shortcut { id, index: Some(index) });
+                self.set_recording(Some(RecordTarget::Shortcut { id, index: Some(index) }), cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
             ShortcutRowIntent::AddBinding => {
-                self.recording = Some(RecordTarget::Shortcut { id, index: None });
+                self.set_recording(Some(RecordTarget::Shortcut { id, index: None }), cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
             ShortcutRowIntent::Reset => self.reset_binding(id, cx),
             ShortcutRowIntent::ToggleRow => {
-                self.recording = if matches!(self.recording, Some(RecordTarget::Shortcut { id: rid, .. }) if rid == id) {
+                let next = if matches!(self.recording, Some(RecordTarget::Shortcut { id: rid, .. }) if rid == id) {
                     None
                 } else {
                     Some(RecordTarget::Shortcut { id, index: None })
                 };
+                self.set_recording(next, cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
@@ -214,7 +235,7 @@ impl SettingsPage {
         let search = self.shortcut_search_field.clone();
 
         let k = theme.ui_scale;
-        let narrow_form = f32::from(window.viewport_size().width) < 580. * k;
+        let narrow_form = flowie_ui::components::settings::settings_pane_width(window, cx) < 580. * k;
         let shortcuts = ShortcutList::new(&theme, narrow_form);
         let caps = platform::host(cx).capabilities().clone();
         let mut sections: Vec<AnyElement> = Vec::new();
@@ -339,6 +360,13 @@ mod tests {
         moved.set_shortcut_override("bold", vec!["ctrl-alt-shift-9".to_string()]);
         assert!(super::matches_query(bold, "ctrl-alt-shift-9", &moved));
         assert!(super::matches_global_query("quick capture", &none));
+
+        let toggle_theme = ActionId::ToggleTheme.spec();
+        for query in
+            ["主题", "切换主题", "明暗", "明暗切换", "黑白", "浅色模式", "深色模式", "夜间模式", "theme", "light", "dark", "toggle-theme"]
+        {
+            assert!(super::matches_query(toggle_theme, query, &none), "{query:?}");
+        }
     }
 
     #[gpui::test]
@@ -374,5 +402,17 @@ mod tests {
             page.update(cx, |p, cx| p.finish_recording(RecordTarget::GlobalQuickCapture, Some(def.into()), cx));
             assert_eq!(config.read_with(cx, |s, _| s.config().quick_capture_hotkey.clone()), None);
         }
+
+        // Customizing and resetting the toggle-theme shortcut via Settings → Shortcuts.
+        let default_theme_key = keymap::keys_for("toggle-theme", &AppConfig::default());
+        assert_eq!(default_theme_key, vec![if platform::OS == platform::Os::Mac { "cmd-shift-l" } else { "ctrl-shift-l" }]);
+        page.update(cx, |p, cx| {
+            p.finish_recording(RecordTarget::Shortcut { id: "toggle-theme", index: Some(0) }, Some("alt-shift-l".into()), cx)
+        });
+        assert_eq!(config.read_with(cx, |s, _| keymap::keys_for("toggle-theme", s.config())), vec!["alt-shift-l"]);
+        assert_eq!(config.read_with(cx, |s, _| s.config().override_keys_for("toggle-theme")), Some(vec!["alt-shift-l".to_string()]));
+        page.update(cx, |p, cx| p.reset_binding("toggle-theme", cx));
+        assert_eq!(config.read_with(cx, |s, _| keymap::keys_for("toggle-theme", s.config())), default_theme_key);
+        assert_eq!(config.read_with(cx, |s, _| s.config().override_keys_for("toggle-theme")), None);
     }
 }

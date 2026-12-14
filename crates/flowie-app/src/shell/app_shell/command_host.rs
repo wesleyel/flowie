@@ -138,7 +138,8 @@ impl CommandHost for AppShell {
         match overlay {
             OverlayRequest::Calendar => {
                 let menu_bar_h = platform::host(cx).menu_bar_height();
-                let cal = cx.new(|cx| CalendarOverlay::new(self.session.clone(), menu_bar_h, window, cx));
+                let anchor_bounds = self.page_host.read(cx).calendar_button_bounds(cx);
+                let cal = cx.new(|cx| CalendarOverlay::new(self.session.clone(), menu_bar_h, window, cx).with_anchor_bounds(anchor_bounds));
                 self.overlays.update(cx, |ov, cx| ov.push_calendar(cal, cx));
             }
             OverlayRequest::ExportPackage => {

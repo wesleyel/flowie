@@ -138,9 +138,13 @@ impl ActionSpec {
     }
 
     pub const fn aliases(&self) -> &'static str {
+        const TOGGLE_THEME_ALIASES: &str = "theme appearance light dark night day 主题 切换主题 外观 明暗 明暗切换 黑白 浅色 浅色模式 深色 深色模式 暗黑 日间 夜间 夜间模式";
         match self.slash {
             Some(s) => s.aliases,
-            None => "",
+            None => match self.id {
+                ActionId::ToggleTheme => TOGGLE_THEME_ALIASES,
+                _ => "",
+            },
         }
     }
 }
@@ -269,6 +273,7 @@ pub enum ActionId {
     Trash,
     Settings,
     About,
+    ToggleTheme,
     CommandPalette,
     WhatsNew,
     CheckUpdates,
@@ -1738,9 +1743,9 @@ pub static ACTIONS: &[ActionSpec] = &[
         label_key: "shortcut.sidebar",
         menu_label_key: Some("menu.outline.sidebar"),
         shortcut_id: Some("sidebar"),
-        default_when: O,
-        chords: &[c!(primary "\\", O)],
-        in_text_field: false,
+        default_when: P,
+        chords: &[c!(primary "\\", P)],
+        in_text_field: true,
         in_palette: true,
         slash: None,
     },
@@ -1938,6 +1943,20 @@ pub static ACTIONS: &[ActionSpec] = &[
         shortcut_id: None,
         default_when: None,
         chords: &[],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
+        id: ActionId::ToggleTheme,
+        group: ActionGroup::App,
+        icon: svg("sun-moon"),
+        target: || BindingTarget::simple("app.toggle_theme"),
+        label_key: "shortcut.toggle-theme",
+        menu_label_key: None,
+        shortcut_id: Some("toggle-theme"),
+        default_when: None,
+        chords: &[c!(primary "shift-l", None)],
         in_text_field: false,
         in_palette: true,
         slash: None,

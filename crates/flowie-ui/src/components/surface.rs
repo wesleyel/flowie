@@ -20,6 +20,8 @@ pub struct Popover {
     on_hover: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
     on_left_mouse_down: Option<Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>>,
     on_mouse_down_out: Option<Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>>,
+    #[cfg(any(test, debug_assertions))]
+    debug_selector: Option<String>,
 }
 
 impl Popover {
@@ -32,7 +34,22 @@ impl Popover {
             on_hover: None,
             on_left_mouse_down: None,
             on_mouse_down_out: None,
+            #[cfg(any(test, debug_assertions))]
+            debug_selector: None,
         }
+    }
+
+    /// Record this popover's painted bounds under `selector` in test/debug builds.
+    #[cfg(any(test, debug_assertions))]
+    pub fn debug_selector(mut self, selector: impl FnOnce() -> String) -> Self {
+        self.debug_selector = Some(selector());
+        self
+    }
+
+    #[cfg(not(any(test, debug_assertions)))]
+    #[inline]
+    pub fn debug_selector(self, _: impl FnOnce() -> String) -> Self {
+        self
     }
 
     /// Apply Paper entrance motion (opacity + directional offset) without affecting layout or hit-testing.
@@ -79,6 +96,10 @@ impl RenderOnce for Popover {
             .text_color(theme.colors.text);
 
         base.style().refine(&self.style);
+        #[cfg(any(test, debug_assertions))]
+        if let Some(selector) = self.debug_selector {
+            base = base.debug_selector(move || selector);
+        }
         if let Some((frame, axis)) = self.motion {
             base = apply_enter_motion(base, frame, axis);
         }

@@ -1075,6 +1075,67 @@ fn navigation_zoom_out_near_top_does_not_trigger_title_settle_drift(cx: &mut Tes
 }
 
 #[gpui::test]
+fn zoomed_page_title_settle_defers_during_active_scroll_and_cancels_on_reversal(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let wiki = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Wiki");
+        for i in 0..80 {
+            s.ws.tree.create_at(wiki, i, &format!("row {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        wiki
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Scroll into 0..44px (at 28px), then feed sub-0.5px trackpad tail events past the 180ms
+    // `watch_title_scroll` threshold: title snap must defer instead of fighting live inertia.
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-28.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    for _ in 0..4 {
+        cx.background_executor.advance_clock(Duration::from_millis(55));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-0.3))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let mid_px = page.read_with(cx, |p, cx| {
+        assert!(!p.wheel.running(), "title settle must not hijack active sub-0.5px scroll tail");
+        p.scroll_px(cx)
+    });
+    assert!((mid_px - 29.2).abs() < 0.5, "expected ~29.2px without snap jump, got {mid_px}");
+
+    // Once idle elapses, `settle_title` arms toward 44px; an immediate upward trackpad scroll
+    // stops the settle animation immediately and moves upward with zero lag.
+    cx.background_executor.advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    let before_rev = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(12.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let after_rev = page.read_with(cx, |p, cx| {
+        assert!(!p.wheel.running(), "trackpad reversal must cancel pending title settle animation");
+        p.scroll_px(cx)
+    });
+    assert!(((before_rev - after_rev) - 12.0).abs() < 0.5, "expected immediate -12px reversal, got {} -> {}", before_rev, after_rev);
+}
+
+#[gpui::test]
 fn upward_scroll_across_unmeasured_nonuniform_rows_moves_exact_distance(cx: &mut TestAppContext) {
     use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
 
@@ -1132,6 +1193,485 @@ fn upward_scroll_across_unmeasured_nonuniform_rows_moves_exact_distance(cx: &mut
         }
     }
     assert!(checked >= 5, "expected at least 5 visible upward steps, got {checked}");
+}
+
+#[gpui::test]
+fn downward_scroll_across_unmeasured_nonuniform_rows_and_round_trip_preserve_distance(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (wiki, start_row, tall_watch) = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Wiki");
+        let mut start_row = ROOT;
+        let mut tall_watch = ROOT;
+        for i in 0..22_000 {
+            let text = match i % 4 {
+                0 => format!("short {i}"),
+                1 => format!("medium {i} {}", "word ".repeat(28)),
+                2 => format!("tall {i} {}", "wrapped paragraph ".repeat(55)),
+                _ => format!("two line {i} {}", "token ".repeat(14)),
+            };
+            let id = s.ws.tree.create_at(wiki, i, &text);
+            if i == 5000 {
+                start_row = id;
+            }
+            if i == 5002 {
+                tall_watch = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (wiki, start_row, tall_watch)
+    });
+    let config = cx.new(|_| {
+        let mut cfg = AppConfig::default();
+        cfg.smooth_scroll = false;
+        ConfigStore::new(cfg)
+    });
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Jump straight to row 5000 with a fresh Heights cache and uniform 40px hints,
+    // then scroll down across non-uniform tall wrapped rows (40px hint vs ~200px real height).
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(start_row).unwrap();
+        p.heights = super::heights::Heights::default();
+        p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let start_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+    let mut checked = 0;
+    for step in 0..8 {
+        let before_watch = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(tall_watch).unwrap()).map(|b| b.top()));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after_watch = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(tall_watch).unwrap()).map(|b| b.top()));
+        if let (Some(b), Some(a)) = (before_watch, after_watch) {
+            let moved = b - a;
+            assert!((moved - px(25.)).abs() < px(1.), "down step {step}: expected 25px upward shift, got {moved:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked >= 4, "expected at least 4 visible downward steps across tall row, got {checked}");
+
+    // Reversing back up by the exact same 8 * 25px = 200px returns to the exact starting anchor.
+    for _ in 0..8 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let end_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+    assert_eq!(end_top.item_ix, start_top.item_ix);
+    assert!((end_top.offset_in_item - start_top.offset_in_item).abs() < px(0.5));
+
+    // Crossing completely unrefined rows (> LOCAL_BELOW away from 5000, still holding the coarse seed)
+    // downward must also refine on-demand instead of jumping ~160px on the unrefined estimate.
+    let unrefined_ix = page.read_with(cx, |p, _| {
+        let ix = p.list_item(start_row).unwrap() + 70;
+        let row_ix = ix - super::HEAD;
+        assert!(!p.heights.is_refined(row_ix), "target row must still be unrefined");
+        let span = p.heights.item_span(ix).unwrap().1;
+        assert!(span < 50.0, "target row must still hold coarse seed, got {span}");
+        ix
+    });
+    page.update(cx, |p, _| {
+        p.list.scroll_to(ListOffset { item_ix: unrefined_ix, offset_in_item: px(10.) });
+    });
+    for step in 0..4 {
+        let before = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        assert!(((after - before) - 25.0).abs() < 1.0, "unrefined down step {step}: expected +25px, got {}", after - before);
+    }
+}
+
+#[gpui::test]
+fn boundary_scrolls_do_not_spin_and_scroll_to_end_reverses_cleanly(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent, TouchPhase};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    session.update(cx, |s, cx| {
+        for i in 0..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("row {i} {}", "wrap ".repeat((i % 5) * 8)));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config.clone(), ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let epoch = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |p, _| p.heights.viewport_epoch().0);
+
+    // At top (0, 0): both high-precision pixel events and discrete wheel lines scrolling upward must not spin.
+    let e0 = epoch(cx);
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(20.))),
+            ..Default::default()
+        });
+        page.read_with(cx, |p, _| assert!(!p.wheel.running()));
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), e0, "top precise scroll must not wake scrollbar or spin");
+
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            ..Default::default()
+        });
+        page.read_with(cx, |p, _| assert!(!p.wheel.running(), "top discrete wheel must not arm at edge"));
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), e0, "top discrete wheel must not wake scrollbar or spin");
+
+    // At bottom: both Pixels and Lines scrolling downward must not spin.
+    page.update(cx, |p, cx| p.scroll_to_bottom(cx));
+    cx.run_until_parked();
+    let eb0 = epoch(cx);
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), eb0, "bottom precise scroll must not wake scrollbar or spin");
+
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+        page.read_with(cx, |p, _| assert!(!p.wheel.running(), "bottom discrete wheel must not arm at edge"));
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), eb0, "bottom discrete wheel must not wake scrollbar or spin");
+
+    // Immediate upward scroll right after `scroll_to_end()` (before layout resolves sentinel) moves exact distance.
+    page.update(cx, |p, cx| {
+        p.list.scroll_to_end();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let bottom_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    page.update(cx, |p, _| p.list.scroll_to_end());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(30.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let after_up = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(
+        ((bottom_px - after_up) - 30.0).abs() < 1.0,
+        "expected 30px upward move from scroll_to_end sentinel ({bottom_px} -> {after_up})"
+    );
+
+    // TouchPhase::Started from a trackpad immediately halts any active discrete WheelScroll animation.
+    page.update(cx, |p, _| p.push_wheel(px(-120.)));
+    page.read_with(cx, |p, _| assert!(p.wheel.running()));
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
+        touch_phase: TouchPhase::Started,
+        ..Default::default()
+    });
+    page.read_with(cx, |p, _| assert!(!p.wheel.running(), "trackpad touch start must arrest active wheel momentum"));
+}
+
+#[gpui::test]
+fn long_list_scroll_pauses_offscreen_refinement_preserves_subpixels_and_respects_reduced_motion(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let target_row = session.update(cx, |s, cx| {
+        let mut target = ROOT;
+        for i in 0..25_000 {
+            let id = s.ws.tree.create_at(ROOT, i, &format!("item {i} with sample text"));
+            if i == 20_000 {
+                target = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        target
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(target_row).unwrap();
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Flush one extra frame so the newly scrolled viewport rows complete `measure_drawn_items`
+    // before sampling `ref_before`.
+    page.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    // 1. Sub-pixel precision deep in a 25,000-row list: 50 * 0.1px = 5.0px with zero loss,
+    // and off-screen height refinement stays paused even while timers elapse mid-scroll.
+    let start_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    let ref_before = page.read_with(cx, |p, _| p.heights.refined_count);
+    for step in 0..50 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-0.1))),
+            ..Default::default()
+        });
+        if step % 5 == 0 {
+            cx.background_executor.advance_clock(Duration::from_millis(8));
+        }
+        cx.run_until_parked();
+    }
+    let end_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    let ref_after = page.read_with(cx, |p, _| p.heights.refined_count);
+    assert!(((end_px - start_px) - 5.0).abs() < 0.05, "expected 5.0px sub-pixel total, got {}", end_px - start_px);
+    assert_eq!(ref_after, ref_before, "active trackpad scrolling must pause off-screen height refinement");
+
+    // 2. Background refinement resumes once the scroll cooldown elapses.
+    cx.background_executor.advance_clock(Duration::from_millis(160));
+    cx.run_until_parked();
+    let ref_resumed = page.read_with(cx, |p, _| p.heights.refined_count);
+    assert!(ref_resumed > ref_after, "refinement must resume after idle cooldown ({ref_after} -> {ref_resumed})");
+
+    // 3. Reduced motion snaps active wheel / discrete wheel events immediately with zero animation frames.
+    cx.update(|_, app| app.set_reduce_motion(true));
+    let before_rm = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    cx.simulate_event(ScrollEvent { position: point(px(400.), px(300.)), delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() });
+    page.read_with(cx, |p, _| assert!(!p.wheel.running(), "reduced motion must not arm wheel animation"));
+    cx.run_until_parked();
+    let after_rm = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(((after_rm - before_rm) - 60.0).abs() < 0.5, "expected immediate 60px jump under reduced motion");
+
+    // 4. User scroll cancels pending `follow_edit` so caret follow never fights the scroll.
+    page.update(cx, |p, _| p.follow_edit = 8);
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ..Default::default()
+    });
+    page.read_with(cx, |p, _| assert_eq!(p.follow_edit, 0, "user scroll must clear pending follow_edit"));
+}
+
+#[gpui::test]
+fn scroll_cooldown_uses_single_task_stops_refine_polling_and_skips_idle_refresh_when_done(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    // 1. Long continuous scroll on an unrefined 25,000-row page:
+    // single cooldown task sleeping to latest deadline, zero 8ms refine polling, and resume after idle.
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    session.update(cx, |s, cx| {
+        for i in 0..25_000 {
+            s.ws.tree.create_at(ROOT, i, &format!("item {i} with sample text"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let (ref_before, refine_before) = page.read_with(cx, |p, _| {
+        assert!(p.heights.refined_count < p.model.display.len());
+        assert!(p.refine_task.is_some());
+        (p.heights.refined_count, p.refine_wakeups)
+    });
+
+    for _ in 0..80 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-2.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.background_executor.advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+
+    page.read_with(cx, |p, _| {
+        assert!(p.is_scroll_active());
+        assert_eq!(p.scroll_idle_spawns, 1, "continuous scroll must reuse a single cooldown task");
+        assert!(
+            p.scroll_idle_wakeups.get() <= 14,
+            "cooldown task must sleep to latest deadline instead of per-event wakeups (got {})",
+            p.scroll_idle_wakeups.get()
+        );
+        assert_eq!(p.refine_wakeups, refine_before, "refine_task must not busy-poll every 8ms during scrolling");
+        assert!(p.refine_task.is_none(), "refine_task must stop while scrolling");
+        assert_eq!(p.heights.refined_count, ref_before, "off-screen refinement stays paused during scrolling");
+    });
+
+    cx.background_executor.advance_clock(Duration::from_millis(160));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(!p.is_scroll_active());
+        assert!(p.scroll_idle_task.is_none());
+        assert!(p.scroll_idle_deadline.is_none());
+        assert!(p.heights.refined_count > ref_before, "unfinished refinement must resume after cooldown");
+    });
+
+    // 2. When all rows are already refined (no remaining work), cooldown expiry triggers no extra render.
+    let small_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    small_session.update(cx, |s, cx| {
+        for i in 0..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("short row {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let small_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (small_page, cx) = cx.add_window_view(|_, cx| NodePage::new(small_session, small_cfg, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (renders_after_scroll, spawns, wakeups) = small_page.read_with(cx, |p, cx| {
+        assert!(!p.needs_height_refinement(cx));
+        assert!(p.is_scroll_active());
+        (p.render_count, p.scroll_idle_spawns, p.scroll_idle_wakeups.get())
+    });
+    assert_eq!((spawns, wakeups), (1, 0));
+
+    cx.background_executor.advance_clock(Duration::from_millis(160));
+    cx.run_until_parked();
+    small_page.read_with(cx, |p, _| {
+        assert!(!p.is_scroll_active());
+        assert!(p.scroll_idle_task.is_none());
+        assert_eq!(p.scroll_idle_wakeups.get(), 1);
+        assert_eq!(p.render_count, renders_after_scroll, "cooldown expiry with no refinement work must not trigger extra render");
+    });
+}
+
+#[gpui::test]
+fn large_single_delta_round_trip_within_budget_on_25000_varying_rows(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+
+    // Build 25,000 varying-height rows (> FAST_SEED_LIMIT = 20,000), including both
+    // alternating non-uniform rows and clustered short/tall sections.
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (alt_anchor, cluster_anchor) = session.update(cx, |s, cx| {
+        let mut alt_anchor = ROOT;
+        let mut cluster_anchor = ROOT;
+        for i in 0..25_000 {
+            let text = if (10_000..10_120).contains(&i) {
+                if i < 10_040 {
+                    format!("short cluster {i}")
+                } else {
+                    format!("tall cluster {i} {}", "wrapped paragraph ".repeat(55))
+                }
+            } else {
+                match i % 4 {
+                    0 => format!("short {i}"),
+                    1 => format!("medium {i} {}", "word ".repeat(28)),
+                    2 => format!("tall {i} {}", "wrapped paragraph ".repeat(55)),
+                    _ => format!("two line {i} {}", "token ".repeat(14)),
+                }
+            };
+            let id = s.ws.tree.create_at(ROOT, i, &text);
+            if i == 5_000 {
+                alt_anchor = id;
+            }
+            if i == 10_000 {
+                cluster_anchor = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (alt_anchor, cluster_anchor)
+    });
+    let config = cx.new(|_| {
+        let mut cfg = AppConfig::default();
+        cfg.smooth_scroll = false;
+        ConfigStore::new(cfg)
+    });
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    for (label, anchor, delta_px) in
+        [("alt-4500px", alt_anchor, 4500.0_f32), ("alt-8500px", alt_anchor, 8500.0_f32), ("cluster-2400px", cluster_anchor, 2400.0_f32)]
+    {
+        page.update(cx, |p, cx| {
+            let ix = p.list_item(anchor).unwrap();
+            p.heights = super::heights::Heights::default();
+            p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
+            p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let start_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+        let start_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-delta_px))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+
+        let mid_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+        assert!(mid_top.item_ix.saturating_sub(start_top.item_ix) > 32, "{label} must cross >32 rows");
+
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta_px))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+
+        let end_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+        let end_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        assert_eq!(end_top.item_ix, start_top.item_ix, "{label}: row mismatch {start_top:?} -> {end_top:?}");
+        assert!((end_top.offset_in_item - start_top.offset_in_item).abs() < px(0.5), "{label}: offset mismatch");
+        assert!((end_px - start_px).abs() < 0.5, "{label}: px mismatch {start_px} -> {end_px}");
+    }
+
+    // Beyond the 256-row on-demand cap, synchronous measurement remains bounded (no unbounded O(N) scan).
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(alt_anchor).unwrap();
+        p.heights = super::heights::Heights::default();
+        p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let ref_before = page.read_with(cx, |p, _| p.heights.refined_count);
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40_000.0))),
+        ..Default::default()
+    });
+    let ref_after = page.read_with(cx, |p, _| p.heights.refined_count);
+    assert!(ref_after - ref_before <= 260, "on-demand scroll measurement must stay bounded, refined {}", ref_after - ref_before);
 }
 
 #[gpui::test]
@@ -6023,6 +6563,354 @@ fn outline_rows_preserve_fold_indent_todo_note_mirror_ime_undo_save_across_light
 }
 
 #[gpui::test]
+fn capsule_panel_survives_zero_displacement_boundary_and_short_page_scrolls(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleField;
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let open_link_with_draft =
+        |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, node: NodeId, field_kind: CapsuleField, draft: &str| {
+            page.update_in(cx, |p, window, cx| {
+                let link_start = p
+                    .session
+                    .read(cx)
+                    .ws
+                    .tree
+                    .content(node)
+                    .text
+                    .find("[Alpha]")
+                    .or_else(|| p.session.read(cx).ws.tree.content(node).text.find("[Omega]"))
+                    .unwrap();
+                p.start_edit(Target::Text(node), link_start + 2, window, cx);
+                let cap = p.capsule_at_caret(cx).expect("caret inside link capsule");
+                p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
+                let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == field_kind).unwrap().1.clone();
+                field.update(cx, |f, cx| {
+                    f.set_text(draft, false, cx);
+                    f.focus(window, cx);
+                });
+                field
+            })
+        };
+
+    // 1. Short page: zero displacement outward (both up and down, Pixels and Lines) keeps panel, focus, and draft.
+    let short_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let short_row = short_session.update(cx, |s, cx| {
+        let r = s.ws.tree.create_at(ROOT, 0, "see [Alpha](https://alpha.example)");
+        s.ws.tree.create_at(ROOT, 1, "second short row");
+        s.commit_structure(None, None, None, false, false, cx);
+        r
+    });
+    let short_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (short_page, cx) = cx.add_window_view(|_, cx| NodePage::new(short_session, short_cfg, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let field = open_link_with_draft(&short_page, cx, short_row, CapsuleField::Label, "DraftLabel");
+    cx.run_until_parked();
+    for delta in [
+        ScrollDelta::Pixels(point(px(0.), px(24.))),
+        ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ScrollDelta::Lines(point(0., 2.)),
+        ScrollDelta::Lines(point(0., -2.)),
+    ] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        short_page.update_in(cx, |p, window, cx| {
+            assert_eq!(p.scroll_px(cx), 0.0, "short page must stay at 0px on {delta:?}");
+            assert!(p.capsule_panel.is_some(), "short page no-op scroll {delta:?} must keep capsule panel open");
+            assert!(field.read(cx).is_focused(window), "short page no-op scroll {delta:?} must keep field focus");
+            assert_eq!(field.read(cx).text(), "DraftLabel");
+        });
+    }
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    field.read_with(cx, |f, _| assert_eq!(f.text(), "DraftLabelx", "continuing keystrokes must edit capsule field"));
+
+    // 2. Long page top and bottom boundaries: outward Pixels and Lines keep panel, focus, and draft.
+    let long_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (first_row, last_row) = long_session.update(cx, |s, cx| {
+        let first = s.ws.tree.create_at(ROOT, 0, "top [Alpha](https://alpha.example)");
+        for i in 1..79 {
+            s.ws.tree.create_at(ROOT, i, &format!("filler row {i}"));
+        }
+        let last = s.ws.tree.create_at(ROOT, 79, "bottom [Omega](https://omega.example)");
+        s.commit_structure(None, None, None, false, false, cx);
+        (first, last)
+    });
+    let long_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (long_page, cx) = cx.add_window_view(|_, cx| NodePage::new(long_session, long_cfg, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let top_field = open_link_with_draft(&long_page, cx, first_row, CapsuleField::Label, "TopDraft");
+    cx.run_until_parked();
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(24.))), ScrollDelta::Lines(point(0., 2.))] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        long_page.update_in(cx, |p, window, cx| {
+            assert_eq!(p.scroll_px(cx), 0.0);
+            assert!(p.capsule_panel.is_some(), "top outward scroll {delta:?} must keep capsule panel open");
+            assert!(top_field.read(cx).is_focused(window), "top outward scroll {delta:?} must keep field focus");
+            assert_eq!(top_field.read(cx).text(), "TopDraft");
+        });
+    }
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    top_field.read_with(cx, |f, _| assert_eq!(f.text(), "TopDraft1"));
+
+    // Bottom boundary.
+    long_page.update(cx, |p, cx| {
+        p.capsule_panel = None;
+        p.scroll_to_bottom(cx);
+    });
+    cx.run_until_parked();
+    let bottom_px = long_page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(bottom_px > 200.0);
+    let bottom_field = open_link_with_draft(&long_page, cx, last_row, CapsuleField::Url, "https://omega-draft.example");
+    cx.run_until_parked();
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(-24.))), ScrollDelta::Lines(point(0., -2.))] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        long_page.update_in(cx, |p, window, cx| {
+            assert!((p.scroll_px(cx) - bottom_px).abs() < 0.5, "bottom must not move outward on {delta:?}");
+            assert!(p.capsule_panel.is_some(), "bottom outward scroll {delta:?} must keep capsule panel open");
+            assert!(bottom_field.read(cx).is_focused(window), "bottom outward scroll {delta:?} must keep field focus");
+            assert_eq!(bottom_field.read(cx).text(), "https://omega-draft.example");
+        });
+    }
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    bottom_field.read_with(cx, |f, _| assert_eq!(f.text(), "https://omega-draft.examplea"));
+}
+
+#[gpui::test]
+fn capsule_panel_real_scroll_and_on_scroll_preserve_drafts_focus_and_ime_composition(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleError, CapsuleField};
+    use gpui::{point, px, size, EntityInputHandler as _, ScrollDelta, ScrollEvent};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let row0 = session.update(cx, |s, cx| {
+        let r0 = s.ws.tree.create_at(ROOT, 0, "visit [Alpha](https://alpha.example)");
+        for i in 1..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("filler row {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        r0
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let open_capsule = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, field_kind: CapsuleField| {
+        page.update_in(cx, |p, window, cx| {
+            p.scroll_to_top(cx);
+            let link_start = p.session.read(cx).ws.tree.content(row0).text.find('[').unwrap();
+            p.start_edit(Target::Text(row0), link_start + 2, window, cx);
+            let cap = p.capsule_at_caret(cx).expect("caret inside link capsule");
+            p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
+            let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == field_kind).unwrap().1.clone();
+            field.update(cx, |f, cx| f.focus(window, cx));
+            field
+        })
+    };
+
+    // 1. Real scroll with a valid draft commits safely and restores focus to the outline editor.
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update(cx, |f, cx| f.set_text("Docs", false, cx));
+    cx.run_until_parked();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.scroll_px(cx) > 20.0);
+        assert!(p.capsule_panel.is_none());
+        assert!(p.focus.is_focused(window), "valid commit on scroll must return focus to page editor");
+        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, "visit [Docs](https://alpha.example)");
+    });
+    cx.simulate_keystrokes("!");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.content(row0).text, "visit [Docs](https://alpha.example)!");
+    });
+
+    // 2. Real scroll (Pixels and Lines) with an invalid URL draft keeps panel, error, draft, and field focus.
+    let url_field = open_capsule(&page, cx, CapsuleField::Url);
+    url_field.update(cx, |f, cx| f.set_text("not a url", false, cx));
+    cx.run_until_parked();
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(-40.))), ScrollDelta::Lines(point(0., -1.))] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.scroll_px(cx) > 20.0);
+            let panel = p.capsule_panel.as_ref().expect("invalid draft must keep capsule panel open on scroll");
+            assert_eq!(panel.error, Some((CapsuleField::Url, CapsuleError::InvalidUrl)));
+            assert!(url_field.read(cx).is_focused(window), "invalid draft must keep focus in URL field");
+            assert_eq!(url_field.read(cx).text(), "not a url");
+            assert!(!p.session.read(cx).ws.tree.content(row0).text.contains("not a url"));
+        });
+    }
+    cx.simulate_keystrokes(".org");
+    cx.run_until_parked();
+    url_field.read_with(cx, |f, _| assert_eq!(f.text(), "not a url.org"));
+
+    // 3. Real scroll during active IME composition must not force-write preedit text or drop focus.
+    page.update(cx, |p, _| p.capsule_panel = None);
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update_in(cx, |f, window, cx| {
+        f.set_text("", false, cx);
+        f.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+        assert!(f.is_composing());
+    });
+    cx.run_until_parked();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.scroll_px(cx) > 20.0);
+        assert!(p.capsule_panel.is_some(), "IME composition must keep capsule panel open on scroll");
+        assert!(label_field.read(cx).is_composing(), "IME composition must not be cleared on scroll");
+        assert!(label_field.read(cx).is_focused(window), "IME composition must keep field focus");
+        assert!(!p.session.read(cx).ws.tree.content(row0).text.contains("zhong"));
+    });
+    label_field.update_in(cx, |f, window, cx| {
+        f.replace_text_in_range(None, "中文", window, cx);
+        assert!(!f.is_composing());
+    });
+    cx.simulate_keystrokes("A");
+    cx.run_until_parked();
+    label_field.read_with(cx, |f, _| assert_eq!(f.text(), "中文A"));
+
+    // 4. `on_scroll` fallback path (when `heights.current_map` is unavailable) also preserves drafts, focus, and IME.
+    page.update(cx, |p, _| p.capsule_panel = None);
+    let url_field = open_capsule(&page, cx, CapsuleField::Url);
+    url_field.update(cx, |f, cx| f.set_text("bad url", false, cx));
+    cx.run_until_parked();
+    page.update(cx, |p, _| p.heights.invalidate());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().expect("on_scroll must keep invalid draft panel open");
+        assert_eq!(panel.error, Some((CapsuleField::Url, CapsuleError::InvalidUrl)));
+        assert!(url_field.read(cx).is_focused(window));
+        assert_eq!(url_field.read(cx).text(), "bad url");
+    });
+    cx.simulate_keystrokes("2");
+    cx.run_until_parked();
+    url_field.read_with(cx, |f, _| assert_eq!(f.text(), "bad url2"));
+
+    // Valid draft through `on_scroll` fallback commits and returns focus to the bullet editor.
+    page.update(cx, |p, _| p.capsule_panel = None);
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update(cx, |f, cx| f.set_text("HomeLink", false, cx));
+    cx.run_until_parked();
+    page.update(cx, |p, _| p.heights.invalidate());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.capsule_panel.is_none());
+        assert!(p.focus.is_focused(window));
+        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, "visit [HomeLink](https://alpha.example)!");
+    });
+    cx.simulate_keystrokes("?");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.content(row0).text, "visit [HomeLink](https://alpha.example)?!");
+    });
+
+    // `on_scroll` fallback during IME composition also preserves composing state and focus.
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update_in(cx, |f, window, cx| {
+        f.set_text("", false, cx);
+        f.replace_and_mark_text_in_range(None, "ce", None, window, cx);
+        assert!(f.is_composing());
+    });
+    cx.run_until_parked();
+    page.update(cx, |p, _| p.heights.invalidate());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.capsule_panel.is_some(), "on_scroll during IME must keep capsule panel open");
+        assert!(label_field.read(cx).is_composing());
+        assert!(label_field.read(cx).is_focused(window));
+    });
+
+    // 5. Internal link with unmatched Target search draft keeps panel, error, draft, and focus on scroll.
+    let target_page = session.update(cx, |s, cx| {
+        let t = s.ws.tree.create_at(ROOT, 80, "Target Page");
+        s.ws.tree.set_text(row0, &format!("link [Target Page](flowie:{t})"));
+        s.commit_structure(None, None, None, false, false, cx);
+        t
+    });
+    cx.run_until_parked();
+    let target_field = page.update_in(cx, |p, window, cx| {
+        p.capsule_panel = None;
+        p.scroll_to_top(cx);
+        let link_start = p.session.read(cx).ws.tree.content(row0).text.find('[').unwrap();
+        p.start_edit(Target::Text(row0), link_start + 2, window, cx);
+        let cap = p.capsule_at_caret(cx).expect("caret inside internal link capsule");
+        p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
+        let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == CapsuleField::Target).unwrap().1.clone();
+        field.update(cx, |f, cx| {
+            f.set_text("", false, cx);
+            f.focus(window, cx);
+        });
+        field
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("n o s u c h p a g e");
+    cx.run_until_parked();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().expect("unmatched internal-link target draft must keep panel open");
+        assert_eq!(panel.error, Some((CapsuleField::Target, CapsuleError::TargetNotFound)));
+        assert!(target_field.read(cx).is_focused(window));
+        assert_eq!(target_field.read(cx).text(), "nosuchpage");
+        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, format!("link [Target Page](flowie:{target_page})"));
+    });
+    cx.simulate_keystrokes("!");
+    cx.run_until_parked();
+    target_field.read_with(cx, |f, _| assert_eq!(f.text(), "nosuchpage!"));
+}
+
+#[gpui::test]
 fn always_rich_editing_preserves_data_across_cursor_mouse_delete_copy_split_and_undo(cx: &mut TestAppContext) {
     use super::capsule::CapsuleField;
     use gpui::{point, px, size, Modifiers, MouseButton};
@@ -6494,14 +7382,16 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
         assert_eq!(map.to_display(bold_end), "加粗".len(), "markers stay folded after commit");
     });
 
-    // 2. At `$x^2$|`: stays Plain during marked composition (no Plain -> Segmented flip),
-    //    and folds cleanly once after commit; at `[概念](flowie:<id>)|`: Chinese punctuation & IME commit
-    //    plus reconversion keep link intact and bounds valid.
+    // 2. The rendered formula stays atomic before, during and after composition.
+    //    Its trailing edge must not move when the preedit appears or commits.
+    let math_edge = |p: &NodePage, cx: &gpui::App| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        assert!(matches!(layout, EditLayout::Segmented(_)), "formula must never unfold to source text");
+        layout.position_for_raw("$x^2$".len(), &p.edit_map(cx)).unwrap().0.x
+    };
     page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_math), "$x^2$".len(), window, cx));
     cx.run_until_parked();
-    page.read_with(cx, |p, _| {
-        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. })));
-    });
+    let edge_before = page.read_with(cx, math_edge);
 
     page.update_in(cx, |p, window, cx| {
         p.replace_and_mark_text_in_range(None, "zhongwen", None, window, cx);
@@ -6509,8 +7399,11 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
         assert!(b.is_some());
     });
     cx.run_until_parked();
-    page.read_with(cx, |p, _| {
-        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. })));
+    assert_eq!(page.read_with(cx, math_edge), edge_before, "formula edge shifted during preedit");
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "$x^2$zhongwen");
+        assert_eq!(p.edit.as_ref().unwrap().marked, Some(5..13));
+        assert_eq!(p.session.read(cx).ws.tree.node(row_math).text, "$x^2$");
     });
 
     page.update_in(cx, |p, window, cx| {
@@ -6519,7 +7412,8 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
     cx.run_until_parked();
     page.read_with(cx, |p, cx| {
         assert_eq!(p.edit_text(cx), "$x^2$、");
-        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_))), "math folds cleanly after commit");
+        assert_eq!(math_edge(p, cx), edge_before, "formula edge shifted on commit");
+        assert!(!p.is_composing());
         assert!(p.inline.is_none(), "ideographic comma after math must not falsely open slash menu");
     });
 
@@ -7711,6 +8605,24 @@ fn paper_math_bar_direct_dollar_typing_display_switch_backspace_and_continue_wri
         assert_eq!(bar.field.read(cx).text(), "a = b");
     });
     cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$");
+
+    // Now let the field mount before pressing the second dollar. This dispatches
+    // via GPUI rather than forwarding two updates through a still-active NodePage.
+    page.update_in(cx, |p, window, cx| {
+        p.replace_text_in_range(None, "$", window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("$");
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let bar = p.math_bar.as_ref().expect("formula field survives a second dollar after paint");
+        assert!(bar.display && bar.field.read(cx).allow_newlines);
+        assert!(bar.field.read(cx).text().is_empty(), "the mode key is not part of the source");
+        assert!(bar.field.read(cx).is_focused(window));
+    });
+    cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$");
 

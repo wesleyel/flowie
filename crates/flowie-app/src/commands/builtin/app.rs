@@ -4,6 +4,7 @@ use gpui::App;
 
 use crate::command_schema::{CommandCapability, CommandId, CommandUndoPolicy};
 use crate::commands::{CommandOutput, CommandRegistry, CommandSpec, CommandState, ExportKind, OverlayRequest, PaletteRequest};
+use flowie_ui::config::ThemeMode;
 use flowie_ui::platform;
 
 use super::eval_node_only;
@@ -133,6 +134,17 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         run: |host, _, window, cx| {
             host.open_palette(PaletteRequest::Commands, window, cx);
             Ok(CommandOutput::Void)
+        },
+    });
+
+    reg.register(CommandSpec {
+        id: CommandId::new("app.toggle_theme"),
+        capability: ui_cap,
+        undo: CommandUndoPolicy::None,
+        evaluate: |_, _, _| CommandState::default(),
+        run: |host, _, window, cx| {
+            let next = host.config().update(cx, |store, cx| store.toggle_theme(window.appearance(), cx));
+            Ok(CommandOutput::Bool(next == ThemeMode::Dark))
         },
     });
 

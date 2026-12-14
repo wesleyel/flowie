@@ -53,6 +53,19 @@ fn span_matches_delims(raw: &str, sp: &Span, open: &str, close: &str) -> bool {
     open_matches && close_matches
 }
 
+/// Closed formulas have already been classified by the markup parser. For an
+/// unmatched dollar, keep ordinary prices as prose without mistaking "$2^n"
+/// or "$2 + x" for an amount.
+fn starts_unclosed_formula(after: &str) -> bool {
+    let Some(first) = after.chars().next() else { return false };
+    if !first.is_ascii_digit() {
+        return !first.is_whitespace() && first != '$';
+    }
+    let suffix = after.trim_start_matches(|ch: char| ch.is_ascii_digit() || matches!(ch, ',' | '.'));
+    let operand = suffix.trim_start().chars().next();
+    operand.is_some_and(|ch| "+-*/^_=<>\\({".contains(ch)) || suffix.starts_with(|ch: char| ch.is_ascii_alphabetic())
+}
+
 fn inside_math_with_parsed(raw: &str, sel: &Range<usize>, parsed: &Markup) -> bool {
     if !raw.contains('$') {
         return false;
@@ -66,19 +79,24 @@ fn inside_math_with_parsed(raw: &str, sel: &Range<usize>, parsed: &Markup) -> bo
     let mut i = 0;
     let mut open_display = false;
     let mut open_inline = false;
+    // Non-overlapping opaque tokens are emitted in source order. Skip escaped
+    // dollars, links and code in one pass instead of rescanning spans per glyph.
+    let mut opaque = parsed
+        .spans
+        .iter()
+        .filter(|sp| matches!(sp.kind, SpanKind::Math { .. } | SpanKind::Code | SpanKind::Escape | SpanKind::Link { .. }))
+        .peekable();
     while i < limit {
-        if let Some(sp) = parsed
-            .spans
-            .iter()
-            .find(|sp| sp.range.start == i && matches!(sp.kind, SpanKind::Math { .. } | SpanKind::Code | SpanKind::Escape))
-        {
+        if let Some(sp) = opaque.next_if(|sp| sp.range.start == i) {
             if !matches!(sp.kind, SpanKind::Escape) {
                 open_inline = false;
             }
             i = sp.range.end;
             continue;
         }
-        let rest = &raw[i..limit];
+        // The first selected character can be the one immediately after '$'.
+        // Only the scan stops at the selection; lookahead must see the full text.
+        let rest = &raw[i..];
         if rest.starts_with("$$") {
             open_display = !open_display;
             open_inline = false;
@@ -91,12 +109,7 @@ fn inside_math_with_parsed(raw: &str, sel: &Range<usize>, parsed: &Markup) -> bo
                 return false;
             }
             if c == '$' {
-                let after = rest[1..].chars().next();
-                if open_inline {
-                    open_inline = false;
-                } else if after.is_some_and(|ch| !ch.is_whitespace()) {
-                    open_inline = true;
-                }
+                open_inline = !open_inline && starts_unclosed_formula(&rest[1..]);
             } else if c == '\n' {
                 open_inline = false;
             }
@@ -269,6 +282,25 @@ mod tests {
         assert_eq!(inspect_selection_formats("calc $$x^2 + 1$$ done", 7..14), None);
         assert_eq!(inspect_selection_formats("calc $x^2 + 1", 6..9), None);
         assert_eq!(inspect_selection_formats("see **bold** end", 4..6), None);
+    }
+
+    #[test]
+    fn distinguishes_unclosed_math_from_prices_and_escaped_dollars() {
+        for (raw, needle) in [("calc $x^2 + 1", "x^2"), ("calc $2 + x", "2"), ("calc $$中文", "中文"), ("$2^x", "x")] {
+            let start = raw.find(needle).unwrap();
+            assert_eq!(inspect_selection_formats(raw, start..start + needle.len()), None, "{raw}");
+        }
+        for (raw, needle) in [
+            ("$5 and $6", "and"),
+            ("$5 and $6", "6"),
+            ("只要$1,234.50元即可", "即可"),
+            (r"literal \$x", "x"),
+            ("calc $x\nplain", "plain"),
+            ("[Docs](https://host/$path) now", "now"),
+        ] {
+            let start = raw.find(needle).unwrap();
+            assert!(inspect_selection_formats(raw, start..start + needle.len()).is_some(), "{raw}");
+        }
     }
 
     #[test]

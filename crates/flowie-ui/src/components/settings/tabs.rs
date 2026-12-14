@@ -11,8 +11,8 @@ use std::rc::Rc;
 use gpui::{div, prelude::*, px, AnyElement, App, ClickEvent, Entity, ScrollHandle, SharedString, Window};
 
 use super::{
-    compact_settings_layout, settings_tab_body, AboutHero, CopyableCodeBlock, LostCopyCard, SettingRow, SettingsGroup, Switch,
-    SyncConflictIntent, SyncConflictView, SyncStatusView, ThemeGallery, ThemePick, ThemeSample,
+    compact_settings_layout, settings_pane_width, settings_tab_body, AboutHero, CopyableCodeBlock, LostCopyCard, SettingRow, SettingsGroup,
+    SettingsPaneWidth, Switch, SyncConflictIntent, SyncConflictView, SyncStatusView, ThemeGallery, ThemePick, ThemeSample,
 };
 use crate::components::{Button, Choice, IconButton, Segment, Segmented, Select, Stepper, TextField};
 use crate::config::{ContentWidth, FontRole, LineSpacing, MathAlign, ThemeMode};
@@ -51,6 +51,20 @@ pub fn font_picker_id(role: FontRole) -> &'static str {
 pub fn swatch_columns(viewport: f32, scale: f32) -> usize {
     let width = viewport / scale;
     let available = if compact_settings_layout(viewport, scale) { width - 40. } else { width.min(1040.) - 280. };
+    if available >= 560. {
+        4
+    } else if available >= 390. {
+        3
+    } else if available >= 224. {
+        2
+    } else {
+        1
+    }
+}
+
+/// Theme gallery column count for a content pane width (excluding any docked sidebar).
+pub fn swatch_columns_for_pane(pane_width: f32, scale: f32) -> usize {
+    let available = (pane_width / scale).min(760.) - 40.;
     if available >= 560. {
         4
     } else if available >= 390. {
@@ -432,7 +446,7 @@ impl EditorTabProps<'_> {
     pub fn paint(self, window: &Window, cx: &App, on_intent: impl Fn(EditorTabIntent, &mut Window, &mut App) + 'static) -> AnyElement {
         let theme = cx.theme();
         let k = theme.ui_scale;
-        let narrow = f32::from(window.viewport_size().width) < 580. * k;
+        let narrow = settings_pane_width(window, cx) < 580. * k;
         let track = || Segmented::new().when(narrow, |s| s.w_full());
         let segment = |id: SharedString, active| Segment::new(id, active).when(narrow, |s| s.min_h(px(36.)).px(px(6. * k)).flex_grow_1());
         let emit = Rc::new(on_intent);
@@ -573,7 +587,10 @@ pub struct AppearanceTabProps<'a> {
 impl AppearanceTabProps<'_> {
     pub fn paint(self, window: &Window, cx: &App, on_intent: impl Fn(AppearanceTabIntent, &mut Window, &mut App) + 'static) -> AnyElement {
         let theme = cx.theme();
-        let columns = swatch_columns(f32::from(window.viewport_size().width), theme.ui_scale);
+        let columns = match cx.try_global::<SettingsPaneWidth>() {
+            Some(SettingsPaneWidth(pane_w)) => swatch_columns_for_pane(*pane_w, theme.ui_scale),
+            None => swatch_columns(f32::from(window.viewport_size().width), theme.ui_scale),
+        };
         let emit = Rc::new(on_intent);
 
         let on_mode_toggle = emit.clone();

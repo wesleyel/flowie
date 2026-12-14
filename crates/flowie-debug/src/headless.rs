@@ -123,6 +123,8 @@ pub struct PagePerfStats {
     pub max_ms: f64,
     pub avg_ms: f64,
     pub quad_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll: Option<crate::scroll_bench::ScrollSceneTelemetry>,
 }
 
 /// Stress-test benchmark output (`flowie bench-ui`).
@@ -134,9 +136,9 @@ pub struct BenchReport {
     pub scenes: Vec<PagePerfStats>,
 }
 
-struct HeadlessFrame {
-    shell: Entity<AppShell>,
-    chrome: bool,
+pub(crate) struct HeadlessFrame {
+    pub(crate) shell: Entity<AppShell>,
+    pub(crate) chrome: bool,
 }
 
 impl Render for HeadlessFrame {
@@ -161,7 +163,7 @@ impl Render for HeadlessFrame {
     }
 }
 
-fn headless_text_system() -> Arc<dyn PlatformTextSystem> {
+pub(crate) fn headless_text_system() -> Arc<dyn PlatformTextSystem> {
     #[cfg(target_os = "macos")]
     {
         extern "C" {
@@ -506,7 +508,7 @@ fn apply_shot_request(shell: &Entity<AppShell>, req: &ShotRequest, window: &mut 
 
 /// Deterministically advances tasks, timers, async asset loads, and layout passes so every
 /// frame is completely settled with zero wall-clock sleep.
-fn settle_window(hcx: &mut HeadlessAppContext, any_win: AnyWindowHandle, shell: &Entity<AppShell>) -> (f64, usize) {
+pub(crate) fn settle_window(hcx: &mut HeadlessAppContext, any_win: AnyWindowHandle, shell: &Entity<AppShell>) -> (f64, usize) {
     hcx.allow_parking();
     hcx.run_until_parked();
 
@@ -625,7 +627,7 @@ fn measure_headless_draw_loop(
     let max_ms = *samples.last().unwrap_or(&0.0);
     let avg_ms = samples.iter().sum::<f64>() / (n as f64);
 
-    Ok(PagePerfStats { scene: label.to_string(), frames: n, initial_draw_ms, p50_ms, p95_ms, max_ms, avg_ms, quad_count })
+    Ok(PagePerfStats { scene: label.to_string(), frames: n, initial_draw_ms, p50_ms, p95_ms, max_ms, avg_ms, quad_count, scroll: None })
 }
 
 fn simulate_keystrokes(hcx: &mut HeadlessAppContext, any_win: AnyWindowHandle, keys: &str) -> Result<String, String> {
@@ -972,6 +974,7 @@ pub fn handle_live_debug_rpc(shell: &Entity<AppShell>, method: &str, p: &Value, 
                             max_ms: *samples.last().unwrap_or(&0.0),
                             avg_ms: samples.iter().sum::<f64>() / (n as f64),
                             quad_count,
+                            scroll: None,
                         })
                     })
                     .map_err(|e| format!("live perf window update failed: {e}"));
@@ -1163,23 +1166,86 @@ pub fn cmd_shot(args: &[String], db_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// CLI entrypoint for `flowie bench-ui`.
-pub fn cmd_bench_ui(args: &[String]) -> Result<(), String> {
-    let mut nodes = 5000usize;
-    let mut frames = 20usize;
+const BENCH_UI_USAGE: &str = r#"Usage: flowie-debug bench-ui [OPTIONS]
+
+Scenarios:
+  default       Multi-scene steady redraw benchmark (default)
+  cjk-scroll    Controlled CJK scroll benchmark (plain / single-tag / single-math × sidebar closed/open)
+
+Options:
+      --scenario <NAME>     Scenario to run: default | cjk-scroll (default: default)
+      --nodes <N>           Node count for default (5000) or scrollable CJK rows for cjk-scroll (360)
+      --frames <N>          Measured frames per scene (default: 20 for default, 150 for cjk-scroll)
+      --warmup <N>          Warmup scroll frames before measurement in cjk-scroll (default: 36)
+      --chars <N>           Visible non-whitespace chars per scrollable row in cjk-scroll (default: 150)
+      --content <KIND>      Content filter for cjk-scroll: all | plain | tag | math (default: all)
+      --sidebar <MODE>      Sidebar filter for cjk-scroll: both | closed | open (default: both)
+      --repeats <N>         Counterbalanced interleaved repetitions in cjk-scroll (default: 1)
+      --out <PATH>          Write pretty JSON report to PATH
+  -h, --help                Print this help and exit"#;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BenchUiCommand {
+    Help,
+    Default { nodes: usize, frames: usize, out_path: Option<PathBuf> },
+    CjkScroll { opts: crate::scroll_bench::CjkScrollOptions, out_path: Option<PathBuf> },
+}
+
+pub(crate) fn parse_bench_ui_args(args: &[String]) -> Result<BenchUiCommand, String> {
+    use crate::scroll_bench::{CjkScrollOptions, ContentFilter, SidebarFilter};
+
+    let mut scenario = "default".to_string();
+    let mut nodes: Option<usize> = None;
+    let mut frames: Option<usize> = None;
+    let mut warmup: Option<usize> = None;
+    let mut chars: Option<usize> = None;
+    let mut content: Option<ContentFilter> = None;
+    let mut sidebar: Option<SidebarFilter> = None;
+    let mut repeats: Option<usize> = None;
     let mut out_path: Option<PathBuf> = None;
+
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "-h" | "--help" => return Ok(BenchUiCommand::Help),
+            "--scenario" => {
+                i += 1;
+                scenario = args.get(i).ok_or("missing scenario name after `--scenario`")?.trim().to_ascii_lowercase();
+            }
             "--nodes" | "--items" => {
                 i += 1;
                 let raw = args.get(i).ok_or("missing integer after `--nodes`")?;
-                nodes = raw.parse().map_err(|_| format!("invalid --nodes value `{raw}`"))?;
+                nodes = Some(raw.parse().map_err(|_| format!("invalid --nodes value `{raw}`"))?);
             }
             "--frames" => {
                 i += 1;
                 let raw = args.get(i).ok_or("missing integer after `--frames`")?;
-                frames = raw.parse().map_err(|_| format!("invalid --frames value `{raw}`"))?;
+                frames = Some(raw.parse().map_err(|_| format!("invalid --frames value `{raw}`"))?);
+            }
+            "--warmup" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing integer after `--warmup`")?;
+                warmup = Some(raw.parse().map_err(|_| format!("invalid --warmup value `{raw}`"))?);
+            }
+            "--chars" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing integer after `--chars`")?;
+                chars = Some(raw.parse().map_err(|_| format!("invalid --chars value `{raw}`"))?);
+            }
+            "--content" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing value after `--content`")?;
+                content = Some(ContentFilter::parse(raw)?);
+            }
+            "--sidebar" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing value after `--sidebar`")?;
+                sidebar = Some(SidebarFilter::parse(raw)?);
+            }
+            "--repeats" => {
+                i += 1;
+                let raw = args.get(i).ok_or("missing integer after `--repeats`")?;
+                repeats = Some(raw.parse().map_err(|_| format!("invalid --repeats value `{raw}`"))?);
             }
             "--out" => {
                 i += 1;
@@ -1190,7 +1256,53 @@ pub fn cmd_bench_ui(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let report = run_ui_benchmark(nodes, frames)?;
+    match scenario.as_str() {
+        "default" | "steady" => {
+            if warmup.is_some() || chars.is_some() || content.is_some() || sidebar.is_some() || repeats.is_some() {
+                return Err("`--warmup`, `--chars`, `--content`, `--sidebar`, and `--repeats` require `--scenario cjk-scroll`".into());
+            }
+            Ok(BenchUiCommand::Default { nodes: nodes.unwrap_or(5000), frames: frames.unwrap_or(20), out_path })
+        }
+        "cjk-scroll" | "cjk_scroll" => {
+            let mut opts = CjkScrollOptions::default();
+            if let Some(n) = nodes {
+                opts.scrollable_rows = n;
+            }
+            if let Some(f) = frames {
+                opts.frames = f;
+            }
+            if let Some(w) = warmup {
+                opts.warmup_frames = w;
+            }
+            if let Some(c) = chars {
+                opts.visible_chars_per_row = c;
+            }
+            if let Some(cf) = content {
+                opts.content = cf;
+            }
+            if let Some(sf) = sidebar {
+                opts.sidebar = sf;
+            }
+            if let Some(r) = repeats {
+                opts.repeats = r;
+            }
+            opts.validate()?;
+            Ok(BenchUiCommand::CjkScroll { opts, out_path })
+        }
+        other => Err(format!("unknown `--scenario {other}` (expected default | cjk-scroll)")),
+    }
+}
+
+/// CLI entrypoint for `flowie bench-ui`.
+pub fn cmd_bench_ui(args: &[String]) -> Result<(), String> {
+    let (report, out_path) = match parse_bench_ui_args(args)? {
+        BenchUiCommand::Help => {
+            println!("{BENCH_UI_USAGE}");
+            return Ok(());
+        }
+        BenchUiCommand::Default { nodes, frames, out_path } => (run_ui_benchmark(nodes, frames)?, out_path),
+        BenchUiCommand::CjkScroll { opts, out_path } => (crate::scroll_bench::run_cjk_scroll_benchmark(&opts)?, out_path),
+    };
     let pretty = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
     if let Some(path) = out_path {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {

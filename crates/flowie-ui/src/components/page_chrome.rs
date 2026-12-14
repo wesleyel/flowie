@@ -237,6 +237,7 @@ pub fn render_sidebar_top_bar_with_nav_opacity(
 /// Typed interaction intent emitted by an auxiliary page header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuxiliaryHeaderIntent {
+    ToggleSidebar,
     GoBack,
     GoForward,
     GoHome,
@@ -318,35 +319,56 @@ pub fn render_auxiliary_header(
     let bar_h = chrome_height(k);
     let tool_w = (28.0 * k).round().min((bar_h - 6.0).max(22.0));
     let nav_gap = (2.0 * k).round();
+    let nav = ChromeNavProps {
+        show_sidebar_toggle: false,
+        sidebar_open: false,
+        sidebar_badge_dot: false,
+        sidebar_label: SharedString::default(),
+        sidebar_tip: SharedString::default(),
+        can_back: props.can_back,
+        can_forward: props.can_forward,
+        back_label: props.back_label.clone(),
+        back_tip: props.back_tip.clone(),
+        forward_label: props.forward_label.clone(),
+        forward_tip: props.forward_tip.clone(),
+        tool_w,
+        gap: nav_gap,
+    };
+    render_auxiliary_header_with_nav(props, Some((nav, 1.0)), cx, on_intent)
+}
+
+/// Like [`render_auxiliary_header`], optionally hiding or cross-fading the leading navigation
+/// cluster (`[sidebar toggle, back, forward]`) when a desktop sidebar is already open on the left
+/// so navigation controls and macOS traffic-light padding are never duplicated.
+pub fn render_auxiliary_header_with_nav(
+    props: AuxiliaryHeaderProps,
+    nav: Option<(ChromeNavProps, f32)>,
+    cx: &App,
+    on_intent: impl Fn(&AuxiliaryHeaderIntent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let theme = cx.theme();
+    let k = theme.ui_scale;
+    let bar_h = chrome_height(k);
     let row_h = theme.control.row();
     let sep = (f32::from(theme.font_size.body) * 0.92).round().clamp(12., 16.);
 
     let on_intent: Rc<dyn Fn(&AuxiliaryHeaderIntent, &mut Window, &mut App)> = Rc::new(on_intent);
-    let on_nav = Rc::clone(&on_intent);
     let on_home = Rc::clone(&on_intent);
 
-    let nav = render_chrome_nav_cluster(
-        ChromeNavProps {
-            show_sidebar_toggle: false,
-            sidebar_open: false,
-            sidebar_badge_dot: false,
-            sidebar_label: SharedString::default(),
-            sidebar_tip: SharedString::default(),
-            can_back: props.can_back,
-            can_forward: props.can_forward,
-            back_label: props.back_label,
-            back_tip: props.back_tip,
-            forward_label: props.forward_label,
-            forward_tip: props.forward_tip,
-            tool_w,
-            gap: nav_gap,
-        },
-        move |intent, window, cx| match intent {
+    let leading_nav = nav.and_then(|(mut nav_props, opacity)| {
+        let opacity = opacity.clamp(0.0, 1.0);
+        if opacity <= 0.001 {
+            return None;
+        }
+        nav_props.tool_w = nav_props.tool_w.min((bar_h - 6.0).max(22.0));
+        let on_nav = Rc::clone(&on_intent);
+        let cluster = render_chrome_nav_cluster(nav_props, move |intent, window, cx| match intent {
+            ChromeNavIntent::ToggleSidebar => on_nav(&AuxiliaryHeaderIntent::ToggleSidebar, window, cx),
             ChromeNavIntent::GoBack => on_nav(&AuxiliaryHeaderIntent::GoBack, window, cx),
             ChromeNavIntent::GoForward => on_nav(&AuxiliaryHeaderIntent::GoForward, window, cx),
-            ChromeNavIntent::ToggleSidebar => {}
-        },
-    );
+        });
+        Some(if opacity < 1.0 { div().opacity(opacity).child(cluster).into_any_element() } else { cluster })
+    });
 
     let crumbs = h_flex()
         .flex_1()
@@ -398,7 +420,7 @@ pub fn render_auxiliary_header(
             .pl(px(props.left_pad))
             .pr(px(props.right_pad))
             .gap(px((6.0 * k).round()))
-            .child(nav)
+            .children(leading_nav)
             .child(crumbs),
     )
     .into_any_element()

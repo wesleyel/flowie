@@ -376,21 +376,70 @@ impl KeymapEngine {
     }
 }
 
-fn expand_gpui_context(os: Os, entry: &EffectiveEntry, base: Option<&str>) -> Option<String> {
-    let base_str = base?;
-    // The browser supplies clipboardData in a trusted paste event without
-    // Clipboard.read permission. Keep the Web host's non-editing outline
-    // binding, but not while a nested field (e.g. empty Find) has focus.
-    if os == Os::Web
-        && entry.shortcut_id == Some("paste")
-        && ActionId::Paste.spec().chords.iter().any(|chord| chord.keys_on(os) == entry.chord.as_str())
-    {
-        return Some(format!("({base_str}) && !TextField"));
+/// Returns `true` when a single keystroke has no non-shift modifier (`cmd`, `ctrl`, `alt`, `fn`)
+/// and produces a typed character (`space` or a single printable scalar), such as `l` or `shift-l`.
+pub(crate) fn is_character_producing_stroke(stroke: &str) -> bool {
+    let trimmed = stroke.trim();
+    if trimmed.is_empty() || trimmed.starts_with("mouse-") {
+        return false;
     }
-    if entry.in_text_field {
-        Some(format!("({base_str}) || TextField"))
-    } else {
-        Some(base_str.to_string())
+    let lower = trimmed.to_ascii_lowercase();
+    let (mods_str, key) = match lower.strip_suffix('-').filter(|m| m.is_empty() || m.ends_with('-')) {
+        Some(mods) => (mods, "-"),
+        None => lower.rsplit_once('-').unwrap_or(("", lower.as_str())),
+    };
+    let has_non_shift_mod = mods_str.split('-').any(|m| {
+        matches!(
+            m,
+            "cmd" | "command" | "super" | "win" | "platform" | "ctrl" | "control" | "secondary" | "alt" | "option" | "fn" | "function"
+        )
+    });
+    if has_non_shift_mod {
+        return false;
+    }
+    if key == "space" {
+        return true;
+    }
+    let mut chars = key.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_control())
+}
+
+/// Returns `true` when a key chord or multi-key sequence begins with a character-producing keystroke
+/// that would swallow typing if matched while editing text or inside a `TextField`.
+pub(crate) fn is_character_producing_chord(keys: &str) -> bool {
+    keys.split_whitespace().next().is_some_and(is_character_producing_stroke)
+}
+
+fn expand_gpui_context(os: Os, entry: &EffectiveEntry, base: Option<&str>) -> Option<String> {
+    let base_expr = base.map(|base_str| {
+        // The browser supplies clipboardData in a trusted paste event without
+        // Clipboard.read permission. Keep the Web host's non-editing outline
+        // binding, but not while a nested field (e.g. empty Find) has focus.
+        if os == Os::Web
+            && entry.shortcut_id == Some("paste")
+            && ActionId::Paste.spec().chords.iter().any(|chord| chord.keys_on(os) == entry.chord.as_str())
+        {
+            format!("({base_str}) && !TextField")
+        } else if entry.in_text_field {
+            format!("({base_str}) || TextField")
+        } else {
+            base_str.to_string()
+        }
+    });
+
+    let mut guards = Vec::with_capacity(3);
+    guards.push("!ShortcutRecorder");
+    if let TriggerChord::Keys(keys) = &entry.chord {
+        if is_character_producing_chord(keys) {
+            guards.push("!editing");
+            guards.push("!TextField");
+        }
+    }
+
+    let guard_expr = guards.join(" && ");
+    match base_expr {
+        Some(expr) => Some(format!("({expr}) && {guard_expr}")),
+        None => Some(guard_expr),
     }
 }
 
@@ -678,6 +727,9 @@ mod tests {
         }
         assert_eq!(keys_on(Os::Mac, "jump", &cfg), vec!["cmd-k"]);
         assert_eq!(keys_on(Os::Mac, "command-palette", &cfg), vec!["cmd-shift-k"]);
+        assert_eq!(keys_on(Os::Mac, "toggle-theme", &cfg), vec!["cmd-shift-l"]);
+        assert_eq!(keys_on(Os::Windows, "toggle-theme", &cfg), vec!["ctrl-shift-l"]);
+        assert_eq!(keys_on(Os::Linux, "toggle-theme", &cfg), vec!["ctrl-shift-l"]);
         assert_eq!(keys_on(Os::Mac, "reading-mode", &cfg), vec!["cmd-alt-r"]);
         assert_eq!(keys_on(Os::Mac, "typewriter-mode", &cfg), vec!["cmd-alt-t"]);
         assert_eq!(keys_on(Os::Mac, "today", &cfg), vec!["cmd-shift-t"]);
@@ -837,5 +889,69 @@ mod tests {
         });
         assert_ne!(base_a, relabeled);
         assert!(!base_a.same_layout(&relabeled));
+    }
+
+    #[test]
+    fn character_producing_chords_are_guarded_during_editing_and_recording_without_breaking_safe_chords() {
+        for chord in ["l", "shift-l", "space", "shift-space", "1", "shift-1", "/", "-", "shift--", "g g"] {
+            assert!(is_character_producing_chord(chord), "{chord:?} should be treated as character-producing");
+        }
+        for chord in [
+            "cmd-shift-l",
+            "ctrl-shift-l",
+            "alt-shift-l",
+            "alt-v",
+            "alt-1",
+            "f9",
+            "shift-f3",
+            "enter",
+            "shift-enter",
+            "tab",
+            "shift-tab",
+            "backspace",
+            "delete",
+            "up",
+            "escape",
+            "mouse-back",
+        ] {
+            assert!(!is_character_producing_chord(chord), "{chord:?} should stay a safe shortcut chord");
+        }
+        assert!(!is_character_producing_chord("alt-g ctrl-j"));
+        assert!(!is_character_producing_chord("ctrl-x l"));
+
+        let context = |s: &str| gpui::KeyContext::parse(s).unwrap();
+        let editing = [context("AppShell Outline editing Page")];
+        let selecting = [context("AppShell Outline selecting Page")];
+        let text_field = [context("AppShell Settings Page"), context("TextField")];
+        let recorder = [context("AppShell Settings ShortcutRecorder")];
+
+        let mut cfg = AppConfig::default();
+        let default_theme = effective_entries(Os::Mac, &cfg).into_iter().find(|e| e.shortcut_id == Some("toggle-theme")).unwrap();
+        let default_pred = KeyBindingContextPredicate::parse(&expand_gpui_context(Os::Mac, &default_theme, None).unwrap()).unwrap();
+        assert!(default_pred.eval(&editing));
+        assert!(default_pred.eval(&selecting));
+        assert!(default_pred.eval(&text_field));
+        assert!(!default_pred.eval(&recorder), "ShortcutRecorder must suppress global shortcuts");
+
+        cfg.set_shortcut_override("toggle-theme", vec!["l".into(), "shift-l".into(), "alt-shift-l".into(), "f9".into()]);
+        let entries: Vec<_> = effective_entries(Os::Mac, &cfg).into_iter().filter(|e| e.shortcut_id == Some("toggle-theme")).collect();
+        for entry in entries {
+            let expr = expand_gpui_context(Os::Mac, &entry, entry.when.as_deref()).unwrap();
+            let pred = KeyBindingContextPredicate::parse(&expr).unwrap();
+            assert!(!pred.eval(&recorder), "{:?} must be suppressed in ShortcutRecorder", entry.chord);
+            match entry.chord.as_str() {
+                "l" | "shift-l" => {
+                    assert!(!pred.eval(&editing), "{:?} must not match while editing", entry.chord);
+                    assert!(!pred.eval(&text_field), "{:?} must not match in TextField", entry.chord);
+                    assert!(pred.eval(&selecting), "{:?} may still trigger outside text input", entry.chord);
+                }
+                "alt-shift-l" | "f9" => {
+                    assert!(pred.eval(&editing), "{:?} should keep working while editing", entry.chord);
+                    assert!(pred.eval(&text_field), "{:?} should keep working in TextField", entry.chord);
+                    assert!(pred.eval(&selecting));
+                }
+                other => panic!("unexpected chord {other}"),
+            }
+        }
     }
 }

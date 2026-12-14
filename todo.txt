@@ -310,6 +310,8 @@ x 同步与外部改动的增量派生（批量合并、内容类远端记录免
   - 把同步 bases 移出内存（合并时从数据库读取或紧凑存储）：每条约 830 B JSON，2 万条的大纲多占约 25 MB +perf @added(2026-12-09) @id(173)
   - 撤销步骤共享文本（Value::Text/Note 用 Arc<str>，相邻步骤共享 after/before）与打字快速路径：长代码块 2000 步撤销最坏约 80 MB +perf @added(2026-12-09) @id(174)
   - persist 借用写入：take_dirty 不再在主线程克隆脏节点（大导入约数十 ms） +perf @added(2026-12-09) @id(175)
+  x 补长中文富文本（纯中文/单标签/单公式 × 侧栏开关）GPUI 受控滚动回归基准与有效位移校验 @now @added(2026-12-14) @done(2026-12-14) @id(261)
+    2026-12-14 Why: 长中文行一旦包含单个胶囊标签或内联公式即进入逐字 flex-wrap 分词与逐字交互节点路径，需在固定视口、同等可见字数与相同位移序列下将逐字建节点开销与侧栏重绘开销解耦量化，供后续富文本行渲染收敛前后做可复现回归对比。
 x 桌面端新增自动版本更新与双语更新说明提示，并将最新包与更新清单托管至 Cloudflare R2 (media.flowie.org) 与官网 +release #app #web @now @added(2026-12-09) @done(2026-12-09) @id(176)
   复用 ureq、sha2 与 self-replace，Mac App Store 沙盒版自动屏蔽外部更新，支持设置中勾选接收 -rc 候选版。
 x 修复在镜像内按回车新建节点后丢失焦点 +editor @now @added(2026-12-09) @done(2026-12-09) @id(177)
@@ -405,6 +407,8 @@ x 搜索显示结果统计信息 +nav @later @added(2026-12-11) @done(2026-12-13
     2026-12-11 时长与缓动全部收敛到 flowie-ui/ui/anim.rs 的常量（新增 PAGE / PANEL / TAB），不在组件里写死毫秒数；受 Reduce Motion 与系统「减少动态效果」控制，且不给滚动、打字路径增加额外帧。
     x 命令面板遮罩短淡入，内容与焦点不等待动效 @now @added(2026-12-13) @done(2026-12-13) @id(226)
       2026-12-13 只过渡遮罩透明度，键盘和布局不动；减少动态效果时即显，关闭立即生效。
+    x 修复日历浮窗首帧在窗口左上裁剪并跳变的问题 @now @added(2026-12-14) @done(2026-12-14) @id(245)
+      2026-12-14 Why: 日历弹层把绝对定位直接写在 Popover 上，entrance 动效覆盖了 position 与 top 导致动画期间落在窗口左上并被裁剪，结束后才跳到右上；同时原 render 阶段读取上一帧 prepaint 坐标会在首绘、缩放与同宽查找变化时错位。将外层锚定容器与入场位移动效分离，并在 prepaint 同帧读取顶栏日历按钮位置进行布局与定位，兼顾首绘、页内查找、侧栏开关与窄窗。
   - 收敛 UI 风格并重构组件与页面结构 @later @added(2026-12-11) @id(217)
     2026-12-11 Why: 颜色/字体/圆角/控件尺寸已经走 flowie-ui 的 Theme，但页面与浮层仍散落硬编码间距、圆角和一次性样式，改一处风格要翻多处，同类控件在不同面板里长得不一样。
     2026-12-11 Acceptance: 盘点重复的视觉样式并收敛为令牌或组件（面板容器、列表行、页头），把确定下来的 Flowie 视觉语言写进 docs/dev/ui-framework.md，重构后截图对比无明显回归。
@@ -433,14 +437,18 @@ x 搜索显示结果统计信息 +nav @later @added(2026-12-11) @done(2026-12-13
     x 侧栏收起或窄窗模式下在桌面端顶栏侧栏切换按钮显示更新提示圆点 @now @added(2026-12-14) @done(2026-12-14) @id(241)
     x 正文折叠箭头仅在行悬停时显示圆形外框 @added(2026-12-14) @done(2026-12-14) @id(243)
       x 折叠按钮整区悬停反馈与缩进线连续性 @added(2026-12-14) @done(2026-12-14) @id(244)
-    x 桌面端正文聚焦、点击与编辑全程保持富文本渲染并隐藏标记 @now @added(2026-12-14) @done(2026-12-14) @id(245)
+    x 桌面端正文聚焦、点击与编辑全程保持富文本渲染并隐藏标记 @now @added(2026-12-14) @done(2026-12-14) @id(271)
       2026-12-14 消除点击或移动光标进入加粗、斜体、删除线、高亮、颜色、行内代码、外链与转义文本时展开原始标记字符导致的文字横跳与折行抖动；聚焦与编辑全程保持富文本渲染，准确映射选区、鼠标命中、光标步进、删除、复制与撤销并保留底层原始标记数据。
-      x 修复富文本选区加粗/斜体与插链接的嵌套及边界保护 @now @added(2026-12-14) @done(2026-12-14) @id(249)
+      x 修复富文本选区加粗/斜体与插链接的嵌套及边界保护 @now @added(2026-12-14) @done(2026-12-14) @id(275)
         避免嵌套风格重复配平外层标记或向链接标签泄漏格式符；安全拒绝行内代码、公式与已有链接内的不支持嵌套及部分交叉操作，并保护调用方选区与撤销。
-      x 修复富文本删词、转义步进、回车续写格式及方括号插链接丢字边界 @now @added(2026-12-14) @done(2026-12-14) @id(250)
+      x 修复富文本删词、转义步进、回车续写格式及方括号插链接丢字边界 @now @added(2026-12-14) @done(2026-12-14) @id(276)
         2026-12-14 Why: 清理前导空样式后按词左删会把光标落入右侧闭合标记，转义字符左移会停在反斜杠与字符之间拆散转义，样式内拆行新行光标落在重开标记外侧打断格式续写，且含字面方括号的文本插链接会直接剥离括号导致丢字。
     x 落地 Paper 桌面公式胶囊与底栏 LaTeX 编辑 +editor @now @added(2026-12-14) @done(2026-12-14) @id(255)
       正文原位始终排版渲染行内与块级公式并原位实时更新、轻描边指示，光标原子跨过；输入单个 $（空输入再按 $ 切块级）、单击、拖选整枚公式与快捷键/斜杠聚焦正文视口底部的居中紧凑 LaTeX 输入条（先加宽后换行限高内滚，避开侧栏与编辑行），Enter 确认并将光标留在公式后继续输入、Esc 还原与空新建退格退出、滚动与失焦不丢草稿、右键收拢拷贝与转纯文字操作并保留转义美元、粘贴、代码区与中文输入。
+    x 设置页自动展开分类导航侧栏并复用主页 Paper 侧栏样式与组件 @now @added(2026-12-14) @done(2026-12-14) @id(249)
+      2026-12-14 Why: 设置页此前使用独立居中双栏与旧版胶囊选中行，缺少主页侧栏底色、统一顶栏、纸签选中行、山水插画与底部工具坞，且默认收起侧栏时缺少统一导航骨架。 Acceptance: 进入设置页自动展开设置分类导航侧栏（保留选项/集成/应用分类、设置搜索、返回路径并消除重复顶栏导航），窄窗改用统一抽屉不挤占表单，返回主页保持大纲侧栏原有开关与树展开状态。
+    x 废纸篓与新功能等内置页面共用大纲侧栏并保持状态与顶栏统一 @now @added(2026-12-14) @done(2026-12-14) @id(250)
+      2026-12-14 Why: 进入废纸篓、新功能等内置页时原先隐藏了大纲侧栏，打断导航连续性且丢失侧栏开关与顶栏一致性。 Acceptance: 除设置单独自动展开分类侧栏外，废纸篓、新功能及普通内置页与正文共用同一 OutlineSidebar（进入、返回、前进后退保持开关、宽度、树展开与列表滚动状态），共用顶部按钮与窄窗抽屉且不重复红绿灯留白或遮挡正文，侧栏可开关与拖拽宽度，点击主页/收藏/同一节点可正常退出内置页，且不把新功能的独立变更日志树当作用户大纲。
   x 固定快速跳转与命令面板的宽度，补齐可见的模式切换 @now @added(2026-12-13) @done(2026-12-13) @id(225)
     2026-12-13 避免在快速跳转与命令搜索之间切换时输入框横向移动。窄屏为命令名与快捷键保留空间。
 x 圆点、复选框和标记列随大纲字号缩放 +ui @later @added(2026-12-11) @done(2026-12-13) @id(218)
@@ -468,11 +476,11 @@ x 允许用户在 Settings → Agent 手写一段「改前须知」prompt，供 
 x 跨工作区使用十核令牌池调度构建并复用热缓存 +build @now @added(2026-12-14) @done(2026-12-14) @id(229)
 x MCP 支持读取大纲中的图片（read_image） +agent @now @added(2026-12-14) @done(2026-12-14) @id(231)
   2026-12-14 Why: Agent 之前只能通过 attach_image 写入外部图片，无法读取大纲里已有的截图和配图。新增只读 read_image 工具返回 MCP image 内容块（自动等比缩放与体积限制，SVG 返回源码文本），不依赖图片文件夹授权。
-x 保证中文输入法组词期间暂停自动转换、单次提交及格式边界不丢字不跳动 +editor #mac @now @added(2026-12-14) @done(2026-12-14) @id(246)
+x 保证中文输入法组词期间暂停自动转换、单次提交及格式边界不丢字不跳动 +editor #mac @now @added(2026-12-14) @done(2026-12-14) @id(272)
   2026-12-14 Why: 组词 marked text 期间会触发历史提交、反链同步与格式折叠跳动，且部分快捷键和 unmarkText 路径存在丢字或重复处理风险。
-  x 在 Esc 与切焦点时清理 macOS 输入法残留 markedText @now @added(2026-12-14) @done(2026-12-14) @id(247)
+  x 在 Esc 与切焦点时清理 macOS 输入法残留 markedText @now @added(2026-12-14) @done(2026-12-14) @id(273)
     2026-12-14 Why: Esc 或焦点切换后系统输入法上下文仍保留未确认拼音，需在焦点切换与状态失效时显式清理 markedText 以防延迟回调串字。/ After Escape or focus switches, macOS NSTextInputContext kept stale marked text and risked late callbacks into the newly focused field; discard it cleanly on handler focus switch and text input state loss.
-  x 对齐纯文本边界候选窗坐标并加固组词在外部更新与生命周期中的取消保护 @now @added(2026-12-14) @done(2026-12-14) @id(248)
+  x 对齐纯文本边界候选窗坐标并加固组词在外部更新与生命周期中的取消保护 @now @added(2026-12-14) @done(2026-12-14) @id(274)
     2026-12-14 Why: 纯文本节点在隐藏加粗或链接后将显示字节长度误写为原始长度导致候选窗坐标与命中被截断；外部更新、切页、面板与失焦退出等路径仍可能残留 marked 范围、过期选区或强行落字未确认拼音。/ Plain rows wrote display text length as raw length across hidden markdown/links, truncating IME candidate geometry and hit-testing; external tree reconciliation, view bookmarks, empty setMarkedText, inline_confirm, palettes, Quick Capture, and window blur/close/quit needed consistent cancellation that protects confirmed text without committing unfinished pinyin.
   x 补齐持续富文本渲染与中文输入法跨格式组词、生命周期及明暗无头截图联合回归 @now @added(2026-12-14) @done(2026-12-14) @id(251)
     2026-12-14 Why: 持续富文本隐藏标记与输入法预编辑隔离合入后，需对跨粗斜体中文加 emoji 多次组词、反向选区取消恢复、重复 unmark 单步撤销、外部改写续写、切焦点及明暗主题组词前中后像素与链接行尾坐标建立端到端联合回归防线。
@@ -480,3 +488,17 @@ x 保证中文输入法组词期间暂停自动转换、单次提交及格式边
     Why: TextField 组词期间直接覆盖确认文本且失焦只清 marked，会丢弃全选原文或把未确认拼音传给 on_blur。改为独立保存未提交预编辑态，失焦或取消恢复原文与选区、显式提交只发布一次且外部设值不回滚旧值。/ TextField overwrote confirmed text during marked composition and blur only cleared marked, leaking uncommitted pinyin into on_blur and losing replaced selections; isolate preedit state so blur/cancel restores confirmed text and selection, explicit commits publish once, and external set_text never rolls back.
   x 修复 macOS 渲染与回调期输入法状态同步漏清及重入查询问题 @now @added(2026-12-14) @done(2026-12-14) @id(254)
     Why: Window::draw 渲染期间会暂取 input_handler 且回调期持有 AppCell，导致 macOS 端在 render 或输入法回调内收到 ContentChanged 时漏清或重入查询不可靠。改为带焦点与代次校验的延迟同步清理并在下一次按键前优先刷出，不重入借用、不持锁调用 AppKit、不误伤活动组词或新焦点。/ Window::draw detaches input_handler during render while callbacks hold AppCell, causing MacWindow to miss ContentChanged discards or fail re-entrant marked_text_range checks; defer ContentChanged sync with focus/epoch guards and flush before the next key event without re-entering AppCell, holding locks across AppKit, or disturbing active compositions or newer focus.
+x 新增切换浅色/深色模式命令与快捷键 +keymap @now @added(2026-12-14) @done(2026-12-14) @id(246)
+  2026-12-14 Why: 之前切换浅色/深色必须打开设置页修改外观下拉框，缺少随手可用的快捷键与命令面板入口。新增应用内切换浅色/深色模式命令（默认 ⌘⇧L / Ctrl+Shift+L，支持在设置中自定义），命令面板可搜主题/明暗/黑白，跟随系统时按实际明暗反转并保留用户选中的浅色/深色主题方案，经既有主题刷新路径触发侧栏日月动画并持久化。
+  x 修复快捷键录制误触全局命令及自定义产字键吞输入 @now @added(2026-12-14) @done(2026-12-14) @id(247)
+    Why: 全局快捷键在录制状态仍会被触发，且将单个字母或 Shift+字母等产字键绑定到快捷键时会吞掉大纲编辑和输入框打字。统一在录制期屏蔽应用快捷键并同步录制状态上下文，同时在编辑与输入框场景保护产字键输入而不影响既有安全自定义组合。
+  x 补充切换浅色/深色模式的中文搜索关键词 @now @added(2026-12-14) @done(2026-12-14) @id(248)
+    Why: 此前在命令面板和快捷键设置中搜索「切换主题」「明暗切换」「浅色模式」「深色模式」「夜间模式」无法稳定命中该命令。为该动作补充常用中文短语别名，不改动全局搜索算法。
+x 优化正文大纲 GPUI 滚动质感与响应，消除抖动、拖尾与边缘空转 +nav @now @added(2026-12-14) @done(2026-12-14) @id(262)
+  2026-12-14 区分高精度像素事件与离散滚轮，尊重原生惯性与减少动态效果，修复下行跨行跳变、滚轮输入相位压缩、小增量早跳、边缘无效重绘及滚动期间后台精算抢占帧预算的问题。
+x 修复大纲滚动误关胶囊浮窗及丢失草稿与焦点 +editor @now @added(2026-12-14) @done(2026-12-14) @id(263)
+  Why: 短页或顶底边界无位移滚轮会误关胶囊浮窗，真滚动和 on_scroll 路径直接清空 capsule_panel 会丢弃草稿与焦点。改为零位移保留面板，实际滚动复用安全提交/保留策略并阻止无效草稿、内链未匹配目标与输入法组词被强制写入，提交后避免回滚焦点锚点。
+x 合并滚动冷却任务并消除精算 8ms 空轮询与空闲无效刷新 +nav @now @added(2026-12-14) @done(2026-12-14) @id(264)
+  Why: mark_scroll_active 每次事件都重 spawn 120ms 计时器且 refine_task 在滚动期每 8ms 空轮询，停滚后无精算工作时仍调用 cx.notify() 触发多余重绘。改为单一冷却任务按最新截止时间续睡，滚动开始即取消 refine_task 并在仅余未精算行时于停滚后恢复，同时收紧反向首帧断言。
+x 扩大有界按需滚动测量上限以消除超长变高列表大增量往返偏差 +nav @now @added(2026-12-14) @done(2026-12-14) @id(265)
+  Why: 超过 20000 行大纲未精算区域保留统一回退行高，原 MAX_ON_DEMAND=32 使跨 33..256 行单次大增量退回粗略前缀和导致往返偏差（实测 72px..1950px）。将单次按需精算上限有界提升至 256 行，消除 256 行以内单次往返偏差且禁止无界同步测量。

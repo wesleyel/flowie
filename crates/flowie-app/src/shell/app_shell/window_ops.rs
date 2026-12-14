@@ -597,6 +597,357 @@ mod tests {
     }
 
     #[gpui::test]
+    fn toggle_theme_command_flips_system_appearance_persists_and_respects_custom_shortcut(cx: &mut TestAppContext) {
+        use flowie_ui::config::ThemeMode;
+        use flowie_ui::ui::theme::ActiveTheme;
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+        let cfg_path = std::env::temp_dir().join(format!("flowie-toggle-theme-test-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&cfg_path);
+
+        let mut tree = Tree::new();
+        let _ = tree.create_at(ROOT, 0, "Theme toggle test item");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let mut cfg = AppConfig::default();
+        cfg.theme = ThemeMode::System;
+        cfg.light_theme = "celadon-light".into();
+        cfg.dark_theme = "tokyonight".into();
+        cfg.sidebar_open = true;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        cx.update(|cx| {
+            let plat = platform::host(cx);
+            keymap::KeymapEngine::install(&cfg, plat.as_ref(), cx);
+        });
+
+        let cfg_path_for_shell = cfg_path.clone();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(Workspace::new(tree), None, Vec::new(), cfg_path_for_shell, cfg, None, Some(tx), rx, false, cx);
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        let initial_dark = vcx.update(|_, cx| cx.theme().dark);
+        let expected_first_mode = if initial_dark { ThemeMode::Light } else { ThemeMode::Dark };
+        let expected_first_id = if initial_dark { "celadon-light" } else { "tokyonight" };
+
+        // 1. Default shortcut toggles from System to the opposite explicit mode.
+        let default_stroke = if platform::OS == platform::Os::Mac { "cmd-shift-l" } else { "ctrl-shift-l" };
+        vcx.simulate_keystrokes(default_stroke);
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        shell.read_with(vcx, |s, cx| {
+            let c = s.config.read(cx).config();
+            assert_eq!(c.theme, expected_first_mode);
+            assert_eq!(c.light_theme, "celadon-light");
+            assert_eq!(c.dark_theme, "tokyonight");
+        });
+        vcx.update(|_, cx| {
+            assert_eq!(cx.theme().dark, !initial_dark);
+            assert_eq!(cx.theme().id, expected_first_id);
+        });
+
+        // Persisted settings.json records the toggled mode and retains selected themes.
+        shell.update(vcx, |s, cx| {
+            s.file_service.update(cx, |fs, cx| fs.flush_config_sync(cx));
+        });
+        let saved = AppConfig::from_json_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(saved.theme, expected_first_mode);
+        assert_eq!(saved.light_theme, "celadon-light");
+        assert_eq!(saved.dark_theme, "tokyonight");
+
+        // 2. Command Palette execution flips back to the opposite mode.
+        let expected_second_mode = if initial_dark { ThemeMode::Dark } else { ThemeMode::Light };
+        let expected_second_id = if initial_dark { "tokyonight" } else { "celadon-light" };
+        shell.update_in(vcx, |s, window, cx| {
+            s.apply_palette_choice(PaletteMode::Commands, PaletteChoice::Command(BindingTarget::simple("app.toggle_theme")), window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, expected_second_mode);
+        });
+        vcx.update(|_, cx| {
+            assert_eq!(cx.theme().dark, initial_dark);
+            assert_eq!(cx.theme().id, expected_second_id);
+        });
+
+        // 3. Custom shortcut override takes effect through ConfigStore -> KeymapEngine.
+        shell.update(vcx, |s, cx| {
+            s.config.update(cx, |store, cx| {
+                store.update_mut(cx, |c| c.set_shortcut_override("toggle-theme", vec!["alt-shift-l".into()]));
+            });
+        });
+        vcx.run_until_parked();
+
+        // Old default stroke no longer toggles.
+        vcx.simulate_keystrokes(default_stroke);
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, expected_second_mode);
+        });
+
+        // New custom stroke toggles theme again.
+        vcx.simulate_keystrokes("alt-shift-l");
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, expected_first_mode);
+        });
+        vcx.update(|_, cx| {
+            assert_eq!(cx.theme().dark, !initial_dark);
+            assert_eq!(cx.theme().id, expected_first_id);
+        });
+
+        let _ = std::fs::remove_file(&cfg_path);
+    }
+
+    #[gpui::test]
+    fn recording_active_toggle_theme_shortcut_captures_keystroke_without_toggling_theme(cx: &mut TestAppContext) {
+        use crate::command_schema::SettingsTabId;
+        use flowie_ui::config::ThemeMode;
+        use flowie_ui::ui::theme::ActiveTheme;
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+        let mut tree = Tree::new();
+        let _ = tree.create_at(ROOT, 0, "Record shortcut test");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let mut cfg = AppConfig::default();
+        cfg.theme = ThemeMode::Light;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        cx.update(|cx| {
+            let plat = platform::host(cx);
+            keymap::KeymapEngine::install(&cfg, plat.as_ref(), cx);
+        });
+
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                PathBuf::from("/tmp/flowie-record-toggle-theme.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        let default_stroke = if platform::OS == platform::Os::Mac { "cmd-shift-l" } else { "ctrl-shift-l" };
+
+        // Open Settings -> Shortcuts and begin recording the currently bound `toggle-theme` stroke onto `star`
+        // (an unbound shortcut) so we can observe both that recording finishes AND writes `default_stroke`,
+        // without triggering `app.toggle_theme`.
+        shell.update_in(vcx, |s, window, cx| {
+            s.navigate(ShellRoute::Settings(SettingsTabId::Shortcuts), window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        let settings = shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_settings_page().expect("settings page open"));
+        settings.update_in(vcx, |p, window, cx| {
+            p.begin_recording_shortcut("star", None, window, cx);
+        });
+        vcx.run_until_parked();
+
+        assert!(settings.read_with(vcx, |p, _| p.is_recording()));
+
+        // Dispatch the live `toggle-theme` chord through GPUI window input (not `finish_recording`).
+        vcx.simulate_keystrokes(default_stroke);
+        vcx.run_until_parked();
+
+        assert!(!settings.read_with(vcx, |p, _| p.is_recording()), "recording should complete after pressing {default_stroke}");
+        shell.read_with(vcx, |s, cx| {
+            let c = s.config.read(cx).config();
+            assert_eq!(c.theme, ThemeMode::Light, "recording {default_stroke} must not toggle theme");
+            assert_eq!(keymap::keys_for("star", c), vec![default_stroke], "recording should capture {default_stroke}");
+        });
+        vcx.update(|_, cx| assert!(!cx.theme().dark));
+
+        // Also re-record `toggle-theme` itself with its currently active stroke (replace slot 0):
+        // must finish recording cleanly without toggling theme.
+        settings.update_in(vcx, |p, window, cx| {
+            p.begin_recording_shortcut("toggle-theme", Some(0), window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes(default_stroke);
+        vcx.run_until_parked();
+
+        assert!(!settings.read_with(vcx, |p, _| p.is_recording()));
+        shell.read_with(vcx, |s, cx| {
+            let c = s.config.read(cx).config();
+            assert_eq!(c.theme, ThemeMode::Light, "re-recording {default_stroke} must not toggle theme");
+            assert_eq!(keymap::keys_for("toggle-theme", c), vec![default_stroke]);
+        });
+
+        // Escape while recording cancels recording without leaving Settings.
+        settings.update_in(vcx, |p, window, cx| {
+            p.begin_recording_shortcut("toggle-theme", Some(0), window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!settings.read_with(vcx, |p, _| p.is_recording()));
+        assert!(shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_settings_page().is_some()));
+
+        // Once recording has ended, pressing `default_stroke` toggles the theme again.
+        // Remove the duplicate binding from `star` first so only `toggle-theme` handles it.
+        shell.update(vcx, |s, cx| {
+            s.config.update(cx, |store, cx| store.update_mut(cx, |c| c.clear_shortcut_override("star")));
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes(default_stroke);
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, ThemeMode::Dark);
+        });
+        vcx.update(|_, cx| assert!(cx.theme().dark));
+    }
+
+    #[gpui::test]
+    fn custom_printable_key_binding_does_not_swallow_text_input_in_editor_or_text_field(cx: &mut TestAppContext) {
+        use crate::command_schema::SettingsTabId;
+        use flowie_ui::config::ThemeMode;
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+        let mut tree = Tree::new();
+        let node = tree.create_at(ROOT, 0, "");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let mut cfg = AppConfig::default();
+        cfg.theme = ThemeMode::Light;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        cfg.set_shortcut_override("toggle-theme", vec!["l".into(), "shift-l".into(), "space".into()]);
+        cx.update(|cx| {
+            let plat = platform::host(cx);
+            keymap::KeymapEngine::install(&cfg, plat.as_ref(), cx);
+        });
+
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                PathBuf::from("/tmp/flowie-printable-key-test.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        // 1. Editing a bullet in NodePage: typing `l`, `Shift+L`, and `Space` must insert text, not toggle theme.
+        let np = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
+        np.update_in(vcx, |p, window, cx| {
+            p.start_edit(flowie_editor::Target::Text(node), 0, window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        vcx.simulate_keystrokes("l");
+        vcx.simulate_keystrokes("shift-l");
+        vcx.simulate_keystrokes("space");
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.session.read(cx).ws.tree.node(node).text, "lL ", "outline editing must receive l, L, and space");
+            assert_eq!(s.config.read(cx).config().theme, ThemeMode::Light, "typing l/Shift+L/space in editor must not toggle theme");
+        });
+
+        // Safe custom chords (`alt-shift-l`, `f9`) still work while editing a bullet.
+        shell.update(vcx, |s, cx| {
+            s.config.update(cx, |store, cx| {
+                store.update_mut(cx, |c| c.set_shortcut_override("toggle-theme", vec!["l".into(), "alt-shift-l".into(), "f9".into()]));
+            });
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("alt-shift-l");
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, ThemeMode::Dark, "safe alt-shift-l chord must still work while editing");
+        });
+        vcx.simulate_keystrokes("f9");
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, ThemeMode::Light, "safe f9 chord must still work while editing");
+            assert_eq!(s.session.read(cx).ws.tree.node(node).text, "lL ");
+        });
+
+        // Outside editing (block selection mode after Escape), custom single-key `l` still triggers cleanly.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("l");
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, ThemeMode::Dark, "custom single-key l works outside text editing");
+            assert_eq!(s.session.read(cx).ws.tree.node(node).text, "lL ");
+        });
+
+        // 2. Typing in a TextField (Settings shortcut search): `l`, `Shift+L`, and `Space` must insert text, not toggle theme.
+        shell.update(vcx, |s, cx| {
+            s.config.update(cx, |store, cx| {
+                store.update_mut(cx, |c| {
+                    c.theme = ThemeMode::Light;
+                    c.set_shortcut_override("toggle-theme", vec!["l".into(), "shift-l".into(), "space".into()]);
+                });
+            });
+        });
+        shell.update_in(vcx, |s, window, cx| {
+            s.navigate(ShellRoute::Settings(SettingsTabId::Shortcuts), window, cx);
+        });
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        let settings = shell.read_with(vcx, |s, cx| s.page_host.read(cx).active_settings_page().expect("settings page open"));
+        let search = settings.read_with(vcx, |p, _| p.shortcut_search_field());
+        search.update_in(vcx, |f, window, cx| f.focus(window, cx));
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        vcx.simulate_keystrokes("l");
+        vcx.simulate_keystrokes("shift-l");
+        vcx.simulate_keystrokes("space");
+        vcx.run_until_parked();
+        vcx.refresh().unwrap();
+
+        assert_eq!(search.read_with(vcx, |f, _| f.text().to_string()), "lL ", "TextField must receive l, L, and space");
+        shell.read_with(vcx, |s, cx| {
+            assert_eq!(s.config.read(cx).config().theme, ThemeMode::Light, "typing l/Shift+L/space in TextField must not toggle theme");
+        });
+    }
+
+    #[gpui::test]
     fn ime_window_blur_close_and_quit_cancel_uncommitted_pinyin_and_preserve_confirmed_text(cx: &mut TestAppContext) {
         use crate::outline::node_page::Target;
         use gpui::EntityInputHandler as _;

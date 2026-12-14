@@ -747,6 +747,7 @@
     "export-package": "导出为分享包…",
     "trash": "废纸篓",
     "settings": "设置",
+    "toggle-theme": "切换浅色/深色模式",
     "command-palette": "命令面板",
     "quick-capture": "快捷录入",
     "quit": "退出",

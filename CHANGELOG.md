@@ -28,10 +28,13 @@ Homebrew cask follows the newest version, including candidates.
   - **Read, edit, write back**: reading a subtree to the agent can carry bullet identity, mirrors, folds and stars, so writing it back keeps them.
 - **Reading**
   - **Resize outline text from the keyboard**: increase, decrease or reset the outline text size while keeping your place, without scaling the rest of the interface.
+- **UI**
+  - **Quick light/dark mode toggle**: switch between light and dark mode anytime from the command palette or with `⌘⇧L` (`Ctrl+Shift+L` on Windows and Linux), searchable by theme and light/dark phrases in both the command palette and Settings → Shortcuts, keeping your chosen light and dark themes.
 
 ### Changed
 
 - **UI**
+  - **Shared outline sidebar across Trash and What's New**: opening Trash or What's New now keeps your outline sidebar right where it was—preserving its open or collapsed state, width, expanded folders, and scroll position—so you can toggle or resize it, use the narrow-window drawer, or click Home, a starred page, or any outline page to jump straight back.
   - **Smooth Paper motion**: Opening and closing the sidebar glides smoothly without shifting or rewrapping outline text, narrow windows slide the sidebar drawer with a fading backdrop, and menus, popovers, the command palette, dialogs, folds, checkboxes, page zooms, and scrolling settle gently while staying immediately responsive to typing and clicks and snapping instantly when Reduce Motion is enabled.
   - **Comfortable page margins at every width**: Narrow, Medium, and Full reading widths now keep generous horizontal margins on both sides—never sitting flush against the sidebar or window edge—even on narrow windows or zoomed pages, with rounded editing and selection bands tucked inside the margins while the scrollbar stays at the window edge.
   - **Unified top bar**: On Mac, the window controls, sidebar toggle, and Back and Forward arrows now share the top row of the sidebar, while the page header gives the full breadcrumb trail from Home on the left and Star and Calendar on the right. Collapsing the sidebar or narrowing the window moves those navigation buttons smoothly into the page header, and Settings, Trash, and What's New use the same top bar with a one-click Home link.
@@ -54,6 +57,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Edit inline capsules without losing their pill styling**: dates, internal and external links, `@mentions`, `#tags`, and `==highlights==` now stay rendered as styled capsules while editing a bullet. Clicking a capsule (or pressing Enter or F2 on it) opens a compact popover directly beneath it to edit dates on a month calendar with Today, search pages or URLs and unlink links, pick `@mentions`, rename nested `#tags` with affected-count previews, or edit and clear highlights—with full Chinese IME support and single-step undo on commit.
   - **Frameless selection and calm editing**: selected bullets highlight seamlessly without borders, and the bullet being edited shows a full-width light tint with no outline across both light and dark themes.
 - **Settings**
+  - **Unified Paper sidebar in Settings**: opening Settings now automatically shows its section list in the same sidebar frame as your outline—complete with the mountain landscape, bottom tool dock, resizable width, and narrow-window drawer—and restores your outline sidebar exactly as you left it when you return.
   - **Clearer tab and section organization**: opening Settings now lands on General with Language right at the top, moves Data and the settings file into General, groups Editor options into Writing and Layout, and places About at the bottom of the sidebar.
   - **More room on narrow screens**: use the section picker to give forms the full width. In settings search, use the arrow keys to move through matching sections and Enter to open your choice.
 - **Search**
@@ -80,10 +84,17 @@ Homebrew cask follows the newest version, including candidates.
   - **Nested formatting and link creation while editing**: Toggling bold, italic, or other inline styles inside colored or styled text no longer duplicates outer markers or produces malformed asterisks, creating a link from styled text keeps its label clean without leaking formatting symbols, and formatting or link actions over bracketed labels or unsupported partial ranges inside inline code, formulas, or existing links are safely ignored without losing brackets, breaking URLs, or clearing your selection.
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
   - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
+  - **Capsule drafts survive scrolling**: Scrolling past the top, bottom, or on a short page no longer closes an open link or capsule editor, and scrolling a longer page safely saves valid changes without snapping back while preserving invalid drafts, active IME composition, and focus.
 - **UI**
   - **Text fields keep confirmed text on IME blur**: Unfinished input-method composition in search, settings, and dialog text fields no longer overwrites the existing value or leaks stray pinyin when focus moves away; canceling restores the previous text and selection, while committing updates the field once.
+  - **Calendar opens right beneath its button**: Clicking the top-right calendar button (or opening it via shortcut) now fades the calendar in directly below the button from the very first frame—never flashing in the top-left corner—across sidebar toggles, in-page find, and window resizing.
   - **Inline capsules stay clear of surrounding text**: dates, links, `@mentions`, `#tags`, and highlights now reserve their horizontal padding and leading icon width in layout, so text immediately before or after a pill (such as `!!` before a date) is never covered in either reading or editing view.
   - **Quick Capture from command palette**: Choosing Quick Capture from the command palette, menu bar, or in-window shortcut now opens the panel reliably instead of crashing.
+  - **Recording and typing with custom shortcuts**: Pressing an active global shortcut such as `⌘⇧L` while recording in Settings → Shortcuts now captures the key instead of running the command, and binding a plain or shifted character key no longer swallows typing in bullets or text fields.
+- **Outline**
+  - **Steadier, cleaner outline scrolling**: trackpad scrolling follows your fingers directly without trailing or background layout stutter on long pages, discrete mouse wheel ticks settle smoothly across 60Hz and 120Hz displays without losing small steps, reversing direction responds immediately, and scrolling past the top or bottom stops cleanly without idle jitter.
+  - **Quieter scrolling on long pages**: continuous scrolling no longer keeps background layout timers or extra idle redraws running once the visible page has settled.
+  - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.
 
 ## [1.2.3] - 2026-12-10
 

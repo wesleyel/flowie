@@ -1,28 +1,32 @@
 //! Unified cross-page host and navigation history (`NodePage`, `TrashPage`, `WhatsNewPage`, `SettingsPage`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use flowie_core::{NodeId, Tree, ROOT};
 use gpui::{
-    div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, MouseButton, MouseMoveEvent, MouseUpEvent, Render, Subscription,
-    Window,
+    div, prelude::*, px, AnyElement, App, Bounds, Context, Entity, EventEmitter, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render,
+    Subscription, Window,
 };
 
-use crate::command_schema::{CommandArgs, CommandId, CommandState};
+use crate::command_schema::{BindingTarget, CommandArgs, CommandId, CommandState, SettingsTabId};
 use crate::outline::history::PageHistory;
 use crate::outline::node_page::NodePage;
 use crate::outline::trash::TrashPage;
 use crate::outline::whats_new::WhatsNewPage;
-use crate::page::{build_chrome_nav_props, Page, PageEvent, PageKeyContext, PageRoute, PageScroll, PageSlot, PageViewState};
+use crate::page::{
+    build_chrome_nav_props, Page, PageEvent, PageKeyContext, PageRoute, PageScroll, PageSidebarChrome, PageSlot, PageViewState,
+    PaletteRequest,
+};
 use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::file_service::FileService;
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::services::updater::{UpdateEvent, UpdateService};
 use crate::settings::SettingsPage;
-use crate::shell::outline_sidebar::OutlineSidebar;
+use crate::shell::outline_sidebar::{build_dock_chrome, OutlineSidebar};
 use flowie_ui::components::page_chrome::{render_sidebar_top_bar_with_nav_opacity, traffic_reserve, ChromeNavIntent};
-use flowie_ui::components::sidebar::wrap_sidebar_rail_motion;
+use flowie_ui::components::sidebar::{wrap_sidebar_rail_motion, DockIntent, DrawerIntent, SidebarDrawer};
 use flowie_ui::config::sidebar_drawer_width;
 use flowie_ui::platform::prefers_reduced_motion;
 use flowie_ui::ui::anim::{self, ReversibleTween};
@@ -49,6 +53,12 @@ pub fn resolve_node_target(tree: &Tree, id: NodeId) -> NodeId {
     ROOT
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarMode {
+    Outline,
+    Settings,
+}
+
 #[derive(Clone, Debug)]
 enum PendingRestore {
     FocusCurrent,
@@ -65,7 +75,8 @@ pub struct PageHost {
     sidebar_motion: ReversibleTween,
     sidebar_last_open: bool,
     sidebar_last_narrow: Option<bool>,
-    sidebar_was_node_active: bool,
+    sidebar_last_mode: SidebarMode,
+    pending_sidebar_toggle: bool,
     active: Box<dyn PageSlot>,
     history: PageHistory,
     tray_available: bool,
@@ -73,6 +84,7 @@ pub struct PageHost {
     new_after_version: Option<String>,
     pending_restore: Option<PendingRestore>,
     top_banners: RefCell<Vec<AnyElement>>,
+    modal_overlay_open: Cell<bool>,
     _node_sub: Subscription,
     _config_sub: Subscription,
     _session_sub: Subscription,
@@ -93,7 +105,11 @@ impl PageHost {
         new_after_version: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let node_page = cx.new(|cx| NodePage::new(session.clone(), config.clone(), initial_zoom, initial_scrolls, cx));
+        let node_page = cx.new(|cx| {
+            let mut np = NodePage::new(session.clone(), config.clone(), initial_zoom, initial_scrolls, cx);
+            np.shares_host_sidebar = true;
+            np
+        });
         let host_weak = cx.weak_entity();
         let node_sub = cx.subscribe(&node_page, move |this, _, ev: &PageEvent, cx| {
             let _ = host_weak;
@@ -103,7 +119,7 @@ impl PageHost {
             if matches!(ev, ConfigEvent::Changed { .. } | ConfigEvent::ReloadedFromDisk) {
                 if !this.config.read(cx).config().sidebar_open {
                     this.sidebar.cancel_resize();
-                    this.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+                    this.clear_sidebar_inset_overrides(cx);
                 }
                 cx.notify();
             }
@@ -136,7 +152,8 @@ impl PageHost {
             sidebar_motion: ReversibleTween::settled(if initial_sidebar_open { 1.0 } else { 0.0 }),
             sidebar_last_open: initial_sidebar_open,
             sidebar_last_narrow: None,
-            sidebar_was_node_active: true,
+            sidebar_last_mode: SidebarMode::Outline,
+            pending_sidebar_toggle: false,
             active,
             history: PageHistory::default(),
             tray_available,
@@ -144,6 +161,7 @@ impl PageHost {
             new_after_version,
             pending_restore: None,
             top_banners: RefCell::new(Vec::new()),
+            modal_overlay_open: Cell::new(false),
             _node_sub: node_sub,
             _config_sub: config_sub,
             _session_sub: session_sub,
@@ -156,6 +174,10 @@ impl PageHost {
         if let Some(settings) = self.active.as_any().downcast_ref::<Entity<SettingsPage>>() {
             let u = updater.clone();
             settings.update(cx, |s, cx| s.set_updater(u, cx));
+        }
+        if let Some(wn) = self.active.as_any().downcast_ref::<Entity<WhatsNewPage>>() {
+            let u = updater.clone();
+            wn.update(cx, |w, cx| w.set_updater(u, cx));
         }
         let u_node = updater.clone();
         self.node_page.update(cx, |np, cx| np.set_updater(u_node, cx));
@@ -173,6 +195,13 @@ impl PageHost {
     /// the macOS traffic lights at `y = 0`.
     pub fn set_top_banners(&self, banners: Vec<AnyElement>) {
         *self.top_banners.borrow_mut() = banners;
+    }
+
+    /// Tracks whether `AppShell` currently displays an overlay above `PageHost`, so a narrow
+    /// sidebar drawer avoids seizing focus from an open modal without querying GPUI's previous
+    /// frame dispatch tree (which is empty before a window's first draw).
+    pub fn set_modal_overlay_open(&self, open: bool) {
+        self.modal_overlay_open.set(open);
     }
 
     pub fn active_route(&self, cx: &App) -> PageRoute {
@@ -205,6 +234,60 @@ impl PageHost {
 
     pub fn is_node_active(&self, cx: &App) -> bool {
         matches!(self.active.route(cx), PageRoute::Node(_))
+    }
+
+    fn active_settings(&self) -> Option<Entity<SettingsPage>> {
+        self.active.as_any().downcast_ref::<Entity<SettingsPage>>().cloned()
+    }
+
+    fn active_trash(&self) -> Option<Entity<TrashPage>> {
+        self.active.as_any().downcast_ref::<Entity<TrashPage>>().cloned()
+    }
+
+    fn active_whats_new(&self) -> Option<Entity<WhatsNewPage>> {
+        self.active.as_any().downcast_ref::<Entity<WhatsNewPage>>().cloned()
+    }
+
+    fn sidebar_mode(&self, cx: &App) -> SidebarMode {
+        match self.active.route(cx) {
+            PageRoute::Settings(_) => SidebarMode::Settings,
+            PageRoute::Node(_) | PageRoute::Trash | PageRoute::WhatsNew => SidebarMode::Outline,
+        }
+    }
+
+    fn set_sidebar_inset_overrides(&self, width: Option<f32>, invalidate_heights: bool, cx: &mut Context<Self>) {
+        self.node_page.update(cx, |np, cx| {
+            np.sidebar_inset_override = width;
+            if invalidate_heights {
+                np.heights.invalidate();
+                cx.notify();
+            }
+        });
+        if let Some(wn) = self.active_whats_new() {
+            let wn_np = wn.read(cx).node_page.clone();
+            wn_np.update(cx, |np, cx| {
+                np.sidebar_inset_override = width;
+                if invalidate_heights {
+                    np.heights.invalidate();
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    fn clear_sidebar_inset_overrides(&self, cx: &mut Context<Self>) {
+        self.set_sidebar_inset_overrides(None, false, cx);
+    }
+
+    pub fn is_settings_sidebar_open(&self, window: &Window, cx: &App) -> bool {
+        let narrow = SettingsPage::is_narrow(window, cx);
+        self.active_settings().is_some_and(|s| s.read(cx).is_sidebar_open(narrow))
+    }
+
+    fn show_sidebar_update_dot(&self, desktop_sidebar_visible: bool, cx: &App) -> bool {
+        !desktop_sidebar_visible
+            && flowie_ui::platform::host(cx).capabilities().supports_desktop_update_badge()
+            && self.updater.as_ref().is_some_and(|u| u.read(cx).indicator_release(cx).is_some())
     }
 
     fn needs_notify_for_outcome(&self, outcome: &flowie_doc::Outcome, cx: &App) -> bool {
@@ -255,6 +338,59 @@ impl PageHost {
         true
     }
 
+    pub(crate) fn dismiss_active_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.sidebar_mode(cx) {
+            SidebarMode::Settings => {
+                let dismissed = self.active_settings().is_some_and(|s| s.update(cx, |s, cx| s.dismiss_drawer(window, cx)));
+                if dismissed {
+                    cx.notify();
+                }
+                dismissed
+            }
+            SidebarMode::Outline => self.dismiss_sidebar_drawer(window, cx),
+        }
+    }
+
+    pub(crate) fn toggle_active_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.sidebar_mode(cx) {
+            SidebarMode::Settings => {
+                let open = self.active_settings().is_some_and(|s| s.update(cx, |s, cx| s.toggle_sidebar(window, cx)));
+                cx.notify();
+                open
+            }
+            SidebarMode::Outline => {
+                if self.dismiss_sidebar_drawer(window, cx) {
+                    false
+                } else {
+                    self.config.update(cx, |store, cx| store.toggle_sidebar(cx))
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handle_dock_intent(&mut self, dock_intent: DockIntent, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_active_drawer(window, cx);
+        match dock_intent {
+            DockIntent::OpenSettings => {
+                if matches!(self.active.route(cx), PageRoute::Settings(_)) {
+                    self.active.focus_in(window, cx);
+                } else {
+                    self.navigate(PageRoute::Settings(SettingsTabId::remembered()), Some(window), cx);
+                }
+            }
+            DockIntent::OpenTrash => {
+                if matches!(self.active.route(cx), PageRoute::Trash) {
+                    self.active.focus_in(window, cx);
+                } else {
+                    self.navigate(PageRoute::Trash, Some(window), cx);
+                }
+            }
+            DockIntent::OpenToday => cx.emit(PageEvent::Dispatch(BindingTarget::simple("nav.today"))),
+            DockIntent::OpenCommands => cx.emit(PageEvent::OpenPalette(PaletteRequest::Commands)),
+            DockIntent::OpenUpdate => cx.emit(PageEvent::Dispatch(BindingTarget::simple("app.check_updates"))),
+        }
+    }
+
     pub(crate) fn open_sidebar_page(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_sidebar_drawer(window, cx);
         self.navigate(PageRoute::Node(id), Some(window), cx);
@@ -275,7 +411,7 @@ impl PageHost {
 
     pub(crate) fn start_sidebar_resize(&mut self, start_x: f32, start_width_px: f32, cx: &mut Context<Self>) {
         self.sidebar.begin_resize(start_x, start_width_px);
-        self.node_page.update(cx, |np, _| np.sidebar_inset_override = Some(start_width_px));
+        self.set_sidebar_inset_overrides(Some(start_width_px), false, cx);
         cx.notify();
     }
 
@@ -291,14 +427,14 @@ impl PageHost {
 
     pub(crate) fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
         self.sidebar.cancel_resize();
-        self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+        self.clear_sidebar_inset_overrides(cx);
         self.config.update(cx, |store, cx| store.set_sidebar_width(0, cx));
         cx.notify();
     }
 
     fn finish_sidebar_resize(&mut self, ui_scale: f32, cx: &mut Context<Self>) {
         let Some(unscaled) = self.sidebar.finish_resize(ui_scale) else { return };
-        self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+        self.clear_sidebar_inset_overrides(cx);
         self.config.update(cx, |store, cx| store.set_sidebar_width(unscaled, cx));
         cx.notify();
     }
@@ -325,10 +461,24 @@ impl PageHost {
     }
 
     pub fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {
+        if id.as_str() == "nav.toggle_sidebar" && matches!(self.active.route(cx), PageRoute::Settings(_)) {
+            let checked = self.active_settings().is_some_and(|s| {
+                let page = s.read(cx);
+                if self.sidebar_last_narrow == Some(true) {
+                    page.compact_navigation_open
+                } else {
+                    page.desktop_sidebar_open
+                }
+            });
+            return CommandState { enabled: true, checked, label_override: None };
+        }
         self.active.command_state(id, args, cx)
     }
 
     pub fn run_command(&mut self, id: &CommandId, args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        if id.as_str() == "nav.toggle_sidebar" && matches!(self.active.route(cx), PageRoute::Settings(_)) {
+            return Ok(self.toggle_active_sidebar(window, cx));
+        }
         self.active.handle_command(id, args, window, cx)
     }
 
@@ -358,6 +508,11 @@ impl PageHost {
 
     pub fn clear_history(&mut self) {
         self.history.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_settings_page(&self) -> Option<Entity<SettingsPage>> {
+        self.active.as_any().downcast_ref::<Entity<SettingsPage>>().cloned()
     }
 
     pub fn try_capture_settings_mouse(&mut self, dir: gpui::NavigationDirection, cx: &mut Context<Self>) -> bool {
@@ -479,7 +634,7 @@ impl PageHost {
         cx: &mut Context<Self>,
     ) {
         if let Some(w) = window.as_deref_mut() {
-            self.dismiss_sidebar_drawer(w, cx);
+            self.dismiss_active_drawer(w, cx);
             self.active.on_deactivate(w, cx);
         }
         self.aux_sub = None;
@@ -509,7 +664,7 @@ impl PageHost {
             }
             PageRoute::Trash => {
                 self.sidebar.cancel_resize();
-                self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+                self.clear_sidebar_inset_overrides(cx);
                 let trash = cx.new(|cx| TrashPage::new(self.session.clone(), self.config.clone(), cx));
                 self.aux_sub = Some(cx.subscribe(&trash, |this, _, ev: &PageEvent, cx| this.handle_page_event(ev, cx)));
                 self.active = Box::new(trash);
@@ -517,16 +672,23 @@ impl PageHost {
             }
             PageRoute::WhatsNew => {
                 self.sidebar.cancel_resize();
-                self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+                self.clear_sidebar_inset_overrides(cx);
                 let after = self.new_after_version.clone();
-                let wn = cx.new(|cx| WhatsNewPage::new(self.config.clone(), after, cx));
+                let updater = self.updater.clone();
+                let wn = cx.new(|cx| {
+                    let mut page = WhatsNewPage::new(self.config.clone(), after, cx);
+                    if let Some(u) = updater {
+                        page.set_updater(u, cx);
+                    }
+                    page
+                });
                 self.aux_sub = Some(cx.subscribe(&wn, |this, _, ev: &PageEvent, cx| this.handle_page_event(ev, cx)));
                 self.active = Box::new(wn);
                 self.finish_activation(restore_state, window, cx);
             }
             PageRoute::Settings(tab) => {
                 self.sidebar.cancel_resize();
-                self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+                self.clear_sidebar_inset_overrides(cx);
                 let effective_tab = restore_state.as_ref().and_then(|s| s.settings_tab).unwrap_or(tab);
                 let settings = cx.new(|cx| {
                     let mut page = SettingsPage::new(
@@ -566,18 +728,34 @@ impl PageHost {
 
     /// Snap any active sidebar/drawer motion to its target state (used by deterministic headless screenshots).
     pub fn settle_motion(&mut self, cx: &mut Context<Self>) {
-        let want_open = self.is_node_active(cx) && self.config.read(cx).config().sidebar_open;
+        let mode = self.sidebar_mode(cx);
+        let narrow = self.sidebar_last_narrow == Some(true);
+        let want_open = match mode {
+            SidebarMode::Outline => self.config.read(cx).config().sidebar_open,
+            SidebarMode::Settings => self.active_settings().is_some_and(|s| s.read(cx).is_sidebar_open(narrow)),
+        };
         self.sidebar_motion.snap(if want_open { 1.0 } else { 0.0 });
         self.sidebar_last_open = want_open;
-        self.sidebar_was_node_active = self.is_node_active(cx);
+        self.sidebar_last_mode = mode;
         self.node_page.update(cx, |np, _| {
             np.sidebar_motion_width = None;
             np.sidebar_visual_width = None;
         });
+        if let Some(wn) = self.active_whats_new() {
+            let wn_np = wn.read(cx).node_page.clone();
+            wn_np.update(cx, |np, _| {
+                np.sidebar_motion_width = None;
+                np.sidebar_visual_width = None;
+            });
+        }
     }
 
     pub fn is_sidebar_animating(&self) -> bool {
         self.sidebar_motion.is_running()
+    }
+
+    pub fn calendar_button_bounds(&self, cx: &App) -> Option<Rc<Cell<Option<Bounds<Pixels>>>>> {
+        self.is_node_active(cx).then(|| self.node_page.read(cx).calendar_button_bounds.clone())
     }
 
     pub fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -620,6 +798,10 @@ impl PageHost {
             PageEvent::FocusRestoreAndOpen { parent, focus_node } => {
                 self.focus_restore_and_open(*parent, *focus_node, None, cx);
             }
+            PageEvent::Dispatch(bt) if bt.simple_command_id() == Some("nav.toggle_sidebar") => {
+                self.pending_sidebar_toggle = true;
+                cx.notify();
+            }
             other => {
                 cx.emit(other.clone());
             }
@@ -630,20 +812,39 @@ impl PageHost {
 impl Render for PageHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_pending_restore(window, cx);
+        if self.pending_sidebar_toggle {
+            self.pending_sidebar_toggle = false;
+            self.toggle_active_sidebar(window, cx);
+        }
 
         let base = ThemeRegistry::global(cx).resolve(&self.config.read(cx).theme_options(window.appearance()));
         let scoped = self.resolve_theme(base, cx);
         set_active_theme(scoped, cx);
 
+        let route = self.active.route(cx);
+        let mode = self.sidebar_mode(cx);
         let is_node = self.is_node_active(cx);
-        let show_sidebar = is_node && self.config.read(cx).config().sidebar_open;
         let win_w = f32::from(window.viewport_size().width);
+        let win_h = f32::from(window.viewport_size().height);
         let narrow_drawer_width = sidebar_drawer_width(scoped.ui_scale, win_w);
         let narrow = narrow_drawer_width.is_some();
 
-        // Crossing the narrow/desktop breakpoint or switching away from the outline
-        // snaps cleanly without triggering a spurious slide across unrelated views.
-        if !is_node || self.sidebar_was_node_active != is_node || self.sidebar_last_narrow.is_some_and(|was| was != narrow) {
+        if mode == SidebarMode::Settings && !narrow {
+            if let Some(settings) = self.active_settings() {
+                if settings.read(cx).compact_navigation_open {
+                    settings.update(cx, |s, _| s.finish_navigation(true));
+                }
+            }
+        }
+
+        let show_sidebar = match mode {
+            SidebarMode::Outline => self.config.read(cx).config().sidebar_open,
+            SidebarMode::Settings => self.active_settings().is_some_and(|s| s.read(cx).is_sidebar_open(narrow)),
+        };
+
+        // Crossing the narrow/desktop breakpoint or switching between the shared
+        // outline sidebar and the Settings sidebar snaps cleanly without a spurious slide.
+        if self.sidebar_last_mode != mode || self.sidebar_last_narrow.is_some_and(|was| was != narrow) {
             self.sidebar_motion.snap(if show_sidebar { 1.0 } else { 0.0 });
         } else if show_sidebar != self.sidebar_last_open {
             let spec = if show_sidebar {
@@ -659,26 +860,43 @@ impl Render for PageHost {
         }
         self.sidebar_last_open = show_sidebar;
         self.sidebar_last_narrow = Some(narrow);
-        self.sidebar_was_node_active = is_node;
+        self.sidebar_last_mode = mode;
 
         let motion_p = self.sidebar_motion.sample(window, cx);
         let animating = self.sidebar_motion.is_running();
-        let mount_sidebar = is_node && (show_sidebar || motion_p > 0.001);
+        let mount_sidebar = show_sidebar || motion_p > 0.001;
         let drawer_width = narrow_drawer_width.filter(|_| mount_sidebar);
-        if !show_sidebar || !narrow {
+        if mode != SidebarMode::Outline || !show_sidebar || !narrow {
             self.sidebar.release_drawer(window, cx);
-        } else if self.sidebar.is_resizing() {
+        }
+        if (!show_sidebar || narrow) && self.sidebar.is_resizing() {
             // Crossing the breakpoint mid-drag must not commit the narrow width.
             self.sidebar.cancel_resize();
-            self.node_page.update(cx, |np, _| np.sidebar_inset_override = None);
+            self.clear_sidebar_inset_overrides(cx);
         }
 
         let desktop_full_w = self.sidebar.current_width(self.config.read(cx).config(), scoped.ui_scale, win_w);
         let desktop_vis_w = if !narrow && mount_sidebar { (desktop_full_w * motion_p).round() } else { 0.0 };
-        if is_node {
-            let (motion_pane_w, visual_w) = if !narrow && (animating || (!show_sidebar && desktop_vis_w > 0.0)) {
+        let visual_tween_w = (!narrow && (animating || (!show_sidebar && desktop_vis_w > 0.0))).then_some(desktop_vis_w);
+        let desktop_sidebar_visible = show_sidebar && !narrow;
+        let badge_dot = self.show_sidebar_update_dot(desktop_sidebar_visible, cx);
+        let page_chrome = PageSidebarChrome {
+            has_sidebar: true,
+            sidebar_open: show_sidebar,
+            desktop_sidebar_visible,
+            sidebar_badge_dot: badge_dot,
+            desktop_sidebar_width: desktop_full_w,
+            sidebar_visual_width: visual_tween_w,
+        };
+
+        if !is_node {
+            self.node_page.read(cx).calendar_button_bounds.set(None);
+        }
+
+        if mode == SidebarMode::Outline {
+            let (motion_pane_w, visual_w) = if let Some(vis_w) = visual_tween_w {
                 let target_sidebar_w = if show_sidebar { desktop_full_w } else { 0.0 };
-                (Some((win_w - target_sidebar_w).max(160.0)), Some(desktop_vis_w))
+                (Some((win_w - target_sidebar_w).max(160.0)), Some(vis_w))
             } else {
                 (None, None)
             };
@@ -686,10 +904,25 @@ impl Render for PageHost {
                 np.sidebar_motion_width = motion_pane_w;
                 np.sidebar_visual_width = visual_w;
             });
+            if let Some(trash) = self.active_trash() {
+                trash.update(cx, |t, _| t.sidebar_chrome = page_chrome);
+            }
+            if let Some(wn) = self.active_whats_new() {
+                let wn_np = wn.read(cx).node_page.clone();
+                wn.update(cx, |w, _| w.sidebar_chrome = page_chrome);
+                wn_np.update(cx, |np, _| {
+                    np.sidebar_motion_width = motion_pane_w;
+                    np.sidebar_visual_width = visual_w;
+                });
+            }
+        } else if let Some(settings) = self.active_settings() {
+            settings.update(cx, |s, _| s.sidebar_chrome = page_chrome);
         }
 
-        let zoom = self.current_zoom(cx);
-        let active_query = self.node_page.read(cx).model.query.clone();
+        let fallback_zoom = self.current_zoom(cx);
+        let active_zoom = is_node.then_some(fallback_zoom);
+        let active_query = if is_node { self.node_page.read(cx).model.query.clone() } else { String::new() };
+        let active_outline_dock = (route == PageRoute::Trash).then_some(DockIntent::OpenTrash);
         let can_back = self.can_back();
         let can_forward = self.can_forward();
         let mut sidebar = mount_sidebar.then(|| {
@@ -708,9 +941,7 @@ impl Render for PageHost {
                 cx,
                 cx.listener(|this, intent: &ChromeNavIntent, window, cx| match intent {
                     ChromeNavIntent::ToggleSidebar => {
-                        if !this.dismiss_sidebar_drawer(window, cx) {
-                            this.config.update(cx, |store, cx| store.toggle_sidebar(cx));
-                        }
+                        this.toggle_active_sidebar(window, cx);
                     }
                     ChromeNavIntent::GoBack => {
                         this.go_back(Some(window), cx);
@@ -721,21 +952,98 @@ impl Render for PageHost {
                 }),
             );
             let drawer_motion = drawer_width.map(|_| (motion_p, !show_sidebar));
-            let el = self.sidebar.render(
-                top_bar,
-                &self.session,
-                &self.config,
-                self.updater.as_ref(),
-                zoom,
-                &active_query,
-                drawer_motion,
-                window,
-                cx,
-            );
-            if drawer_width.is_some() {
-                el
-            } else {
-                wrap_sidebar_rail_motion(el, desktop_full_w, desktop_vis_w)
+            match mode {
+                SidebarMode::Outline => {
+                    let el = self.sidebar.render(
+                        top_bar,
+                        &self.session,
+                        &self.config,
+                        self.updater.as_ref(),
+                        active_zoom,
+                        fallback_zoom,
+                        &active_query,
+                        active_outline_dock,
+                        drawer_motion,
+                        self.modal_overlay_open.get(),
+                        window,
+                        cx,
+                    );
+                    if drawer_width.is_some() {
+                        el
+                    } else {
+                        wrap_sidebar_rail_motion(el, desktop_full_w, desktop_vis_w)
+                    }
+                }
+                SidebarMode::Settings => {
+                    let Some(settings) = self.active_settings() else {
+                        return div().into_any_element();
+                    };
+                    let dock = build_dock_chrome(
+                        width_px,
+                        win_h,
+                        scoped.ui_scale,
+                        Some(DockIntent::OpenSettings),
+                        self.config.read(cx).config(),
+                        self.updater.as_ref(),
+                        cx,
+                    );
+                    let host_weak = cx.weak_entity();
+                    let panel = settings
+                        .update(cx, |s, cx| {
+                            s.render_sidebar(width_px, dock, window, cx, move |dock_intent, window, app| {
+                                let _ = host_weak.update(app, |host, cx| host.handle_dock_intent(dock_intent, window, cx));
+                            })
+                        })
+                        .into_any_element();
+                    let column = div()
+                        .flex_none()
+                        .w(px(width_px.max(0.)))
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .bg(scoped.colors.sidebar_bg)
+                        .child(top_bar)
+                        .child(div().flex_1().min_h_0().w_full().child(panel))
+                        .into_any_element();
+                    if drawer_width.is_some() {
+                        if !show_sidebar {
+                            SidebarDrawer::new(scoped).with_progress(motion_p, width_px).wrap_closing(column).into_any_element()
+                        } else {
+                            let drawer_focus = settings.read(cx).drawer_focus.clone();
+                            SidebarDrawer::new(scoped)
+                                .with_progress(motion_p, width_px)
+                                .wrap(
+                                    column,
+                                    &drawer_focus,
+                                    cx.listener(|host, intent: &DrawerIntent, window, cx| match intent {
+                                        DrawerIntent::Dismiss => {
+                                            host.dismiss_active_drawer(window, cx);
+                                        }
+                                    }),
+                                )
+                                .on_key_down(cx.listener(|host, ev: &gpui::KeyDownEvent, window, cx| {
+                                    let ks = &ev.keystroke;
+                                    let m = &ks.modifiers;
+                                    if !(m.platform || m.control || m.alt || m.shift)
+                                        && ks.key == "escape"
+                                        && host.dismiss_active_drawer(window, cx)
+                                    {
+                                        cx.stop_propagation();
+                                    }
+                                }))
+                                .on_action(cx.listener(|host, action: &flowie_ui::command_schema::DispatchTarget, window, cx| {
+                                    let cmd = action.target.simple_command_id();
+                                    if !matches!(cmd, Some("nav.toggle_sidebar" | "search.escape" | "search.find")) {
+                                        host.dismiss_active_drawer(window, cx);
+                                    }
+                                    cx.propagate();
+                                }))
+                                .into_any_element()
+                        }
+                    } else {
+                        wrap_sidebar_rail_motion(column, desktop_full_w, desktop_vis_w)
+                    }
+                }
             }
         });
         let drawer = drawer_width.and_then(|_| sidebar.take());
@@ -771,11 +1079,7 @@ impl Render for PageHost {
                 if ev.pressed_button == Some(MouseButton::Left) {
                     let win_w = f32::from(window.viewport_size().width);
                     if let Some(w) = this.sidebar.update_resize(f32::from(ev.position.x), k, win_w) {
-                        this.node_page.update(cx, |np, cx| {
-                            np.sidebar_inset_override = Some(w);
-                            np.heights.invalidate();
-                            cx.notify();
-                        });
+                        this.set_sidebar_inset_overrides(Some(w), true, cx);
                         cx.notify();
                     }
                 } else {
@@ -1300,5 +1604,452 @@ mod tests {
         vcx.run_until_parked();
         assert!(!dot_for(1280.0, vcx));
         assert!(!dot_for(390.0, vcx));
+    }
+
+    #[gpui::test]
+    fn settings_sidebar_auto_expands_reuses_rail_and_preserves_home_sidebar_state(cx: &mut gpui::TestAppContext) {
+        use crate::command_schema::SettingsTabId;
+        use crate::config::AppConfig;
+        use flowie_doc::Workspace;
+        use flowie_ui::platform;
+        use gpui::{point, px, size};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+
+        let mut tree = Tree::new();
+        let proj = tree.create_at(ROOT, 0, "Project");
+        let sub = tree.create_at(proj, 0, "Sub");
+        tree.create_at(sub, 0, "Leaf");
+
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.fonts.ui_size = 13;
+        cfg.sidebar_open = false;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, config.clone(), rx, cx));
+
+        let (host, vcx) = cx.add_window_view(|_, cx| PageHost::new(session, config.clone(), files, sub, HashMap::new(), false, None, cx));
+        vcx.simulate_resize(size(px(1200.), px(760.)));
+        vcx.run_until_parked();
+
+        // Home starts with outline sidebar closed (`sidebar_open = false`) and `proj` locally expanded.
+        host.read_with(vcx, |h, cx| {
+            assert!(!h.config.read(cx).config().sidebar_open);
+            assert!(h.sidebar.is_expanded(proj));
+        });
+
+        // Opening Settings auto-expands the Settings navigation sidebar without mutating `config.sidebar_open`.
+        host.update_in(vcx, |h, window, cx| {
+            h.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let h = host.read(cx);
+            assert!(h.is_settings_sidebar_open(window, cx), "Settings sidebar must auto-expand on desktop");
+            assert!(!h.config.read(cx).config().sidebar_open, "Home sidebar preference must remain false");
+            let settings = h.active_settings().unwrap();
+            assert!(settings.read(cx).sidebar_chrome.desktop_sidebar_visible);
+            assert_eq!(settings.read(cx).sidebar_chrome.desktop_sidebar_width, 240.0);
+        });
+
+        // Click Appearance in the Paper Settings sidebar (row 2: 0=Options heading, 1=General, 2=Appearance).
+        let top_h = flowie_ui::components::page_chrome::CHROME_H_BASE;
+        let search_h = f32::from(Theme::light().control.row()) + 12.0;
+        let item_h = f32::from(flowie_ui::components::sidebar::SidebarRail::item_height(Theme::light()));
+        let list_top = top_h + search_h + 4.0;
+        vcx.simulate_click(point(px(90.), px(list_top + item_h * 2.5)), Default::default());
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert_eq!(h.active_route(cx), PageRoute::Settings(SettingsTabId::Appearance));
+        });
+
+        // Clicking Settings in the bottom dock while already in Settings keeps the current tab without duplicate navigation.
+        vcx.simulate_click(point(px(21.), px(760. - 18.)), Default::default());
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert_eq!(h.active_route(cx), PageRoute::Settings(SettingsTabId::Appearance));
+        });
+
+        // Returning to the outline keeps `sidebar_open = false` and `proj` expanded.
+        host.update_in(vcx, |h, window, cx| {
+            assert!(h.go_back(Some(window), cx));
+        });
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert_eq!(h.active_route(cx), PageRoute::Node(sub));
+            assert!(!h.config.read(cx).config().sidebar_open);
+            assert!(h.sidebar.is_expanded(proj));
+        });
+
+        // Conversely, if Home had `sidebar_open = true` and the user collapses Settings's sidebar,
+        // returning to Home preserves `sidebar_open = true`.
+        config.update(vcx, |s, cx| {
+            s.toggle_sidebar(cx);
+        });
+        vcx.run_until_parked();
+        host.update_in(vcx, |h, window, cx| {
+            h.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx);
+            let open = h.run_command(&CommandId::new("nav.toggle_sidebar"), &CommandArgs::default(), window, cx).unwrap();
+            assert!(!open);
+            h.settle_motion(cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let h = host.read(cx);
+            assert!(!h.is_settings_sidebar_open(window, cx));
+            assert!(h.config.read(cx).config().sidebar_open, "collapsing Settings sidebar must not collapse Home sidebar");
+        });
+        host.update_in(vcx, |h, window, cx| {
+            assert!(h.go_back(Some(window), cx));
+        });
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert!(h.is_node_active(cx));
+            assert!(h.config.read(cx).config().sidebar_open);
+            assert!(h.sidebar.is_expanded(proj));
+        });
+    }
+
+    #[gpui::test]
+    fn settings_sidebar_narrow_drawer_opens_navigates_and_dismisses_cleanly(cx: &mut gpui::TestAppContext) {
+        use crate::command_schema::SettingsTabId;
+        use crate::config::AppConfig;
+        use flowie_doc::Workspace;
+        use flowie_ui::platform;
+        use gpui::{point, px, size};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.fonts.ui_size = 13;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, config, rx, cx));
+
+        let (host, vcx) = cx.add_window_view(|_, cx| {
+            PageHost::new(session, cx.new(|_| ConfigStore::new(AppConfig::default())), files, ROOT, HashMap::new(), false, None, cx)
+        });
+        vcx.simulate_resize(size(px(390.), px(680.)));
+        vcx.run_until_parked();
+
+        host.update_in(vcx, |h, window, cx| {
+            h.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx);
+        });
+        vcx.run_until_parked();
+
+        // Narrow window leaves the form unobscured initially, with `[sidebar-toggle, back, forward]` in the top bar.
+        vcx.update(|window, cx| {
+            let h = host.read(cx);
+            assert!(!h.is_settings_sidebar_open(window, cx));
+            let settings = h.active_settings().unwrap();
+            assert!(!settings.read(cx).sidebar_chrome.desktop_sidebar_visible);
+        });
+
+        // Clicking top-bar `sidebar-toggle` opens the narrow Settings drawer and focuses search.
+        let left_pad = flowie_ui::components::page_chrome::traffic_reserve_for(cfg!(target_os = "macos"), false, 1.0);
+        vcx.simulate_click(point(px(left_pad + 14.), px(19.)), Default::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let h = host.read(cx);
+            assert!(h.is_settings_sidebar_open(window, cx));
+            let settings = h.active_settings().unwrap();
+            assert!(settings.read(cx).search_field.read(cx).is_focused(window));
+        });
+
+        // Arrow down + Enter selects Appearance, dismisses the narrow drawer, and returns focus to Settings.
+        vcx.simulate_keystrokes("down");
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let h = host.read(cx);
+            assert_eq!(h.active_route(cx), PageRoute::Settings(SettingsTabId::Appearance));
+            assert!(!h.is_settings_sidebar_open(window, cx));
+        });
+
+        // Re-opening via `search.find`, previewing Editor, and pressing Escape cancels back to Appearance without leaving Settings.
+        host.update_in(vcx, |h, window, cx| {
+            h.run_command(&CommandId::new("search.find"), &CommandArgs::default(), window, cx).unwrap();
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("down");
+        vcx.run_until_parked();
+        host.update_in(vcx, |h, window, cx| {
+            h.run_command(&CommandId::new("search.escape"), &CommandArgs::default(), window, cx).unwrap();
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let h = host.read(cx);
+            assert_eq!(h.active_route(cx), PageRoute::Settings(SettingsTabId::Appearance));
+            assert!(!h.is_settings_sidebar_open(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn builtin_pages_share_outline_sidebar_across_open_closed_width_scroll_and_navigation(cx: &mut gpui::TestAppContext) {
+        use crate::command_schema::SettingsTabId;
+        use crate::config::AppConfig;
+        use flowie_doc::Workspace;
+        use flowie_ui::platform;
+        use gpui::{point, px, size, Modifiers, MouseButton, ScrollStrategy};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+
+        let mut tree = Tree::new();
+        let starred_page = tree.create_at(ROOT, 0, "Starred target");
+        tree.create_at(starred_page, 0, "Starred child");
+        tree.set_star(starred_page, "Starred target".into());
+
+        let project = tree.create_at(ROOT, 1, "Project");
+        let tasks = tree.create_at(project, 0, "Tasks");
+        tree.create_at(tasks, 0, "Task leaf");
+
+        for ix in 0..28 {
+            let folder = tree.create_at(ROOT, 2 + ix, &format!("Folder {ix}"));
+            tree.create_at(folder, 0, "Child");
+        }
+
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.fonts.ui_size = 13;
+        cfg.sidebar_open = true;
+        cfg.sidebar_width = 276;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, config.clone(), rx, cx));
+
+        let (host, vcx) =
+            cx.add_window_view(|_, cx| PageHost::new(session.clone(), config.clone(), files, tasks, HashMap::new(), false, None, cx));
+        vcx.simulate_resize(size(px(1200.), px(640.)));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Scroll the outline sidebar down and record its exact offset before entering built-in pages.
+        host.read_with(vcx, |h, _| {
+            h.sidebar.scroll_handle().scroll_to_item(18, ScrollStrategy::Top);
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let saved_scroll_y = host.read_with(vcx, |h, _| h.sidebar.scroll_handle().0.borrow().base_handle.offset().y);
+        assert!(saved_scroll_y < px(-100.), "outline sidebar should have a non-zero scroll offset: {saved_scroll_y:?}");
+
+        // Enter Trash and What's New: open state, width, tree expansion, and scroll offset stay intact,
+        // and What's New never replaces the user's outline in the sidebar or overlaps content.
+        for route in [PageRoute::Trash, PageRoute::WhatsNew] {
+            host.update_in(vcx, |h, window, cx| h.navigate(route, Some(window), cx));
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.update(|window, cx| {
+                let h = host.read(cx);
+                assert_eq!(h.active_route(cx), route);
+                assert!(h.config.read(cx).config().sidebar_open);
+                assert_eq!(h.config.read(cx).config().sidebar_width, 276);
+                assert!(h.sidebar.is_expanded(project));
+                assert_eq!(h.sidebar.scroll_handle().0.borrow().base_handle.offset().y, saved_scroll_y);
+                if let Some(trash) = h.active_trash() {
+                    assert!(trash.read(cx).sidebar_chrome.desktop_sidebar_visible);
+                    assert_eq!(trash.read(cx).sidebar_chrome.desktop_sidebar_width, 276.0);
+                }
+                if let Some(wn) = h.active_whats_new() {
+                    assert!(wn.read(cx).sidebar_chrome.desktop_sidebar_visible);
+                    let wn_np = wn.read(cx).node_page.clone();
+                    assert_ne!(wn.read(cx).session.entity_id(), h.session.entity_id(), "What's New owns an isolated tree");
+                    assert_eq!(f32::from(window.viewport_size().width) - 276.0, 924.0);
+                    assert!(wn_np.read(cx).shares_host_sidebar);
+                }
+            });
+        }
+
+        // Drag resize handle on What's New from 276px to 304px -> commits width across pages.
+        vcx.simulate_mouse_down(point(px(276.), px(220.)), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_move(point(px(304.), px(220.)), MouseButton::Left, Modifiers::default());
+        vcx.simulate_mouse_up(point(px(304.), px(220.)), MouseButton::Left, Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(config.read_with(vcx, |s, _| s.config().sidebar_width), 304);
+
+        // Scroll sidebar back to top so rows 0..6 are visible:
+        // 0=Starred header, 1=Starred(starred_page), 2=Outline header, 3=Home, 4=Starred target, 5=Project, 6=Tasks.
+        host.read_with(vcx, |h, _| {
+            h.sidebar.scroll_handle().scroll_to_item(0, ScrollStrategy::Top);
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let top_h = flowie_ui::components::page_chrome::CHROME_H_BASE;
+        let list_top = top_h + f32::from(flowie_ui::components::sidebar::SidebarRail::search_box_outer_height(Theme::light())) + 4.;
+        let item_h = f32::from(flowie_ui::components::sidebar::SidebarRail::item_height(Theme::light()));
+
+        // Clicking the SAME node (`Tasks`, row 6) while on What's New exits What's New back to `Node(tasks)`.
+        vcx.simulate_click(point(px(90.), px(list_top + item_h * 6.5)), Modifiers::default());
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert_eq!(h.active_route(cx), PageRoute::Node(tasks));
+        });
+
+        // Back returns to What's New; clicking Starred item (row 1) exits What's New to `Node(starred_page)`.
+        host.update_in(vcx, |h, window, cx| assert!(h.go_back(Some(window), cx)));
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| assert_eq!(h.active_route(cx), PageRoute::WhatsNew));
+        vcx.simulate_click(point(px(90.), px(list_top + item_h * 1.5)), Modifiers::default());
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| assert_eq!(h.active_route(cx), PageRoute::Node(starred_page)));
+
+        // Navigate to Trash; clicking Home (row 3) exits Trash to `Node(ROOT)`.
+        host.update_in(vcx, |h, window, cx| h.navigate(PageRoute::Trash, Some(window), cx));
+        vcx.run_until_parked();
+        vcx.simulate_click(point(px(90.), px(list_top + item_h * 3.5)), Modifiers::default());
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| assert_eq!(h.active_route(cx), PageRoute::Node(ROOT)));
+
+        // Back to Trash -> toggle sidebar closed (`sidebar_open = false`): closed state persists across Trash, What's New, and Node,
+        // while Settings still auto-expands its categories independently.
+        host.update_in(vcx, |h, window, cx| assert!(h.go_back(Some(window), cx)));
+        vcx.run_until_parked();
+        host.update_in(vcx, |h, window, cx| {
+            h.toggle_active_sidebar(window, cx);
+            h.settle_motion(cx);
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!config.read_with(vcx, |s, _| s.config().sidebar_open));
+        host.read_with(vcx, |h, cx| {
+            assert!(!h.active_trash().unwrap().read(cx).sidebar_chrome.desktop_sidebar_visible);
+        });
+
+        host.update_in(vcx, |h, window, cx| h.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let h = host.read(cx);
+            assert!(h.is_settings_sidebar_open(window, cx), "Settings still auto-expands its section rail");
+            assert!(!h.config.read(cx).config().sidebar_open, "shared outline sidebar remains closed");
+        });
+
+        host.update_in(vcx, |h, window, cx| assert!(h.go_back(Some(window), cx)));
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert_eq!(h.active_route(cx), PageRoute::Trash);
+            assert!(!h.config.read(cx).config().sidebar_open);
+            assert_eq!(h.config.read(cx).config().sidebar_width, 304);
+            assert!(h.sidebar.is_expanded(project));
+        });
+    }
+
+    #[gpui::test]
+    fn builtin_pages_share_narrow_drawer_open_dismiss_and_exit_navigation(cx: &mut gpui::TestAppContext) {
+        use crate::config::AppConfig;
+        use flowie_doc::Workspace;
+        use flowie_ui::platform;
+        use gpui::{point, px, size};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+
+        let mut tree = Tree::new();
+        let proj = tree.create_at(ROOT, 0, "Project");
+        tree.create_at(proj, 0, "Child");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.fonts.ui_size = 13;
+        cfg.sidebar_open = false;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let idle = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, idle, rx, cx));
+
+        let (host, vcx) = cx.add_window_view(|_, cx| PageHost::new(session, config.clone(), files, proj, HashMap::new(), false, None, cx));
+        vcx.simulate_resize(size(px(420.), px(720.)));
+        vcx.run_until_parked();
+
+        host.update_in(vcx, |h, window, cx| h.navigate(PageRoute::Trash, Some(window), cx));
+        vcx.run_until_parked();
+
+        // Click top-bar `sidebar-toggle` on Trash -> opens narrow OutlineSidebar drawer.
+        let left_pad = flowie_ui::components::page_chrome::traffic_reserve_for(cfg!(target_os = "macos"), false, 1.0);
+        vcx.simulate_click(point(px(left_pad + 14.), px(19.)), Default::default());
+        vcx.run_until_parked();
+        assert!(config.read_with(vcx, |s, _| s.config().sidebar_open));
+
+        // Escape dismisses the narrow drawer without leaving Trash.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert_eq!(h.active_route(cx), PageRoute::Trash);
+            assert!(!h.config.read(cx).config().sidebar_open);
+        });
+
+        // Open narrow drawer on What's New, settle slide animation, and click Home -> dismisses drawer and exits What's New to `Node(ROOT)`.
+        host.update_in(vcx, |h, window, cx| h.navigate(PageRoute::WhatsNew, Some(window), cx));
+        vcx.run_until_parked();
+        vcx.simulate_click(point(px(left_pad + 14.), px(19.)), Default::default());
+        vcx.run_until_parked();
+        assert!(config.read_with(vcx, |s, _| s.config().sidebar_open));
+        host.update(vcx, |h, cx| h.settle_motion(cx));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let top_h = flowie_ui::components::page_chrome::CHROME_H_BASE;
+        let list_top = top_h + f32::from(flowie_ui::components::sidebar::SidebarRail::search_box_outer_height(Theme::light())) + 4.;
+        let item_h = f32::from(flowie_ui::components::sidebar::SidebarRail::item_height(Theme::light()));
+        vcx.simulate_click(point(px(90.), px(list_top + item_h * 1.5)), Default::default());
+        vcx.run_until_parked();
+        host.read_with(vcx, |h, cx| {
+            assert_eq!(h.active_route(cx), PageRoute::Node(ROOT));
+            assert!(!h.config.read(cx).config().sidebar_open);
+        });
+    }
+
+    #[gpui::test]
+    fn narrow_window_starting_with_open_drawer_draws_first_frame_and_respects_modal_focus(cx: &mut gpui::TestAppContext) {
+        use crate::config::AppConfig;
+        use flowie_doc::Workspace;
+        use flowie_ui::platform;
+        use gpui::{px, size};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+
+        let mut tree = Tree::new();
+        let proj = tree.create_at(ROOT, 0, "Project");
+        tree.create_at(proj, 0, "Child");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.fonts.ui_size = 13;
+        cfg.sidebar_open = true;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let idle = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, idle, rx, cx));
+
+        // Mount directly inside a narrow window (`460x760`) before any frame has ever drawn.
+        let modal_focus = cx.update(|cx| cx.focus_handle());
+        let win = cx.open_window(size(px(460.), px(760.)), |window, cx| {
+            let mut host = PageHost::new(session, config.clone(), files, ROOT, HashMap::new(), false, None, cx);
+            host.navigate(PageRoute::Trash, Some(window), cx);
+            host
+        });
+        let host = cx.update(|cx| win.entity(cx).unwrap());
+        let mut vcx = gpui::VisualTestContext::from_window(win.into(), cx);
+        vcx.run_until_parked();
+
+        // When a modal overlay owns focus, redrawing the narrow drawer must not steal focus away.
+        host.update_in(&mut vcx, |host, window, cx| {
+            host.sidebar.release_drawer(window, cx);
+            host.set_modal_overlay_open(true);
+            window.focus(&modal_focus, cx);
+        });
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(modal_focus.is_focused(window));
+        });
     }
 }

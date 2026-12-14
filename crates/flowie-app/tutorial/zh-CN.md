@@ -75,7 +75,7 @@
       - 导航与专注：{{key:page-back}} / {{key:page-forward}} 历史后退/前进，{{key:home-page}} 回主页，{{key:scroll-top}} / {{key:scroll-bottom}} 滚到顶部/末尾，{{key:typewriter-mode}} 打字机模式，{{key:reading-mode}} 阅读模式
       - 编辑与整理：{{key:move-up}} / {{key:move-down}} 上下移动条目，Esc 后 Shift-↑/↓ 多选，{{key:move-to}} 移动到页面，{{key:duplicate}} 复制子树，{{key:copy-plain}} 复制纯文本，{{key:redo}} 重做，{{key:delete-bullet}} 移入废纸篓（保留 30 天）
       - 大纲字号：使用 {{key:outline-text-increase}}、{{key:outline-text-decrease}}、{{key:outline-text-reset}}，不用离开正在编辑的条目。
-      - 快捷录入与设置：桌面端任意位置按 {{global-capture}} 呼出快捷录入；{{key:settings}} 打开设置（语言、主题、字体、栏宽、快捷键、同步与 MCP）
+      - 快捷录入、主题与设置：桌面端任意位置按 {{global-capture}} 呼出快捷录入；{{key:toggle-theme}} 切换浅色/深色模式；{{key:settings}} 打开设置（语言、主题、字体、栏宽、快捷键、同步与 MCP）
       - 窄屏下可通过设置顶部的分类选择器切换；搜索设置时，用 ↑ / ↓ 浏览匹配项，回车打开。
       - 搜索过滤条件："精确短语"、-排除、#标签、@人名、is:todo、is:open、is:done、is:heading、is:quote、is:code、is:template、has:note、has:image、is:new、changed:7d、date:today、before:2026-12-31、after:today
       - 模板动态变量：`{{date}}` / `{{today}}`、`{{tomorrow}}`、`{{time}}`、`{{datetime}}`、`{{weekday}}`

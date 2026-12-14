@@ -91,6 +91,14 @@ impl WheelScroll {
         self.journey.running()
     }
 
+    pub fn remaining(&self) -> Pixels {
+        px(self.journey.remaining())
+    }
+
+    pub fn take_remaining(&mut self) -> Pixels {
+        px(self.journey.take_remaining())
+    }
+
     pub fn push(&mut self, distance: Pixels) {
         self.journey.push(f32::from(distance));
     }
@@ -369,7 +377,9 @@ impl NodePage {
         self.title_settle_suppressed.set(false);
         self.restored_top = None;
         self.reveal_input_caret = false;
+        self.follow_edit = 0;
         self.follow_row = None;
+        self.title_settle = None;
         self.heights.note_scroll();
     }
 
@@ -1128,8 +1138,8 @@ impl NodePage {
 
     pub(super) fn pane_width(&self, window: &Window, cx: &App) -> f32 {
         let win = f32::from(window.viewport_size().width);
-        // Match PageHost: an overlaid directory takes no space from text or hit testing.
-        if self.ephemeral || flowie_ui::config::sidebar_drawer_width(cx.theme().ui_scale, win).is_some() {
+        // Match PageHost: an overlaid directory or modal ephemeral reader takes no space from text or hit testing.
+        if (!self.shares_host_sidebar && self.ephemeral) || flowie_ui::config::sidebar_drawer_width(cx.theme().ui_scale, win).is_some() {
             return win;
         }
         if let Some(w) = self.sidebar_motion_width {

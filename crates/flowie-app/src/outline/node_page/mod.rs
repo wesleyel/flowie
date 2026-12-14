@@ -254,6 +254,18 @@ pub struct NodePage {
     pub(crate) inline_query_pages: HashMap<NodeId, usize>,
     pub kill_buffer: String,
     pub wheel: WheelScroll,
+    pub(super) scroll_active: bool,
+    pub(super) scroll_idle_deadline: Option<flowie_ui::platform::Instant>,
+    pub(super) scroll_idle_task: Option<gpui::Task<()>>,
+    scroll_capture_top: Option<gpui::ListOffset>,
+    #[cfg(test)]
+    pub(super) scroll_idle_spawns: usize,
+    #[cfg(test)]
+    pub(super) scroll_idle_wakeups: std::cell::Cell<usize>,
+    #[cfg(test)]
+    pub(super) refine_wakeups: usize,
+    #[cfg(test)]
+    pub(super) render_count: usize,
     pub heights: Heights,
     pub follow_edit: u8,
     /// A row to bring into view over the next frames, and how many frames are left: see
@@ -266,6 +278,9 @@ pub struct NodePage {
     _focus_subscriptions: Vec<gpui::Subscription>,
     pub reading_mode: bool,
     pub ephemeral: bool,
+    /// True when hosted inside `PageHost` alongside the shared `OutlineSidebar`
+    /// (including ephemeral built-in readers like What's New, excluding modal popups).
+    pub shares_host_sidebar: bool,
     pub compact_capture: bool,
     pub reference_session: Option<Entity<DocumentSession>>,
     pub root_title: Option<gpui::SharedString>,
@@ -278,6 +293,7 @@ pub struct NodePage {
     pub sidebar_motion_width: Option<f32>,
     /// Current animated visible desktop sidebar width (used by top chrome clearance).
     pub sidebar_visual_width: Option<f32>,
+    pub(crate) calendar_button_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
     history_seen: u64,
     /// `targets()` for one state of the tree, rows and selection (`selection::TargetsKey`).
@@ -488,6 +504,18 @@ impl NodePage {
             inline_query_pages: HashMap::new(),
             kill_buffer: String::new(),
             wheel: WheelScroll::default(),
+            scroll_active: false,
+            scroll_idle_deadline: None,
+            scroll_idle_task: None,
+            scroll_capture_top: None,
+            #[cfg(test)]
+            scroll_idle_spawns: 0,
+            #[cfg(test)]
+            scroll_idle_wakeups: std::cell::Cell::new(0),
+            #[cfg(test)]
+            refine_wakeups: 0,
+            #[cfg(test)]
+            render_count: 0,
             heights: Heights::default(),
             follow_edit: 0,
             follow_row: None,
@@ -497,6 +525,7 @@ impl NodePage {
             _focus_subscriptions: Vec::new(),
             reading_mode: false,
             ephemeral: false,
+            shares_host_sidebar: false,
             compact_capture: false,
             reference_session: None,
             root_title: None,
@@ -505,6 +534,7 @@ impl NodePage {
             sidebar_inset_override: None,
             sidebar_motion_width: None,
             sidebar_visual_width: None,
+            calendar_button_bounds: Default::default(),
             history_seen: 0,
             targets_cache: Default::default(),
             block_range_cache: Default::default(),
@@ -537,7 +567,7 @@ impl NodePage {
     /// only on non-web hosts when an unskipped update is active and the desktop sidebar is hidden
     /// (collapsed or in narrow-window drawer mode).
     pub fn show_sidebar_update_dot(&self, desktop_sidebar_visible: bool, cx: &App) -> bool {
-        !self.ephemeral
+        (!self.ephemeral || self.shares_host_sidebar)
             && !desktop_sidebar_visible
             && flowie_ui::platform::host(cx).capabilities().supports_desktop_update_badge()
             && self.updater.as_ref().is_some_and(|u| u.read(cx).indicator_release(cx).is_some())
@@ -1585,6 +1615,10 @@ impl Page for NodePage {
 
 impl Render for NodePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.render_count += 1;
+        }
         if self.focus_subs_window != Some(window.window_handle()) {
             self.focus_subs_window = Some(window.window_handle());
             self._focus_subscriptions = vec![
@@ -1622,10 +1656,21 @@ impl Render for NodePage {
         if self.wheel.running() {
             let mut wheel = std::mem::take(&mut self.wheel);
             let mut moved = false;
-            wheel.step_with(|step| {
-                moved = true;
-                self.scroll_by_pixels(step, window, cx)
-            });
+            let before = self.list.logical_scroll_top();
+            if prefers_reduced_motion(cx) {
+                let rem = wheel.take_remaining();
+                wheel.stop();
+                self.scroll_by_pixels(rem, window, cx);
+                moved = self.list.logical_scroll_top() != before;
+            } else {
+                wheel.step_with(|step| {
+                    let can_continue = self.scroll_by_pixels(step, window, cx);
+                    if self.list.logical_scroll_top() != before {
+                        moved = true;
+                    }
+                    can_continue
+                });
+            }
             self.wheel = wheel;
             if moved {
                 drag_scrolled = true;
@@ -1693,8 +1738,20 @@ impl Render for NodePage {
             div()
                 .id("outline-scroll")
                 .size_full()
-                .on_scroll(cx.listener(|this, _, _, cx| {
-                    if this.popover.close() | this.dismiss_selection_toolbar_on_scroll() {
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                    let captured_before = this.scroll_capture_top.take();
+                    if ev.delta.pixel_delta(px(20.)).y == Pixels::ZERO {
+                        return;
+                    }
+                    if captured_before.is_some_and(|before| this.list.logical_scroll_top() == before) {
+                        return;
+                    }
+                    let mut changed = this.popover.close() | this.dismiss_selection_toolbar_on_scroll();
+                    if this.capsule_panel.is_some() {
+                        this.commit_capsule_panel_on_scroll(window, cx);
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }))
@@ -1726,19 +1783,69 @@ impl Render for NodePage {
                         return;
                     }
                     let dy = e.delta.pixel_delta(px(20.)).y;
+                    if e.delta.precise() && e.touch_phase == gpui::TouchPhase::Started {
+                        let stopped = wheel_target.update(cx, |this, cx| {
+                            if this.wheel.running() {
+                                this.wheel.stop();
+                                cx.notify();
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if dy == Pixels::ZERO {
+                            if stopped {
+                                cx.stop_propagation();
+                            }
+                            return;
+                        }
+                    }
                     let taken = dy != Pixels::ZERO
                         && wheel_target.update(cx, |this, cx| {
-                            this.on_user_scroll();
-                            if !e.delta.precise() && this.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx) {
-                                this.wheel.push(-dy);
-                            } else {
-                                this.wheel.stop();
-                                if !this.scroll_by_pixels(-dy, window, cx) && this.heights.current_map(this.model.zoom).is_none() {
-                                    return false;
+                            let delta = -dy;
+                            let smooth_wheel =
+                                !e.delta.precise() && this.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx);
+                            if smooth_wheel {
+                                if !this.can_scroll_delta(delta, window, cx) {
+                                    let was_running = this.wheel.running();
+                                    this.wheel.stop();
+                                    if was_running {
+                                        cx.notify();
+                                    }
+                                    let handled = this.heights.current_map(this.model.zoom).is_some();
+                                    if !handled {
+                                        this.scroll_capture_top = Some(this.list.logical_scroll_top());
+                                    }
+                                    return handled;
                                 }
+                                this.on_user_scroll();
+                                this.mark_scroll_active(cx);
+                                this.wheel.push(delta);
+                            } else {
+                                let was_running = this.wheel.running();
+                                this.wheel.stop();
+                                let before = this.list.logical_scroll_top();
+                                let _ = this.scroll_by_pixels(delta, window, cx);
+                                let moved = this.list.logical_scroll_top() != before;
+                                if !moved {
+                                    if was_running {
+                                        cx.notify();
+                                    }
+                                    let handled = this.heights.current_map(this.model.zoom).is_some();
+                                    if !handled {
+                                        this.scroll_capture_top = Some(before);
+                                    }
+                                    return handled;
+                                }
+                                this.on_user_scroll();
+                                this.mark_scroll_active(cx);
                             }
+                            this.scroll_capture_top = None;
                             this.popover.close();
                             this.dismiss_selection_toolbar_on_scroll();
+                            if this.capsule_panel.is_some() {
+                                this.commit_capsule_panel_on_scroll(window, cx);
+                            }
                             if cx.has_active_drag() {
                                 if let Some((last_pos, dragged)) = this.drag_state.as_mut().map(|s| {
                                     s.last_key = None;
@@ -1795,6 +1902,7 @@ impl Render for NodePage {
                     this.clear_active_drag_state(cx);
                 }),
             )
+            .when(self.math_bar.is_some(), |root| root.capture_key_down(cx.listener(Self::capture_math_bar_key)))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if this.reading_mode {

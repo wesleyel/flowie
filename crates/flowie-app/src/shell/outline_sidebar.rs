@@ -13,16 +13,15 @@ use std::rc::Rc;
 use flowie_core::{NodeId, NodeIdMap, Tree, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, Context, ElementId, SharedString, UniformListScrollHandle, Window};
 
-use crate::command_schema::{BindingTarget, SettingsTabId};
 use crate::config::AppConfig;
-use crate::page::{PageEvent, PageRoute, PaletteRequest};
+use crate::page::{PageEvent, PaletteRequest};
 use crate::services::session::DocumentSession;
 use crate::services::updater::{UpdateService, UpdateState};
 use crate::shell::page_host::PageHost;
 use flowie_ui::components::landscape::landscape_visible;
 use flowie_ui::components::sidebar::{
     Branch, DockIntent, DockUpdate, DockUpdateKind, GroupIntent, PageIntent, RailGroup, RailIntent, RailMarker, RailPage, RailRow,
-    ResizeIntent, SidebarChrome, SidebarDrawer, SidebarRail, SidebarResize,
+    ResizeIntent, SidebarChrome, SidebarDockChrome, SidebarDrawer, SidebarRail, SidebarResize,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
@@ -77,7 +76,8 @@ struct PageIndex {
 }
 
 struct PageTrail {
-    zoom: NodeId,
+    active_zoom: Option<NodeId>,
+    fallback_zoom: NodeId,
     active_query: String,
     current: Option<usize>,
     cursor: usize,
@@ -126,13 +126,37 @@ impl PageIndex {
     /// A zoom change follows only the selected branch. A hidden leaf gives
     /// its nearest visible parent emphasis, not a false current-page wash.
     /// When running a whole-library search matching a saved search, highlight
-    /// that saved search directly.
+    /// that saved search directly. When an auxiliary page (`Trash`, `What's New`)
+    /// shares the sidebar (`active_zoom` is `None`), no outline row gets a false
+    /// current-page wash while the drawer cursor still starts near `fallback_zoom`.
+    #[cfg(test)]
     fn trail(&self, tree: &Tree, zoom: NodeId, active_query: &str) -> Rc<PageTrail> {
+        self.trail_for(tree, Some(zoom), zoom, active_query)
+    }
+
+    fn trail_for(&self, tree: &Tree, active_zoom: Option<NodeId>, fallback_zoom: NodeId, active_query: &str) -> Rc<PageTrail> {
         let trimmed = active_query.trim();
+        let Some(zoom) = active_zoom else {
+            let nearest = self
+                .targets
+                .get(&fallback_zoom)
+                .copied()
+                .or_else(|| tree.ancestors(fallback_zoom).iter().rev().find_map(|id| self.targets.get(id).copied()));
+            let cursor = nearest.unwrap_or(self.fallback);
+            return Rc::new(PageTrail {
+                active_zoom: None,
+                fallback_zoom,
+                active_query: String::new(),
+                current: None,
+                cursor,
+                ancestors: Vec::new(),
+            });
+        };
         if zoom == ROOT && !trimmed.is_empty() {
             if let Some((_, ix)) = self.saved_searches.iter().find(|(q, _)| q == trimmed) {
                 return Rc::new(PageTrail {
-                    zoom,
+                    active_zoom: Some(zoom),
+                    fallback_zoom,
                     active_query: trimmed.to_owned(),
                     current: Some(*ix),
                     cursor: *ix,
@@ -157,7 +181,7 @@ impl PageIndex {
             }
         }
         ancestors.reverse();
-        Rc::new(PageTrail { zoom, active_query: trimmed.to_owned(), current, cursor, ancestors })
+        Rc::new(PageTrail { active_zoom: Some(zoom), fallback_zoom, active_query: trimmed.to_owned(), current, cursor, ancestors })
     }
 }
 
@@ -334,6 +358,7 @@ impl OutlineSidebar {
         self.cache = None;
     }
 
+    #[cfg(test)]
     fn ensure_items(
         &mut self,
         tree: &Tree,
@@ -342,12 +367,26 @@ impl OutlineSidebar {
         active_query: &str,
         sections: Sections,
     ) -> Rc<Vec<SidebarItem>> {
-        self.sync_revealed_zoom(tree, zoom);
+        self.ensure_items_for(tree, saved_searches, Some(zoom), zoom, active_query, sections)
+    }
+
+    fn ensure_items_for(
+        &mut self,
+        tree: &Tree,
+        saved_searches: &[String],
+        active_zoom: Option<NodeId>,
+        fallback_zoom: NodeId,
+        active_query: &str,
+        sections: Sections,
+    ) -> Rc<Vec<SidebarItem>> {
+        if let Some(zoom) = active_zoom {
+            self.sync_revealed_zoom(tree, zoom);
+        }
         let tree_id = tree.instance_id();
         let structure_rev = tree.structure_rev();
         let content_rev = tree.content_rev();
         let expanded_gen = self.expanded_gen;
-        let trimmed_query = active_query.trim();
+        let trimmed_query = if active_zoom.is_some() { active_query.trim() } else { "" };
 
         if let Some(cache) = &mut self.cache {
             if cache.tree_id == tree_id
@@ -367,8 +406,11 @@ impl OutlineSidebar {
                     });
                 if reusable {
                     cache.content_rev = content_rev;
-                    if cache.trail.zoom != zoom || cache.trail.active_query != trimmed_query {
-                        cache.trail = cache.pages.trail(tree, zoom, trimmed_query);
+                    if cache.trail.active_zoom != active_zoom
+                        || (active_zoom.is_none() && cache.trail.fallback_zoom != fallback_zoom)
+                        || cache.trail.active_query != trimmed_query
+                    {
+                        cache.trail = cache.pages.trail_for(tree, active_zoom, fallback_zoom, trimmed_query);
                     }
                     return Rc::clone(&cache.items);
                 }
@@ -394,7 +436,7 @@ impl OutlineSidebar {
         }
 
         let pages = PageIndex::new(tree, &items);
-        let trail = pages.trail(tree, zoom, trimmed_query);
+        let trail = pages.trail_for(tree, active_zoom, fallback_zoom, trimmed_query);
         let rc = Rc::new(items);
         self.cache = Some(SidebarCache {
             tree_id,
@@ -442,9 +484,12 @@ impl OutlineSidebar {
         session: &gpui::Entity<DocumentSession>,
         config: &gpui::Entity<crate::services::config_store::ConfigStore>,
         updater: Option<&gpui::Entity<UpdateService>>,
-        zoom: NodeId,
+        active_zoom: Option<NodeId>,
+        fallback_zoom: NodeId,
         active_query: &str,
+        active_dock: Option<DockIntent>,
         drawer_motion: Option<(f32, bool)>,
+        modal_open: bool,
         window: &mut Window,
         cx: &mut Context<PageHost>,
     ) -> AnyElement {
@@ -458,36 +503,29 @@ impl OutlineSidebar {
         let cfg = config.read(cx).config();
         let width_px = overlay.unwrap_or_else(|| self.current_width(cfg, k, win_w));
         let sections = Sections::from_config(cfg);
+        let dock = build_dock_chrome(width_px, win_h, k, active_dock, cfg, updater, cx);
         let search_shortcut = crate::actions::keymap::shortcut_text("jump", cfg);
-        let settings_shortcut = crate::actions::keymap::shortcut_text("settings", cfg);
-        let trash_shortcut = crate::actions::keymap::shortcut_text("trash", cfg);
-        let today_shortcut = crate::actions::keymap::shortcut_text("today", cfg);
-        let commands_shortcut = crate::actions::keymap::shortcut_text("command-palette", cfg);
-        let update = platform::host(cx)
-            .capabilities()
-            .supports_updates()
-            .then(|| updater.and_then(|u| project_dock_update(&u.read(cx).state, &cfg.skipped_update_version)))
-            .flatten();
         let items = {
             let sess = session.read(cx);
-            self.ensure_items(&sess.ws.tree, &sess.saved_searches, zoom, active_query, sections)
+            self.ensure_items_for(&sess.ws.tree, &sess.saved_searches, active_zoom, fallback_zoom, active_query, sections)
         };
         let trail = Rc::clone(&self.cache.as_ref().expect("ensure_items populates the sidebar cache").trail);
-        let cursor = overlay.filter(|_| !closing_drawer).and_then(|_| self.prepare_drawer(&items, trail.cursor, config, window, cx));
+        let cursor =
+            overlay.filter(|_| !closing_drawer).and_then(|_| self.prepare_drawer(&items, trail.cursor, config, modal_open, window, cx));
 
         let chrome = SidebarChrome {
             search_label: t!("sidebar.search_and_jump"),
             search_shortcut,
-            show_landscape: landscape_visible(width_px, (win_h - flowie_ui::components::page_chrome::chrome_height(k)).max(0.), k),
-            settings_label: t!("sidebar.dock_settings"),
-            settings_shortcut,
-            trash_label: t!("sidebar.dock_trash"),
-            trash_shortcut,
-            today_label: t!("sidebar.dock_today"),
-            today_shortcut,
-            commands_label: t!("sidebar.dock_commands"),
-            commands_shortcut,
-            update,
+            show_landscape: dock.show_landscape,
+            settings_label: dock.settings_label,
+            settings_shortcut: dock.settings_shortcut,
+            trash_label: dock.trash_label,
+            trash_shortcut: dock.trash_shortcut,
+            today_label: dock.today_label,
+            today_shortcut: dock.today_shortcut,
+            commands_label: dock.commands_label,
+            commands_shortcut: dock.commands_shortcut,
+            update: dock.update,
         };
 
         let item_count = items.len();
@@ -498,10 +536,11 @@ impl OutlineSidebar {
         let host = cx.weak_entity();
 
         let panel = SidebarRail::for_theme(width_px, theme)
-            .panel_with_chrome(
+            .panel_with_active_dock(
                 &self.scroll,
                 item_count,
                 chrome,
+                active_dock,
                 theme,
                 move |range, cx| {
                     let sess = session_handle.read(cx);
@@ -545,14 +584,7 @@ impl OutlineSidebar {
                     }
                     RailIntent::Dock(dock_intent) => {
                         let _ = host.update(cx, |host, cx| {
-                            host.dismiss_sidebar_drawer(window, cx);
-                            match dock_intent {
-                                DockIntent::OpenSettings => host.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx),
-                                DockIntent::OpenTrash => host.navigate(PageRoute::Trash, Some(window), cx),
-                                DockIntent::OpenToday => cx.emit(PageEvent::Dispatch(BindingTarget::simple("nav.today"))),
-                                DockIntent::OpenCommands => cx.emit(PageEvent::OpenPalette(PaletteRequest::Commands)),
-                                DockIntent::OpenUpdate => cx.emit(PageEvent::Dispatch(BindingTarget::simple("app.check_updates"))),
-                            }
+                            host.handle_dock_intent(dock_intent, window, cx);
                         });
                     }
                 },
@@ -598,6 +630,43 @@ impl OutlineSidebar {
                 });
             })
             .into_any_element()
+    }
+}
+
+pub(crate) fn build_dock_chrome(
+    width_px: f32,
+    win_h: f32,
+    ui_scale: f32,
+    active: Option<DockIntent>,
+    cfg: &AppConfig,
+    updater: Option<&gpui::Entity<UpdateService>>,
+    cx: &gpui::App,
+) -> SidebarDockChrome {
+    let settings_shortcut = crate::actions::keymap::shortcut_text("settings", cfg);
+    let trash_shortcut = crate::actions::keymap::shortcut_text("trash", cfg);
+    let today_shortcut = crate::actions::keymap::shortcut_text("today", cfg);
+    let commands_shortcut = crate::actions::keymap::shortcut_text("command-palette", cfg);
+    let update = platform::host(cx)
+        .capabilities()
+        .supports_updates()
+        .then(|| updater.and_then(|u| project_dock_update(&u.read(cx).state, &cfg.skipped_update_version)))
+        .flatten();
+    SidebarDockChrome {
+        show_landscape: landscape_visible(
+            width_px,
+            (win_h - flowie_ui::components::page_chrome::chrome_height(ui_scale)).max(0.),
+            ui_scale,
+        ),
+        active,
+        settings_label: t!("sidebar.dock_settings"),
+        settings_shortcut,
+        trash_label: t!("sidebar.dock_trash"),
+        trash_shortcut,
+        today_label: t!("sidebar.dock_today"),
+        today_shortcut,
+        commands_label: t!("sidebar.dock_commands"),
+        commands_shortcut,
+        update,
     }
 }
 
@@ -697,6 +766,7 @@ fn saved_search_key(query: &str) -> ElementId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::PageRoute;
 
     #[test]
     fn sidebar_target_identity_keeps_the_role_and_high_bits() {

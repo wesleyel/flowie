@@ -360,6 +360,19 @@ impl<P: Page> PageSlot for Entity<P> {
 
 // ------------------------------------------------------------------ shared UI helpers for pages
 
+/// Host-computed desktop/drawer sidebar geometry passed to auxiliary page headers so they
+/// align with the active reading pane and never duplicate macOS traffic-light padding or
+/// `[sidebar toggle, back, forward]` controls while the desktop sidebar is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageSidebarChrome {
+    pub has_sidebar: bool,
+    pub sidebar_open: bool,
+    pub desktop_sidebar_visible: bool,
+    pub sidebar_badge_dot: bool,
+    pub desktop_sidebar_width: f32,
+    pub sidebar_visual_width: Option<f32>,
+}
+
 pub fn build_chrome_nav_props(
     cfg: &crate::config::AppConfig,
     show_sidebar_toggle: bool,
@@ -424,6 +437,69 @@ pub fn render_auxiliary_header<P: Page>(
         },
         cx,
         cx.listener(|_, intent: &AuxiliaryHeaderIntent, _, cx| match intent {
+            AuxiliaryHeaderIntent::ToggleSidebar => cx.emit(PageEvent::Dispatch(BindingTarget::simple("nav.toggle_sidebar"))),
+            AuxiliaryHeaderIntent::GoBack => cx.emit(PageEvent::GoBack),
+            AuxiliaryHeaderIntent::GoForward => cx.emit(PageEvent::GoForward),
+            AuxiliaryHeaderIntent::GoHome => cx.emit(PageEvent::Navigate(PageRoute::Node(flowie_core::ROOT))),
+        }),
+    )
+}
+
+pub fn render_auxiliary_header_with_sidebar<P: Page>(
+    title: impl Into<SharedString>,
+    chrome: PageSidebarChrome,
+    can_back: bool,
+    can_forward: bool,
+    config: &Entity<crate::services::config_store::ConfigStore>,
+    window: &Window,
+    cx: &Context<P>,
+) -> AnyElement {
+    if !chrome.has_sidebar {
+        return render_auxiliary_header(title, can_back, can_forward, config, window, cx);
+    }
+    let theme = cx.theme();
+    let win_w = f32::from(window.viewport_size().width);
+    let vis_w = chrome.sidebar_visual_width.unwrap_or(if chrome.desktop_sidebar_visible { chrome.desktop_sidebar_width } else { 0.0 });
+    let column = (win_w - vis_w).max(160.0);
+    let traffic_pad = flowie_ui::components::page_chrome::traffic_reserve(window, theme.ui_scale);
+    let (base_left_pad, right_pad) =
+        flowie_ui::components::page_chrome::content_bar_padding(column, chrome.desktop_sidebar_visible, window, &theme);
+    let gutter = theme.content_gutter_for(column);
+    let left_pad = if chrome.sidebar_visual_width.is_some() { (traffic_pad - vis_w).max(gutter) } else { base_left_pad };
+    let show_leading_nav = !chrome.desktop_sidebar_visible;
+    let leading_nav_opacity =
+        if chrome.sidebar_visual_width.is_some() { (1.0 - vis_w / traffic_pad.max(1.0)).clamp(0.0, 1.0) } else { 1.0 };
+
+    let cfg = config.read(cx).config();
+    let tip = |key: &'static str, label: &'static str| -> SharedString {
+        crate::actions::keymap::shortcut_text(key, cfg).map_or_else(|| label.to_string(), |keys| format!("{label}    {keys}")).into()
+    };
+    let back_label = t!("shortcut.page-back");
+    let forward_label = t!("shortcut.page-forward");
+    let nav = (show_leading_nav && leading_nav_opacity > 0.001).then(|| {
+        let mut nav_props = build_chrome_nav_props(cfg, true, chrome.sidebar_open, can_back, can_forward, theme.ui_scale);
+        nav_props.sidebar_badge_dot = chrome.sidebar_badge_dot;
+        (nav_props, leading_nav_opacity)
+    });
+
+    flowie_ui::components::page_chrome::render_auxiliary_header_with_nav(
+        AuxiliaryHeaderProps {
+            title: title.into(),
+            home_label: t!("common.home").into(),
+            can_back,
+            can_forward,
+            back_label: back_label.into(),
+            back_tip: tip("page-back", back_label),
+            forward_label: forward_label.into(),
+            forward_tip: tip("page-forward", forward_label),
+            left_pad,
+            right_pad,
+            max_width: None,
+        },
+        nav,
+        cx,
+        cx.listener(|_, intent: &AuxiliaryHeaderIntent, _, cx| match intent {
+            AuxiliaryHeaderIntent::ToggleSidebar => cx.emit(PageEvent::Dispatch(BindingTarget::simple("nav.toggle_sidebar"))),
             AuxiliaryHeaderIntent::GoBack => cx.emit(PageEvent::GoBack),
             AuxiliaryHeaderIntent::GoForward => cx.emit(PageEvent::GoForward),
             AuxiliaryHeaderIntent::GoHome => cx.emit(PageEvent::Navigate(PageRoute::Node(flowie_core::ROOT))),

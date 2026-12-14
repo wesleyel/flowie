@@ -653,7 +653,7 @@ impl NodePage {
         cx.has_active_drag() && self.drag_edge_scroll_velocity().is_some()
     }
 
-    pub(super) fn step_drag_auto_scroll(&mut self, window: &Window, cx: &gpui::App) -> bool {
+    pub(super) fn step_drag_auto_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(vel) = self.drag_edge_scroll_velocity() else {
             if let Some(state) = self.drag_state.as_mut() {
                 state.last_scroll_tick = None;

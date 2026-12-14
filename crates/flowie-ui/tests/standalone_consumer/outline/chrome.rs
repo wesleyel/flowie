@@ -196,6 +196,7 @@ impl Render for StandaloneOutlineHeaderConsumer {
             sync_button: None,
             show_calendar: true,
             calendar_tip: "Calendar    Cmd+Shift+D".into(),
+            calendar_bounds: None,
             show_save_slot: field_opacity.is_some(),
             show_save_button: query_non_empty,
             saved: self.saved,

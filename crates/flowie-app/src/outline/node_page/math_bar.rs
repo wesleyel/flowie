@@ -128,7 +128,7 @@ impl NodePage {
             return false;
         }
         let Some(e) = self.edit.as_ref() else { return false };
-        if e.marked.is_some() || !e.sel.is_empty() || range_utf16.is_some_and(|_| raw_range != &e.sel) {
+        if self.is_composing() || !e.sel.is_empty() || range_utf16.is_some_and(|_| raw_range != &e.sel) {
             return false;
         }
         let raw = self.edit_text(cx);
@@ -145,18 +145,10 @@ impl NodePage {
 
     /// Forward input arriving on `NodePage` immediately after `$` opened the bar before the next frame.
     pub(super) fn forward_text_to_math_bar(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bar) = self.math_bar.as_mut() else { return };
-        if text == "$" && bar.field.read(cx).text().is_empty() && !bar.display {
-            bar.display = true;
-            bar.field.update(cx, |f, cx| {
-                f.allow_newlines = true;
-                f.wrap = true;
-                cx.notify();
-            });
-            self.refresh_math_bar_preview(cx);
+        if text == "$" && self.try_switch_empty_math_to_display(cx) {
             return;
         }
-        let field = bar.field.clone();
+        let Some(field) = self.math_bar.as_ref().map(|b| b.field.clone()) else { return };
         field.update(cx, |f, cx| f.replace_text_in_range(None, text, window, cx));
         self.refresh_math_bar_preview(cx);
     }
@@ -247,9 +239,10 @@ impl NodePage {
         }
 
         let entity = cx.weak_entity();
-        let (submit, escape, keys, backspace) = (entity.clone(), entity.clone(), entity.clone(), entity.clone());
+        let (submit, escape, backspace) = (entity.clone(), entity.clone(), entity);
         let initial_value = source.clone();
         let field = cx.new(|cx| {
+            let field_id = cx.entity_id();
             let mut tf = TextField::new(cx)
                 .with_id("math-bar-field")
                 .with_text(initial_value)
@@ -261,30 +254,34 @@ impl NodePage {
                 .on_submit(move |_, window, cx| {
                     let weak = submit.clone();
                     window.defer(cx, move |window, cx| {
-                        let _ = weak.update(cx, |this, cx| this.commit_math_bar(window, cx));
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.math_bar.as_ref().is_some_and(|b| b.field.entity_id() == field_id) {
+                                this.commit_math_bar(window, cx);
+                            }
+                        });
                     });
                 })
                 .on_escape(move |window, cx| {
                     let _ = escape.update(cx, |this, cx| {
-                        this.cancel_math_bar(window, cx);
+                        if this.math_bar.as_ref().is_some_and(|b| b.field.entity_id() == field_id) {
+                            this.cancel_math_bar(window, cx);
+                        }
                     });
                 })
                 .on_empty_backspace(move |window, cx| {
                     let weak = backspace.clone();
                     window.defer(cx, move |window, cx| {
                         let _ = weak.update(cx, |this, cx| {
-                            if this.math_bar.as_ref().is_some_and(|b| b.is_new && b.field.read(cx).text().is_empty()) {
+                            if this.math_bar.as_ref().is_some_and(|b| {
+                                b.field.entity_id() == field_id
+                                    && b.is_new
+                                    && !b.field.read(cx).is_composing()
+                                    && b.field.read(cx).text().is_empty()
+                            }) {
                                 this.cancel_math_bar(window, cx);
                             }
                         });
                     });
-                })
-                .on_key_intercept(move |ev, _window, cx| {
-                    let ks = &ev.keystroke;
-                    if is_dollar_keystroke(ks) {
-                        return keys.update(cx, |this, cx| this.try_switch_empty_math_to_display(cx)).unwrap_or(false);
-                    }
-                    false
                 });
             if !is_new {
                 tf.select_all_text(cx);
@@ -319,9 +316,22 @@ impl NodePage {
         cx.notify();
     }
 
+    /// Capture before TextField borrows its own entity for key handling. Reading or
+    /// updating that entity from its own key callback would re-enter the GPUI lease.
+    pub(super) fn capture_math_bar_key(&mut self, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if is_dollar_keystroke(&ev.keystroke)
+            && self.math_menu.is_none()
+            && self.math_bar.as_ref().is_some_and(|bar| bar.field.read(cx).is_focused(window))
+            && self.try_switch_empty_math_to_display(cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
     fn try_switch_empty_math_to_display(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(bar) = self.math_bar.as_mut() else { return false };
-        if bar.display || !bar.field.read(cx).text().is_empty() {
+        if bar.display || bar.field.read(cx).is_composing() || !bar.field.read(cx).text().is_empty() {
             return false;
         }
         bar.display = true;

@@ -571,6 +571,17 @@ impl AppConfig {
             .unwrap_or(matches!(appearance, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark))
     }
 
+    /// Next explicit light/dark mode when toggling from the current effective appearance.
+    /// In `System` mode this inverts the window's actual light/dark state while preserving
+    /// `light_theme` and `dark_theme`.
+    pub fn toggled_theme(&self, appearance: gpui::WindowAppearance, forced_dark: Option<bool>) -> ThemeMode {
+        if self.is_dark(appearance, forced_dark) {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        }
+    }
+
     /// The theme choices as plain data for `ThemeRegistry::resolve`.
     pub fn theme_options(&self, appearance: gpui::WindowAppearance, forced_dark: Option<bool>) -> ThemeOptions<'_> {
         let dark = self.is_dark(appearance, forced_dark);
@@ -775,6 +786,37 @@ mod tests {
         assert!(!sys_cfg.is_dark(gpui::WindowAppearance::Dark, Some(false)));
         let light_cfg = AppConfig { theme: ThemeMode::Light, ..AppConfig::default() };
         assert!(!light_cfg.is_dark(gpui::WindowAppearance::Dark, Some(true)));
+    }
+
+    #[test]
+    fn toggled_theme_inverts_effective_appearance_and_preserves_selected_themes() {
+        let mut cfg = AppConfig {
+            theme: ThemeMode::System,
+            light_theme: "celadon-light".into(),
+            dark_theme: "tokyonight".into(),
+            ..AppConfig::default()
+        };
+
+        assert_eq!(cfg.toggled_theme(gpui::WindowAppearance::Light, None), ThemeMode::Dark);
+        assert_eq!(cfg.toggled_theme(gpui::WindowAppearance::VibrantLight, None), ThemeMode::Dark);
+        assert_eq!(cfg.toggled_theme(gpui::WindowAppearance::Dark, None), ThemeMode::Light);
+        assert_eq!(cfg.toggled_theme(gpui::WindowAppearance::VibrantDark, None), ThemeMode::Light);
+        assert_eq!(cfg.toggled_theme(gpui::WindowAppearance::Light, Some(true)), ThemeMode::Light);
+        assert_eq!(cfg.toggled_theme(gpui::WindowAppearance::Dark, Some(false)), ThemeMode::Dark);
+
+        cfg.theme = cfg.toggled_theme(gpui::WindowAppearance::Light, None);
+        assert_eq!(cfg.theme, ThemeMode::Dark);
+        let dark_opts = cfg.theme_options(gpui::WindowAppearance::Light, None);
+        assert!(dark_opts.dark);
+        assert_eq!(dark_opts.theme, "tokyonight");
+
+        cfg.theme = cfg.toggled_theme(gpui::WindowAppearance::Light, None);
+        assert_eq!(cfg.theme, ThemeMode::Light);
+        let light_opts = cfg.theme_options(gpui::WindowAppearance::Dark, None);
+        assert!(!light_opts.dark);
+        assert_eq!(light_opts.theme, "celadon-light");
+        assert_eq!(cfg.light_theme, "celadon-light");
+        assert_eq!(cfg.dark_theme, "tokyonight");
     }
 
     #[test]

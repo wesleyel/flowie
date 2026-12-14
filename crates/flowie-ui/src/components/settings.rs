@@ -12,6 +12,7 @@ use gpui::{
     StyleRefinement, Window,
 };
 
+use crate::components::sidebar::{DockIntent, SidebarDockChrome, SidebarRail};
 use crate::components::{Badge, Button, CodeBlock, HoverRow, IconButton, Keycap, ScrollArea, TextField, Toggle, Variant};
 use crate::ui::icons::{icon, VisualIcon, VisualIconSlot, MD};
 use crate::ui::styled::{h_flex, v_flex, StyledExt};
@@ -21,6 +22,29 @@ pub mod tabs;
 pub use tabs::*;
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Optional active Settings content pane width (excluding any docked desktop sidebar),
+/// set by the host before rendering Settings so responsive row stacking and swatch
+/// columns reflect the actual reading pane width rather than the full window width.
+#[derive(Clone, Copy, Debug)]
+pub struct SettingsPaneWidth(pub f32);
+
+impl gpui::Global for SettingsPaneWidth {}
+
+pub fn set_settings_pane_width(width: Option<f32>, cx: &mut App) {
+    match width {
+        Some(w) => cx.set_global(SettingsPaneWidth(w)),
+        None => {
+            if cx.has_global::<SettingsPaneWidth>() {
+                cx.remove_global::<SettingsPaneWidth>();
+            }
+        }
+    }
+}
+
+pub fn settings_pane_width(window: &Window, cx: &App) -> f32 {
+    cx.try_global::<SettingsPaneWidth>().map_or_else(|| f32::from(window.viewport_size().width), |g| g.0)
+}
 
 /// A spacing step at the interface size (`n` points at the default 13 px).
 fn step(theme: &Theme, n: f32) -> Pixels {
@@ -425,34 +449,28 @@ impl<'a> ShortcutList<'a> {
         let theme = self.theme;
         let k = theme.ui_scale;
         let narrow = self.compact;
-        v_flex()
-            .size_full()
+        let header_row = h_flex()
+            .w_full()
+            .max_w(px(760. * k))
+            .mx_auto()
+            .when(narrow, |d| d.flex_col().items_start())
+            .justify_between()
+            .pt(px(16. * k))
+            .pb(px(12. * k))
+            .gap_3()
+            .child(
+                div().when(!narrow, |d| d.flex_1()).min_w_0().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(hint),
+            )
             .child(
                 h_flex()
-                    .flex_none()
-                    .when(narrow, |d| d.flex_col().items_start())
-                    .justify_between()
-                    .px(px(20. * k))
-                    .pt(px(16. * k))
-                    .pb(px(12. * k))
-                    .gap_3()
-                    .divider_b(theme)
-                    .child(
-                        div()
-                            .when(!narrow, |d| d.flex_1())
-                            .min_w_0()
-                            .text_size(theme.font_size.caption)
-                            .text_color(theme.colors.muted)
-                            .child(hint),
-                    )
-                    .child(
-                        h_flex()
-                            .when(narrow, |d| d.w_full().flex_wrap())
-                            .gap_2()
-                            .when_some(reset_all_label, |d, label| d.child(Button::link("reset-all", label).on_click(on_reset_all)))
-                            .child(div().when(narrow, |d| d.w_full()).when(!narrow, |d| d.w(px(210. * k))).child(search)),
-                    ),
-            )
+                    .when(narrow, |d| d.w_full().flex_wrap())
+                    .gap_2()
+                    .when_some(reset_all_label, |d, label| d.child(Button::link("reset-all", label).on_click(on_reset_all)))
+                    .child(div().when(narrow, |d| d.w_full()).when(!narrow, |d| d.w(px(210. * k))).child(search)),
+            );
+        v_flex()
+            .size_full()
+            .child(div().flex_none().w_full().px(px(20. * k)).divider_b(theme).child(header_row))
             .child(ScrollArea::new("settings-bar", scroll, body).flex_1().min_h_0())
             .into_any_element()
     }
@@ -707,7 +725,7 @@ impl ParentElement for SettingRow {
 impl RenderOnce for SettingRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let narrow = f32::from(window.viewport_size().width) < 580. * theme.ui_scale;
+        let narrow = settings_pane_width(window, cx) < 580. * theme.ui_scale;
         let stacked = self.stacked || (narrow && self.control.is_some() && !self.compact_control);
         let has_text = self.title.is_some() || !self.description.is_empty() || !self.children.is_empty();
         let text = has_text.then(|| {
@@ -805,8 +823,141 @@ pub fn settings_tab_body(
         .px(px(20. * k))
         .pt(px(10. * k))
         .text_size(theme.font_size.body)
-        .child(v_flex().w_full().max_w(px(760. * k)).pb(px(40. * k)).gap(px(20. * k)).children(groups))
+        .child(v_flex().w_full().max_w(px(760. * k)).mx_auto().pb(px(40. * k)).gap(px(20. * k)).children(groups))
         .into_any_element()
+}
+
+/// Full-height Paper Settings navigation sidebar rendered inside `PageHost` alongside
+/// `SettingsPage`, sharing [`SidebarRail`]'s width, recessed desk surface, Paper tab
+/// selection with inner bookmark spine, mountain landscape, and bottom tool dock.
+pub struct SettingsSidebar<'a, Id> {
+    pub width: f32,
+    pub sections: Vec<SettingsNavSection<Id>>,
+    pub active_tab: Id,
+    pub cursor_tab: Option<Id>,
+    pub empty_label: &'static str,
+    pub reveal_active: bool,
+    pub search_field: Entity<TextField>,
+    pub scroll: &'a ScrollHandle,
+    pub dock: SidebarDockChrome,
+}
+
+impl<Id: Copy + PartialEq + 'static> SettingsSidebar<'_, Id> {
+    pub fn paint(
+        self,
+        theme: Theme,
+        on_select_tab: impl Fn(Id, &mut Window, &mut App) + 'static,
+        on_dock: impl Fn(DockIntent, &mut Window, &mut App) + 'static,
+    ) -> (gpui::Stateful<gpui::Div>, bool) {
+        let rail = SidebarRail::for_theme(self.width, theme);
+        let k = theme.ui_scale;
+        let on_select = Rc::new(on_select_tab);
+        let mut revealed = false;
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        for (sec_ix, section) in self.sections.into_iter().enumerate() {
+            if section.items.is_empty() {
+                continue;
+            }
+            rows.push(rail.section_heading(SharedString::from(format!("settings-nav-sec-{sec_ix}")), section.title, theme));
+            for item in section.items {
+                let tab_id = item.tab;
+                if tab_id == self.active_tab && self.reveal_active {
+                    self.scroll.scroll_to_item(rows.len());
+                    revealed = true;
+                }
+                let pick = Rc::clone(&on_select);
+                let trailing = item.badge.map(|badge| Badge::new(badge).into_any_element());
+                rows.push(rail.nav_item(
+                    item.element_id,
+                    item.icon,
+                    item.label,
+                    trailing,
+                    tab_id == self.active_tab,
+                    self.cursor_tab == Some(tab_id),
+                    theme,
+                    move |window, cx| pick(tab_id, window, cx),
+                ));
+            }
+        }
+
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .pl(px(10. * k))
+                    .pr(px(14. * k))
+                    .py(px(12. * k))
+                    .text_size(theme.font_size.caption)
+                    .text_color(theme.colors.muted)
+                    .child(self.empty_label)
+                    .into_any_element(),
+            );
+        }
+
+        let list = v_flex()
+            .id("settings-nav")
+            .track_scroll(self.scroll)
+            .w_full()
+            .size_full()
+            .overflow_y_scroll()
+            .pl(px(8. * k))
+            .pt(px(4. * k))
+            .pb(px(8. * k))
+            .children(rows)
+            .into_any_element();
+
+        let panel = rail.custom_panel(
+            "settings-sidebar",
+            self.search_field.into_any_element(),
+            "settings-nav-bar",
+            self.scroll,
+            list,
+            self.dock,
+            theme,
+            on_dock,
+        );
+        (panel, revealed)
+    }
+}
+
+/// Content pane frame for the active Settings tab when its navigation sidebar is
+/// hosted by `PageHost`: centers the active tab heading and scrollable tab body on
+/// the shared 760-unit reading column without rendering a second sidebar.
+pub fn settings_content_pane(
+    active_label: Option<SharedString>,
+    body: AnyElement,
+    body_scroll: &ScrollHandle,
+    self_scrolling_body: bool,
+    theme: &Theme,
+) -> gpui::Div {
+    let k = theme.ui_scale;
+    let wrapped =
+        if self_scrolling_body { body } else { ScrollArea::new("settings-bar", body_scroll, body).size_full().into_any_element() };
+    let heading_font = if theme.fonts.heading.is_empty() { theme.fonts.ui } else { theme.fonts.heading };
+    v_flex()
+        .w_full()
+        .h_full()
+        .min_w_0()
+        .min_h_0()
+        .when_some(active_label, |d, selected_title| {
+            let mut title_el = div()
+                .font_family(heading_font)
+                .text_size(theme.font_size.display)
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme.colors.text)
+                .child(selected_title);
+            if let Some(fallbacks) = theme.heading_fallbacks() {
+                title_el.text_style().font_fallbacks = Some(fallbacks);
+            }
+            d.child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .px(px(20. * k))
+                    .child(h_flex().w_full().max_w(px(760. * k)).mx_auto().pt(px(16. * k)).pb(px(6. * k)).gap(px(8. * k)).child(title_el)),
+            )
+        })
+        .child(v_flex().relative().flex_1().min_h_0().child(wrapped))
 }
 
 /// One projected destination in the Settings navigation rail.

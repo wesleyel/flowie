@@ -42,6 +42,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Agent**
   - **App icon in MCP clients**: connected AI assistants now display Flowie's icon alongside the server name and work smoothly with both the latest and earlier MCP clients.
 - **UI**
+  - **Sunrise and moonrise**: When you switch between light and dark modes, the sun and moon take turns rising over the sidebar hills as birds and ripples drift gently.
   - **Sidebar search box, landscape, and tool dock**: The sidebar now leads with a "Search & Jump" box as the unified search entry, removes the border between sidebar and page, extends the mountain landscape seamlessly behind a left-aligned icon-only tool dock (Settings, Trash, Today, Command Palette) with shortcut tooltips, and falls back to a plain hairline-divided dock on short windows.
   - **Saved searches in Starred**: Star a query directly in Search & Jump or its results to save it under Starred in the sidebar with a search icon; clicking a saved search runs it across the entire outline, and starred pages now use page icons.
 - **Updates**

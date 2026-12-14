@@ -8,6 +8,7 @@
 //! Purely decorative: never allocates an interactive hitbox or blocks pointer
 //! events.
 
+use crate::ui::anim::{CubicBezier, RailSpec, ReversibleTween};
 use gpui::{div, prelude::*, px, svg, App, Hsla, IntoElement, RenderOnce, Window};
 
 use crate::ui::theme::color::{hex, over};
@@ -35,7 +36,9 @@ const MOON_SVG: &[u8] =
 const MIST_SVG: &[u8] =
     br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 112" width="260" height="112"><path fill="black" opacity=".8" d="M128 27h55l-33 2Zm45 10 23-2h29Z"/></svg>"#;
 
-const HILLS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 112" width="260" height="112"><path fill="none" stroke="black" stroke-width="1" d="M66 32q4 0 6 3 1-4 5-5m6-8q3 1 4 3 2-4 5-4m-5 16q4 0 5 3 1-3 5-4"/><g fill="black"><path opacity=".12" d="M0 47l18-4 28 7 9-2 39 12 18-5 14 2 22-10 16-3 17 6 19-11 7 2 22-12 10 2 21-9v90H0Z"/><path opacity=".2" d="M0 35l23 13 7-1 21 6 14 9 12-1 39 10 35-8 30-2 33-14 24-2 22-9v76H0Z"/><path opacity=".35" d="M0 50l12 6 24 3 23 11 40 4 15 5 63 1-35 5H0Zm260-4-28 15-17-3-30 11-58 5 81 6 52-6Z"/><path opacity=".65" d="M0 64l29 9 8-2 42 17 39 5 8 3-79 16H0Zm260-4-20 2-19 11-37 5-17 6 37 3 22 8-91 17h125Z"/></g></svg>"#;
+const BIRDS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 112" width="260" height="112"><path fill="none" stroke="black" stroke-width="1" d="M66 32q4 0 6 3 1-4 5-5m6-8q3 1 4 3 2-4 5-4m-5 16q4 0 5 3 1-3 5-4"/></svg>"#;
+
+const HILLS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 112" width="260" height="112"><g fill="black"><path opacity=".12" d="M0 47l18-4 28 7 9-2 39 12 18-5 14 2 22-10 16-3 17 6 19-11 7 2 22-12 10 2 21-9v90H0Z"/><path opacity=".2" d="M0 35l23 13 7-1 21 6 14 9 12-1 39 10 35-8 30-2 33-14 24-2 22-9v76H0Z"/><path opacity=".35" d="M0 50l12 6 24 3 23 11 40 4 15 5 63 1-35 5H0Zm260-4-28 15-17-3-30 11-58 5 81 6 52-6Z"/><path opacity=".65" d="M0 64l29 9 8-2 42 17 39 5 8 3-79 16H0Zm260-4-20 2-19 11-37 5-17 6 37 3 22 8-91 17h125Z"/></g></svg>"#;
 
 const RIPPLES_SVG: &[u8] =
     br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 112" width="260" height="112"><path fill="none" stroke="black" stroke-width="1" opacity=".72" d="M112 87h58m-20 4h38m-53 7h33m-51 4h29"/></svg>"#;
@@ -107,25 +110,55 @@ impl SidebarLandscape {
     }
 }
 
+const TWILIGHT: RailSpec = RailSpec { duration: std::time::Duration::from_millis(640), curve: CubicBezier::EASE_IN_OUT };
+
+// Fade out at the ridge before the other body rises. The ridges are translucent.
+fn orbit(distance: f32) -> (f32, f32) {
+    let t = (distance * 2.).min(1.);
+    (18. * t, 1. - t * t)
+}
+
 impl RenderOnce for SidebarLandscape {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let palette = LandscapePalette::resolve(theme);
         let w = self.width;
         let h = landscape_height(w);
         let layer = |bytes: &'static [u8], color: Hsla| svg().data(bytes).absolute().left_0().top_0().w(px(w)).h(px(h)).text_color(color);
 
-        let celestial_svg = if palette.dark { MOON_SVG } else { SUN_SVG };
+        let target = if palette.dark { 1. } else { 0. };
+        let state = window.use_keyed_state("sidebar-twilight", cx, |_, _| (ReversibleTween::settled(target), [palette; 2]));
+        let (night, hills, celestial) = state.update(cx, |(motion, colors), cx| {
+            colors[usize::from(palette.dark)] = palette;
+            if motion.target() != target {
+                motion.animate_to(target, TWILIGHT, crate::platform::prefers_reduced_motion(cx));
+            }
+            if !motion.is_running() {
+                motion.snap(target);
+                return (target, palette.hills, palette.celestial);
+            }
+            let night = motion.sample(window, cx);
+            let hills = over(colors[0].hills, colors[1].hills.opacity(night));
+            (night, hills, colors[usize::from(night >= 0.5)].celestial)
+        });
+        let unit = w / LANDSCAPE_ASPECT_W;
+        let drift = 4. * night * (1. - night) * unit;
+        let body = |bytes, color: Hsla, distance| {
+            let (drop, alpha) = orbit(distance);
+            layer(bytes, color.opacity(alpha)).top(px(drop * unit))
+        };
         div()
             .relative()
             .flex_none()
             .w(px(w))
             .h(px(h))
             .overflow_hidden()
-            .child(layer(celestial_svg, palette.celestial))
+            .when(night < 0.5, |d| d.child(body(SUN_SVG, celestial, night)))
+            .when(night > 0.5, |d| d.child(body(MOON_SVG, celestial, 1. - night)))
             .child(layer(MIST_SVG, palette.side))
-            .child(layer(HILLS_SVG, palette.hills))
-            .child(layer(RIPPLES_SVG, palette.side))
+            .child(layer(BIRDS_SVG, hills).left(px(5. * drift)).top(px(-2. * drift)))
+            .child(layer(HILLS_SVG, hills))
+            .child(layer(RIPPLES_SVG, palette.side).left(px(-3. * drift)))
             .child(layer(SHORE_SVG, palette.shore))
     }
 }
@@ -134,6 +167,16 @@ impl RenderOnce for SidebarLandscape {
 mod tests {
     use super::*;
     use crate::ui::theme::Theme;
+
+    #[test]
+    fn twilight_hides_each_body_before_the_other_rises() {
+        assert_eq!(orbit(0.), (0., 1.));
+        assert_eq!(orbit(0.5), (18., 0.));
+        for step in 0..=100 {
+            let night = step as f32 / 100.;
+            assert_eq!(orbit(night).1 * orbit(1. - night).1, 0.);
+        }
+    }
 
     #[test]
     fn aspect_height_and_visibility_thresholds_behave_across_window_sizes() {

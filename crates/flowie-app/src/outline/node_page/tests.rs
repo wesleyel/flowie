@@ -2149,6 +2149,71 @@ fn internal_link_zooms_parents_and_top_level_but_locates_nested_leaves(cx: &mut 
 }
 
 #[gpui::test]
+fn mirror_source_command_follows_the_original_and_gates_stale_or_hidden_targets(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let mirror = h.session.update(cx, |s, cx| {
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        mirror
+    });
+    cx.run_until_parked();
+    let enabled = |cx: &mut TestAppContext| {
+        h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("nav.mirror_source"), &json!({}), cx).enabled)
+    };
+    h.edit(cx, Target::Text(mirror), 0..0);
+    assert!(enabled(cx));
+    h.command(cx, "nav.mirror_source");
+    h.page.read_with(cx, |p, _| assert_eq!(p.editing_node(), Some(h.a), "the command must focus the real row, not zoom into the mirror"));
+    assert!(!enabled(cx));
+    h.edit(cx, Target::Text(mirror), 0..0);
+    h.page.update(cx, |p, _| p.edit.as_mut().unwrap().marked = Some(0..1));
+    assert!(!enabled(cx));
+    h.command(cx, "nav.mirror_source");
+    h.page.read_with(cx, |p, _| assert!(p.is_composing()));
+    h.edit(cx, Target::Text(mirror), 0..0);
+    h.session.update(cx, |s, _| {
+        s.ws.tree.set_completed(h.a, true);
+        s.hide_completed = true;
+    });
+    assert!(!enabled(cx));
+    h.session.update(cx, |s, _| s.hide_completed = false);
+    assert!(enabled(cx));
+    h.session.update(cx, |s, _| s.ws.tree.trash(h.a));
+    assert!(!enabled(cx));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn mirror_source_path_click_locates_a_parent_row_instead_of_zooming_into_it(cx: &mut TestAppContext) {
+    use gpui::{px, size, Modifiers};
+
+    let mut tree = Tree::new();
+    let parent = tree.create_at(ROOT, 0, &"Notes › 章节 › ".repeat(12));
+    let original = tree.create_at(parent, 0, "Original");
+    tree.create_at(original, 0, "Child");
+    let page_id = tree.create_at(ROOT, 1, "Reading");
+    let mirror = tree.create_mirror(original, page_id, 0).unwrap();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, page_id, Default::default(), cx).with_ephemeral("Home"));
+    for width in [320., 1440., 960.] {
+        cx.simulate_resize(size(px(width), px(520.)));
+        cx.run_until_parked();
+        let path = cx.debug_bounds("mirror-source").expect("mirrors must expose a clickable source path");
+        let row = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(mirror).unwrap()).unwrap());
+        assert!(row.contains(&path.center()) && path.right() <= row.right(), "path {path:?} outside {row:?}");
+        assert!(path.size.width > px(0.) && path.size.width <= px(320.));
+    }
+    let path = cx.debug_bounds("mirror-source").unwrap();
+    cx.simulate_click(path.center(), Modifiers::none());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.model.zoom, parent);
+        assert_eq!(p.editing_node(), Some(original));
+    });
+}
+
+#[gpui::test]
 fn open_and_locate_expands_collapsed_ancestors_and_flashes_target(cx: &mut TestAppContext) {
     use flowie_ui::ui::anim::Channel;
 

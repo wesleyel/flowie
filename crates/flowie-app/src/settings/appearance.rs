@@ -247,6 +247,25 @@ impl SettingsPage {
         query.is_empty().then(|| SharedString::from("")).into_iter().chain(results).collect()
     }
 
+    /// Web registers its deferred bundled fonts after opening the first window.
+    /// Keep a highlighted result tied to its family, not the old list position.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn refresh_bundled_font_names(&mut self, cx: &mut Context<Self>) {
+        if self.font_names.is_none() {
+            return;
+        }
+        let highlighted = self
+            .font_cursor
+            .filter(|_| self.open_select.is_some_and(|id| id.starts_with("font-")))
+            .and_then(|index| self.font_results(cx).get(index).cloned());
+        self.font_names = None;
+        self.font_cursor = highlighted.and_then(|family| self.font_results(cx).iter().position(|name| *name == family));
+        if let Some(index) = self.font_cursor {
+            self.font_scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
     pub(super) fn navigate_fonts(&mut self, backwards: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(role) = FontRole::ALL.into_iter().find(|role| self.open_select == Some(font_picker_id(*role))) else { return };
         let results = self.font_results(cx);

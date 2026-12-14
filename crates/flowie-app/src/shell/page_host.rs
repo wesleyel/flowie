@@ -240,6 +240,13 @@ impl PageHost {
         self.active.as_any().downcast_ref::<Entity<SettingsPage>>().cloned()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn refresh_bundled_font_names(&mut self, cx: &mut Context<Self>) {
+        if let Some(settings) = self.active_settings() {
+            settings.update(cx, |s, cx| s.refresh_bundled_font_names(cx));
+        }
+    }
+
     fn active_trash(&self) -> Option<Entity<TrashPage>> {
         self.active.as_any().downcast_ref::<Entity<TrashPage>>().cloned()
     }

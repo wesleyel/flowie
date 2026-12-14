@@ -437,6 +437,32 @@ fn page_depth_step_keeps_block_direction_and_does_not_fall_back_to_home_on_a_sta
 }
 
 #[gpui::test]
+fn page_depth_step_follows_the_selected_occurrence_when_the_source_is_on_the_same_page(cx: &mut TestAppContext) {
+    use flowie_core::tree::virtual_id;
+    let h = Harness::new(cx);
+    let (middle, leaf, second) = h.session.update(cx, |s, cx| {
+        let middle = s.ws.tree.create_at(h.a, 0, "middle");
+        let leaf = s.ws.tree.create_at(middle, 0, "leaf");
+        s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        let second = s.ws.tree.create_mirror(h.a, h.zoomed, 3).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (middle, leaf, second)
+    });
+    cx.run_until_parked();
+    let middle_row = virtual_id(second, middle);
+    let leaf_row = virtual_id(middle_row, leaf);
+    h.edit(cx, Target::Text(leaf_row), 1..1);
+    for (command, expected) in [(LESS_DEPTH, middle_row), ("edit.undo", leaf_row), ("edit.redo", middle_row)] {
+        h.command(cx, command);
+        cx.run_until_parked();
+        h.page.read_with(cx, |p, _| {
+            assert_eq!(p.editing_node(), Some(expected), "{command} must keep the second occurrence");
+            assert!(p.model.row_index(expected).is_some());
+        });
+    }
+}
+
+#[gpui::test]
 fn folding_selected_subtrees_refreshes_each_page_once(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
     let other = cx.new(|cx| NodePage::new(h.session.clone(), h.page.read(cx).config.clone(), h.zoomed, Default::default(), cx));

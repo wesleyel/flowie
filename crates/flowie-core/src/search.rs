@@ -650,6 +650,11 @@ impl Query {
         if prev.terms.is_empty() || self.terms.is_empty() {
             return false;
         }
+        // Time can change membership without a tree edit: changed: loses rows,
+        // while -changed: gains rows that the previous results never contained.
+        if prev.terms.iter().any(|(_, term)| matches!(term, Term::Changed(_))) {
+            return false;
+        }
         let prev_hide = hide_completed && !prev.wants_completed();
         let new_hide = hide_completed && !self.wants_completed();
         if prev_hide != new_hide {
@@ -1018,6 +1023,36 @@ mod tests {
             assert_eq!(m.contains_in(hay, &mut scratch, &mut folded), expect, "contains({hay:?}, {needle:?})");
             assert_eq!(fold(hay).contains(&fold(needle)), expect, "std lowercase sanity({hay:?}, {needle:?})");
         }
+    }
+
+    #[test]
+    fn changed_window_refinement_rechecks_expiry_and_entry_after_boundary() {
+        let mut node = Node::new(NodeId(1), crate::tree::ROOT, "a".into());
+        node.text = "复习计划".into();
+        node.modified = 1_000;
+        let at_limit = node.modified + 60_000;
+        let later = at_limit + 1;
+
+        // No outline mutation between searches. Reusing the old rows can both
+        // retain an expired match and miss one that just entered a negated window.
+        let hits = ["changed:1m", "-changed:1m"].map(|filter| {
+            let prev = Query::parse(filter);
+            let next = Query::parse(&format!("{filter} 复习"));
+            assert_eq!(prev.matches_at(&node, at_limit), filter == "changed:1m");
+            assert_eq!(next.matches_at(&node, later), filter == "-changed:1m");
+            if next.is_refinement_of(&prev, true) {
+                prev.matches_at(&node, at_limit) && next.delta_against(&prev).matches_at(&node, later)
+            } else {
+                next.matches_at(&node, later)
+            }
+        });
+        assert_eq!(hits, [false, true]);
+
+        // A newly added time filter on stable results *can* be evaluated as a delta.
+        let stable = Query::parse("复习");
+        let next = Query::parse("复习 changed:1m");
+        assert!(next.is_refinement_of(&stable, true));
+        assert!(!next.delta_against(&stable).matches_at(&node, later));
     }
 
     #[test]

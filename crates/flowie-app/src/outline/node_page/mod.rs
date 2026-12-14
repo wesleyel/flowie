@@ -217,8 +217,17 @@ pub struct NodePage {
     pub kill_buffer: String,
     pub wheel: WheelScroll,
     pub(super) scroll_active: bool,
+    pub(super) scroll_idle_deadline: Option<flowie_ui::platform::Instant>,
     pub(super) scroll_idle_task: Option<gpui::Task<()>>,
     scroll_capture_top: Option<gpui::ListOffset>,
+    #[cfg(test)]
+    pub(super) scroll_idle_spawns: usize,
+    #[cfg(test)]
+    pub(super) scroll_idle_wakeups: std::cell::Cell<usize>,
+    #[cfg(test)]
+    pub(super) refine_wakeups: usize,
+    #[cfg(test)]
+    pub(super) render_count: usize,
     pub heights: Heights,
     pub follow_edit: u8,
     /// A row to bring into view over the next frames, and how many frames are left: see
@@ -445,8 +454,17 @@ impl NodePage {
             kill_buffer: String::new(),
             wheel: WheelScroll::default(),
             scroll_active: false,
+            scroll_idle_deadline: None,
             scroll_idle_task: None,
             scroll_capture_top: None,
+            #[cfg(test)]
+            scroll_idle_spawns: 0,
+            #[cfg(test)]
+            scroll_idle_wakeups: std::cell::Cell::new(0),
+            #[cfg(test)]
+            refine_wakeups: 0,
+            #[cfg(test)]
+            render_count: 0,
             heights: Heights::default(),
             follow_edit: 0,
             follow_row: None,
@@ -1428,6 +1446,10 @@ impl Page for NodePage {
 
 impl Render for NodePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.render_count += 1;
+        }
         let stale_drag = !cx.has_active_drag() && self.drag_state.as_ref().is_none_or(|s| s.saw_active_drag);
         if (stale_drag || !self.model.query.is_empty() || self.search_task.is_some() || self.reading_mode)
             && (self.drop.is_some() || self.drag_state.is_some())

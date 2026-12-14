@@ -580,13 +580,47 @@ impl NodePage {
     }
 
     pub(super) fn mark_scroll_active(&mut self, cx: &mut Context<Self>) {
+        const SCROLL_IDLE_COOLDOWN: Duration = Duration::from_millis(120);
         self.scroll_active = true;
+        self.scroll_idle_deadline = Some(cx.background_executor().now() + SCROLL_IDLE_COOLDOWN);
+        // Cancel any sleeping background refinement immediately so scrolling never wakes an 8ms loop;
+        // the cooldown task resumes refinement once scrolling settles if work remains.
+        self.refine_task = None;
+        if self.scroll_idle_task.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.scroll_idle_spawns += 1;
+        }
         self.scroll_idle_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(120)).await;
+            loop {
+                let sleep_for = this
+                    .read_with(cx, |this, _| {
+                        this.scroll_idle_deadline
+                            .filter(|_| this.scroll_active)
+                            .map(|deadline| deadline.saturating_duration_since(cx.background_executor().now()))
+                    })
+                    .ok()
+                    .flatten();
+                match sleep_for {
+                    Some(dur) if !dur.is_zero() => {
+                        cx.background_executor().timer(dur).await;
+                        #[cfg(test)]
+                        let _ = this.read_with(cx, |this, _| {
+                            this.scroll_idle_wakeups.set(this.scroll_idle_wakeups.get() + 1);
+                        });
+                    }
+                    _ => break,
+                }
+            }
             let _ = this.update(cx, |this, cx| {
                 this.scroll_active = false;
+                this.scroll_idle_deadline = None;
                 this.scroll_idle_task = None;
-                cx.notify();
+                if this.needs_height_refinement(cx) {
+                    cx.notify();
+                }
             });
         }));
     }
@@ -699,6 +733,10 @@ impl NodePage {
             loop {
                 cx.background_executor().timer(Duration::from_millis(8)).await;
                 let more = page.update_in(cx, |p, window, cx| {
+                    #[cfg(test)]
+                    {
+                        p.refine_wakeups += 1;
+                    }
                     if p.heights.refined_count >= p.model.display.len() {
                         return false;
                     }
@@ -714,7 +752,7 @@ impl NodePage {
                         }
                         return !done;
                     }
-                    true
+                    !(p.is_scroll_active() || p.heights.dirty || !p.heights.dirty_sources.is_empty())
                 });
                 if !matches!(more, Ok(true)) {
                     break;
@@ -722,7 +760,7 @@ impl NodePage {
             }
             let _ = page.update_in(cx, |p, window, cx| {
                 p.refine_task = None;
-                if p.needs_height_refinement(cx) {
+                if !p.heights.dirty && p.heights.dirty_sources.is_empty() && p.needs_height_refinement(cx) {
                     p.refine_when_idle(window, cx);
                 }
             });

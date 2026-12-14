@@ -946,7 +946,7 @@ mod tests {
             first_rev = d;
             true
         });
-        assert!(first_rev < -2.0, "expected immediate negative step without dt collapse, got {first_rev}");
+        assert!(first_rev < -12.0, "expected full-frame negative step without dt collapse, got {first_rev}");
         let mut backward = first_rev;
         for f in 5..=30 {
             if !rev.running() {

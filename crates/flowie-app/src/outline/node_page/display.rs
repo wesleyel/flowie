@@ -469,6 +469,7 @@ impl NodePage {
         self.search_tween = None;
         self.wheel.stop();
         self.scroll_active = false;
+        self.scroll_idle_deadline = None;
         self.scroll_idle_task = None;
         self.follow_edit = 0;
         self.follow_row = None;

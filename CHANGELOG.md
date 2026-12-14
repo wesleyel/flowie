@@ -80,6 +80,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Quick Capture from command palette**: Choosing Quick Capture from the command palette, menu bar, or in-window shortcut now opens the panel reliably instead of crashing.
 - **Outline**
   - **Steadier, cleaner outline scrolling**: trackpad scrolling follows your fingers directly without trailing or background layout stutter on long pages, discrete mouse wheel ticks settle smoothly across 60Hz and 120Hz displays without losing small steps, reversing direction responds immediately, and scrolling past the top or bottom stops cleanly without idle jitter.
+  - **Quieter scrolling on long pages**: continuous scrolling no longer keeps background layout timers or extra idle redraws running once the visible page has settled.
 
 ## [1.2.3] - 2026-12-10
 

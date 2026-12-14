@@ -1477,6 +1477,100 @@ fn long_list_scroll_pauses_offscreen_refinement_preserves_subpixels_and_respects
 }
 
 #[gpui::test]
+fn scroll_cooldown_uses_single_task_stops_refine_polling_and_skips_idle_refresh_when_done(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    // 1. Long continuous scroll on an unrefined 25,000-row page:
+    // single cooldown task sleeping to latest deadline, zero 8ms refine polling, and resume after idle.
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    session.update(cx, |s, cx| {
+        for i in 0..25_000 {
+            s.ws.tree.create_at(ROOT, i, &format!("item {i} with sample text"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let (ref_before, refine_before) = page.read_with(cx, |p, _| {
+        assert!(p.heights.refined_count < p.model.display.len());
+        assert!(p.refine_task.is_some());
+        (p.heights.refined_count, p.refine_wakeups)
+    });
+
+    for _ in 0..80 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-2.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.background_executor.advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+
+    page.read_with(cx, |p, _| {
+        assert!(p.is_scroll_active());
+        assert_eq!(p.scroll_idle_spawns, 1, "continuous scroll must reuse a single cooldown task");
+        assert!(
+            p.scroll_idle_wakeups.get() <= 14,
+            "cooldown task must sleep to latest deadline instead of per-event wakeups (got {})",
+            p.scroll_idle_wakeups.get()
+        );
+        assert_eq!(p.refine_wakeups, refine_before, "refine_task must not busy-poll every 8ms during scrolling");
+        assert!(p.refine_task.is_none(), "refine_task must stop while scrolling");
+        assert_eq!(p.heights.refined_count, ref_before, "off-screen refinement stays paused during scrolling");
+    });
+
+    cx.background_executor.advance_clock(Duration::from_millis(160));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(!p.is_scroll_active());
+        assert!(p.scroll_idle_task.is_none());
+        assert!(p.scroll_idle_deadline.is_none());
+        assert!(p.heights.refined_count > ref_before, "unfinished refinement must resume after cooldown");
+    });
+
+    // 2. When all rows are already refined (no remaining work), cooldown expiry triggers no extra render.
+    let small_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    small_session.update(cx, |s, cx| {
+        for i in 0..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("short row {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let small_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (small_page, cx) = cx.add_window_view(|_, cx| NodePage::new(small_session, small_cfg, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (renders_after_scroll, spawns, wakeups) = small_page.read_with(cx, |p, cx| {
+        assert!(!p.needs_height_refinement(cx));
+        assert!(p.is_scroll_active());
+        (p.render_count, p.scroll_idle_spawns, p.scroll_idle_wakeups.get())
+    });
+    assert_eq!((spawns, wakeups), (1, 0));
+
+    cx.background_executor.advance_clock(Duration::from_millis(160));
+    cx.run_until_parked();
+    small_page.read_with(cx, |p, _| {
+        assert!(!p.is_scroll_active());
+        assert!(p.scroll_idle_task.is_none());
+        assert_eq!(p.scroll_idle_wakeups.get(), 1);
+        assert_eq!(p.render_count, renders_after_scroll, "cooldown expiry with no refinement work must not trigger extra render");
+    });
+}
+
+#[gpui::test]
 fn local_structural_edits_update_active_search_incrementally_and_keep_new_rows(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
     let (folder, hit, sibling) = h.session.update(cx, |s, cx| {

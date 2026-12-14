@@ -320,8 +320,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn outline_size_shortcuts_keep_the_caret_document_and_interface_size(cx: &mut TestAppContext) {
+    fn editing_outline(cx: &mut TestAppContext, rows: usize) -> (gpui::Entity<AppShell>, &mut gpui::VisualTestContext, NodeId) {
         use crate::actions::keymap::KeymapEngine;
         use crate::outline::node_page::Target;
         let mut cfg = AppConfig::default();
@@ -337,6 +336,9 @@ mod tests {
         });
         let mut tree = Tree::new();
         let row = tree.create_at(ROOT, 0, "Preserve this line");
+        for i in 1..rows {
+            tree.create_at(ROOT, i, "A scrollable row");
+        }
         let (tx, rx) = futures::channel::mpsc::unbounded();
         let (shell, vcx) = cx.add_window_view(|window, cx| {
             let mut shell = AppShell::new(
@@ -358,6 +360,12 @@ mod tests {
         let page = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
         page.update_in(vcx, |p, window, cx| p.start_edit(Target::Text(row), 8, window, cx));
         vcx.run_until_parked();
+        (shell, vcx, row)
+    }
+
+    #[gpui::test]
+    fn outline_size_shortcuts_keep_the_caret_document_and_interface_size(cx: &mut TestAppContext) {
+        let (shell, vcx, row) = editing_outline(cx, 1);
         let primary = if platform::is_mac_like() { "cmd" } else { "ctrl" };
         for (key, expected) in [("=", 16), ("-", 15), ("0", 0)] {
             vcx.simulate_keystrokes(&format!("{primary}-{key}"));
@@ -372,6 +380,74 @@ mod tests {
         vcx.simulate_input("!");
         vcx.run_until_parked();
         shell.read_with(vcx, |s, cx| assert_eq!(s.session.read(cx).ws.tree.node(row).text, "Preserve! this line"));
+    }
+
+    #[gpui::test]
+    fn outline_size_ctrl_wheel_is_native_windows_only_and_preserves_selection(cx: &mut TestAppContext) {
+        use gpui::{
+            point, px, size, Modifiers, OperatingSystem, PlatformInfo, PlatformTarget, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
+        };
+
+        let windows = PlatformInfo { os: OperatingSystem::Windows, target: PlatformTarget::Native };
+        cx.set_platform_info(windows);
+        let (shell, vcx, row) = editing_outline(cx, 80);
+        vcx.simulate_resize(size(px(960.), px(640.)));
+        let page = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
+        page.update(vcx, |p, cx| p.select_left(cx));
+        vcx.run_until_parked();
+        let (position, top) = page.read_with(vcx, |p, _| (p.list.viewport_bounds().center(), p.list.logical_scroll_top()));
+        let up = ScrollEvent { position, delta: ScrollDelta::Lines(point(0., 3.)), modifiers: Modifiers::control(), ..Default::default() };
+        let check = |vcx: &mut gpui::VisualTestContext, event: ScrollEvent, expected| {
+            vcx.simulate_event(event);
+            vcx.run_until_parked();
+            shell.read_with(vcx, |s, cx| {
+                let config = s.config.read(cx).config();
+                assert_eq!(config.fonts.content_size, expected);
+                assert_eq!(config.fonts.ui_size, 17);
+                assert_eq!(s.session.read(cx).ws.tree.node(row).text, "Preserve this line");
+            });
+        };
+        for info in [
+            PlatformInfo { target: PlatformTarget::Web, ..windows },
+            PlatformInfo { os: OperatingSystem::Mac, ..windows },
+            PlatformInfo { os: OperatingSystem::Linux, ..windows },
+        ] {
+            vcx.set_platform_info(info);
+            check(vcx, up.clone(), 0);
+        }
+        vcx.set_platform_info(windows);
+        for event in [
+            ScrollEvent { position: point(px(1.), px(1.)), ..up.clone() },
+            ScrollEvent { modifiers: Modifiers::default(), ..up.clone() },
+            ScrollEvent { modifiers: Modifiers { alt: true, ..up.modifiers }, ..up.clone() },
+            ScrollEvent { modifiers: Modifiers { shift: true, ..up.modifiers }, ..up.clone() },
+            ScrollEvent { source: ScrollSource::Touch, ..up.clone() },
+            ScrollEvent { touch_phase: TouchPhase::Ended, ..up.clone() },
+            ScrollEvent { delta: ScrollDelta::Lines(point(1., 0.)), ..up.clone() },
+            ScrollEvent { delta: ScrollDelta::Lines(point(0., 0.25)), ..up.clone() },
+            ScrollEvent { delta: ScrollDelta::Pixels(point(px(0.), px(3.))), ..up.clone() },
+        ] {
+            check(vcx, event, 0);
+        }
+
+        // Windows scales a single wheel event by the system scroll-lines setting.
+        check(vcx, up.clone(), 16);
+        let down = ScrollEvent { delta: ScrollDelta::Lines(point(0., -3.)), ..up.clone() };
+        for expected in [15, 14, 13, 12, 12] {
+            check(vcx, down.clone(), expected);
+        }
+        for expected in (13..=24).chain([24]) {
+            check(vcx, up.clone(), expected);
+        }
+        page.update_in(vcx, |p, window, _| {
+            assert!(p.focus.is_focused(window));
+            assert_eq!(p.edit.as_ref().unwrap().sel, 7..8);
+            assert_eq!(p.list.logical_scroll_top(), top);
+            assert!(!p.wheel.running());
+        });
+        vcx.simulate_input("!");
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| assert_eq!(s.session.read(cx).ws.tree.node(row).text, "Preserv! this line"));
     }
 
     #[gpui::test]

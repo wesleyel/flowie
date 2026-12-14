@@ -412,6 +412,8 @@ struct Index {
     /// source -> mirrors of it. Readers keep the reachable ones.
     links: NodeIdMap<BTreeSet<NodeId>>,
     mirrors: NodeIdMap<BTreeSet<NodeId>>,
+    /// Membership of the two reverse indexes, independent of reachability and outline order.
+    reference_rev: u64,
     /// Starred nodes in starred-list order: (star key, id).
     stars: BTreeSet<(String, NodeId)>,
     /// Source nodes (`mirror == ROOT`) whose `text` parses as `{{query …}}`.
@@ -506,8 +508,22 @@ impl Index {
         self.children.get(&parent).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    /// Add (`add`) or remove a node's entries in the reverse indexes.
+    /// Inserts and removals have no targets in common with the other side.
     fn apply(&mut self, node: &Node, add: bool) {
+        self.apply_delta(node, add, link_targets(node), true);
+    }
+
+    /// Changing a link's label or moving it between text and note does not change
+    /// which records link to a page. Parse each version once, as for insert/remove.
+    fn replace(&mut self, before: &Node, after: &Node) {
+        let old = link_targets(before);
+        let new = link_targets(after);
+        let mirror_changed = before.mirror != after.mirror;
+        self.apply_delta(before, false, old.difference(&new).copied(), mirror_changed);
+        self.apply_delta(after, true, new.difference(&old).copied(), mirror_changed);
+    }
+
+    fn apply_delta(&mut self, node: &Node, add: bool, targets: impl IntoIterator<Item = NodeId>, mirror_changed: bool) {
         if node.id == ROOT {
             return;
         }
@@ -519,7 +535,8 @@ impl Index {
                 self.stars.remove(&key);
             }
         }
-        let edit = |map: &mut NodeIdMap<BTreeSet<NodeId>>, key: NodeId| {
+        let mut edit = |map: &mut NodeIdMap<BTreeSet<NodeId>>, key: NodeId| {
+            self.reference_rev += 1;
             if add {
                 map.entry(key).or_default().insert(node.id);
             } else if let Some(set) = map.get_mut(&key) {
@@ -529,11 +546,13 @@ impl Index {
                 }
             }
         };
-        for target in link_targets(node) {
+        for target in targets {
             edit(&mut self.links, target);
         }
         if node.mirror != ROOT {
-            edit(&mut self.mirrors, node.mirror);
+            if mirror_changed {
+                edit(&mut self.mirrors, node.mirror);
+            }
         } else if node.text.contains("{{") && crate::markup::parse_inline_query(&node.text).is_some() {
             if add {
                 self.inline_queries.insert(node.id);
@@ -925,11 +944,6 @@ impl Tree {
         node.deleted_at.is_some() && !self.index.revived.contains(&node.id)
     }
 
-    /// Add (`add`) or remove a node's entries in the reverse indexes.
-    fn index(&mut self, node: &Node, add: bool) {
-        self.index.apply(node, add);
-    }
-
     /// True when at least one reachable record in the outline has `{{query …}}` text.
     #[inline]
     pub fn has_inline_queries(&self) -> bool {
@@ -996,13 +1010,19 @@ impl Tree {
                 }
                 return;
             }
+            self.index.replace(b, a);
+        } else if let Some(b) = before {
+            self.index.apply(b, false);
+        } else if let Some(a) = after {
+            self.index.apply(a, true);
         }
-        if let Some(b) = before {
-            self.index(b, false);
-        }
-        if let Some(a) = after {
-            self.index(a, true);
-        }
+    }
+
+    /// Revision of backlink and mirror membership across all records. Pair it with
+    /// `instance_id` and `structure_rev` for reachable ids in outline order, never for labels.
+    #[inline]
+    pub fn reference_rev(&self) -> u64 {
+        self.index.reference_rev
     }
 
     /// Reachable nodes whose text or note links to `id`, in outline order.

@@ -39,22 +39,22 @@ impl Default for FooterPages {
     }
 }
 
-/// What the footer's lists were read for: the page's source, and the outline's revisions.
+/// Only ordered ids and counts: paths, labels, snippets and layout still use the live tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FooterKey {
     src: NodeId,
     tree: u64,
     structure_rev: u64,
-    content_rev: u64,
+    reference_rev: u64,
 }
 
 impl FooterKey {
     fn new(tree: &Tree, src: NodeId) -> Self {
-        Self { src, tree: tree.instance_id(), structure_rev: tree.structure_rev(), content_rev: tree.content_rev() }
+        Self { src, tree: tree.instance_id(), structure_rev: tree.structure_rev(), reference_rev: tree.reference_rev() }
     }
 
     fn same_revision(self, other: Self) -> bool {
-        self.tree == other.tree && self.structure_rev == other.structure_rev && self.content_rev == other.content_rev
+        self.tree == other.tree && self.structure_rev == other.structure_rev && self.reference_rev == other.reference_rev
     }
 }
 
@@ -104,8 +104,7 @@ pub(crate) struct FooterRefs {
 }
 
 impl NodePage {
-    /// The page's source and its backlinks and mirrors, sorted into outline order once per
-    /// outline revision rather than every frame.
+    /// Only changes to membership or structure require sorting the same source again.
     fn footer_refs(&mut self, cx: &Context<Self>) -> (NodeId, Rc<FooterRefs>) {
         let tree = &self.session.read(cx).ws.tree;
         if self.model.zoom == ROOT {
@@ -367,12 +366,12 @@ mod tests {
     fn row_link_counts_never_reuse_a_different_generation_or_a_reset() {
         let mut heights = Heights::default();
         let (a, b) = (NodeId(1), NodeId(2));
-        let mut key = FooterKey { src: a, tree: 1, structure_rev: 7, content_rev: 9 };
+        let mut key = FooterKey { src: a, tree: 1, structure_rev: 7, reference_rev: 9 };
         let mut calls = 0;
         // Isolate all three key components, including structure alone.
         for step in 0..5 {
             match step {
-                1 => key.content_rev += 1,
+                1 => key.reference_rev += 1,
                 2 => key.structure_rev += 1,
                 3 => key.tree += 1,
                 4 => heights.sync_template_slots(&[]),
@@ -395,7 +394,7 @@ mod tests {
         let mut calls = 0;
         for i in 0..96 {
             let n = i % 3 + 1;
-            let key = FooterKey { src: NodeId(n as u128), tree: 1, structure_rev: 7, content_rev: 9 };
+            let key = FooterKey { src: NodeId(n as u128), tree: 1, structure_rev: 7, reference_rev: 9 };
             assert_eq!(
                 cache.get_or_count(key, || {
                     calls += 1;

@@ -292,7 +292,24 @@ mod tests {
         assert_eq!(entry.shortcut_keys.as_deref(), Some("cmd-shift-l"));
         assert_eq!(entry.icon, VisualIcon::Svg("sun-moon"));
 
-        for query in ["主题", "明暗", "黑白", "浅色", "深色", "theme", "light", "dark", "appearance", "cmd-shift-l"] {
+        for query in [
+            "主题",
+            "切换主题",
+            "明暗",
+            "明暗切换",
+            "黑白",
+            "浅色",
+            "浅色模式",
+            "深色",
+            "深色模式",
+            "夜间",
+            "夜间模式",
+            "theme",
+            "light",
+            "dark",
+            "appearance",
+            "cmd-shift-l",
+        ] {
             let hits = filter_command_items(&items, query);
             assert!(hits.iter().any(|&ix| items[ix].target == target), "query {query:?} did not match app.toggle_theme");
         }

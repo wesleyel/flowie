@@ -362,7 +362,9 @@ mod tests {
         assert!(super::matches_global_query("quick capture", &none));
 
         let toggle_theme = ActionId::ToggleTheme.spec();
-        for query in ["主题", "明暗", "黑白", "theme", "light", "dark", "toggle-theme"] {
+        for query in
+            ["主题", "切换主题", "明暗", "明暗切换", "黑白", "浅色模式", "深色模式", "夜间模式", "theme", "light", "dark", "toggle-theme"]
+        {
             assert!(super::matches_query(toggle_theme, query, &none), "{query:?}");
         }
     }

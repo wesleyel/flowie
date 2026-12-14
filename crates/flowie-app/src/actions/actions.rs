@@ -138,10 +138,11 @@ impl ActionSpec {
     }
 
     pub const fn aliases(&self) -> &'static str {
+        const TOGGLE_THEME_ALIASES: &str = "theme appearance light dark night day 主题 切换主题 外观 明暗 明暗切换 黑白 浅色 浅色模式 深色 深色模式 暗黑 日间 夜间 夜间模式";
         match self.slash {
             Some(s) => s.aliases,
             None => match self.id {
-                ActionId::ToggleTheme => "theme appearance light dark night day 主题 外观 明暗 黑白 浅色 深色 暗黑 日间 夜间",
+                ActionId::ToggleTheme => TOGGLE_THEME_ALIASES,
                 _ => "",
             },
         }

@@ -666,6 +666,17 @@ impl NodePage {
         self.capsule_panel.as_ref()?.fields.iter().find(|(f, _)| *f == field).map(|(_, e)| e.clone())
     }
 
+    /// Commit or retain the capsule panel on scroll without letting caret-reveal
+    /// scroll the viewport back to the capsule row.
+    pub(super) fn commit_capsule_panel_on_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved_top = self.list.logical_scroll_top();
+        self.commit_capsule_panel(false, window, cx);
+        if self.capsule_panel.is_none() {
+            self.list.scroll_to(saved_top);
+            self.on_user_scroll();
+        }
+    }
+
     /// Write the panel's values (one undo step) and close it; with `open_after`, then open or
     /// search the capsule. A value that cannot be written keeps the panel open on that field.
     pub fn commit_capsule_panel(&mut self, open_after: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -675,9 +686,24 @@ impl NodePage {
             cx.notify();
             return;
         }
+        if let Some((_, composing)) = panel.fields.iter().find(|(_, e)| e.read(cx).is_composing()) {
+            composing.update(cx, |f, cx| {
+                if !f.is_focused(window) {
+                    f.focus(window, cx);
+                }
+            });
+            self.capsule_panel = Some(panel);
+            cx.notify();
+            return;
+        }
         let values: Vec<(CapsuleField, String)> = panel.fields.iter().map(|(f, e)| (*f, e.read(cx).text().to_string())).collect();
         let cap = panel.capsule.clone();
-        match cap.kind.apply_with_target(&values, panel.selected_target, panel.target_title.as_deref()) {
+        let result = if matches!(cap.kind, CapsuleKind::InternalLink { .. }) && panel.target_edited && panel.suggestions.is_empty() {
+            Err(CapsuleError::TargetNotFound)
+        } else {
+            cap.kind.apply_with_target(&values, panel.selected_target, panel.target_title.as_deref())
+        };
+        match result {
             Err(error) => {
                 let field = error_field(error);
                 panel.error = Some((field, error));

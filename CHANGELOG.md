@@ -79,11 +79,16 @@ Homebrew cask follows the newest version, including candidates.
 - **Editor**
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
   - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
+  - **Capsule drafts survive scrolling**: Scrolling past the top, bottom, or on a short page no longer closes an open link or capsule editor, and scrolling a longer page safely saves valid changes without snapping back while preserving invalid drafts, active IME composition, and focus.
 - **UI**
   - **Calendar opens right beneath its button**: Clicking the top-right calendar button (or opening it via shortcut) now fades the calendar in directly below the button from the very first frame—never flashing in the top-left corner—across sidebar toggles, in-page find, and window resizing.
   - **Inline capsules stay clear of surrounding text**: dates, links, `@mentions`, `#tags`, and highlights now reserve their horizontal padding and leading icon width in layout, so text immediately before or after a pill (such as `!!` before a date) is never covered in either reading or editing view.
   - **Quick Capture from command palette**: Choosing Quick Capture from the command palette, menu bar, or in-window shortcut now opens the panel reliably instead of crashing.
   - **Recording and typing with custom shortcuts**: Pressing an active global shortcut such as `⌘⇧L` while recording in Settings → Shortcuts now captures the key instead of running the command, and binding a plain or shifted character key no longer swallows typing in bullets or text fields.
+- **Outline**
+  - **Steadier, cleaner outline scrolling**: trackpad scrolling follows your fingers directly without trailing or background layout stutter on long pages, discrete mouse wheel ticks settle smoothly across 60Hz and 120Hz displays without losing small steps, reversing direction responds immediately, and scrolling past the top or bottom stops cleanly without idle jitter.
+  - **Quieter scrolling on long pages**: continuous scrolling no longer keeps background layout timers or extra idle redraws running once the visible page has settled.
+  - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.
 
 ## [1.2.3] - 2026-12-10
 

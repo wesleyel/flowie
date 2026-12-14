@@ -216,6 +216,18 @@ pub struct NodePage {
     pub(crate) inline_query_pages: HashMap<NodeId, usize>,
     pub kill_buffer: String,
     pub wheel: WheelScroll,
+    pub(super) scroll_active: bool,
+    pub(super) scroll_idle_deadline: Option<flowie_ui::platform::Instant>,
+    pub(super) scroll_idle_task: Option<gpui::Task<()>>,
+    scroll_capture_top: Option<gpui::ListOffset>,
+    #[cfg(test)]
+    pub(super) scroll_idle_spawns: usize,
+    #[cfg(test)]
+    pub(super) scroll_idle_wakeups: std::cell::Cell<usize>,
+    #[cfg(test)]
+    pub(super) refine_wakeups: usize,
+    #[cfg(test)]
+    pub(super) render_count: usize,
     pub heights: Heights,
     pub follow_edit: u8,
     /// A row to bring into view over the next frames, and how many frames are left: see
@@ -445,6 +457,18 @@ impl NodePage {
             inline_query_pages: HashMap::new(),
             kill_buffer: String::new(),
             wheel: WheelScroll::default(),
+            scroll_active: false,
+            scroll_idle_deadline: None,
+            scroll_idle_task: None,
+            scroll_capture_top: None,
+            #[cfg(test)]
+            scroll_idle_spawns: 0,
+            #[cfg(test)]
+            scroll_idle_wakeups: std::cell::Cell::new(0),
+            #[cfg(test)]
+            refine_wakeups: 0,
+            #[cfg(test)]
+            render_count: 0,
             heights: Heights::default(),
             follow_edit: 0,
             follow_row: None,
@@ -1428,6 +1452,10 @@ impl Page for NodePage {
 
 impl Render for NodePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.render_count += 1;
+        }
         let stale_drag = !cx.has_active_drag() && self.drag_state.as_ref().is_none_or(|s| s.saw_active_drag);
         if (stale_drag || !self.model.query.is_empty() || self.search_task.is_some() || self.reading_mode)
             && (self.drop.is_some() || self.drag_state.is_some())
@@ -1443,10 +1471,21 @@ impl Render for NodePage {
         if self.wheel.running() {
             let mut wheel = std::mem::take(&mut self.wheel);
             let mut moved = false;
-            wheel.step_with(|step| {
-                moved = true;
-                self.scroll_by_pixels(step, window, cx)
-            });
+            let before = self.list.logical_scroll_top();
+            if prefers_reduced_motion(cx) {
+                let rem = wheel.take_remaining();
+                wheel.stop();
+                self.scroll_by_pixels(rem, window, cx);
+                moved = self.list.logical_scroll_top() != before;
+            } else {
+                wheel.step_with(|step| {
+                    let can_continue = self.scroll_by_pixels(step, window, cx);
+                    if self.list.logical_scroll_top() != before {
+                        moved = true;
+                    }
+                    can_continue
+                });
+            }
             self.wheel = wheel;
             if moved {
                 drag_scrolled = true;
@@ -1514,9 +1553,20 @@ impl Render for NodePage {
             div()
                 .id("outline-scroll")
                 .size_full()
-                .on_scroll(cx.listener(|this, _, _, cx| {
-                    let closed = this.popover.close() | this.capsule_panel.take().is_some();
-                    if closed {
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                    let captured_before = this.scroll_capture_top.take();
+                    if ev.delta.pixel_delta(px(20.)).y == Pixels::ZERO {
+                        return;
+                    }
+                    if captured_before.is_some_and(|before| this.list.logical_scroll_top() == before) {
+                        return;
+                    }
+                    let mut changed = this.popover.close();
+                    if this.capsule_panel.is_some() {
+                        this.commit_capsule_panel_on_scroll(window, cx);
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }))
@@ -1548,19 +1598,68 @@ impl Render for NodePage {
                         return;
                     }
                     let dy = e.delta.pixel_delta(px(20.)).y;
+                    if e.delta.precise() && e.touch_phase == gpui::TouchPhase::Started {
+                        let stopped = wheel_target.update(cx, |this, cx| {
+                            if this.wheel.running() {
+                                this.wheel.stop();
+                                cx.notify();
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if dy == Pixels::ZERO {
+                            if stopped {
+                                cx.stop_propagation();
+                            }
+                            return;
+                        }
+                    }
                     let taken = dy != Pixels::ZERO
                         && wheel_target.update(cx, |this, cx| {
-                            this.on_user_scroll();
-                            if !e.delta.precise() && this.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx) {
-                                this.wheel.push(-dy);
-                            } else {
-                                this.wheel.stop();
-                                if !this.scroll_by_pixels(-dy, window, cx) && this.heights.current_map(this.model.zoom).is_none() {
-                                    return false;
+                            let delta = -dy;
+                            let smooth_wheel =
+                                !e.delta.precise() && this.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx);
+                            if smooth_wheel {
+                                if !this.can_scroll_delta(delta, window, cx) {
+                                    let was_running = this.wheel.running();
+                                    this.wheel.stop();
+                                    if was_running {
+                                        cx.notify();
+                                    }
+                                    let handled = this.heights.current_map(this.model.zoom).is_some();
+                                    if !handled {
+                                        this.scroll_capture_top = Some(this.list.logical_scroll_top());
+                                    }
+                                    return handled;
                                 }
+                                this.on_user_scroll();
+                                this.mark_scroll_active(cx);
+                                this.wheel.push(delta);
+                            } else {
+                                let was_running = this.wheel.running();
+                                this.wheel.stop();
+                                let before = this.list.logical_scroll_top();
+                                let _ = this.scroll_by_pixels(delta, window, cx);
+                                let moved = this.list.logical_scroll_top() != before;
+                                if !moved {
+                                    if was_running {
+                                        cx.notify();
+                                    }
+                                    let handled = this.heights.current_map(this.model.zoom).is_some();
+                                    if !handled {
+                                        this.scroll_capture_top = Some(before);
+                                    }
+                                    return handled;
+                                }
+                                this.on_user_scroll();
+                                this.mark_scroll_active(cx);
                             }
+                            this.scroll_capture_top = None;
                             this.popover.close();
-                            this.capsule_panel = None;
+                            if this.capsule_panel.is_some() {
+                                this.commit_capsule_panel_on_scroll(window, cx);
+                            }
                             if cx.has_active_drag() {
                                 if let Some((last_pos, dragged)) = this.drag_state.as_mut().map(|s| {
                                     s.last_key = None;

@@ -27,6 +27,7 @@ const MIN_TREE_HEIGHT: f32 = 240.0;
 /// at `ui_scale = 1.0`.
 const SIDEBAR_CHROME_HEIGHT: f32 = 76.0;
 
+const SUN_COLOR: u32 = 0xd78a51;
 const SUN_SVG: &[u8] =
     br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 112" width="260" height="112"><circle cx="178" cy="31" r="15" fill="black" opacity=".74"/></svg>"#;
 
@@ -93,7 +94,7 @@ impl LandscapePalette {
             // Light mode follows Paper's exact warm terracotta sun and accent-tinted pine ridges.
             let hills = theme.colors.accent;
             let shore = over(side, hills.opacity(0.92));
-            Self { celestial: hex(0xd78a51), hills, shore, side, dark: false }
+            Self { celestial: hex(SUN_COLOR), hills, shore, side, dark: false }
         }
     }
 }
@@ -110,7 +111,7 @@ impl SidebarLandscape {
     }
 }
 
-const TWILIGHT: RailSpec = RailSpec { duration: std::time::Duration::from_millis(640), curve: CubicBezier::EASE_IN_OUT };
+const TWILIGHT: RailSpec = RailSpec { duration: std::time::Duration::from_millis(460), curve: CubicBezier::EASE_IN_OUT };
 
 // Fade out at the ridge before the other body rises. The ridges are translucent.
 fn orbit(distance: f32) -> (f32, f32) {
@@ -127,20 +128,19 @@ impl RenderOnce for SidebarLandscape {
         let layer = |bytes: &'static [u8], color: Hsla| svg().data(bytes).absolute().left_0().top_0().w(px(w)).h(px(h)).text_color(color);
 
         let target = if palette.dark { 1. } else { 0. };
-        let state = window.use_keyed_state("sidebar-twilight", cx, |_, _| (ReversibleTween::settled(target), [palette; 2]));
-        let (night, hills, celestial) = state.update(cx, |(motion, colors), cx| {
-            colors[usize::from(palette.dark)] = palette;
+        let state = window.use_keyed_state("sidebar-twilight", cx, |_, _| ReversibleTween::settled(target));
+        let night = state.update(cx, |motion, cx| {
             if motion.target() != target {
                 motion.animate_to(target, TWILIGHT, crate::platform::prefers_reduced_motion(cx));
             }
-            if !motion.is_running() {
-                motion.snap(target);
-                return (target, palette.hills, palette.celestial);
+            if motion.is_running() {
+                motion.sample(window, cx)
+            } else {
+                target
             }
-            let night = motion.sample(window, cx);
-            let hills = over(colors[0].hills, colors[1].hills.opacity(night));
-            (night, hills, colors[usize::from(night >= 0.5)].celestial)
         });
+        // The sky changes immediately. Silhouette the setting moon against daylight.
+        let moon = if palette.dark { palette.celestial } else { palette.hills };
         let unit = w / LANDSCAPE_ASPECT_W;
         let drift = 4. * night * (1. - night) * unit;
         let body = |bytes, color: Hsla, distance| {
@@ -153,12 +153,12 @@ impl RenderOnce for SidebarLandscape {
             .w(px(w))
             .h(px(h))
             .overflow_hidden()
-            .when(night < 0.5, |d| d.child(body(SUN_SVG, celestial, night)))
-            .when(night > 0.5, |d| d.child(body(MOON_SVG, celestial, 1. - night)))
+            .when(night < 0.5, |d| d.child(body(SUN_SVG, hex(SUN_COLOR), night)))
+            .when(night > 0.5, |d| d.child(body(MOON_SVG, moon, 1. - night)))
             .child(layer(MIST_SVG, palette.side))
-            .child(layer(BIRDS_SVG, hills).left(px(5. * drift)).top(px(-2. * drift)))
-            .child(layer(HILLS_SVG, hills))
-            .child(layer(RIPPLES_SVG, palette.side).left(px(-3. * drift)))
+            .child(layer(BIRDS_SVG, palette.hills).top(px(-drift)))
+            .child(layer(HILLS_SVG, palette.hills))
+            .child(layer(RIPPLES_SVG, palette.side).left(px(-2. * drift)))
             .child(layer(SHORE_SVG, palette.shore))
     }
 }
@@ -167,6 +167,18 @@ impl RenderOnce for SidebarLandscape {
 mod tests {
     use super::*;
     use crate::ui::theme::Theme;
+
+    #[test]
+    fn twilight_reverses_from_either_half_and_can_finish_immediately() {
+        for (start, target) in [(0.25, 0.), (0.75, 1.)] {
+            let mut motion = ReversibleTween::settled(start);
+            motion.animate_to(target, TWILIGHT, false);
+            assert_eq!(motion.value_at(0.), start);
+            motion.animate_to(target, TWILIGHT, true);
+            assert_eq!(motion.value(), target);
+            assert!(!motion.is_running());
+        }
+    }
 
     #[test]
     fn twilight_hides_each_body_before_the_other_rises() {
@@ -206,7 +218,7 @@ mod tests {
         let dark = LandscapePalette::resolve(Theme::dark());
         assert!(!light.dark);
         assert!(dark.dark);
-        assert_eq!(light.celestial, hex(0xd78a51));
+        assert_eq!(light.celestial, hex(SUN_COLOR));
         assert_eq!(light.hills, Theme::light().colors.accent);
         assert_ne!(dark.celestial, light.celestial);
         assert_ne!(dark.hills, Theme::dark().colors.accent);

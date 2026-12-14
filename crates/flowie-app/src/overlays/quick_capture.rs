@@ -126,6 +126,8 @@ fn is_allowed_capture_command(id: &str) -> bool {
                 | "outline.expand"
                 | "outline.expand_all"
                 | "outline.expand_level"
+                | "outline.expand_one_level"
+                | "outline.collapse_one_level"
                 | "outline.move_up"
                 | "outline.move_down"
                 | "outline.delete"

@@ -746,6 +746,8 @@
     "level-1": "Show 1 level",
     "level-2": "Show 2 levels",
     "level-3": "Show 3 levels",
+    "expand-one-level": "Show one more level",
+    "collapse-one-level": "Show one fewer level",
     "move-up": "Move up",
     "move-down": "Move down",
     "move-to": "Move to…",

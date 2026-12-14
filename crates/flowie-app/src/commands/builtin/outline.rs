@@ -14,6 +14,8 @@ pub(super) fn register(reg: &mut CommandRegistry) {
     page_cmd!(reg, "outline.expand", edit_cap, CommandUndoPolicy::None);
     page_cmd!(reg, "outline.expand_all", edit_cap, CommandUndoPolicy::None);
     page_cmd!(reg, "outline.expand_level", edit_cap, CommandUndoPolicy::None);
+    page_cmd!(reg, "outline.expand_one_level", edit_cap, CommandUndoPolicy::None);
+    page_cmd!(reg, "outline.collapse_one_level", edit_cap, CommandUndoPolicy::None);
     page_cmd!(reg, "outline.move_up", edit_cap, CommandUndoPolicy::SingleAction);
     page_cmd!(reg, "outline.move_down", edit_cap, CommandUndoPolicy::SingleAction);
     page_cmd!(reg, "outline.delete", edit_cap, CommandUndoPolicy::SingleAction);

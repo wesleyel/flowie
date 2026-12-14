@@ -710,6 +710,8 @@
     "level-1": "显示 1 层",
     "level-2": "显示 2 层",
     "level-3": "显示 3 层",
+    "expand-one-level": "整页多展开一层",
+    "collapse-one-level": "整页少展开一层",
     "move-up": "上移",
     "move-down": "下移",
     "move-to": "移动到…",

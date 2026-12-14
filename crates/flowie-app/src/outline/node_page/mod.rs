@@ -58,7 +58,7 @@ use structure::DropTarget;
 pub const HEAD: usize = 1;
 
 /// Commands that mutate outline content or structure and are locked during Reading Mode.
-/// Folding (`outline.collapse`/`expand`/`expand_all`/`expand_level`), display toggles,
+/// Folding (including whole-page depth steps), display toggles,
 /// navigation, and search remain enabled.
 pub(crate) fn is_mutating_outline_command(id: &str) -> bool {
     matches!(
@@ -848,7 +848,9 @@ impl NodePage {
             return None;
         }
         let from_mirror = near.is_some_and(|n| n.is_virtual());
-        if !from_mirror && self.model.row_index(id).is_some() {
+        // A supplied virtual id already names the exact occurrence. Falling
+        // back to the first copy after its previous child disappears loses it.
+        if (!from_mirror || id.is_virtual()) && self.model.row_index(id).is_some() {
             return None;
         }
         let best = {
@@ -1143,6 +1145,19 @@ impl NodePage {
         self.close_inline();
         self.clear_pending_rename();
 
+        // Undo can reopen a mirror. Check its exact occurrence *after* projecting
+        // the fold, before ancestry would redirect the caret to an external source.
+        // An oversized batch omits its change list; require the same exact row.
+        let projected_fold = !zoom_gone
+            && self.model.query.is_empty()
+            && caret.is_some_and(|c| c.node.is_virtual())
+            && outcome.structure_changed
+            && outcome.changes.as_deref().is_none_or(|changes| {
+                !changes.is_empty() && changes.iter().all(|c| matches!(c.edit, flowie_core::tree::Edit::Fold { .. }))
+            });
+        if projected_fold {
+            self.refresh(true, cx);
+        }
         if let Some(c) = caret {
             let zoom_target = {
                 let s = self.session.read(cx);
@@ -1150,8 +1165,9 @@ impl NodePage {
                     let zoom_src = if self.model.zoom == ROOT { ROOT } else { s.ws.tree.source(self.model.zoom) };
                     // Content edits below a mirror request a structural refresh with no moved rows.
                     // Trust the exact visible occurrence: is_ancestor resolves it to the source on another page.
-                    let visible_mirror =
-                        c.node.is_virtual() && matches!(outcome.changes.as_deref(), Some([])) && self.model.row_index(c.node).is_some();
+                    let visible_mirror = c.node.is_virtual()
+                        && (projected_fold || matches!(outcome.changes.as_deref(), Some([])))
+                        && self.model.row_index(c.node).is_some();
                     let needs_zoom = !visible_mirror
                         && c.node != self.model.zoom
                         && s.ws.tree.source(c.node) != zoom_src
@@ -1197,12 +1213,14 @@ impl NodePage {
             if !spliced {
                 self.filter_rows_keeping(false, cx);
             }
-        } else if let Some(changes) = applied_changes {
-            if !self.try_incremental_outline_refresh(changes, true, cx) {
+        } else if !projected_fold {
+            let spliced = match applied_changes {
+                Some(changes) => self.try_incremental_outline_refresh(changes, true, cx),
+                None => self.splice_external(outcome, true, cx),
+            };
+            if !spliced {
                 self.refresh(true, cx);
             }
-        } else if !self.splice_external(outcome, true, cx) {
-            self.refresh(true, cx);
         }
 
         match caret {
@@ -1451,6 +1469,9 @@ impl Page for NodePage {
     }
 
     fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {
+        if blocks::page_depth_step(id.as_str()).is_some() {
+            return CommandState { enabled: self.can_step_page_depth(cx), ..CommandState::default() };
+        }
         if id.as_str() == "outline.reading_mode" {
             return CommandState { enabled: true, checked: self.reading_mode, label_override: None };
         }
@@ -1507,6 +1528,12 @@ impl Page for NodePage {
     }
 
     fn handle_command(&mut self, id: &CommandId, args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        let depth_step = blocks::page_depth_step(id.as_str());
+        // A removed zoom target must not redirect a page-local fold to Home.
+        // Ignore steps before the generic command path can cancel a preedit.
+        if depth_step.is_some() && (!self.can_step_page_depth(cx) || self.search_field.read(cx).is_focused(window)) {
+            return Ok(true);
+        }
         // A command can run before the session's event for the last outside change arrives
         // (a key in the same frame, the next step of a macro).
         if self.reconcile_with_tree(cx) {
@@ -1514,6 +1541,10 @@ impl Page for NodePage {
         }
         if std::mem::take(&mut self.pending_text_input_sync) {
             window.notify_text_input_changed(&self.focus);
+        }
+        if let Some(step) = depth_step {
+            self.step_page_depth(step, cx);
+            return Ok(true);
         }
         if id.as_str() == "outline.reading_mode" {
             let next = !self.reading_mode;

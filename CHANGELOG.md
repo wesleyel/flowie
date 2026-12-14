@@ -15,6 +15,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Outline**
   - **Mirror source paths**: Click the path on the right of a mirror to return to the original bullet, or choose Go to mirror source in the command palette. Hover to see the full path.
   - **Fold controls**: Hover over a row with children to reveal a circled arrow for expanding or collapsing it. Indent guides stay continuous when the arrow is hidden.
+  - **One level at a time**: In Outline or the command palette, choose “Show one more level” to open folded branches one level at a time or “Show one fewer level” to hide the deepest layer. Undo each step separately. In a mirror, the cursor stays in the same copy. Assign your own shortcuts in Settings.
   - **Markers keep pace with text**: bullets, checkboxes and the marker column scale with the outline font without changing indentation. Fold arrows stay clear of checkboxes at every size.
 - **Editor**
   - **Floating format bar**: Select text with the mouse or keyboard to apply bold, italic, strikethrough, highlighting, inline code or a link. Press Esc once to hide the bar without losing your selection.

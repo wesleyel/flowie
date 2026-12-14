@@ -11,6 +11,17 @@ function mirror(page: Page): Promise<string | null> {
   });
 }
 
+async function waitForFontSearch(page: Page): Promise<void> {
+  // The empty mirror by itself may still belong to the dismissed sidebar search.
+  // Wait until GPUI places its writable input mirror inside the popover.
+  await expect.poll(() => page.evaluate(() => {
+    const input = document.activeElement;
+    if (!(input instanceof HTMLTextAreaElement) || input.readOnly || input.value !== "") return false;
+    const box = input.getBoundingClientRect();
+    return box.left >= 760 && box.left <= 1070 && box.top >= 240 && box.top <= 450 && box.height > 1;
+  }), { message: "the font popover owns the writable input mirror" }).toBe(true);
+}
+
 function codeFont(page: Page): Promise<string> {
   return page.evaluate(() => JSON.parse(localStorage.getItem("flowie.config") ?? "{}").fonts?.mono ?? "");
 }
@@ -20,6 +31,7 @@ test("the open settings picker refreshes after a bundled font arrives", async ({
   const gate = new Promise<void>((resolve) => { unblock = resolve; });
   let requested = () => {};
   const requestStarted = new Promise<void>((resolve) => { requested = resolve; });
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:)/, (route) => route.abort());
   await page.route(bundledMono, async (route) => {
     requested();
     await gate;
@@ -51,7 +63,7 @@ test("the open settings picker refreshes after a bundled font arrives", async ({
     await page.mouse.wheel(0, 2000);
     await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     await canvas.click({ position: codeFontTrigger });
-    await expect.poll(() => mirror(page), { message: "open the Code font dropdown" }).toBe("");
+    await waitForFontSearch(page);
     await page.keyboard.insertText("plex");
     await expect.poll(() => mirror(page)).toBe("plex");
     await page.keyboard.press("ArrowDown");
@@ -72,7 +84,7 @@ test("the open settings picker refreshes after a bundled font arrives", async ({
     // Reopening the control keeps the same SettingsPage and its family cache;
     // keyboard selection must see the newly registered face in that cache.
     await canvas.click({ position: codeFontTrigger });
-    await expect.poll(() => mirror(page)).toBe("");
+    await waitForFontSearch(page);
     await page.keyboard.insertText("liberation mono");
     await expect.poll(() => mirror(page)).toBe("liberation mono");
     await expect.poll(async () => {

@@ -669,6 +669,125 @@ impl SegmentedLayout {
         Some((point(bounds.origin.x + x, bounds.origin.y + y), h))
     }
 
+    fn line_content_start(line: &VisualLine) -> usize {
+        line.segs.first().map_or(line.raw_range.start, |seg| seg.raw_range().start)
+    }
+
+    fn line_content_end(line: &VisualLine) -> usize {
+        line.segs.last().map_or(line.raw_range.end, |seg| seg.raw_range().end)
+    }
+
+    /// Horizontal window-space span `(x0, x1)` of non-empty `range` on `self.lines[line_ix]`,
+    /// or `None` when `range` does not cover `line_ix`.
+    ///
+    /// Soft-wrap boundaries are decided by visible segment content (`segs`) rather than hidden
+    /// delimiters, so a selection ending on closing markers right before a soft wrap stays at the
+    /// upper line's glyph end instead of filling trailing whitespace or spilling onto the next line.
+    fn line_selection_x(&self, line_ix: usize, range: &Range<usize>, map: &EditMap, bounds: Bounds<Pixels>) -> Option<(Pixels, Pixels)> {
+        let s = range.start.min(self.raw_len);
+        let e = range.end.min(self.raw_len);
+        if s >= e {
+            return None;
+        }
+        let line = self.lines.get(line_ix)?;
+        let prev = line_ix.checked_sub(1).and_then(|p| self.lines.get(p));
+        let next = self.lines.get(line_ix + 1);
+        let content_start = Self::line_content_start(line);
+        let content_end = Self::line_content_end(line);
+        let prev_soft = prev.is_some_and(|p| !p.hard_break);
+        let next_soft = !line.hard_break && next.is_some();
+        let prev_has_nl = prev.is_some_and(|p| p.hard_break && p.raw_range.end < line.raw_range.start);
+        let next_has_nl = line.hard_break && next.is_some_and(|n| line.raw_range.end < n.raw_range.start);
+
+        if let Some(p) = prev {
+            if prev_soft {
+                if e <= content_start {
+                    return None;
+                }
+            } else if prev_has_nl {
+                if e < line.raw_range.start {
+                    return None;
+                }
+            } else if e <= content_start.max(p.raw_range.end) {
+                return None;
+            }
+        }
+
+        if let Some(n) = next {
+            let next_c_start = Self::line_content_start(n);
+            if next_soft {
+                if s >= content_end && e > next_c_start {
+                    return None;
+                }
+            } else if next_has_nl {
+                if s > line.raw_range.end || (s == line.raw_range.end && e < n.raw_range.start) {
+                    return None;
+                }
+            } else if s >= content_end && e > next_c_start {
+                return None;
+            }
+        }
+
+        let started_on_prev = match prev {
+            None => false,
+            Some(p) if prev_soft => s < Self::line_content_end(p),
+            Some(p) if prev_has_nl => s <= p.raw_range.end,
+            Some(p) => s < Self::line_content_end(p),
+        };
+        let continues_to_next = match next {
+            None => false,
+            Some(n) if next_soft => e > Self::line_content_start(n),
+            Some(n) if next_has_nl => e >= n.raw_range.start,
+            Some(n) => e > Self::line_content_start(n),
+        };
+
+        let x0 = if started_on_prev { bounds.left() } else { bounds.origin.x + self.line_x_for_raw(line, s, map).0 };
+        let x1 = if continues_to_next { bounds.right() } else { bounds.origin.x + self.line_x_for_raw(line, e, map).0 };
+        Some((x0, x1))
+    }
+
+    fn raw_range_quads(&self, range: &Range<usize>, map: &EditMap, bounds: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        let mut quads = Vec::new();
+        for (line_ix, line) in self.lines.iter().enumerate() {
+            if let Some((x0, x1)) = self.line_selection_x(line_ix, range, map, bounds) {
+                if x1 > x0 {
+                    quads.push(Bounds::new(point(x0, bounds.origin.y + line.y), size(x1 - x0, line.height)));
+                }
+            }
+        }
+        quads
+    }
+
+    pub fn selection_bounds(&self, sel_raw: &Range<usize>, map: &EditMap) -> Option<Bounds<Pixels>> {
+        let bounds = self.bounds.get();
+        let mut first: Option<(usize, Pixels, Pixels)> = None;
+        let mut last: Option<(usize, Pixels, Pixels)> = None;
+        for line_ix in 0..self.lines.len() {
+            if let Some((x0, x1)) = self.line_selection_x(line_ix, sel_raw, map, bounds) {
+                if first.is_none() {
+                    first = Some((line_ix, x0, x1));
+                }
+                last = Some((line_ix, x0, x1));
+            }
+        }
+        let (first_ix, fx0, fx1) = first?;
+        let (last_ix, _, _) = last?;
+        let first_line = &self.lines[first_ix];
+        let last_line = &self.lines[last_ix];
+        let top = bounds.origin.y + first_line.y;
+        if first_ix == last_ix {
+            let left = fx0.min(fx1);
+            let right = fx0.max(fx1).max(left + px(1.));
+            Some(Bounds::new(point(left, top), size(right - left, first_line.height)))
+        } else {
+            let height = last_line.y + last_line.height - first_line.y;
+            Some(Bounds::new(point(bounds.left(), top), size(bounds.size.width, height)))
+        }
+    }
+
     fn is_soft_wrapped(&self, line_ix: usize) -> bool {
         !self.lines[line_ix].hard_break && line_ix + 1 < self.lines.len()
     }
@@ -972,36 +1091,8 @@ impl SegmentedText {
     }
 
     fn paint_raw_range(&self, layout: &SegmentedLayout, range: &Range<usize>, color: Hsla, bounds: Bounds<Pixels>, window: &mut Window) {
-        if range.is_empty() {
-            return;
-        }
-        for (line_ix, line) in layout.lines.iter().enumerate() {
-            let next_line_start = layout.lines.get(line_ix + 1).map(|n| n.raw_range.start);
-            let spans_newline = line.hard_break && next_line_start.is_some_and(|ns| range.end >= ns);
-            if range.end <= line.raw_range.start && !line.raw_range.is_empty() {
-                continue;
-            }
-            if range.start > line.raw_range.end && !spans_newline {
-                continue;
-            }
-            if range.start == line.raw_range.end && !spans_newline {
-                continue;
-            }
-            let x0 = if range.start < line.raw_range.start {
-                bounds.left()
-            } else {
-                bounds.origin.x + layout.line_x_for_raw(line, range.start, &self.map).0
-            };
-            let x1 = if range.end > line.raw_range.end {
-                bounds.right()
-            } else {
-                bounds.origin.x + layout.line_x_for_raw(line, range.end, &self.map).0
-            };
-            let right = if spans_newline { bounds.right() } else { x1 };
-            if right > x0 {
-                let quad = Bounds::from_corners(point(x0, bounds.origin.y + line.y), point(right, bounds.origin.y + line.y + line.height));
-                window.paint_quad(fill(quad, color));
-            }
+        for quad in layout.raw_range_quads(range, &self.map, bounds) {
+            window.paint_quad(fill(quad, color));
         }
     }
 }
@@ -1368,5 +1459,162 @@ mod tests {
             assert!(sel_box.size.width > px(0.) && sel_box.size.height >= line_height);
             assert!(edit_layout.selection_bounds(&(bold_start..bold_start), &ev.map).is_none());
         });
+    }
+
+    #[gpui::test]
+    fn selection_bounds_and_highlight_respect_soft_wraps_hidden_markers_and_tall_math(cx: &mut gpui::TestAppContext) {
+        use gpui::{div, prelude::*, Context, Render};
+
+        struct SegProbe {
+            raw: &'static str,
+            sel: Range<usize>,
+            fold_sel: Option<Range<usize>>,
+            width: Pixels,
+            sel_color: Hsla,
+            last_seg: Option<Rc<SegmentedLayout>>,
+            last_map: Option<EditMap>,
+        }
+
+        impl Render for SegProbe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let theme = crate::ui::theme::Theme::light();
+                let font = gpui::font("Inter");
+                let font_size = px(15.);
+                let line_height = px(24.);
+                let style = rich::Style {
+                    theme: &theme,
+                    font: font.clone(),
+                    color: theme.colors.text,
+                    completed: false,
+                    highlights: &[],
+                    code: false,
+                    overdue_before: None,
+                };
+                let build_sel = self.fold_sel.as_ref().unwrap_or(&self.sel);
+                let ev = rich::build_edit(self.raw, build_sel, &style);
+                let map = ev.map.clone();
+                self.last_map = Some(map.clone());
+                let entity = cx.entity();
+                div().w(self.width).child(SegmentedText::new(
+                    ev.pieces,
+                    map,
+                    self.raw.len(),
+                    font,
+                    font_size,
+                    line_height,
+                    theme.colors.text,
+                    MathAlign::Center,
+                    theme.radius.sm,
+                    self.sel.clone(),
+                    None,
+                    self.sel.end,
+                    theme.colors.caret,
+                    self.sel_color,
+                    false,
+                    false,
+                    move |seg, _, _, app| {
+                        entity.update(app, |this, _| {
+                            this.last_seg = Some(seg);
+                        });
+                    },
+                ))
+            }
+        }
+
+        let sel_marker_color = gpui::hsla(0.31, 0.85, 0.45, 0.4);
+        let (probe, cx) = cx.add_window_view(|_, _| SegProbe {
+            raw: "hello **world** #tag",
+            sel: 6..15,
+            fold_sel: None,
+            width: px(102.),
+            sel_color: sel_marker_color,
+            last_seg: None,
+            last_map: None,
+        });
+
+        // 1. `hello **world** #tag` wrapping right after `world` (`w = 102`, `w = 48`, `w = 110`):
+        //    selecting `6..15` (`"**world**"`) must NOT extend selection highlight into trailing blank
+        //    space and must NOT include the next wrapped line (`#tag`) in `selection_bounds`.
+        for width in [px(102.), px(48.), px(110.)] {
+            probe.update(cx, |p, cx| {
+                p.raw = "hello **world** #tag";
+                p.sel = 6..15;
+                p.fold_sel = None;
+                p.width = width;
+                cx.notify();
+            });
+            cx.update(|window, app| window.draw(app).clear(app));
+            cx.update(|_, app| {
+                let p = probe.read(app);
+                let seg = p.last_seg.clone().expect("painted segmented layout");
+                let map = p.last_map.as_ref().expect("edit map");
+                let editor_bounds = seg.bounds();
+                let quads = seg.raw_range_quads(&(6..15), map, editor_bounds);
+                let edit_layout = crate::text::editor::EditLayout::Segmented(seg.clone());
+                let sb = edit_layout.selection_bounds(&(6..15), map).expect("selection bounds for 6..15");
+
+                assert_eq!(quads.len(), 1, "expected a single selection highlight quad for `6..15` at width {width:?}: {quads:?}");
+                assert_eq!(sb.size.height, px(24.), "6..15 must stay single-line at width {width:?}: {sb:?}");
+                assert!(
+                    quads[0].right() < editor_bounds.right() - px(1.),
+                    "highlight {quads:?} must not extend across trailing whitespace to right edge {:?} at width {width:?}",
+                    editor_bounds.right()
+                );
+                assert_eq!(sb, quads[0], "selection_bounds must match the single painted highlight quad at width {width:?}");
+            });
+        }
+
+        // 2. Soft-wrap boundary endpoints in `Segmented`: at `w = 110`, soft wrap falls right at raw 16
+        //    (between `"hello **world** "` on line 0 and `"#tag"` on line 1).
+        cx.update(|_, app| {
+            let p = probe.read(app);
+            let seg = p.last_seg.clone().expect("segmented layout at w=110");
+            let map = p.last_map.as_ref().expect("edit map");
+            let bounds = seg.bounds();
+            let edit_layout = crate::text::editor::EditLayout::Segmented(seg);
+
+            // `end == 16` stays at the end of upper line 0.
+            let upper = edit_layout.selection_bounds(&(0..16), map).expect("0..16 bounds");
+            assert_eq!(upper.origin.y, bounds.origin.y);
+            assert_eq!(upper.size.height, px(24.));
+
+            // `start == 16` starts on lower line 1 (`#tag`).
+            let lower = edit_layout.selection_bounds(&(16..20), map).expect("16..20 bounds");
+            assert_eq!(lower.origin.y, bounds.origin.y + px(24.));
+            assert_eq!(lower.size.height, px(24.));
+        });
+
+        // 3. Tall inline formula and folded display formula lines: `selection_bounds` covers full `line.height`.
+        for (raw, sel, fold_sel, line_ix) in [
+            (r"calc $\frac{\int_0^1 x^2\,dx}{\sqrt{1+x^4}}$ done", 0..4, None, 0usize),
+            (r"calc $\frac{\int_0^1 x^2\,dx}{\sqrt{1+x^4}}$ done", 45..49, None, 0usize),
+            (r"intro $$\frac{\int_0^1 x^2\,dx}{\sqrt{1+x^4}}$$ outro", 6..47, Some(0..0), 1usize),
+        ] {
+            probe.update(cx, |p, cx| {
+                p.raw = raw;
+                p.sel = sel.clone();
+                p.fold_sel = fold_sel;
+                p.width = px(420.);
+                cx.notify();
+            });
+            cx.update(|window, app| window.draw(app).clear(app));
+            cx.update(|_, app| {
+                let p = probe.read(app);
+                let seg = p.last_seg.clone().expect("math segmented layout");
+                let map = p.last_map.as_ref().expect("math edit map");
+                let bounds = seg.bounds();
+                let target_line = &seg.lines[line_ix];
+                assert!(
+                    target_line.height > seg.line_height,
+                    "expected tall math line > {:?}, got {:?} for `{raw}`",
+                    seg.line_height,
+                    target_line.height
+                );
+                let edit_layout = crate::text::editor::EditLayout::Segmented(seg.clone());
+                let sb = edit_layout.selection_bounds(&sel, map).expect("math line selection bounds");
+                assert_eq!(sb.origin.y, bounds.origin.y + target_line.y);
+                assert_eq!(sb.size.height, target_line.height);
+            });
+        }
     }
 }

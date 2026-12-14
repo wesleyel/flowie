@@ -124,20 +124,32 @@ impl EditLayout {
     /// Bounding box enclosing a non-empty raw byte selection `sel_raw` in window coordinates
     /// (for anchoring floating selection toolbars across both `Plain` and `Segmented` editors).
     pub fn selection_bounds(&self, sel_raw: &Range<usize>, map: &EditMap) -> Option<Bounds<Pixels>> {
-        if sel_raw.is_empty() {
+        let norm = if sel_raw.start <= sel_raw.end { sel_raw.clone() } else { sel_raw.end..sel_raw.start };
+        if norm.is_empty() {
             return None;
         }
-        let (start, start_lh) = self.position_for_raw(sel_raw.start, map)?;
-        let (end, end_lh) = self.position_for_raw(sel_raw.end, map)?;
-        let editor_bounds = self.bounds();
-        if (end.y - start.y).abs() < px(1.) {
-            let left = start.x.min(end.x);
-            let right = start.x.max(end.x).max(left + px(1.));
-            Some(Bounds::from_corners(point(left, start.y), point(right, start.y + start_lh.max(end_lh))))
-        } else {
-            let top = start.y.min(end.y);
-            let bottom = (start.y + start_lh).max(end.y + end_lh);
-            Some(Bounds::from_corners(point(editor_bounds.left(), top), point(editor_bounds.right(), bottom)))
+        match self {
+            Self::Plain { layout, bounds } => {
+                let disp_start = map.to_display(norm.start).min(layout.len());
+                let disp_end = map.to_display(norm.end).min(layout.len());
+                let (start, end) = if disp_start == disp_end {
+                    let p = plain_selection_endpoint(layout, disp_end, true)?;
+                    (p, p)
+                } else {
+                    (plain_selection_endpoint(layout, disp_start, false)?, plain_selection_endpoint(layout, disp_end, true)?)
+                };
+                let lh = layout.line_height();
+                if (end.y - start.y).abs() < px(1.) {
+                    let left = start.x.min(end.x);
+                    let right = start.x.max(end.x).max(left + px(1.));
+                    Some(Bounds::from_corners(point(left, start.y), point(right, start.y + lh)))
+                } else {
+                    let top = start.y.min(end.y);
+                    let bottom = (start.y + lh).max(end.y + lh);
+                    Some(Bounds::from_corners(point(bounds.left(), top), point(bounds.right(), bottom)))
+                }
+            }
+            Self::Segmented(seg) => seg.selection_bounds(&norm, map),
         }
     }
 
@@ -197,6 +209,45 @@ impl EditLayout {
             Self::Segmented(seg) => seg.visual_line_edge(text, caret, map, forward),
         }
     }
+}
+
+/// Resolve a display byte endpoint of a non-empty selection in `layout`, keeping `is_end == true`
+/// at the trailing edge of the upper soft-wrapped sub-line and `is_end == false` at the leading
+/// edge of the lower soft-wrapped sub-line when `disp_ix` lands right on a soft-wrap boundary.
+fn plain_selection_endpoint(layout: &TextLayout, disp_ix: usize, is_end: bool) -> Option<Point<Pixels>> {
+    let lines = layout.line_layouts();
+    if lines.is_empty() {
+        return layout.position_for_index(disp_ix);
+    }
+    let bounds = layout.bounds();
+    let lh = layout.line_height();
+    let disp_ix = disp_ix.min(layout.len());
+    let mut logical_start = 0usize;
+    let mut y = bounds.origin.y;
+    for (line_ix, line) in lines.iter().enumerate() {
+        let is_last_logical = line_ix + 1 == lines.len();
+        if disp_ix > logical_start + line.len() && !is_last_logical {
+            y += lh * (line.wrap_boundaries().len() + 1) as f32;
+            logical_start += line.len() + 1;
+            continue;
+        }
+        let local_ix = disp_ix.saturating_sub(logical_start).min(line.len());
+        let wbs = line.wrap_boundaries();
+        let mut sub_start = 0usize;
+        for (sub_ix, sub_end) in wbs.iter().map(|wb| line.runs()[wb.run_ix].glyphs[wb.glyph_ix].index).chain([line.len()]).enumerate() {
+            let has_next_soft = sub_ix < wbs.len();
+            let belongs_here = if is_end { local_ix <= sub_end } else { local_ix < sub_end || !has_next_soft };
+            if belongs_here {
+                let x = bounds.origin.x + line.unwrapped_layout.x_for_index(local_ix) - line.unwrapped_layout.x_for_index(sub_start);
+                return Some(point(x, y));
+            }
+            sub_start = sub_end;
+            y += lh;
+        }
+        let x = bounds.origin.x + line.unwrapped_layout.x_for_index(local_ix) - line.unwrapped_layout.x_for_index(sub_start);
+        return Some(point(x, y));
+    }
+    layout.position_for_index(disp_ix)
 }
 
 /// Start or end byte offset of the `\n`-delimited logical line containing `caret`.
@@ -525,5 +576,98 @@ mod tests {
         assert_eq!(visual_line_edge(&raw, 10, &map, None, None, false), 0);
         assert_eq!(visual_line_edge(&raw, 10, &map, None, None, true), raw.len());
         assert_eq!(visual_line_edge("", 0, &EditMap::new("", false), None, None, true), 0);
+    }
+
+    #[gpui::test]
+    fn plain_selection_bounds_handles_soft_wrap_boundaries_and_hard_breaks(cx: &mut gpui::TestAppContext) {
+        use crate::text::rich::{self, Piece, Style};
+        use crate::ui::theme::Theme;
+        use gpui::{div, prelude::*, Context, Render};
+
+        struct PlainProbe {
+            text: String,
+            runs: Vec<TextRun>,
+            width: Pixels,
+            font_size: Pixels,
+            line_height: Pixels,
+            last_layout: Option<TextLayout>,
+        }
+
+        impl Render for PlainProbe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let st = StyledText::new(self.text.clone()).with_runs(self.runs.clone());
+                self.last_layout = Some(st.layout().clone());
+                div().w(self.width).text_size(self.font_size).line_height(self.line_height).child(st)
+            }
+        }
+
+        let theme = Theme::light();
+        let font = gpui::font("Inter");
+        let font_size = px(15.);
+        let line_height = px(24.);
+        let raw = "hello **world** nextword\ntail";
+        let (text, runs, map) = {
+            let style = Style {
+                theme: &theme,
+                font,
+                color: theme.colors.text,
+                completed: false,
+                highlights: &[],
+                code: false,
+                overdue_before: None,
+            };
+            let ev = rich::build_edit(raw, &(6..15), &style);
+            match ev.pieces.into_iter().next().unwrap() {
+                Piece::Text { text, runs, .. } => (text, runs, ev.map),
+                _ => unreachable!(),
+            }
+        };
+
+        let (probe, cx) = cx.add_window_view(|_, _| PlainProbe { text, runs, width: px(90.), font_size, line_height, last_layout: None });
+        cx.update(|window, app| window.draw(app).clear(app));
+
+        cx.update(|_, app| {
+            let layout = probe.read(app).last_layout.clone().expect("painted layout");
+            let bounds = layout.bounds();
+            let wbs: Vec<usize> = layout.line_layouts()[0]
+                .wrap_boundaries()
+                .iter()
+                .map(|wb| layout.line_layouts()[0].runs()[wb.run_ix].glyphs[wb.glyph_ix].index)
+                .collect();
+            assert_eq!(wbs, vec![6, 12], "expected soft wrap right after `hello ` and `world `");
+
+            let edit_layout = EditLayout::Plain { layout, bounds };
+
+            // `end` right on soft-wrap boundary 6 (`"hello "`) stays on upper line 0.
+            let upper = edit_layout.selection_bounds(&(0..6), &map).expect("upper soft-wrap selection");
+            assert_eq!(upper.origin.y, bounds.origin.y);
+            assert_eq!(upper.size.height, line_height);
+            assert!(upper.right() > bounds.left());
+
+            // `start` right on soft-wrap boundary 6 (`"**world**"`, raw 6..15 -> disp 6..11) stays on line 1 alone.
+            let mid_word = edit_layout.selection_bounds(&(6..15), &map).expect("wrapped bold token selection");
+            assert_eq!(mid_word.origin.y, bounds.origin.y + line_height);
+            assert_eq!(mid_word.size.height, line_height);
+            assert_eq!(mid_word.left(), bounds.left());
+
+            // `start` at soft-wrap 6 and `end` at soft-wrap 12 (`"**world** "`, raw 6..16 -> disp 6..12) stays on line 1 alone.
+            let mid_full = edit_layout.selection_bounds(&(6..16), &map).expect("full soft-wrapped middle line");
+            assert_eq!(mid_full.origin.y, bounds.origin.y + line_height);
+            assert_eq!(mid_full.size.height, line_height);
+
+            // `0..16` (`"hello **world** "`) ends right on soft-wrap boundary 12 and spans lines 0..=1, excluding line 2 (`"nextword"`).
+            let two_lines = edit_layout.selection_bounds(&(0..16), &map).expect("two soft-wrapped lines");
+            assert_eq!(two_lines.origin.y, bounds.origin.y);
+            assert_eq!(two_lines.size.height, line_height * 2.);
+
+            // `16..24` (`"nextword"`, ending before `\n`) stays on line 2; `16..25` (including `\n`) includes hard-break line 3.
+            let before_nl = edit_layout.selection_bounds(&(16..24), &map).expect("before hard break");
+            assert_eq!(before_nl.origin.y, bounds.origin.y + line_height * 2.);
+            assert_eq!(before_nl.size.height, line_height);
+
+            let across_nl = edit_layout.selection_bounds(&(16..25), &map).expect("across hard break");
+            assert_eq!(across_nl.origin.y, bounds.origin.y + line_height * 2.);
+            assert_eq!(across_nl.size.height, line_height * 2.);
+        });
     }
 }

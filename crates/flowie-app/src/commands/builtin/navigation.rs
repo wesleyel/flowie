@@ -159,12 +159,18 @@ pub(super) fn register(reg: &mut CommandRegistry) {
         id: CommandId::new("nav.toggle_sidebar"),
         capability: ui_cap,
         undo: CommandUndoPolicy::None,
-        evaluate: |host, _, cx| CommandState {
-            enabled: host.route_kind() == ActiveRouteKind::Node,
-            checked: host.config().read(cx).config().sidebar_open,
-            label_override: None,
+        evaluate: |host, args, cx| match host.route_kind() {
+            ActiveRouteKind::Node => {
+                CommandState { enabled: true, checked: host.config().read(cx).config().sidebar_open, label_override: None }
+            }
+            ActiveRouteKind::Settings => host.page_command_state(&CommandId::new("nav.toggle_sidebar"), args, cx),
+            ActiveRouteKind::Trash | ActiveRouteKind::WhatsNew => CommandState { enabled: false, checked: false, label_override: None },
         },
-        run: |host, _, _, cx| {
+        run: |host, args, window, cx| {
+            if host.route_kind() == ActiveRouteKind::Settings {
+                let open = host.run_page_command(&CommandId::new("nav.toggle_sidebar"), args, window, cx)?;
+                return Ok(CommandOutput::Bool(open));
+            }
             let open = host.config().update(cx, |store, cx| store.toggle_sidebar(cx));
             Ok(CommandOutput::Bool(open))
         },

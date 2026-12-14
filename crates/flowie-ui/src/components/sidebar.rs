@@ -120,6 +120,23 @@ pub struct DockUpdate {
     pub tooltip: SharedString,
 }
 
+/// Display props for the Paper sidebar mountain landscape and bottom icon tool dock,
+/// shared between the Outline sidebar and the Settings navigation sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarDockChrome {
+    pub show_landscape: bool,
+    pub active: Option<DockIntent>,
+    pub settings_label: &'static str,
+    pub settings_shortcut: Option<String>,
+    pub trash_label: &'static str,
+    pub trash_shortcut: Option<String>,
+    pub today_label: &'static str,
+    pub today_shortcut: Option<String>,
+    pub commands_label: &'static str,
+    pub commands_shortcut: Option<String>,
+    pub update: Option<DockUpdate>,
+}
+
 /// Display props for the Paper sidebar search trigger, landscape visibility,
 /// and bottom icon tool dock.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +153,24 @@ pub struct SidebarChrome {
     pub commands_label: &'static str,
     pub commands_shortcut: Option<String>,
     pub update: Option<DockUpdate>,
+}
+
+impl SidebarChrome {
+    pub fn dock_chrome(&self, active: Option<DockIntent>) -> SidebarDockChrome {
+        SidebarDockChrome {
+            show_landscape: self.show_landscape,
+            active,
+            settings_label: self.settings_label,
+            settings_shortcut: self.settings_shortcut.clone(),
+            trash_label: self.trash_label,
+            trash_shortcut: self.trash_shortcut.clone(),
+            today_label: self.today_label,
+            today_shortcut: self.today_shortcut.clone(),
+            commands_label: self.commands_label,
+            commands_shortcut: self.commands_shortcut.clone(),
+            update: self.update.clone(),
+        }
+    }
 }
 
 /// Typed interaction intent emitted by a virtualized row or sidebar chrome control.
@@ -987,6 +1022,7 @@ impl SidebarRail {
         let idle_ink = rail.secondary_ink(theme);
         let on_intent = Rc::new(on_intent);
 
+        let dock_chrome = chrome.dock_chrome(None);
         let on_search = Rc::clone(&on_intent);
         let search_box = div().flex_none().w_full().px(px(8. * k)).pt(px(8. * k)).pb(px(4. * k)).child(
             h_flex()
@@ -1043,12 +1079,127 @@ impl SidebarRail {
         .pb(px(8. * k))
         .track_scroll(scroll);
 
+        let dock_intent = Rc::clone(&on_intent);
+        let bottom_band = rail.bottom_band(dock_chrome, theme, move |intent, window, cx| {
+            dock_intent(RailIntent::Dock(intent), window, cx);
+        });
+
+        let base_scroll = scroll.0.borrow().base_handle.clone();
+        div()
+            .id("outline-sidebar")
+            .relative()
+            .flex_none()
+            .w(px(rail.width.max(0.)))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme.colors.sidebar_bg)
+            .font_family(theme.fonts.ui)
+            .text_size(theme.font_size.body)
+            .text_color(theme.colors.text)
+            .child(search_box)
+            .child(ScrollArea::new("outline-sidebar-bar", &base_scroll, scroll_list).flex_1().min_h_0())
+            .child(bottom_band)
+    }
+
+    /// Render a static category section heading row (`Options`, `Integrations`, `App`)
+    /// matching the Paper sidebar's [`GroupTone`] ink and trailing rule.
+    pub fn section_heading(self, id: impl Into<ElementId>, title: impl Into<SharedString>, theme: Theme) -> AnyElement {
+        let k = self.scale;
+        let item_h = Self::item_height(theme);
+        let tone = GroupTone::resolve_with_secondary(false, theme, self.secondary_ink(theme));
+        let title = title.into();
+        let inner = h_flex()
+            .id(id)
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .h(theme.control.large)
+            .pl(px(10. * k))
+            .pr(px(self.group_pad_right()))
+            .gap(px(6. * k))
+            .text_size(theme.font_size.caption)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(tone.title)
+            .child(div().truncate_line().child(single_line(&title)))
+            .child(div().flex_1().min_w_0().h(px(1.)).bg(tone.rule));
+        self.line(inner.into_any_element(), None, false, item_h, theme).into_any_element()
+    }
+
+    /// Render a navigation row (icon, label, optional trailing badge) using the Paper
+    /// sidebar's [`PageTone`] flush paper tab, inner bookmark spine, and cursor stroke.
+    #[allow(clippy::too_many_arguments)]
+    pub fn nav_item(
+        self,
+        id: impl Into<ElementId>,
+        icon_name: &'static str,
+        label: impl Into<SharedString>,
+        trailing: Option<AnyElement>,
+        current: bool,
+        cursor: bool,
+        theme: Theme,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let k = self.scale;
+        let c = theme.colors;
+        let item_h = Self::item_height(theme);
+        let label = label.into();
+        let tone = PageTone::resolve_with_secondary(RailMarker::Home, current, false, cursor, theme, self.secondary_ink(theme));
+        let leading = marker(k).child(icon(icon_name, 14. * k, tone.marker)).into_any_element();
+        let inner = h_flex()
+            .id(id)
+            .relative()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .h(theme.control.large)
+            .pl(px(self.inset(0)))
+            .pr(px(self.page_pad_right()))
+            .gap(px(4. * k))
+            .rounded_l(theme.radius.sm)
+            .cursor_pointer()
+            .text_color(tone.label)
+            .font_weight(tone.weight)
+            .when_some(tone.fill, |d, fill| d.bg(fill))
+            .when_some(tone.hover_fill, |d, hover_bg| d.hover(move |s| s.bg(hover_bg).text_color(tone.hover_label)))
+            .active(move |s| s.bg(tone.press_fill).text_color(tone.press_label))
+            .child(leading)
+            .child(div().flex_1().truncate_line().child(single_line(&label)))
+            .when_some(trailing, |d, t| d.child(t))
+            .when(tone.bookmark_spine, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top(px((4. * k).round()))
+                        .bottom(px((4. * k).round()))
+                        .w(px(self.spine_width()))
+                        .rounded_l(px(k.max(1.)))
+                        .bg(c.accent),
+                )
+            })
+            .on_click(move |_, window, cx| on_click(window, cx));
+        self.line(inner.into_any_element(), None, tone.cursor_stroke, item_h, theme).into_any_element()
+    }
+
+    /// Render the shared Paper mountain landscape (when `chrome.show_landscape`) and
+    /// Prototype A bottom tool dock.
+    pub fn bottom_band(
+        self,
+        chrome: SidebarDockChrome,
+        theme: Theme,
+        on_dock: impl Fn(DockIntent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let k = self.scale;
+        let on_dock = Rc::new(on_dock);
         let dock_tone = DockTone::resolve(chrome.show_landscape, theme);
         let btn_size = px((26. * k).round());
         let icon_size = px((14.5 * k).round());
+        let active_dock = chrome.active;
         let dock_btn = |id: &'static str, glyph: &'static str, label: &'static str, shortcut: Option<String>, intent: DockIntent| {
-            let emit = Rc::clone(&on_intent);
+            let emit = Rc::clone(&on_dock);
             let tip = dock_tooltip(label, shortcut.as_deref());
+            let is_active = active_dock == Some(intent);
             h_flex()
                 .id(id)
                 .group(id)
@@ -1058,6 +1209,7 @@ impl SidebarRail {
                 .justify_center()
                 .rounded(theme.radius.md)
                 .cursor_pointer()
+                .when(is_active, move |d| d.bg(dock_tone.hover_bg))
                 .hover(move |s| s.bg(dock_tone.hover_bg))
                 .active(move |s| s.bg(dock_tone.press_bg))
                 .tooltip(move |_, cx| {
@@ -1069,7 +1221,7 @@ impl SidebarRail {
                         .path(icon_path(glyph))
                         .size(icon_size)
                         .flex_none()
-                        .text_color(dock_tone.icon)
+                        .text_color(if is_active { dock_tone.hover_icon } else { dock_tone.icon })
                         .id((ElementId::from(id), "icon"))
                         .group_hover(id, move |s| s.text_color(dock_tone.hover_icon))
                         .group_active(id, move |s| s.text_color(dock_tone.press_icon)),
@@ -1077,13 +1229,13 @@ impl SidebarRail {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    emit(RailIntent::Dock(intent), window, cx);
+                    emit(intent, window, cx);
                 })
         };
 
-        let show_update_badge = rail.width >= 216. * k;
+        let show_update_badge = self.width >= 216. * k;
         let update_btn = chrome.update.map(|update| {
-            let emit = Rc::clone(&on_intent);
+            let emit = Rc::clone(&on_dock);
             let tip = update.tooltip.clone();
             let glyph = match update.kind {
                 DockUpdateKind::Available | DockUpdateKind::Downloading => "arrow-up-circle",
@@ -1136,7 +1288,7 @@ impl SidebarRail {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    emit(RailIntent::Dock(DockIntent::OpenUpdate), window, cx);
+                    emit(DockIntent::OpenUpdate, window, cx);
                 })
         });
 
@@ -1171,15 +1323,34 @@ impl SidebarRail {
             )
             .children(update_btn);
 
-        let bottom_band = if chrome.show_landscape {
-            v_flex().flex_none().w_full().child(SidebarLandscape::new(rail.width)).child(dock).into_any_element()
+        if chrome.show_landscape {
+            v_flex().flex_none().w_full().child(SidebarLandscape::new(self.width)).child(dock).into_any_element()
         } else {
             dock.into_any_element()
-        };
+        }
+    }
 
-        let base_scroll = scroll.0.borrow().base_handle.clone();
+    /// Render a Paper sidebar column with a custom top search slot and scrollable list
+    /// (used by the Settings navigation sidebar) sharing the same recessed desk surface,
+    /// mountain landscape, and bottom tool dock as [`Self::panel_with_chrome`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn custom_panel(
+        self,
+        id: &'static str,
+        search_slot: AnyElement,
+        scroll_id: &'static str,
+        scroll: &gpui::ScrollHandle,
+        list: AnyElement,
+        dock: SidebarDockChrome,
+        theme: Theme,
+        on_dock: impl Fn(DockIntent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let rail = Self { secondary_ink: Some(self.secondary_ink(theme)), ..self };
+        let k = rail.scale;
+        let search_box = div().flex_none().w_full().px(px(8. * k)).pt(px(8. * k)).pb(px(4. * k)).child(search_slot);
+        let bottom_band = rail.bottom_band(dock, theme, on_dock);
         div()
-            .id("outline-sidebar")
+            .id(id)
             .relative()
             .flex_none()
             .w(px(rail.width.max(0.)))
@@ -1191,7 +1362,7 @@ impl SidebarRail {
             .text_size(theme.font_size.body)
             .text_color(theme.colors.text)
             .child(search_box)
-            .child(ScrollArea::new("outline-sidebar-bar", &base_scroll, scroll_list).flex_1().min_h_0())
+            .child(ScrollArea::new(scroll_id, scroll, list).flex_1().min_h_0())
             .child(bottom_band)
     }
 

@@ -235,7 +235,7 @@ impl SettingsPage {
         let search = self.shortcut_search_field.clone();
 
         let k = theme.ui_scale;
-        let narrow_form = f32::from(window.viewport_size().width) < 580. * k;
+        let narrow_form = flowie_ui::components::settings::settings_pane_width(window, cx) < 580. * k;
         let shortcuts = ShortcutList::new(&theme, narrow_form);
         let caps = platform::host(cx).capabilities().clone();
         let mut sections: Vec<AnyElement> = Vec::new();

@@ -19,16 +19,18 @@ use gpui::{
 use crate::actions::{icons, keymap};
 use crate::command_schema::{CommandArgs, CommandId, CommandState, SettingsTabId};
 use crate::page::{
-    header_side_pad, render_auxiliary_header, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext, PageRoute,
-    PageViewState,
+    header_side_pad, render_auxiliary_header_with_sidebar, scroll_handle_edge, scroll_handle_page, Page, PageEvent, PageKeyContext,
+    PageRoute, PageSidebarChrome, PageViewState,
 };
 use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::file_service::FileService;
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::services::updater::{UpdateEvent, UpdateService};
 use flowie_ui::components::settings::{
-    compact_settings_layout, settings_tab_body, stepped_nav_tab, SettingsNavItem, SettingsNavSection, SettingsShell, SettingsShellIntent,
+    compact_settings_layout, set_settings_pane_width, settings_content_pane, settings_tab_body, stepped_nav_tab, SettingsNavItem,
+    SettingsNavSection, SettingsShell, SettingsShellIntent, SettingsSidebar,
 };
+use flowie_ui::components::sidebar::{DockIntent, SidebarDockChrome};
 use flowie_ui::components::{EscapePolicy, TextField, TextFieldEvent};
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform;
@@ -56,11 +58,15 @@ pub struct SettingsPage {
     agent_http_port_field: Entity<TextField>,
     shortcut_search_field: Entity<TextField>,
     /// Filters the sidebar to the tabs whose text matches.
-    search_field: Entity<TextField>,
-    compact_navigation_open: bool,
+    pub(crate) search_field: Entity<TextField>,
+    pub(crate) desktop_sidebar_open: bool,
+    pub(crate) compact_navigation_open: bool,
+    pub(crate) drawer_focus: FocusHandle,
+    pub(crate) sidebar_chrome: PageSidebarChrome,
     // While the compact index covers the form, arrows only preview a destination.
     // Keep its source and body scroll intact until a tap or Enter confirms.
     navigation_origin: Option<SettingsTabId>,
+    navigation_keyboard: bool,
     navigation_scroll: ScrollHandle,
     reveal_destination: bool,
     /// The dropdown (`Select`) that is open, by id.
@@ -89,6 +95,7 @@ impl SettingsPage {
         let os_user_name = platform::host(cx).full_user_name();
 
         let focus = cx.focus_handle();
+        let drawer_focus = cx.focus_handle();
 
         let author_name_field = {
             let page_focus = focus.clone();
@@ -162,6 +169,7 @@ impl SettingsPage {
         let search_field = cx.new(move |cx| {
             TextField::new(cx)
                 .with_placeholder_fn(|| t!("settings.search.placeholder").into())
+                .with_placeholder_when_focused(true)
                 .with_leading_icon("search")
                 .with_single_line_viewport(true)
                 .with_clear_button(true)
@@ -359,8 +367,12 @@ impl SettingsPage {
             agent_http_port_field,
             shortcut_search_field,
             search_field,
+            desktop_sidebar_open: true,
             compact_navigation_open: false,
+            drawer_focus,
+            sidebar_chrome: PageSidebarChrome::default(),
             navigation_origin: None,
+            navigation_keyboard: false,
             navigation_scroll: ScrollHandle::new(),
             reveal_destination: true,
             open_select: None,
@@ -553,7 +565,7 @@ impl Page for SettingsPage {
     }
 
     fn render_header(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        render_auxiliary_header(t!("settings.heading"), can_back, can_forward, &self.config, window, cx)
+        render_auxiliary_header_with_sidebar(t!("settings.heading"), self.sidebar_chrome, can_back, can_forward, &self.config, window, cx)
     }
 
     fn capture_view_state(&self, _cx: &App) -> PageViewState {
@@ -599,12 +611,14 @@ impl Page for SettingsPage {
         let scroll = if self.compact_navigation_open { self.navigation_scroll.clone() } else { self.scroll.clone() };
         match id.as_str() {
             "search.find" => {
-                let compact = Self::is_compact(window, cx);
+                let compact = self.is_compact(window, cx);
                 let target = if self.tab == SettingsTabId::Shortcuts && !(compact && self.compact_navigation_open) {
                     &self.shortcut_search_field
                 } else {
                     if compact {
                         self.begin_navigation(cx);
+                    } else if self.sidebar_chrome.has_sidebar && !self.desktop_sidebar_open {
+                        self.desktop_sidebar_open = true;
                     }
                     &self.search_field
                 };
@@ -628,7 +642,7 @@ impl Page for SettingsPage {
                     return Ok(true);
                 }
                 let navigating =
-                    self.search_field.read(cx).is_focused(window) || (Self::is_compact(window, cx) && self.compact_navigation_open);
+                    self.search_field.read(cx).is_focused(window) || (self.is_compact(window, cx) && self.compact_navigation_open);
                 let active_search =
                     if self.tab == SettingsTabId::Shortcuts && !navigating { &self.shortcut_search_field } else { &self.search_field };
                 if !active_search.read(cx).text().is_empty() {
@@ -636,7 +650,7 @@ impl Page for SettingsPage {
                     cx.notify();
                     return Ok(true);
                 }
-                if Self::is_compact(window, cx) && self.compact_navigation_open {
+                if self.is_compact(window, cx) && self.compact_navigation_open {
                     self.close_compact_navigation(false, window, cx);
                     return Ok(true);
                 }
@@ -730,8 +744,100 @@ fn stepped_tab(matches: &[SettingsTabId], current: SettingsTabId, backwards: boo
 }
 
 impl SettingsPage {
-    fn is_compact(window: &Window, cx: &App) -> bool {
-        compact_settings_layout(f32::from(window.viewport_size().width), cx.theme().ui_scale)
+    pub(crate) fn is_narrow(window: &Window, cx: &App) -> bool {
+        flowie_ui::config::sidebar_drawer_width(cx.theme().ui_scale, f32::from(window.viewport_size().width)).is_some()
+    }
+
+    fn is_compact(&self, window: &Window, cx: &App) -> bool {
+        if self.sidebar_chrome.has_sidebar {
+            Self::is_narrow(window, cx)
+        } else {
+            compact_settings_layout(f32::from(window.viewport_size().width), cx.theme().ui_scale)
+        }
+    }
+
+    pub(crate) fn is_sidebar_open(&self, narrow: bool) -> bool {
+        if narrow {
+            self.compact_navigation_open
+        } else {
+            self.desktop_sidebar_open
+        }
+    }
+
+    pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if Self::is_narrow(window, cx) {
+            if self.compact_navigation_open {
+                self.close_compact_navigation(false, window, cx);
+                false
+            } else {
+                self.begin_navigation(cx);
+                self.search_field.update(cx, |f, cx| f.focus(window, cx));
+                cx.notify();
+                true
+            }
+        } else {
+            self.desktop_sidebar_open = !self.desktop_sidebar_open;
+            if !self.desktop_sidebar_open && self.search_field.read(cx).is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
+            cx.notify();
+            self.desktop_sidebar_open
+        }
+    }
+
+    pub(crate) fn dismiss_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.compact_navigation_open {
+            return false;
+        }
+        self.close_compact_navigation(false, window, cx);
+        true
+    }
+
+    pub(crate) fn select_nav_tab(&mut self, tab_id: SettingsTabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tab(tab_id, cx);
+        if self.is_compact(window, cx) {
+            self.close_compact_navigation(true, window, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    pub(crate) fn render_sidebar(
+        &mut self,
+        width_px: f32,
+        dock: SidebarDockChrome,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+        on_dock: impl Fn(DockIntent, &mut Window, &mut App) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = cx.theme();
+        let caps = platform::host(cx).capabilities().clone();
+        let query = self.search_field.read(cx).text().to_string();
+        let (sections, _) = self.project_nav_sections(&query, &caps, cx);
+        let cursor_tab = (self.compact_navigation_open && self.navigation_keyboard).then_some(self.tab);
+        let entity = cx.entity();
+        let (panel, revealed) = SettingsSidebar {
+            width: width_px,
+            sections,
+            active_tab: self.tab,
+            cursor_tab,
+            empty_label: t!("settings.search.no_match"),
+            reveal_active: self.reveal_destination,
+            search_field: self.search_field.clone(),
+            scroll: &self.navigation_scroll,
+            dock,
+        }
+        .paint(
+            theme,
+            move |tab_id, window, app| {
+                entity.update(app, |this, cx| this.select_nav_tab(tab_id, window, cx));
+            },
+            on_dock,
+        );
+        if revealed {
+            self.reveal_destination = false;
+        }
+        panel
     }
 
     fn matching_tabs(&self, cx: &App) -> Vec<SettingsTabId> {
@@ -747,13 +853,15 @@ impl SettingsPage {
     fn begin_navigation(&mut self, cx: &mut Context<Self>) {
         self.navigation_origin.get_or_insert(self.tab);
         self.compact_navigation_open = true;
+        self.navigation_keyboard = false;
         self.reveal_destination = true;
         self.set_recording(None, cx);
         self.open_select = None;
     }
 
-    fn finish_navigation(&mut self, accept: bool) {
+    pub(crate) fn finish_navigation(&mut self, accept: bool) {
         self.compact_navigation_open = false;
+        self.navigation_keyboard = false;
         if let Some(origin) = self.navigation_origin.take() {
             if !accept {
                 self.tab = origin;
@@ -774,11 +882,12 @@ impl SettingsPage {
     fn navigate_search_results(&mut self, backwards: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let matches = self.matching_tabs(cx);
         if let Some(backwards) = backwards {
+            self.navigation_keyboard = true;
             if let Some(tab) = stepped_tab(&matches, self.tab, backwards) {
                 self.set_tab(tab, cx);
             }
         } else if matches.contains(&self.tab) {
-            if Self::is_compact(window, cx) {
+            if self.is_compact(window, cx) {
                 self.close_compact_navigation(true, window, cx);
             } else {
                 window.focus(&self.focus, cx);
@@ -847,12 +956,7 @@ impl SettingsPage {
     fn on_shell_intent(&mut self, intent: SettingsShellIntent<SettingsTabId>, window: &mut Window, cx: &mut Context<Self>) {
         match intent {
             SettingsShellIntent::SelectTab(tab_id) => {
-                self.set_tab(tab_id, cx);
-                if Self::is_compact(window, cx) {
-                    self.close_compact_navigation(true, window, cx);
-                } else {
-                    window.focus(&self.focus, cx);
-                }
+                self.select_nav_tab(tab_id, window, cx);
             }
             SettingsShellIntent::ToggleCompactNav => {
                 if self.compact_navigation_open {
@@ -872,16 +976,49 @@ impl Render for SettingsPage {
         let theme = cx.theme();
         let k = theme.ui_scale;
         let caps = platform::host(cx).capabilities().clone();
-        let compact = Self::is_compact(window, cx);
+        let compact = self.is_compact(window, cx);
         if !compact && self.compact_navigation_open {
             // A wide window shows the filtered destination and its form together.
             self.finish_navigation(true);
         }
         let tab = self.tab;
-        let navigation_open = compact && self.compact_navigation_open;
         let query = self.search_field.read(cx).text().to_string();
         let (sections, active_label) = self.project_nav_sections(&query, &caps, cx);
 
+        if self.sidebar_chrome.has_sidebar {
+            let win_w = f32::from(window.viewport_size().width);
+            let inset = if self.sidebar_chrome.desktop_sidebar_visible {
+                self.sidebar_chrome.sidebar_visual_width.unwrap_or(self.sidebar_chrome.desktop_sidebar_width)
+            } else {
+                0.0
+            };
+            let pane_w = (win_w - inset).max(160.0);
+            set_settings_pane_width(Some(pane_w), cx);
+            let tab_content = match tab {
+                SettingsTabId::General => self.render_general(cx),
+                SettingsTabId::Editor => self.render_editor(window, cx),
+                SettingsTabId::Shortcuts => self.render_shortcuts(window, cx),
+                SettingsTabId::Appearance => self.render_appearance(window, cx),
+                SettingsTabId::Agent => self.render_agent(cx),
+                SettingsTabId::Sync => self.render_sync(cx),
+                SettingsTabId::About => self.render_about(cx),
+            };
+            let pane = settings_content_pane(active_label, tab_content, &self.scroll, tab == SettingsTabId::Shortcuts, &theme);
+            set_settings_pane_width(None, cx);
+
+            return div()
+                .id("settings-page")
+                .track_focus(&self.focus)
+                .when(self.recording.is_some(), |d| d.key_context("ShortcutRecorder"))
+                .size_full()
+                .flex()
+                .justify_center()
+                .bg(theme.colors.bg)
+                .on_key_down(cx.listener(Self::handle_key_down))
+                .child(pane);
+        }
+
+        let navigation_open = compact && self.compact_navigation_open;
         let max_width = Some((1040. * k).round());
         let side_pad = header_side_pad(max_width, window);
         let content = (!navigation_open).then(|| match tab {

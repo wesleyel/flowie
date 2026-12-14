@@ -13,16 +13,15 @@ use std::rc::Rc;
 use flowie_core::{NodeId, NodeIdMap, Tree, ROOT};
 use gpui::{div, prelude::*, px, AnyElement, Context, ElementId, SharedString, UniformListScrollHandle, Window};
 
-use crate::command_schema::{BindingTarget, SettingsTabId};
 use crate::config::AppConfig;
-use crate::page::{PageEvent, PageRoute, PaletteRequest};
+use crate::page::{PageEvent, PaletteRequest};
 use crate::services::session::DocumentSession;
 use crate::services::updater::{UpdateService, UpdateState};
 use crate::shell::page_host::PageHost;
 use flowie_ui::components::landscape::landscape_visible;
 use flowie_ui::components::sidebar::{
     Branch, DockIntent, DockUpdate, DockUpdateKind, GroupIntent, PageIntent, RailGroup, RailIntent, RailMarker, RailPage, RailRow,
-    ResizeIntent, SidebarChrome, SidebarDrawer, SidebarRail, SidebarResize,
+    ResizeIntent, SidebarChrome, SidebarDockChrome, SidebarDrawer, SidebarRail, SidebarResize,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
@@ -458,16 +457,8 @@ impl OutlineSidebar {
         let cfg = config.read(cx).config();
         let width_px = overlay.unwrap_or_else(|| self.current_width(cfg, k, win_w));
         let sections = Sections::from_config(cfg);
+        let dock = build_dock_chrome(width_px, win_h, k, None, cfg, updater, cx);
         let search_shortcut = crate::actions::keymap::shortcut_text("jump", cfg);
-        let settings_shortcut = crate::actions::keymap::shortcut_text("settings", cfg);
-        let trash_shortcut = crate::actions::keymap::shortcut_text("trash", cfg);
-        let today_shortcut = crate::actions::keymap::shortcut_text("today", cfg);
-        let commands_shortcut = crate::actions::keymap::shortcut_text("command-palette", cfg);
-        let update = platform::host(cx)
-            .capabilities()
-            .supports_updates()
-            .then(|| updater.and_then(|u| project_dock_update(&u.read(cx).state, &cfg.skipped_update_version)))
-            .flatten();
         let items = {
             let sess = session.read(cx);
             self.ensure_items(&sess.ws.tree, &sess.saved_searches, zoom, active_query, sections)
@@ -478,16 +469,16 @@ impl OutlineSidebar {
         let chrome = SidebarChrome {
             search_label: t!("sidebar.search_and_jump"),
             search_shortcut,
-            show_landscape: landscape_visible(width_px, (win_h - flowie_ui::components::page_chrome::chrome_height(k)).max(0.), k),
-            settings_label: t!("sidebar.dock_settings"),
-            settings_shortcut,
-            trash_label: t!("sidebar.dock_trash"),
-            trash_shortcut,
-            today_label: t!("sidebar.dock_today"),
-            today_shortcut,
-            commands_label: t!("sidebar.dock_commands"),
-            commands_shortcut,
-            update,
+            show_landscape: dock.show_landscape,
+            settings_label: dock.settings_label,
+            settings_shortcut: dock.settings_shortcut,
+            trash_label: dock.trash_label,
+            trash_shortcut: dock.trash_shortcut,
+            today_label: dock.today_label,
+            today_shortcut: dock.today_shortcut,
+            commands_label: dock.commands_label,
+            commands_shortcut: dock.commands_shortcut,
+            update: dock.update,
         };
 
         let item_count = items.len();
@@ -545,14 +536,7 @@ impl OutlineSidebar {
                     }
                     RailIntent::Dock(dock_intent) => {
                         let _ = host.update(cx, |host, cx| {
-                            host.dismiss_sidebar_drawer(window, cx);
-                            match dock_intent {
-                                DockIntent::OpenSettings => host.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx),
-                                DockIntent::OpenTrash => host.navigate(PageRoute::Trash, Some(window), cx),
-                                DockIntent::OpenToday => cx.emit(PageEvent::Dispatch(BindingTarget::simple("nav.today"))),
-                                DockIntent::OpenCommands => cx.emit(PageEvent::OpenPalette(PaletteRequest::Commands)),
-                                DockIntent::OpenUpdate => cx.emit(PageEvent::Dispatch(BindingTarget::simple("app.check_updates"))),
-                            }
+                            host.handle_dock_intent(dock_intent, window, cx);
                         });
                     }
                 },
@@ -598,6 +582,43 @@ impl OutlineSidebar {
                 });
             })
             .into_any_element()
+    }
+}
+
+pub(crate) fn build_dock_chrome(
+    width_px: f32,
+    win_h: f32,
+    ui_scale: f32,
+    active: Option<DockIntent>,
+    cfg: &AppConfig,
+    updater: Option<&gpui::Entity<UpdateService>>,
+    cx: &gpui::App,
+) -> SidebarDockChrome {
+    let settings_shortcut = crate::actions::keymap::shortcut_text("settings", cfg);
+    let trash_shortcut = crate::actions::keymap::shortcut_text("trash", cfg);
+    let today_shortcut = crate::actions::keymap::shortcut_text("today", cfg);
+    let commands_shortcut = crate::actions::keymap::shortcut_text("command-palette", cfg);
+    let update = platform::host(cx)
+        .capabilities()
+        .supports_updates()
+        .then(|| updater.and_then(|u| project_dock_update(&u.read(cx).state, &cfg.skipped_update_version)))
+        .flatten();
+    SidebarDockChrome {
+        show_landscape: landscape_visible(
+            width_px,
+            (win_h - flowie_ui::components::page_chrome::chrome_height(ui_scale)).max(0.),
+            ui_scale,
+        ),
+        active,
+        settings_label: t!("sidebar.dock_settings"),
+        settings_shortcut,
+        trash_label: t!("sidebar.dock_trash"),
+        trash_shortcut,
+        today_label: t!("sidebar.dock_today"),
+        today_shortcut,
+        commands_label: t!("sidebar.dock_commands"),
+        commands_shortcut,
+        update,
     }
 }
 
@@ -697,6 +718,7 @@ fn saved_search_key(query: &str) -> ElementId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::PageRoute;
 
     #[test]
     fn sidebar_target_identity_keeps_the_role_and_high_bits() {

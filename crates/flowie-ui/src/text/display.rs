@@ -10,13 +10,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    canvas, div, prelude::*, px, AnyElement, App, Bounds, Div, ElementId, Font, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString,
-    TextLayout, TextRun, Window,
+    canvas, div, prelude::*, px, AnyElement, App, Bounds, Div, ElementId, Font, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, TextLayout, TextRun, Window,
 };
 use mathglyph::{math, MathLayout, RepairDiagnostic};
 
 use crate::config::MathAlign;
-use crate::text::editor::{pill_left_reserve, pill_right_reserve, PilledText};
+use crate::text::editor::{caret_index_for_position, pill_left_reserve, pill_right_reserve, PilledText, PILL_OUTER_GAP};
 use crate::text::rich::{self, Click, Piece, PillSpan, MATH_SCALE};
 
 /// How inline and display math formulas are positioned relative to surrounding text tokens.
@@ -59,15 +59,50 @@ pub struct RichMathClick {
 /// One tokenized `PilledText` chunk produced while rendering a `Piece::Text`
 /// alongside math formulas.
 pub struct RichTextToken {
-    pub start: usize,
-    pub layout: TextLayout,
-    pub map: Rc<Vec<(usize, usize, usize)>>,
-    pub clicks: Rc<Vec<(Range<usize>, Click)>>,
+    pub target: RichTextTarget,
     pub extra_depth: Pixels,
-    pub leading_icon_pad: Pixels,
-    pub trailing_pill_pad: Pixels,
-    pub last_glyph_offset: usize,
     pub element: Div,
+}
+
+/// Hit geometry for one displayed text fragment. The flex child index includes
+/// math slots, which keep their own handlers and must never count as text.
+#[derive(Clone)]
+pub struct RichTextTarget {
+    pub child_index: usize,
+    start: usize,
+    layout: TextLayout,
+    map: Rc<Vec<(usize, usize, usize)>>,
+    pub clicks: Rc<Vec<(Range<usize>, Click)>>,
+    leading_icon_pad: Pixels,
+    trailing_pill_pad: Pixels,
+    last_glyph_offset: usize,
+}
+
+impl RichTextTarget {
+    /// Glyph under the pointer, including the exposed caps but not the clear gutter.
+    pub fn glyph(&self, pos: Point<Pixels>) -> Option<usize> {
+        let b = self.layout.bounds();
+        if pos.y >= b.top() && pos.y <= b.bottom() {
+            if self.leading_icon_pad > px(0.) && pos.x >= b.left() - self.leading_icon_pad + PILL_OUTER_GAP && pos.x < b.left() {
+                return Some(self.start);
+            }
+            if self.trailing_pill_pad > px(0.) && pos.x > b.right() && pos.x <= b.right() + self.trailing_pill_pad - PILL_OUTER_GAP {
+                return Some(self.start + self.last_glyph_offset);
+            }
+        }
+        self.layout.index_for_position(pos).ok().map(|i| self.start + i)
+    }
+
+    pub fn raw_glyph(&self, disp: usize) -> Option<usize> {
+        rich::glyph_to_raw(&self.map, disp)
+    }
+
+    pub fn raw_caret(&self, pos: Point<Pixels>) -> usize {
+        let caret = match caret_index_for_position(&self.layout, pos) {
+            Ok(i) | Err(i) => self.start + i,
+        };
+        rich::display_to_raw(&self.map, caret)
+    }
 }
 
 enum ResolvedPiece {
@@ -192,14 +227,17 @@ pub fn render_rich_pieces_with(
                         .when(trailing_pill_pad > px(0.), |d| d.pr(trailing_pill_pad))
                         .child(styled);
                     children.push(decorate_token(RichTextToken {
-                        start,
-                        layout,
-                        map: Rc::clone(&map),
-                        clicks: Rc::clone(&clicks),
+                        target: RichTextTarget {
+                            child_index: children.len(),
+                            start,
+                            layout,
+                            map: Rc::clone(&map),
+                            clicks: Rc::clone(&clicks),
+                            leading_icon_pad,
+                            trailing_pill_pad,
+                            last_glyph_offset,
+                        },
                         extra_depth,
-                        leading_icon_pad,
-                        trailing_pill_pad,
-                        last_glyph_offset,
                         element,
                     }));
                 }

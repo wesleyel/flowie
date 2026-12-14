@@ -6425,6 +6425,76 @@ fn capsule_panel_edits_dates_code_and_image_captions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn displayed_mixed_text_dispatches_hits_across_math_and_uses_current_child_bounds(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleKind;
+    use super::popover::PopoverKind;
+    use gpui::{point, px, size, Modifiers, MouseButton};
+    use std::time::Duration;
+
+    let mut tree = Tree::new();
+    let destination = tree.create_at(ROOT, 0, "目标页");
+    let link = format!("[目标页](flowie:{destination})");
+    let raw = format!("前，**重点** $x$ 后。{link} #标签");
+    let row = tree.create_at(ROOT, 1, &raw);
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+
+    // Read independent hit positions from the unmodified segmented editor, then
+    // dismiss it before dispatching. Both sides of the math box are separate
+    // text pieces with local display offsets starting at zero.
+    let display = |cx: &mut gpui::VisualTestContext| {
+        page.update_in(cx, |p, _, cx| {
+            p.set_edit_only(None, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert!(p.edit.is_none()));
+    };
+    let click = |cx: &mut gpui::VisualTestContext, pos, button, mods| {
+        cx.simulate_mouse_down(pos, button, mods);
+        cx.simulate_mouse_up(pos, button, mods);
+        cx.run_until_parked();
+    };
+    for width in [1120., 840.] {
+        cx.simulate_resize(size(px(width), px(640.)));
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+        cx.run_until_parked();
+        let [first, after, label, tag] = page.read_with(cx, |p, app| {
+            let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+            let map = p.edit_map(app);
+            ["前", "后", "标页", "标签"].map(|s| {
+                let (pt, h) = layout.position_for_raw(raw.find(s).unwrap(), &map).unwrap();
+                point(pt.x + px(2.), pt.y + h * 0.5)
+            })
+        });
+        for (pos, raw_index) in [(first, 0), (after, raw.find('后').unwrap())] {
+            display(cx);
+            click(cx, pos, MouseButton::Left, Modifiers::none());
+            page.read_with(cx, |p, _| assert_eq!(p.edit.as_ref().unwrap().sel, raw_index..raw_index, "{pos:?} at width {width}"));
+        }
+        display(cx);
+        cx.simulate_mouse_move(label, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert!(p.popover.is_open(&PopoverKind::Link(destination))));
+        cx.simulate_mouse_move(first, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert!(!p.popover.any_open()));
+        click(cx, label, MouseButton::Left, Modifiers::alt());
+        let start = raw.find('[').unwrap();
+        page.read_with(cx, |p, _| assert_eq!(p.edit.as_ref().unwrap().sel, start..start + link.len()));
+        display(cx);
+        click(cx, tag, MouseButton::Right, Modifiers::none());
+        page.read_with(cx, |p, _| assert_eq!(p.capsule_panel.as_ref().unwrap().capsule.kind, CapsuleKind::Tag("#标签".into())));
+        page.update_in(cx, |p, window, cx| p.close_capsule_overlays(window, cx));
+    }
+}
+
+#[gpui::test]
 fn right_to_left_drag_on_a_math_row_reaches_the_first_character(cx: &mut TestAppContext) {
     use gpui::{point, px, size, MouseButton};
 
@@ -6464,6 +6534,113 @@ fn right_to_left_drag_on_a_math_row_reaches_the_first_character(cx: &mut TestApp
         assert_eq!(e.sel, 0..end_of_jixian, "dragging left past 比 selects from the first character");
         assert!(e.reversed);
     });
+}
+
+#[gpui::test]
+fn displayed_cjk_drag_across_a_soft_wrap_preserves_raw_offsets(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, MouseButton};
+
+    let mut tree = Tree::new();
+    // Folded markers separate display and raw offsets. The tag forces the rich flex row.
+    let raw = format!("**起**点甲{}乙末 #复习", "换行".repeat(32));
+    let row = tree.create_at(ROOT, 0, &raw);
+    let start = raw.find('甲').unwrap();
+    let end = raw.find('乙').unwrap();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(440.), px(720.)));
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+
+    // Obtain independent hit coordinates from the editor, not the display listener.
+    let [from, to] = page.read_with(cx, |p, app| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        let map = p.edit_map(app);
+        [start, end].map(|i| {
+            let (pt, h) = layout.position_for_raw(i, &map).unwrap();
+            let hit = point(pt.x + px(2.), pt.y + h * 0.5);
+            assert_eq!(p.index_for_point(hit, app), Some(i));
+            hit
+        })
+    });
+    assert!(to.y > from.y, "must cross a soft wrap");
+    page.update_in(cx, |p, _, cx| {
+        p.set_edit_only(None, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.edit.is_none()));
+
+    cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let edit = p.edit.as_ref().expect("display press enters editing");
+        assert_eq!(edit.target, Target::Text(row));
+        assert_eq!(edit.mouse_anchor, Some(start));
+        assert_eq!(edit.sel, start..start);
+    });
+    cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    page.read_with(cx, |p, app| {
+        let edit = p.edit.as_ref().unwrap();
+        assert_eq!(edit.sel, start..end);
+        assert!(!edit.reversed && !edit.selecting_with_mouse);
+        assert_eq!(p.edit_text(app), raw);
+    });
+}
+
+#[gpui::test]
+fn displayed_deep_cjk_link_navigates_at_a_wrap_edge(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, MouseButton};
+
+    let mut tree = Tree::new();
+    let destination = tree.create_at(ROOT, 0, "目标页");
+    let mut parent = ROOT;
+    for _ in 0..10 {
+        parent = tree.create_at(parent, 0, "层");
+    }
+    // Above the atomic pill byte limit, but short enough to avoid display truncation.
+    let label = "链接".repeat(14);
+    let raw = format!("[{label}](flowie:{destination})");
+    let row = tree.create_at(parent, 0, &raw);
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(360.), px(960.)));
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+
+    // Use the last visible glyph of line one, not the empty gap at the end of the row.
+    let edge = page.read_with(cx, |p, app| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        let map = p.edit_map(app);
+        let (first, h) = layout.position_for_raw(1, &map).unwrap();
+        let mut last = first;
+        for (i, _) in label.char_indices().skip(1) {
+            let (pt, _) = layout.position_for_raw(1 + i, &map).unwrap();
+            if pt.y > first.y {
+                let hit = point(last.x + px(2.), last.y + h * 0.5);
+                assert!(layout.bounds().contains(&hit));
+                assert_eq!(p.link_at_point(hit, app), Some(0..raw.len()));
+                return hit;
+            }
+            last = pt;
+        }
+        panic!("the indented link did not wrap");
+    });
+    page.update_in(cx, |p, _, cx| {
+        p.set_edit_only(None, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.edit.is_none()));
+    cx.simulate_mouse_down(edge, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert_eq!(p.model.zoom, destination, "click at {edge:?} must follow the displayed link"));
 }
 
 #[cfg(not(target_family = "wasm"))]

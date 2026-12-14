@@ -9,6 +9,7 @@ pub mod capsule;
 pub mod footer;
 pub mod header;
 pub mod inline;
+pub mod math_bar;
 pub mod popover;
 pub mod rows;
 

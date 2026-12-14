@@ -63,6 +63,15 @@ pub enum Piece {
     },
 }
 
+/// Live formula preview injected in edit mode while the bottom math bar is open.
+#[derive(Clone, Debug)]
+pub struct LiveMathPreview {
+    pub raw_range: Range<usize>,
+    pub source: SharedString,
+    pub display: bool,
+    pub layout: Option<Arc<MathLayout>>,
+}
+
 pub struct Style<'a> {
     pub theme: &'a Theme,
     pub font: Font,
@@ -272,17 +281,12 @@ fn template(style: &Style, run: &markup::Run) -> TextRun {
     }
 }
 
-/// Whether a span shows its syntax for the caret/selection `sel`: the caret
-/// touching it (either outer edge included) or a selection meeting it.
-fn span_active(range: &Range<usize>, sel: &Range<usize>) -> bool {
-    sel.start <= range.end && range.start <= sel.end
-}
-
+/// Whether `raw` at `sel` (used for display vs edit selection) is tracked.
 #[derive(Clone, Copy)]
-enum FoldMode<'a> {
+enum FoldMode {
     ExpandAll,
     FoldAll,
-    AtSelection(&'a Range<usize>),
+    AtSelection,
 }
 
 /// Which syntax an edit-mode view hides, from one parse.
@@ -311,7 +315,11 @@ struct Folding {
 }
 
 impl Folding {
-    fn new(raw: &str, spans: &[markup::Span], mode: FoldMode<'_>) -> Folding {
+    fn new(raw: &str, spans: &[markup::Span], mode: FoldMode) -> Folding {
+        Self::new_with_live(raw, spans, mode, None)
+    }
+
+    fn new_with_live(raw: &str, spans: &[markup::Span], mode: FoldMode, live: Option<&LiveMathPreview>) -> Folding {
         let mut f = Folding {
             hidden: Vec::new(),
             hidden_markers: Vec::new(),
@@ -336,38 +344,18 @@ impl Folding {
                 continue;
             }
             if let markup::SpanKind::Math { source, display } = &span.kind {
-                let math_active = match mode {
-                    FoldMode::ExpandAll => true,
-                    FoldMode::FoldAll => false,
-                    FoldMode::AtSelection(sel) => span_active(&span.range, sel),
-                };
                 let src = &raw[source.clone()];
-                if math_active {
-                    if !src.trim().is_empty() {
-                        f.active_math.push((src.to_string(), *display));
-                    }
+                if expand_all || src.trim().is_empty() {
                     continue;
                 }
-                if src.trim().is_empty() {
-                    continue;
+                if let Ok(tol) = layout_math_tolerant(src, *display) {
+                    f.math_layouts.push((span.range.start, tol));
                 }
-                match (mode, layout_math_tolerant(src, *display)) {
-                    (_, Ok(tol)) => {
-                        f.math_layouts.push((span.range.start, tol));
-                        f.hidden.push(span.range.clone());
-                        f.folded_links.push(span.range.clone());
-                        f.folded_math.push(span.range.clone());
-                    }
-                    // Only hard resource limits land here. Display mode still emits Piece::Math so
-                    // MathElement shows the error in red; edit mode leaves such LaTeX expanded so the
-                    // user can edit the raw source.
-                    (FoldMode::FoldAll, Err(_)) => {
-                        f.hidden.push(span.range.clone());
-                        f.folded_links.push(span.range.clone());
-                        f.folded_math.push(span.range.clone());
-                    }
-                    _ => {}
-                }
+                // Closed non-empty math formulas always stay rendered as atomic units in both
+                // display and edit mode (hard resource-limit errors render via fallback).
+                f.hidden.push(span.range.clone());
+                f.folded_links.push(span.range.clone());
+                f.folded_math.push(span.range.clone());
                 continue;
             }
             // A span with nothing inside (`****`, `{red}{/}`) would vanish: keep it shown.
@@ -407,6 +395,16 @@ impl Folding {
         f.folded_math.sort_unstable_by_key(|r| r.start);
         f.math_layouts.sort_unstable_by_key(|(s, _)| *s);
         f.tokens.sort_unstable_by_key(|r| r.start);
+        if let Some(live) = live {
+            if !live.raw_range.is_empty() && !f.folded_math.iter().any(|r| r == &live.raw_range) {
+                f.hidden.push(live.raw_range.clone());
+                f.hidden.sort_unstable_by_key(|r| r.start);
+                f.folded_links.push(live.raw_range.clone());
+                f.folded_links.sort_unstable_by_key(|r| r.start);
+                f.folded_math.push(live.raw_range.clone());
+                f.folded_math.sort_unstable_by_key(|r| r.start);
+            }
+        }
         f
     }
 }
@@ -515,12 +513,12 @@ impl EditMap {
         Self::with_mode(raw, code, FoldMode::FoldAll)
     }
 
-    /// Build an `EditMap` for an edited row at `sel` (all inline markers folded; math unfolds on touch).
-    pub fn for_selection(raw: &str, code: bool, sel: &Range<usize>) -> EditMap {
-        Self::with_mode(raw, code, FoldMode::AtSelection(sel))
+    /// Build an `EditMap` for an edited row at `sel` (all inline markers and math stay folded).
+    pub fn for_selection(raw: &str, code: bool, _sel: &Range<usize>) -> EditMap {
+        Self::with_mode(raw, code, FoldMode::AtSelection)
     }
 
-    fn with_mode(raw: &str, code: bool, mode: FoldMode<'_>) -> EditMap {
+    fn with_mode(raw: &str, code: bool, mode: FoldMode) -> EditMap {
         if code {
             return EditMap { raw_len: raw.len(), segs: vec![(0, 0, raw.len())], ..EditMap::default() };
         }
@@ -599,6 +597,11 @@ impl EditMap {
         self.atoms.iter().find(|(_, d)| d.start < disp && disp < d.end).map(|(l, _)| l.clone())
     }
 
+    /// Whether any internal link's visible label touches `disp` (inclusive of both edges).
+    pub fn has_atom_at_display(&self, disp: usize) -> bool {
+        self.atoms.iter().any(|(_, d)| d.start <= disp && disp <= d.end)
+    }
+
     /// Internal link whose visible label opens inside `disp_range`, so the segment starting that
     /// label claims the hidden `[` prefix (`link.start`) without spilling into preceding tokens.
     pub fn atom_opening_in_display(&self, disp_range: &Range<usize>) -> Option<Range<usize>> {
@@ -617,22 +620,27 @@ impl EditMap {
         self.segs.iter().find(|&&(d, _, len)| d <= disp && disp < d + len).map(|&(d, r, _)| r + (disp - d))
     }
 
-    /// Internal link atom ending exactly at `raw_end` (used by two-stage Backspace).
+    /// Internal link or folded math atom ending exactly at `raw_end` (used by two-stage Backspace).
     pub fn atom_ending_at(&self, raw_end: usize) -> Option<Range<usize>> {
-        self.atoms.iter().find(|(l, _)| l.end == raw_end).map(|(l, _)| l.clone())
+        self.atoms.iter().map(|(l, _)| l).chain(&self.folded_math).find(|l| l.end == raw_end).cloned()
     }
 
-    /// Internal link atom starting exactly at `raw_start` (used by two-stage Delete).
+    /// Internal link or folded math atom starting exactly at `raw_start` (used by two-stage Delete).
     pub fn atom_starting_at(&self, raw_start: usize) -> Option<Range<usize>> {
-        self.atoms.iter().find(|(l, _)| l.start == raw_start).map(|(l, _)| l.clone())
+        self.atoms.iter().map(|(l, _)| l).chain(&self.folded_math).find(|l| l.start == raw_start).cloned()
     }
 
-    /// Move a raw offset out of any internal link or hidden syntax marker: to its start
-    /// (`forward` false) or end.
+    /// Move a raw offset out of any internal link, folded math formula, or hidden syntax marker:
+    /// to its start (`forward` false) or end.
     pub fn snap(&self, raw: usize, forward: bool) -> usize {
         let raw = match self.atoms.iter().find(|(l, _)| l.start < raw && raw < l.end) {
             Some((l, _)) if forward => l.end,
             Some((l, _)) => l.start,
+            None => raw,
+        };
+        let raw = match self.folded_math.iter().find(|m| m.start < raw && raw < m.end) {
+            Some(m) if forward => m.end,
+            Some(m) => m.start,
             None => raw,
         };
         let raw = match self.hidden_markers.iter().find(|m| m.start < raw && raw < m.end) {
@@ -646,8 +654,9 @@ impl EditMap {
         raw
     }
 
-    /// Move a raw offset out of an internal link or hidden syntax marker to its nearer side:
-    /// a point in the `[` or label start goes before it, one in the label end or `](…)` after.
+    /// Move a raw offset out of an internal link, folded math formula, or hidden syntax marker to
+    /// its nearer side: a point in the `[` or label start goes before it, one in the label end or
+    /// `](…)` after.
     pub fn snap_nearest(&self, raw: usize) -> usize {
         let raw = match self.atoms.iter().find(|(l, _)| l.start < raw && raw < l.end) {
             Some((l, label)) => {
@@ -656,6 +665,16 @@ impl EditMap {
                     l.end
                 } else {
                     l.start
+                }
+            }
+            None => raw,
+        };
+        let raw = match self.folded_math.iter().find(|m| m.start < raw && raw < m.end) {
+            Some(m) => {
+                if raw - m.start <= m.end - raw {
+                    m.start
+                } else {
+                    m.end
                 }
             }
             None => raw,
@@ -821,11 +840,11 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
 /// Build the display-mode pieces and folded `EditMap` for `raw` from one parse.
 pub fn build_display(raw: &str, style: &Style) -> (Vec<Piece>, EditMap) {
     if style.code {
-        return (build_runs(raw, false, true, None, Vec::new(), &[], &[], style), EditMap::new(raw, true));
+        return (build_runs(raw, false, true, None, Vec::new(), &[], &[], None, style), EditMap::new(raw, true));
     }
     let parsed = markup::parse_markup(raw);
     let folding = Folding::new(raw, &parsed.spans, FoldMode::FoldAll);
-    let pieces = build_runs(raw, false, true, None, parsed.runs, &folding.hidden, &folding.math_layouts, style);
+    let pieces = build_runs(raw, false, true, None, parsed.runs, &folding.hidden, &folding.math_layouts, None, style);
     let map = EditMap::from_folding(raw, folding);
     (pieces, map)
 }
@@ -840,12 +859,41 @@ pub struct EditView {
     pub preview: Vec<(String, bool)>,
 }
 
-/// Build the edit-mode view of `raw`, keeping all inline markup folded as rich text while
-/// unfolding any math formula the caret or selection `sel` touches.
+/// Build the edit-mode view of `raw`, keeping all inline markup folded as rich text.
 pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
+    build_edit_with_math(raw, sel, style, None)
+}
+
+/// Build the edit-mode view of `raw`, optionally overlaying an unsaved `LiveMathPreview`
+/// from the bottom math bar without mutating the bullet text.
+pub fn build_edit_with_math(raw: &str, sel: &Range<usize>, style: &Style, live: Option<&LiveMathPreview>) -> EditView {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
-    let folding = Folding::new(raw, &parsed.spans, FoldMode::AtSelection(sel));
-    let pieces = build_runs(raw, true, false, Some(sel), parsed.runs, &folding.hidden, &folding.math_layouts, style);
+    let folding = Folding::new_with_live(raw, &parsed.spans, FoldMode::AtSelection, (!style.code).then_some(live).flatten());
+    let mut pieces = build_runs(
+        raw,
+        true,
+        false,
+        Some(sel),
+        parsed.runs,
+        &folding.hidden,
+        &folding.math_layouts,
+        (!style.code).then_some(live).flatten(),
+        style,
+    );
+    if !style.code {
+        if let Some(live) = live {
+            for piece in &mut pieces {
+                if let Piece::Math { raw_range, source, display, layout, diagnostics } = piece {
+                    if raw_range == &live.raw_range {
+                        *source = live.source.clone();
+                        *display = live.display;
+                        *layout = live.layout.clone();
+                        *diagnostics = Arc::from([]);
+                    }
+                }
+            }
+        }
+    }
     let preview = folding.active_math.clone();
     let map = if style.code { EditMap::new(raw, true) } else { EditMap::from_folding(raw, folding) };
     let shown_text_len: usize = pieces
@@ -859,11 +907,50 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
     EditView { pieces, map, preview }
 }
 
-fn build_with(raw: &str, edit: bool, mode: FoldMode<'_>, style: &Style) -> Vec<Piece> {
+fn build_with(raw: &str, edit: bool, mode: FoldMode, style: &Style) -> Vec<Piece> {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
     // Display mode folds like an editor with no caret, so a click maps through `EditMap::folded`.
     let folding = Folding::new(raw, &parsed.spans, if edit { mode } else { FoldMode::FoldAll });
-    build_runs(raw, edit, !edit, None, parsed.runs, &folding.hidden, &folding.math_layouts, style)
+    build_runs(raw, edit, !edit, None, parsed.runs, &folding.hidden, &folding.math_layouts, None, style)
+}
+
+fn prepare_runs_for_live_math(runs: Vec<markup::Run>, target: &Range<usize>, replace_existing_math: bool) -> Vec<markup::Run> {
+    let mut out = Vec::with_capacity(runs.len() + 1);
+    for run in runs {
+        if replace_existing_math && &run.range == target && matches!(run.kind, Kind::Math { .. }) {
+            out.push(run);
+            continue;
+        }
+        if target.is_empty() {
+            let pos = target.start;
+            if run.range.start < pos && pos < run.range.end && matches!(run.kind, Kind::Text) {
+                let mut left = run.clone();
+                left.range = run.range.start..pos;
+                let mut right = run;
+                right.range = pos..right.range.end;
+                out.push(left);
+                out.push(right);
+            } else {
+                out.push(run);
+            }
+            continue;
+        }
+        if run.range.end <= target.start || run.range.start >= target.end {
+            out.push(run);
+            continue;
+        }
+        if run.range.start < target.start {
+            let mut left = run.clone();
+            left.range = run.range.start..target.start;
+            out.push(left);
+        }
+        if run.range.end > target.end {
+            let mut right = run;
+            right.range = target.end..right.range.end;
+            out.push(right);
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -875,6 +962,7 @@ fn build_runs(
     runs: Vec<markup::Run>,
     hidden: &[Range<usize>],
     math_layouts: &[(usize, mathglyph::TolerantLayout)],
+    live: Option<&LiveMathPreview>,
     style: &Style,
 ) -> Vec<Piece> {
     let theme = style.theme;
@@ -910,7 +998,27 @@ fn build_runs(
         }
         return b.pieces;
     }
+    let existing_math =
+        live.is_some_and(|l| !l.raw_range.is_empty() && runs.iter().any(|r| matches!(r.kind, Kind::Math { .. }) && r.range == l.raw_range));
+    let runs = match live {
+        Some(l) if !existing_math => prepare_runs_for_live_math(runs, &l.raw_range, false),
+        _ => runs,
+    };
+    let mut emitted_live = existing_math;
     for run in runs {
+        if let Some(l) = live.filter(|_| !emitted_live) {
+            if run.range.start >= l.raw_range.start {
+                b.flush_text();
+                b.pieces.push(Piece::Math {
+                    source: l.source.clone(),
+                    display: l.display,
+                    raw_range: l.raw_range.clone(),
+                    layout: l.layout.clone(),
+                    diagnostics: Arc::from([]),
+                });
+                emitted_live = true;
+            }
+        }
         let mut t = template(style, &run);
         let mark_bg = run.highlight.then_some(theme.colors.mark);
         match &run.kind {
@@ -1009,6 +1117,16 @@ fn build_runs(
                 b.push(run.range, &t, Some(Click::Tag(tag)), Some(theme.colors.tag_bg), None);
             }
         }
+    }
+    if let Some(l) = live.filter(|_| !emitted_live) {
+        b.flush_text();
+        b.pieces.push(Piece::Math {
+            source: l.source.clone(),
+            display: l.display,
+            raw_range: l.raw_range.clone(),
+            layout: l.layout.clone(),
+            diagnostics: Arc::from([]),
+        });
     }
     b.flush_text();
     if edit && b.pieces.is_empty() {
@@ -1279,13 +1397,12 @@ mod tests {
     }
 
     #[test]
-    fn edit_preview_lists_only_formulas_the_caret_touches() {
+    fn edit_keeps_formulas_rendered_without_inline_preview_strip() {
         let raw = "a $x^2$ b $$\\frac{1$$ c $ $";
-        // "$x^2$" = 2..7, "$$\frac{1$$" = 10..21; the blank `$ $` never previews.
         assert!(edit_preview(raw, 0..0).is_empty());
-        assert_eq!(edit_preview(raw, 4..4), [("x^2".to_string(), false)]);
-        assert_eq!(edit_preview(raw, 15..15), [("\\frac{1".to_string(), true)]);
-        assert_eq!(edit_preview(raw, 4..15).len(), 2);
+        assert!(edit_preview(raw, 4..4).is_empty());
+        assert!(edit_preview(raw, 15..15).is_empty());
+        assert!(edit_preview(raw, 4..15).is_empty());
         assert!(edit_preview(raw, 26..26).is_empty());
     }
 
@@ -1729,32 +1846,25 @@ mod tests {
     }
 
     #[test]
-    fn math_folds_outside_selection_and_expands_on_outer_edges_or_unrenderable_latex() {
+    fn math_stays_rendered_across_caret_and_selection_while_unclosed_or_empty_stays_plain() {
         let raw = "前😀$x^2$中$$\\frac{1}{2}$$后";
-        // "前" = 0..3, "😀" = 3..7, "$x^2$" = 7..12, "中" = 12..15, "$$\\frac{1}{2}$$" = 15..30, "后" = 30..33
-        assert_eq!(edit_shown(raw, 0..0), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
-        assert_eq!(edit_shown(raw, 3..3), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
-        assert_eq!(edit_shown(raw, 33..33), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
-
-        // Touching either outer edge or strictly inside unfolds only that formula.
-        for ix in 7..=12 {
-            assert_eq!(edit_shown(raw, ix..ix), "前😀$x^2$中[math:$$\\frac{1}{2}$$]后", "at {ix}");
+        let expected = "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后";
+        for ix in 0..=raw.len() {
+            if raw.is_char_boundary(ix) {
+                assert_eq!(edit_shown(raw, ix..ix), expected, "at {ix}");
+            }
         }
-        for ix in 15..=30 {
-            assert_eq!(edit_shown(raw, ix..ix), "前😀[math:$x^2$]中$$\\frac{1}{2}$$后", "at {ix}");
-        }
+        assert_eq!(edit_shown(raw, 0..raw.len()), expected);
+        assert_eq!(edit_shown(raw, 7..15), expected);
 
-        // Select-all or partial Shift-selection across both unfolds every touched formula.
-        assert_eq!(edit_shown(raw, 0..raw.len()), raw);
-        assert_eq!(edit_shown(raw, 7..15), raw);
-
-        // Empty `$$` / `$$$$`, whitespace-only `$$   $$`, and LaTeX that cannot be laid out at all
-        // (nesting beyond the hard limit) stay expanded in edit mode, and escaped `\$y$` folds only
-        // the `\` escape marker (never folding as math).
-        let too_deep = format!("x ${}y{}$ z", "{".repeat(40), "}".repeat(40));
-        for stay_raw in ["x $$ y", "x $$$$ y", "x $$   $$ y", too_deep.as_str()] {
+        // Empty `$$` / `$$$$`, whitespace-only `$$   $$`, unclosed `$x^2`, and escaped `\$y$`
+        // never fold into math capsules.
+        for stay_raw in ["x $$ y", "x $$$$ y", "x $$   $$ y", "x $unclosed y"] {
             assert_eq!(edit_shown(stay_raw, 0..0), stay_raw, "{stay_raw:?}");
         }
+        // Hard-limit nesting still folds as Piece::Math so it never unfolds to raw syntax.
+        let too_deep = format!("x ${}y{}$ z", "{".repeat(40), "}".repeat(40));
+        assert!(edit_shown(&too_deep, 0..0).starts_with("x [math:$"));
         // Malformed but recoverable LaTeX folds like any other formula and renders with red fragments.
         assert_eq!(edit_shown("x $\\frac{1$ y", 0..0), "x [math:$\\frac{1$] y");
         assert_eq!(edit_shown("x \\$y$ z", 0..0), "x $y$ z");
@@ -1775,7 +1885,7 @@ mod tests {
     }
 
     #[test]
-    fn math_pieces_carry_repair_diagnostics_and_edit_preview() {
+    fn math_pieces_carry_repair_diagnostics_while_editing() {
         let theme = Theme::light();
         let style = Style {
             theme: &theme,
@@ -1810,19 +1920,23 @@ mod tests {
 
         let raw = r"a $x^2$ b $$\frac{a}{b$$";
         let view = build_edit(raw, &(4..15), &style);
-        assert_eq!(view.preview.len(), 2);
-        assert_eq!(view.preview[0], ("x^2".to_string(), false));
-        assert_eq!(view.preview[1], (r"\frac{a}{b".to_string(), true));
+        assert!(view.preview.is_empty());
+        assert_eq!(view.pieces.iter().filter(|p| matches!(p, Piece::Math { .. })).count(), 2);
     }
 
     #[test]
     fn math_columns_and_word_snapping_handle_utf8_cjk_and_emoji() {
         let raw = "前😀$x^2$后";
         let map = EditMap::for_selection(raw, false, &(0..0));
-        // Folded math is NOT in `atoms` (so Left/Right step onto 7 and 12), but IS in `folded_links` for word motion.
-        assert_eq!(map.snap(9, false), 9);
+        // Folded math is atomic in `snap`, `snap_nearest`, and `snap_word`.
+        assert_eq!(map.snap(9, false), 7);
+        assert_eq!(map.snap(9, true), 12);
+        assert_eq!(map.snap_nearest(8), 7);
+        assert_eq!(map.snap_nearest(11), 12);
         assert_eq!(map.snap_word(9, false), 7);
         assert_eq!(map.snap_word(9, true), 12);
+        assert_eq!(map.atom_ending_at(12), Some(7..12));
+        assert_eq!(map.atom_starting_at(7), Some(7..12));
 
         // Column mapping treats folded math as 1 column and never panics on non-char boundaries.
         let expected = [(0, 0), (3, 1), (7, 2), (12, 3), (15, 4)];

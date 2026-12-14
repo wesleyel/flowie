@@ -94,6 +94,7 @@ pub struct TextField {
     on_blur: Option<TextCallback>,
     on_tab: Option<Box<dyn Fn(bool, &mut Window, &mut App) + 'static>>,
     on_key: Option<KeyIntercept>,
+    on_empty_backspace: Option<VoidCallback>,
 }
 
 impl TextField {
@@ -133,6 +134,7 @@ impl TextField {
             on_blur: None,
             on_tab: None,
             on_key: None,
+            on_empty_backspace: None,
         }
     }
 
@@ -272,6 +274,11 @@ impl TextField {
         self
     }
 
+    pub fn on_empty_backspace(mut self, cb: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_empty_backspace = Some(Box::new(cb));
+        self
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -350,6 +357,14 @@ impl TextField {
 
     pub fn selection(&self) -> Range<usize> {
         self.sel.clone()
+    }
+
+    /// Top and bottom local Y coordinates of the caret line inside this field, if laid out.
+    pub fn caret_y_span(&self) -> Option<(Pixels, Pixels)> {
+        let layout = self.layout.as_ref()?;
+        let pos = layout.position_for_index(self.caret().min(self.display_text().len()))?;
+        let lh = layout.line_height();
+        Some((pos.y, pos.y + lh))
     }
 
     /// Move the caret one visual (or `\n`-delimited logical) line up or down.
@@ -611,6 +626,10 @@ impl TextField {
                     if c > 0 {
                         let start = self.prev_boundary(c);
                         self.replace_range(start..c, "", false, window, cx);
+                    } else if self.text.is_empty() {
+                        if let Some(cb) = &self.on_empty_backspace {
+                            cb(window, cx);
+                        }
                     }
                 }
             }

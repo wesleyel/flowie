@@ -91,12 +91,13 @@ fn field_label(field: CapsuleField) -> SharedString {
         CapsuleField::Date => t!("capsule.field.date"),
         CapsuleField::Highlight => t!("capsule.field.highlight"),
         CapsuleField::Code => t!("capsule.field.code"),
+        CapsuleField::Formula => "",
         CapsuleField::Caption => t!("capsule.field.caption"),
     }
     .into()
 }
 
-fn error_field(error: CapsuleError) -> CapsuleField {
+pub(super) fn error_field(error: CapsuleError) -> CapsuleField {
     match error {
         CapsuleError::InvalidUrl => CapsuleField::Url,
         CapsuleError::InvalidTag => CapsuleField::Tag,
@@ -104,10 +105,11 @@ fn error_field(error: CapsuleError) -> CapsuleField {
         CapsuleError::InvalidDate => CapsuleField::Date,
         CapsuleError::TargetNotFound => CapsuleField::Target,
         CapsuleError::Backtick => CapsuleField::Code,
+        CapsuleError::EmptyFormula | CapsuleError::InvalidFormulaDelimiter { .. } => CapsuleField::Formula,
     }
 }
 
-fn error_text(error: CapsuleError) -> SharedString {
+pub(super) fn error_text(error: CapsuleError) -> SharedString {
     match error {
         CapsuleError::InvalidUrl => t!("capsule.error.url"),
         CapsuleError::InvalidTag => t!("capsule.error.tag"),
@@ -115,6 +117,9 @@ fn error_text(error: CapsuleError) -> SharedString {
         CapsuleError::InvalidDate => t!("capsule.error.date"),
         CapsuleError::TargetNotFound => t!("capsule.error.target_not_found"),
         CapsuleError::Backtick => t!("capsule.error.backtick"),
+        CapsuleError::EmptyFormula => t!("capsule.error.formula_empty"),
+        CapsuleError::InvalidFormulaDelimiter { display: false } => t!("capsule.error.formula_inline_delim"),
+        CapsuleError::InvalidFormulaDelimiter { display: true } => t!("capsule.error.formula_display_delim"),
     }
     .into()
 }
@@ -129,7 +134,9 @@ fn action_label(kind: &CapsuleKind, action: CapsuleAction) -> (&'static str, Sha
         CapsuleAction::FindRelated => ("search", t!("capsule.action.find_related")),
         CapsuleAction::CopyUrl => ("link", t!("capsule.action.copy_url")),
         CapsuleAction::CopyRaw if matches!(kind, CapsuleKind::Code(_)) => ("code", t!("capsule.action.copy_code")),
+        CapsuleAction::CopyRaw if matches!(kind, CapsuleKind::Math { .. }) => ("sigma", t!("capsule.action.copy_formula")),
         CapsuleAction::CopyRaw => ("copy", t!("capsule.action.copy_link")),
+        CapsuleAction::CopyPlain if matches!(kind, CapsuleKind::Math { .. }) => ("copy", t!("capsule.action.copy_latex")),
         CapsuleAction::CopyPlain => ("copy", t!("capsule.action.copy_text")),
         CapsuleAction::Unlink => ("eraser", t!("capsule.action.unlink")),
         CapsuleAction::RemoveHighlight => ("eraser", t!("capsule.action.remove_highlight")),
@@ -171,7 +178,11 @@ impl NodePage {
 
     pub fn capsule_at_edit_point(&self, p: Point<Pixels>, cx: &App) -> Option<CapsuleSpan> {
         let e = self.edit.as_ref()?;
-        let disp = e.layout.as_ref()?.display_index_at_point(p)?;
+        let layout = e.layout.as_ref()?;
+        if let Some(math_range) = layout.math_at_point(p) {
+            return self.capsule_for_raw(e.target, math_range.start, cx);
+        }
+        let disp = layout.display_index_at_point(p)?;
         let raw_ix = self.edit_map(cx).raw_inside_at_display(disp)?;
         self.capsule_for_raw(e.target, raw_ix, cx)
     }
@@ -216,7 +227,7 @@ impl NodePage {
         }
     }
 
-    fn place_caret_after_capsule(&mut self, cap: &CapsuleSpan, new_end: usize, cx: &mut Context<Self>) {
+    pub(super) fn place_caret_after_capsule(&mut self, cap: &CapsuleSpan, new_end: usize, cx: &mut Context<Self>) {
         if matches!(cap.kind, CapsuleKind::Image { .. }) {
             return;
         }
@@ -231,14 +242,30 @@ impl NodePage {
     }
 
     pub(super) fn close_capsule_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut closed = self.cancel_math_bar(window, cx);
+        if self.math_menu.take().is_some() {
+            closed = true;
+            cx.notify();
+        }
         if let Some(panel) = self.capsule_panel.take() {
             self.place_caret_after_capsule(&panel.capsule, panel.capsule.raw_range.end, cx);
             window.focus(&self.focus, cx);
             cx.notify();
             true
         } else {
-            false
+            closed
         }
+    }
+
+    pub(super) fn try_dismiss_capsule_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.try_dismiss_math_bar(window, cx) {
+            return false;
+        }
+        if self.capsule_panel.is_none() {
+            return true;
+        }
+        self.commit_capsule_panel(false, window, cx);
+        self.capsule_panel.is_none()
     }
 
     pub(super) fn can_activate_capsule(&self, cap: &CapsuleSpan) -> bool {
@@ -247,7 +274,7 @@ impl NodePage {
             CapsuleKind::InternalLink { .. } | CapsuleKind::Tag(_) | CapsuleKind::Mention(_) | CapsuleKind::Date(_) => {
                 !self.compact_capture
             }
-            CapsuleKind::Highlight(_) | CapsuleKind::Code(_) | CapsuleKind::Image { .. } => false,
+            CapsuleKind::Highlight(_) | CapsuleKind::Code(_) | CapsuleKind::Math { .. } | CapsuleKind::Image { .. } => false,
         }
     }
 
@@ -287,12 +314,12 @@ impl NodePage {
         self.write_clipboard_text(cap.plain_text().to_string(), cx);
     }
 
-    fn write_clipboard_text(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn write_clipboard_text(&mut self, text: String, cx: &mut Context<Self>) {
         platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
         cx.emit(PageEvent::Toast(t!("capsule.copied").into()));
     }
 
-    fn rewrite_capsule_range(
+    pub(super) fn rewrite_capsule_range(
         &mut self,
         cap: &CapsuleSpan,
         replacement: &str,
@@ -311,7 +338,8 @@ impl NodePage {
         let old_end = cap.raw_range.end.min(max_len);
         let new_end = start + replacement.len();
         let final_sel = (select_replacement && !replacement.is_empty()).then_some(start..new_end);
-        self.replace_edit_text_sealed(start..old_end, replacement, final_sel, false, cx);
+        let allow_newline = matches!(cap.kind, CapsuleKind::Math { display: true, .. });
+        self.replace_edit_text_sealed(start..old_end, replacement, final_sel, allow_newline, cx);
         self.reveal_input_caret = true;
         cx.notify();
     }
@@ -350,10 +378,16 @@ impl NodePage {
     }
 
     /// Open the capsule panel for `cap`, directly below it when it is in the edited line,
-    /// else at `fallback_at`.
+    /// else at `fallback_at`. Math formulas open in the dedicated compact bottom bar instead.
     pub fn open_capsule_panel(&mut self, cap: CapsuleSpan, fallback_at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(cap.kind, CapsuleKind::Math { .. }) {
+            self.open_math_bar(cap, window, cx);
+            return;
+        }
         let read_only = self.reading_mode;
         let is_image = matches!(cap.kind, CapsuleKind::Image { .. });
+        self.math_bar = None;
+        self.math_menu = None;
         self.popover.close();
         self.close_inline();
         if !read_only && !is_image {
@@ -403,15 +437,17 @@ impl NodePage {
                 value = target_title.clone().unwrap_or_default();
             }
             let (submit, escape, keys, tab) = (entity.clone(), entity.clone(), entity.clone(), entity.clone());
-            let placeholder: SharedString =
-                if field == CapsuleField::Target { t!("capsule.search_page").into() } else { field_label(field) };
+            let placeholder: SharedString = match field {
+                CapsuleField::Target => t!("capsule.search_page").into(),
+                _ => field_label(field),
+            };
             let input = cx.new(|cx| {
                 TextField::new(cx)
                     .with_id(format!("capsule-field-{i}"))
                     .with_text(value)
                     .with_embedded(true)
-                    .with_single_line_viewport(true)
                     .with_placeholder(placeholder)
+                    .with_single_line_viewport(true)
                     .on_submit(move |_, window, cx| {
                         // Deferred: committing reads every field, this one included.
                         let weak = submit.clone();
@@ -1001,6 +1037,8 @@ impl NodePage {
             CapsuleKind::InternalLink { .. } => (272., if show_suggestions { 312. } else { 188. }),
             CapsuleKind::ExternalLink { .. } => (272., 196.),
             CapsuleKind::Mention(_) => (248., if show_suggestions { 235. } else { 125. }),
+            CapsuleKind::Math { display: true, .. } => (340., 240.),
+            CapsuleKind::Math { display: false, .. } => (304., 210.),
             CapsuleKind::Tag(_) | CapsuleKind::Highlight(_) | CapsuleKind::Code(_) | CapsuleKind::Image { .. } => (244., 125.),
         };
         let fit = PanelFit::for_popover(viewport, chrome, at, above_y, theme.ui_scale, pref_w, desired_h);
@@ -1045,6 +1083,8 @@ impl NodePage {
                 read_only_value: value.into(),
                 input: Some(input.clone()),
                 has_error: failed == Some(*field),
+                mono: false,
+                multiline: false,
                 reset_label,
                 hint,
             });

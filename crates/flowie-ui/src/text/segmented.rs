@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    fill, point, px, size, App, AvailableSpace, Bounds, Element, ElementId, Font, GlobalElementId, Hsla, InspectorElementId, LayoutId,
-    Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign, TextRun, Window,
+    fill, point, px, quad, size, App, AvailableSpace, BorderStyle, Bounds, Corners, Edges, Element, ElementId, Font, GlobalElementId, Hsla,
+    InspectorElementId, LayoutId, Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign, TextRun, Window,
 };
 use mathglyph::MathLayout;
 
@@ -70,8 +70,9 @@ enum LineSeg {
         x: Pixels,
         width: Pixels,
         paint_offset: Point<Pixels>,
+        box_height: Pixels,
         font_size: Pixels,
-        laid: Arc<MathLayout>,
+        laid: Result<Option<Arc<MathLayout>>, ShapedLine>,
         raw_range: Range<usize>,
         display: bool,
     },
@@ -129,7 +130,7 @@ enum PreItem {
         right_pad: Pixels,
     },
     InlineMath {
-        laid: Arc<MathLayout>,
+        laid: Result<Option<Arc<MathLayout>>, ShapedLine>,
         raw_range: Range<usize>,
         width: Pixels,
         ascent: Pixels,
@@ -137,7 +138,7 @@ enum PreItem {
         font_size: Pixels,
     },
     DisplayMath {
-        laid: Arc<MathLayout>,
+        laid: Result<Option<Arc<MathLayout>>, ShapedLine>,
         raw_range: Range<usize>,
         math_width: Pixels,
         height: Pixels,
@@ -187,7 +188,14 @@ fn effective_text_raw_range(raw_map: &[(usize, usize, usize)], disp_range: &Rang
     start..end
 }
 
-fn build_pre_items(pieces: &[Piece], edit_map: &EditMap, font_size: Pixels, line_height: Pixels) -> Vec<PreItem> {
+fn build_pre_items(
+    pieces: &[Piece],
+    edit_map: &EditMap,
+    font: &Font,
+    font_size: Pixels,
+    line_height: Pixels,
+    window: &Window,
+) -> Vec<PreItem> {
     let mfs = f32::from(font_size) * MATH_SCALE;
     let mut items = Vec::new();
     let mut global_disp = 0usize;
@@ -229,21 +237,89 @@ fn build_pre_items(pieces: &[Piece], edit_map: &EditMap, font_size: Pixels, line
                 global_disp += text.len();
             }
             Piece::Math { source, display, raw_range, layout, .. } => {
-                let laid = layout.clone().or_else(|| rich::layout_math(source, *display).ok());
-                let Some(laid) = laid else { continue };
-                if *display {
-                    let math_width = px(laid.width * mfs);
-                    let height = (px(laid.total_height() * mfs) + px(8.)).max(line_height);
-                    items.push(PreItem::DisplayMath { laid, raw_range: raw_range.clone(), math_width, height, font_size: px(mfs) });
+                let laid = if layout.is_none() && source.trim().is_empty() {
+                    Ok(None)
                 } else {
-                    items.push(PreItem::InlineMath {
-                        width: px(laid.width * mfs) + px(2.),
-                        ascent: px(laid.height * mfs),
-                        depth: px(laid.depth * mfs),
-                        laid,
-                        raw_range: raw_range.clone(),
-                        font_size: px(mfs),
-                    });
+                    let resolved = layout.clone().or_else(|| rich::layout_math(source, *display).ok());
+                    match resolved {
+                        Some(l) => Ok(Some(l)),
+                        None => Err({
+                            let fallback_str = source.replace(['\n', '\r'], " ");
+                            let run = TextRun {
+                                len: fallback_str.len(),
+                                font: font.clone(),
+                                color: gpui::red(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            window.text_system().shape_line(SharedString::from(fallback_str), px(mfs), &[run], None)
+                        }),
+                    }
+                };
+                match laid {
+                    Ok(Some(laid)) if *display => {
+                        let math_width = px(laid.width * mfs);
+                        let height = (px(laid.total_height() * mfs) + px(8.)).max(line_height);
+                        items.push(PreItem::DisplayMath {
+                            laid: Ok(Some(laid)),
+                            raw_range: raw_range.clone(),
+                            math_width,
+                            height,
+                            font_size: px(mfs),
+                        });
+                    }
+                    Ok(Some(laid)) => {
+                        items.push(PreItem::InlineMath {
+                            width: px(laid.width * mfs) + px(2.),
+                            ascent: px(laid.height * mfs),
+                            depth: px(laid.depth * mfs),
+                            laid: Ok(Some(laid)),
+                            raw_range: raw_range.clone(),
+                            font_size: px(mfs),
+                        });
+                    }
+                    Ok(None) if *display => {
+                        items.push(PreItem::DisplayMath {
+                            laid: Ok(None),
+                            raw_range: raw_range.clone(),
+                            math_width: px(48.),
+                            height: line_height + px(8.),
+                            font_size: px(mfs),
+                        });
+                    }
+                    Ok(None) => {
+                        items.push(PreItem::InlineMath {
+                            width: px(20.),
+                            ascent: line_height * 0.72,
+                            depth: line_height * 0.16,
+                            laid: Ok(None),
+                            raw_range: raw_range.clone(),
+                            font_size: px(mfs),
+                        });
+                    }
+                    Err(shaped) => {
+                        if *display {
+                            let math_width = shaped.width;
+                            let height = (shaped.ascent + shaped.descent + px(8.)).max(line_height);
+                            items.push(PreItem::DisplayMath {
+                                laid: Err(shaped),
+                                raw_range: raw_range.clone(),
+                                math_width,
+                                height,
+                                font_size: px(mfs),
+                            });
+                        } else {
+                            items.push(PreItem::InlineMath {
+                                width: shaped.width + px(2.),
+                                ascent: shaped.ascent,
+                                depth: shaped.descent,
+                                laid: Err(shaped),
+                                raw_range: raw_range.clone(),
+                                font_size: px(mfs),
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -269,7 +345,7 @@ enum PendingSeg {
         ascent: Pixels,
         depth: Pixels,
         font_size: Pixels,
-        laid: Arc<MathLayout>,
+        laid: Result<Option<Arc<MathLayout>>, ShapedLine>,
         raw_range: Range<usize>,
     },
 }
@@ -335,10 +411,11 @@ impl SegmentedLayout {
                     PendingSeg::Text { x, left_pad, right_pad, width, shaped, disp_range, raw_map, raw_range, pills } => {
                         LineSeg::Text { x, left_pad, right_pad, width, shaped, disp_range, raw_map, raw_range, pills }
                     }
-                    PendingSeg::InlineMath { x, width, ascent, font_size, laid, raw_range, .. } => LineSeg::Math {
+                    PendingSeg::InlineMath { x, width, ascent, depth, font_size, laid, raw_range } => LineSeg::Math {
                         x,
                         width,
                         paint_offset: point(x + px(1.), *cur_y + baseline_y - ascent),
+                        box_height: ascent + depth,
                         font_size,
                         laid,
                         raw_range,
@@ -368,6 +445,7 @@ impl SegmentedLayout {
                 PreItem::DisplayMath { laid, raw_range, math_width, height, font_size } => {
                     if !pending.is_empty() {
                         flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(raw_range.start), true);
+                        line_raw_start = raw_range.start;
                     }
                     let x = match (math_align, wrap_width) {
                         (MathAlign::Center, Some(avail)) => ((avail - *math_width) * 0.5).max(px(0.)),
@@ -384,6 +462,7 @@ impl SegmentedLayout {
                             x,
                             width: *math_width,
                             paint_offset: point(x, cur_y + px(4.)),
+                            box_height: (*height - px(8.)).max(line_height * 0.8),
                             font_size: *font_size,
                             laid: laid.clone(),
                             raw_range: raw_range.clone(),
@@ -618,7 +697,13 @@ impl SegmentedLayout {
                 return 0;
             }
             return match first {
-                LineSeg::Text { disp_range, .. } => map.to_raw(disp_range.start).min(raw_len),
+                LineSeg::Text { disp_range, raw_map, .. } => {
+                    if map.has_atom_at_display(disp_range.start) {
+                        map.to_raw(disp_range.start).min(raw_len)
+                    } else {
+                        map.snap(rich::display_to_raw(raw_map, 0).min(raw_len), false)
+                    }
+                }
                 LineSeg::Math { raw_range, .. } => raw_range.start.min(raw_len),
             };
         }
@@ -632,11 +717,21 @@ impl SegmentedLayout {
                             raw_range.end.min(raw_len)
                         }
                     }
-                    LineSeg::Text { x, left_pad, shaped, disp_range, .. } => {
+                    LineSeg::Text { x, left_pad, shaped, disp_range, raw_map, .. } => {
                         let sx = (rel_x - (*x + *left_pad)).max(px(0.));
                         let local =
                             if caret_snap { closest_caret_index(shaped, sx) } else { shaped.index_for_x(sx).unwrap_or(shaped.len()) };
-                        map.to_raw(disp_range.start + local).min(raw_len)
+                        let disp = disp_range.start + local;
+                        if map.has_atom_at_display(disp) {
+                            map.to_raw(disp).min(raw_len)
+                        } else {
+                            let mut raw = rich::display_to_raw(raw_map, local).min(raw_len);
+                            raw = map.snap(raw, local > 0);
+                            if local == shaped.len() {
+                                raw = map.skip_hidden_right(raw);
+                            }
+                            raw.min(raw_len)
+                        }
                     }
                 };
             }
@@ -680,6 +775,38 @@ impl SegmentedLayout {
                         shaped.index_for_x(rel_x - (*x + *left_pad))?
                     };
                     return Some(disp_range.start + local);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn math_at_point(&self, p: Point<Pixels>) -> Option<Range<usize>> {
+        let bounds = self.bounds.get();
+        if p.y < bounds.top() || p.y > bounds.bottom() {
+            return None;
+        }
+        let rel_y = p.y - bounds.origin.y;
+        let line = self.lines.iter().find(|l| rel_y >= l.y && rel_y <= l.y + l.height)?;
+        let rel_x = p.x - bounds.origin.x;
+        for seg in &line.segs {
+            if let LineSeg::Math { x, width, raw_range, .. } = seg {
+                if rel_x >= *x && rel_x <= *x + *width {
+                    return Some(raw_range.clone());
+                }
+            }
+        }
+        None
+    }
+
+    pub fn math_anchor_bounds(&self, raw_start: usize) -> Option<(Pixels, Pixels, Pixels)> {
+        let bounds = self.bounds.get();
+        for line in &self.lines {
+            for seg in &line.segs {
+                if let LineSeg::Math { x, raw_range, .. } = seg {
+                    if raw_range.start == raw_start {
+                        return Some((bounds.origin.x + *x, bounds.origin.y + line.y, bounds.origin.y + line.y + line.height));
+                    }
                 }
             }
         }
@@ -791,6 +918,7 @@ pub struct SegmentedText {
     sel_color: Hsla,
     show_caret: bool,
     autoscroll: bool,
+    active_math: Option<(Range<usize>, Hsla, Hsla)>,
     on_painted: Option<OnPainted>,
 }
 
@@ -832,8 +960,15 @@ impl SegmentedText {
             sel_color,
             show_caret,
             autoscroll,
+            active_math: None,
             on_painted: Some(Box::new(on_painted)),
         }
+    }
+
+    /// Draw a subtle focus outline around the math capsule currently edited in the bottom bar.
+    pub fn with_active_math(mut self, raw_range: Range<usize>, border: Hsla, bg: Hsla) -> Self {
+        self.active_math = Some((raw_range, border, bg));
+        self
     }
 
     fn paint_raw_range(&self, layout: &SegmentedLayout, range: &Range<usize>, color: Hsla, bounds: Bounds<Pixels>, window: &mut Window) {
@@ -920,7 +1055,7 @@ impl Element for SegmentedText {
         _cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let state: Rc<RefCell<Option<Rc<SegmentedLayout>>>> = Rc::new(RefCell::new(None));
-        let pre = Rc::new(build_pre_items(&self.pieces, &self.map, self.font_size, self.line_height));
+        let pre = Rc::new(build_pre_items(&self.pieces, &self.map, &self.font, self.font_size, self.line_height, window));
         let map = self.map.clone();
         let raw_len = self.raw_len;
         let font = self.font.clone();
@@ -1009,8 +1144,38 @@ impl Element for SegmentedText {
                         let _ = shaped.paint_background(origin, lh, TextAlign::Left, None, window, cx);
                         let _ = shaped.paint(origin, lh, TextAlign::Left, None, window, cx);
                     }
-                    LineSeg::Math { paint_offset, font_size, laid, .. } => {
-                        mathglyph::paint(laid, bounds.origin + *paint_offset, *font_size, self.text_color, window);
+                    LineSeg::Math { x, width, paint_offset, box_height, font_size, laid, raw_range, display } => {
+                        if let Some((active_range, border, bg)) = &self.active_math {
+                            if raw_range == active_range {
+                                let (pad_x, top, h) = if *display {
+                                    (px(6.), bounds.origin.y + line.y + px(1.), (line.height - px(2.)).max(px(16.)))
+                                } else {
+                                    let math_top = bounds.origin.y + paint_offset.y;
+                                    let math_bottom = math_top + *box_height;
+                                    let line_top = bounds.origin.y + line.y + line.text_y_offset;
+                                    let line_bottom = line_top + lh;
+                                    let top = math_top.min(line_top) - px(1.);
+                                    let bottom = math_bottom.max(line_bottom) + px(1.);
+                                    (px(3.), top, (bottom - top).max(px(16.)))
+                                };
+                                let ring = Bounds::new(point(bounds.origin.x + *x - pad_x, top), size(*width + pad_x * 2., h));
+                                window.paint_quad(quad(
+                                    ring,
+                                    Corners::all(self.pill_radius),
+                                    *bg,
+                                    Edges::all(px(1.25)),
+                                    *border,
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                        }
+                        match laid {
+                            Ok(Some(laid)) => mathglyph::paint(laid, bounds.origin + *paint_offset, *font_size, self.text_color, window),
+                            Ok(None) => {}
+                            Err(shaped) => {
+                                let _ = shaped.paint(bounds.origin + *paint_offset, *font_size, TextAlign::Left, None, window, cx);
+                            }
+                        }
                     }
                 }
             }
@@ -1091,7 +1256,7 @@ mod tests {
                     } else {
                         rich::build_display(raw, &style)
                     };
-                    let pre = build_pre_items(&pieces, &map, font_size, line_height);
+                    let pre = build_pre_items(&pieces, &map, &font, font_size, line_height, window);
                     let layout =
                         SegmentedLayout::build(&pre, &map, raw.len(), &font, font_size, line_height, MathAlign::Center, wrap_width, window);
                     layout.bounds.set(Bounds::new(point(px(0.), px(0.)), layout.size()));
@@ -1181,7 +1346,7 @@ mod tests {
 
         cx.update(|window, _| {
             let ev = rich::build_edit(raw, &(0..0), &style);
-            let pre = build_pre_items(&ev.pieces, &ev.map, font_size, line_height);
+            let pre = build_pre_items(&ev.pieces, &ev.map, &font, font_size, line_height, window);
             let layout = Rc::new(SegmentedLayout::build(
                 &pre,
                 &ev.map,

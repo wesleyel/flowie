@@ -14,6 +14,7 @@ pub mod header;
 pub mod heights;
 pub mod images;
 pub mod inline;
+pub mod math_bar;
 pub mod navigation;
 pub mod popover;
 pub mod rows;
@@ -126,6 +127,7 @@ pub struct Edit {
     pub bounds: Option<Bounds<Pixels>>,
     pub cached_map: Option<(u64, u64, Range<usize>, bool, flowie_ui::text::rich::EditMap)>,
     pub selecting_with_mouse: bool,
+    pub mouse_dragged: bool,
     pub mouse_anchor: Option<usize>,
     pub selected_atom_on_press: Option<Range<usize>>,
 }
@@ -144,6 +146,7 @@ impl Edit {
             bounds: None,
             cached_map: None,
             selecting_with_mouse: false,
+            mouse_dragged: false,
             mouse_anchor: None,
             selected_atom_on_press: None,
         }
@@ -230,6 +233,8 @@ pub struct NodePage {
     pub popover: PopoverState,
     pub popover_scroll: ScrollHandle,
     pub capsule_panel: Option<capsule::CapsulePanel>,
+    pub math_bar: Option<math_bar::MathBar>,
+    pub math_menu: Option<math_bar::MathContextMenu>,
     pub expanded_backlinks: HashSet<NodeId>,
     /// How many backlinks, and how many mirrors, the footer lists; "Show more" adds
     /// [`footer::FOOTER_PAGE`].
@@ -369,6 +374,8 @@ impl NodePage {
                 this.page_scrolls.clear();
                 this.popover.close();
                 this.capsule_panel = None;
+                this.math_bar = None;
+                this.math_menu = None;
                 this.expanded_backlinks.clear();
                 this.footer_shown = footer::FooterPages::default();
                 this.expanded_backlink_texts.clear();
@@ -465,6 +472,8 @@ impl NodePage {
             popover: PopoverState::default(),
             popover_scroll: ScrollHandle::new(),
             capsule_panel: None,
+            math_bar: None,
+            math_menu: None,
             expanded_backlinks: HashSet::new(),
             footer_shown: footer::FooterPages::default(),
             search_keep: None,
@@ -544,7 +553,11 @@ impl NodePage {
     }
 
     pub fn is_transient_popup_open(&self) -> bool {
-        self.inline.is_some() || self.popover.any_open() || self.capsule_panel.is_some()
+        self.inline.is_some()
+            || self.popover.any_open()
+            || self.capsule_panel.is_some()
+            || self.math_bar.is_some()
+            || self.math_menu.is_some()
     }
 
     pub fn is_editing_note(&self) -> bool {
@@ -599,6 +612,8 @@ impl NodePage {
             self.model.block = None;
             self.close_inline();
             self.capsule_panel = None;
+            self.math_bar = None;
+            self.math_menu = None;
             self.drop = None;
             self.drag_state = None;
         }
@@ -916,6 +931,7 @@ impl NodePage {
             d.last_key = None;
         }
         self.reconcile_capsule_overlays(cx);
+        self.reconcile_math_overlays(cx);
         {
             let tree = &session.read(cx).ws.tree;
             if out.zoom_gone || self.menu_target.is_some_and(|id| !tree.contains(id)) {
@@ -1224,9 +1240,14 @@ impl NodePage {
 
     fn handle_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.button == MouseButton::Left {
+            if !self.try_dismiss_capsule_panel(window, cx) {
+                cx.stop_propagation();
+                return;
+            }
             self.menu_target = None;
             self.popover.close();
             self.capsule_panel = None;
+            self.math_menu = None;
             self.close_inline();
             window.focus(&self.focus, cx);
             cx.notify();
@@ -1341,6 +1362,8 @@ impl Page for NodePage {
         self.menu_target = None;
         self.popover.close();
         self.capsule_panel = None;
+        self.math_bar = None;
+        self.math_menu = None;
         self.close_inline();
         self.drop = None;
         self.drag_state = None;
@@ -1502,7 +1525,11 @@ impl Page for NodePage {
             "format.wrap" => {
                 let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");
                 let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");
-                self.wrap(open, close, cx);
+                if matches!((open, close), ("$", "$") | ("$$", "$$")) {
+                    self.math_or_edit_capsule(open == "$$", window, cx);
+                } else {
+                    self.wrap(open, close, cx);
+                }
             }
             "format.color_cycle" => self.cycle_color(cx),
             "format.color" => {
@@ -1661,8 +1688,7 @@ impl Render for NodePage {
                 .id("outline-scroll")
                 .size_full()
                 .on_scroll(cx.listener(|this, _, _, cx| {
-                    let closed = this.popover.close() | this.capsule_panel.take().is_some();
-                    if closed {
+                    if this.popover.close() {
                         cx.notify();
                     }
                 }))
@@ -1706,7 +1732,6 @@ impl Render for NodePage {
                                 }
                             }
                             this.popover.close();
-                            this.capsule_panel = None;
                             if cx.has_active_drag() {
                                 if let Some((last_pos, dragged)) = this.drag_state.as_mut().map(|s| {
                                     s.last_key = None;
@@ -1732,6 +1757,8 @@ impl Render for NodePage {
         let inline_el = self.render_inline(window, cx);
         let popover_el = self.render_popover(window, cx);
         let capsule_panel_el = self.render_capsule_panel(window, cx);
+        let math_bar_el = self.render_math_bar(window, cx);
+        let math_menu_el = self.render_math_context_menu(window, cx);
 
         let root = div()
             .id("node-page")
@@ -1749,18 +1776,14 @@ impl Render for NodePage {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    if let Some(e) = this.edit.as_mut() {
-                        e.selecting_with_mouse = false;
-                        e.mouse_anchor = None;
-                        e.selected_atom_on_press = None;
-                    }
-                    this.mouse_block = false;
+                cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                    this.finish_edit_pointer_selection(ev.modifiers.alt, window, cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                    this.finish_edit_pointer_selection(ev.modifiers.alt, window, cx);
                     this.clear_active_drag_state(cx);
                 }),
             )
@@ -1794,7 +1817,9 @@ impl Render for NodePage {
             .child(self.render_top_fade(cx))
             .children(inline_el)
             .children(popover_el)
-            .children(capsule_panel_el);
+            .children(capsule_panel_el)
+            .children(math_bar_el)
+            .children(math_menu_el);
 
         let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx);
         if is_anim {

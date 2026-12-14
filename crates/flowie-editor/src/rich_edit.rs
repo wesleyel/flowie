@@ -32,13 +32,22 @@ pub enum RichSplit {
 }
 
 fn has_potential_markup(s: &str) -> bool {
-    s.bytes().any(|b| matches!(b, b'\\' | b'`' | b'[' | b'*' | b'_' | b'~' | b'=' | b'{'))
+    s.bytes().any(|b| matches!(b, b'\\' | b'`' | b'[' | b'*' | b'_' | b'~' | b'=' | b'{' | b'$'))
 }
 
 /// Whether `span`'s syntax markers are hidden in always-rich editing mode.
-/// Empty spans (`****`, `{red}{/}`) stay visible, and math spans keep their dedicated formula editor.
+/// Empty spans (`****`, `{red}{/}`) stay visible, and math spans keep their atomic handling.
 pub fn is_folded_rich_span(span: &Span) -> bool {
     !span.is_empty() && !matches!(span.kind, SpanKind::Math { .. })
+}
+
+fn is_atomic_span(raw: &str, span: &Span) -> bool {
+    matches!(span.kind, SpanKind::Link { internal: true, .. })
+        || matches!(&span.kind, SpanKind::Math { source, .. } if !raw[source.clone()].trim().is_empty())
+}
+
+fn is_edit_span(raw: &str, span: &Span) -> bool {
+    is_folded_rich_span(span) || is_atomic_span(raw, span)
 }
 
 fn inner_range(span: &Span) -> Range<usize> {
@@ -46,12 +55,12 @@ fn inner_range(span: &Span) -> Range<usize> {
     span.open.end..close_start
 }
 
-fn snap_point_out_of_hidden(pos: usize, spans: &[&Span]) -> usize {
+fn snap_point_out_of_hidden(raw: &str, pos: usize, spans: &[&Span]) -> usize {
     for sp in spans {
         if sp.kind == SpanKind::Escape && pos == sp.open.end {
             return sp.open.start;
         }
-        if matches!(sp.kind, SpanKind::Link { internal: true, .. }) && sp.range.start < pos && pos < sp.range.end {
+        if is_atomic_span(raw, sp) && sp.range.start < pos && pos < sp.range.end {
             return if pos - sp.range.start <= sp.range.end - pos { sp.range.start } else { sp.range.end };
         }
         for m in sp.markers() {
@@ -84,10 +93,10 @@ fn apply_rich_edit_with_reopened(old: &str, range: Range<usize>, new: &str, code
     }
 
     let parsed = markup::parse_markup(old);
-    let spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)).collect();
+    let spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_edit_span(old, sp)).collect();
 
     if s == e {
-        let pos = snap_point_out_of_hidden(s, &spans);
+        let pos = snap_point_out_of_hidden(old, s, &spans);
         let mut text = String::with_capacity(old.len() + new.len());
         text.push_str(&old[..pos]);
         let ins_start = text.len();
@@ -97,11 +106,11 @@ fn apply_rich_edit_with_reopened(old: &str, range: Range<usize>, new: &str, code
         return (RichTextEdit { text, inserted_range: ins_start..ins_end }, 0);
     }
 
-    // Expand `s..e` to avoid slicing mid-marker or mid-internal-link, and clean up emptied spans.
+    // Expand `s..e` to avoid slicing mid-marker, mid-internal-link, or mid-math, and clean up emptied spans.
     loop {
         let prev = (s, e);
         for sp in &spans {
-            if matches!(sp.kind, SpanKind::Link { internal: true, .. }) {
+            if is_atomic_span(old, sp) {
                 if sp.range.start < s && s < sp.range.end {
                     s = sp.range.start;
                 }
@@ -226,7 +235,14 @@ pub fn normalize_color_range(raw: &str, sel: Range<usize>) -> Range<usize> {
         return s..e;
     }
     let parsed = markup::parse_markup(raw);
-    for sp in parsed.spans.iter().filter(|sp| is_folded_rich_span(sp) && sp.kind != SpanKind::Escape) {
+    for sp in parsed.spans.iter().filter(|sp| is_edit_span(raw, sp) && sp.kind != SpanKind::Escape) {
+        if is_atomic_span(raw, sp) {
+            if s < sp.range.end && sp.range.start < e {
+                s = s.min(sp.range.start);
+                e = e.max(sp.range.end);
+            }
+            continue;
+        }
         let inner = inner_range(sp);
         if s <= inner.start && inner.end <= e {
             s = s.min(sp.range.start);
@@ -425,7 +441,7 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
     }
 
     let parsed = markup::parse_markup(raw);
-    let folded_spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)).collect();
+    let folded_spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_edit_span(raw, sp)).collect();
 
     if s == e {
         if parsed.spans.iter().any(|sp| is_atomic_non_nesting_span(sp) && sp.range.start < s && s < sp.range.end) {
@@ -472,7 +488,7 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
                 return TextEdit { range: sp.open.end..sp.open.end, insert: String::new(), sel: sp.open.end..sp.open.end };
             }
         }
-        let pos = snap_point_out_of_hidden(s, &folded_spans);
+        let pos = snap_point_out_of_hidden(raw, s, &folded_spans);
         return markup::toggle_wrap(raw, pos..pos, open, close);
     }
 
@@ -480,6 +496,13 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
     loop {
         let prev = (s, e);
         for sp in &folded_spans {
+            if is_atomic_span(raw, sp) {
+                if s < sp.range.end && sp.range.start < e {
+                    s = s.min(sp.range.start);
+                    e = e.max(sp.range.end);
+                }
+                continue;
+            }
             if sp.kind == SpanKind::Escape {
                 let esc = sp.open.end..sp.range.end;
                 if s <= esc.start && esc.end <= e {
@@ -725,7 +748,7 @@ pub fn rich_insert_link(raw: &str, sel: Range<usize>) -> TextEdit {
         if parsed.spans.iter().any(|sp| is_atomic_non_nesting_span(sp) && sp.range.start < s && s < sp.range.end) {
             return noop_edit(norm);
         }
-        let pos = snap_point_out_of_hidden(s, &folded_spans);
+        let pos = snap_point_out_of_hidden(raw, s, &folded_spans);
         return markup::insert_link(raw, pos..pos);
     }
 
@@ -782,7 +805,8 @@ pub fn prepare_rich_split(raw: &str, sel: Range<usize>) -> RichSplit {
 
     let parsed = markup::parse_markup(&clean);
     let folded_spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)).collect();
-    let at = snap_point_out_of_hidden(at, &folded_spans);
+    let edit_spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_edit_span(&clean, sp)).collect();
+    let at = snap_point_out_of_hidden(&clean, at, &edit_spans);
 
     // Collect all hidden syntax marker byte ranges to test whether any visible bytes exist before/after `at`.
     let mut hidden: Vec<Range<usize>> = folded_spans.iter().flat_map(|sp| sp.markers()).collect();
@@ -1140,5 +1164,33 @@ mod tests {
             assert_eq!(res.sel, norm, "preserved normalized sel for {raw:?} {sel:?}");
             assert_eq!(res.apply(raw), raw);
         }
+    }
+
+    #[test]
+    fn math_spans_stay_atomic_while_unclosed_dollars_stay_plain() {
+        let raw = "前 $x^2$ 中 $$y+1$$ 后 $unclosed";
+        let m1 = raw.find("$x^2$").unwrap();
+        let m2 = raw.find("$$y+1$$").unwrap();
+        let unclosed = raw.find("$unclosed").unwrap();
+
+        // Copy / delete spanning into math keeps whole formulas balanced and never leaks half `$` markers.
+        assert_eq!(copy_rich_range(raw, 0..m1 + 5, false), "前 $x^2$");
+        assert_eq!(copy_rich_range(raw, m1..m1 + 5, false), "$x^2$");
+        assert_eq!(copy_rich_range(raw, 0..m1 + 2, false), "前 ");
+        let del_m1 = apply_rich_edit(raw, m1..m1 + 2, "", false);
+        assert_eq!(del_m1.text, "前  中 $$y+1$$ 后 $unclosed");
+
+        // Unclosed `$unclosed` can still be edited character-by-character.
+        let edit_unclosed = apply_rich_edit(raw, unclosed + 1..unclosed + 3, "X", false);
+        assert_eq!(edit_unclosed.text, "前 $x^2$ 中 $$y+1$$ 后 $Xclosed");
+
+        // Splitting never cuts a closed formula in half.
+        assert_eq!(
+            prepare_rich_split("前 $x^2$ 后", "前 ".len() + 2.."前 ".len() + 2),
+            RichSplit::Middle { head: "前 ".into(), tail: "$x^2$ 后".into(), tail_caret: 0 }
+        );
+        assert_eq!(prepare_rich_split("**$x^2$**", 2..2), RichSplit::AtStart { text: "**$x^2$**".into() });
+        assert_eq!(prepare_rich_split("**$x^2$**", 7..7), RichSplit::AtEnd { text: "**$x^2$**".into() });
+        let _ = m2;
     }
 }

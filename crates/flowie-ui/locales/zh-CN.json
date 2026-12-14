@@ -907,6 +907,7 @@
     "copied": "已拷贝",
     "reset_title": "恢复条目标题",
     "search_page": "搜索页面…",
+    "math_placeholder": "LaTeX，例如 x^2 + y^2",
     "field": {
       "label": "显示文字",
       "target": "目标页面",
@@ -927,6 +928,9 @@
       "copy_url": "拷贝网址",
       "copy_link": "拷贝链接",
       "copy_code": "拷贝为代码",
+      "copy_latex": "拷贝 LaTeX",
+      "copy_formula": "拷贝含 $ 公式",
+      "literal_dollar": "保留普通 $",
       "copy_text": "拷贝",
       "unlink": "取消链接",
       "remove_highlight": "取消高亮",
@@ -943,7 +947,10 @@
       "mention": "只能用字母、数字、- _，不能有空格",
       "date": "请输入有效日期，格式 YYYY-MM-DD",
       "target_not_found": "未找到匹配页面",
-      "backtick": "行内代码不能包含反引号"
+      "backtick": "行内代码不能包含反引号",
+      "formula_empty": "请输入 LaTeX 公式",
+      "formula_inline_delim": "行内公式不能包含未转义的 $ 或以 \\ 结尾",
+      "formula_display_delim": "块级公式不能包含 $$ 或以 $ 结尾"
     },
     "tag_uses": {
       "one": "只在这里用到",

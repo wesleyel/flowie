@@ -113,6 +113,10 @@ pub(crate) struct ActiveDragState {
 
 impl NodePage {
     pub fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.math_bar.is_some() {
+            self.commit_math_bar(window, cx);
+            return;
+        }
         if self.capsule_panel.is_some() {
             self.commit_capsule_panel(false, window, cx);
             return;

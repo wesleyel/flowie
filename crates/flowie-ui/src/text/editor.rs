@@ -170,6 +170,20 @@ impl EditLayout {
         }
     }
 
+    pub fn math_at_point(&self, p: Point<Pixels>) -> Option<Range<usize>> {
+        match self {
+            Self::Plain { .. } => None,
+            Self::Segmented(seg) => seg.math_at_point(p),
+        }
+    }
+
+    pub fn math_anchor_bounds(&self, raw_start: usize) -> Option<(Pixels, Pixels, Pixels)> {
+        match self {
+            Self::Plain { .. } => None,
+            Self::Segmented(seg) => seg.math_anchor_bounds(raw_start),
+        }
+    }
+
     pub fn move_y(&self, text: &str, caret: usize, dy: Pixels, map: &EditMap) -> Option<usize> {
         match self {
             Self::Plain { layout, bounds } => layout_move_y(text, caret, dy, map, layout, *bounds),

@@ -925,8 +925,14 @@ impl NodePage {
                             }
                             let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");
                             let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");
-                            let pos = replace_range.start + open.len();
-                            self.replace_edit_text_sealed(replace_range, &format!("{open}{close}"), Some(pos..pos), false, cx);
+                            if matches!((open, close), ("$", "$") | ("$$", "$$")) {
+                                self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                                let caret = self.edit.as_ref().map_or(0, |e| e.caret());
+                                self.open_new_math_bar(open == "$$", caret..caret, String::new(), false, window, cx);
+                            } else {
+                                let pos = replace_range.start + open.len();
+                                self.replace_edit_text_sealed(replace_range, &format!("{open}{close}"), Some(pos..pos), false, cx);
+                            }
                         }
                         "format.block_kind" => {
                             if let Some(kind) = args.get("kind").and_then(|v| v.as_str()).and_then(crate::actions::parse_block_kind) {

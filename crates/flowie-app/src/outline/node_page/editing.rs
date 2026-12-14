@@ -71,6 +71,26 @@ impl NodePage {
         (s.ws.tree.revision(), 0, code, std::borrow::Cow::Borrowed(raw))
     }
 
+    pub(super) fn finish_edit_pointer_selection(&mut self, alt_down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was_drag = if let Some(e) = self.edit.as_mut() {
+            let drag = e.selecting_with_mouse && e.mouse_dragged;
+            e.selecting_with_mouse = false;
+            e.mouse_dragged = false;
+            e.mouse_anchor = None;
+            e.selected_atom_on_press = None;
+            drag
+        } else {
+            false
+        };
+        let was_block = self.mouse_block;
+        self.mouse_block = false;
+        if was_drag && !alt_down && !was_block && self.model.block.is_none() && self.math_bar.is_none() {
+            if let Some(cap) = self.selected_capsule(cx).filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. })) {
+                self.open_math_bar(cap, window, cx);
+            }
+        }
+    }
+
     pub fn edit_map(&self, cx: &App) -> std::borrow::Cow<'_, EditMap> {
         let Some(e) = self.edit.as_ref() else {
             return std::borrow::Cow::Owned(EditMap::folded("", true));
@@ -468,6 +488,10 @@ impl NodePage {
         self.model.block = None;
         self.close_inline();
         self.capsule_panel = None;
+        if self.math_bar.as_ref().is_some_and(|b| b.capsule.target != target) {
+            self.math_bar = None;
+        }
+        self.math_menu = None;
         self.popover.close();
         let len = {
             let s = self.session.read(cx);

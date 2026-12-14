@@ -341,7 +341,7 @@ fn typing_in_one_row_leaves_other_row_heights_and_scroll_alone(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn editing_only_expands_the_active_markup_and_keeps_external_links_folded_until_entered(cx: &mut TestAppContext) {
+fn editing_keeps_all_inline_markup_and_links_folded_across_caret_motion(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
     let raw = "see **bold** and [docs](https://example.com/guide) end";
     h.session.update(cx, |s, cx| {
@@ -350,31 +350,27 @@ fn editing_only_expands_the_active_markup_and_keeps_external_links_folded_until_
     });
     cx.run_until_parked();
 
-    // Caret at start: both bold markers and external link URL are folded.
+    let folded_len = "see bold and docs end".len();
+    // Caret at start, before/inside link, and at end: bold markers and external link URL stay hidden.
     h.edit(cx, Target::Text(h.a), 0..0);
-    let disp_len = h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len()));
-    assert_eq!(disp_len, "see bold and docs end".len());
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), folded_len);
 
-    // A caret right before `[` already touches the link, so its address shows.
     let link_start = raw.find("[docs]").unwrap();
     h.edit(cx, Target::Text(h.a), link_start - 1..link_start - 1);
-    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), "see bold and docs end".len());
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), folded_len);
     h.command(cx, "edit.right");
-    assert_eq!(
-        h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())),
-        "see bold and [docs](https://example.com/guide) end".len()
-    );
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), folded_len);
 
-    // Moving past the end of the line folds the external link back; word-left skips the hidden URL.
+    // Word-left from line end skips the hidden URL cleanly to `link_start`.
     h.edit(cx, Target::Text(h.a), raw.len()..raw.len());
-    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), "see bold and docs end".len());
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), folded_len);
     h.command(cx, "edit.word_left"); // before "end"
     h.command(cx, "edit.word_left"); // skips folded external link to link_start
     h.page.read_with(cx, |p, _| {
         assert_eq!(p.edit.as_ref().map(|e| e.sel.clone()), Some(link_start..link_start));
     });
 
-    // Inserting a markdown link via ⌘K selects `https://`, keeping the new link expanded for editing.
+    // Inserting a markdown link keeps the rendered label folded while preserving raw `[docs](https://)`.
     h.session.update(cx, |s, cx| {
         s.ws.tree.set_text(h.a, "read docs");
         s.commit_structure(None, None, None, false, false, cx);
@@ -384,14 +380,14 @@ fn editing_only_expands_the_active_markup_and_keeps_external_links_folded_until_
     h.page.read_with(cx, |p, cx| {
         let text = p.edit_text(cx);
         assert_eq!(text, "read [docs](https://)");
-        assert_eq!(p.edit_map(cx).to_display(text.len()), text.len());
+        assert_eq!(p.edit_map(cx).to_display(text.len()), "read docs".len());
     });
 }
 
 #[gpui::test]
-fn backspace_at_a_spans_outer_edge_deletes_visible_syntax(cx: &mut TestAppContext) {
+fn backspace_at_folded_external_link_outer_edge_deletes_label_glyphs_and_cleans_empty_link(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
-    let raw = "and [docs](https://example.com) end";
+    let raw = "and [go](https://example.com) end";
     h.session.update(cx, |s, cx| {
         s.ws.tree.set_text(h.a, raw);
         s.commit_structure(None, None, None, false, false, cx);
@@ -399,8 +395,14 @@ fn backspace_at_a_spans_outer_edge_deletes_visible_syntax(cx: &mut TestAppContex
     cx.run_until_parked();
     let link_end = raw.find(" end").unwrap();
     h.edit(cx, Target::Text(h.a), link_end..link_end);
-    // The caret sits on the link's outer edge, so the `)` about to be deleted is shown.
-    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), raw.len());
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), "and go end".len());
+
+    // First Backspace skips the hidden `](https://example.com)` suffix and removes `'o'`;
+    // second Backspace removes `'g'` and drops the emptied `[](https://example.com)` wrapper.
+    h.command(cx, "edit.backspace");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).text.clone()), "and [g](https://example.com) end");
+    h.command(cx, "edit.backspace");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).text.clone()), "and  end");
 }
 
 #[test]
@@ -1279,14 +1281,14 @@ fn edit_map_cache_seeds_on_render_and_invalidates_on_edit_or_kind_change(cx: &mu
         assert!(matches!(p.edit_map(cx), std::borrow::Cow::Borrowed(_)));
     });
 
-    // Moving into **bold** changes sel and refreshes cached_map on the next render.
+    // Moving into **bold** reuses the cached folded map directly without expanding `**`.
     let bold_in = raw.find("bold").unwrap() + 1;
     page.update(cx, |p, cx| p.move_caret(bold_in, false, cx));
     cx.run_until_parked();
     page.read_with(cx, |p, cx| {
         let map = p.edit_map(cx);
         assert!(matches!(map, std::borrow::Cow::Borrowed(_)));
-        assert_eq!(map.to_display(raw.len()), "see **bold** and docs end".len());
+        assert_eq!(map.to_display(raw.len()), "see bold and docs end".len());
     });
 
     // Switching the row to Code invalidates the cached non-code map immediately, even before render.
@@ -1474,7 +1476,7 @@ fn math_editing_unfolds_on_arrow_edges_selection_click_utf16_and_backspace(cx: &
     page.update(cx, |p, cx| p.begin_edit(Target::Text(bs_esc_row), 3, false, cx));
     cx.run_until_parked();
     run_cmd(&page, cx, "edit.backspace");
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_esc_row).text.clone()), "a\\b");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_esc_row).text.clone()), "ab");
 }
 
 #[gpui::test]
@@ -6017,4 +6019,287 @@ fn outline_rows_preserve_fold_indent_todo_note_mirror_ime_undo_save_across_light
     assert!(reopened.tree.content(todo).completed);
     assert_eq!(reopened.tree.content(todo).note, "initial note中文");
     assert_eq!(reopened.tree.content(mirror).note, "initial note中文");
+}
+
+#[gpui::test]
+fn always_rich_editing_preserves_data_across_cursor_mouse_delete_copy_split_and_undo(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleField;
+    use gpui::{point, px, size, Modifiers, MouseButton};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, _target_page, row, second) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "Rich Spec");
+        let target_page = s.ws.tree.create_at(zoomed, 0, "Target");
+        let raw = format!(
+            "see **bold** *it* ~~del~~ ==hi== {{red}}co{{/}} `cd` [Docs](https://flowie.org) [Target](flowie:{target_page}) \\* end"
+        );
+        let row = s.ws.tree.create_at(zoomed, 1, &raw);
+        let second = s.ws.tree.create_at(zoomed, 2, "**tail**");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, target_page, row, second)
+    });
+    let initial_raw = session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone());
+    let expected_plain = "see bold it del hi co cd Docs Target * end";
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    let run = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, id: &str| {
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.handle_command(&CommandId::new(id), &serde_json::json!({}), window, cx).unwrap(), "unhandled command {id}");
+        });
+        cx.run_until_parked();
+    };
+
+    // 1. Stepping right and left across every span keeps markers hidden at every stop with zero dead steps.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    // Target is one atomic internal link, so cursor stops = chars("see bold it del hi co cd Docs ") + 1 (atom) + chars(" * end")
+    let expected_stops = "see bold it del hi co cd Docs ".chars().count() + 1 + " * end".chars().count();
+    let mut stops = 0;
+    loop {
+        let (caret, disp_len, at_end) = page.read_with(cx, |p, cx| {
+            let e = p.edit.as_ref().unwrap();
+            let map = p.edit_map(cx);
+            (e.caret(), map.display_len(), map.is_at_visual_end(e.caret()))
+        });
+        assert_eq!(disp_len, expected_plain.len(), "marker leaked at caret {caret}");
+        if at_end {
+            break;
+        }
+        let before = caret;
+        run(&page, cx, "edit.right");
+        let after = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
+        assert!(after > before, "edit.right stalled at {before}");
+        stops += 1;
+    }
+    assert_eq!(stops, expected_stops);
+
+    let mut back_stops = 0;
+    loop {
+        let (caret, disp_len, at_start) = page.read_with(cx, |p, cx| {
+            let e = p.edit.as_ref().unwrap();
+            let map = p.edit_map(cx);
+            (e.caret(), map.display_len(), map.is_at_visual_start(e.caret()))
+        });
+        assert_eq!(disp_len, expected_plain.len(), "marker leaked on reverse step at {caret}");
+        if at_start {
+            break;
+        }
+        let before = caret;
+        run(&page, cx, "edit.left");
+        let after = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
+        assert!(after < before, "edit.left stalled at {before}");
+        back_stops += 1;
+    }
+    assert_eq!(back_stops, expected_stops);
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
+
+    // 2. Mouse drag across "**bold** *it*" selects balanced rich text; Copy preserves Markdown, Copy Plain strips it.
+    let pt_for = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, raw_ix: usize| {
+        page.read_with(cx, |p, app| {
+            let e = p.edit.as_ref().unwrap();
+            let (pt, lh) = e.layout.as_ref().unwrap().position_for_raw(raw_ix, &p.edit_map(app)).unwrap();
+            point(pt.x + px(1.), pt.y + lh * 0.5)
+        })
+    };
+    let drag_from = initial_raw.find("bold").unwrap() + 2; // bo|ld
+    let drag_to = initial_raw.find("it*").unwrap() + 1; // i|t
+    let p0 = pt_for(&page, cx, drag_from);
+    let p1 = pt_for(&page, cx, drag_to);
+    cx.simulate_mouse_down(p0, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(p1, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(p1, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    run(&page, cx, "edit.copy");
+    let copied_md = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied_md.as_deref(), Some("**ld** *i*"));
+
+    run(&page, cx, "edit.copy_plain");
+    let copied_plain = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied_plain.as_deref(), Some("ld i"));
+
+    // Deleting that cross-span selection keeps both surviving spans balanced (`**bo***t*`), and Undo restores `initial_raw`.
+    run(&page, cx, "edit.backspace");
+    let after_cross_del = session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone());
+    assert!(after_cross_del.starts_with("see **bo***t* ~~del~~"), "unexpected cross-span delete: {after_cross_del}");
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
+
+    // 3. Double-clicking "bold" selects it and `wrap("**", "**")` unwraps cleanly without stray asterisks.
+    let bold_mid = pt_for(&page, cx, initial_raw.find("bold").unwrap() + 2);
+    cx.simulate_click(bold_mid, Modifiers::none());
+    cx.simulate_mouse_down(bold_mid, MouseButton::Left, Modifiers::none()); // click_count 1; test explicit word_range + wrap
+    cx.simulate_mouse_up(bold_mid, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let bold_start = initial_raw.find("bold").unwrap();
+    page.update(cx, |p, cx| {
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = bold_start - 2..bold_start + 4; // half-wrapped `**bold` drag selection
+        }
+        p.wrap("**", "**", cx);
+    });
+    cx.run_until_parked();
+    assert!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.starts_with("see bold *it*")));
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
+
+    // 4. `link_or_edit_capsule` on plain text inserts `[label](https://)` and opens CapsulePanel on the URL field.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(row), 0, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 0..3; // "see"
+        }
+        p.link_or_edit_capsule(window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let panel = p.capsule_panel.as_ref().expect("link capsule panel opened");
+        assert!(panel.fields.iter().any(|(f, _)| *f == CapsuleField::Url));
+        assert!(p.edit_text(cx).starts_with("[see](https://) **bold**"));
+    });
+    page.update_in(cx, |p, window, cx| p.close_capsule_overlays(window, cx));
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
+
+    // 5. Return mid-bold (`**ta|il**`) closes & reopens `**` across both bullets; Backspace at visual start merges back; Undo restores.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(second), 4, window, cx));
+    cx.run_until_parked();
+    run(&page, cx, "edit.newline");
+    let split_sib = page.read_with(cx, |p, _| p.editing_node().unwrap());
+    assert_ne!(split_sib, second);
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(second).text, "**ta**");
+        assert_eq!(s.ws.tree.node(split_sib).text, "**il**");
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(second).text.clone()), "**tail**");
+}
+
+#[gpui::test]
+fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyphs(cx: &mut TestAppContext) {
+    use gpui::{px, size, Bounds, EntityInputHandler};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, bold_end_row, bold_start_row, link_end_row, cross_row) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "IME Boundaries");
+        let bold_end_row = s.ws.tree.create_at(zoomed, 0, "**加粗边界**");
+        let bold_start_row = s.ws.tree.create_at(zoomed, 1, "**加粗边界**");
+        let link_end_row = s.ws.tree.create_at(zoomed, 2, "[外部链接](https://flowie.org)");
+        let cross_row = s.ws.tree.create_at(zoomed, 3, "**加粗边界**和*斜体*");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, bold_end_row, bold_start_row, link_end_row, cross_row)
+    });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    // Case 1: Trailing bold boundary `**加粗边界**|` (reproducing `/tmp/ime-inspect.jpg` pre / mid / post composition).
+    let end_len = "**加粗边界**".len();
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(bold_end_row), end_len, window, cx));
+    cx.run_until_parked();
+
+    let (pre_disp_len, pre_caret_x) = page.update_in(cx, |p, window, cx| {
+        let disp_len = p.edit_map(cx).display_len();
+        let sel16 = p.selected_text_range(false, window, cx).unwrap().range;
+        let caret_bounds = p.bounds_for_range(sel16, Bounds::default(), window, cx).unwrap();
+        (disp_len, caret_bounds.origin.x)
+    });
+    assert_eq!(pre_disp_len, "加粗边界".len(), "** must stay hidden before IME starts");
+
+    // Step 1a: Pinyin composition `nihao`
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+    });
+    cx.run_until_parked();
+    let (mid_disp_len, mid_comp_x) = page.update_in(cx, |p, window, cx| {
+        let marked16 = p.marked_text_range(window, cx).expect("marked IME range");
+        let comp_bounds = p.bounds_for_range(marked16.start..marked16.start, Bounds::default(), window, cx).unwrap();
+        (p.edit_map(cx).display_len(), comp_bounds.origin.x)
+    });
+    assert_eq!(mid_disp_len, "加粗边界nihao".len(), "** must stay hidden during IME composition");
+    assert!((mid_comp_x - pre_caret_x).abs() < px(0.5), "composition anchor jumped horizontally: {pre_caret_x:?} -> {mid_comp_x:?}");
+
+    // Step 1b: Multi-step pinyin update `nihao,ceshi` then commit `，测试`
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "nihao,ceshi", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加粗边界nihao,ceshi".len());
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_text_in_range(None, "，测试", window, cx);
+    });
+    cx.run_until_parked();
+    let (post_disp_len, post_commit_x) = page.update_in(cx, |p, window, cx| {
+        assert!(p.marked_text_range(window, cx).is_none());
+        // UTF-16 offset of `，` in `"**加粗边界**，测试"` is `"**加粗边界**".encode_utf16().count()` = 8
+        let comma_utf16 = "**加粗边界**".encode_utf16().count();
+        let comma_bounds = p.bounds_for_range(comma_utf16..comma_utf16, Bounds::default(), window, cx).unwrap();
+        (p.edit_map(cx).display_len(), comma_bounds.origin.x)
+    });
+    assert_eq!(post_disp_len, "加粗边界，测试".len(), "** must remain hidden after IME commit");
+    assert!((post_commit_x - pre_caret_x).abs() < px(0.5), "committed text shifted horizontally: {pre_caret_x:?} -> {post_commit_x:?}");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_end_row).text.clone()), "**加粗边界**，测试");
+
+    // Case 2: Leading bold boundary `|**加粗边界**` and trailing link capsule boundary `[外部链接](https://flowie.org)|`
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(bold_start_row), 0, window, cx);
+        p.replace_and_mark_text_in_range(None, "qian", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "qian加粗边界".len());
+    page.update_in(cx, |p, window, cx| p.replace_text_in_range(None, "前缀", window, cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "前缀加粗边界".len());
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_start_row).text.clone()), "前缀**加粗边界**");
+
+    let link_len = "[外部链接](https://flowie.org)".len();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(link_end_row), link_len, window, cx);
+        p.replace_and_mark_text_in_range(None, "hou", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "外部链接hou".len());
+    page.update_in(cx, |p, window, cx| p.replace_text_in_range(None, "后续", window, cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "外部链接后续".len());
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(link_end_row).text.clone()), "[外部链接](https://flowie.org)后续");
+
+    // Case 3: Cross-span selection replaced by IME composition balances `**` and `*` immediately during composition.
+    let cross_raw = "**加粗边界**和*斜体*";
+    let sel_s = cross_raw.find("粗边界").unwrap();
+    let sel_e = cross_raw.find("体*").unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(cross_row), sel_s, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = sel_s..sel_e;
+        }
+        p.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加zhong体".len());
+    page.update_in(cx, |p, window, cx| p.replace_text_in_range(None, "中", window, cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加中体".len());
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(cross_row).text.clone()), "**加**中*体*");
 }

@@ -873,7 +873,9 @@ impl NodePage {
                 let s = self.session.read(cx);
                 let content = s.ws.tree.content(focus.node);
                 let text = if focus.in_note { &content.note } else { &content.text };
-                let off = text.floor_char_boundary(focus.offset.min(text.len()));
+                let raw_off = text.floor_char_boundary(focus.offset.min(text.len()));
+                let code = !focus.in_note && content.kind == flowie_core::BlockKind::Code;
+                let off = flowie_ui::text::rich::EditMap::for_selection(text, code, &(raw_off..raw_off)).snap_nearest(raw_off);
                 let target = if focus.in_note { Target::Note(focus.node) } else { Target::Text(focus.node) };
                 (target, off)
             };
@@ -1032,7 +1034,9 @@ impl NodePage {
                         target_node.map(|target_node| {
                             let content = tree.content(target_node);
                             let body = if c.in_note { &content.note } else { &content.text };
-                            let off = body.floor_char_boundary(c.offset.min(body.len()));
+                            let raw_off = body.floor_char_boundary(c.offset.min(body.len()));
+                            let code = !c.in_note && content.kind == flowie_core::BlockKind::Code;
+                            let off = flowie_ui::text::rich::EditMap::for_selection(body, code, &(raw_off..raw_off)).snap_nearest(raw_off);
                             let target = if c.in_note { Target::Note(target_node) } else { Target::Text(target_node) };
                             Edit::new(target, off)
                         })

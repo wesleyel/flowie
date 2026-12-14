@@ -121,6 +121,26 @@ impl EditLayout {
         }
     }
 
+    /// Bounding box enclosing a non-empty raw byte selection `sel_raw` in window coordinates
+    /// (for anchoring floating selection toolbars across both `Plain` and `Segmented` editors).
+    pub fn selection_bounds(&self, sel_raw: &Range<usize>, map: &EditMap) -> Option<Bounds<Pixels>> {
+        if sel_raw.is_empty() {
+            return None;
+        }
+        let (start, start_lh) = self.position_for_raw(sel_raw.start, map)?;
+        let (end, end_lh) = self.position_for_raw(sel_raw.end, map)?;
+        let editor_bounds = self.bounds();
+        if (end.y - start.y).abs() < px(1.) {
+            let left = start.x.min(end.x);
+            let right = start.x.max(end.x).max(left + px(1.));
+            Some(Bounds::from_corners(point(left, start.y), point(right, start.y + start_lh.max(end_lh))))
+        } else {
+            let top = start.y.min(end.y);
+            let bottom = (start.y + start_lh).max(end.y + end_lh);
+            Some(Bounds::from_corners(point(editor_bounds.left(), top), point(editor_bounds.right(), bottom)))
+        }
+    }
+
     pub fn index_for_point(&self, p: Point<Pixels>, caret_snap: bool, map: &EditMap, raw_len: usize) -> usize {
         match self {
             Self::Plain { layout, .. } => {

@@ -83,8 +83,11 @@ impl NodePage {
             self.copy_items(&roots, cx);
         } else if let Some(e) = &self.edit {
             if !e.sel.is_empty() {
-                let text = self.edit_text(cx)[e.sel.clone()].to_string();
-                platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
+                let full = self.edit_text(cx);
+                let text = flowie_editor::rich_edit::copy_rich_range(&full, e.sel.clone(), self.edit_is_code(cx));
+                if !text.is_empty() {
+                    platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
+                }
             }
         }
     }

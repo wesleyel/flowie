@@ -102,6 +102,7 @@ struct VisualLine {
     height: Pixels,
     text_y_offset: Pixels,
     raw_range: Range<usize>,
+    hard_break: bool,
     segs: Vec<LineSeg>,
 }
 
@@ -313,7 +314,8 @@ impl SegmentedLayout {
                              cur_y: &mut Pixels,
                              cur_x: &mut Pixels,
                              raw_start: usize,
-                             raw_end_override: Option<usize>| {
+                             raw_end_override: Option<usize>,
+                             hard_break: bool| {
             let mut extra_above = px(0.);
             let mut extra_below = px(0.);
             for seg in pending.iter() {
@@ -344,7 +346,7 @@ impl SegmentedLayout {
                     },
                 })
                 .collect();
-            lines.push(VisualLine { y: *cur_y, height, text_y_offset: extra_above, raw_range: seg_start..raw_end, segs });
+            lines.push(VisualLine { y: *cur_y, height, text_y_offset: extra_above, raw_range: seg_start..raw_end, hard_break, segs });
             *cur_y += height;
             *cur_x = px(0.);
         };
@@ -359,13 +361,13 @@ impl SegmentedLayout {
                         continue;
                     }
                     just_closed_display_math_end = None;
-                    flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(*raw_offset));
+                    flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(*raw_offset), true);
                     line_raw_start = raw_offset + 1;
                     has_open_logical_line = true;
                 }
                 PreItem::DisplayMath { laid, raw_range, math_width, height, font_size } => {
                     if !pending.is_empty() {
-                        flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(raw_range.start));
+                        flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(raw_range.start), true);
                     }
                     let x = match (math_align, wrap_width) {
                         (MathAlign::Center, Some(avail)) => ((avail - *math_width) * 0.5).max(px(0.)),
@@ -377,6 +379,7 @@ impl SegmentedLayout {
                         height: *height,
                         text_y_offset: (*height - line_height) * 0.5,
                         raw_range: start..raw_range.end,
+                        hard_break: true,
                         segs: vec![LineSeg::Math {
                             x,
                             width: *math_width,
@@ -399,8 +402,8 @@ impl SegmentedLayout {
                     if let Some(avail) = wrap_width {
                         if !pending.is_empty() && cur_x + *width > avail {
                             let prev_end = pending.last().map(|s| s.raw_range().end);
-                            flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, prev_end);
-                            line_raw_start = raw_range.start;
+                            flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, prev_end, false);
+                            line_raw_start = prev_end.unwrap_or(raw_range.start);
                         }
                     }
                     let x = cur_x;
@@ -430,8 +433,8 @@ impl SegmentedLayout {
                         if let Some(avail) = wrap_width {
                             if !pending.is_empty() && cur_x + cur_left_pad + cur_shaped.width + cur_right_pad > avail {
                                 let prev_end = pending.last().map(|s| s.raw_range().end);
-                                flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, prev_end);
-                                line_raw_start = cur_raw.start;
+                                flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, prev_end, false);
+                                line_raw_start = prev_end.unwrap_or(cur_raw.start);
                             }
                             if pending.is_empty()
                                 && cur_left_pad + cur_shaped.width + cur_right_pad > avail
@@ -473,8 +476,16 @@ impl SegmentedLayout {
                                         raw_range: head_raw.clone(),
                                         pills: head_pills,
                                     });
-                                    flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(head_raw.end));
-                                    line_raw_start = tail_raw.start;
+                                    flush_pending(
+                                        &mut pending,
+                                        &mut lines,
+                                        &mut cur_y,
+                                        &mut cur_x,
+                                        line_raw_start,
+                                        Some(head_raw.end),
+                                        false,
+                                    );
+                                    line_raw_start = head_raw.end.min(tail_raw.start);
                                     cur_shaped = tail_shaped;
                                     cur_disp = tail_disp;
                                     cur_map = tail_map;
@@ -507,7 +518,7 @@ impl SegmentedLayout {
         }
 
         if !pending.is_empty() || has_open_logical_line || lines.is_empty() {
-            flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(raw_len));
+            flush_pending(&mut pending, &mut lines, &mut cur_y, &mut cur_x, line_raw_start, Some(raw_len), false);
         } else if let Some(last) = lines.last_mut() {
             last.raw_range.end = last.raw_range.end.max(raw_len);
         }
@@ -580,7 +591,7 @@ impl SegmentedLayout {
     }
 
     fn is_soft_wrapped(&self, line_ix: usize) -> bool {
-        self.lines.get(line_ix + 1).is_some_and(|next| next.raw_range.start == self.lines[line_ix].raw_range.end)
+        !self.lines[line_ix].hard_break && line_ix + 1 < self.lines.len()
     }
 
     fn line_end_raw(&self, line_ix: usize, map: &EditMap, raw_len: usize) -> usize {
@@ -603,8 +614,11 @@ impl SegmentedLayout {
         }
         let first = &line.segs[0];
         if rel_x <= first.x() {
+            if line_ix == 0 && line.raw_range.start == 0 {
+                return 0;
+            }
             return match first {
-                LineSeg::Text { raw_range, .. } => map.snap_nearest(raw_range.start.min(raw_len)),
+                LineSeg::Text { disp_range, .. } => map.to_raw(disp_range.start).min(raw_len),
                 LineSeg::Math { raw_range, .. } => raw_range.start.min(raw_len),
             };
         }
@@ -618,11 +632,11 @@ impl SegmentedLayout {
                             raw_range.end.min(raw_len)
                         }
                     }
-                    LineSeg::Text { x, left_pad, shaped, raw_map, .. } => {
+                    LineSeg::Text { x, left_pad, shaped, disp_range, .. } => {
                         let sx = (rel_x - (*x + *left_pad)).max(px(0.));
                         let local =
                             if caret_snap { closest_caret_index(shaped, sx) } else { shaped.index_for_x(sx).unwrap_or(shaped.len()) };
-                        map.snap_nearest(rich::display_to_raw(raw_map, local).min(raw_len))
+                        map.to_raw(disp_range.start + local).min(raw_len)
                     }
                 };
             }
@@ -828,7 +842,7 @@ impl SegmentedText {
         }
         for (line_ix, line) in layout.lines.iter().enumerate() {
             let next_line_start = layout.lines.get(line_ix + 1).map(|n| n.raw_range.start);
-            let spans_newline = next_line_start.is_some_and(|ns| ns > line.raw_range.end && range.end >= ns);
+            let spans_newline = line.hard_break && next_line_start.is_some_and(|ns| range.end >= ns);
             if range.end <= line.raw_range.start && !line.raw_range.is_empty() {
                 continue;
             }
@@ -1144,6 +1158,50 @@ mod tests {
                     }
                 }
             }
+        });
+    }
+
+    #[gpui::test]
+    fn soft_wrapped_hidden_markers_preserve_contiguous_lines_and_selection_bounds(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let theme = crate::ui::theme::Theme::light();
+        let font = gpui::font("Inter");
+        let font_size = px(15.);
+        let line_height = px(24.);
+        let style = rich::Style {
+            theme: &theme,
+            font: font.clone(),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        let raw = "hello **world** #tag **secondline**";
+
+        cx.update(|window, _| {
+            let ev = rich::build_edit(raw, &(0..0), &style);
+            let pre = build_pre_items(&ev.pieces, &ev.map, font_size, line_height);
+            let layout = Rc::new(SegmentedLayout::build(
+                &pre,
+                &ev.map,
+                raw.len(),
+                &font,
+                font_size,
+                line_height,
+                MathAlign::Center,
+                Some(px(110.)),
+                window,
+            ));
+            layout.bounds.set(Bounds::new(point(px(10.), px(20.)), layout.size()));
+            assert!(layout.lines.len() >= 2, "expected soft wrap across multiple visual lines");
+            assert!(layout.is_soft_wrapped(0), "soft-wrapped rich text without `\\n` must report soft wrap");
+
+            let edit_layout = crate::text::editor::EditLayout::Segmented(layout);
+            let bold_start = raw.find("world").unwrap();
+            let sel_box = edit_layout.selection_bounds(&(bold_start..bold_start + 5), &ev.map).expect("selection bounds");
+            assert!(sel_box.size.width > px(0.) && sel_box.size.height >= line_height);
+            assert!(edit_layout.selection_bounds(&(bold_start..bold_start), &ev.map).is_none());
         });
     }
 }

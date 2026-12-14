@@ -310,8 +310,8 @@ impl NodePage {
         let max_len = self.edit_text(cx).len();
         let old_end = cap.raw_range.end.min(max_len);
         let new_end = start + replacement.len();
-        let final_sel = if select_replacement && !replacement.is_empty() { start..new_end } else { new_end..new_end };
-        self.replace_edit_text_sealed(start..old_end, replacement, Some(final_sel), false, cx);
+        let final_sel = (select_replacement && !replacement.is_empty()).then_some(start..new_end);
+        self.replace_edit_text_sealed(start..old_end, replacement, final_sel, false, cx);
         self.reveal_input_caret = true;
         cx.notify();
     }

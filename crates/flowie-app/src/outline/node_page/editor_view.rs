@@ -511,23 +511,12 @@ impl NodePage {
                             cx.notify();
                             return;
                         }
-                        // Clicking a rendered capsule while editing opens its inline popover below
-                        // the capsule. Only when an external link, highlight, or inline code span
-                        // already expanded its raw syntax around the caret does a plain click place
-                        // the caret inside that syntax.
-                        let expanded_syntax =
-                            matches!(
-                                cap.kind,
-                                super::capsule::CapsuleKind::ExternalLink { bare: false, .. }
-                                    | super::capsule::CapsuleKind::Highlight(_)
-                                    | super::capsule::CapsuleKind::Code(_)
-                            ) && this.edit.as_ref().is_some_and(|e| e.sel.start <= cap.raw_range.end && cap.raw_range.start <= e.sel.end);
-                        if !expanded_syntax {
-                            this.popover_hover_at(None, ev.position, cx);
-                            this.open_capsule_panel(cap, ev.position, window, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
+                        // Clicking any rendered capsule while editing opens its inline popover
+                        // directly below the capsule without expanding raw syntax.
+                        this.popover_hover_at(None, ev.position, cx);
+                        this.open_capsule_panel(cap, ev.position, window, cx);
+                        cx.stop_propagation();
+                        return;
                     }
                     if let Some(ix) = this.index_for_point(ev.position, cx) {
                         let text = this.edit_text(cx);
@@ -871,8 +860,9 @@ impl EntityInputHandler for NodePage {
             range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());
         self.replace_edit_text(range.clone(), new_text, true, cx);
         if let Some(sel) = new_selected_range_utf16 {
-            let start = range.start + from_utf16(new_text, sel.start);
-            let end = range.start + from_utf16(new_text, sel.end);
+            let base = self.edit.as_ref().and_then(|e| e.marked.as_ref().map(|m| m.start)).unwrap_or(range.start);
+            let start = base + from_utf16(new_text, sel.start);
+            let end = base + from_utf16(new_text, sel.end);
             if let Some(e) = self.edit.as_mut() {
                 e.sel = start..end;
             }

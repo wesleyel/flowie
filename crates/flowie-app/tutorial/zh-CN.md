@@ -37,7 +37,7 @@
         - 我是原件——编辑我，下面的副本会实时同步  [id:mirror]
         -  [mirror:mirror]
     - ## 实验 4：富文本、数学公式、块类型与图片  [collapsed]
-      - 点击任意带样式的文字，Markdown 标记只会在光标处展开：**加粗**（{{key:bold}}）、*斜体*（{{key:italic}}）、~~删除线~~、`行内代码`（{{key:code}}）、==高亮==（`/highlight`），以及 {red}红{/} {orange}橙{/} {yellow}黄{/} {green}绿{/} {blue}蓝{/} {purple}紫{/} {gray}灰{/}
+      - 点击、选字和编辑时全程保持富文本样式：**加粗**（{{key:bold}}）、*斜体*（{{key:italic}}）、~~删除线~~、`行内代码`（{{key:code}}）、==高亮==（`/highlight`），以及 {red}红{/} {orange}橙{/} {yellow}黄{/} {green}绿{/} {blue}蓝{/} {purple}紫{/} {gray}灰{/}
       - 原生 LaTeX 公式：点击 $e^{i\pi}+1=0$ 或下面的独立公式即可在行下方实时预览并编辑（像 $5 和 $6 这样的价格保持普通文字）：
         - $$\int_0^1 x^2\,dx = \frac{1}{3}$$
       - 块类型（在条目开头输入 / 切换）：

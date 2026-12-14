@@ -50,12 +50,20 @@ pub type VoidCallback = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 pub type KeyIntercept = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static>;
 pub type PlaceholderCallback = Box<dyn Fn() -> SharedString + 'static>;
 
+struct TextFieldPreedit {
+    text: String,
+    base_sel: Range<usize>,
+    base_reversed: bool,
+}
+
 pub struct TextField {
     focus: FocusHandle,
     text: String,
     sel: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
+    preedit: Option<TextFieldPreedit>,
+    pending_text_input_sync: bool,
     layout: Option<TextLayout>,
     bounds: Option<Bounds<Pixels>>,
     dragging: bool,
@@ -96,6 +104,8 @@ impl TextField {
             sel: 0..0,
             reversed: false,
             marked: None,
+            preedit: None,
+            pending_text_input_sync: false,
             layout: None,
             bounds: None,
             dragging: false,
@@ -266,12 +276,46 @@ impl TextField {
         &self.text
     }
 
+    fn display_text(&self) -> &str {
+        self.preedit.as_ref().map_or(self.text.as_str(), |p| p.text.as_str())
+    }
+
+    fn clear_composition_state(&mut self) -> bool {
+        let had_marked = self.marked.take().is_some();
+        let preedit = self.preedit.take();
+        if let Some(p) = &preedit {
+            let len = self.text.len();
+            let start = self.text.floor_char_boundary(p.base_sel.start.min(len));
+            let end = self.text.floor_char_boundary(p.base_sel.end.min(len)).max(start);
+            self.sel = start..end;
+            self.reversed = p.base_reversed;
+        }
+        had_marked || preedit.is_some()
+    }
+
+    pub fn cancel_composition(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
+        if !self.clear_composition_state() {
+            return false;
+        }
+        if let Some(w) = window {
+            self.pending_text_input_sync = false;
+            w.notify_text_input_changed(&self.focus);
+        } else {
+            self.pending_text_input_sync = true;
+        }
+        cx.notify();
+        true
+    }
+
     pub fn set_text(&mut self, text: impl Into<String>, select_all: bool, cx: &mut Context<Self>) {
         let next = text.into();
-        if next != self.text {
+        let had_composition = self.preedit.take().is_some() | self.marked.take().is_some();
+        if next != self.text || had_composition {
             self.text = next;
-            self.marked = None;
             self.reversed = false;
+        }
+        if had_composition {
+            self.pending_text_input_sync = true;
         }
         let len = self.text.len();
         self.sel = if select_all { 0..len } else { len..len };
@@ -279,7 +323,7 @@ impl TextField {
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
-        self.sel = 0..self.text.len();
+        self.sel = 0..self.display_text().len();
         self.reversed = false;
         cx.notify();
     }
@@ -297,7 +341,7 @@ impl TextField {
     }
 
     pub fn is_composing(&self) -> bool {
-        self.marked.is_some()
+        self.marked.is_some() || self.preedit.is_some()
     }
 
     pub fn caret_offset(&self) -> usize {
@@ -313,10 +357,11 @@ impl TextField {
     /// when already at the top (`!down`) or bottom (`down`) line so callers can chain focus.
     pub fn move_vertical(&mut self, down: bool, select: bool, cx: &mut Context<Self>) -> bool {
         let caret = self.caret();
+        let text = self.display_text();
         if let (Some(layout), Some(bounds)) = (self.layout.as_ref(), self.bounds) {
             let lh = layout.line_height();
             let dy = if down { lh } else { -lh };
-            if let Some(next) = plain_layout_move_y(caret, dy, layout, bounds, self.text.len()) {
+            if let Some(next) = plain_layout_move_y(caret, dy, layout, bounds, text.len()) {
                 if next != caret {
                     self.move_caret(next, select, cx);
                 }
@@ -326,23 +371,23 @@ impl TextField {
         }
 
         // Headless / pre-paint fallback over `\n`-delimited logical lines.
-        let line_start = logical_line_edge(&self.text, caret, false);
-        let line_end = logical_line_edge(&self.text, caret, true);
-        let col_graphemes = self.text[line_start..caret].graphemes(true).count();
+        let line_start = logical_line_edge(text, caret, false);
+        let line_end = logical_line_edge(text, caret, true);
+        let col_graphemes = text[line_start..caret].graphemes(true).count();
         let (target_start, target_end) = if down {
-            if line_end >= self.text.len() {
+            if line_end >= text.len() {
                 return false;
             }
             let next_start = line_end + 1;
-            (next_start, logical_line_edge(&self.text, next_start, true))
+            (next_start, logical_line_edge(text, next_start, true))
         } else {
             if line_start == 0 {
                 return false;
             }
             let prev_end = line_start - 1;
-            (logical_line_edge(&self.text, prev_end, false), prev_end)
+            (logical_line_edge(text, prev_end, false), prev_end)
         };
-        let target_line = &self.text[target_start..target_end];
+        let target_line = &text[target_start..target_end];
         let byte_col = target_line.grapheme_indices(true).nth(col_graphemes).map_or(target_line.len(), |(i, _)| i);
         self.move_caret(target_start + byte_col, select, cx);
         true
@@ -357,27 +402,28 @@ impl TextField {
     }
 
     fn prev_boundary(&self, offset: usize) -> usize {
-        self.text.grapheme_indices(true).rev().find_map(|(i, _)| (i < offset).then_some(i)).unwrap_or(0)
+        self.display_text().grapheme_indices(true).rev().find_map(|(i, _)| (i < offset).then_some(i)).unwrap_or(0)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.text.grapheme_indices(true).find_map(|(i, _)| (i > offset).then_some(i)).unwrap_or(self.text.len())
+        let text = self.display_text();
+        text.grapheme_indices(true).find_map(|(i, _)| (i > offset).then_some(i)).unwrap_or(text.len())
     }
 
     fn prev_word(&self, offset: usize) -> usize {
-        self.text.split_word_bound_indices().rev().find(|(i, w)| *i < offset && !w.trim().is_empty()).map(|(i, _)| i).unwrap_or(0)
+        self.display_text().split_word_bound_indices().rev().find(|(i, w)| *i < offset && !w.trim().is_empty()).map(|(i, _)| i).unwrap_or(0)
     }
 
     fn next_word(&self, offset: usize) -> usize {
-        self.text
-            .split_word_bound_indices()
+        let text = self.display_text();
+        text.split_word_bound_indices()
             .find(|(i, w)| i + w.len() > offset && !w.trim().is_empty())
             .map(|(i, w)| i + w.len())
-            .unwrap_or(self.text.len())
+            .unwrap_or(text.len())
     }
 
     fn word_range(&self, ix: usize) -> Range<usize> {
-        for (i, w) in self.text.split_word_bound_indices() {
+        for (i, w) in self.display_text().split_word_bound_indices() {
             if ix >= i && ix <= i + w.len() && !w.trim().is_empty() {
                 return i..i + w.len();
             }
@@ -386,7 +432,8 @@ impl TextField {
     }
 
     fn move_caret(&mut self, offset: usize, select: bool, cx: &mut Context<Self>) {
-        let offset = self.text.floor_char_boundary(offset.min(self.text.len()));
+        let text = self.display_text();
+        let offset = text.floor_char_boundary(offset.min(text.len()));
         if select {
             if self.reversed {
                 self.sel.start = offset;
@@ -405,20 +452,48 @@ impl TextField {
     }
 
     fn replace_range(&mut self, range: Range<usize>, raw_new: &str, mark: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let start = self.text.floor_char_boundary(range.start.min(self.text.len()));
-        let end = self.text.floor_char_boundary(range.end.min(self.text.len()));
         let clean =
             if self.allow_newlines { raw_new.replace("\r\n", "\n").replace('\r', "\n") } else { raw_new.replace(['\n', '\r'], " ") };
-        let next = format!("{}{}{}", &self.text[..start], clean, &self.text[end..]);
+        let current = self.display_text();
+        let start = current.floor_char_boundary(range.start.min(current.len()));
+        let end = current.floor_char_boundary(range.end.min(current.len())).max(start);
+        let next = format!("{}{}{}", &current[..start], clean, &current[end..]);
         let caret = start + clean.len();
-        // Some IMEs commit the exact text from their last composition update. Composition
-        // updates are silent so that commit must still publish the field value.
-        let changed = next != self.text || self.marked.is_some();
+        if mark {
+            if clean.is_empty() {
+                self.preedit = None;
+                self.marked = None;
+                self.sel = caret..caret;
+                self.reversed = false;
+                self.pending_text_input_sync = false;
+                if next != self.text {
+                    self.text = next;
+                    self.fire_change(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            match self.preedit.as_mut() {
+                Some(p) => p.text = next,
+                None => {
+                    self.preedit = Some(TextFieldPreedit { text: next, base_sel: self.sel.clone(), base_reversed: self.reversed });
+                }
+            }
+            self.sel = caret..caret;
+            self.reversed = false;
+            self.marked = Some(start..caret);
+            self.pending_text_input_sync = false;
+            cx.notify();
+            return;
+        }
+        self.preedit = None;
+        self.marked = None;
+        self.pending_text_input_sync = false;
+        let changed = next != self.text;
         self.text = next;
         self.sel = caret..caret;
         self.reversed = false;
-        self.marked = (mark && !clean.is_empty()).then_some(start..caret);
-        if changed && !mark {
+        if changed {
             self.fire_change(window, cx);
         }
         cx.notify();
@@ -434,11 +509,12 @@ impl TextField {
     }
 
     fn index_for_point(&self, p: Point<Pixels>) -> usize {
-        let Some(layout) = self.layout.as_ref() else { return self.text.len() };
+        let text = self.display_text();
+        let Some(layout) = self.layout.as_ref() else { return text.len() };
         let ix = match caret_index_for_position(layout, p) {
             Ok(i) | Err(i) => i,
         };
-        self.text.floor_char_boundary(ix.min(self.text.len()))
+        text.floor_char_boundary(ix.min(text.len()))
     }
 
     fn char_index_for_point(&self, p: Point<Pixels>) -> Option<usize> {
@@ -446,19 +522,22 @@ impl TextField {
         let ix = match layout.index_for_position(p) {
             Ok(i) | Err(i) => i,
         };
-        Some(self.text.floor_char_boundary(ix.min(self.text.len())))
+        let text = self.display_text();
+        Some(text.floor_char_boundary(ix.min(text.len())))
     }
 
     fn range_to_utf16(&self, r: &Range<usize>) -> Range<usize> {
-        to_utf16(&self.text, r.start)..to_utf16(&self.text, r.end)
+        let text = self.display_text();
+        to_utf16(text, r.start)..to_utf16(text, r.end)
     }
 
     fn range_from_utf16(&self, r: &Range<usize>) -> Range<usize> {
-        from_utf16(&self.text, r.start)..from_utf16(&self.text, r.end)
+        let text = self.display_text();
+        from_utf16(text, r.start)..from_utf16(text, r.end)
     }
 
     fn handle_dispatch(&mut self, action: &DispatchTarget, window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked.is_some() {
+        if self.is_composing() {
             return;
         }
         let BindingTarget::Command { id, .. } = &action.target else {
@@ -702,8 +781,9 @@ impl TextField {
             };
         }
 
+        let display = self.display_text();
         let font = window.text_style().font();
-        let (shown, runs, pills) = if self.text.is_empty() {
+        let (shown, runs, pills) = if display.is_empty() {
             (
                 " ".to_string(),
                 vec![TextRun { len: 1, font, color: theme.colors.caret, background_color: None, underline: None, strikethrough: None }],
@@ -711,9 +791,9 @@ impl TextField {
             )
         } else {
             (
-                self.text.clone(),
+                display.to_string(),
                 vec![TextRun {
-                    len: self.text.len(),
+                    len: display.len(),
                     font,
                     color: theme.colors.text,
                     background_color: None,
@@ -732,13 +812,13 @@ impl TextField {
         let sel = self.sel.clone();
         let caret = self.caret();
         let marked = self.marked.clone();
-        let text_len = self.text.len();
+        let text_len = display.len();
         let entity = cx.entity();
         let focus = self.focus.clone();
         let caret_color: Hsla = theme.colors.caret;
         let sel_color: Hsla = theme.colors.selection;
 
-        let focused_placeholder = (self.placeholder_when_focused && self.text.is_empty() && self.marked.is_none())
+        let focused_placeholder = (self.placeholder_when_focused && display.is_empty() && !self.is_composing())
             .then(|| self.resolved_placeholder())
             .filter(|p| !p.is_empty());
 
@@ -814,7 +894,7 @@ impl EntityInputHandler for TextField {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
-        Some(self.text[range].to_string())
+        Some(self.display_text()[range].to_string())
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
@@ -826,14 +906,24 @@ impl EntityInputHandler for TextField {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked.take().is_some() {
-            self.fire_change(window, cx);
+        let had_marked = self.marked.take().is_some();
+        let preedit = self.preedit.take();
+        if let Some(p) = preedit {
+            self.pending_text_input_sync = false;
+            let changed = p.text != self.text;
+            self.text = p.text;
+            if changed {
+                self.fire_change(window, cx);
+            }
+            cx.notify();
+        } else if had_marked {
             cx.notify();
         }
     }
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
+            self.cancel_composition(Some(window), cx);
             let r = self.sel.clone();
             self.replace_range(r, &text, false, window, cx);
         }
@@ -852,19 +942,36 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16.as_ref().map(|r| self.range_from_utf16(r));
-        if new_text.is_empty() && self.marked.is_none() && range.as_ref().is_none_or(Range::is_empty) {
-            return;
+        let clean =
+            if self.allow_newlines { new_text.replace("\r\n", "\n").replace('\r', "\n") } else { new_text.replace(['\n', '\r'], " ") };
+        let explicit_range = range_utf16.as_ref().map(|r| {
+            let r = self.range_from_utf16(r);
+            let display = self.display_text();
+            let s = display.floor_char_boundary(r.start.min(display.len()));
+            let e = display.floor_char_boundary(r.end.min(display.len())).max(s);
+            s..e
+        });
+        if clean.is_empty() {
+            if !self.is_composing() && explicit_range.as_ref().is_none_or(Range::is_empty) {
+                return;
+            }
+            if self.is_composing() && explicit_range.as_ref().is_some_and(|r| self.marked.as_ref() != Some(r) && r.is_empty()) {
+                self.cancel_composition(Some(window), cx);
+                return;
+            }
         }
-        let range = range.or_else(|| self.marked.clone()).unwrap_or_else(|| self.sel.clone());
-        self.replace_range(range.clone(), new_text, true, window, cx);
-        if let Some(sel) = new_selected_range_utf16.filter(|_| !new_text.is_empty()) {
-            let start = self.text.floor_char_boundary((range.start + from_utf16(new_text, sel.start)).min(self.text.len()));
-            let end = self.text.floor_char_boundary((range.start + from_utf16(new_text, sel.end)).min(self.text.len()));
+        let range = explicit_range.or_else(|| self.marked.clone()).unwrap_or_else(|| self.sel.clone());
+        let range_start = {
+            let display = self.display_text();
+            display.floor_char_boundary(range.start.min(display.len()))
+        };
+        self.replace_range(range, &clean, true, window, cx);
+        if let Some(sel) = new_selected_range_utf16.filter(|_| !clean.is_empty()) {
+            let display = self.display_text();
+            let start = display.floor_char_boundary((range_start + from_utf16(&clean, sel.start)).min(display.len()));
+            let end = display.floor_char_boundary((range_start + from_utf16(&clean, sel.end)).min(display.len())).max(start);
             self.sel = start..end;
-        }
-        if new_text.is_empty() {
-            self.marked = None;
+            self.reversed = false;
         }
     }
 
@@ -891,7 +998,7 @@ impl EntityInputHandler for TextField {
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         let ix = self.char_index_for_point(p)?;
-        Some(to_utf16(&self.text, ix))
+        Some(to_utf16(self.display_text(), ix))
     }
 }
 
@@ -901,17 +1008,20 @@ impl Render for TextField {
         let focused = self.focus.is_focused(window);
         if self.was_focused && !focused {
             self.dragging = false;
-            self.marked = None;
+            self.clear_composition_state();
+            self.pending_text_input_sync = false;
             if let Some(cb) = &self.on_blur {
                 let text = self.text.clone();
                 cb(&text, window, cx);
             }
             cx.emit(TextFieldEvent::Blurred);
+        } else if focused && std::mem::take(&mut self.pending_text_input_sync) {
+            window.notify_text_input_changed(&self.focus);
         }
         self.was_focused = focused;
 
         let inner = self.render_editor_content(theme, window, cx);
-        let has_text = !self.text.is_empty();
+        let has_text = !self.display_text().is_empty();
         let show_clear = self.show_clear && has_text;
 
         let body = div()
@@ -926,7 +1036,7 @@ impl Render for TextField {
                     let was = this.focus.is_focused(window);
                     window.focus(&this.focus, cx);
                     if !was && this.layout.is_none() {
-                        let len = this.text.len();
+                        let len = this.display_text().len();
                         this.sel = len..len;
                         this.reversed = false;
                         cx.notify();
@@ -937,7 +1047,7 @@ impl Render for TextField {
                         this.sel = this.word_range(ix);
                         this.reversed = false;
                     } else if ev.click_count >= 3 {
-                        this.sel = 0..this.text.len();
+                        this.sel = 0..this.display_text().len();
                         this.reversed = false;
                     } else if ev.modifiers.shift {
                         let anchor = if this.reversed { this.sel.end } else { this.sel.start };
@@ -1007,7 +1117,7 @@ impl Render for TextField {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::handle_dispatch))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.marked.is_some() {
+                if this.is_composing() {
                     return;
                 }
                 if let Some(cb) = &this.on_key {
@@ -1061,7 +1171,8 @@ impl Render for TextField {
                         .rounded_full()
                         .on_left_mouse_down(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            this.replace_range(0..this.text.len(), "", false, window, cx);
+                            let len = this.display_text().len();
+                            this.replace_range(0..len, "", false, window, cx);
                             window.focus(&this.focus, cx);
                         })),
                 )
@@ -1073,7 +1184,7 @@ impl Render for TextField {
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     if !this.focus.is_focused(window) {
-                        let len = this.text.len();
+                        let len = this.display_text().len();
                         this.sel = len..len;
                         this.reversed = false;
                         window.focus(&this.focus, cx);
@@ -1089,12 +1200,23 @@ impl Render for TextField {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use gpui::TestAppContext;
+    use gpui::{Entity, TestAppContext};
 
     use super::*;
+
+    struct FocusPairHost {
+        field: Entity<TextField>,
+        other: FocusHandle,
+    }
+
+    impl Render for FocusPairHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.field.clone()).child(div().id("other-focus-target").track_focus(&self.other))
+        }
+    }
 
     #[test]
     fn single_line_scroll_follows_both_edges_and_releases_unneeded_offset() {
@@ -1184,5 +1306,203 @@ mod tests {
         });
         assert!(!submitted.get(), "Enter in textarea mode inserts a newline instead of submitting");
         assert_eq!(field.read_with(cx, |f, _| f.text().to_string()), "line one\nline two");
+    }
+
+    #[gpui::test]
+    fn ime_blur_after_select_all_and_tail_composition_restores_confirmed_text(cx: &mut TestAppContext) {
+        let blurred = Rc::new(RefCell::new(Vec::<String>::new()));
+        let changed = Rc::new(RefCell::new(Vec::<String>::new()));
+        let blur_log = blurred.clone();
+        let change_log = changed.clone();
+
+        let (host, cx) = cx.add_window_view(move |_, cx| {
+            let field = cx.new(|cx| {
+                TextField::new(cx)
+                    .with_text("已确认")
+                    .on_blur(move |text, _, _| blur_log.borrow_mut().push(text.to_string()))
+                    .on_change(move |text, _, _| change_log.borrow_mut().push(text.to_string()))
+            });
+            FocusPairHost { field, other: cx.focus_handle() }
+        });
+        let field = host.read_with(cx, |h, _| h.field.clone());
+        let other = host.read_with(cx, |h, _| h.other.clone());
+        let confirmed_len = "已确认".len();
+
+        // Case 1: Select all -> compose "ni" -> "nihao" -> real focus switch blur.
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.focus(window, cx);
+                f.select_all_text(cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                f.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                assert!(f.is_composing());
+                assert_eq!(f.text(), "已确认");
+                let mut actual = None;
+                assert_eq!(f.text_for_range(0..5, &mut actual, window, cx).as_deref(), Some("nihao"));
+            });
+            window.draw(cx).clear(cx);
+            window.focus(&other, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        assert_eq!(blurred.borrow().as_slice(), ["已确认"]);
+        assert!(changed.borrow().is_empty(), "composition cancel on blur must not fire on_change");
+        field.read_with(cx, |f, _| {
+            assert!(!f.is_composing());
+            assert_eq!(f.text(), "已确认");
+            assert_eq!(f.selection(), 0..confirmed_len);
+        });
+
+        // Case 2: Caret at end -> compose "ni" -> "nihao" -> real focus switch blur.
+        blurred.borrow_mut().clear();
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.focus(window, cx);
+                f.move_caret(confirmed_len, false, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                f.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                assert!(f.is_composing());
+            });
+            window.draw(cx).clear(cx);
+            window.focus(&other, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        assert_eq!(blurred.borrow().as_slice(), ["已确认"]);
+        assert!(changed.borrow().is_empty(), "tail composition cancel on blur must not fire on_change");
+        field.read_with(cx, |f, _| {
+            assert!(!f.is_composing());
+            assert_eq!(f.text(), "已确认");
+            assert_eq!(f.selection(), confirmed_len..confirmed_len);
+        });
+    }
+
+    #[gpui::test]
+    fn ime_commit_publishes_once_and_external_set_text_does_not_rollback(cx: &mut TestAppContext) {
+        let blurred = Rc::new(RefCell::new(Vec::<String>::new()));
+        let changed = Rc::new(RefCell::new(Vec::<String>::new()));
+        let blur_log = blurred.clone();
+        let change_log = changed.clone();
+
+        let (host, cx) = cx.add_window_view(move |_, cx| {
+            let field = cx.new(|cx| {
+                TextField::new(cx)
+                    .with_text("已确认")
+                    .on_blur(move |text, _, _| blur_log.borrow_mut().push(text.to_string()))
+                    .on_change(move |text, _, _| change_log.borrow_mut().push(text.to_string()))
+            });
+            FocusPairHost { field, other: cx.focus_handle() }
+        });
+        let field = host.read_with(cx, |h, _| h.field.clone());
+        let other = host.read_with(cx, |h, _| h.other.clone());
+
+        // 1. Explicit commit via replace_text_in_range + trailing unmark_text publishes once.
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.focus(window, cx);
+                f.select_all_text(cx);
+            });
+            window.draw(cx).clear(cx);
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                f.replace_and_mark_text_in_range(None, "你好", None, window, cx);
+                assert!(changed.borrow().is_empty());
+                f.replace_text_in_range(None, "你好", window, cx);
+                f.unmark_text(window, cx);
+            });
+        });
+        assert_eq!(changed.borrow().as_slice(), ["你好"]);
+        field.read_with(cx, |f, _| {
+            assert!(!f.is_composing());
+            assert_eq!(f.text(), "你好");
+            assert_eq!(f.selection(), "你好".len().."你好".len());
+        });
+
+        // 2. Explicit commit via unmark_text alone publishes once.
+        changed.borrow_mut().clear();
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "世界", None, window, cx);
+                assert!(changed.borrow().is_empty());
+                f.unmark_text(window, cx);
+            });
+        });
+        assert_eq!(changed.borrow().as_slice(), ["你好世界"]);
+        assert_eq!(field.read_with(cx, |f, _| f.text().to_string()), "你好世界");
+
+        // 3. External set_text during composition (even matching preedit text) must not roll back on blur.
+        changed.borrow_mut().clear();
+        blurred.borrow_mut().clear();
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.select_all_text(cx);
+                f.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                f.set_text("nihao", false, cx);
+            });
+            window.draw(cx).clear(cx);
+            window.focus(&other, cx);
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(blurred.borrow().as_slice(), ["nihao"]);
+        assert!(changed.borrow().is_empty());
+        field.read_with(cx, |f, _| {
+            assert!(!f.is_composing());
+            assert_eq!(f.text(), "nihao");
+            assert_eq!(f.selection(), "nihao".len().."nihao".len());
+        });
+
+        // 4. External set_text to the previous confirmed value during composition clears composition and keeps new selection.
+        blurred.borrow_mut().clear();
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.focus(window, cx);
+                f.select_all_text(cx);
+            });
+            window.draw(cx).clear(cx);
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "zhongwen", None, window, cx);
+                f.set_text("nihao", false, cx);
+            });
+            window.draw(cx).clear(cx);
+            window.focus(&other, cx);
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(blurred.borrow().as_slice(), ["nihao"]);
+        field.read_with(cx, |f, _| {
+            assert!(!f.is_composing());
+            assert_eq!(f.text(), "nihao");
+            assert_eq!(f.selection(), "nihao".len().."nihao".len());
+        });
+
+        // 5. Explicit cancel_composition and empty-range setMarkedText("") restore original text and selection without on_change.
+        changed.borrow_mut().clear();
+        cx.update(|window, cx| {
+            field.update(cx, |f, cx| {
+                f.focus(window, cx);
+                f.select_all_text(cx);
+                f.replace_and_mark_text_in_range(None, "ce", None, window, cx);
+                assert!(f.cancel_composition(Some(window), cx));
+                assert!(!f.is_composing());
+                assert_eq!(f.text(), "nihao");
+                assert_eq!(f.selection(), 0.."nihao".len());
+
+                f.replace_and_mark_text_in_range(None, "ce", None, window, cx);
+                f.replace_and_mark_text_in_range(Some(0..0), "", Some(0..0), window, cx);
+                assert!(!f.is_composing());
+                assert_eq!(f.text(), "nihao");
+                assert_eq!(f.selection(), 0.."nihao".len());
+            });
+        });
+        assert!(changed.borrow().is_empty());
     }
 }

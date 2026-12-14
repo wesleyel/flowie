@@ -463,6 +463,29 @@ fn page_depth_step_follows_the_selected_occurrence_when_the_source_is_on_the_sam
 }
 
 #[gpui::test]
+fn page_depth_step_opening_a_source_does_not_hide_an_already_visible_mirrored_edit(cx: &mut TestAppContext) {
+    use flowie_core::tree::virtual_id;
+    let h = Harness::new(cx);
+    let occurrence = h.session.update(cx, |s, cx| {
+        let middle = s.ws.tree.create_at(h.a, 0, "middle");
+        let leaf = s.ws.tree.create_at(middle, 0, "leaf");
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.ws.tree.set_collapsed(h.a, true);
+        s.commit_structure(None, None, None, false, false, cx);
+        virtual_id(virtual_id(mirror, middle), leaf)
+    });
+    cx.run_until_parked();
+    h.edit(cx, Target::Text(occurrence), 1..3);
+    h.command(cx, MORE_DEPTH);
+    h.page.read_with(cx, |p, cx| {
+        assert!(!h.session.read(cx).ws.tree.node(h.a).collapsed);
+        assert!(p.model.row_index(occurrence).is_some(), "opening the source hid its projected leaf");
+        assert_eq!(p.editing_node(), Some(occurrence));
+        assert_eq!(p.edit.as_ref().unwrap().sel, 1..3);
+    });
+}
+
+#[gpui::test]
 fn folding_selected_subtrees_refreshes_each_page_once(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
     let other = cx.new(|cx| NodePage::new(h.session.clone(), h.page.read(cx).config.clone(), h.zoomed, Default::default(), cx));

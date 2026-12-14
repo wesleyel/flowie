@@ -411,9 +411,9 @@ fn paint_list(
             if editing.as_ref().is_some_and(|ed| ed.index == ix) {
                 let ed = editing.take().expect("editing checked above");
                 let expanded = layout.editor_height(ed.conflict.is_some());
-                // Follow the editor on expansion, not on every repaint: users
-                // must still be able to scroll the list with an editor open.
-                if scroll.bounds_for_item(ix).is_none_or(|b| b.size.height != expanded) {
+                // Filtering may move a still-open editor to a different index.
+                // Only follow its expansion while that row is selected.
+                if selected == ix && scroll.bounds_for_item(ix).is_none_or(|b| b.size.height != expanded) {
                     scroll.scroll_to_item(ix);
                 }
                 height += expanded;

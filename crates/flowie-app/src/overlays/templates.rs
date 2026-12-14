@@ -53,6 +53,7 @@ pub struct TemplatesModal {
     pub total_count: usize,
     pub editing_id: Option<NodeId>,
     pub scroll: ScrollHandle,
+    last_layout: Option<TemplateLayout>,
     focus: FocusHandle,
     pub(crate) entrance: EnterAnim,
     _subscriptions: Vec<gpui::Subscription>,
@@ -99,11 +100,11 @@ impl TemplatesModal {
                                 return true;
                             }
                             "pageup" => {
-                                let _ = entity_for_key.update(cx, |this, cx| this.move_selection(-6, cx));
+                                let _ = entity_for_key.update(cx, |this, cx| this.move_page(-1, cx));
                                 return true;
                             }
                             "pagedown" => {
-                                let _ = entity_for_key.update(cx, |this, cx| this.move_selection(6, cx));
+                                let _ = entity_for_key.update(cx, |this, cx| this.move_page(1, cx));
                                 return true;
                             }
                             "f2" => {
@@ -171,11 +172,7 @@ impl TemplatesModal {
         });
 
         let sub_q = cx.subscribe(&query_field, |this, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Changed(_) => {
-                this.selected = 0;
-                this.refresh(cx);
-                cx.notify();
-            }
+            TextFieldEvent::Changed(_) => this.refresh_filter(cx),
             TextFieldEvent::Submitted(_) => this.confirm_jump(cx),
             TextFieldEvent::Escape => cx.emit(TemplatesEvent::Closed),
             TextFieldEvent::Blurred => {}
@@ -220,6 +217,7 @@ impl TemplatesModal {
             total_count: 0,
             editing_id: None,
             scroll: ScrollHandle::new(),
+            last_layout: None,
             focus,
             entrance: EnterAnim::start(cx),
             _subscriptions: vec![sub_q, sub_name, sub_abbr, sub_sess],
@@ -251,8 +249,13 @@ impl TemplatesModal {
 
     pub fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
         self.query_field.update(cx, |f, cx| f.set_text(query, false, cx));
+        self.refresh_filter(cx);
+    }
+
+    fn refresh_filter(&mut self, cx: &mut Context<Self>) {
         self.selected = 0;
         self.refresh(cx);
+        self.scroll.scroll_to_item(0);
         cx.notify();
     }
 
@@ -296,6 +299,24 @@ impl TemplatesModal {
         } else if self.selected >= self.items.len() {
             self.selected = self.items.len() - 1;
         }
+    }
+
+    fn move_page(&mut self, direction: isize, cx: &mut Context<Self>) {
+        // An open name/abbreviation editor can be taller than a normal row.
+        // Count full rows from the selection, not partially visible edge rows.
+        let mut remaining = self.scroll.bounds().size.height;
+        let mut index = self.selected;
+        let mut rows = 0;
+        while let Some(row) = self.scroll.bounds_for_item(index) {
+            if row.size.height > remaining {
+                break;
+            }
+            remaining -= row.size.height;
+            rows += 1;
+            let Some(next) = index.checked_add_signed(direction) else { break };
+            index = next;
+        }
+        self.move_selection(direction * rows.max(1), cx);
     }
 
     pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -444,6 +465,9 @@ impl TemplatesModal {
 impl Render for TemplatesModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = TemplateLayout::measure(window.viewport_size(), cx.theme().ui_scale);
+        if self.last_layout.replace(layout).is_some_and(|old| old.row != layout.row || old.body_limit != layout.body_limit) {
+            self.scroll.scroll_to_item(self.selected);
+        }
         let duplicates = if self.items.is_empty() { Default::default() } else { self.duplicate_abbrs(cx) };
         let mut editing = None;
         let items = self
@@ -490,9 +514,150 @@ impl Render for TemplatesModal {
 mod tests {
     use flowie_core::{Tree, ROOT};
     use flowie_doc::Workspace;
-    use gpui::TestAppContext;
+    use gpui::{px, size, TestAppContext};
 
     use super::*;
+
+    fn open_many_templates(cx: &mut TestAppContext) -> (Entity<TemplatesModal>, &mut gpui::VisualTestContext) {
+        use crate::actions::keymap::KeymapEngine;
+        use crate::config::AppConfig;
+        use flowie_ui::platform;
+
+        cx.update(|cx| {
+            let host = platform::create_host();
+            platform::install_platform(host.clone(), cx);
+            KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+        });
+        let mut tree = Tree::new();
+        let ids: Vec<_> = (0..26).map(|i| tree.create_at(ROOT, i, &format!("Template {i:02}"))).collect();
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        session.update(cx, |s, cx| {
+            for id in ids {
+                s.toggle_template(id, cx);
+            }
+        });
+        let (modal, cx) = cx.add_window_view(|window, cx| TemplatesModal::new(session, None, window, cx));
+        cx.simulate_resize(size(px(400.), px(320.)));
+        cx.run_until_parked();
+        (modal, cx)
+    }
+
+    fn assert_selection_visible(modal: &Entity<TemplatesModal>, cx: &gpui::VisualTestContext, expected: usize) {
+        modal.read_with(cx, |m, _| {
+            let viewport = m.scroll.bounds();
+            let row = m.scroll.bounds_for_item(expected).expect("template row measured");
+            let y = m.scroll.offset().y;
+            assert_eq!(m.selected, expected, "list {:?}, row {:?}", viewport.size.height, row.size.height);
+            assert!(
+                row.top() + y >= viewport.top() && row.bottom() + y <= viewport.bottom(),
+                "selection {expected}: {row:?} + {y:?} in {viewport:?}"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn template_page_keys_follow_the_visible_rows_after_resize(cx: &mut TestAppContext) {
+        let (modal, cx) = open_many_templates(cx);
+        assert_selection_visible(&modal, cx, 0);
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+        cx.simulate_resize(size(px(900.), px(800.)));
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+        for (key, expected) in [("pagedown", 11), ("pagedown", 20), ("pagedown", 25), ("pagedown", 25), ("pageup", 16)] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_selection_visible(&modal, cx, expected);
+        }
+        cx.simulate_resize(size(px(400.), px(320.)));
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 16);
+        for expected in [14, 12, 10, 8, 6, 4, 2, 0, 0] {
+            cx.simulate_keystrokes("pageup");
+            cx.run_until_parked();
+            assert_selection_visible(&modal, cx, expected);
+        }
+    }
+
+    #[gpui::test]
+    fn template_filter_returns_to_first_result_after_paging(cx: &mut TestAppContext) {
+        let (modal, cx) = open_many_templates(cx);
+        cx.simulate_keystrokes("pagedown pagedown pagedown");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("1");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 0);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, ev: &TemplatesEvent, _| observed.borrow_mut().push(ev.clone())));
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+        let target = modal.read_with(cx, |m, _| {
+            assert_eq!(m.items.len(), 12);
+            m.items[2].id
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(events.borrow().as_slice(), &[TemplatesEvent::Jump(target)]);
+        modal.update(cx, |m, cx| m.set_query("missing".into(), cx));
+        cx.simulate_keystrokes("pageup pagedown enter");
+        cx.run_until_parked();
+        assert_eq!(events.borrow().len(), 1);
+        modal.update(cx, |m, cx| m.set_query(String::new(), cx));
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 0);
+    }
+
+    #[gpui::test]
+    fn filtering_can_reposition_an_open_template_editor_without_stealing_selection(cx: &mut TestAppContext) {
+        let (modal, cx) = open_many_templates(cx);
+        cx.simulate_keystrokes("pagedown pagedown pagedown pagedown pagedown pagedown f2");
+        cx.run_until_parked();
+        cx.simulate_input("unsaved");
+        let editing = modal.update_in(cx, |m, window, cx| {
+            m.on_intent(&TemplateIntent::FocusQuery, window, cx);
+            m.items[12].id
+        });
+        cx.simulate_keystrokes("1");
+        cx.run_until_parked();
+        modal.read_with(cx, |m, cx| {
+            assert_eq!(m.editing_id, Some(editing));
+            assert_eq!(m.items[3].id, editing); // 01, 10, 11, 12, ...
+            assert_eq!(m.name_field.read(cx).text(), "unsaved");
+        });
+        assert_selection_visible(&modal, cx, 0);
+    }
+
+    #[gpui::test]
+    fn template_paging_follows_the_expanded_editor_and_large_type(cx: &mut TestAppContext) {
+        use flowie_ui::ui::theme::{set_active_theme, ThemeOptions, ThemeRegistry};
+
+        let (modal, cx) = open_many_templates(cx);
+        cx.simulate_keystrokes("pagedown f2");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+        modal.update_in(cx, |m, window, cx| {
+            assert_eq!(m.editing_id, Some(m.items[2].id));
+            m.on_intent(&TemplateIntent::FocusQuery, window, cx);
+        });
+        // The expanded editor takes up the bulk of this page.
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 3);
+        modal.update(cx, |m, cx| m.cancel_inline_edit(cx));
+        cx.update(|window, app| {
+            let theme = ThemeRegistry::builtin().resolve(&ThemeOptions { ui_size: 18, ..Default::default() });
+            set_active_theme(theme, app);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 3);
+        cx.simulate_keystrokes("pageup");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+    }
 
     #[gpui::test]
     fn templates_modal_filters_renames_jumps_and_removes_without_trashing_node(cx: &mut TestAppContext) {

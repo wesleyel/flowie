@@ -459,6 +459,7 @@ impl NodePage {
             || self.wheel.running()
             || self.follow_edit > 0
             || self.follow_row.is_some()
+            || self.selection_toolbar.is_animating()
     }
 
     /// Snap all active node-page animations (row tweens, zoom, search, wheel,
@@ -477,6 +478,13 @@ impl NodePage {
         if let Some(panel) = self.capsule_panel.as_mut() {
             panel.entrance.finish();
         }
+        if let Some(bar) = self.math_bar.as_mut() {
+            bar.entrance.finish();
+        }
+        if let Some(menu) = self.math_menu.as_mut() {
+            menu.entrance.finish();
+        }
+        self.selection_toolbar.settle_motion();
         self.inline_cache.borrow_mut().entrance.finish();
         if !self.model.leaving_indices.is_empty() {
             self.refresh(false, cx);
@@ -581,7 +589,8 @@ impl NodePage {
     fn reveal_list_item_by_map(&self, ix: usize) -> bool {
         let Some(top) = self.heights.scroll_top(&self.list, self.model.zoom) else { return false };
         let Some((row_top, row_h)) = self.heights.item_span(ix) else { return false };
-        let view = super::heights::Heights::viewport_height(&self.list);
+        let reserve = if self.math_bar.is_some() { 92. } else { 0. };
+        let view = (super::heights::Heights::viewport_height(&self.list) - reserve).max(40.);
         if view <= 0. {
             return false;
         }
@@ -631,8 +640,10 @@ impl NodePage {
     fn row_fully_on_screen(&self, id: NodeId) -> bool {
         let Some(ix) = self.list_item(id) else { return false };
         let view = self.list.viewport_bounds();
-        self.list.bounds_for_item(ix).is_some_and(|b| {
-            (b.top() >= view.top() && b.bottom() <= view.bottom()) || (b.top() <= view.top() && b.bottom() >= view.bottom())
-        })
+        let reserve = if self.math_bar.is_some() { px(92.) } else { px(0.) };
+        let safe_bottom = (view.bottom() - reserve).max(view.top() + px(40.));
+        self.list
+            .bounds_for_item(ix)
+            .is_some_and(|b| (b.top() >= view.top() && b.bottom() <= safe_bottom) || (b.top() <= view.top() && b.bottom() >= safe_bottom))
     }
 }

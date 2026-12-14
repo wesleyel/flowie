@@ -99,6 +99,8 @@ pub struct CapsuleFieldRow {
     pub read_only_value: SharedString,
     pub input: Option<Entity<TextField>>,
     pub has_error: bool,
+    pub mono: bool,
+    pub multiline: bool,
     pub reset_label: Option<SharedString>,
     pub hint: CapsuleFieldHint,
 }
@@ -302,7 +304,14 @@ pub fn capsule_panel_with_motion(
         }
         let mut group = v_flex().flex_none().w_full().min_w_0().gap(px(3.)).child(label_row);
         if props.read_only {
-            group = group.child(div().w_full().text_size(theme.font_size.sub).child(field.read_only_value));
+            group = group.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(field.mono, |d| d.font_family(theme.fonts.mono))
+                    .text_size(theme.font_size.sub)
+                    .child(field.read_only_value),
+            );
         } else if let Some(input) = field.input {
             let focus = input.read(cx).focus_handle().clone();
             let active = focus.is_focused(window);
@@ -318,8 +327,17 @@ pub fn capsule_panel_with_motion(
                 .relative()
                 .flex_1()
                 .min_w_0()
-                .h(theme.control.row())
+                .when(field.multiline, |d| {
+                    d.items_start()
+                        .h_auto()
+                        .min_h(theme.control.row())
+                        .max_h(px((108. * theme.ui_scale).round()))
+                        .overflow_hidden()
+                        .py(px((5. * theme.ui_scale).round()))
+                })
+                .when(!field.multiline, |d| d.h(theme.control.row()))
                 .px(px((8. * theme.ui_scale).round()))
+                .when(field.mono, |d| d.font_family(theme.fonts.mono))
                 .rounded(theme.radius.md)
                 .bg(theme.colors.input_bg)
                 .border_1()
@@ -345,7 +363,9 @@ pub fn capsule_panel_with_motion(
                         .color(theme.colors.accent)
                         .on_click(move |_, window, cx| on_commit(CapsulePanelIntent::Commit, window, cx)),
                 );
-                group = group.child(h_flex().w_full().min_w_0().gap_1().child(input_box).child(apply_btn));
+                group = group.child(
+                    h_flex().w_full().min_w_0().gap_1().when(field.multiline, |d| d.items_start()).child(input_box).child(apply_btn),
+                );
             } else {
                 group = group.child(input_box);
             }
@@ -532,6 +552,20 @@ mod tests {
         assert!(fit_above.above);
         assert_eq!(fit_above.anchor, Anchor::BottomLeft);
         assert!(fit_above.position.y <= near_bottom_top - px(3.));
+    }
+
+    #[test]
+    fn narrow_window_math_panel_stays_within_safe_bounds() {
+        for scale in [1., 18. / 13.] {
+            for (width, height) in [(320., 320.), (320., 640.), (390., 844.)] {
+                let fit =
+                    PanelFit::for_popover(size_px(width, height), px(28.), point(px(width - 12.), px(140.)), px(108.), scale, 340., 240.);
+                assert!(fit.width <= px(width - 16.));
+                assert!(fit.position.x >= px(8.));
+                assert!(fit.position.x + fit.width <= px(width - 8.));
+                assert!(fit.body_limit > px(80.));
+            }
+        }
     }
 
     fn size_px(width: f32, height: f32) -> Size<Pixels> {

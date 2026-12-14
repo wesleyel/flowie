@@ -178,9 +178,12 @@ impl NodePage {
         if !s.ws.tree.contains(i.node) {
             return None;
         }
-        let text = s.ws.tree.content(i.node).text.as_str();
+        let text = match &e.preedit {
+            Some(p) if e.target == Target::Text(i.node) => p.text.as_str(),
+            _ => s.ws.tree.content(i.node).text.as_str(),
+        };
         let from = i.start + trigger_len(i.kind);
-        let caret = e.caret();
+        let caret = e.marked.as_ref().map_or_else(|| e.caret(), |m| m.start.min(e.caret()));
         text.get(from..caret).map(str::to_owned)
     }
 
@@ -822,6 +825,7 @@ impl NodePage {
 
     pub fn inline_confirm(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(i) = self.inline.clone() else { return false };
+        self.cancel_composition(Some(window), cx);
         if i.kind == InlineKind::Link {
             self.finish_inline_link_search_now(cx);
         }
@@ -921,8 +925,14 @@ impl NodePage {
                             }
                             let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");
                             let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");
-                            let pos = replace_range.start + open.len();
-                            self.replace_edit_text_sealed(replace_range, &format!("{open}{close}"), Some(pos..pos), false, cx);
+                            if matches!((open, close), ("$", "$") | ("$$", "$$")) {
+                                self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                                let caret = self.edit.as_ref().map_or(0, |e| e.caret());
+                                self.open_new_math_bar(open == "$$", caret..caret, String::new(), false, window, cx);
+                            } else {
+                                let pos = replace_range.start + open.len();
+                                self.replace_edit_text_sealed(replace_range, &format!("{open}{close}"), Some(pos..pos), false, cx);
+                            }
                         }
                         "format.block_kind" => {
                             if let Some(kind) = args.get("kind").and_then(|v| v.as_str()).and_then(crate::actions::parse_block_kind) {

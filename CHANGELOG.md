@@ -52,6 +52,8 @@ Homebrew cask follows the newest version, including candidates.
 - **Updates**
   - **Quiet update indicator in the sidebar dock**: Available updates now appear as a compact version pill on the right side of the sidebar dock (with download progress while updating) instead of a top banner, opening the release notes dialog on click while keeping Check for Updates available from the command palette and Settings → About.
 - **Editor**
+  - **In-place math rendering with a bottom LaTeX bar**: Inline (`$…$`) and display (`$$…$$`) formulas always stay rendered in the outline with atomic cursor navigation and a subtle outline while editing. Type `$` directly in text (or a second `$` for display math), click or drag-select a formula, or press F2 / `/math` to open the compact bottom LaTeX bar—which widens before wrapping, scrolls internally when tall, keeps the last valid in-place render on syntax errors, commits on Enter with focus returning after the formula, cancels cleanly on Esc or empty Backspace, and puts copy/unwrap actions in the right-click menu while leaving escaped `\$`, pasted prices, code blocks, and IME intact.
+  - **Always-rendered rich text while editing**: Bold, italic, underline, strikethrough, colored text, inline code, and links now stay styled with their syntax hidden as you click, move the cursor, select across styles, type with an input method, split bullets, copy, or undo—without text jumping sideways when entering or leaving formatted words.
   - **Edit inline capsules without losing their pill styling**: dates, internal and external links, `@mentions`, `#tags`, and `==highlights==` now stay rendered as styled capsules while editing a bullet. Clicking a capsule (or pressing Enter or F2 on it) opens a compact popover directly beneath it to edit dates on a month calendar with Today, search pages or URLs and unlink links, pick `@mentions`, rename nested `#tags` with affected-count previews, or edit and clear highlights—with full Chinese IME support and single-step undo on commit.
   - **Frameless selection and calm editing**: selected bullets highlight seamlessly without borders, and the bullet being edited shows a full-width light tint with no outline across both light and dark themes.
 - **Settings**
@@ -70,6 +72,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Fixed
 
 - **macOS**
+  - **Clean IME reset on cancel**: Canceling Chinese IME composition via external updates or shortcuts while staying in the same field now reliably clears the macOS input-method candidate state without interrupting active composition or leaking into the next keystroke or field.
   - **Quit on first ⌘Q**: Pressing `⌘Q` (or choosing Quit from the menu or command palette, including from Quick Capture) now quits Flowie immediately instead of only closing the main window, while still prompting if saving fails.
   - **Crisper small app icon**: Removed a light-gray outer rim around the app icon on standard-resolution Mac displays.
 - **Updates**
@@ -77,10 +80,13 @@ Homebrew cask follows the newest version, including candidates.
 - **Browser**
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
+  - **Steadier Chinese IME input**: While composing with an input method, Flowie pauses automatic formatting, inline link popups, and fullwidth bracket conversions until you commit your text, aligns the candidate window beside bold markers, links, and formulas, and drops unfinished composition without committing stray pinyin or overwriting newer edits when you press Esc, switch windows or pages, or open a menu or palette.
+  - **Nested formatting and link creation while editing**: Toggling bold, italic, or other inline styles inside colored or styled text no longer duplicates outer markers or produces malformed asterisks, creating a link from styled text keeps its label clean without leaking formatting symbols, and formatting or link actions over bracketed labels or unsupported partial ranges inside inline code, formulas, or existing links are safely ignored without losing brackets, breaking URLs, or clearing your selection.
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
   - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
   - **Capsule drafts survive scrolling**: Scrolling past the top, bottom, or on a short page no longer closes an open link or capsule editor, and scrolling a longer page safely saves valid changes without snapping back while preserving invalid drafts, active IME composition, and focus.
 - **UI**
+  - **Text fields keep confirmed text on IME blur**: Unfinished input-method composition in search, settings, and dialog text fields no longer overwrites the existing value or leaks stray pinyin when focus moves away; canceling restores the previous text and selection, while committing updates the field once.
   - **Calendar opens right beneath its button**: Clicking the top-right calendar button (or opening it via shortcut) now fades the calendar in directly below the button from the very first frame—never flashing in the top-left corner—across sidebar toggles, in-page find, and window resizing.
   - **Inline capsules stay clear of surrounding text**: dates, links, `@mentions`, `#tags`, and highlights now reserve their horizontal padding and leading icon width in layout, so text immediately before or after a pill (such as `!!` before a date) is never covered in either reading or editing view.
   - **Quick Capture from command palette**: Choosing Quick Capture from the command palette, menu bar, or in-window shortcut now opens the panel reliably instead of crashing.

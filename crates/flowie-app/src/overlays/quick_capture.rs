@@ -420,6 +420,7 @@ impl QuickCapturePanel {
         self.refresh_destinations(cx);
         self.picker_open = !self.picker_open;
         if self.picker_open {
+            self.capture_page.update(cx, |p, cx| p.cancel_composition(Some(window), cx));
             if let Some(pos) = self.destinations.iter().position(|d| d.target == self.target) {
                 self.picker_index = pos;
             }
@@ -465,7 +466,7 @@ impl QuickCapturePanel {
         }
         if self.load_error.is_none() {
             let page = self.capture_page.read(cx);
-            if page.is_transient_popup_open() || page.is_editing_note() {
+            if page.is_composing() || page.is_transient_popup_open() || page.is_editing_note() {
                 self.capture_page.update(cx, |p, cx| p.escape(window, cx));
                 cx.notify();
                 return;
@@ -483,6 +484,10 @@ impl QuickCapturePanel {
         cx.emit(QuickCaptureEvent::Dismiss);
     }
 
+    pub fn cancel_composition(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.capture_page.update(cx, |p, cx| p.cancel_composition(window, cx));
+    }
+
     pub fn can_save(&self, cx: &App) -> bool {
         self.load_error.is_none() && QuickCaptureDraft::has_submittable_items(&self.scratch_session, cx)
     }
@@ -491,7 +496,7 @@ impl QuickCapturePanel {
         if self.load_error.is_some() {
             return false;
         }
-        if self.capture_page.read(cx).edit.as_ref().and_then(|e| e.marked.as_ref()).is_some() {
+        if self.capture_page.read(cx).is_composing() {
             return false;
         }
         if !QuickCaptureDraft::has_submittable_items(&self.scratch_session, cx) {
@@ -666,6 +671,9 @@ impl QuickCapturePanel {
     }
 
     fn on_capture_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capture_page.read(cx).is_composing() {
+            return;
+        }
         let ks = &ev.keystroke;
         let primary = if platform::is_mac_like() {
             ks.modifiers.platform && !ks.modifiers.control
@@ -1204,5 +1212,96 @@ mod tests {
         vcx.dispatch_action(DispatchTarget::simple("window.close"));
         vcx.run_until_parked();
         assert_eq!(propagated.borrow().as_slice(), ["app.quit", "app.quit", "window.close"]);
+    }
+
+    #[gpui::test]
+    fn quick_capture_ime_escape_cancels_composition_without_dismissing_or_saving(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
+        let cfg = AppConfig::default();
+        let host_plat = flowie_ui::platform::create_host();
+        cx.update(|cx| {
+            flowie_ui::platform::install_platform(host_plat.clone(), cx);
+            KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let draft: SharedCaptureDraft = Rc::new(RefCell::new(QuickCaptureDraft::default()));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let sess1 = session.clone();
+        let draft1 = draft.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| QuickCapturePanel::new(sess1, None, draft1, None, false, window, cx));
+        let ev_sub = events.clone();
+        let _sub = vcx.update(|_, cx| cx.subscribe(&panel, move |_, e: &QuickCaptureEvent, _| ev_sub.borrow_mut().push(e.clone())));
+        vcx.run_until_parked();
+
+        panel.update_in(vcx, |p, window, cx| {
+            p.capture_page.update(cx, |np, cx| {
+                np.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                assert!(np.is_composing());
+            });
+            assert!(!p.submit(false, cx), "cannot submit while composing");
+        });
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+
+        assert!(events.borrow().is_empty(), "Escape during IME must cancel composition, not dismiss panel");
+        panel.read_with(vcx, |p, cx| {
+            let np = p.capture_page.read(cx);
+            assert!(!np.is_composing());
+            assert_eq!(np.edit_text(cx), "");
+        });
+    }
+
+    #[gpui::test]
+    fn quick_capture_ime_dismiss_and_picker_cancel_uncommitted_pinyin_and_keep_confirmed_draft(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
+        let cfg = AppConfig::default();
+        let host_plat = flowie_ui::platform::create_host();
+        cx.update(|cx| {
+            flowie_ui::platform::install_platform(host_plat.clone(), cx);
+            KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let draft: SharedCaptureDraft = Rc::new(RefCell::new(QuickCaptureDraft::default()));
+        let sess1 = session.clone();
+        let draft1 = draft.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| QuickCapturePanel::new(sess1, None, draft1, None, false, window, cx));
+        vcx.run_until_parked();
+
+        // Commit "已确认", then start uncommitted "pinyin".
+        panel.update_in(vcx, |p, window, cx| {
+            p.capture_page.update(cx, |np, cx| {
+                np.replace_text_in_range(None, "已确认", window, cx);
+                np.replace_and_mark_text_in_range(None, "pinyin", None, window, cx);
+                assert!(np.is_composing());
+            });
+            // Opening destination picker cancels uncommitted pinyin without committing it.
+            p.toggle_picker(window, cx);
+        });
+        vcx.run_until_parked();
+        panel.read_with(vcx, |p, cx| {
+            let np = p.capture_page.read(cx);
+            assert!(!np.is_composing());
+            assert_eq!(np.edit_text(cx), "已确认");
+        });
+
+        // Close picker, compose again, then dismiss: draft keeps "已确认" only.
+        panel.update_in(vcx, |p, window, cx| {
+            p.toggle_picker(window, cx);
+            p.capture_page.update(cx, |np, cx| {
+                np.replace_and_mark_text_in_range(None, "weiqueren", None, window, cx);
+                assert!(np.is_composing());
+            });
+            p.dismiss(window, cx);
+        });
+        vcx.run_until_parked();
+        panel.read_with(vcx, |p, cx| {
+            let np = p.capture_page.read(cx);
+            assert!(!np.is_composing());
+            assert_eq!(np.edit_text(cx), "已确认");
+            let first = p.scratch_session.read(cx).ws.tree.children(ROOT)[0];
+            assert_eq!(p.scratch_session.read(cx).ws.tree.node(first).text, "已确认");
+        });
     }
 }

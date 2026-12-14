@@ -1438,4 +1438,83 @@ mod tests {
             }
         }
     }
+
+    #[gpui::test]
+    fn ime_command_palette_and_link_palette_cancel_uncommitted_pinyin_and_preserve_confirmed_text(cx: &mut TestAppContext) {
+        use crate::outline::node_page::Target;
+        use crate::page::PaletteRequest;
+        use gpui::EntityInputHandler as _;
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let mut tree = Tree::new();
+        let row = tree.create_at(ROOT, 0, "已确认");
+        let page_b = tree.create_at(ROOT, 1, "目标页");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let mut cfg = AppConfig::default();
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/flowie-ime-palette-test.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+
+        let np = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
+        np.update_in(vcx, |p, window, cx| {
+            p.start_edit(Target::Text(row), "已确认".len(), window, cx);
+            p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+            assert!(p.is_composing());
+        });
+
+        // 1. Opening Command Palette cancels uncommitted pinyin and preserves confirmed text.
+        shell.update_in(vcx, |s, window, cx| {
+            CommandDispatcher::dispatch(&BindingTarget::simple("app.command_palette"), s, window, cx).unwrap();
+        });
+        vcx.run_until_parked();
+        np.read_with(vcx, |p, cx| {
+            assert!(!p.is_composing(), "opening command palette must cancel composition");
+            assert_eq!(p.edit_text(cx), "已确认");
+            assert_eq!(p.session.read(cx).ws.tree.node(row).text, "已确认");
+        });
+
+        // Close palette and compose again, then open LinkToBullet palette.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        np.update_in(vcx, |p, window, cx| {
+            p.start_edit(Target::Text(row), "已确认".len(), window, cx);
+            p.replace_and_mark_text_in_range(None, "weiqueren", None, window, cx);
+            assert!(p.is_composing());
+        });
+        shell.update_in(vcx, |s, window, cx| {
+            s.open_palette(PaletteRequest::LinkToBullet, window, cx);
+        });
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, cx| {
+            let modal = s.overlays.read(cx).active_palette().expect("link palette open").read(cx);
+            assert_eq!(modal.mode, PaletteMode::LinkTo { node: row, at: "已确认".len() });
+        });
+        np.read_with(vcx, |p, cx| {
+            assert!(!p.is_composing());
+            assert_eq!(p.edit_text(cx), "已确认");
+        });
+        let _ = page_b;
+    }
 }

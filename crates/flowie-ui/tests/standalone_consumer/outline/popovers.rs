@@ -254,6 +254,8 @@ impl Render for StandaloneCapsulePanelConsumer {
                 read_only_value: self.label_field.read(cx).text().to_string().into(),
                 input: Some(self.label_field.clone()),
                 has_error: self.has_error,
+                mono: false,
+                multiline: false,
                 reset_label: (!self.read_only).then(|| "Use page title".into()),
                 hint: if self.has_error {
                     CapsuleFieldHint::Error("Invalid label".into())
@@ -266,6 +268,8 @@ impl Render for StandaloneCapsulePanelConsumer {
                 read_only_value: selected_date.clone(),
                 input: Some(self.date_field.clone()),
                 has_error: false,
+                mono: false,
+                multiline: false,
                 reset_label: None,
                 hint: CapsuleFieldHint::Info("3 uses".into()),
             },

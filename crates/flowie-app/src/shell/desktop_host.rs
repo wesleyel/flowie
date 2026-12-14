@@ -401,11 +401,13 @@ impl CaptureWindowHost {
                     let sub_ev = cx.subscribe(&entity, move |_, _, ev: &QuickCaptureEvent, cx| {
                         cap_for_events.handle_panel_event(ev.clone(), cx);
                     });
+                    let panel_for_close = entity.clone();
                     let seen_active = Cell::new(window.is_window_active());
-                    let sub_act = cx.observe_window_activation(window, move |_, window, _| {
+                    let sub_act = cx.observe_window_activation(window, move |panel, window, cx| {
                         if window.is_window_active() {
                             seen_active.set(true);
                         } else if seen_active.get() {
+                            panel.cancel_composition(Some(window), cx);
                             *origin_slot.borrow_mut() = CaptureOrigin::None;
                             *window_slot.borrow_mut() = None;
                             window.remove_window();
@@ -413,10 +415,10 @@ impl CaptureWindowHost {
                     });
                     subs_slot.borrow_mut().extend([sub_ev, sub_act]);
 
-                    window.on_window_should_close(cx, move |_, cx| {
+                    window.on_window_should_close(cx, move |window, cx| {
+                        panel_for_close.update(cx, |panel, cx| panel.cancel_composition(Some(window), cx));
                         *cap_for_close.window.borrow_mut() = None;
                         *cap_for_close.origin.borrow_mut() = CaptureOrigin::None;
-                        let _ = cx;
                         true
                     });
                     panel.focus_initial(window, cx);
@@ -476,7 +478,10 @@ impl CaptureWindowHost {
         self.panel_subs.borrow_mut().clear();
         let handle = self.window.borrow_mut().take();
         if let Some(handle) = handle {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            let _ = handle.update(cx, |panel, window, cx| {
+                panel.cancel_composition(Some(window), cx);
+                window.remove_window();
+            });
         }
     }
 
@@ -487,7 +492,10 @@ impl CaptureWindowHost {
         self.panel_subs.borrow_mut().clear();
         let handle = self.window.borrow_mut().take();
         if let Some(handle) = handle {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            let _ = handle.update(cx, |panel, window, cx| {
+                panel.cancel_composition(Some(window), cx);
+                window.remove_window();
+            });
         }
         if !restore_focus {
             return;

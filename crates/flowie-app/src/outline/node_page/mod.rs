@@ -14,10 +14,12 @@ pub mod header;
 pub mod heights;
 pub mod images;
 pub mod inline;
+pub mod math_bar;
 pub mod navigation;
 pub mod popover;
 pub mod rows;
 pub mod selection;
+pub mod selection_toolbar;
 pub mod structure;
 #[cfg(test)]
 mod tests;
@@ -104,15 +106,30 @@ fn guard_outline_field_action(focus: FocusHandle) -> impl Fn(&DispatchTarget, &m
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct Preedit {
+    pub text: String,
+    pub before_caret: Option<Caret>,
+    pub base_text: String,
+    pub base_sel: Range<usize>,
+    pub base_reversed: bool,
+    pub rev: u64,
+}
+
 pub struct Edit {
     pub target: Target,
     pub sel: Range<usize>,
     pub reversed: bool,
     pub marked: Option<Range<usize>>,
+    pub preedit: Option<Preedit>,
     pub layout: Option<flowie_ui::text::editor::EditLayout>,
+    pub layout_map: Option<flowie_ui::text::rich::EditMap>,
+    pub layout_raw_len: usize,
+    pub layout_rev: Option<u64>,
     pub bounds: Option<Bounds<Pixels>>,
-    pub cached_map: Option<(u64, Range<usize>, bool, flowie_ui::text::rich::EditMap)>,
+    pub cached_map: Option<(u64, u64, Range<usize>, bool, flowie_ui::text::rich::EditMap)>,
     pub selecting_with_mouse: bool,
+    pub mouse_dragged: bool,
     pub mouse_anchor: Option<usize>,
     pub selected_atom_on_press: Option<Range<usize>>,
 }
@@ -124,17 +141,25 @@ impl Edit {
             sel: offset..offset,
             reversed: false,
             marked: None,
+            preedit: None,
             layout: None,
+            layout_map: None,
+            layout_raw_len: 0,
+            layout_rev: None,
             bounds: None,
             cached_map: None,
             selecting_with_mouse: false,
+            mouse_dragged: false,
             mouse_anchor: None,
             selected_atom_on_press: None,
         }
     }
 
     fn bookmark(&self) -> SavedEdit {
-        SavedEdit { target: self.target, selection: self.sel.clone(), reversed: self.reversed }
+        match &self.preedit {
+            Some(p) => SavedEdit { target: self.target, selection: p.base_sel.clone(), reversed: p.base_reversed },
+            None => SavedEdit { target: self.target, selection: self.sel.clone(), reversed: self.reversed },
+        }
     }
 
     pub fn caret(&self) -> usize {
@@ -142,6 +167,16 @@ impl Edit {
             self.sel.start
         } else {
             self.sel.end
+        }
+    }
+
+    /// Selection range used for syntax folding (`EditMap::for_selection` / `rich::build_edit`).
+    /// While IME composition is active, include the full marked range so touching markup
+    /// or math spans stay stable and never fold/unfold mid-composition.
+    pub fn display_sel(&self) -> Range<usize> {
+        match &self.marked {
+            Some(m) => self.sel.start.min(m.start)..self.sel.end.max(m.end),
+            None => self.sel.clone(),
         }
     }
 }
@@ -201,6 +236,9 @@ pub struct NodePage {
     pub popover: PopoverState,
     pub popover_scroll: ScrollHandle,
     pub capsule_panel: Option<capsule::CapsulePanel>,
+    pub math_bar: Option<math_bar::MathBar>,
+    pub math_menu: Option<math_bar::MathContextMenu>,
+    pub selection_toolbar: selection_toolbar::SelectionToolbarState,
     pub expanded_backlinks: HashSet<NodeId>,
     /// How many backlinks, and how many mirrors, the footer lists; "Show more" adds
     /// [`footer::FOOTER_PAGE`].
@@ -235,6 +273,9 @@ pub struct NodePage {
     pub follow_row: Option<(NodeId, u8)>,
     /// Request the edited line once it has been laid out after text input.
     reveal_input_caret: bool,
+    pending_text_input_sync: bool,
+    focus_subs_window: Option<gpui::AnyWindowHandle>,
+    _focus_subscriptions: Vec<gpui::Subscription>,
     pub reading_mode: bool,
     pub ephemeral: bool,
     /// True when hosted inside `PageHost` alongside the shared `OutlineSidebar`
@@ -353,6 +394,9 @@ impl NodePage {
                 this.page_scrolls.clear();
                 this.popover.close();
                 this.capsule_panel = None;
+                this.math_bar = None;
+                this.math_menu = None;
+                this.selection_toolbar.reset();
                 this.expanded_backlinks.clear();
                 this.footer_shown = footer::FooterPages::default();
                 this.expanded_backlink_texts.clear();
@@ -449,6 +493,9 @@ impl NodePage {
             popover: PopoverState::default(),
             popover_scroll: ScrollHandle::new(),
             capsule_panel: None,
+            math_bar: None,
+            math_menu: None,
+            selection_toolbar: selection_toolbar::SelectionToolbarState::default(),
             expanded_backlinks: HashSet::new(),
             footer_shown: footer::FooterPages::default(),
             search_keep: None,
@@ -473,6 +520,9 @@ impl NodePage {
             follow_edit: 0,
             follow_row: None,
             reveal_input_caret: false,
+            pending_text_input_sync: false,
+            focus_subs_window: None,
+            _focus_subscriptions: Vec::new(),
             reading_mode: false,
             ephemeral: false,
             shares_host_sidebar: false,
@@ -539,11 +589,19 @@ impl NodePage {
     }
 
     pub fn is_transient_popup_open(&self) -> bool {
-        self.inline.is_some() || self.popover.any_open() || self.capsule_panel.is_some()
+        self.inline.is_some()
+            || self.popover.any_open()
+            || self.capsule_panel.is_some()
+            || self.math_bar.is_some()
+            || self.math_menu.is_some()
     }
 
     pub fn is_editing_note(&self) -> bool {
         matches!(self.edit_target(), Some(Target::Note(_)))
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.marked.is_some() || e.preedit.is_some())
     }
 
     pub fn clear_block_to_edit(&mut self, cx: &mut Context<Self>) -> bool {
@@ -581,12 +639,17 @@ impl NodePage {
         if self.reading_mode == enabled {
             return;
         }
+        if enabled {
+            self.cancel_composition(None, cx);
+        }
         self.reading_mode = enabled;
         if enabled {
             self.set_edit_only(None, cx);
             self.model.block = None;
             self.close_inline();
             self.capsule_panel = None;
+            self.math_bar = None;
+            self.math_menu = None;
             self.drop = None;
             self.drag_state = None;
         }
@@ -682,6 +745,10 @@ impl NodePage {
         self.model.block = block;
         if self.model.block.is_some() {
             self.filtered_selection = None;
+            if let Some(e) = self.edit.as_mut() {
+                e.marked = None;
+                e.preedit = None;
+            }
             self.edit = None;
             self.clear_pending_rename();
             self.close_inline();
@@ -821,6 +888,18 @@ impl NodePage {
     pub(crate) fn reconcile_with_tree(&mut self, cx: &mut App) -> bool {
         let session = self.session.clone();
         let ref_session = self.reference_session.clone();
+        let preserved_preedit = self.edit.as_ref().and_then(|e| {
+            let p = e.preedit.as_ref()?;
+            let s = session.read(cx);
+            let id = e.target.node();
+            let live = id == ROOT || s.ws.tree.contains(id);
+            let src = live.then(|| s.ws.tree.get(s.ws.tree.source(id))).flatten()?;
+            let tree_text = match e.target {
+                Target::Text(_) => &src.text,
+                Target::Note(_) => &src.note,
+            };
+            (*tree_text == p.base_text).then(|| (e.sel.clone(), e.marked.clone()))
+        });
         let mut dummy_popover = PopoverState::default();
         let out = reconcile::reconcile(
             &session.read(cx).ws.tree,
@@ -833,6 +912,43 @@ impl NodePage {
                 popover: if ref_session.is_some() { &mut dummy_popover } else { &mut self.popover },
             },
         );
+        let mut dropped_preedit_node = None;
+        if !out.edit_dropped {
+            if let Some(e) = self.edit.as_mut() {
+                if let (Some((sel, marked)), Some(p)) = (preserved_preedit, e.preedit.as_ref()) {
+                    let clamp = |at: usize| p.text.floor_char_boundary(at.min(p.text.len()));
+                    e.sel = clamp(sel.start)..clamp(sel.end);
+                    e.marked = marked.map(|m| clamp(m.start)..clamp(m.end)).filter(|m| !m.is_empty());
+                } else if let Some(p) = e.preedit.take() {
+                    let s = session.read(cx);
+                    let id = e.target.node();
+                    let src_id = s.ws.tree.source(id);
+                    let tree_text = s.ws.tree.get(src_id).map_or("", |n| match e.target {
+                        Target::Text(_) => n.text.as_str(),
+                        Target::Note(_) => n.note.as_str(),
+                    });
+                    let at = tree_text.floor_char_boundary(p.base_sel.start.min(tree_text.len()));
+                    e.sel = at..at;
+                    e.reversed = false;
+                    e.marked = None;
+                    e.cached_map = None;
+                    e.layout = None;
+                    e.layout_map = None;
+                    e.layout_raw_len = 0;
+                    dropped_preedit_node = Some((src_id, matches!(e.target, Target::Text(_))));
+                } else if e.marked.take().is_some() {
+                    e.cached_map = None;
+                    self.pending_text_input_sync = true;
+                }
+            }
+        }
+        if let Some((src_id, is_text)) = dropped_preedit_node {
+            self.heights.invalidate_row(src_id);
+            self.pending_text_input_sync = true;
+            if is_text && self.inline.as_ref().is_some_and(|i| session.read(cx).ws.tree.source(i.node) == src_id) {
+                self.close_inline();
+            }
+        }
         if let Some(ref_sess) = ref_session {
             let local_tree = &session.read(cx).ws.tree;
             let ref_tree = &ref_sess.read(cx).ws.tree;
@@ -851,6 +967,7 @@ impl NodePage {
             d.last_key = None;
         }
         self.reconcile_capsule_overlays(cx);
+        self.reconcile_math_overlays(cx);
         {
             let tree = &session.read(cx).ws.tree;
             if out.zoom_gone || self.menu_target.is_some_and(|id| !tree.contains(id)) {
@@ -903,7 +1020,9 @@ impl NodePage {
                 let s = self.session.read(cx);
                 let content = s.ws.tree.content(focus.node);
                 let text = if focus.in_note { &content.note } else { &content.text };
-                let off = text.floor_char_boundary(focus.offset.min(text.len()));
+                let raw_off = text.floor_char_boundary(focus.offset.min(text.len()));
+                let code = !focus.in_note && content.kind == flowie_core::BlockKind::Code;
+                let off = flowie_ui::text::rich::EditMap::for_selection(text, code, &(raw_off..raw_off)).snap_nearest(raw_off);
                 let target = if focus.in_note { Target::Note(focus.node) } else { Target::Text(focus.node) };
                 (target, off)
             };
@@ -1062,7 +1181,9 @@ impl NodePage {
                         target_node.map(|target_node| {
                             let content = tree.content(target_node);
                             let body = if c.in_note { &content.note } else { &content.text };
-                            let off = body.floor_char_boundary(c.offset.min(body.len()));
+                            let raw_off = body.floor_char_boundary(c.offset.min(body.len()));
+                            let code = !c.in_note && content.kind == flowie_core::BlockKind::Code;
+                            let off = flowie_ui::text::rich::EditMap::for_selection(body, code, &(raw_off..raw_off)).snap_nearest(raw_off);
                             let target = if c.in_note { Target::Note(target_node) } else { Target::Text(target_node) };
                             Edit::new(target, off)
                         })
@@ -1155,9 +1276,14 @@ impl NodePage {
 
     fn handle_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.button == MouseButton::Left {
+            if !self.try_dismiss_capsule_panel(window, cx) {
+                cx.stop_propagation();
+                return;
+            }
             self.menu_target = None;
             self.popover.close();
             self.capsule_panel = None;
+            self.math_menu = None;
             self.close_inline();
             window.focus(&self.focus, cx);
             cx.notify();
@@ -1171,6 +1297,9 @@ impl NodePage {
             return;
         }
         if self.edit.is_some() {
+            if self.is_composing() {
+                return;
+            }
             if ev.keystroke.key == "f2" && !ev.keystroke.modifiers.modified() {
                 if let Some(cap) = self.capsule_at_caret(cx) {
                     let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
@@ -1263,11 +1392,14 @@ impl Page for NodePage {
         window.focus(&self.focus, cx);
     }
 
-    fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_composition(Some(window), cx);
         self.filtered_selection = None;
         self.menu_target = None;
         self.popover.close();
         self.capsule_panel = None;
+        self.math_bar = None;
+        self.math_menu = None;
         self.close_inline();
         self.drop = None;
         self.drag_state = None;
@@ -1337,6 +1469,9 @@ impl Page for NodePage {
         if self.reconcile_with_tree(cx) {
             self.refresh_reset(cx);
         }
+        if std::mem::take(&mut self.pending_text_input_sync) {
+            window.notify_text_input_changed(&self.focus);
+        }
         if id.as_str() == "outline.reading_mode" {
             let next = !self.reading_mode;
             self.set_reading_mode(next, cx);
@@ -1344,6 +1479,30 @@ impl Page for NodePage {
         }
         if self.reading_mode && is_mutating_outline_command(id.as_str()) {
             return Ok(true);
+        }
+        if self.is_composing() {
+            match id.as_str() {
+                "search.escape" | "edit.undo" => {
+                    self.cancel_composition(Some(window), cx);
+                    return Ok(true);
+                }
+                "edit.copy" | "edit.copy_plain" => {}
+                s if s.starts_with("edit.")
+                    || s.starts_with("format.")
+                    || matches!(
+                        s,
+                        "outline.complete"
+                            | "outline.move_up"
+                            | "outline.move_down"
+                            | "outline.delete"
+                            | "outline.duplicate"
+                            | "outline.toggle_template"
+                    ) =>
+                {
+                    return Ok(true);
+                }
+                _ => self.cancel_composition(Some(window), cx),
+            }
         }
         match id.as_str() {
             "edit.newline" => self.newline(window, cx),
@@ -1402,7 +1561,11 @@ impl Page for NodePage {
             "format.wrap" => {
                 let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");
                 let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");
-                self.wrap(open, close, cx);
+                if matches!((open, close), ("$", "$") | ("$$", "$$")) {
+                    self.math_or_edit_capsule(open == "$$", window, cx);
+                } else {
+                    self.wrap(open, close, cx);
+                }
             }
             "format.color_cycle" => self.cycle_color(cx),
             "format.color" => {
@@ -1455,6 +1618,28 @@ impl Render for NodePage {
         #[cfg(test)]
         {
             self.render_count += 1;
+        }
+        if self.focus_subs_window != Some(window.window_handle()) {
+            self.focus_subs_window = Some(window.window_handle());
+            self._focus_subscriptions = vec![
+                cx.on_focus_out(&self.focus, window, |this, _ev, window, cx| {
+                    this.cancel_composition(Some(window), cx);
+                }),
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.cancel_composition(Some(window), cx);
+                    }
+                }),
+            ];
+        }
+        // A descendant (e.g. a popover field) can take keyboard focus while
+        // the page is still in the GPUI focus path. In that case on_focus_out
+        // never fires. Drop the page's preedit before measuring its next frame.
+        if self.is_composing() && !self.focus.is_focused(window) {
+            self.cancel_composition(Some(window), cx);
+        }
+        if std::mem::take(&mut self.pending_text_input_sync) {
+            window.notify_text_input_changed(&self.focus);
         }
         let stale_drag = !cx.has_active_drag() && self.drag_state.as_ref().is_none_or(|s| s.saw_active_drag);
         if (stale_drag || !self.model.query.is_empty() || self.search_task.is_some() || self.reading_mode)
@@ -1561,7 +1746,7 @@ impl Render for NodePage {
                     if captured_before.is_some_and(|before| this.list.logical_scroll_top() == before) {
                         return;
                     }
-                    let mut changed = this.popover.close();
+                    let mut changed = this.popover.close() | this.dismiss_selection_toolbar_on_scroll();
                     if this.capsule_panel.is_some() {
                         this.commit_capsule_panel_on_scroll(window, cx);
                         changed = true;
@@ -1657,6 +1842,7 @@ impl Render for NodePage {
                             }
                             this.scroll_capture_top = None;
                             this.popover.close();
+                            this.dismiss_selection_toolbar_on_scroll();
                             if this.capsule_panel.is_some() {
                                 this.commit_capsule_panel_on_scroll(window, cx);
                             }
@@ -1685,6 +1871,9 @@ impl Render for NodePage {
         let inline_el = self.render_inline(window, cx);
         let popover_el = self.render_popover(window, cx);
         let capsule_panel_el = self.render_capsule_panel(window, cx);
+        let math_bar_el = self.render_math_bar(window, cx);
+        let math_menu_el = self.render_math_context_menu(window, cx);
+        let selection_toolbar_el = self.render_selection_toolbar(window, cx);
 
         let root = div()
             .id("node-page")
@@ -1702,21 +1891,18 @@ impl Render for NodePage {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    if let Some(e) = this.edit.as_mut() {
-                        e.selecting_with_mouse = false;
-                        e.mouse_anchor = None;
-                        e.selected_atom_on_press = None;
-                    }
-                    this.mouse_block = false;
+                cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                    this.finish_edit_pointer_selection(ev.modifiers.alt, window, cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                    this.finish_edit_pointer_selection(ev.modifiers.alt, window, cx);
                     this.clear_active_drag_state(cx);
                 }),
             )
+            .when(self.math_bar.is_some(), |root| root.capture_key_down(cx.listener(Self::capture_math_bar_key)))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if this.reading_mode {
@@ -1747,7 +1933,10 @@ impl Render for NodePage {
             .child(self.render_top_fade(cx))
             .children(inline_el)
             .children(popover_el)
-            .children(capsule_panel_el);
+            .children(capsule_panel_el)
+            .children(selection_toolbar_el)
+            .children(math_bar_el)
+            .children(math_menu_el);
 
         let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx);
         if is_anim {

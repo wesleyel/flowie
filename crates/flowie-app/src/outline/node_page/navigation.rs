@@ -251,6 +251,7 @@ impl NodePage {
                 };
                 self.begin_edit(Target::Text(focus_node), len, false, cx);
             } else {
+                self.cancel_composition(None, cx);
                 self.set_edit_only(None, cx);
             }
             window.focus(&self.focus, cx);
@@ -262,6 +263,7 @@ impl NodePage {
             });
             self.flash_nodes([focus_node], cx);
         } else {
+            self.cancel_composition(None, cx);
             self.set_edit_only(None, cx);
             window.focus(&self.focus, cx);
         }
@@ -555,6 +557,7 @@ impl NodePage {
             self.model.search_expanded.clear();
             self.model.search_sticky_nodes.clear();
         }
+        self.cancel_composition(None, cx);
         self.set_edit_only(None, cx);
         self.model.block = None;
         self.close_inline();
@@ -733,6 +736,7 @@ impl NodePage {
         if self.model.query.is_empty() {
             self.remember_scroll();
         }
+        self.cancel_composition(None, cx);
         self.set_block_only(None, cx);
         self.model.query = q.clone();
         self.model.search_sticky_nodes.clear();
@@ -748,6 +752,7 @@ impl NodePage {
                 // Keep this across further typing, including clearing the field
                 // by hand. Only Escape, not a change to the filter, returns it.
                 let hidden = self.edit.as_ref().map(Edit::bookmark);
+                self.cancel_composition(None, cx);
                 self.set_edit_only(None, cx);
                 self.filtered_selection = hidden;
             }

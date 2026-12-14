@@ -8,7 +8,9 @@ pub mod heights;
 pub mod page_model;
 pub mod page_refresh;
 pub mod reconcile;
+pub mod rich_edit;
 pub mod row_find;
+pub mod selection_format;
 pub mod slash;
 pub mod state;
 

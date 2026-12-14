@@ -162,7 +162,7 @@ impl NodePage {
             }
             let text = self.edit_text(cx);
             let sel = e.sel.clone();
-            let range = if sel.is_empty() { 0..text.len() } else { sel.clone() };
+            let range = if sel.is_empty() { 0..text.len() } else { flowie_editor::rich_edit::normalize_color_range(&text, sel.clone()) };
             let colors = markup::colors_in(&text, range.clone());
             if colors.is_empty() {
                 return;

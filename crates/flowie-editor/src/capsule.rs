@@ -1,5 +1,6 @@
-//! Inline capsules (links, tags, mentions, dates, highlights, code) found in a bullet's raw
-//! text, plus an image bullet's caption, and the fields and actions the capsule panel offers for each.
+//! Inline capsules (links, tags, mentions, dates, highlights, code, math) found in a bullet's
+//! raw text, plus an image bullet's caption, and the fields and actions the capsule panel offers
+//! for each.
 
 use std::ops::Range;
 
@@ -23,6 +24,10 @@ pub enum CapsuleKind {
     Date(String),
     Highlight(String),
     Code(String),
+    Math {
+        source: String,
+        display: bool,
+    },
     /// An image bullet; its caption is the bullet's whole text.
     Image {
         caption: String,
@@ -31,13 +36,14 @@ pub enum CapsuleKind {
 
 impl CapsuleKind {
     pub fn is_navigable(&self) -> bool {
-        !matches!(self, Self::Highlight(_) | Self::Code(_) | Self::Image { .. })
+        !matches!(self, Self::Highlight(_) | Self::Code(_) | Self::Math { .. } | Self::Image { .. })
     }
 
     pub fn plain_text(&self) -> &str {
         match self {
             Self::InternalLink { label, .. } | Self::ExternalLink { label, .. } => label,
             Self::Tag(s) | Self::Mention(s) | Self::Date(s) | Self::Highlight(s) | Self::Code(s) => s,
+            Self::Math { source, .. } => source,
             Self::Image { caption } => caption,
         }
     }
@@ -91,6 +97,16 @@ pub fn capsule_at_raw(raw: &str, target: Target, raw_ix: usize, code_block: bool
             markup::SpanKind::Code => {
                 let inner = sp.open.end..sp.close.as_ref().map_or(sp.range.end, |c| c.start);
                 return Some(CapsuleSpan { target, raw_range: sp.range.clone(), kind: CapsuleKind::Code(raw[inner].to_string()) });
+            }
+            markup::SpanKind::Math { source, display } => {
+                let inner = &raw[source.clone()];
+                if !inner.trim().is_empty() {
+                    return Some(CapsuleSpan {
+                        target,
+                        raw_range: sp.range.clone(),
+                        kind: CapsuleKind::Math { source: inner.to_string(), display: *display },
+                    });
+                }
             }
             _ => {}
         }
@@ -195,6 +211,8 @@ pub enum CapsuleField {
     Highlight,
     /// Inline code's content, without the backticks.
     Code,
+    /// LaTeX formula source, without `$` or `$$` delimiters.
+    Formula,
     Caption,
 }
 
@@ -233,6 +251,12 @@ pub enum CapsuleError {
     TargetNotFound,
     /// Inline code cannot hold a backtick.
     Backtick,
+    /// A formula cannot be empty.
+    EmptyFormula,
+    /// Formula content would break its `$…$` or `$$…$$` delimiters.
+    InvalidFormulaDelimiter {
+        display: bool,
+    },
 }
 
 /// What committing the panel does.
@@ -258,6 +282,7 @@ impl CapsuleKind {
             Self::Date(date) => vec![(CapsuleField::Date, date.clone())],
             Self::Highlight(text) => vec![(CapsuleField::Highlight, text.clone())],
             Self::Code(code) => vec![(CapsuleField::Code, code.clone())],
+            Self::Math { source, .. } => vec![(CapsuleField::Formula, source.clone())],
             Self::Image { caption } => vec![(CapsuleField::Caption, caption.clone())],
         }
     }
@@ -272,7 +297,7 @@ impl CapsuleKind {
             Self::Tag(_) | Self::Mention(_) => vec![FindRelated, CopyPlain],
             Self::Date(_) => vec![Today, Open, FindRelated, CopyPlain],
             Self::Highlight(_) => vec![RemoveHighlight, FindRelated, CopyPlain],
-            Self::Code(_) => vec![Unwrap, CopyPlain, CopyRaw],
+            Self::Code(_) | Self::Math { .. } => vec![Unwrap, CopyPlain, CopyRaw],
             Self::Image { .. } => vec![ReplaceImage, CopyImage, SaveImage, More],
         }
     }
@@ -285,6 +310,7 @@ impl CapsuleKind {
             }
             (Self::Highlight(text), CapsuleAction::RemoveHighlight) => Some(text.clone()),
             (Self::Code(code), CapsuleAction::Unwrap) => Some(code.clone()),
+            (Self::Math { source, .. }, CapsuleAction::Unwrap) => Some(source.clone()),
             _ => None,
         }
     }
@@ -355,11 +381,38 @@ impl CapsuleKind {
                 }
                 Ok(CapsuleWrite::Replace(if entered.is_empty() { entered } else { format!("`{entered}`") }))
             }
+            Self::Math { source, display } => {
+                let entered = value(CapsuleField::Formula).unwrap_or(source);
+                let (_, wrapped) = normalize_math_formula(entered, *display)?;
+                Ok(CapsuleWrite::Replace(wrapped))
+            }
             Self::Image { caption } => {
                 Ok(CapsuleWrite::Replace(value(CapsuleField::Caption).unwrap_or(caption).replace(['\n', '\r'], " ")))
             }
         }
     }
+}
+
+/// Normalize, validate, and wrap `entered` in `$...$` or `$$...$$`, returning `(trimmed, wrapped)`.
+pub fn normalize_math_formula(entered: &str, display: bool) -> Result<(String, String), CapsuleError> {
+    let normalized =
+        if display { entered.replace("\r\n", "\n").replace('\r', "\n") } else { entered.replace("\r\n", " ").replace(['\n', '\r'], " ") };
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return Err(CapsuleError::EmptyFormula);
+    }
+    let candidate = if display { format!("$${trimmed}$$") } else { format!("${trimmed}$") };
+    if !is_single_math_span(&candidate, display) {
+        return Err(CapsuleError::InvalidFormulaDelimiter { display });
+    }
+    Ok((trimmed.to_string(), candidate))
+}
+
+fn is_single_math_span(candidate: &str, display: bool) -> bool {
+    let parsed = markup::parse_markup(candidate);
+    parsed.spans.len() == 1
+        && parsed.spans[0].range == (0..candidate.len())
+        && matches!(parsed.spans[0].kind, markup::SpanKind::Math { display: d, .. } if d == display)
 }
 
 /// A URL as a link writes it: trimmed, `https://` added to a bare host, and parentheses
@@ -487,5 +540,43 @@ mod panel_tests {
         let image = CapsuleKind::Image { caption: "old".into() };
         assert_eq!(apply(&image, &[(CapsuleField::Caption, "a\nb")]), Ok(CapsuleWrite::Replace("a b".into())));
         assert!(!image.is_navigable());
+    }
+
+    #[test]
+    fn math_capsules_preserve_delimiters_and_reject_delimiter_conflicts() {
+        let inline = CapsuleKind::Math { source: "x^2".into(), display: false };
+        assert!(!inline.is_navigable());
+        assert_eq!(inline.plain_text(), "x^2");
+        assert_eq!(inline.fields(), vec![(CapsuleField::Formula, "x^2".into())]);
+        assert_eq!(inline.action_replacement(CapsuleAction::Unwrap).as_deref(), Some("x^2"));
+        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "  \\frac{a}{b}  ")]), Ok(CapsuleWrite::Replace("$\\frac{a}{b}$".into())));
+        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "a + \\$1")]), Ok(CapsuleWrite::Replace("$a + \\$1$".into())));
+        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "x\\\\")]), Ok(CapsuleWrite::Replace("$x\\\\$".into())));
+        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "   ")]), Err(CapsuleError::EmptyFormula));
+        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "a + $b")]), Err(CapsuleError::InvalidFormulaDelimiter { display: false }));
+        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "x\\")]), Err(CapsuleError::InvalidFormulaDelimiter { display: false }));
+        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "$a$")]), Err(CapsuleError::InvalidFormulaDelimiter { display: false }));
+
+        let block = CapsuleKind::Math { source: "y".into(), display: true };
+        assert_eq!(apply(&block, &[(CapsuleField::Formula, "a = 1\r\nb = 2")]), Ok(CapsuleWrite::Replace("$$a = 1\nb = 2$$".into())));
+        assert_eq!(apply(&block, &[(CapsuleField::Formula, "a $$ b")]), Err(CapsuleError::InvalidFormulaDelimiter { display: true }));
+        assert_eq!(apply(&block, &[(CapsuleField::Formula, "")]), Err(CapsuleError::EmptyFormula));
+
+        let raw = "前 $x^2$ 中 $$y$$ 后 $5 and $6 $unclosed";
+        let m1 = raw.find("$x^2$").unwrap();
+        let m2 = raw.find("$$y$$").unwrap();
+        let price = raw.find("$5").unwrap();
+        let unclosed = raw.find("$unclosed").unwrap();
+        assert_eq!(
+            capsule_at_raw(raw, Target::Text(NodeId(1)), m1 + 2, false, false).unwrap().kind,
+            CapsuleKind::Math { source: "x^2".into(), display: false }
+        );
+        assert_eq!(
+            capsule_at_raw(raw, Target::Text(NodeId(1)), m2 + 2, false, false).unwrap().kind,
+            CapsuleKind::Math { source: "y".into(), display: true }
+        );
+        assert!(capsule_at_raw(raw, Target::Text(NodeId(1)), price, false, false).is_none());
+        assert!(capsule_at_raw(raw, Target::Text(NodeId(1)), unclosed, false, false).is_none());
+        assert!(capsule_at_raw(raw, Target::Text(NodeId(1)), m1, true, false).is_none());
     }
 }

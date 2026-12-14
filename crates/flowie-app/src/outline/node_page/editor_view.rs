@@ -8,18 +8,17 @@ use gpui::{
     div, point, prelude::*, px, AnyElement, App, Bounds, ClipboardItem, Context, EntityInputHandler, FontWeight, Hsla, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, Point, TextRun, UTF16Selection, Window,
 };
-use mathglyph::math;
 
 use crate::page::{note_metrics, row_metrics_with, FormatMenuAllowsFormatting, PageEvent};
 use flowie_ui::components::outline::{
-    outline_editor_frame, outline_editor_placeholder, outline_empty_display_row, outline_math_preview_item, outline_math_preview_strip,
-    outline_plain_editor, outline_row_ink, OutlinePlainEditorProps,
+    outline_editor_frame, outline_editor_placeholder, outline_empty_display_row, outline_plain_editor, outline_row_ink,
+    OutlinePlainEditorProps,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
 use flowie_ui::text::display::{render_rich_pieces_with, MathDisplayLayout, RichDisplayOptions, RichMathClick};
 use flowie_ui::text::editor::{caret_index_for_position, EditLayout, PilledText, PILL_OUTER_GAP};
-use flowie_ui::text::rich::{self, Click, EditMap, Piece, PillSpan, Style, MATH_SCALE};
+use flowie_ui::text::rich::{self, Click, EditMap, Piece, PillSpan, Style};
 use flowie_ui::text::segmented::SegmentedText;
 use flowie_ui::ui::anim::{Channel, PRESET};
 use flowie_ui::ui::theme::ActiveTheme;
@@ -52,11 +51,17 @@ impl NodePage {
             let cfg = self.config.read(cx).config();
             (cfg.line_spacing, cfg.math_align)
         };
+        let editing_sel = self.edit.as_ref().filter(|e| e.target == target).map(|e| e.sel.clone());
+        let preedit_text = self.edit.as_ref().filter(|e| e.target == target).and_then(|e| e.preedit.as_ref().map(|p| p.text.clone()));
         let (revision, kind, raw, completed) = {
             let s = self.session.read(cx);
             let node = s.ws.tree.content(id);
             let kind = node.kind;
-            let raw = if note { node.note.clone() } else { node.text.clone() };
+            let raw = match preedit_text {
+                Some(text) => text,
+                None if note => node.note.clone(),
+                None => node.text.clone(),
+            };
             (s.ws.tree.revision(), kind, raw, node.completed)
         };
         let is_title = !note && id == self.model.zoom;
@@ -83,7 +88,6 @@ impl NodePage {
             let (fs, lh, _) = row_metrics_with(kind, spacing, &theme.content);
             (fs, lh)
         };
-        let editing_sel = self.edit.as_ref().filter(|e| e.target == target).map(|e| e.sel.clone());
         let editing_focused_note = note && editing_sel.is_some() && self.focus.is_focused(window);
         let is_secondary = note || ancestor || is_image_caption || (kind == BlockKind::Quote && !completed && !is_journal_date_title);
         let color = outline_row_ink(
@@ -110,19 +114,23 @@ impl NodePage {
         let show_capture_placeholder = self.compact_capture && !note && raw.is_empty() && self.model.rows.len() <= 1;
         let capture_placeholder = || outline_editor_placeholder(&theme, t!("quick_capture.placeholder").into());
 
-        if let Some(sel) = editing_sel {
+        if editing_sel.is_some() {
+            let display_sel = self.edit.as_ref().filter(|e| e.target == target).map(super::Edit::display_sel).unwrap_or_default();
             let panel_open_here = self
                 .capsule_panel
                 .as_ref()
-                .is_some_and(|p| p.capsule.target == target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
+                .is_some_and(|p| p.capsule.target == target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
+                || self.math_bar.as_ref().is_some_and(|b| b.capsule.target == target);
+            let live_math = self.live_math_preview(cx).filter(|_| self.math_bar.as_ref().is_some_and(|b| b.capsule.target == target));
             let folded_sel = (raw.len() + 1)..(raw.len() + 1);
-            let build_sel = if panel_open_here { &folded_sel } else { &sel };
-            let rich::EditView { mut pieces, map, preview } = rich::build_edit(&raw, build_sel, &style);
+            let build_sel = if panel_open_here { &folded_sel } else { &display_sel };
+            let rich::EditView { mut pieces, map, .. } = rich::build_edit_with_math(&raw, build_sel, &style, live_math.as_ref());
             if is_journal_date_title {
                 strip_journal_title_date_pill(&mut pieces, color, terms.is_empty(), theme.colors.search_hit);
             }
             if let Some(e) = self.edit.as_mut() {
-                e.cached_map = (!panel_open_here).then(|| (revision, sel, code, map.clone()));
+                let preedit_rev = e.preedit.as_ref().map_or(0, |p| p.rev);
+                e.cached_map = (!panel_open_here).then(|| (revision, preedit_rev, display_sel, code, map.clone()));
             }
             let has_folded_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
             let has_pills = pieces.iter().any(|p| matches!(p, Piece::Text { pills, .. } if !pills.is_empty()));
@@ -131,11 +139,12 @@ impl NodePage {
                     Some(Piece::Text { text, runs, pills, .. }) => (text, runs, pills),
                     _ => (String::new(), Vec::new(), Vec::new()),
                 };
-                self.editor_element(text, runs, pills, map, theme.colors.caret, theme.colors.selection, cx)
+                self.editor_element(revision, text, runs, pills, map, raw.len(), theme.colors.caret, theme.colors.selection, cx)
             } else {
                 let line_h_px = window.pixel_snap(px(line_h));
                 let focused = self.focus.is_focused(window);
                 self.segmented_editor_element(
+                    revision,
                     pieces,
                     map,
                     raw.len(),
@@ -150,44 +159,13 @@ impl NodePage {
                     cx,
                 )
             };
-            // Live preview of the formula(s) being edited; malformed LaTeX renders with red fragments
-            // and a hoverable warning badge exposing the captured `ParseError`.
-            let strip = (!preview.is_empty()).then(|| {
-                let items: Vec<AnyElement> = preview
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, (src, display))| {
-                        let (laid, diagnostics, hard_error) = match rich::layout_math_tolerant(&src, display) {
-                            Ok(tol) => (Ok(tol.layout), tol.diagnostics, None),
-                            Err(e) => (Err(e.clone()), std::sync::Arc::from([]), Some(gpui::SharedString::from(e))),
-                        };
-                        let math_src: gpui::SharedString = src.into();
-                        let badge = self.render_math_warning_badge(
-                            ("preview-math-warn", id.as_usize() ^ (ix << 8)),
-                            Some(id),
-                            math_src.clone(),
-                            display,
-                            diagnostics,
-                            hard_error,
-                            true,
-                            cx,
-                        );
-                        let math_el = math(math_src, display)
-                            .font_size(px(theme.content.body.size * MATH_SCALE))
-                            .color(theme.colors.text)
-                            .with_layout(laid);
-                        outline_math_preview_item(math_el.into_any_element(), badge).into_any_element()
-                    })
-                    .collect();
-                outline_math_preview_strip(&theme, items).into_any_element()
-            });
             return outline_editor_frame(
                 self.editor_mouse(cx)
                     .relative()
                     .when(show_capture_placeholder, |d| d.child(capture_placeholder()))
                     .child(editor)
                     .into_any_element(),
-                strip,
+                None,
             )
             .into_any_element();
         }
@@ -377,11 +355,26 @@ impl NodePage {
             },
             |math| {
                 let page = page.clone();
+                let math_start = math.raw_range.start;
                 Some(RichMathClick {
-                    id: (if note { "note-math" } else { "row-math" }, id.as_usize() ^ math.raw_range.start).into(),
+                    id: (if note { "note-math" } else { "row-math" }, id.as_usize() ^ math_start).into(),
                     on_click: Box::new(move |raw_ix, ev, window, app| {
                         page.update(app, |this, cx| {
-                            this.press_text(id, target, raw_ix.min(raw_len), None, None, ev, window, cx);
+                            if ev.button == MouseButton::Right {
+                                if !this.try_dismiss_capsule_panel(window, cx) {
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                if let Some(cap) = this
+                                    .capsule_for_raw(target, math_start, cx)
+                                    .filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. }))
+                                {
+                                    this.open_math_context_menu(cap, ev.position, false, cx);
+                                    cx.stop_propagation();
+                                }
+                                return;
+                            }
+                            this.press_text(id, target, raw_ix.min(raw_len), Some(math_start), None, ev, window, cx);
                         });
                     }),
                 })
@@ -419,6 +412,9 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        if !self.try_dismiss_capsule_panel(window, cx) {
+            return;
+        }
         if !self.reading_mode && ev.modifiers.shift {
             self.shift_click(id, cx);
             return;
@@ -460,6 +456,15 @@ impl NodePage {
             window.focus(&self.focus, cx);
             return;
         }
+        if ev.click_count == 1 {
+            if let Some(cap) = raw_hit
+                .and_then(|hit| self.capsule_for_raw(target, hit, cx))
+                .filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. }))
+            {
+                self.open_math_bar(cap, window, cx);
+                return;
+            }
+        }
         self.begin_edit(target, raw_ix, false, cx);
         window.focus(&self.focus, cx);
         let text = self.edit_text(cx);
@@ -471,6 +476,7 @@ impl NodePage {
         if let Some(edit) = self.edit.as_mut() {
             edit.sel = sel;
             edit.selecting_with_mouse = true;
+            edit.mouse_dragged = false;
             edit.mouse_anchor = Some(raw_ix);
             edit.selected_atom_on_press = None;
         }
@@ -489,21 +495,30 @@ impl NodePage {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    if !this.try_dismiss_capsule_panel(window, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
                     let cap = this.capsule_at_edit_point(ev.position, cx);
                     if let Some(cap) = cap.filter(|_| !ev.modifiers.shift) {
                         if ev.modifiers.alt {
+                            this.commit_composition(cx);
                             this.popover_hover_at(None, ev.position, cx);
                             this.capsule_panel = None;
                             if ev.click_count >= 2 {
                                 this.open_capsule_panel(cap, ev.position, window, cx);
                             } else if let Some(e) = this.edit.as_mut() {
-                                let internal = matches!(cap.kind, super::capsule::CapsuleKind::InternalLink { .. });
+                                let atomic = matches!(
+                                    cap.kind,
+                                    super::capsule::CapsuleKind::InternalLink { .. } | super::capsule::CapsuleKind::Math { .. }
+                                );
                                 e.sel = cap.raw_range.clone();
                                 e.reversed = false;
                                 e.marked = None;
                                 e.selecting_with_mouse = true;
+                                e.mouse_dragged = false;
                                 e.mouse_anchor = Some(cap.raw_range.start);
-                                e.selected_atom_on_press = internal.then_some(cap.raw_range);
+                                e.selected_atom_on_press = atomic.then_some(cap.raw_range);
                             }
                             this.close_inline();
                             this.reveal_input_caret = true;
@@ -511,26 +526,21 @@ impl NodePage {
                             cx.notify();
                             return;
                         }
-                        // Clicking a rendered capsule while editing opens its inline popover below
-                        // the capsule. Only when an external link, highlight, or inline code span
-                        // already expanded its raw syntax around the caret does a plain click place
-                        // the caret inside that syntax.
-                        let expanded_syntax =
-                            matches!(
-                                cap.kind,
-                                super::capsule::CapsuleKind::ExternalLink { bare: false, .. }
-                                    | super::capsule::CapsuleKind::Highlight(_)
-                                    | super::capsule::CapsuleKind::Code(_)
-                            ) && this.edit.as_ref().is_some_and(|e| e.sel.start <= cap.raw_range.end && cap.raw_range.start <= e.sel.end);
-                        if !expanded_syntax {
-                            this.popover_hover_at(None, ev.position, cx);
+                        // Clicking any rendered capsule while editing opens its inline popover or bottom math bar.
+                        this.commit_composition(cx);
+                        this.popover_hover_at(None, ev.position, cx);
+                        if matches!(cap.kind, super::capsule::CapsuleKind::Math { .. }) {
+                            this.open_math_bar(cap, window, cx);
+                        } else {
                             this.open_capsule_panel(cap, ev.position, window, cx);
-                            cx.stop_propagation();
-                            return;
                         }
+                        cx.stop_propagation();
+                        return;
                     }
                     if let Some(ix) = this.index_for_point(ev.position, cx) {
+                        this.commit_composition(cx);
                         let text = this.edit_text(cx);
+                        let ix = text.floor_char_boundary(ix.min(text.len()));
                         let link = this.link_at_point(ev.position, cx);
                         if let Some(e) = this.edit.as_mut() {
                             if ev.click_count >= 2 {
@@ -550,6 +560,7 @@ impl NodePage {
                             }
                             e.marked = None;
                             e.selecting_with_mouse = true;
+                            e.mouse_dragged = false;
                             e.mouse_anchor = Some(ix);
                             e.selected_atom_on_press = None;
                         }
@@ -566,9 +577,23 @@ impl NodePage {
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     this.popover.close();
+                    if let Some(cap) =
+                        this.capsule_at_edit_point(ev.position, cx).filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. }))
+                    {
+                        let same_bar =
+                            this.math_bar.as_ref().is_some_and(|b| b.capsule.target == cap.target && b.capsule.raw_range == cap.raw_range);
+                        if same_bar || this.try_dismiss_capsule_panel(window, cx) {
+                            this.open_math_context_menu(cap, ev.position, same_bar, cx);
+                        }
+                        return;
+                    }
+                    if !this.try_dismiss_capsule_panel(window, cx) {
+                        return;
+                    }
                     if let Some(cap) = this.capsule_at_edit_point(ev.position, cx) {
                         let allow_panel = this.edit.as_ref().is_none_or(|e| e.sel.is_empty() || e.sel == cap.raw_range);
                         if allow_panel {
+                            this.commit_composition(cx);
                             if let Some(e) = this.edit.as_mut() {
                                 e.sel = cap.raw_range.clone();
                                 e.reversed = false;
@@ -596,7 +621,7 @@ impl NodePage {
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 let selecting = this.edit.as_ref().is_some_and(|e| e.selecting_with_mouse);
                 if !selecting {
-                    let hover_id = if this.inline.is_none() && this.capsule_panel.is_none() {
+                    let hover_id = if this.inline.is_none() && this.capsule_panel.is_none() && this.math_bar.is_none() {
                         match this.capsule_at_edit_point(ev.position, cx) {
                             Some(super::capsule::CapsuleSpan {
                                 kind: super::capsule::CapsuleKind::InternalLink { target, .. }, ..
@@ -626,17 +651,23 @@ impl NodePage {
                     let anchor = e.mouse_anchor.unwrap_or(if e.reversed { e.sel.end } else { e.sel.start });
                     e.reversed = ix < anchor;
                     e.sel = anchor.min(ix)..anchor.max(ix);
+                    if !e.sel.is_empty() {
+                        e.mouse_dragged = true;
+                    }
                 }
                 cx.notify();
             }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn editor_element(
         &self,
+        revision: u64,
         text: String,
         runs: Vec<TextRun>,
         pills: Vec<PillSpan>,
         map: EditMap,
+        raw_len: usize,
         caret_color: Hsla,
         sel_color: Hsla,
         cx: &mut Context<Self>,
@@ -663,13 +694,15 @@ impl NodePage {
         let panel_open_here = self
             .capsule_panel
             .as_ref()
-            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
+            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
+            || self.math_bar.as_ref().is_some_and(|b| b.capsule.target == edit.target);
         let sel = if panel_open_here { 0..0 } else { map.to_display(edit.sel.start)..map.to_display(edit.sel.end) };
         let caret = map.to_display(edit.caret());
         let marked = edit.marked.as_ref().map(|m| map.to_display(m.start)..map.to_display(m.end));
         let typewriter = self.config.read(cx).config().typewriter_mode;
         let reveal_caret = self.reveal_input_caret && !typewriter;
         let entity = cx.entity();
+        let layout_map = map.clone();
         outline_plain_editor(
             OutlinePlainEditorProps {
                 content: styled.into_any_element(),
@@ -684,14 +717,29 @@ impl NodePage {
                 reveal_caret,
             },
             move |layout, bounds, caret_center_y, window, cx| {
-                let reveal = entity.update(cx, |this, _| {
+                let (reveal, refresh_toolbar) = entity.update(cx, |this, _| {
                     let reveal = std::mem::take(&mut this.reveal_input_caret);
+                    let mut refresh_toolbar = false;
                     if let Some(e) = this.edit.as_mut() {
+                        let changed = e.layout_rev != Some(revision) || e.bounds != Some(bounds);
                         e.layout = Some(EditLayout::Plain { layout, bounds });
+                        e.layout_map = Some(layout_map);
+                        e.layout_raw_len = raw_len;
+                        e.layout_rev = Some(revision);
                         e.bounds = Some(bounds);
+                        refresh_toolbar = changed
+                            && !e.sel.is_empty()
+                            && !e.selecting_with_mouse
+                            && !this.selection_toolbar.is_dismissed(e.target, &e.sel);
                     }
-                    reveal
+                    (reveal, refresh_toolbar)
                 });
+                if refresh_toolbar {
+                    let target = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        target.update(cx, |_, cx| cx.notify());
+                    });
+                }
                 if reveal && typewriter {
                     if let Some(cy) = caret_center_y {
                         let target = entity.clone();
@@ -709,6 +757,7 @@ impl NodePage {
     #[allow(clippy::too_many_arguments)]
     fn segmented_editor_element(
         &self,
+        revision: u64,
         pieces: Vec<Piece>,
         map: EditMap,
         raw_len: usize,
@@ -726,7 +775,8 @@ impl NodePage {
         let panel_open_here = self
             .capsule_panel
             .as_ref()
-            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
+            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
+            || self.math_bar.as_ref().is_some_and(|b| b.capsule.target == edit.target);
         let sel_raw = if panel_open_here { 0..0 } else { edit.sel.clone() };
         let marked_raw = edit.marked.clone();
         let caret_raw = edit.caret();
@@ -736,7 +786,9 @@ impl NodePage {
         let radius = cx.theme().radius.sm;
         let show_caret = sel_raw.is_empty() && focused;
         let map_for_paint = map.clone();
-        SegmentedText::new(
+        let layout_map = map.clone();
+        let active_math = self.active_math_ring(cx);
+        let mut el = SegmentedText::new(
             pieces,
             map,
             raw_len,
@@ -755,14 +807,29 @@ impl NodePage {
             autoscroll,
             move |seg, bounds, window, cx| {
                 let caret_center_y = seg.position_for_raw(caret_raw, &map_for_paint).map(|(pt, lh)| pt.y + lh * 0.5);
-                let reveal = entity.update(cx, |this, _| {
+                let (reveal, refresh_toolbar) = entity.update(cx, |this, _| {
                     let reveal = std::mem::take(&mut this.reveal_input_caret);
+                    let mut refresh_toolbar = false;
                     if let Some(e) = this.edit.as_mut() {
+                        let changed = e.layout_rev != Some(revision) || e.bounds != Some(bounds);
                         e.layout = Some(EditLayout::Segmented(seg));
+                        e.layout_map = Some(layout_map);
+                        e.layout_raw_len = raw_len;
+                        e.layout_rev = Some(revision);
                         e.bounds = Some(bounds);
+                        refresh_toolbar = changed
+                            && !e.sel.is_empty()
+                            && !e.selecting_with_mouse
+                            && !this.selection_toolbar.is_dismissed(e.target, &e.sel);
                     }
-                    reveal
+                    (reveal, refresh_toolbar)
                 });
+                if refresh_toolbar {
+                    let target = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        target.update(cx, |_, cx| cx.notify());
+                    });
+                }
                 if reveal && typewriter {
                     if let Some(cy) = caret_center_y {
                         let target = entity.clone();
@@ -774,8 +841,11 @@ impl NodePage {
                     }
                 }
             },
-        )
-        .into_any_element()
+        );
+        if let Some((range, border, bg)) = active_math {
+            el = el.with_active_math(range, border, bg);
+        }
+        el.into_any_element()
     }
 
     pub fn index_for_point(&self, p: Point<Pixels>, cx: &App) -> Option<usize> {
@@ -790,7 +860,11 @@ impl NodePage {
     }
 
     fn char_index_for_point(&self, p: Point<Pixels>, cx: &App) -> Option<usize> {
-        let layout = self.edit.as_ref()?.layout.as_ref()?;
+        let e = self.edit.as_ref()?;
+        let layout = e.layout.as_ref()?;
+        if let Some(map) = e.layout_map.as_ref() {
+            return Some(layout.index_for_point(p, false, map, e.layout_raw_len));
+        }
         let raw_len = self.edit_text(cx).len();
         Some(layout.index_for_point(p, false, &self.edit_map(cx), raw_len))
     }
@@ -816,6 +890,7 @@ impl EntityInputHandler for NodePage {
     ) -> Option<String> {
         self.edit.as_ref()?;
         let range = self.range_from_utf16(&range_utf16, cx);
+        let range = range.start..range.end.max(range.start);
         actual_range.replace(self.range_to_utf16(&range, cx));
         Some(self.edit_text(cx)[range].to_string())
     }
@@ -827,31 +902,67 @@ impl EntityInputHandler for NodePage {
         Some(UTF16Selection { range: self.range_to_utf16(&sel, cx), reversed })
     }
 
+    fn set_selected_text_range(&mut self, range_utf16: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
+        // System selection gestures move the browser's input mirror without a
+        // key or mouse event. GPUI has already mapped this range to the document.
+        if self.reading_mode || self.edit.is_none() || self.math_bar.is_some() || self.is_composing() {
+            return;
+        }
+        let range = self.range_from_utf16(&range_utf16, cx);
+        let map = self.ensure_edit_map(cx);
+        let selection = if range.is_empty() {
+            let caret = map.snap_nearest(range.start);
+            caret..caret
+        } else {
+            // A text-system selection must not split a link, formula or hidden syntax.
+            map.snap(range.start, false)..map.snap(range.end, true)
+        };
+        let Some(edit) = self.edit.as_mut() else { return };
+        if edit.sel != selection {
+            edit.sel = selection;
+            edit.reversed = false;
+            self.close_inline();
+            self.reveal_input_caret = true;
+            cx.notify();
+        }
+    }
+
     fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
         let m = self.edit.as_ref()?.marked.clone()?;
         Some(self.range_to_utf16(&m, cx))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        if let Some(e) = self.edit.as_mut() {
-            e.marked = None;
-        }
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        !self.reading_mode && self.edit.is_some()
     }
 
-    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_composition(cx);
+    }
+
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading_mode {
             return;
         }
+        self.cancel_composition(Some(window), cx);
         self.paste_clipboard_item(&item, cx);
     }
 
-    fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+    fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading_mode {
+            return;
+        }
+        if self.math_bar.is_some() {
+            self.forward_text_to_math_bar(text, window, cx);
             return;
         }
         let Some(e) = self.edit.as_ref() else { return };
         let range =
             range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());
+        if text == "$" && self.should_trigger_math_bar_on_dollar(range_utf16.as_ref(), &range, cx) {
+            self.open_new_math_bar(false, range.start..range.start, String::new(), true, window, cx);
+            return;
+        }
         self.replace_edit_text(range, text, false, cx);
     }
 
@@ -860,24 +971,61 @@ impl EntityInputHandler for NodePage {
         range_utf16: Option<Range<usize>>,
         new_text: &str,
         new_selected_range_utf16: Option<Range<usize>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.reading_mode {
             return;
         }
-        let Some(e) = self.edit.as_ref() else { return };
-        let range =
-            range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());
-        self.replace_edit_text(range.clone(), new_text, true, cx);
-        if let Some(sel) = new_selected_range_utf16 {
-            let start = range.start + from_utf16(new_text, sel.start);
-            let end = range.start + from_utf16(new_text, sel.end);
-            if let Some(e) = self.edit.as_mut() {
-                e.sel = start..end;
+        if self.math_bar.is_some() {
+            self.forward_mark_to_math_bar(new_text, new_selected_range_utf16, window, cx);
+            return;
+        }
+        let Some((target, has_composition, marked, sel)) =
+            self.edit.as_ref().map(|e| (e.target, e.marked.is_some() || e.preedit.is_some(), e.marked.clone(), e.sel.clone()))
+        else {
+            return;
+        };
+        let old = self.edit_text(cx);
+        let explicit_range = range_utf16.as_ref().map(|r| {
+            let r = self.range_from_utf16(r, cx);
+            let s = old.floor_char_boundary(r.start.min(old.len()));
+            let e = old.floor_char_boundary(r.end.min(old.len())).max(s);
+            s..e
+        });
+        let range = explicit_range.clone().or(marked.clone()).unwrap_or(sel);
+        let range_start = old.floor_char_boundary(range.start.min(old.len()));
+        let range_end = old.floor_char_boundary(range.end.min(old.len())).max(range_start);
+        let range = range_start..range_end;
+        let clean_new = self.sanitize_edit_input(target, &old, &range, new_text, false, cx);
+        if clean_new.is_empty() {
+            // An empty setMarkedText with no active composition must preserve any existing
+            // selection and caret rather than deleting selected text or jumping to offset 0.
+            if !has_composition && (range_utf16.is_none() || range.is_empty()) {
+                return;
+            }
+            // If composing and the caller sent an explicit empty range while marked text
+            // exists elsewhere, cancel composition rather than committing leftover pinyin.
+            if has_composition && explicit_range.as_ref().is_some_and(|r| marked.as_ref() != Some(r) && r.is_empty()) {
+                self.cancel_composition(Some(window), cx);
+                return;
             }
         }
-        if new_text.is_empty() {
+        self.replace_edit_text(range, &clean_new, true, cx);
+        if let Some(sel) = new_selected_range_utf16 {
+            if !clean_new.is_empty() {
+                let text = self.edit_text(cx);
+                let base = self.edit.as_ref().and_then(|e| e.marked.as_ref().map(|m| m.start)).unwrap_or(range_start);
+                let start = text.floor_char_boundary((base + from_utf16(&clean_new, sel.start)).min(text.len()));
+                let end = text.floor_char_boundary((base + from_utf16(&clean_new, sel.end)).min(text.len())).max(start);
+                if let Some(e) = self.edit.as_mut() {
+                    e.sel = start..end;
+                    e.reversed = false;
+                    e.cached_map = None;
+                }
+            }
+        }
+        if clean_new.is_empty() {
             if let Some(e) = self.edit.as_mut() {
                 e.marked = None;
             }
@@ -891,20 +1039,36 @@ impl EntityInputHandler for NodePage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        self.edit.as_ref()?.layout.as_ref()?;
+        let (layout, layout_map, layout_raw_len) = {
+            let e = self.edit.as_ref()?;
+            (e.layout.clone()?, e.layout_map.clone(), e.layout_raw_len)
+        };
         let range = self.range_from_utf16(&range_utf16, cx);
-        let _ = self.ensure_edit_map(cx);
-        let layout = self.edit.as_ref()?.layout.clone()?;
-        let map = self.edit_map(cx);
-        let (start, lh) = layout.position_for_raw(range.start, &map).unwrap_or((element_bounds.origin, layout.base_line_height()));
-        let end = layout.position_for_raw(range.end, &map).map_or(start, |(p, _)| p);
+        let map = match layout_map {
+            Some(m) => std::borrow::Cow::Owned(m),
+            None => std::borrow::Cow::Borrowed(self.ensure_edit_map(cx)),
+        };
+        let pos_for = |raw_ix: usize| -> Option<(Point<Pixels>, Pixels)> {
+            match &layout {
+                EditLayout::Plain { layout: tl, .. } => {
+                    if layout_raw_len == 0 {
+                        return tl.position_for_index(0).map(|p| (p, tl.line_height()));
+                    }
+                    let disp = map.to_display(raw_ix.min(layout_raw_len)).min(tl.len());
+                    let disp = tl.text().floor_char_boundary(disp);
+                    tl.position_for_index(disp).map(|p| (p, tl.line_height()))
+                }
+                EditLayout::Segmented(seg) => seg.position_for_raw(raw_ix.min(layout_raw_len), &map),
+            }
+        };
+        let (start, lh) = pos_for(range.start).unwrap_or((element_bounds.origin, layout.base_line_height()));
+        let end = pos_for(range.end).map_or(start, |(p, _)| p);
         let right = if (end.y - start.y).abs() < px(1.) { end.x } else { start.x + px(1.) };
         Some(Bounds::from_corners(start, point(right.max(start.x + px(1.)), start.y + lh)))
     }
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         self.edit.as_ref()?.layout.as_ref()?;
-        let _ = self.ensure_edit_map(cx);
         let ix = self.char_index_for_point(p, cx)?;
         Some(to_utf16(&self.edit_text(cx), ix))
     }

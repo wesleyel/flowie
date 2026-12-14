@@ -252,11 +252,16 @@ pub fn render_rich_pieces_with(
                             .child(math_el)
                             .child(canvas(move |b, _, _| mb_record.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                             .into_any_element();
-                        let click_handler = move |ev: &MouseDownEvent, window: &mut Window, cx: &mut App| {
-                            let b = math_bounds.get();
-                            let raw_ix = if ev.position.x - b.origin.x < b.size.width * 0.5 { raw_range.start } else { raw_range.end };
-                            on_click(raw_ix, ev, window, cx);
-                        };
+                        let on_click: Rc<dyn Fn(usize, &MouseDownEvent, &mut Window, &mut App)> = Rc::from(on_click);
+                        let make_handler =
+                            |bounds: Rc<Cell<Bounds<Pixels>>>, cb: Rc<dyn Fn(usize, &MouseDownEvent, &mut Window, &mut App)>| {
+                                let range = raw_range.clone();
+                                move |ev: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                                    let b = bounds.get();
+                                    let raw_ix = if ev.position.x - b.origin.x < b.size.width * 0.5 { range.start } else { range.end };
+                                    cb(raw_ix, ev, window, cx);
+                                }
+                            };
                         if display {
                             let row = div()
                                 .id(id)
@@ -268,7 +273,11 @@ pub fn render_rich_pieces_with(
                                 MathAlign::Center => row.justify_center(),
                                 MathAlign::Left => row.justify_start(),
                             };
-                            children.push(row.on_mouse_down(MouseButton::Left, click_handler).into_any_element());
+                            children.push(
+                                row.on_mouse_down(MouseButton::Left, make_handler(Rc::clone(&math_bounds), Rc::clone(&on_click)))
+                                    .on_mouse_down(MouseButton::Right, make_handler(math_bounds, on_click))
+                                    .into_any_element(),
+                            );
                         } else {
                             let math_hit = div()
                                 .id(id)
@@ -279,7 +288,8 @@ pub fn render_rich_pieces_with(
                                 .pb(pad)
                                 .px(px(1.))
                                 .child(el)
-                                .on_mouse_down(MouseButton::Left, click_handler)
+                                .on_mouse_down(MouseButton::Left, make_handler(Rc::clone(&math_bounds), Rc::clone(&on_click)))
+                                .on_mouse_down(MouseButton::Right, make_handler(math_bounds, on_click))
                                 .into_any_element();
                             if let Some(badge) = warn_badge {
                                 children.push(

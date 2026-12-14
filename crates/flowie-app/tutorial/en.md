@@ -37,8 +37,8 @@
         - I'm the original — edit me and watch the copy update  [id:mirror]
         -  [mirror:mirror]
     - ## Lab 4: Rich formatting, math, blocks & images  [collapsed]
-      - Click any styled text to expand Markdown syntax only at the cursor: **bold** ({{key:bold}}), *italic* ({{key:italic}}), ~~strike~~, `code` ({{key:code}}), ==highlight== (`/highlight`), and {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
-      - Native LaTeX math: click $e^{i\pi}+1=0$ or the display formula below to edit with a live preview strip underneath (prices like $5 and $6 stay plain text):
+      - Styled text stays rendered while you click, select, and edit: **bold** ({{key:bold}}), *italic* ({{key:italic}}), ~~strike~~, `code` ({{key:code}}), ==highlight== (`/highlight`), and {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
+      - Native LaTeX math: formulas render live in place inside the bullet as atomic capsules — type `$` (or a second `$` for display math), click $e^{i\pi}+1=0$ or the display formula below, or drag-select a formula to edit LaTeX in the compact bottom bar while seeing it update live with a subtle outline. Press Enter to confirm and continue typing right after the capsule, or right-click to copy or convert to plain text (escaped `\$` and prices like `$5` stay literal):
         - $$\int_0^1 x^2\,dx = \frac{1}{3}$$
       - Block types (try / at a bullet's start):
         - Plain paragraph without a bullet dot  [kind:paragraph]

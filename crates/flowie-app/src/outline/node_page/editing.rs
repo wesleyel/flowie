@@ -15,6 +15,9 @@ use super::{BlockSel, Edit, NodePage, Target};
 
 impl NodePage {
     pub fn edit_text(&self, cx: &App) -> String {
+        if let Some(p) = self.edit.as_ref().and_then(|e| e.preedit.as_ref()) {
+            return p.text.clone();
+        }
         let s = self.session.read(cx);
         match self.edit.as_ref().map(|e| e.target) {
             Some(Target::Text(id)) => s.ws.tree.get(s.ws.tree.source(id)).map(|n| n.text.clone()).unwrap_or_default(),
@@ -49,16 +52,46 @@ impl NodePage {
         self.edit.is_some() && !self.edit_is_code(cx)
     }
 
-    fn edit_state<'a>(&self, s: &'a crate::services::session::DocumentSession, target: Target) -> (u64, bool, &'a str) {
+    fn edit_state<'a>(
+        &'a self,
+        s: &'a crate::services::session::DocumentSession,
+        target: Target,
+    ) -> (u64, u64, bool, std::borrow::Cow<'a, str>) {
         let code = match target {
             Target::Text(id) => s.ws.tree.contains(id) && s.ws.tree.kind(id) == BlockKind::Code,
             Target::Note(_) => false,
         };
+        if let Some(p) = self.edit.as_ref().filter(|e| e.target == target).and_then(|e| e.preedit.as_ref()) {
+            return (s.ws.tree.revision(), p.rev, code, std::borrow::Cow::Borrowed(p.text.as_str()));
+        }
         let raw = match target {
             Target::Text(id) => s.ws.tree.get(s.ws.tree.source(id)).map_or("", |n| n.text.as_str()),
             Target::Note(id) => s.ws.tree.get(s.ws.tree.source(id)).map_or("", |n| n.note.as_str()),
         };
-        (s.ws.tree.revision(), code, raw)
+        (s.ws.tree.revision(), 0, code, std::borrow::Cow::Borrowed(raw))
+    }
+
+    pub(super) fn finish_edit_pointer_selection(&mut self, alt_down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was_drag = if let Some(e) = self.edit.as_mut() {
+            let drag = e.selecting_with_mouse && e.mouse_dragged;
+            if e.selecting_with_mouse && !e.sel.is_empty() {
+                cx.notify();
+            }
+            e.selecting_with_mouse = false;
+            e.mouse_dragged = false;
+            e.mouse_anchor = None;
+            e.selected_atom_on_press = None;
+            drag
+        } else {
+            false
+        };
+        let was_block = self.mouse_block;
+        self.mouse_block = false;
+        if was_drag && !alt_down && !was_block && self.model.block.is_none() && self.math_bar.is_none() {
+            if let Some(cap) = self.selected_capsule(cx).filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. })) {
+                self.open_math_bar(cap, window, cx);
+            }
+        }
     }
 
     pub fn edit_map(&self, cx: &App) -> std::borrow::Cow<'_, EditMap> {
@@ -66,39 +99,48 @@ impl NodePage {
             return std::borrow::Cow::Owned(EditMap::folded("", true));
         };
         let s = self.session.read(cx);
-        let (rev, code, raw) = self.edit_state(s, e.target);
+        let (rev, preedit_rev, code, raw) = self.edit_state(s, e.target);
         if self
             .capsule_panel
             .as_ref()
             .is_some_and(|p| p.capsule.target == e.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
         {
-            return std::borrow::Cow::Owned(EditMap::folded(raw, code));
+            return std::borrow::Cow::Owned(EditMap::folded(&raw, code));
         }
-        if let Some((cached_rev, cached_sel, cached_code, map)) = &e.cached_map {
-            if *cached_rev == rev && *cached_sel == e.sel && *cached_code == code {
+        let display_sel = e.display_sel();
+        if let Some((cached_rev, cached_preedit_rev, cached_sel, cached_code, map)) = &e.cached_map {
+            if *cached_rev == rev
+                && *cached_preedit_rev == preedit_rev
+                && *cached_code == code
+                && (*cached_sel == display_sel || !raw.contains('$'))
+            {
                 return std::borrow::Cow::Borrowed(map);
             }
         }
-        std::borrow::Cow::Owned(EditMap::for_selection(raw, code, &e.sel))
+        std::borrow::Cow::Owned(EditMap::for_selection(&raw, code, &display_sel))
     }
 
     pub(super) fn ensure_edit_map(&mut self, cx: &App) -> &EditMap {
         let target = self.edit.as_ref().expect("ensure_edit_map requires active edit").target;
-        let (rev, code, built) = {
+        let (rev, preedit_rev, display_sel, code, built) = {
             let s = self.session.read(cx);
-            let (rev, code, raw) = self.edit_state(s, target);
+            let (rev, preedit_rev, code, raw) = self.edit_state(s, target);
             let e = self.edit.as_ref().expect("checked above");
-            if e.cached_map.as_ref().is_some_and(|(r, sel, c, _)| *r == rev && *sel == e.sel && *c == code) {
-                (rev, code, None)
+            let display_sel = e.display_sel();
+            if e.cached_map.as_ref().is_some_and(|(r, pr, sel, c, _)| {
+                *r == rev && *pr == preedit_rev && *c == code && (*sel == display_sel || !raw.contains('$'))
+            }) {
+                (rev, preedit_rev, display_sel, code, None)
             } else {
-                (rev, code, Some(EditMap::for_selection(raw, code, &e.sel)))
+                let built = EditMap::for_selection(&raw, code, &display_sel);
+                (rev, preedit_rev, display_sel, code, Some(built))
             }
         };
         let e = self.edit.as_mut().expect("checked above");
         if let Some(map) = built {
-            e.cached_map = Some((rev, e.sel.clone(), code, map));
+            e.cached_map = Some((rev, preedit_rev, display_sel, code, map));
         }
-        &e.cached_map.as_ref().expect("filled above").3
+        &e.cached_map.as_ref().expect("filled above").4
     }
 
     /// Shift-Enter: a line break inside the bullet's text or its note. The page title stays
@@ -134,28 +176,17 @@ impl NodePage {
         self.replace_edit_text_opts(range, new, false, line_break, true, final_sel, cx);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn replace_edit_text_opts(
-        &mut self,
-        range: Range<usize>,
-        new: &str,
-        mark: bool,
+    pub(super) fn sanitize_edit_input(
+        &self,
+        target: Target,
+        old: &str,
+        range: &Range<usize>,
+        raw_new: &str,
         line_break: bool,
-        seal: bool,
-        final_sel: Option<Range<usize>>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.reading_mode {
-            return;
-        }
-        let Some(target) = self.edit.as_ref().map(|e| e.target) else { return };
-        if seal {
-            self.seal_history(cx);
-        }
-        let before = self.caret();
-        let old = self.edit_text(cx);
-        let range = range.start.min(old.len())..range.end.min(old.len());
+        cx: &App,
+    ) -> String {
         let body_kind = self.edit_body_kind(cx);
+        let is_code = matches!(target, Target::Text(_)) && body_kind == Some(BlockKind::Code);
         let allow_newline = line_break
             || matches!(target, Target::Note(_))
             || match body_kind {
@@ -163,29 +194,30 @@ impl NodePage {
                 Some(BlockKind::Paragraph) => self.config.read(cx).config().paragraph_enter == ParagraphEnter::Newline,
                 _ => false,
             }
-            || flowie_editor::clipboard::inside_math_span(&old, &range, body_kind == Some(BlockKind::Code));
-        let new = if allow_newline { new.replace("\r\n", "\n").replace('\r', "\n") } else { new.replace(['\n', '\r'], " ") };
-        let text = format!("{}{}{}", &old[..range.start], new, &old[range.end..]);
-        let caret = range.start + new.len();
-        let sel = match final_sel {
-            Some(sel) => {
-                let s = text.floor_char_boundary(sel.start.min(text.len()));
-                let e = text.floor_char_boundary(sel.end.min(text.len())).max(s);
-                s..e
-            }
-            None => caret..caret,
-        };
-        if let Some(e) = self.edit.as_mut() {
-            e.sel = sel;
-            e.reversed = false;
-            e.marked = (mark && !new.is_empty()).then_some(range.start..caret);
+            || flowie_editor::clipboard::inside_math_span(old, range, is_code);
+        if allow_newline {
+            raw_new.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            raw_new.replace(['\n', '\r'], " ")
         }
+    }
+
+    fn commit_edit_buffer(
+        &mut self,
+        target: Target,
+        base_old: &str,
+        text: &str,
+        inserted_for_inline: &str,
+        before: Option<flowie_core::Caret>,
+        seal: bool,
+        cx: &mut Context<Self>,
+    ) {
         match target {
             Target::Text(id) => {
-                let (new_stem, new_full) = flowie_core::markup::default_link_labels_for_text(&text);
+                let (new_stem, new_full) = flowie_core::markup::default_link_labels_for_text(text);
                 let src_pre = self.session.read(cx).ws.tree.source(id);
                 if self.pending_rename_base.as_ref().is_none_or(|(base_src, _, _)| *base_src != src_pre) {
-                    let (old_stem, old_full) = flowie_core::markup::default_link_labels_for_text(&old);
+                    let (old_stem, old_full) = flowie_core::markup::default_link_labels_for_text(base_old);
                     if !old_stem.is_empty() || !old_full.is_empty() {
                         self.pending_rename_base = Some((src_pre, old_stem, old_full));
                     }
@@ -200,7 +232,7 @@ impl NodePage {
                 };
                 let (src, synced) = self.session.update(cx, |s, _| {
                     let src = s.ws.tree.source(id);
-                    s.ws.tree.set_text(src, &text);
+                    s.ws.tree.set_text(src, text);
                     let synced = match &rename_base {
                         Some((old_stem, old_full)) => s.ws.tree.sync_default_link_labels(src, old_stem, old_full, &new_stem, &new_full),
                         None => Vec::new(),
@@ -217,14 +249,14 @@ impl NodePage {
                 if seal {
                     self.seal_history(cx);
                 }
-                if !mark && !seal {
-                    self.check_inline(&new, cx);
+                if !seal && !inserted_for_inline.is_empty() {
+                    self.check_inline(inserted_for_inline, cx);
                 }
             }
             Target::Note(id) => {
                 let src = self.session.update(cx, |s, _| {
                     let src = s.ws.tree.source(id);
-                    s.ws.tree.set_note(src, &text);
+                    s.ws.tree.set_note(src, text);
                     src
                 });
                 self.commit_typing(src, before, cx);
@@ -232,6 +264,211 @@ impl NodePage {
                     self.seal_history(cx);
                 }
             }
+        }
+    }
+
+    pub(super) fn commit_composition(&mut self, cx: &mut Context<Self>) {
+        let Some((target, marked, preedit)) = self.edit.as_mut().and_then(|e| {
+            if e.marked.is_none() && e.preedit.is_none() {
+                return None;
+            }
+            let marked = e.marked.take();
+            let preedit = e.preedit.take();
+            e.cached_map = None;
+            Some((e.target, marked, preedit))
+        }) else {
+            return;
+        };
+        let Some(p) = preedit else {
+            cx.notify();
+            return;
+        };
+        let committed = marked
+            .and_then(|m| {
+                let s = p.text.floor_char_boundary(m.start.min(p.text.len()));
+                let e = p.text.floor_char_boundary(m.end.min(p.text.len())).max(s);
+                p.text.get(s..e)
+            })
+            .unwrap_or("")
+            .to_string();
+        if p.text == p.base_text {
+            let src = self.session.read(cx).ws.tree.source(target.node());
+            self.heights.invalidate_row(src);
+            self.reveal_input_caret = true;
+            if matches!(target, Target::Text(_)) && !committed.is_empty() {
+                self.check_inline(&committed, cx);
+            }
+            cx.notify();
+            return;
+        }
+        self.commit_edit_buffer(target, &p.base_text, &p.text, &committed, p.before_caret, false, cx);
+    }
+
+    pub fn cancel_composition(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let Some((target, preedit, had_marked)) = self.edit.as_mut().and_then(|e| {
+            if e.marked.is_none() && e.preedit.is_none() {
+                return None;
+            }
+            let had_marked = e.marked.take().is_some();
+            let preedit = e.preedit.take();
+            e.cached_map = None;
+            if let Some(p) = &preedit {
+                e.sel = p.base_sel.clone();
+                e.reversed = p.base_reversed;
+            }
+            Some((e.target, preedit, had_marked))
+        }) else {
+            return;
+        };
+        if preedit.is_some() {
+            let src = self.session.read(cx).ws.tree.source(target.node());
+            self.heights.invalidate_row(src);
+        }
+        if preedit.is_some() || had_marked {
+            self.reveal_input_caret = true;
+            if let Some(w) = window {
+                self.pending_text_input_sync = false;
+                w.notify_text_input_changed(&self.focus);
+            } else {
+                self.pending_text_input_sync = true;
+            }
+            cx.notify();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn replace_edit_text_opts(
+        &mut self,
+        range: Range<usize>,
+        new: &str,
+        mark: bool,
+        line_break: bool,
+        seal: bool,
+        final_sel: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reading_mode {
+            return;
+        }
+        let Some(target) = self.edit.as_ref().map(|e| e.target) else { return };
+        if seal {
+            self.commit_composition(cx);
+            self.seal_history(cx);
+        }
+        let before = self.caret();
+        let old = self.edit_text(cx);
+        let range_start = old.floor_char_boundary(range.start.min(old.len()));
+        let range_end = old.floor_char_boundary(range.end.min(old.len())).max(range_start);
+        let range = range_start..range_end;
+        let body_kind = self.edit_body_kind(cx);
+        let is_code = matches!(target, Target::Text(_)) && body_kind == Some(BlockKind::Code);
+        let new = self.sanitize_edit_input(target, &old, &range, new, line_break, cx);
+        let rich_edit = flowie_editor::rich_edit::apply_rich_edit(&old, range, &new, is_code);
+        let text = rich_edit.text;
+        let inserted_range = rich_edit.inserted_range;
+        let caret = inserted_range.end;
+        let sel = match final_sel {
+            Some(sel) => {
+                let s = text.floor_char_boundary(sel.start.min(text.len()));
+                let e = text.floor_char_boundary(sel.end.min(text.len())).max(s);
+                s..e
+            }
+            None => caret..caret,
+        };
+
+        if mark {
+            if new.is_empty() {
+                let existing = self.edit.as_mut().and_then(|e| {
+                    e.sel = sel;
+                    e.reversed = false;
+                    e.marked = None;
+                    e.cached_map = None;
+                    e.preedit.take()
+                });
+                match existing {
+                    Some(p) if text == p.base_text => {
+                        let src = self.session.read(cx).ws.tree.source(target.node());
+                        self.heights.invalidate_row(src);
+                        self.reveal_input_caret = true;
+                        if matches!(target, Target::Text(_)) {
+                            self.check_inline("", cx);
+                        }
+                        cx.notify();
+                    }
+                    Some(p) => {
+                        self.commit_edit_buffer(target, &p.base_text, &text, "", p.before_caret, false, cx);
+                        if matches!(target, Target::Text(_)) {
+                            self.check_inline("", cx);
+                        }
+                    }
+                    None if text != old => {
+                        self.commit_edit_buffer(target, &old, &text, "", before, false, cx);
+                        if matches!(target, Target::Text(_)) {
+                            self.check_inline("", cx);
+                        }
+                    }
+                    None => {}
+                }
+                return;
+            }
+            if let Some(e) = self.edit.as_mut() {
+                let prev_sel = e.sel.clone();
+                let prev_reversed = e.reversed;
+                e.sel = sel;
+                e.reversed = false;
+                e.marked = Some(inserted_range);
+                e.cached_map = None;
+                match e.preedit.as_mut() {
+                    Some(p) => {
+                        p.text = text;
+                        p.rev += 1;
+                    }
+                    None => {
+                        e.preedit = Some(super::Preedit {
+                            text,
+                            before_caret: before,
+                            base_text: old,
+                            base_sel: prev_sel,
+                            base_reversed: prev_reversed,
+                            rev: 1,
+                        });
+                    }
+                }
+            }
+            let src = self.session.read(cx).ws.tree.source(target.node());
+            self.heights.invalidate_row(src);
+            self.reveal_input_caret = true;
+            cx.notify();
+            return;
+        }
+
+        let preedit = self.edit.as_mut().and_then(|e| {
+            e.sel = sel;
+            e.reversed = false;
+            e.marked = None;
+            e.cached_map = None;
+            e.preedit.take()
+        });
+        let (base_old, commit_before) = match &preedit {
+            Some(p) => (p.base_text.as_str(), p.before_caret),
+            None => (old.as_str(), before),
+        };
+        if text == base_old {
+            if preedit.is_some() {
+                let src = self.session.read(cx).ws.tree.source(target.node());
+                self.heights.invalidate_row(src);
+                self.reveal_input_caret = true;
+                cx.notify();
+            }
+            if !seal && !new.is_empty() {
+                self.check_inline(&new, cx);
+            }
+            return;
+        }
+        self.commit_edit_buffer(target, base_old, &text, &new, commit_before, seal, cx);
+        if !seal && new.is_empty() {
+            // Non-IME deletions (Backspace / Delete) still update or close any active inline popup.
+            self.check_inline("", cx);
         }
     }
 
@@ -244,6 +481,7 @@ impl NodePage {
         if self.reading_mode {
             return;
         }
+        self.commit_composition(cx);
         if self.edit.as_ref().is_some_and(|e| e.target != target) {
             self.seal_history(cx);
         }
@@ -253,6 +491,10 @@ impl NodePage {
         self.model.block = None;
         self.close_inline();
         self.capsule_panel = None;
+        if self.math_bar.as_ref().is_some_and(|b| b.capsule.target != target) {
+            self.math_bar = None;
+        }
+        self.math_menu = None;
         self.popover.close();
         let len = {
             let s = self.session.read(cx);
@@ -304,6 +546,7 @@ impl NodePage {
         if self.edit.is_none() {
             return;
         }
+        self.commit_composition(cx);
         let len = self.edit_text(cx).len();
         let caret = self.edit.as_ref().expect("checked above").caret();
         let offset = self.ensure_edit_map(cx).snap(offset.min(len), offset >= caret);
@@ -324,16 +567,12 @@ impl NodePage {
 
     pub(super) fn prev_boundary(&self, offset: usize, cx: &App) -> usize {
         let text = self.edit_text(cx);
-        let offset = offset.min(text.len());
-        let to = text[..offset].graphemes(true).next_back().map_or(0, |g| offset - g.len());
-        self.edit_map(cx).snap(to, false)
+        self.edit_map(cx).prev_cursor(&text, offset)
     }
 
     pub(super) fn next_boundary(&self, offset: usize, cx: &App) -> usize {
         let text = self.edit_text(cx);
-        let offset = offset.min(text.len());
-        let to = text[offset..].graphemes(true).next().map_or(text.len(), |g| offset + g.len());
-        self.edit_map(cx).snap(to, true)
+        self.edit_map(cx).next_cursor(&text, offset)
     }
 
     fn word_skip_markers(text: &str, code: bool, edit_map: &EditMap) -> Vec<Range<usize>> {
@@ -474,7 +713,9 @@ impl NodePage {
         }
         let caret = e.caret();
         if caret > 0 {
-            if let Some(atom) = self.ensure_edit_map(cx).atom_ending_at(caret) {
+            let text = self.edit_text(cx);
+            let pos = self.ensure_edit_map(cx).skip_hidden_left(caret.min(text.len()));
+            if let Some(atom) = self.ensure_edit_map(cx).atom_ending_at(pos) {
                 if let Some(e) = self.edit.as_mut() {
                     e.sel = atom;
                     e.reversed = true;
@@ -484,9 +725,11 @@ impl NodePage {
                 cx.notify();
                 return;
             }
-            let start = self.prev_boundary(caret, cx);
-            self.replace_edit_text(start..caret, "", false, cx);
-            return;
+            if pos > 0 {
+                let start = text[..pos].graphemes(true).next_back().map_or(0, |g| pos - g.len());
+                self.replace_edit_text(start..pos, "", false, cx);
+                return;
+            }
         }
         match self.edit_target() {
             Some(Target::Text(id)) => {
@@ -525,9 +768,11 @@ impl NodePage {
             return;
         }
         let caret = e.caret();
-        let len = self.edit_text(cx).len();
+        let text = self.edit_text(cx);
+        let len = text.len();
         if caret < len {
-            if let Some(atom) = self.ensure_edit_map(cx).atom_starting_at(caret) {
+            let pos = self.ensure_edit_map(cx).skip_hidden_right(caret);
+            if let Some(atom) = self.ensure_edit_map(cx).atom_starting_at(pos) {
                 if let Some(e) = self.edit.as_mut() {
                     e.sel = atom;
                     e.reversed = false;
@@ -537,9 +782,11 @@ impl NodePage {
                 cx.notify();
                 return;
             }
-            let end = self.next_boundary(caret, cx);
-            self.replace_edit_text(caret..end, "", false, cx);
-            return;
+            if pos < len {
+                let end = text[pos..].graphemes(true).next().map_or(len, |g| pos + g.len());
+                self.replace_edit_text(pos..end, "", false, cx);
+                return;
+            }
         }
         if let Some(Target::Text(id)) = self.edit_target() {
             let Some(next) = self.neighbor(id, 1) else { return };
@@ -573,67 +820,40 @@ impl NodePage {
         let parsed = flowie_core::markup::parse_markup(&text);
         let caret = caret.min(text.len());
         let mut end = caret;
-        while let Some(span) = parsed.spans.iter().find(|s| matches!(s.kind, flowie_core::markup::SpanKind::Style) && s.open.end == end) {
+        while let Some(span) =
+            parsed.spans.iter().find(|s| flowie_editor::rich_edit::is_folded_rich_span(s) && s.close.is_some() && s.open.end == end)
+        {
             end = span.open.start;
         }
         let caret_shift = caret - end;
         if end == 0 {
             return;
         }
-        let mut start = self.prev_word(end, cx);
+        let start = self.prev_word(end, cx);
         if start >= end {
             return;
         }
-        loop {
-            let mut expanded = false;
-            for span in &parsed.spans {
-                if !matches!(span.kind, flowie_core::markup::SpanKind::Style) {
-                    continue;
-                }
-                let Some(close) = &span.close else { continue };
-                if span.open.start < start && start <= span.open.end && start < close.end && close.start < end {
-                    start = span.open.start;
-                    expanded = true;
-                }
-            }
-            if !expanded {
-                break;
-            }
-        }
-        let mut kept_closes: Vec<Range<usize>> = parsed
-            .spans
-            .iter()
-            .filter_map(|span| {
-                if !matches!(span.kind, flowie_core::markup::SpanKind::Style) {
-                    return None;
-                }
-                let close = span.close.as_ref()?;
-                (span.open.start < start && start < close.end && close.start < end).then(|| close.clone())
-            })
-            .collect();
-        kept_closes.sort_unstable_by_key(|r| r.start);
-        let mut replacement = String::new();
-        let mut last_end = start;
-        for close in kept_closes {
-            if close.start >= last_end && close.end <= end {
-                replacement.push_str(&text[close.clone()]);
-                last_end = close.end;
-            }
-        }
-        let new_caret = start + replacement.len() + caret_shift;
-        let final_sel = (caret_shift > 0).then_some(new_caret..new_caret);
-        self.replace_edit_text_opts(start..end, &replacement, false, false, false, final_sel, cx);
+        let final_sel = (caret_shift > 0).then(|| {
+            let preview = flowie_editor::rich_edit::apply_rich_edit(&text, start..end, "", false);
+            let tail_from_caret = text.len() - caret;
+            let raw_pos = preview.text.floor_char_boundary(preview.text.len().saturating_sub(tail_from_caret));
+            let pos = EditMap::for_selection(&preview.text, false, &(raw_pos..raw_pos)).snap(raw_pos, true);
+            pos..pos
+        });
+        self.replace_edit_text_opts(start..end, "", false, false, false, final_sel, cx);
     }
 
     pub fn kill_line(&mut self, cx: &mut Context<Self>) {
         let Some(e) = self.edit.as_ref() else { return };
+        let start = e.sel.start;
         let text = self.edit_text(cx);
-        let (start, len) = (e.sel.start, text.len());
-        if start >= len {
+        let len = text.len();
+        if start >= len || self.ensure_edit_map(cx).is_at_visual_end(start) {
             self.delete(cx);
             return;
         }
-        self.kill_buffer = text[start..].to_string();
+        let code = self.edit_is_code(cx);
+        self.kill_buffer = flowie_editor::rich_edit::copy_rich_range(&text, start..len, code);
         self.replace_edit_text(start..len, "", false, cx);
     }
 
@@ -655,7 +875,7 @@ impl NodePage {
             return;
         }
         let caret = e.caret();
-        if caret == 0 {
+        if caret == 0 || self.ensure_edit_map(cx).is_at_visual_start(caret) {
             if let Some(Target::Text(id)) = self.edit_target() {
                 if let Some(prev) = self.neighbor(id, -1) {
                     let len = self.session.read(cx).ws.tree.content(prev).text.len();
@@ -664,7 +884,6 @@ impl NodePage {
             }
             return;
         }
-        let _ = self.ensure_edit_map(cx);
         let to = self.prev_boundary(caret, cx);
         self.move_caret(to, false, cx);
     }
@@ -677,7 +896,7 @@ impl NodePage {
             return;
         }
         let caret = e.caret();
-        if caret >= self.edit_text(cx).len() {
+        if caret >= self.edit_text(cx).len() || self.ensure_edit_map(cx).is_at_visual_end(caret) {
             if let Some(Target::Text(id)) = self.edit_target() {
                 if let Some(next) = self.neighbor(id, 1) {
                     self.start_edit(Target::Text(next), 0, window, cx);
@@ -685,7 +904,6 @@ impl NodePage {
             }
             return;
         }
-        let _ = self.ensure_edit_map(cx);
         let to = self.next_boundary(caret, cx);
         self.move_caret(to, false, cx);
     }
@@ -800,9 +1018,27 @@ impl NodePage {
             return;
         }
         let Some(e) = self.edit.as_ref() else { return };
+        let prev_sel = e.sel.clone();
         let text = self.edit_text(cx);
-        let edit = flowie_core::markup::toggle_wrap(&text, e.sel.clone(), open, close);
-        self.replace_edit_text_sealed(edit.range.clone(), &edit.insert, Some(edit.sel), false, cx);
+        let edit = flowie_editor::rich_edit::rich_toggle_wrap(&text, prev_sel.clone(), open, close);
+        if edit.range.is_empty() && edit.insert.is_empty() {
+            if edit.sel == prev_sel {
+                return;
+            }
+            if let Some(e) = self.edit.as_mut() {
+                if edit.sel.is_empty() {
+                    e.reversed = false;
+                }
+                e.sel = edit.sel;
+                e.marked = None;
+            }
+            self.close_inline();
+            self.reveal_input_caret = true;
+            cx.notify();
+            return;
+        }
+        let next = edit.apply(&text);
+        self.replace_edit_text_sealed(0..text.len(), &next, Some(edit.sel), false, cx);
         cx.notify();
     }
 
@@ -812,23 +1048,50 @@ impl NodePage {
         }
         let Some(e) = self.edit.as_ref() else { return };
         let text = self.edit_text(cx);
-        let edit = flowie_core::markup::insert_link(&text, e.sel.clone());
-        self.replace_edit_text_sealed(edit.range.clone(), &edit.insert, Some(edit.sel), false, cx);
+        let edit = flowie_editor::rich_edit::rich_insert_link(&text, e.sel.clone());
+        if edit.range.is_empty() && edit.insert.is_empty() {
+            return;
+        }
+        let next = edit.apply(&text);
+        self.replace_edit_text_sealed(0..text.len(), &next, Some(edit.sel), false, cx);
         cx.notify();
     }
 
     pub fn link_or_edit_capsule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(cap) = self.selected_capsule(cx) {
+        let existing = self.selected_capsule(cx).or_else(|| self.capsule_at_caret(cx).filter(|c| c.is_link()));
+        if let Some(cap) = existing {
             let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
             self.open_capsule_panel(cap, fallback, window, cx);
             return;
         }
+        let prev_rev = self.session.read(cx).ws.tree.revision();
         self.insert_markdown_link(cx);
+        if self.session.read(cx).ws.tree.revision() == prev_rev {
+            return;
+        }
+        let inserted = self.edit.as_ref().and_then(|e| self.capsule_for_raw(e.target, e.sel.start.saturating_sub(1), cx));
+        if let Some(cap) = inserted {
+            let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
+            self.open_capsule_panel(cap, fallback, window, cx);
+            if let Some(panel) = self.capsule_panel.as_ref() {
+                if let Some((_, url_field)) = panel.fields.iter().find(|(f, _)| *f == super::capsule::CapsuleField::Url) {
+                    let url_field = url_field.clone();
+                    url_field.update(cx, |f, cx| {
+                        f.select_all_text(cx);
+                        f.focus(window, cx);
+                    });
+                }
+            }
+        }
     }
 
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if cx.stop_active_drag(window) {
             self.clear_active_drag_state(cx);
+            return;
+        }
+        if self.is_composing() {
+            self.cancel_composition(Some(window), cx);
             return;
         }
         if self.close_capsule_overlays(window, cx) {
@@ -841,6 +1104,9 @@ impl NodePage {
         if self.inline.is_some() {
             self.close_inline();
             cx.notify();
+            return;
+        }
+        if self.dismiss_selection_toolbar(window, cx) {
             return;
         }
         if self.search_field.read(cx).is_focused(window) {

@@ -392,7 +392,7 @@ impl Render for StandaloneOutlineConsumer {
 
             let (chevron, gap) = if row.has_children {
                 let (chevron_left, hit_width, glyph_size) = fold_chevron_geometry(marker_left, &theme.content);
-                let gap = disclosure_gap(top_pad, line_h, glyph_size);
+                let gap = disclosure_gap(top_pad, line_h, hit_width);
                 let el = outline_disclosure(
                     &theme,
                     OutlineDisclosureProps {

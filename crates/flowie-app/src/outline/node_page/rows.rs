@@ -902,7 +902,7 @@ impl NodePage {
         .then(|| top_pad + gutter_offset + line_h * 0.5 + theme.content.len(10.));
         let can_fold = if searching { has_kids } else { foldable };
         let expanded = if searching { is_expanded_in_search } else { !collapsed };
-        let gap = can_fold.then(|| disclosure_gap(top_pad + gutter_offset, line_h, glyph_size));
+        let gap = can_fold.then(|| disclosure_gap(top_pad + gutter_offset, line_h, hit_width));
         // Only branches reserve a hover target. Leaves pass clicks through to the guide.
         let chevron = can_fold.then(|| {
             let angle = match (searching, expanded) {

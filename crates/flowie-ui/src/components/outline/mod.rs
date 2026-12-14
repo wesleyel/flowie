@@ -132,7 +132,8 @@ pub fn fold_chevron_geometry(marker_left: f32, content: &ContentMetrics) -> (f32
     (marker_left - hit_width - 2., hit_width, content.len(15.).min(hit_width))
 }
 
-pub fn disclosure_gap(top: f32, line_height: f32, glyph: f32) -> (f32, f32) {
+pub fn disclosure_gap(top: f32, line_height: f32, width: f32) -> (f32, f32) {
+    let glyph = width.min(line_height);
     let center = top + line_height * 0.5;
     (center - glyph * 0.5, center + glyph * 0.5)
 }
@@ -156,6 +157,18 @@ pub fn indent_guides(
     branch_start: Option<f32>,
     active: Option<u16>,
 ) -> impl Iterator<Item = Div> {
+    guide_segments(depth, grid, theme, disclosure, branch_start, active, false)
+}
+
+fn guide_segments(
+    depth: u16,
+    grid: OutlineGrid,
+    theme: Theme,
+    disclosure: Option<(f32, f32)>,
+    branch_start: Option<f32>,
+    active: Option<u16>,
+    hover_only: bool,
+) -> impl Iterator<Item = Div> {
     // Keep only the nearest guides. Once two adjacent depths share the
     // last slot, a new spine below that marker would run into its child.
     let hidden = depth.saturating_sub(grid.last_slot);
@@ -168,6 +181,10 @@ pub fn indent_guides(
         div().absolute().left(px(grid.left(level) + center)).w(px(1.)).bg(ink)
     };
     let gap = disclosure.filter(|_| depth > 0);
+    // Backlinks have permanent controls. Only outline rows fill the gap at rest.
+    let bridge = gap
+        .filter(|_| hover_only)
+        .map(|(start, end)| guide(depth - 1).top(px(start)).h(px(end - start)).group_hover("row", |s| s.opacity(0.)));
     let tail = gap.map(|(_, end)| guide(depth - 1).top(px(end)).bottom_0());
     (0..depth)
         .map(move |level| {
@@ -177,6 +194,7 @@ pub fn indent_guides(
                 _ => line.bottom_0(),
             }
         })
+        .chain(bridge)
         .chain(tail)
         .chain(branch_start.map(|start| guide(depth).top(px(start)).bottom_0()))
 }
@@ -442,8 +460,8 @@ pub struct OutlineDisclosureProps {
 /// Gutter fold chevron button.
 pub fn outline_disclosure(theme: &Theme, props: OutlineDisclosureProps) -> Stateful<Div> {
     // Keep the full first-line hit area even when the circular face is hidden.
-    let diameter = props.width.min(props.height);
-    let glyph = svg().path(icon_path("chevron-right")).size(px(props.glyph_size.min(diameter - 2.))).text_color(theme.colors.muted);
+    let diameter = props.width.min(props.height).min(16.);
+    let glyph = svg().path(icon_path("chevron-right")).size(px(props.glyph_size.min(diameter - 3.))).text_color(theme.colors.muted);
     let face = div()
         .size(px(diameter))
         .flex_none()
@@ -453,10 +471,11 @@ pub fn outline_disclosure(theme: &Theme, props: OutlineDisclosureProps) -> State
         .rounded_full()
         .border_1()
         .border_color(theme.colors.muted.opacity(0.55))
-        .hover(|s| s.bg(theme.colors.hover).border_color(theme.colors.muted))
+        .group_hover("fold-hit", |s| s.bg(theme.colors.hover).border_color(theme.colors.muted))
         .child(glyph.with_transformation(Transformation::rotate(radians(props.angle_deg.to_radians()))));
     div()
         .id(props.id)
+        .group("fold-hit")
         .role(gpui::Role::Button)
         .aria_expanded(props.expanded)
         .aria_label(props.label)
@@ -591,7 +610,15 @@ pub fn outline_row_with_motion(props: OutlineRowProps<'_>, motion: Option<Motion
         .relative()
         .w_full()
         .child(underlay)
-        .children(indent_guides(props.depth, props.grid, *theme, props.disclosure_gap, props.branch_start, props.active_thread_level))
+        .children(guide_segments(
+            props.depth,
+            props.grid,
+            *theme,
+            props.disclosure_gap,
+            props.branch_start,
+            props.active_thread_level,
+            true,
+        ))
         .child(body)
         .children(drop_line);
     if props.clip_progress < 1.0 {
@@ -1081,13 +1108,14 @@ mod tests {
         let mut theme = Theme::light();
         for size in CONTENT_SIZES {
             theme.content = ContentMetrics::from_base(f32::from(size));
-            let (_, _, glyph) = fold_chevron_geometry(PAD_X, &theme.content);
+            let (_, width, _) = fold_chevron_geometry(PAD_X, &theme.content);
             for metric in [theme.content.body, theme.content.h1, theme.content.code] {
-                let (start, end) = disclosure_gap(metric.top_pad, metric.line_height, glyph);
+                let (start, end) = disclosure_gap(metric.top_pad, metric.line_height, width);
                 assert!(start >= metric.top_pad && end <= metric.top_pad + metric.line_height);
                 assert_eq!(start + end, 2. * metric.top_pad + metric.line_height);
                 let gap = Some((start, end));
                 let grid = OutlineGrid::new(320., &theme.content);
+                assert_eq!(guide_segments(3, grid, theme, gap, None, None, true).count(), 5);
                 assert_eq!(indent_guides(0, grid, theme, gap, None, None).count(), 0);
                 assert_eq!(indent_guides(3, grid, theme, None, None, None).count(), 3);
                 assert_eq!(indent_guides(3, grid, theme, gap, None, None).count(), 4);

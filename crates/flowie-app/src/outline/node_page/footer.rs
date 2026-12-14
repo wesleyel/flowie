@@ -11,7 +11,7 @@ use super::rows::{MarkLayout, RowMarks};
 use crate::page::{title_inset, OverlayRequest, PageEvent, PAD_X};
 pub(super) use flowie_ui::components::outline::footer::footer_min_height;
 use flowie_ui::components::outline::footer::{
-    outline_reference_chip, outline_row_marks_strip, outline_row_template_badge, outline_title_template_badge, FooterSectionKind,
+    outline_reference_chip, outline_row_marks_with_source, outline_row_template_badge, outline_title_template_badge, FooterSectionKind,
     FooterSectionView, OutlineFooter, OutlineFooterIntent, ReferenceChipProps, RowTemplateBadgeProps, TemplateBadgeIntent,
     TitleTemplateBadgeProps,
 };
@@ -145,16 +145,17 @@ impl NodePage {
     pub(super) fn row_marks(&self, id: NodeId, cx: &gpui::App) -> RowMarks {
         let session = self.session.read(cx);
         let tree = &session.ws.tree;
-        if tree.get(id).is_none() {
+        let Some(node) = tree.get(id) else {
             return RowMarks::default();
-        }
+        };
         let src = tree.source(id);
         if src == ROOT || !tree.contains(src) {
             return RowMarks::default();
         }
         let template = self.heights.template_slot(src, &session.templates);
         let references = self.heights.link_counts.get_or_count(FooterKey::new(tree, src), || tree.link_count(src));
-        RowMarks { template, references }
+        let mirror_source = (node.mirror != ROOT).then(|| self.mirror_source(id, cx)).flatten();
+        RowMarks { template, references, mirror_source }
     }
 
     pub(super) fn render_row_marks(&self, id: NodeId, marks: RowMarks, layout: MarkLayout, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -186,7 +187,8 @@ impl NodePage {
             )
         });
         let reference_chip = (marks.references > 0).then(|| self.reference_badge(src, marks.references, Some(layout), cx));
-        Some(outline_row_marks_strip(&theme, layout, template_badge, reference_chip))
+        let source = marks.mirror_source.map(|target| self.render_mirror_source(id, target, layout, cx));
+        Some(outline_row_marks_with_source(&theme, layout, template_badge, reference_chip, source))
     }
 
     pub(super) fn render_template_badge(&self, id: NodeId, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -46,15 +46,24 @@ pub(super) use flowie_ui::components::outline::MarkLayout;
 pub(super) struct RowMarks {
     pub template: Option<usize>,
     pub references: usize,
+    pub mirror_source: Option<NodeId>,
 }
 
 impl RowMarks {
     pub fn present(self) -> bool {
-        self.template.is_some() || self.references > 0
+        self.template.is_some() || self.references > 0 || self.mirror_source.is_some()
     }
 
     pub fn layout(self, width: f32, theme: &Theme, line_h: f32, caption: bool) -> MarkLayout {
-        MarkLayout::measure(self.template.is_some(), self.references, width, theme, line_h, caption)
+        MarkLayout::measure_with_source(
+            self.template.is_some(),
+            self.references,
+            self.mirror_source.is_some(),
+            width,
+            theme,
+            line_h,
+            caption,
+        )
     }
 }
 
@@ -478,6 +487,44 @@ impl NodePage {
         } else {
             cx.emit(PageEvent::FocusRestoreAndOpen { parent, focus_node: hit_id });
         }
+    }
+
+    /// Called only for mounted mirrors, never while estimating thousands of
+    /// offscreen rows. The row already shows its own text: end the margin
+    /// at its parent and include the target itself in the full hover path.
+    pub(super) fn mirror_source_path(&self, source: NodeId, cx: &App) -> String {
+        let s = self.session.read(cx);
+        let parents = s.ws.tree.ancestors(source);
+        if parents.is_empty() {
+            return self.root_title.as_deref().map(str::to_owned).unwrap_or_else(|| s.crumb_label(ROOT));
+        }
+        parents.into_iter().map(|id| s.crumb_label(id)).collect::<Vec<_>>().join(" › ")
+    }
+
+    pub(super) fn render_mirror_source(&self, id: NodeId, source: NodeId, layout: MarkLayout, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let s = self.session.read(cx);
+        let tree = &s.ws.tree;
+        let workspace = tree.instance_id();
+        let path = self.mirror_source_path(source, cx);
+        let full = format!("{} › {}", path, s.crumb_label(source));
+        let tips = QueryTipScope::new(tree, self.heights.viewport_epoch(), 0, layout.source, layout.line, theme.ui_scale);
+        flowie_ui::components::outline::rows::outline_mirror_source(
+            &theme,
+            ("mirror-source", tips.owner(id, source, 0, false)).into(),
+            path.into(),
+            full.into(),
+            layout,
+            cx.listener(move |this, _, window, cx| {
+                // Sync, retargeting or workspace replacement can invalidate a painted path.
+                if !this.is_composing()
+                    && this.session.read(cx).ws.tree.instance_id() == workspace
+                    && this.mirror_source(id, cx) == Some(source)
+                {
+                    this.locate_node(source, window, cx);
+                }
+            }),
+        )
     }
 
     fn render_inline_query_chip(
@@ -1041,7 +1088,7 @@ mod tests {
 
     #[test]
     fn margin_rail_keeps_the_text_column_and_unbroken_two_digit_counts() {
-        let marks = RowMarks { template: Some(0), references: 12 };
+        let marks = RowMarks { template: Some(0), references: 12, mirror_source: None };
         for (column, depth) in [(320., 6), (390., 5), (320., 0), (390., 0)] {
             for size in [15., 24.] {
                 let mut theme = Theme::light();
@@ -1070,7 +1117,7 @@ mod tests {
         let theme = Theme::light();
         let image = 140. + 6.;
         let empty = RowMarks::default().layout(900., &theme, 24., true);
-        let labels = RowMarks { template: None, references: 12 }.layout(900., &theme, 24., true);
+        let labels = RowMarks { template: None, references: 12, mirror_source: None }.layout(900., &theme, 24., true);
         assert_eq!(empty.body_height(image, 24.), image);
         assert!(labels.below);
         assert_eq!(labels.body_height(image, 24.), image + MarkLayout::TOP + labels.line);

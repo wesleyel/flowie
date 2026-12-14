@@ -2182,6 +2182,34 @@ fn mirror_source_command_follows_the_original_and_gates_stale_or_hidden_targets(
     assert!(!enabled(cx));
 }
 
+#[gpui::test]
+fn mirror_source_path_tracks_canonical_ancestors_without_marking_virtual_children(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (folder, original, child, mirror) = h.session.update(cx, |s, cx| {
+        let shelf = s.ws.tree.create_at(ROOT, 1, "**Library**");
+        let folder = s.ws.tree.create_at(shelf, 0, "2025");
+        let original = s.ws.tree.create_at(folder, 0, "Problem");
+        let child = s.ws.tree.create_at(original, 0, "Answer");
+        let mirror = s.ws.tree.create_mirror(original, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (folder, original, child, mirror)
+    });
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, cx| {
+        let projected = p.model.rows.iter().find(|r| r.id.is_virtual() && h.session.read(cx).ws.tree.resolve(r.id) == child).unwrap();
+        assert_eq!(p.row_marks(projected.id, cx).mirror_source, None);
+        assert_eq!(p.row_marks(original, cx).mirror_source, None);
+        assert_eq!(p.row_marks(mirror, cx).mirror_source, Some(original));
+        assert_eq!(p.mirror_source_path(original, cx), "Library › 2025");
+    });
+    h.session.update(cx, |s, _| s.ws.tree.set_text(folder, "2026"));
+    h.page.read_with(cx, |p, cx| assert_eq!(p.mirror_source_path(original, cx), "Library › 2026"));
+    h.page.update(cx, |p, cx| {
+        p.compact_capture = true;
+        assert_eq!(p.row_marks(mirror, cx).mirror_source, None);
+    });
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn mirror_source_path_click_locates_a_parent_row_instead_of_zooming_into_it(cx: &mut TestAppContext) {

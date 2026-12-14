@@ -1590,7 +1590,7 @@ impl NodePage {
             if let Some(m) = inline_q {
                 (1u8, m.expanded, m.result_count, m.has_more).hash(&mut h);
             }
-            (empty_img_editing, empty_note_editing, marks.template.is_some(), marks.references).hash(&mut h);
+            (empty_img_editing, empty_note_editing, marks.template.is_some(), marks.references, marks.mirror_source.is_some()).hash(&mut h);
             key = key.with_extra(h.finish());
         }
         Some((key, image_box))

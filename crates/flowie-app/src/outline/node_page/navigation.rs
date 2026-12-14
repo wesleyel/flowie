@@ -270,6 +270,31 @@ impl NodePage {
         cx.notify();
     }
 
+    /// Only an actual mirror record gets a jump. A virtual descendant's
+    /// resolved ID alone does not make that child a mirror. Never follow
+    /// the fallback to the mirror itself when its target was trashed.
+    pub(super) fn mirror_source(&self, id: NodeId, cx: &App) -> Option<NodeId> {
+        if self.compact_capture {
+            return None;
+        }
+        let s = self.session.read(cx);
+        let tree = &s.ws.tree;
+        let source = tree.get(id)?.mirror;
+        if source == ROOT || source.is_virtual() {
+            return None;
+        }
+        let target = tree.get(source)?;
+        (target.mirror == ROOT && !(s.hide_completed && target.completed)).then_some(source)
+    }
+
+    pub(super) fn active_mirror_source(&self, cx: &App) -> Option<NodeId> {
+        if self.is_composing() {
+            return None;
+        }
+        let id = self.model.block.map(|b| b.head).or_else(|| self.editing_node()).unwrap_or(self.model.zoom);
+        self.mirror_source(id, cx)
+    }
+
     /// Locate `id` inside its parent page (`tree.parent(id)`), revealing and pulsing it.
     pub fn locate_node(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.popover.close();

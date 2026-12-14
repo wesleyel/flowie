@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Added
 
 - **Outline**
+  - **Mirror source paths**: Click the path on the right of a mirror to return to the original bullet, or choose Go to mirror source in the command palette. Hover to see the full path.
   - **Fold controls**: Hover over a row with children to reveal a circled arrow for expanding or collapsing it. Indent guides stay continuous when the arrow is hidden.
   - **Markers keep pace with text**: bullets, checkboxes and the marker column scale with the outline font without changing indentation. Fold arrows stay clear of checkboxes at every size.
 - **Editor**

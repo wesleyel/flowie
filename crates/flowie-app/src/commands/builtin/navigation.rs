@@ -55,6 +55,7 @@ pub(super) fn register(reg: &mut CommandRegistry) {
 
     page_cmd!(reg, "nav.zoom_in", nav_cap, CommandUndoPolicy::None);
     page_cmd!(reg, "nav.zoom_out", nav_cap, CommandUndoPolicy::None);
+    page_cmd!(reg, "nav.mirror_source", nav_cap, CommandUndoPolicy::None);
     page_cmd!(reg, "nav.scroll_top", nav_cap, CommandUndoPolicy::None);
     page_cmd!(reg, "nav.scroll_bottom", nav_cap, CommandUndoPolicy::None);
     page_cmd!(reg, "nav.page_up", nav_cap, CommandUndoPolicy::None);

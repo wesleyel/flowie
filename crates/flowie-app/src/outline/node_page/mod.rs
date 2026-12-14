@@ -1470,6 +1470,7 @@ impl Page for NodePage {
                     && s.saved_searches.iter().any(|q| q == self.model.query.trim()),
                 label_override: None,
             },
+            "nav.mirror_source" => CommandState { enabled: self.active_mirror_source(cx).is_some(), ..CommandState::default() },
             "outline.toggle_template" => {
                 let target = self.template_target();
                 let checked = target.is_some_and(|id| s.is_template(id));
@@ -1502,6 +1503,7 @@ impl Page for NodePage {
                     self.cancel_composition(Some(window), cx);
                     return Ok(true);
                 }
+                "nav.mirror_source" => return Ok(false),
                 "edit.copy" | "edit.copy_plain" => {}
                 s if s.starts_with("edit.")
                     || s.starts_with("format.")
@@ -1615,6 +1617,10 @@ impl Page for NodePage {
             "outline.toggle_template" => self.toggle_template_target(cx),
             "nav.zoom_in" => self.zoom_in(window, cx),
             "nav.zoom_out" => self.zoom_out(window, cx),
+            "nav.mirror_source" => {
+                let Some(source) = self.active_mirror_source(cx) else { return Ok(false) };
+                self.locate_node(source, window, cx);
+            }
             "nav.scroll_top" => self.scroll_to_top(cx),
             "nav.scroll_bottom" => self.scroll_to_bottom(cx),
             "nav.page_up" => self.page_move(-1, false, cx),

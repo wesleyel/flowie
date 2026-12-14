@@ -7,8 +7,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    anchored, canvas, div, point, prelude::*, px, Anchor, AnyElement, App, Bounds, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, SharedString, Size, Window,
+    anchored, div, point, prelude::*, px, Anchor, AnyElement, App, AvailableSpace, Bounds, Div, Edges, Element, ElementId, FocusHandle,
+    FontWeight, GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId, Length, MouseButton, MouseDownEvent, Pixels, Position,
+    SharedString, Size, Style, Window,
 };
 
 use super::{IconButton, Popover};
@@ -218,6 +219,43 @@ pub enum CalendarIntent {
     Close,
 }
 
+#[derive(Clone, Debug, Default)]
+pub enum CalendarAnchor {
+    #[default]
+    None,
+    Fixed(Bounds<Pixels>),
+    /// Live anchor bounds populated by an earlier `prepaint` pass in the same frame.
+    Live(Rc<Cell<Option<Bounds<Pixels>>>>),
+}
+
+impl CalendarAnchor {
+    fn resolve(&self) -> Option<Bounds<Pixels>> {
+        match self {
+            Self::None => None,
+            Self::Fixed(bounds) => Some(*bounds),
+            Self::Live(cell) => cell.get(),
+        }
+    }
+}
+
+impl From<Option<Bounds<Pixels>>> for CalendarAnchor {
+    fn from(bounds: Option<Bounds<Pixels>>) -> Self {
+        match bounds {
+            Some(b) => Self::Fixed(b),
+            None => Self::None,
+        }
+    }
+}
+
+impl From<Option<Rc<Cell<Option<Bounds<Pixels>>>>>> for CalendarAnchor {
+    fn from(cell: Option<Rc<Cell<Option<Bounds<Pixels>>>>>) -> Self {
+        match cell {
+            Some(c) => Self::Live(c),
+            None => Self::None,
+        }
+    }
+}
+
 pub struct CalendarProps {
     pub year: i32,
     pub month: u32,
@@ -228,8 +266,7 @@ pub struct CalendarProps {
     /// Number of leading empty weekday cells before day 1 (`0..=6`, Monday-based).
     pub lead: usize,
     pub days: Vec<CalendarDay>,
-    pub anchor_bounds: Option<Bounds<Pixels>>,
-    pub bounds_out: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+    pub anchor_bounds: CalendarAnchor,
 }
 
 impl CalendarProps {
@@ -253,18 +290,15 @@ impl CalendarProps {
     ) -> AnyElement {
         let theme = cx.theme();
         let viewport = window.viewport_size();
-        let layout = CalendarLayout::measure_anchored(viewport, theme.ui_scale, self.menu_bar_h, self.anchor_bounds);
-        let mut motion = motion;
-        if !motion.is_settled() {
-            let mut clearance = (f32::from(layout.top) - self.menu_bar_h).max(0.);
-            if let Some(anchor) = self.anchor_bounds {
-                clearance = clearance.min((f32::from(layout.top) - f32::from(anchor.bottom())).max(0.));
-            }
-            motion.offset_px = motion.offset_px.min(clearance);
-        }
+        // Grid cell geometry only depends on viewport width and UI scale; anchor resolution
+        // happens in `CalendarPopoverSlot::prepaint` so the overlay sees the current frame's
+        // live top-bar button bounds on the very first draw, during resize, and across
+        // same-width header layout changes.
+        let grid_layout = CalendarLayout::measure(viewport, theme.ui_scale, self.menu_bar_h);
         let emit = Rc::new(on_intent);
 
-        let grid_metrics = MonthGridMetrics { column: layout.column, row: layout.row, gap: px(CALENDAR_GAP), medium_weekdays: true };
+        let grid_metrics =
+            MonthGridMetrics { column: grid_layout.column, row: grid_layout.row, gap: px(CALENDAR_GAP), medium_weekdays: true };
         let mut day_cells: Vec<AnyElement> = Vec::with_capacity(self.days.len());
         for CalendarDay { date, day, is_today, has_page, selected, has_mentions } in self.days {
             let ink = if is_today { theme.colors.on_accent } else { theme.colors.accent };
@@ -275,8 +309,8 @@ impl CalendarProps {
                     .id(SharedString::from(format!("day-{date}")))
                     .relative()
                     .flex_none()
-                    .w(layout.column)
-                    .h(layout.row)
+                    .w(grid_layout.column)
+                    .h(grid_layout.row)
                     .items_center()
                     .justify_center()
                     .gap(px(2.))
@@ -303,7 +337,16 @@ impl CalendarProps {
                     })
                     .when(!is_today && !selected && !has_page, |s| s.text_color(theme.colors.text).hover(|h| h.bg(theme.colors.hover)))
                     .when(selected, |s| {
-                        s.child(div().absolute().left(px(4.)).top(layout.row * 0.35).w(px(2.)).h(layout.row * 0.3).rounded_full().bg(ink))
+                        s.child(
+                            div()
+                                .absolute()
+                                .left(px(4.))
+                                .top(grid_layout.row * 0.35)
+                                .w(px(2.))
+                                .h(grid_layout.row * 0.3)
+                                .rounded_full()
+                                .bg(ink),
+                        )
                     })
                     .child(div().line_height(px((16. * theme.ui_scale).round())).child(day.to_string()))
                     .child(div().size(px(4.)).rounded_full().when(has_mentions, |s| s.bg(ink)))
@@ -325,11 +368,36 @@ impl CalendarProps {
 
         let nav = |icon: &'static str, delta: i32| {
             let on_shift = emit.clone();
-            IconButton::tool(icon, icon).size(layout.row).on_left_mouse_down(move |_, window, cx| {
+            IconButton::tool(icon, icon).size(grid_layout.row).on_left_mouse_down(move |_, window, cx| {
                 cx.stop_propagation();
                 on_shift(&CalendarIntent::ShiftMonth(delta), window, cx);
             })
         };
+
+        let header = h_flex()
+            .justify_between()
+            .flex_none()
+            .pb_1()
+            .child(nav("chevron-left", -1))
+            .child(div().text_size(theme.font_size.heading).font_weight(FontWeight::SEMIBOLD).child(self.title))
+            .child(nav("chevron-right", 1))
+            .into_any_element();
+        let grid = v_flex()
+            .id(SharedString::from(format!("calendar-grid-{}-{}", self.year, self.month)))
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(CALENDAR_GAP))
+            .children(weeks)
+            .child(
+                div()
+                    .flex_none()
+                    .pt_2()
+                    .text_size(theme.font_size.xs)
+                    .line_height(px((16. * theme.ui_scale).round()))
+                    .text_color(theme.colors.muted)
+                    .child(self.hint),
+            )
+            .into_any_element();
 
         let on_outside = emit.clone();
         let on_key = emit.clone();
@@ -346,58 +414,112 @@ impl CalendarProps {
                     on_key(&CalendarIntent::Close, window, cx);
                 }
             })
-            .child(
-                // Anchor positioning lives outside `Popover` because `apply_enter_motion` sets
-                // `.relative().top(-offset_px)` on the popover itself; placing `.absolute()` on
-                // `Popover` would get overwritten during the entrance animation.
-                anchored()
-                    .anchor(Anchor::TopRight)
-                    .position(point(viewport.width - layout.right, layout.top))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        Popover::new("calendar")
-                            .motion(motion, MotionAxis::YDown)
-                            .relative()
-                            .w(layout.width)
-                            .max_h(layout.max_height)
-                            .p(layout.padding)
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
-                            .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                            .when_some(self.bounds_out, |el, probe| {
-                                el.child(canvas(move |b, _, _| probe.set(Some(b)), |_, _, _, _| {}).absolute().inset(px(-1.)))
-                            })
-                            .child(
-                                h_flex()
-                                    .justify_between()
-                                    .flex_none()
-                                    .pb_1()
-                                    .child(nav("chevron-left", -1))
-                                    .child(div().text_size(theme.font_size.heading).font_weight(FontWeight::SEMIBOLD).child(self.title))
-                                    .child(nav("chevron-right", 1)),
-                            )
-                            .child(head_row)
-                            .child(
-                                v_flex()
-                                    .id(SharedString::from(format!("calendar-grid-{}-{}", self.year, self.month)))
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .gap(px(CALENDAR_GAP))
-                                    .children(weeks)
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .pt_2()
-                                            .text_size(theme.font_size.xs)
-                                            .line_height(px((16. * theme.ui_scale).round()))
-                                            .text_color(theme.colors.muted)
-                                            .child(self.hint),
-                                    ),
-                            ),
-                    ),
-            )
+            .child(CalendarPopoverSlot {
+                anchor_bounds: self.anchor_bounds,
+                menu_bar_h: self.menu_bar_h,
+                motion,
+                children: vec![header, head_row.into_any_element(), grid],
+            })
             .into_any_element()
+    }
+}
+
+/// Resolves [`CalendarAnchor`] during `prepaint` so the calendar popover sees the
+/// top bar button's current-frame bounds on the very first draw, during continuous
+/// resize, and across same-width header layout changes.
+struct CalendarPopoverSlot {
+    anchor_bounds: CalendarAnchor,
+    menu_bar_h: f32,
+    motion: MotionFrame,
+    children: Vec<AnyElement>,
+}
+
+impl Element for CalendarPopoverSlot {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let style = Style { position: Position::Absolute, inset: Edges::all(Length::Definite(px(0.).into())), ..Style::default() };
+        let layout_id = window.request_layout(style, None, cx);
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let theme = cx.theme();
+        let viewport = window.viewport_size();
+        let anchor = self.anchor_bounds.resolve();
+        let layout = CalendarLayout::measure_anchored(viewport, theme.ui_scale, self.menu_bar_h, anchor);
+        let mut motion = self.motion;
+        if !motion.is_settled() {
+            let mut clearance = (f32::from(layout.top) - self.menu_bar_h).max(0.);
+            if let Some(anchor) = anchor {
+                clearance = clearance.min((f32::from(layout.top) - f32::from(anchor.bottom())).max(0.));
+            }
+            motion.offset_px = motion.offset_px.min(clearance);
+        }
+
+        // Anchor positioning lives outside `Popover` because `apply_enter_motion` sets
+        // `.relative().top(-offset_px)` on the popover itself; placing `.absolute()` on
+        // `Popover` would get overwritten during the entrance animation.
+        let mut element = anchored()
+            .anchor(Anchor::TopRight)
+            .position(point(viewport.width - layout.right, layout.top))
+            .snap_to_window_with_margin(px(8.))
+            .child(
+                Popover::new("calendar")
+                    .debug_selector(|| "calendar-popover".into())
+                    .motion(motion, MotionAxis::YDown)
+                    .relative()
+                    .w(layout.width)
+                    .max_h(layout.max_height)
+                    .p(layout.padding)
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .children(self.children.drain(..)),
+            )
+            .into_any_element();
+        element.layout_as_root(Size::<AvailableSpace>::from(bounds.size), window, cx);
+        element.prepaint_at(bounds.origin, window, cx);
+        Some(element)
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(mut element) = prepaint.take() {
+            element.paint(window, cx);
+        }
     }
 }
 
@@ -470,8 +592,7 @@ mod tests {
         month: u32,
         focus: FocusHandle,
         motion: MotionFrame,
-        anchor_bounds: Option<Bounds<Pixels>>,
-        bounds_out: Rc<Cell<Option<Bounds<Pixels>>>>,
+        anchor_bounds: CalendarAnchor,
         intents: Vec<CalendarIntent>,
     }
 
@@ -510,8 +631,7 @@ mod tests {
                     hint: "Alt".into(),
                     lead: 1,
                     days,
-                    anchor_bounds: self.anchor_bounds,
-                    bounds_out: Some(self.bounds_out.clone()),
+                    anchor_bounds: self.anchor_bounds.clone(),
                 }
                 .paint_with_motion(&self.focus, self.motion, window, cx, cx.listener(Self::on_intent)),
             )
@@ -529,8 +649,7 @@ mod tests {
                 month: 12,
                 focus,
                 motion: MotionFrame::SETTLED,
-                anchor_bounds: None,
-                bounds_out: Rc::new(Cell::new(None)),
+                anchor_bounds: CalendarAnchor::None,
                 intents: Vec::new(),
             }
         });
@@ -628,7 +747,6 @@ mod tests {
     #[gpui::test]
     fn first_frame_with_active_motion_stays_anchored_not_top_left_and_fades_in(cx: &mut TestAppContext) {
         cx.update(|app| set_active_theme(Theme::light(), app));
-        let bounds_out = Rc::new(Cell::new(None));
         let anchor = Bounds::new(point(px(1231.), px(5.)), size(px(28.), px(28.)));
         let frame0 = MotionFrame { progress: 0.0, opacity: 0.32, offset_px: 8.0, scale: 0.98 };
         let (view, cx) = cx.add_window_view(|window, cx| {
@@ -639,15 +757,14 @@ mod tests {
                 month: 12,
                 focus,
                 motion: frame0,
-                anchor_bounds: Some(anchor),
-                bounds_out: bounds_out.clone(),
+                anchor_bounds: CalendarAnchor::Fixed(anchor),
                 intents: Vec::new(),
             }
         });
         cx.simulate_resize(size(px(1280.), px(800.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let b0 = bounds_out.get().expect("frame 0 calendar bounds painted");
+        let b0 = cx.debug_bounds("calendar-popover").expect("frame 0 calendar bounds painted");
         assert_eq!(b0.right(), anchor.right(), "frame 0 must anchor to button right edge, not top-left: {b0:?}");
         assert_eq!(b0.top(), anchor.bottom(), "frame 0 must start right below button, not clipped at y=-8: {b0:?}");
         assert!(b0.left() > px(900.), "frame 0 must not render in top-left corner: {b0:?}");
@@ -657,7 +774,7 @@ mod tests {
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let b1 = bounds_out.get().expect("settled calendar bounds painted");
+        let b1 = cx.debug_bounds("calendar-popover").expect("settled calendar bounds painted");
         assert_eq!(b1.right(), b0.right(), "settled frame must not jump horizontally");
         assert_eq!(b1.top(), anchor.bottom() + px(8.), "settled frame must finish 8px downward settle");
     }

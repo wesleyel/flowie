@@ -1098,10 +1098,8 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
 
-            let (btn_bounds, painted_view) = shell
-                .read_with(vcx, |s, cx| s.page_host.read(cx).node_page.read(cx).calendar_button_bounds.get())
-                .unwrap_or_else(|| panic!("{label}: calendar button bounds must be recorded"));
-            assert_eq!(painted_view, size(px(win_w), px(win_h)), "{label}: viewport mismatch");
+            let btn_bounds =
+                vcx.debug_bounds("calendar-slot").unwrap_or_else(|| panic!("{label}: calendar button bounds must be recorded"));
 
             vcx.simulate_click(btn_bounds.center(), Default::default());
             vcx.run_until_parked();
@@ -1110,16 +1108,16 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
 
-            let (cal, b0, running) = shell.read_with(vcx, |s, cx| {
+            let (cal, running) = shell.read_with(vcx, |s, cx| {
                 let cal = s
                     .overlays
                     .read(cx)
                     .active_calendar()
                     .unwrap_or_else(|| panic!("{label}: calendar overlay open (btn={btn_bounds:?})"))
                     .clone();
-                let c = cal.read(cx);
-                (cal.clone(), c.popover_bounds.get().expect("frame 0 popover bounds"), c.entrance.is_running())
+                (cal.clone(), cal.read(cx).entrance.is_running())
             });
+            let b0 = vcx.debug_bounds("calendar-popover").expect("frame 0 popover bounds");
             assert!(running, "{label}: entrance fade-in must be active on first visible frame");
             let frame0 = cal.read_with(vcx, |c, _| c.entrance.sample_at(0.0, false));
             assert!(frame0.opacity < 1.0 && frame0.opacity > 0.0, "{label}: expected fade-in opacity, got {}", frame0.opacity);
@@ -1138,7 +1136,8 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
 
-            let (b1, still_running) = cal.read_with(vcx, |c, _| (c.popover_bounds.get().unwrap(), c.entrance.is_running()));
+            let b1 = vcx.debug_bounds("calendar-popover").unwrap();
+            let still_running = cal.read_with(vcx, |c, _| c.entrance.is_running());
             assert!(!still_running, "{label}: entrance must settle after 260ms");
             assert_eq!(b1.right(), b0.right(), "{label}: must not jump horizontally between frame 0 and settled");
             assert_eq!(b1.top(), btn_bounds.bottom() + px(8.), "{label}: settled top must sit 8px below button");
@@ -1189,9 +1188,7 @@ mod tests {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-        let b_narrow_drawer = shell.read_with(vcx, |s, cx| {
-            s.overlays.read(cx).active_calendar().expect("calendar open over narrow drawer").read(cx).popover_bounds.get().unwrap()
-        });
+        let b_narrow_drawer = vcx.debug_bounds("calendar-popover").expect("calendar open over narrow drawer");
         assert!(b_narrow_drawer.left() >= px(8.) && b_narrow_drawer.right() <= px(382.));
         assert!(b_narrow_drawer.top() >= px(33.));
         vcx.simulate_keystrokes("escape");
@@ -1207,10 +1204,238 @@ mod tests {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-        let b_settings = shell.read_with(vcx, |s, cx| {
-            s.overlays.read(cx).active_calendar().expect("calendar overlay open on Settings").read(cx).popover_bounds.get().unwrap()
-        });
+        let b_settings = vcx.debug_bounds("calendar-popover").expect("calendar overlay open on Settings");
         assert_eq!(b_settings.right(), px(1280. - 36.), "settings fallback must open on right, not top-left: {b_settings:?}");
         assert!(b_settings.top() >= px(38.), "settings fallback must stay below top bar: {b_settings:?}");
+    }
+
+    #[gpui::test]
+    fn calendar_stays_aligned_during_continuous_resize_with_find_open(cx: &mut TestAppContext) {
+        use gpui::{px, size};
+
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = false;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        let host_plat = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host_plat.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let mut tree = Tree::new();
+        tree.create_at(ROOT, 0, "Calendar test item");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/settings-cal-resize.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.update(|_, cx| cx.set_reduce_motion(false));
+
+        vcx.simulate_resize(size(px(1280.), px(800.)));
+        vcx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.search_for("Calendar", window, cx);
+                        np.settle_motion(cx);
+                    });
+                });
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let initial_btn = vcx.debug_bounds("calendar-slot").expect("initial button bounds");
+        vcx.simulate_click(initial_btn.center(), Default::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        for (win_w, win_h) in [(1120., 760.), (960., 720.), (800., 680.), (520., 640.), (390., 720.)] {
+            vcx.simulate_resize(size(px(win_w), px(win_h)));
+            // `simulate_resize` already painted the first frame at the new viewport; assert on
+            // that exact painted frame without drawing a catch-up frame first.
+            let btn_bounds = vcx.debug_bounds("calendar-slot").expect("button bounds painted on resize frame");
+            let cal_bounds = vcx.debug_bounds("calendar-popover").expect("popover bounds painted on resize frame");
+            assert!(
+                cal_bounds.left() >= px(8.) && cal_bounds.right() <= px(win_w - 8.),
+                "resize ({win_w}x{win_h}): popover horizontally clipped/overflowed: cal={cal_bounds:?} btn={btn_bounds:?}"
+            );
+            assert!(
+                cal_bounds.top() >= btn_bounds.bottom(),
+                "resize ({win_w}x{win_h}): popover overlapped button vertically: cal={cal_bounds:?} btn={btn_bounds:?}"
+            );
+            if btn_bounds.right() - cal_bounds.size.width >= px(8.) {
+                assert_eq!(
+                    cal_bounds.right(),
+                    btn_bounds.right(),
+                    "resize ({win_w}x{win_h}): popover right must match button right on first resize frame (cal={cal_bounds:?} btn={btn_bounds:?})"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn calendar_first_visible_frame_tracks_same_width_find_layout_change(cx: &mut TestAppContext) {
+        use gpui::{px, size};
+
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = false;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        let host_plat = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host_plat.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let mut tree = Tree::new();
+        tree.create_at(ROOT, 0, "Calendar test item");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/settings-cal-same-width.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.update(|_, cx| cx.set_reduce_motion(true));
+        vcx.simulate_resize(size(px(1280.), px(800.)));
+
+        // Open empty Find (Cmd+F): focuses search box, shifts calendar button left.
+        vcx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| np.find(window, cx));
+                });
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let btn_with_empty_find = vcx.debug_bounds("calendar-slot").expect("button bounds with empty find");
+
+        // Dispatching Calendar via shortcut while empty Find is focused steals focus from Find,
+        // collapsing Find back to an icon on the exact same frame & same window width.
+        vcx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                CommandDispatcher::dispatch(&BindingTarget::simple("nav.calendar"), s, window, cx).unwrap();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let btn_after_open = vcx.debug_bounds("calendar-slot").expect("btn after open");
+        let cal_bounds = vcx.debug_bounds("calendar-popover").expect("cal bounds");
+        let is_animating = shell.read_with(vcx, |s, cx| s.overlays.read(cx).is_animating(cx));
+        assert!(!is_animating, "reduced motion must not leave calendar animating");
+        assert_ne!(btn_after_open.right(), btn_with_empty_find.right(), "collapsing empty Find must shift button right");
+        assert_eq!(
+            cal_bounds.right(),
+            btn_after_open.right(),
+            "same-width Find collapse must align calendar on frame 0 (cal={cal_bounds:?} btn={btn_after_open:?} old_btn={btn_with_empty_find:?})"
+        );
+        assert_eq!(cal_bounds.top(), btn_after_open.bottom() + px(8.));
+    }
+
+    #[gpui::test]
+    fn calendar_opened_on_first_draw_aligns_with_button_without_prior_paint(cx: &mut TestAppContext) {
+        use gpui::{px, size};
+
+        let host_plat = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host_plat.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        for (win_w, win_h, with_find, reduce_motion, label) in [
+            (1280., 800., true, false, "first-draw-find-wide-animated"),
+            (1280., 800., false, true, "first-draw-wide-reduced-motion"),
+            (390., 844., false, false, "first-draw-narrow"),
+        ] {
+            let mut cfg = AppConfig::default();
+            cfg.sidebar_open = false;
+            cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+            let mut tree = Tree::new();
+            tree.create_at(ROOT, 0, "Calendar test item");
+            let (tx, rx) = futures::channel::mpsc::unbounded();
+            cx.update(|cx| cx.set_reduce_motion(reduce_motion));
+            let window = cx.open_window(size(px(win_w), px(win_h)), |window, cx| {
+                let mut s = AppShell::new(
+                    Workspace::new(tree),
+                    None,
+                    Vec::new(),
+                    std::path::PathBuf::from("/tmp/settings-cal-first-draw.json"),
+                    cfg,
+                    None,
+                    Some(tx),
+                    rx,
+                    false,
+                    cx,
+                );
+                s.attach_window(window, cx);
+                if with_find {
+                    s.page_host.update(cx, |ph, cx| {
+                        ph.node_page.update(cx, |np, cx| {
+                            np.model.query = "Calendar".into();
+                            np.search_open = true;
+                            np.search_field.update(cx, |f, cx| f.set_text("Calendar", false, cx));
+                        });
+                    });
+                }
+                s.shot_open_calendar(cx);
+                s
+            });
+
+            let mut vcx = gpui::VisualTestContext::from_window(*window, cx);
+            let btn_bounds = vcx.debug_bounds("calendar-slot").expect("button bounds painted on first draw");
+            let cal_bounds = vcx.debug_bounds("calendar-popover").expect("cal bounds on first draw");
+            let (running, is_animating) = window
+                .read_with(cx, |s, cx| {
+                    let cal = s.overlays.read(cx).active_calendar().expect("calendar open on first draw");
+                    (cal.read(cx).entrance.is_running(), s.overlays.read(cx).is_animating(cx))
+                })
+                .unwrap();
+            assert_eq!(running, !reduce_motion, "{label}: entrance animation state mismatch");
+            assert_eq!(is_animating, !reduce_motion, "{label}: overlay animating state mismatch");
+            assert!(cal_bounds.left() >= px(8.) && cal_bounds.right() <= px(win_w - 8.), "{label}: cal={cal_bounds:?}");
+            assert!(
+                cal_bounds.top() >= btn_bounds.bottom() && cal_bounds.top() <= btn_bounds.bottom() + px(8.),
+                "{label}: top mismatch cal={cal_bounds:?} btn={btn_bounds:?}"
+            );
+            if btn_bounds.right() - cal_bounds.size.width >= px(8.) {
+                assert_eq!(
+                    cal_bounds.right(),
+                    btn_bounds.right(),
+                    "{label}: first draw must align with button right edge (cal={cal_bounds:?} btn={btn_bounds:?})"
+                );
+            }
+        }
     }
 }

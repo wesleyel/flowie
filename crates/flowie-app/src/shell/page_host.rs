@@ -7,7 +7,7 @@ use std::rc::Rc;
 use flowie_core::{NodeId, Tree, ROOT};
 use gpui::{
     div, prelude::*, AnyElement, App, Bounds, Context, Entity, EventEmitter, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render,
-    Size, Subscription, Window,
+    Subscription, Window,
 };
 
 use crate::command_schema::{CommandArgs, CommandId, CommandState};
@@ -581,7 +581,7 @@ impl PageHost {
         self.sidebar_motion.is_running()
     }
 
-    pub fn calendar_button_bounds(&self, cx: &App) -> Option<Rc<Cell<Option<(Bounds<Pixels>, Size<Pixels>)>>>> {
+    pub fn calendar_button_bounds(&self, cx: &App) -> Option<Rc<Cell<Option<Bounds<Pixels>>>>> {
         self.is_node_active(cx).then(|| self.node_page.read(cx).calendar_button_bounds.clone())
     }
 
@@ -691,6 +691,8 @@ impl Render for PageHost {
                 np.sidebar_motion_width = motion_pane_w;
                 np.sidebar_visual_width = visual_w;
             });
+        } else {
+            self.node_page.read(cx).calendar_button_bounds.set(None);
         }
 
         let zoom = self.current_zoom(cx);

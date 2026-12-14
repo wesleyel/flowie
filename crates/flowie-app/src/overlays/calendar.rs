@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use chrono::{Datelike, Local};
 use flowie_core::{journal, markup, search::today, NodeId, Tree, ROOT};
-use gpui::{div, prelude::*, Bounds, Context, Entity, EventEmitter, FocusHandle, Pixels, Render, Size, Window};
+use gpui::{div, prelude::*, Bounds, Context, Entity, EventEmitter, FocusHandle, Pixels, Render, Window};
 
 use crate::services::session::DocumentSession;
 use flowie_ui::components::calendar::{days_in_month, first_weekday_monday0, month_title, shift_month, weekday_labels};
@@ -29,9 +29,7 @@ pub struct CalendarOverlay {
     pub month: u32,
     pub counts: HashMap<String, usize>,
     menu_bar_h: f32,
-    anchor_bounds: Option<Rc<Cell<Option<(Bounds<Pixels>, Size<Pixels>)>>>>,
-    last_sync_viewport: Option<Size<Pixels>>,
-    pub(crate) popover_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    anchor_bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
     focus: FocusHandle,
     pub(crate) entrance: EnterAnim,
 }
@@ -64,14 +62,12 @@ impl CalendarOverlay {
             counts,
             menu_bar_h,
             anchor_bounds: None,
-            last_sync_viewport: None,
-            popover_bounds: Rc::new(Cell::new(None)),
             focus,
             entrance: EnterAnim::start(cx),
         }
     }
 
-    pub fn with_anchor_bounds(mut self, anchor_bounds: Option<Rc<Cell<Option<(Bounds<Pixels>, Size<Pixels>)>>>>) -> Self {
+    pub fn with_anchor_bounds(mut self, anchor_bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>) -> Self {
         self.anchor_bounds = anchor_bounds;
         self
     }
@@ -141,27 +137,6 @@ impl Render for CalendarOverlay {
             })
             .collect();
 
-        let viewport = window.viewport_size();
-        let anchor_bounds = match self.anchor_bounds.as_ref().and_then(|cell| cell.get()) {
-            Some((bounds, painted_view)) if painted_view == viewport => {
-                self.last_sync_viewport = Some(viewport);
-                Some(bounds)
-            }
-            Some(_) => {
-                if self.last_sync_viewport != Some(viewport) {
-                    self.last_sync_viewport = Some(viewport);
-                    window.request_animation_frame();
-                }
-                None
-            }
-            None => {
-                if self.anchor_bounds.is_some() && self.last_sync_viewport != Some(viewport) {
-                    self.last_sync_viewport = Some(viewport);
-                    window.request_animation_frame();
-                }
-                None
-            }
-        };
         let motion = self.entrance.sample(window, cx);
         CalendarProps {
             year: self.year,
@@ -172,8 +147,7 @@ impl Render for CalendarOverlay {
             hint: t!("calendar.hint", alt = platform::modifier_name("alt")).into(),
             lead,
             days,
-            anchor_bounds,
-            bounds_out: Some(self.popover_bounds.clone()),
+            anchor_bounds: self.anchor_bounds.clone().into(),
         }
         .paint_with_motion(&self.focus, motion, window, cx, cx.listener(Self::on_intent))
     }

@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use gpui::{
     canvas, deferred, div, fill, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Bounds, Context, Div, FocusHandle,
-    FontWeight, Hsla, KeyDownEvent, MouseButton, Pixels, Render, SharedString, Size, Stateful, TextRun, Window,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, Pixels, Render, SharedString, Stateful, TextRun, Window,
 };
 
 use super::PAD_X;
@@ -751,7 +751,7 @@ pub struct OutlineTopBar {
     pub sync_button: Option<(&'static str, bool)>,
     pub show_calendar: bool,
     pub calendar_tip: SharedString,
-    pub calendar_bounds: Option<Rc<Cell<Option<(Bounds<Pixels>, Size<Pixels>)>>>>,
+    pub calendar_bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
     pub show_save_slot: bool,
     pub show_save_button: bool,
     pub saved: bool,
@@ -907,6 +907,7 @@ impl OutlineTopBar {
                     d.child(
                         div()
                             .id("calendar-slot")
+                            .debug_selector(|| "calendar-slot".into())
                             .relative()
                             .flex_none()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -917,11 +918,7 @@ impl OutlineTopBar {
                                 })
                             })
                             .when_some(calendar_bounds, |el, record| {
-                                el.child(
-                                    canvas(move |bounds, window, _| record.set(Some((bounds, window.viewport_size()))), |_, _, _, _| {})
-                                        .absolute()
-                                        .inset_0(),
-                                )
+                                el.child(canvas(move |bounds, _, _| record.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0())
                             })
                             .child(btn),
                     )

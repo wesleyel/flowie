@@ -1207,12 +1207,39 @@ pub fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
 /// when interleaving text beside inline math; longer pills still split to allow soft wrapping.
 const ATOMIC_PILL_MAX_BYTES: usize = 64;
 
+/// The flex renderer and segmented editor must agree on soft breaks. Only
+/// join short Chinese punctuation groups *inside* a text slice: never absorb
+/// pill padding, a formula, a Latin word or an explicit line break.
+fn wrap_tokens(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = tokens(text);
+    ranges.dedup_by(|right, left| {
+        // Keep an escape hatch for repeated punctuation in very narrow rows.
+        if left.len() + right.len() > 16 {
+            return false;
+        }
+        let a = text[left.clone()].chars().next_back().unwrap();
+        let b = text[right.clone()].chars().next().unwrap();
+        let han = |c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}');
+        if right.len() != b.len_utf8() || (han(a) && han(b)) {
+            return false;
+        }
+        let opens = |c: char| "（《〈【「『〔［｛“‘".contains(c);
+        let closes = |c: char| "。，、？！；：）》〉】」』〕］｝”’".contains(c);
+        let keep = (closes(b) && (han(a) || closes(a))) || (opens(a) && (han(b) || opens(b)) && text[left.clone()].chars().all(opens));
+        if keep {
+            left.end = right.end;
+        }
+        keep
+    });
+    ranges
+}
+
 /// Tokenize `text` like `tokens`, keeping `PillSpan` ranges up to 64 bytes unbroken so spaces or
 /// CJK characters inside links, tags, mentions, or inline code never split into overlapping quads,
 /// while always isolating outer pill boundaries so padding never merges with neighboring text.
 pub fn tokens_preserving_pills(text: &str, pills: &[PillSpan]) -> Vec<Range<usize>> {
     if pills.is_empty() {
-        return tokens(text);
+        return wrap_tokens(text);
     }
     let mut atomic: Vec<Range<usize>> = Vec::new();
     let mut cuts: Vec<usize> = Vec::new();
@@ -1263,13 +1290,13 @@ pub fn tokens_preserving_pills(text: &str, pills: &[PillSpan]) -> Vec<Range<usiz
         let mut cur = from;
         for &cut in &cuts {
             if cut > cur && cut < to {
-                for r in tokens(&text[cur..cut]) {
+                for r in wrap_tokens(&text[cur..cut]) {
                     out.push((cur + r.start)..(cur + r.end));
                 }
                 cur = cut;
             }
         }
-        for r in tokens(&text[cur..to]) {
+        for r in wrap_tokens(&text[cur..to]) {
             out.push((cur + r.start)..(cur + r.end));
         }
     };
@@ -1797,6 +1824,11 @@ mod tests {
         }
         assert_eq!(chunks("后边标点！甲，乙。《丙丁》？", &[]), ["后", "边", "标", "点！", "甲，", "乙。", "《丙", "丁》？"]);
         assert_eq!(chunks("甲\n。乙（丙）丁", &[]), ["甲", "\n", "。", "乙", "（丙）", "丁"]);
+        assert_eq!(chunks("《「甲」》乙“丙”丁", &[]), ["《「甲」》", "乙", "“丙”", "丁"]);
+        let repeated = "啊".to_owned() + &"！".repeat(256);
+        let groups = chunks(&repeated, &[]);
+        assert!(groups.iter().all(|g| g.len() <= 16));
+        assert_eq!(groups.concat(), repeated);
         let text = "《标签》尾。";
         let pill = PillSpan::new("《".len().."《标签".len(), gpui::black());
         assert_eq!(chunks(text, &[pill]), ["《", "标签", "》", "尾。"]);

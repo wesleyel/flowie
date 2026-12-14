@@ -465,7 +465,7 @@ impl QuickCapturePanel {
         }
         if self.load_error.is_none() {
             let page = self.capture_page.read(cx);
-            if page.is_transient_popup_open() || page.is_editing_note() {
+            if page.is_composing() || page.is_transient_popup_open() || page.is_editing_note() {
                 self.capture_page.update(cx, |p, cx| p.escape(window, cx));
                 cx.notify();
                 return;
@@ -491,7 +491,7 @@ impl QuickCapturePanel {
         if self.load_error.is_some() {
             return false;
         }
-        if self.capture_page.read(cx).edit.as_ref().and_then(|e| e.marked.as_ref()).is_some() {
+        if self.capture_page.read(cx).is_composing() {
             return false;
         }
         if !QuickCaptureDraft::has_submittable_items(&self.scratch_session, cx) {
@@ -666,6 +666,9 @@ impl QuickCapturePanel {
     }
 
     fn on_capture_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capture_page.read(cx).is_composing() {
+            return;
+        }
         let ks = &ev.keystroke;
         let primary = if platform::is_mac_like() {
             ks.modifiers.platform && !ks.modifiers.control
@@ -1204,5 +1207,43 @@ mod tests {
         vcx.dispatch_action(DispatchTarget::simple("window.close"));
         vcx.run_until_parked();
         assert_eq!(propagated.borrow().as_slice(), ["app.quit", "app.quit", "window.close"]);
+    }
+
+    #[gpui::test]
+    fn quick_capture_ime_escape_cancels_composition_without_dismissing_or_saving(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
+        let cfg = AppConfig::default();
+        let host_plat = flowie_ui::platform::create_host();
+        cx.update(|cx| {
+            flowie_ui::platform::install_platform(host_plat.clone(), cx);
+            KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let draft: SharedCaptureDraft = Rc::new(RefCell::new(QuickCaptureDraft::default()));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let sess1 = session.clone();
+        let draft1 = draft.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| QuickCapturePanel::new(sess1, None, draft1, None, false, window, cx));
+        let ev_sub = events.clone();
+        let _sub = vcx.update(|_, cx| cx.subscribe(&panel, move |_, e: &QuickCaptureEvent, _| ev_sub.borrow_mut().push(e.clone())));
+        vcx.run_until_parked();
+
+        panel.update_in(vcx, |p, window, cx| {
+            p.capture_page.update(cx, |np, cx| {
+                np.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                assert!(np.is_composing());
+            });
+            assert!(!p.submit(false, cx), "cannot submit while composing");
+        });
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+
+        assert!(events.borrow().is_empty(), "Escape during IME must cancel composition, not dismiss panel");
+        panel.read_with(vcx, |p, cx| {
+            let np = p.capture_page.read(cx);
+            assert!(!np.is_composing());
+            assert_eq!(np.edit_text(cx), "");
+        });
     }
 }

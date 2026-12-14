@@ -104,14 +104,27 @@ fn guard_outline_field_action(focus: FocusHandle) -> impl Fn(&DispatchTarget, &m
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct Preedit {
+    pub text: String,
+    pub before_caret: Option<Caret>,
+    pub base_text: String,
+    pub base_sel: Range<usize>,
+    pub base_reversed: bool,
+    pub rev: u64,
+}
+
 pub struct Edit {
     pub target: Target,
     pub sel: Range<usize>,
     pub reversed: bool,
     pub marked: Option<Range<usize>>,
+    pub preedit: Option<Preedit>,
     pub layout: Option<flowie_ui::text::editor::EditLayout>,
+    pub layout_map: Option<flowie_ui::text::rich::EditMap>,
+    pub layout_raw_len: usize,
     pub bounds: Option<Bounds<Pixels>>,
-    pub cached_map: Option<(u64, Range<usize>, bool, flowie_ui::text::rich::EditMap)>,
+    pub cached_map: Option<(u64, u64, Range<usize>, bool, flowie_ui::text::rich::EditMap)>,
     pub selecting_with_mouse: bool,
     pub mouse_anchor: Option<usize>,
     pub selected_atom_on_press: Option<Range<usize>>,
@@ -124,7 +137,10 @@ impl Edit {
             sel: offset..offset,
             reversed: false,
             marked: None,
+            preedit: None,
             layout: None,
+            layout_map: None,
+            layout_raw_len: 0,
             bounds: None,
             cached_map: None,
             selecting_with_mouse: false,
@@ -142,6 +158,16 @@ impl Edit {
             self.sel.start
         } else {
             self.sel.end
+        }
+    }
+
+    /// Selection range used for syntax folding (`EditMap::for_selection` / `rich::build_edit`).
+    /// While IME composition is active, include the full marked range so touching markup
+    /// or math spans stay stable and never fold/unfold mid-composition.
+    pub fn display_sel(&self) -> Range<usize> {
+        match &self.marked {
+            Some(m) => self.sel.start.min(m.start)..self.sel.end.max(m.end),
+            None => self.sel.clone(),
         }
     }
 }
@@ -516,6 +542,10 @@ impl NodePage {
         matches!(self.edit_target(), Some(Target::Note(_)))
     }
 
+    pub fn is_composing(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.marked.is_some() || e.preedit.is_some())
+    }
+
     pub fn clear_block_to_edit(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(b) = self.model.block.take() else {
             return false;
@@ -550,6 +580,9 @@ impl NodePage {
     pub fn set_reading_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.reading_mode == enabled {
             return;
+        }
+        if enabled {
+            self.commit_composition(cx);
         }
         self.reading_mode = enabled;
         if enabled {
@@ -652,6 +685,10 @@ impl NodePage {
         self.model.block = block;
         if self.model.block.is_some() {
             self.filtered_selection = None;
+            if let Some(e) = self.edit.as_mut() {
+                e.marked = None;
+                e.preedit = None;
+            }
             self.edit = None;
             self.clear_pending_rename();
             self.close_inline();
@@ -791,6 +828,18 @@ impl NodePage {
     pub(crate) fn reconcile_with_tree(&mut self, cx: &mut App) -> bool {
         let session = self.session.clone();
         let ref_session = self.reference_session.clone();
+        let preserved_preedit = self.edit.as_ref().and_then(|e| {
+            let p = e.preedit.as_ref()?;
+            let s = session.read(cx);
+            let id = e.target.node();
+            let live = id == ROOT || s.ws.tree.contains(id);
+            let src = live.then(|| s.ws.tree.get(s.ws.tree.source(id))).flatten()?;
+            let tree_text = match e.target {
+                Target::Text(_) => &src.text,
+                Target::Note(_) => &src.note,
+            };
+            (*tree_text == p.base_text).then(|| (e.sel.clone(), e.marked.clone()))
+        });
         let mut dummy_popover = PopoverState::default();
         let out = reconcile::reconcile(
             &session.read(cx).ws.tree,
@@ -803,6 +852,17 @@ impl NodePage {
                 popover: if ref_session.is_some() { &mut dummy_popover } else { &mut self.popover },
             },
         );
+        if !out.edit_dropped {
+            if let Some(e) = self.edit.as_mut() {
+                if let (Some((sel, marked)), Some(p)) = (preserved_preedit, e.preedit.as_ref()) {
+                    let clamp = |at: usize| p.text.floor_char_boundary(at.min(p.text.len()));
+                    e.sel = clamp(sel.start)..clamp(sel.end);
+                    e.marked = marked.map(|m| clamp(m.start)..clamp(m.end)).filter(|m| !m.is_empty());
+                } else if e.preedit.take().is_some() {
+                    e.cached_map = None;
+                }
+            }
+        }
         if let Some(ref_sess) = ref_session {
             let local_tree = &session.read(cx).ws.tree;
             let ref_tree = &ref_sess.read(cx).ws.tree;
@@ -1145,6 +1205,9 @@ impl NodePage {
             return;
         }
         if self.edit.is_some() {
+            if self.is_composing() {
+                return;
+            }
             if ev.keystroke.key == "f2" && !ev.keystroke.modifiers.modified() {
                 if let Some(cap) = self.capsule_at_caret(cx) {
                     let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
@@ -1238,6 +1301,7 @@ impl Page for NodePage {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_composition(cx);
         self.filtered_selection = None;
         self.menu_target = None;
         self.popover.close();
@@ -1318,6 +1382,30 @@ impl Page for NodePage {
         }
         if self.reading_mode && is_mutating_outline_command(id.as_str()) {
             return Ok(true);
+        }
+        if self.is_composing() {
+            match id.as_str() {
+                "search.escape" | "edit.undo" => {
+                    self.cancel_composition(Some(window), cx);
+                    return Ok(true);
+                }
+                "edit.copy" | "edit.copy_plain" => {}
+                s if s.starts_with("edit.")
+                    || s.starts_with("format.")
+                    || matches!(
+                        s,
+                        "outline.complete"
+                            | "outline.move_up"
+                            | "outline.move_down"
+                            | "outline.delete"
+                            | "outline.duplicate"
+                            | "outline.toggle_template"
+                    ) =>
+                {
+                    return Ok(true);
+                }
+                _ => self.commit_composition(cx),
+            }
         }
         match id.as_str() {
             "edit.newline" => self.newline(window, cx),

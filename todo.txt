@@ -462,3 +462,5 @@ x 允许用户在 Settings → Agent 手写一段「改前须知」prompt，供 
 x 跨工作区使用十核令牌池调度构建并复用热缓存 +build @now @added(2026-12-14) @done(2026-12-14) @id(229)
 x MCP 支持读取大纲中的图片（read_image） +agent @now @added(2026-12-14) @done(2026-12-14) @id(231)
   2026-12-14 Why: Agent 之前只能通过 attach_image 写入外部图片，无法读取大纲里已有的截图和配图。新增只读 read_image 工具返回 MCP image 内容块（自动等比缩放与体积限制，SVG 返回源码文本），不依赖图片文件夹授权。
+x 保证中文输入法组词期间暂停自动转换、单次提交及格式边界不丢字不跳动 +editor #mac @now @added(2026-12-14) @done(2026-12-14) @id(246)
+  2026-12-14 Why: 组词 marked text 期间会触发历史提交、反链同步与格式折叠跳动，且部分快捷键和 unmarkText 路径存在丢字或重复处理风险。

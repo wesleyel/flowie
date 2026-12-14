@@ -723,6 +723,7 @@ impl NodePage {
         if self.model.query.is_empty() {
             self.remember_scroll();
         }
+        self.commit_composition(cx);
         self.set_block_only(None, cx);
         self.model.query = q.clone();
         self.model.search_sticky_nodes.clear();

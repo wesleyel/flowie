@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use flowie_core::{images::ImageDir, BlockKind, Item, Tree, ROOT};
 use flowie_doc::Workspace;
 use gpui::{
-    div, point, prelude::*, px, rgb, size, AnyWindowHandle, App, Context, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseMoveEvent,
-    PlatformInput, PlatformTextSystem, Render, Window,
+    div, point, prelude::*, px, rgb, size, AnyWindowHandle, App, Context, Entity, EntityInputHandler as _, HeadlessAppContext, Keystroke,
+    Modifiers, MouseMoveEvent, PlatformInput, PlatformTextSystem, Render, Window,
 };
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ use flowie_app::command_schema::{BindingTarget, SettingsTabId};
 use flowie_app::commands::{builtin::register_builtins, install_commands, CommandDispatcher, CommandRegistry};
 use flowie_app::config::AppConfig;
 use flowie_app::debug_hooks::HeadlessStart;
-use flowie_app::page::PageRoute;
+use flowie_app::page::{Page as _, PageRoute};
 use flowie_app::services::file_service::FileService;
 use flowie_app::services::updater::{UpdateEvent, UpdateRelease, UpdateState};
 use flowie_app::shell::agent_tools::image_read;
@@ -807,6 +807,65 @@ pub fn run_ui_benchmark(nodes: usize, frames: usize) -> Result<BenchReport, Stri
     Ok(BenchReport { node_count: total_nodes, root_count, seed_ms, scenes })
 }
 
+fn parse_utf16_pair(p: &Value, key: &str) -> Result<Option<std::ops::Range<usize>>, String> {
+    let Some(v) = p.get(key) else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let arr = v.as_array().filter(|a| a.len() == 2).ok_or_else(|| format!("`{key}` must be [start, end]"))?;
+    let s = arr[0].as_u64().ok_or_else(|| format!("`{key}[0]` must be u64"))? as usize;
+    let e = arr[1].as_u64().ok_or_else(|| format!("`{key}[1]` must be u64"))? as usize;
+    Ok(Some(s..e))
+}
+
+fn apply_ime_rpc(shell: &Entity<AppShell>, p: &Value, window: &mut Window, cx: &mut App) -> Result<String, String> {
+    let action = p.get("action").and_then(Value::as_str).ok_or("missing `action`")?;
+    let text = p.get("text").and_then(Value::as_str).unwrap_or("");
+    let range_utf16 = parse_utf16_pair(p, "range_utf16")?;
+    let sel_utf16 = parse_utf16_pair(p, "sel_utf16")?;
+    let np = shell.read(cx).page_host.read(cx).node_page.clone();
+    let res = np.update(cx, |np, cx| -> Result<Value, String> {
+        match action {
+            "mark" => np.replace_and_mark_text_in_range(range_utf16, text, sel_utf16, window, cx),
+            "commit" => np.replace_text_in_range(range_utf16, text, window, cx),
+            "unmark" => np.unmark_text(window, cx),
+            "cancel" => {
+                let cmd = flowie_app::command_schema::CommandId::new("search.escape");
+                let _ = np.handle_command(&cmd, &json!({}), window, cx)?;
+            }
+            _ => return Err(format!("unknown ime action `{action}`")),
+        }
+        let edit_text = np.edit_text(cx);
+        let tree_text = np
+            .editing_node()
+            .map(|id| {
+                let s = np.session.read(cx);
+                let src = s.ws.tree.source(id);
+                if np.is_editing_note() {
+                    s.ws.tree.node(src).note.clone()
+                } else {
+                    s.ws.tree.node(src).text.clone()
+                }
+            })
+            .unwrap_or_default();
+        let marked = np.marked_text_range(window, cx).map(|r| [r.start, r.end]);
+        let sel = np.selected_text_range(false, window, cx).map(|s| [s.range.start, s.range.end]);
+        Ok(json!({
+            "edit_text": edit_text,
+            "tree_text": tree_text,
+            "is_composing": np.is_composing(),
+            "marked_utf16": marked,
+            "sel_utf16": sel,
+            "inline_open": np.inline.is_some(),
+        }))
+    })?;
+    window.refresh();
+    window.draw(cx).clear(cx);
+    serde_json::to_string(&res).map_err(|e| e.to_string())
+}
+
 /// Handles `flowie_debug_shot` / `flowie_debug_perf` / `flowie_debug_edit` / `shot.capture` on a live desktop `AppShell`.
 pub fn handle_live_debug_rpc(shell: &Entity<AppShell>, method: &str, p: &Value, cx: &mut App) -> Option<Result<String, String>> {
     match method {
@@ -990,6 +1049,14 @@ pub fn handle_live_debug_rpc(shell: &Entity<AppShell>, method: &str, p: &Value, 
                 })
                 .map_err(|e| format!("live window update failed: {e}"))
                 .map(|fs| json!({ "is_fullscreen": fs }).to_string());
+            Some(res)
+        }
+        "shot.ime" => {
+            let Some(any_win) = shell.read(cx).window_handle else { return Some(Err("no live window".into())) };
+            let res = cx
+                .update_window(any_win, |_, window, cx| apply_ime_rpc(shell, p, window, cx))
+                .map_err(|e| format!("live window update failed: {e}"))
+                .and_then(|r| r);
             Some(res)
         }
         _ => None,
@@ -1307,6 +1374,16 @@ pub fn run_headless(start: HeadlessStart) {
                 }
                 None => Err("missing `text`".into()),
             };
+            let _ = reply.send(res);
+            continue;
+        }
+        if req.method == "shot.ime" {
+            let res = hcx
+                .update_window(any_win, |_, window, cx| apply_ime_rpc(&shell, &req.params, window, cx))
+                .map_err(|e| format!("headless window update failed: {e}"))
+                .and_then(|r| r)
+                .map(agent::Reply::Plain);
+            let _ = settle_window(&mut hcx, any_win, &shell);
             let _ = reply.send(res);
             continue;
         }

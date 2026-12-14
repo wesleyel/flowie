@@ -52,11 +52,17 @@ impl NodePage {
             let cfg = self.config.read(cx).config();
             (cfg.line_spacing, cfg.math_align)
         };
+        let editing_sel = self.edit.as_ref().filter(|e| e.target == target).map(|e| e.sel.clone());
+        let preedit_text = self.edit.as_ref().filter(|e| e.target == target).and_then(|e| e.preedit.as_ref().map(|p| p.text.clone()));
         let (revision, kind, raw, completed) = {
             let s = self.session.read(cx);
             let node = s.ws.tree.content(id);
             let kind = node.kind;
-            let raw = if note { node.note.clone() } else { node.text.clone() };
+            let raw = match preedit_text {
+                Some(text) => text,
+                None if note => node.note.clone(),
+                None => node.text.clone(),
+            };
             (s.ws.tree.revision(), kind, raw, node.completed)
         };
         let is_title = !note && id == self.model.zoom;
@@ -83,7 +89,6 @@ impl NodePage {
             let (fs, lh, _) = row_metrics_with(kind, spacing, &theme.content);
             (fs, lh)
         };
-        let editing_sel = self.edit.as_ref().filter(|e| e.target == target).map(|e| e.sel.clone());
         let editing_focused_note = note && editing_sel.is_some() && self.focus.is_focused(window);
         let is_secondary = note || ancestor || is_image_caption || (kind == BlockKind::Quote && !completed && !is_journal_date_title);
         let color = outline_row_ink(
@@ -110,19 +115,21 @@ impl NodePage {
         let show_capture_placeholder = self.compact_capture && !note && raw.is_empty() && self.model.rows.len() <= 1;
         let capture_placeholder = || outline_editor_placeholder(&theme, t!("quick_capture.placeholder").into());
 
-        if let Some(sel) = editing_sel {
+        if editing_sel.is_some() {
+            let display_sel = self.edit.as_ref().filter(|e| e.target == target).map(super::Edit::display_sel).unwrap_or_default();
             let panel_open_here = self
                 .capsule_panel
                 .as_ref()
                 .is_some_and(|p| p.capsule.target == target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
             let folded_sel = (raw.len() + 1)..(raw.len() + 1);
-            let build_sel = if panel_open_here { &folded_sel } else { &sel };
+            let build_sel = if panel_open_here { &folded_sel } else { &display_sel };
             let rich::EditView { mut pieces, map, preview } = rich::build_edit(&raw, build_sel, &style);
             if is_journal_date_title {
                 strip_journal_title_date_pill(&mut pieces, color, terms.is_empty(), theme.colors.search_hit);
             }
             if let Some(e) = self.edit.as_mut() {
-                e.cached_map = (!panel_open_here).then(|| (revision, sel, code, map.clone()));
+                let preedit_rev = e.preedit.as_ref().map_or(0, |p| p.rev);
+                e.cached_map = (!panel_open_here).then(|| (revision, preedit_rev, display_sel, code, map.clone()));
             }
             let has_folded_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
             let has_pills = pieces.iter().any(|p| matches!(p, Piece::Text { pills, .. } if !pills.is_empty()));
@@ -492,6 +499,7 @@ impl NodePage {
                     let cap = this.capsule_at_edit_point(ev.position, cx);
                     if let Some(cap) = cap.filter(|_| !ev.modifiers.shift) {
                         if ev.modifiers.alt {
+                            this.commit_composition(cx);
                             this.popover_hover_at(None, ev.position, cx);
                             this.capsule_panel = None;
                             if ev.click_count >= 2 {
@@ -513,13 +521,16 @@ impl NodePage {
                         }
                         // Clicking any rendered capsule while editing opens its inline popover
                         // directly below the capsule without expanding raw syntax.
+                        this.commit_composition(cx);
                         this.popover_hover_at(None, ev.position, cx);
                         this.open_capsule_panel(cap, ev.position, window, cx);
                         cx.stop_propagation();
                         return;
                     }
                     if let Some(ix) = this.index_for_point(ev.position, cx) {
+                        this.commit_composition(cx);
                         let text = this.edit_text(cx);
+                        let ix = text.floor_char_boundary(ix.min(text.len()));
                         let link = this.link_at_point(ev.position, cx);
                         if let Some(e) = this.edit.as_mut() {
                             if ev.click_count >= 2 {
@@ -558,6 +569,7 @@ impl NodePage {
                     if let Some(cap) = this.capsule_at_edit_point(ev.position, cx) {
                         let allow_panel = this.edit.as_ref().is_none_or(|e| e.sel.is_empty() || e.sel == cap.raw_range);
                         if allow_panel {
+                            this.commit_composition(cx);
                             if let Some(e) = this.edit.as_mut() {
                                 e.sel = cap.raw_range.clone();
                                 e.reversed = false;
@@ -659,6 +671,7 @@ impl NodePage {
         let typewriter = self.config.read(cx).config().typewriter_mode;
         let reveal_caret = self.reveal_input_caret && !typewriter;
         let entity = cx.entity();
+        let layout_map = map.clone();
         outline_plain_editor(
             OutlinePlainEditorProps {
                 content: styled.into_any_element(),
@@ -677,6 +690,8 @@ impl NodePage {
                     let reveal = std::mem::take(&mut this.reveal_input_caret);
                     if let Some(e) = this.edit.as_mut() {
                         e.layout = Some(EditLayout::Plain { layout, bounds });
+                        e.layout_map = Some(layout_map);
+                        e.layout_raw_len = text_len;
                         e.bounds = Some(bounds);
                     }
                     reveal
@@ -725,6 +740,7 @@ impl NodePage {
         let radius = cx.theme().radius.sm;
         let show_caret = sel_raw.is_empty() && focused;
         let map_for_paint = map.clone();
+        let layout_map = map.clone();
         SegmentedText::new(
             pieces,
             map,
@@ -748,6 +764,8 @@ impl NodePage {
                     let reveal = std::mem::take(&mut this.reveal_input_caret);
                     if let Some(e) = this.edit.as_mut() {
                         e.layout = Some(EditLayout::Segmented(seg));
+                        e.layout_map = Some(layout_map);
+                        e.layout_raw_len = raw_len;
                         e.bounds = Some(bounds);
                     }
                     reveal
@@ -779,7 +797,11 @@ impl NodePage {
     }
 
     fn char_index_for_point(&self, p: Point<Pixels>, cx: &App) -> Option<usize> {
-        let layout = self.edit.as_ref()?.layout.as_ref()?;
+        let e = self.edit.as_ref()?;
+        let layout = e.layout.as_ref()?;
+        if let Some(map) = e.layout_map.as_ref() {
+            return Some(layout.index_for_point(p, false, map, e.layout_raw_len));
+        }
         let raw_len = self.edit_text(cx).len();
         Some(layout.index_for_point(p, false, &self.edit_map(cx), raw_len))
     }
@@ -805,6 +827,7 @@ impl EntityInputHandler for NodePage {
     ) -> Option<String> {
         self.edit.as_ref()?;
         let range = self.range_from_utf16(&range_utf16, cx);
+        let range = range.start..range.end.max(range.start);
         actual_range.replace(self.range_to_utf16(&range, cx));
         Some(self.edit_text(cx)[range].to_string())
     }
@@ -821,16 +844,19 @@ impl EntityInputHandler for NodePage {
         Some(self.range_to_utf16(&m, cx))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        if let Some(e) = self.edit.as_mut() {
-            e.marked = None;
-        }
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        !self.reading_mode && self.edit.is_some()
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_composition(cx);
     }
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         if self.reading_mode {
             return;
         }
+        self.commit_composition(cx);
         self.paste_clipboard_item(&item, cx);
     }
 
@@ -855,19 +881,31 @@ impl EntityInputHandler for NodePage {
         if self.reading_mode {
             return;
         }
-        let Some(e) = self.edit.as_ref() else { return };
-        let range =
-            range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());
-        self.replace_edit_text(range.clone(), new_text, true, cx);
+        let Some((target, range)) = self.edit.as_ref().map(|e| {
+            let range =
+                range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());
+            (e.target, range)
+        }) else {
+            return;
+        };
+        let old = self.edit_text(cx);
+        let range_start = old.floor_char_boundary(range.start.min(old.len()));
+        let range_end = old.floor_char_boundary(range.end.min(old.len())).max(range_start);
+        let range = range_start..range_end;
+        let clean_new = self.sanitize_edit_input(target, &old, &range, new_text, false, cx);
+        self.replace_edit_text(range, &clean_new, true, cx);
         if let Some(sel) = new_selected_range_utf16 {
-            let base = self.edit.as_ref().and_then(|e| e.marked.as_ref().map(|m| m.start)).unwrap_or(range.start);
-            let start = base + from_utf16(new_text, sel.start);
-            let end = base + from_utf16(new_text, sel.end);
+            let text = self.edit_text(cx);
+            let base = self.edit.as_ref().and_then(|e| e.marked.as_ref().map(|m| m.start)).unwrap_or(range_start);
+            let start = text.floor_char_boundary((base + from_utf16(&clean_new, sel.start)).min(text.len()));
+            let end = text.floor_char_boundary((base + from_utf16(&clean_new, sel.end)).min(text.len())).max(start);
             if let Some(e) = self.edit.as_mut() {
                 e.sel = start..end;
+                e.reversed = false;
+                e.cached_map = None;
             }
         }
-        if new_text.is_empty() {
+        if clean_new.is_empty() {
             if let Some(e) = self.edit.as_mut() {
                 e.marked = None;
             }
@@ -881,20 +919,36 @@ impl EntityInputHandler for NodePage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        self.edit.as_ref()?.layout.as_ref()?;
+        let (layout, layout_map, layout_raw_len) = {
+            let e = self.edit.as_ref()?;
+            (e.layout.clone()?, e.layout_map.clone(), e.layout_raw_len)
+        };
         let range = self.range_from_utf16(&range_utf16, cx);
-        let _ = self.ensure_edit_map(cx);
-        let layout = self.edit.as_ref()?.layout.clone()?;
-        let map = self.edit_map(cx);
-        let (start, lh) = layout.position_for_raw(range.start, &map).unwrap_or((element_bounds.origin, layout.base_line_height()));
-        let end = layout.position_for_raw(range.end, &map).map_or(start, |(p, _)| p);
+        let map = match layout_map {
+            Some(m) => std::borrow::Cow::Owned(m),
+            None => std::borrow::Cow::Borrowed(self.ensure_edit_map(cx)),
+        };
+        let pos_for = |raw_ix: usize| -> Option<(Point<Pixels>, Pixels)> {
+            match &layout {
+                EditLayout::Plain { layout: tl, .. } => {
+                    if layout_raw_len == 0 {
+                        return tl.position_for_index(0).map(|p| (p, tl.line_height()));
+                    }
+                    let disp = map.to_display(raw_ix.min(layout_raw_len)).min(tl.len());
+                    let disp = tl.text().floor_char_boundary(disp);
+                    tl.position_for_index(disp).map(|p| (p, tl.line_height()))
+                }
+                EditLayout::Segmented(seg) => seg.position_for_raw(raw_ix.min(layout_raw_len), &map),
+            }
+        };
+        let (start, lh) = pos_for(range.start).unwrap_or((element_bounds.origin, layout.base_line_height()));
+        let end = pos_for(range.end).map_or(start, |(p, _)| p);
         let right = if (end.y - start.y).abs() < px(1.) { end.x } else { start.x + px(1.) };
         Some(Bounds::from_corners(start, point(right.max(start.x + px(1.)), start.y + lh)))
     }
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         self.edit.as_ref()?.layout.as_ref()?;
-        let _ = self.ensure_edit_map(cx);
         let ix = self.char_index_for_point(p, cx)?;
         Some(to_utf16(&self.edit_text(cx), ix))
     }

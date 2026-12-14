@@ -178,9 +178,12 @@ impl NodePage {
         if !s.ws.tree.contains(i.node) {
             return None;
         }
-        let text = s.ws.tree.content(i.node).text.as_str();
+        let text = match &e.preedit {
+            Some(p) if e.target == Target::Text(i.node) => p.text.as_str(),
+            _ => s.ws.tree.content(i.node).text.as_str(),
+        };
         let from = i.start + trigger_len(i.kind);
-        let caret = e.caret();
+        let caret = e.marked.as_ref().map_or_else(|| e.caret(), |m| m.start.min(e.caret()));
         text.get(from..caret).map(str::to_owned)
     }
 

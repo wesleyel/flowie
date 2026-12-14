@@ -568,6 +568,18 @@ impl flowie_ui::ui::scrollbar::ScrollModel for MappedScroll {
     }
 }
 
+fn row_texts<'a>(edit: Option<&'a super::Edit>, id: NodeId, src: &'a flowie_core::Node) -> (&'a str, &'a str) {
+    match edit {
+        Some(e) if e.target == super::Target::Text(id) => {
+            (e.preedit.as_ref().map_or(src.text.as_str(), |p| p.text.as_str()), src.note.as_str())
+        }
+        Some(e) if e.target == super::Target::Note(id) => {
+            (src.text.as_str(), e.preedit.as_ref().map_or(src.note.as_str(), |p| p.text.as_str()))
+        }
+        _ => (src.text.as_str(), src.note.as_str()),
+    }
+}
+
 impl NodePage {
     pub(super) fn needs_height_refinement(&self, cx: &App) -> bool {
         self.heights.refined_count < self.model.display.len()
@@ -921,24 +933,25 @@ impl NodePage {
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
         let query = tree.is_inline_query(id).then(|| self.inline_query_metrics(id, cx)).flatten();
         let marks = self.row_marks(id, cx).layout(width, theme, line_h, image_box.is_some() || query.is_some());
+        let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
         let body_h = if let Some((_, img_h)) = image_box {
-            let caption_h = if src.text.is_empty() && !editing_text {
+            let caption_h = if row_text.is_empty() && !editing_text {
                 0.
             } else {
-                fast_line_count(&src.text, marks.text_width, theme.content.note.size, false) as f32 * note_line_h
+                fast_line_count(row_text, marks.text_width, theme.content.note.size, false) as f32 * note_line_h
             };
             img_h + 6. + caption_h
         } else if query.is_some() {
             query_chip_height(line_h, note_line_h)
         } else {
-            fast_line_count(&src.text, marks.text_width, font_size, code) as f32 * line_h
+            fast_line_count(row_text, marks.text_width, font_size, code) as f32 * line_h
         };
         let mut h = top_pad + bottom_pad + marks.body_height(body_h, line_h);
         if code {
             h += 8.;
         }
-        if !src.note.is_empty() || editing_note {
-            h += 2. + fast_line_count(&src.note, width, theme.content.note.size, false) as f32 * note_line_h;
+        if !row_note.is_empty() || editing_note {
+            h += 2. + fast_line_count(row_note, width, theme.content.note.size, false) as f32 * note_line_h;
         }
         if let Some(m) = query {
             h += Self::inline_query_extra_height(m, note_line_h);
@@ -1381,11 +1394,12 @@ impl NodePage {
             } else {
                 None
             };
-            let key = RowKey::new(&src.text, &src.note, &src.image, image_box, kind, depth, self.heights.column);
+            let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
+            let key = RowKey::new(row_text, row_note, &src.image, image_box, kind, depth, self.heights.column);
             let empty_img_editing =
-                image_box.is_some() && src.text.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
-            let empty_note_editing = src.note.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
-            let maybe_query = kind != BlockKind::Code && tree.has_inline_queries() && src.text.contains("{{");
+                image_box.is_some() && row_text.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
+            let empty_note_editing = row_note.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
+            let maybe_query = kind != BlockKind::Code && tree.has_inline_queries() && row_text.contains("{{");
             (key, image_box, empty_img_editing, empty_note_editing, maybe_query)
         };
         let inline_q = maybe_query.then(|| self.inline_query_metrics(id, cx)).flatten();
@@ -1439,12 +1453,13 @@ impl NodePage {
             let width = row_text_width(self.heights.column, depth, kind, &theme.content);
             let query = tree.is_inline_query(id).then(|| self.inline_query_metrics(id, cx)).flatten();
             let marks = self.row_marks(id, cx).layout(width, &theme, line_h, image_box.is_some() || query.is_some());
+            let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
             let body_h = if let Some((_, img_h)) = image_box {
-                let caption_h = if src.text.is_empty() && !editing_text {
+                let caption_h = if row_text.is_empty() && !editing_text {
                     0.
                 } else {
                     self.heights.predict_content_height(
-                        &src.text,
+                        row_text,
                         false,
                         marks.text_width,
                         theme.content.note.size,
@@ -1460,16 +1475,16 @@ impl NodePage {
                 query_chip_height(line_h, note_line_h)
             } else {
                 let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
-                self.heights.predict_content_height(&src.text, code, marks.text_width, font_size, line_h, heading, heading, &theme, window)
+                self.heights.predict_content_height(row_text, code, marks.text_width, font_size, line_h, heading, heading, &theme, window)
             };
             let mut h = top_pad + bottom_pad + marks.body_height(body_h, line_h);
             if code {
                 h += 8.;
             }
-            if !src.note.is_empty() || editing_note {
+            if !row_note.is_empty() || editing_note {
                 h += 2.
                     + self.heights.predict_content_height(
-                        &src.note,
+                        row_note,
                         false,
                         width,
                         theme.content.note.size,

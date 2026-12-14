@@ -6303,3 +6303,249 @@ fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyp
     assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加中体".len());
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(cross_row).text.clone()), "**加**中*体*");
 }
+
+#[gpui::test]
+fn ime_marked_text_pauses_auto_conversions_commits_once_and_preserves_undo_redo_on_cancel(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let (target, ref_row, empty_row) = h.session.update(cx, |s, cx| {
+        let target = s.ws.tree.create_at(ROOT, 2, "旧标题");
+        let ref_row = s.ws.tree.create_at(ROOT, 3, &format!("[旧标题](flowie:{target})"));
+        let empty_row = s.ws.tree.create_at(ROOT, 4, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        // Create an undo + redo branch before IME starts so cancel proves redo stays intact.
+        s.ws.tree.set_text(target, "旧标题!");
+        s.ws.commit_typing(target, Some(flowie_core::Caret::text(target, 9)), Some(flowie_core::Caret::text(target, 10)));
+        s.ws.history.seal();
+        s.undo(cx);
+        (target, ref_row, empty_row)
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    cx.run_until_parked();
+
+    let page = h.page.clone();
+
+    // 1. Marked text pauses backlink label sync, Tree/History mutation, and inline trigger conversion,
+    //    and canceling via setMarkedText("") / Escape / Cmd+Z restores state without touching undo/redo.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                let rev_before = h.session.read(cx).ws.tree.revision();
+                let target_len = "旧标题".len();
+                p.start_edit(Target::Text(target), target_len, window, cx);
+                p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                assert!(p.is_composing());
+                assert_eq!(p.edit_text(cx), "旧标题xin");
+                assert_eq!(h.session.read(cx).ws.tree.node(target).text, "旧标题");
+                assert_eq!(h.session.read(cx).ws.tree.node(ref_row).text, format!("[旧标题](flowie:{target})"));
+                assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                assert!(h.session.read(cx).ws.history.can_redo(), "marked text must not clear redo stack");
+
+                // Commands during marked text must not mutate text or drop marked range.
+                p.handle_command(&CommandId::new("edit.backspace"), &json!({}), window, cx).unwrap();
+                p.handle_command(&CommandId::new("edit.newline"), &json!({}), window, cx).unwrap();
+                p.handle_command(&CommandId::new("format.wrap"), &json!({"open":"**","close":"**"}), window, cx).unwrap();
+                assert_eq!(p.edit_text(cx), "旧标题xin");
+                assert!(p.is_composing());
+
+                // Cancel via Escape keeps edit mode, restores caret, preserves tree & redo.
+                p.handle_command(&CommandId::new("search.escape"), &json!({}), window, cx).unwrap();
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "旧标题");
+                assert_eq!(p.edit.as_ref().unwrap().sel, target_len..target_len);
+                assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                assert!(h.session.read(cx).ws.history.can_redo());
+
+                // Cancel via Cmd+Z (edit.undo) while composing drops only composition, not prior history.
+                p.replace_and_mark_text_in_range(None, "ceshi", None, window, cx);
+                p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap();
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "旧标题");
+                assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                assert!(h.session.read(cx).ws.history.can_redo());
+
+                // Cancel via setMarkedText("") also leaves tree & redo untouched.
+                p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "旧标题");
+                assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                assert!(h.session.read(cx).ws.history.can_redo());
+
+                // Commit updates Tree & backlink ONCE, and one Undo reverts the whole phrase.
+                p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                p.replace_text_in_range(None, "新", window, cx);
+                // Trailing unmark_text after replace_text_in_range must be a no-op.
+                p.unmark_text(window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(target).text, "旧标题新");
+                assert_eq!(h.session.read(cx).ws.tree.node(ref_row).text, format!("[旧标题新](flowie:{target})"));
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    h.command(cx, "edit.undo");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(target).text.clone()), "旧标题");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(ref_row).text.clone()), format!("[旧标题](flowie:{target})"));
+    h.command(cx, "edit.redo");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(target).text.clone()), "旧标题新");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(ref_row).text.clone()), format!("[旧标题新](flowie:{target})"));
+
+    // 2. Bracket/slash triggers pause while marked, then normalize & open ONCE on commit
+    //    (both via replace_text_in_range + trailing unmark_text, and via set_marked_text + unmark_text).
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(empty_row), 0, window, cx);
+                p.replace_and_mark_text_in_range(None, "【【】】", None, window, cx);
+                assert!(p.inline.is_none(), "pair trigger must stay paused during marked text");
+                assert_eq!(p.edit_text(cx), "【【】】");
+
+                p.replace_text_in_range(None, "【【】】", window, cx);
+                p.unmark_text(window, cx);
+                assert_eq!(p.edit_text(cx), "[[]]");
+                assert_eq!(p.edit.as_ref().unwrap().caret(), 2);
+                assert!(matches!(p.inline.as_ref().map(|i| i.kind), Some(super::inline::InlineKind::Link)));
+
+                // Composing inside open `[[` pauses inline query filtering until commit.
+                let computes_before = p.inline_cache.borrow().computes;
+                p.replace_and_mark_text_in_range(None, "ziben", None, window, cx);
+                let _ = p.inline_entries(cx);
+                assert_eq!(p.inline_cache.borrow().computes, computes_before, "inline query must pause while marked");
+                // Canceling composition keeps `[[` link popup open.
+                p.handle_command(&CommandId::new("search.escape"), &json!({}), window, cx).unwrap();
+                assert!(matches!(p.inline.as_ref().map(|i| i.kind), Some(super::inline::InlineKind::Link)));
+                assert_eq!(p.edit_text(cx), "[[]]");
+
+                // Commit via unmark_text alone processes commit once (here `、` at empty line).
+                p.close_inline();
+                p.replace_edit_text(0..4, "", false, cx);
+                p.replace_and_mark_text_in_range(None, "、", None, window, cx);
+                assert!(p.inline.is_none(), "slash trigger must pause while marked");
+                p.unmark_text(window, cx);
+                p.unmark_text(window, cx);
+                assert_eq!(p.edit_text(cx), "、");
+                assert!(matches!(p.inline.as_ref().map(|i| i.kind), Some(super::inline::InlineKind::Slash('、'))));
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_chars_and_layout_steady(cx: &mut TestAppContext) {
+    use flowie_ui::text::editor::EditLayout;
+    use gpui::{px, size, Bounds, EntityInputHandler as _};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, row_a, row_math, row_b, empty_id, concept) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
+        let concept = s.ws.tree.create_at(ROOT, 1, "概念");
+        let row_a = s.ws.tree.create_at(zoomed, 0, "**加粗**");
+        let row_math = s.ws.tree.create_at(zoomed, 1, "$x^2$");
+        let row_b = s.ws.tree.create_at(zoomed, 2, &format!("[概念](flowie:{concept})"));
+        let empty_id = s.ws.tree.create_at(zoomed, 3, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, row_a, row_math, row_b, empty_id, concept)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // 1. At `**加粗**|`: markers stay folded throughout marked text (no fold jump),
+    //    and Chinese punctuation `，测试` commits cleanly without exposing asterisks.
+    let bold_end = "**加粗**".len();
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_a), bold_end, window, cx));
+    cx.run_until_parked();
+
+    let x_before_ime = page.read_with(cx, |p, cx| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        let map = p.edit_map(cx);
+        assert_eq!(map.to_display(bold_end), "加粗".len(), "** markers stay hidden before IME");
+        layout.position_for_raw(bold_end, &map).unwrap().0.x
+    });
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "nihao", Some(2..2), window, cx);
+        assert_eq!(p.edit.as_ref().unwrap().sel, (bold_end + 2)..(bold_end + 2));
+        assert_eq!(p.edit.as_ref().unwrap().marked, Some(bold_end..(bold_end + 5)));
+    });
+    cx.run_until_parked();
+
+    let x_during_ime = page.read_with(cx, |p, cx| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        let map = p.edit_map(cx);
+        assert_eq!(map.to_display(bold_end), "加粗".len(), "** markers stay hidden while composing");
+        layout.position_for_raw(bold_end, &map).unwrap().0.x
+    });
+    assert_eq!(x_before_ime, x_during_ime, "bold boundary must not jump horizontally during composition");
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_text_in_range(None, "，测试", window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "**加粗**，测试");
+        assert!(p.edit.as_ref().unwrap().marked.is_none());
+        let map = p.edit_map(cx);
+        assert_eq!(map.to_display(bold_end), "加粗".len(), "markers stay folded after commit");
+    });
+
+    // 2. At `$x^2$|`: stays Plain during marked composition (no Plain -> Segmented flip),
+    //    and folds cleanly once after commit; at `[概念](flowie:<id>)|`: Chinese punctuation & IME commit
+    //    plus reconversion keep link intact and bounds valid.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_math), "$x^2$".len(), window, cx));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. })));
+    });
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "zhongwen", None, window, cx);
+        let b = p.bounds_for_range(5..13, Bounds::default(), window, cx);
+        assert!(b.is_some());
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. })));
+    });
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_text_in_range(None, "、", window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "$x^2$、");
+        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_))), "math folds cleanly after commit");
+        assert!(p.inline.is_none(), "ideographic comma after math must not falsely open slash menu");
+    });
+
+    // Append Chinese IME text after internal link `[概念](flowie:<id>)|`, plus reconversion.
+    let link_end = format!("[概念](flowie:{concept})").len();
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_b), link_end, window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "jieshu", None, window, cx);
+        assert!(p.bounds_for_range(link_end..(link_end + 6), Bounds::default(), window, cx).is_some());
+        p.replace_text_in_range(None, "结束。", window, cx);
+        assert_eq!(p.edit_text(cx), format!("[概念](flowie:{concept})结束。"));
+        // Reconvert "结束" via explicit UTF-16 range and commit "结尾".
+        let full_u16 = flowie_doc::utf16::to_utf16(&p.edit_text(cx), p.edit_text(cx).len());
+        p.replace_and_mark_text_in_range(Some((full_u16 - 3)..(full_u16 - 1)), "jiewei", None, window, cx);
+        p.replace_text_in_range(None, "结尾", window, cx);
+        assert_eq!(p.edit_text(cx), format!("[概念](flowie:{concept})结尾。"));
+    });
+    cx.run_until_parked();
+
+    // 3. Empty bullet `bounds_for_range` stays at left edge before re-render (no jump past placeholder space).
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(empty_id), 0, window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let origin_b = p.bounds_for_range(0..0, Bounds::default(), window, cx).unwrap();
+        p.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        let during_b = p.bounds_for_range(0..2, Bounds::default(), window, cx).unwrap();
+        assert_eq!(during_b.origin.x, origin_b.origin.x, "empty row bounds_for_range must not jump past placeholder space");
+    });
+}

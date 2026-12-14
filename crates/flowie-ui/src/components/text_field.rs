@@ -920,6 +920,19 @@ impl EntityInputHandler for TextField {
         Some(UTF16Selection { range: self.range_to_utf16(&self.sel), reversed: self.reversed })
     }
 
+    fn set_selected_text_range(&mut self, range_utf16: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
+        // Moving a system selection is not an edit or an IME commit.
+        if self.is_composing() {
+            return;
+        }
+        let selection = self.range_from_utf16(&range_utf16);
+        if self.sel != selection {
+            self.sel = selection;
+            self.reversed = false;
+            cx.notify();
+        }
+    }
+
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         self.marked.as_ref().map(|m| self.range_to_utf16(m))
     }

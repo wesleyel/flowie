@@ -902,6 +902,31 @@ impl EntityInputHandler for NodePage {
         Some(UTF16Selection { range: self.range_to_utf16(&sel, cx), reversed })
     }
 
+    fn set_selected_text_range(&mut self, range_utf16: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
+        // System selection gestures move the browser's input mirror without a
+        // key or mouse event. GPUI has already mapped this range to the document.
+        if self.reading_mode || self.edit.is_none() || self.math_bar.is_some() || self.is_composing() {
+            return;
+        }
+        let range = self.range_from_utf16(&range_utf16, cx);
+        let map = self.ensure_edit_map(cx);
+        let selection = if range.is_empty() {
+            let caret = map.snap_nearest(range.start);
+            caret..caret
+        } else {
+            // A text-system selection must not split a link, formula or hidden syntax.
+            map.snap(range.start, false)..map.snap(range.end, true)
+        };
+        let Some(edit) = self.edit.as_mut() else { return };
+        if edit.sel != selection {
+            edit.sel = selection;
+            edit.reversed = false;
+            self.close_inline();
+            self.reveal_input_caret = true;
+            cx.notify();
+        }
+    }
+
     fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
         let m = self.edit.as_ref()?.marked.clone()?;
         Some(self.range_to_utf16(&m, cx))

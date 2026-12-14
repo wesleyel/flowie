@@ -236,6 +236,48 @@ test("a single browser insertion replaces the whole selection, including shared 
   await check("Field🦀");
 });
 
+// The platform moves the selection independently of GPUI for system selection
+// handles and keyboard gestures. The hidden textarea alone is not evidence:
+// exercise the next edit and check the model or the actual filtered rows.
+async function systemSelection(page: Page, start: number, end: number) {
+  await page.evaluate(async ([start, end]) => {
+    const el = document.activeElement;
+    if (!(el instanceof HTMLTextAreaElement)) throw new Error("Expected the active input mirror");
+    await new Promise<void>((resolve) => {
+      document.addEventListener("selectionchange", () => resolve(), { once: true });
+      el.setSelectionRange(start, end);
+    });
+  }, [start, end]);
+}
+
+test("system selection in a bullet replaces the selected UTF-16 range, not the old caret", async ({ page }) => {
+  await openFreshPage(page);
+  await page.keyboard.insertText("前🦀旧后");
+  await expect.poll(async () => (await inspect(page)).editText).toBe("前🦀旧后");
+  await systemSelection(page, 1, 4);
+  await page.keyboard.insertText("新");
+  await expect.poll(async () => (await inspect(page)).editText).toBe("前新后");
+
+  await systemSelection(page, 1, 1);
+  await page.keyboard.press("x");
+  await expect.poll(async () => (await inspect(page)).editText).toBe("前x新后");
+});
+
+test("system selection in Find deletes only the chosen text and refreshes matches", async ({ page }) => {
+  await page.goto("/");
+  await waitForCanvasReady(page);
+  const before = await inspect(page);
+  await page.keyboard.press(before.macLike ? "Meta+f" : "Control+f");
+  await page.keyboard.insertText("Qu🦀旧ick");
+  await expect.poll(async () => (await inspect(page)).rows).toEqual([]);
+  await systemSelection(page, 2, 5);
+  await page.keyboard.press("Backspace");
+  await expect.poll(async () => (await inspect(page)).rows.some((r) => r.text === "Quick start")).toBe(true);
+  await expect.poll(() => page.locator("textarea").inputValue()).toBe("Quick");
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await inspect(page)).rows).toEqual(before.rows);
+});
+
 test("an input method's composition lands whole", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "composition is driven through Chromium's DevTools protocol");
   await openFreshPage(page);

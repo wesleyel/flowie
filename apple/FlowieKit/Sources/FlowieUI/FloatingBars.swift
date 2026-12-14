@@ -677,7 +677,7 @@ struct BottomNavigationPill: View {
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Color(uiColor: FlowieTheme.onAccent))
                 .frame(width: Self.height, height: Self.height)
                 .background(Circle().fill(Color(uiColor: FlowieTheme.accent)))
                 .overlay {
@@ -1163,7 +1163,7 @@ struct CaptureSheet: View {
                     Button(action: save) {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(Color(uiColor: canSave ? FlowieTheme.onAccent : FlowieTheme.bg))
                             .frame(width: 48, height: 48)
                             .background(
                                 Circle().fill(canSave ? Color(uiColor: FlowieTheme.accent) : Color(uiColor: FlowieTheme.faint))

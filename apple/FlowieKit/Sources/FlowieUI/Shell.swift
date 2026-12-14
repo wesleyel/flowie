@@ -2274,7 +2274,7 @@ private struct ThemeSwatchCard: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 15, weight: .semibold))
                                 .symbolRenderingMode(.palette)
-                                .foregroundStyle(Color.white, theme.accentColor)
+                                .foregroundStyle(theme.onAccentColor, theme.accentColor)
                         }
                     }
                     .padding(6)

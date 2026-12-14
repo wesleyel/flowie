@@ -122,7 +122,7 @@ pub fn render_menu_bar(
                         danger: act == ActionId::DeleteBullet,
                         checked: cmd.checked,
                         disabled: !cmd.enabled,
-                        shortcut: keymap::primary_key_for_action_on(plat.capabilities().shortcut_os, act, config),
+                        shortcut: keymap::primary_key_for_action_on(os, act, config),
                     }
                 });
                 rows

@@ -84,6 +84,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Updates**
   - **macOS auto-update**: In-app updates on Mac now pick the package matching your chip architecture and install directly from the `.dmg` disk image.
 - **Browser**
+  - **Browser navigation**: The web app leaves `⌘⌥←/→` on Mac and `Alt+←/→` on Windows and Linux to the browser. Use the page arrows or command palette to go back and forward in Flowie, or set your own shortcuts in Settings.
   - **Follow the system selection**: Type, paste or start composing immediately after selecting text in the outline or Find. The edit now replaces the selected text, even next to emoji, instead of landing at the previous caret.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**

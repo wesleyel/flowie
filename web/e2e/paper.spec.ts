@@ -321,7 +321,7 @@ test.describe("Paper inline query", () => {
       zoomId: parent.id, editTarget: "text:" + task.id, editText: task.text, nodeCount: home.nodeCount,
     });
 
-    await page.keyboard.press(home.macLike ? "Meta+Alt+ArrowLeft" : "Alt+ArrowLeft");
+    await choose(page, home.macLike ? "Meta" : "Control", "Shift+k", false, "Page back", home.zoomId);
     const unchanged = { zoomId: home.zoomId, nodeCount: home.nodeCount, rows: home.rows };
     await expect.poll(() => inspect(page)).toMatchObject(unchanged);
     await expect.poll(async () => (await sample())?.box).toEqual(hit.box);

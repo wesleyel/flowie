@@ -984,13 +984,18 @@ impl NodePage {
             return;
         }
         let Some(e) = self.edit.as_ref() else { return };
+        let prev_sel = e.sel.clone();
         let text = self.edit_text(cx);
-        let edit = flowie_editor::rich_edit::rich_toggle_wrap(&text, e.sel.clone(), open, close);
+        let edit = flowie_editor::rich_edit::rich_toggle_wrap(&text, prev_sel.clone(), open, close);
         if edit.range.is_empty() && edit.insert.is_empty() {
-            let to = edit.sel.start;
+            if edit.sel == prev_sel {
+                return;
+            }
             if let Some(e) = self.edit.as_mut() {
-                e.sel = to..to;
-                e.reversed = false;
+                if edit.sel.is_empty() {
+                    e.reversed = false;
+                }
+                e.sel = edit.sel;
                 e.marked = None;
             }
             self.close_inline();
@@ -998,7 +1003,8 @@ impl NodePage {
             cx.notify();
             return;
         }
-        self.replace_edit_text_sealed(edit.range.clone(), &edit.insert, Some(edit.sel), false, cx);
+        let next = edit.apply(&text);
+        self.replace_edit_text_sealed(0..text.len(), &next, Some(edit.sel), false, cx);
         cx.notify();
     }
 
@@ -1009,7 +1015,11 @@ impl NodePage {
         let Some(e) = self.edit.as_ref() else { return };
         let text = self.edit_text(cx);
         let edit = flowie_editor::rich_edit::rich_insert_link(&text, e.sel.clone());
-        self.replace_edit_text_sealed(edit.range.clone(), &edit.insert, Some(edit.sel), false, cx);
+        if edit.range.is_empty() && edit.insert.is_empty() {
+            return;
+        }
+        let next = edit.apply(&text);
+        self.replace_edit_text_sealed(0..text.len(), &next, Some(edit.sel), false, cx);
         cx.notify();
     }
 
@@ -1020,7 +1030,11 @@ impl NodePage {
             self.open_capsule_panel(cap, fallback, window, cx);
             return;
         }
+        let prev_rev = self.session.read(cx).ws.tree.revision();
         self.insert_markdown_link(cx);
+        if self.session.read(cx).ws.tree.revision() == prev_rev {
+            return;
+        }
         let inserted = self.edit.as_ref().and_then(|e| self.capsule_for_raw(e.target, e.sel.start.saturating_sub(1), cx));
         if let Some(cap) = inserted {
             let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();

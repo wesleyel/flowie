@@ -75,6 +75,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
   - **Steadier Chinese IME input**: While composing with an input method, Flowie pauses automatic formatting, inline link popups, and fullwidth bracket conversions until you commit your text, aligns the candidate window beside bold markers, links, and formulas, and drops unfinished composition without committing stray pinyin or overwriting newer edits when you press Esc, switch windows or pages, or open a menu or palette.
+  - **Nested formatting and link creation while editing**: Toggling bold, italic, or other inline styles inside colored or styled text no longer duplicates outer markers or produces malformed asterisks, creating a link from styled text keeps its label clean without leaking formatting symbols, and formatting or link actions over unsupported partial ranges inside inline code, formulas, or existing links are safely ignored without breaking text, original URLs, or selection.
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
   - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
 - **UI**

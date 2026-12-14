@@ -237,6 +237,90 @@ pub fn normalize_color_range(raw: &str, sel: Range<usize>) -> Range<usize> {
     s..e.max(s)
 }
 
+fn normalize_sel(raw: &str, sel: Range<usize>) -> Range<usize> {
+    let (a, b) = if sel.start <= sel.end { (sel.start, sel.end) } else { (sel.end, sel.start) };
+    let s = raw.floor_char_boundary(a.min(raw.len()));
+    let e = raw.floor_char_boundary(b.min(raw.len())).max(s);
+    s..e
+}
+
+fn is_atomic_non_nesting_span(span: &Span) -> bool {
+    matches!(span.kind, SpanKind::Code | SpanKind::Math { .. } | SpanKind::Link { .. })
+}
+
+fn is_style_wrapper(open: &str, close: &str) -> bool {
+    matches!((open, close), ("**", "**") | ("*", "*") | ("~~", "~~") | ("==", "=="))
+}
+
+fn all_hidden_in(spans: &[&Span], from: usize, to: usize) -> bool {
+    if from >= to {
+        return true;
+    }
+    let mut hidden: Vec<Range<usize>> = spans.iter().flat_map(|sp| sp.markers()).collect();
+    hidden.sort_unstable_by_key(|r| r.start);
+    let mut cur = from;
+    for m in hidden {
+        if m.end <= cur {
+            continue;
+        }
+        if m.start > cur {
+            return false;
+        }
+        cur = cur.max(m.end);
+        if cur >= to {
+            return true;
+        }
+    }
+    cur >= to
+}
+
+/// Whether `s..e` lies strictly outside every folded marker (either disjoint from a span or
+/// completely inside the inner content of `SpanKind::Style` spans).
+fn selection_avoids_markers(spans: &[&Span], s: usize, e: usize) -> bool {
+    spans.iter().all(|sp| {
+        if e <= sp.range.start || sp.range.end <= s {
+            return true;
+        }
+        sp.kind == SpanKind::Style && {
+            let inner = inner_range(sp);
+            inner.start <= s && e <= inner.end
+        }
+    })
+}
+
+fn strip_matching_spans(s: &str, open: &str, close: &str) -> String {
+    if !has_potential_markup(s) {
+        return s.to_string();
+    }
+    let parsed = markup::parse_markup(s);
+    let mut drop_ranges: Vec<Range<usize>> = Vec::new();
+    for sp in parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)) {
+        if span_matches_delims(s, sp, open, close) {
+            drop_ranges.push(sp.open.clone());
+            if let Some(c) = &sp.close {
+                drop_ranges.push(c.clone());
+            }
+        }
+    }
+    if drop_ranges.is_empty() {
+        return s.to_string();
+    }
+    drop_ranges.sort_unstable_by_key(|r| r.start);
+    drop_ranges.dedup();
+    let mut out = String::with_capacity(s.len());
+    let mut pos = 0;
+    for r in drop_ranges {
+        if r.start > pos {
+            out.push_str(&s[pos..r.start]);
+        }
+        pos = pos.max(r.end);
+    }
+    if pos < s.len() {
+        out.push_str(&s[pos..]);
+    }
+    out
+}
+
 fn span_matches_delims(raw: &str, sp: &Span, open: &str, close: &str) -> bool {
     let open_matches = if open == "*" && close == "*" { matches!(&raw[sp.open.clone()], "*" | "_") } else { &raw[sp.open.clone()] == open };
     let close_matches = match &sp.close {
@@ -247,22 +331,101 @@ fn span_matches_delims(raw: &str, sp: &Span, open: &str, close: &str) -> bool {
     open_matches && close_matches
 }
 
+fn noop_edit(sel: Range<usize>) -> TextEdit {
+    TextEdit { range: sel.start..sel.start, insert: String::new(), sel }
+}
+
+fn unwrap_style_span(raw: &str, sp: &Span, sel: Range<usize>) -> TextEdit {
+    let inner = inner_range(sp);
+    let close = sp.close.as_ref().expect("unwrap_style_span requires closing marker");
+    let mut out = String::with_capacity(raw.len() - sp.open.len() - close.len());
+    out.push_str(&raw[..sp.open.start]);
+    out.push_str(&raw[inner.start..inner.end]);
+    out.push_str(&raw[close.end..]);
+    let shift = sp.open.len();
+    TextEdit { range: 0..raw.len(), insert: out, sel: (sel.start - shift)..(sel.end - shift) }
+}
+
+fn toggle_inside_matching_style(raw: &str, sp: &Span, s: usize, e: usize) -> TextEdit {
+    let inner = inner_range(sp);
+    let close = sp.close.as_ref().expect("matching style span must be closed");
+    let open_m = &raw[sp.open.clone()];
+    let close_m = &raw[close.clone()];
+    let mid_left = s > inner.start && raw[..s].chars().next_back().is_some_and(char::is_alphanumeric);
+    let mid_right = e < inner.end && raw[e..].chars().next().is_some_and(char::is_alphanumeric);
+    // Underscore italics fail to re-open/close mid-word in outlinemd; switch split halves to `*`.
+    let need_star = open_m == "_" && (mid_left || mid_right);
+    let left_open = if need_star { "*" } else { open_m };
+    let left_close = if need_star { "*" } else { close_m };
+    let right_open = if need_star { "*" } else { open_m };
+    let right_close = if need_star { "*" } else { close_m };
+
+    let mut out = String::with_capacity(raw.len() + left_close.len() + right_open.len());
+    let (sel_start, sel_end) = if s == inner.start {
+        out.push_str(&raw[..sp.open.start]);
+        let start = out.len();
+        out.push_str(&raw[s..e]);
+        let end = out.len();
+        out.push_str(right_open);
+        out.push_str(&raw[e..close.start]);
+        out.push_str(right_close);
+        out.push_str(&raw[close.end..]);
+        (start, end)
+    } else if e == inner.end {
+        out.push_str(&raw[..sp.open.start]);
+        out.push_str(left_open);
+        out.push_str(&raw[sp.open.end..s]);
+        out.push_str(left_close);
+        let start = out.len();
+        out.push_str(&raw[s..e]);
+        let end = out.len();
+        out.push_str(&raw[close.end..]);
+        (start, end)
+    } else {
+        out.push_str(&raw[..sp.open.start]);
+        out.push_str(left_open);
+        out.push_str(&raw[sp.open.end..s]);
+        out.push_str(left_close);
+        let start = out.len();
+        out.push_str(&raw[s..e]);
+        let end = out.len();
+        out.push_str(right_open);
+        out.push_str(&raw[e..close.start]);
+        out.push_str(right_close);
+        out.push_str(&raw[close.end..]);
+        (start, end)
+    };
+    TextEdit { range: 0..raw.len(), insert: out, sel: sel_start..sel_end }
+}
+
 /// Toggle `open`/`close` inline formatting over `sel` when markers are hidden:
 /// - Shrinks `sel` inwards past outer hidden markers matching `(open, close)` and expands across
 ///   fully covered inner spans so drag-selections (`**bold`, `**bold**`, `bold**`) unwrap cleanly.
 /// - With an empty selection right against an active `open`/`close` marker boundary, steps the
 ///   caret across that hidden delimiter (or removes an empty `open+close` pair) so the user can
 ///   exit inline formatting from the keyboard.
+/// - Safely refuses unsupported nesting (inside or partially overlapping code, math, or links)
+///   and avoids duplicating outer style markers when toggling inside another style span.
 pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -> TextEdit {
-    let mut s = raw.floor_char_boundary(sel.start.min(raw.len()));
-    let mut e = raw.floor_char_boundary(sel.end.min(raw.len())).max(s);
+    let norm = normalize_sel(raw, sel);
+    let (mut s, mut e) = (norm.start, norm.end);
     let is_math = matches!((open, close), ("$", "$") | ("$$", "$$"));
-    if is_math || !has_potential_markup(raw) {
+    let is_code = open == "`" && close == "`";
+    let is_style = is_style_wrapper(open, close);
+    if !has_potential_markup(raw) {
         return markup::toggle_wrap(raw, s..e, open, close);
     }
 
     let parsed = markup::parse_markup(raw);
+    let folded_spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)).collect();
+
     if s == e {
+        if parsed.spans.iter().any(|sp| is_atomic_non_nesting_span(sp) && sp.range.start < s && s < sp.range.end) {
+            return noop_edit(norm);
+        }
+        if is_math {
+            return markup::toggle_wrap(raw, s..e, open, close);
+        }
         // Cancel an empty `****` / `====` pair when toggled again from inside its midpoint.
         if !open.is_empty() && s >= open.len() && raw[..s].ends_with(open) && raw[s..].starts_with(close) {
             for sp in &parsed.spans {
@@ -275,7 +438,7 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
         // Step out of an active folded span matching `(open, close)` when at its inner boundary,
         // or step back into an adjacent matching span when at its outer boundary (instead of
         // inserting a redundant empty `****` right beside `**bold**`).
-        for sp in parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)) {
+        for sp in &folded_spans {
             if !span_matches_delims(raw, sp, open, close) {
                 continue;
             }
@@ -288,7 +451,7 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
                 return TextEdit { range: sp.open.start..sp.open.start, insert: String::new(), sel: sp.open.start..sp.open.start };
             }
         }
-        for sp in parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)) {
+        for sp in &folded_spans {
             if !span_matches_delims(raw, sp, open, close) {
                 continue;
             }
@@ -301,13 +464,14 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
                 return TextEdit { range: sp.open.end..sp.open.end, insert: String::new(), sel: sp.open.end..sp.open.end };
             }
         }
-        return markup::toggle_wrap(raw, s..e, open, close);
+        let pos = snap_point_out_of_hidden(s, &folded_spans);
+        return markup::toggle_wrap(raw, pos..pos, open, close);
     }
 
     // Non-empty selection: normalize boundary markers so drag selections unwrap/wrap cleanly.
     loop {
         let prev = (s, e);
-        for sp in parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)) {
+        for sp in &folded_spans {
             if sp.kind == SpanKind::Escape {
                 let esc = sp.open.end..sp.range.end;
                 if s <= esc.start && esc.end <= e {
@@ -326,7 +490,7 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
                         e = c.start;
                     }
                 }
-            } else if s <= inner.start && inner.end <= e {
+            } else if !is_math && s <= inner.start && inner.end <= e {
                 s = s.min(sp.range.start);
                 e = e.max(sp.range.end);
             } else {
@@ -346,41 +510,233 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
         }
     }
 
-    // If `s..e` now exactly matches the inner range of a `(open, close)` span (including `_…_` for `*`),
-    // unwrap that span directly.
-    for sp in parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)) {
-        if span_matches_delims(raw, sp, open, close) && inner_range(sp) == (s..e) {
-            let inner = &raw[s..e];
-            let start = sp.range.start;
-            return TextEdit { range: sp.range.clone(), insert: inner.to_string(), sel: start..start + inner.len() };
+    // Reject unsupported atomic nesting or partial overlaps with code, math, or links.
+    for sp in &parsed.spans {
+        if !(s < sp.range.end && sp.range.start < e) {
+            continue;
+        }
+        if is_atomic_non_nesting_span(sp) {
+            let exact_unwrap =
+                !matches!(sp.kind, SpanKind::Link { .. }) && span_matches_delims(raw, sp, open, close) && inner_range(sp) == (s..e);
+            let full_wrap = is_style && s <= sp.range.start && sp.range.end <= e;
+            if !exact_unwrap && !full_wrap {
+                return noop_edit(norm);
+            }
         }
     }
 
-    // If `s..e` crosses one side of an unrelated span, produce balanced markup via `copy_rich_range`.
-    let balanced_label = copy_rich_range(raw, s..e, false);
-    if balanced_label != raw[s..e] {
-        let wrapped = format!("{open}{balanced_label}{close}");
+    // Exact unwrap of a matching outer span (including when adjacent markers sit inside its delimiters).
+    for sp in &parsed.spans {
+        if !(is_folded_rich_span(sp) || (is_math && matches!(sp.kind, SpanKind::Math { .. }))) {
+            continue;
+        }
+        if span_matches_delims(raw, sp, open, close) {
+            let inner = inner_range(sp);
+            if inner == (s..e) {
+                let inner_str = &raw[s..e];
+                let start = sp.range.start;
+                return TextEdit { range: sp.range.clone(), insert: inner_str.to_string(), sel: start..start + inner_str.len() };
+            }
+            if sp.kind == SpanKind::Style
+                && sp.close.is_some()
+                && inner.start <= s
+                && e <= inner.end
+                && all_hidden_in(&folded_spans, inner.start, s)
+                && all_hidden_in(&folded_spans, e, inner.end)
+            {
+                return unwrap_style_span(raw, sp, s..e);
+            }
+        }
+    }
+
+    if is_math {
+        if selection_avoids_markers(&folded_spans, s, e) {
+            return markup::toggle_wrap(raw, s..e, open, close);
+        }
+        let plain = markup::plain_text_range(raw, s..e, false);
+        if plain.is_empty() {
+            return noop_edit(norm);
+        }
+        let wrapped = format!("{open}{plain}{close}");
         let edited = apply_rich_edit(raw, s..e, &wrapped, false);
         let sel_start = edited.inserted_range.start + open.len();
-        let sel_end = sel_start + balanced_label.len();
-        return TextEdit { range: 0..raw.len(), insert: edited.text, sel: sel_start..sel_end };
+        return TextEdit { range: 0..raw.len(), insert: edited.text, sel: sel_start..sel_start + plain.len() };
     }
 
-    markup::toggle_wrap(raw, s..e, open, close)
+    // If `s..e` avoids every folded marker (plain text or strictly inside enclosing `Style` spans),
+    // either un-wrap the selected slice from a matching enclosing style or wrap `raw[s..e]` directly
+    // without duplicating outer markers.
+    if selection_avoids_markers(&folded_spans, s, e) {
+        if let Some(enclosing) = folded_spans.iter().copied().find(|sp| {
+            sp.kind == SpanKind::Style
+                && sp.close.is_some()
+                && span_matches_delims(raw, sp, open, close)
+                && inner_range(sp).start <= s
+                && e <= inner_range(sp).end
+        }) {
+            return toggle_inside_matching_style(raw, enclosing, s, e);
+        }
+
+        if is_code && raw[s..e].contains('`') {
+            return noop_edit(norm);
+        }
+
+        // Merge with an immediately adjacent same-delimiter `Style` span when safe (`**`, `~~`, `==`).
+        if matches!(open, "**" | "~~" | "==") && open == close {
+            let left_adj = folded_spans.iter().copied().find(|sp| {
+                sp.kind == SpanKind::Style
+                    && span_matches_delims(raw, sp, open, close)
+                    && sp.close.as_ref().is_some_and(|c| c.end == s)
+                    && !(open == "**" && raw[..sp.close.as_ref().unwrap().start].ends_with('*'))
+            });
+            let right_adj = folded_spans.iter().copied().find(|sp| {
+                sp.kind == SpanKind::Style
+                    && span_matches_delims(raw, sp, open, close)
+                    && sp.open.start == e
+                    && !(open == "**" && raw[sp.open.end..].starts_with('*'))
+            });
+            if left_adj.is_some() || right_adj.is_some() {
+                let mut out = String::with_capacity(raw.len() + open.len() + close.len());
+                let cut_left = left_adj.and_then(|sp| sp.close.as_ref()).map(|c| c.start);
+                let cut_right = right_adj.map(|sp| sp.open.end);
+                if let Some(cl) = cut_left {
+                    out.push_str(&raw[..cl]);
+                } else {
+                    out.push_str(&raw[..s]);
+                    out.push_str(open);
+                }
+                let sel_start = out.len();
+                out.push_str(&raw[s..e]);
+                let sel_end = out.len();
+                if let Some(cr) = cut_right {
+                    out.push_str(&raw[cr..]);
+                } else {
+                    out.push_str(close);
+                    out.push_str(&raw[e..]);
+                }
+                return TextEdit { range: 0..raw.len(), insert: out, sel: sel_start..sel_end };
+            }
+        }
+
+        let mut out = String::with_capacity(raw.len() + open.len() + close.len());
+        out.push_str(&raw[..s]);
+        out.push_str(open);
+        let sel_start = out.len();
+        out.push_str(&raw[s..e]);
+        let sel_end = out.len();
+        out.push_str(close);
+        out.push_str(&raw[e..]);
+        return TextEdit { range: 0..raw.len(), insert: out, sel: sel_start..sel_end };
+    }
+
+    if is_code {
+        let plain = markup::plain_text_range(raw, s..e, false);
+        if plain.is_empty() || plain.contains('`') {
+            return noop_edit(norm);
+        }
+        let wrapped = format!("{open}{plain}{close}");
+        let edited = apply_rich_edit(raw, s..e, &wrapped, false);
+        let sel_start = edited.inserted_range.start + open.len();
+        return TextEdit { range: 0..raw.len(), insert: edited.text, sel: sel_start..sel_start + plain.len() };
+    }
+
+    // `s..e` crosses one or more `Style`/`Escape` boundaries: extract balanced inner markup,
+    // strip any inner spans already using `(open, close)` so they don't cancel, and re-balance.
+    let balanced_label = copy_rich_range(raw, s..e, false);
+    let inner_label = strip_matching_spans(&balanced_label, open, close);
+    let wrapped = format!("{open}{inner_label}{close}");
+    let edited = apply_rich_edit(raw, s..e, &wrapped, false);
+
+    // If `apply_rich_edit` closed a matching left span right before `wrapped` (or reopened a
+    // matching right span right after `wrapped`), merge the redundant `close+open` seam.
+    if matches!(open, "**" | "~~" | "==") && open == close {
+        let mut text = edited.text;
+        let mut sel_start = edited.inserted_range.start + open.len();
+        let mut sel_end = sel_start + inner_label.len();
+        let seam_len = open.len() + close.len();
+
+        let left_matched = folded_spans.iter().any(|sp| {
+            sp.kind == SpanKind::Style
+                && span_matches_delims(raw, sp, open, close)
+                && inner_range(sp).start < s
+                && s < sp.range.end
+                && e >= inner_range(sp).end
+        });
+        if left_matched
+            && edited.inserted_range.start >= close.len()
+            && text[..edited.inserted_range.start].ends_with(close)
+            && !(open == "**" && text[..edited.inserted_range.start - close.len()].ends_with('*'))
+        {
+            let cut = edited.inserted_range.start - close.len();
+            text.replace_range(cut..cut + seam_len, "");
+            sel_start -= seam_len;
+            sel_end -= seam_len;
+        }
+
+        let right_matched = folded_spans.iter().any(|sp| {
+            sp.kind == SpanKind::Style
+                && span_matches_delims(raw, sp, open, close)
+                && e < inner_range(sp).end
+                && sp.range.start < e
+                && s <= inner_range(sp).start
+        });
+        let right_seam_start = sel_end;
+        if right_matched
+            && text.len() >= right_seam_start + seam_len
+            && text[right_seam_start..].starts_with(&format!("{close}{open}"))
+            && !(open == "**" && text[right_seam_start + seam_len..].starts_with('*'))
+        {
+            text.replace_range(right_seam_start..right_seam_start + seam_len, "");
+        }
+
+        return TextEdit { range: 0..raw.len(), insert: text, sel: sel_start..sel_end };
+    }
+
+    let sel_start = edited.inserted_range.start + open.len();
+    let sel_end = sel_start + inner_label.len();
+    TextEdit { range: 0..raw.len(), insert: edited.text, sel: sel_start..sel_end }
 }
 
-/// Insert a `[label](https://)` Markdown link around `sel`, balancing any hidden style markers
-/// inside `sel` so `[**bold**](https://)` never leaves orphaned asterisks outside the link.
+/// Insert a `[label](https://)` Markdown link around `sel`, stripping any inline style markers from
+/// the label so `[bold](https://)` never leaks literal asterisks, while keeping enclosing styles
+/// intact and safely refusing to nest or split existing links, inline code, or math spans.
 pub fn rich_insert_link(raw: &str, sel: Range<usize>) -> TextEdit {
-    let s = raw.floor_char_boundary(sel.start.min(raw.len()));
-    let e = raw.floor_char_boundary(sel.end.min(raw.len())).max(s);
-    if s == e || !has_potential_markup(raw) {
+    let norm = normalize_sel(raw, sel);
+    let (s, e) = (norm.start, norm.end);
+    if !has_potential_markup(raw) {
         return markup::insert_link(raw, s..e);
     }
-    let raw_label = copy_rich_range(raw, s..e, false);
-    let clean_label = raw_label.replace(['[', ']'], "");
+
+    let parsed = markup::parse_markup(raw);
+    let folded_spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_folded_rich_span(sp)).collect();
+
+    if s == e {
+        if parsed.spans.iter().any(|sp| is_atomic_non_nesting_span(sp) && sp.range.start < s && s < sp.range.end) {
+            return noop_edit(norm);
+        }
+        let pos = snap_point_out_of_hidden(s, &folded_spans);
+        return markup::insert_link(raw, pos..pos);
+    }
+
+    if parsed.spans.iter().any(|sp| is_atomic_non_nesting_span(sp) && s < sp.range.end && sp.range.start < e) {
+        return noop_edit(norm);
+    }
+
+    let plain_label =
+        if selection_avoids_markers(&folded_spans, s, e) { raw[s..e].to_string() } else { markup::plain_text_range(raw, s..e, false) };
+    let clean_label = plain_label.replace(['[', ']'], "");
     let label = if clean_label.is_empty() { "link" } else { clean_label.as_str() };
     let link = format!("[{label}](https://)");
+
+    if selection_avoids_markers(&folded_spans, s, e) {
+        let mut out = String::with_capacity(raw.len() - (e - s) + link.len());
+        out.push_str(&raw[..s]);
+        let url_start = out.len() + 1 + label.len() + 2;
+        out.push_str(&link);
+        out.push_str(&raw[e..]);
+        return TextEdit { range: 0..raw.len(), insert: out, sel: url_start..url_start + "https://".len() };
+    }
+
     let edited = apply_rich_edit(raw, s..e, &link, false);
     let url_start = edited.inserted_range.start + 1 + label.len() + 2;
     TextEdit { range: 0..raw.len(), insert: edited.text, sel: url_start..url_start + "https://".len() }
@@ -554,5 +910,192 @@ mod tests {
             prepare_rich_split("see **{red}bold world{/}** end", 15..15),
             RichSplit::Middle { head: "see **{red}bold{/}**".into(), tail: "**{red} world{/}** end".into(), tail_caret: 0 }
         );
+    }
+
+    #[test]
+    fn counterexamples_nested_styles_atomic_spans_links_and_unicode() {
+        let parsed_runs = |s: &str| -> Vec<(String, bool, bool, bool, bool, Option<u8>, Option<String>)> {
+            markup::parse(s)
+                .into_iter()
+                .filter(|r| r.kind != markup::Kind::Marker)
+                .map(|r| {
+                    let url = match r.kind {
+                        markup::Kind::Link { url } => Some(url),
+                        _ => None,
+                    };
+                    (s[r.range].to_string(), r.bold, r.italic, r.strike, r.highlight, r.color, url)
+                })
+                .collect()
+        };
+
+        // 1. `see {red}hello{/} end` 10..13 bold: wraps `ell` cleanly inside `{red}...{/}` without duplicating `{red}{/}`.
+        let red_raw = "see {red}hello{/} end";
+        let red_edit = rich_toggle_wrap(red_raw, 10..13, "**", "**");
+        let red_out = red_edit.apply(red_raw);
+        assert_eq!(red_out, "see {red}h**ell**o{/} end");
+        assert_eq!(red_edit.sel, 12..15);
+        assert_eq!(markup::plain_text(&red_out), "see hello end");
+        assert_eq!(
+            parsed_runs(&red_out),
+            vec![
+                ("see ".into(), false, false, false, false, None, None),
+                ("h".into(), false, false, false, false, Some(0), None),
+                ("ell".into(), true, false, false, false, Some(0), None),
+                ("o".into(), false, false, false, false, Some(0), None),
+                (" end".into(), false, false, false, false, None, None),
+            ]
+        );
+        let red_undo_toggle = rich_toggle_wrap(&red_out, red_edit.sel.clone(), "**", "**");
+        assert_eq!(red_undo_toggle.apply(&red_out), red_raw);
+        assert_eq!(red_undo_toggle.sel, 10..13);
+
+        // 2. `see `code` end` 6..8 bold (and other unsupported formats): safely rejected as no-op.
+        let code_raw = "see `code` end";
+        for (open, close) in [("**", "**"), ("*", "*"), ("~~", "~~"), ("==", "=="), ("`", "`"), ("$", "$")] {
+            let code_edit = rich_toggle_wrap(code_raw, 6..8, open, close);
+            assert!(code_edit.range.is_empty() && code_edit.insert.is_empty(), "code {open} -> {code_edit:?}");
+            assert_eq!(code_edit.sel, 6..8);
+            assert_eq!(code_edit.apply(code_raw), code_raw);
+        }
+        let code_link = rich_insert_link(code_raw, 6..8);
+        assert!(code_link.range.is_empty() && code_link.insert.is_empty());
+        assert_eq!(code_link.sel, 6..8);
+        // Normal ops on code span still work: exact code unwrap (`5..9`, `` ` ``) and full-span bold (`5..9`, `**`).
+        let unwrap_code = rich_toggle_wrap(code_raw, 5..9, "`", "`");
+        assert_eq!(unwrap_code.apply(code_raw), "see code end");
+        assert_eq!(unwrap_code.sel, 4..8);
+        let bold_code = rich_toggle_wrap(code_raw, 5..9, "**", "**");
+        assert_eq!(bold_code.apply(code_raw), "see **`code`** end");
+        assert_eq!(bold_code.sel, 6..12);
+
+        // 3. `see **hello** end` 7..10 italic and bold: no `*****` / `****` empty markers or leaked delimiters.
+        let bold_raw = "see **hello** end";
+        let it_edit = rich_toggle_wrap(bold_raw, 7..10, "*", "*");
+        let it_out = it_edit.apply(bold_raw);
+        assert_eq!(it_out, "see **h*ell*o** end");
+        assert_eq!(it_edit.sel, 8..11);
+        assert_eq!(markup::plain_text(&it_out), "see hello end");
+        assert_eq!(
+            parsed_runs(&it_out),
+            vec![
+                ("see ".into(), false, false, false, false, None, None),
+                ("h".into(), true, false, false, false, None, None),
+                ("ell".into(), true, true, false, false, None, None),
+                ("o".into(), true, false, false, false, None, None),
+                (" end".into(), false, false, false, false, None, None),
+            ]
+        );
+        let it_roundtrip = rich_toggle_wrap(&it_out, it_edit.sel.clone(), "*", "*");
+        assert_eq!(it_roundtrip.apply(&it_out), bold_raw);
+        assert_eq!(it_roundtrip.sel, 7..10);
+
+        let unbold_edit = rich_toggle_wrap(bold_raw, 7..10, "**", "**");
+        let unbold_out = unbold_edit.apply(bold_raw);
+        assert_eq!(unbold_out, "see **h**ell**o** end");
+        assert_eq!(unbold_edit.sel, 9..12);
+        assert_eq!(markup::plain_text(&unbold_out), "see hello end");
+        assert_eq!(
+            parsed_runs(&unbold_out),
+            vec![
+                ("see ".into(), false, false, false, false, None, None),
+                ("h".into(), true, false, false, false, None, None),
+                ("ell".into(), false, false, false, false, None, None),
+                ("o".into(), true, false, false, false, None, None),
+                (" end".into(), false, false, false, false, None, None),
+            ]
+        );
+        // Re-bolding `ell` merges cleanly back to `see **hello** end`.
+        let rebold = rich_toggle_wrap(&unbold_out, unbold_edit.sel.clone(), "**", "**");
+        assert_eq!(rebold.apply(&unbold_out), bold_raw);
+        assert_eq!(rebold.sel, 7..10);
+
+        // 4. `see **bold** end` 6..10 insert link: keeps outer bold, never leaks `**` into `[label](https://)`.
+        let link_bold_raw = "see **bold** end";
+        let lb_edit = rich_insert_link(link_bold_raw, 6..10);
+        let lb_out = lb_edit.apply(link_bold_raw);
+        assert_eq!(lb_out, "see **[bold](https://)** end");
+        assert_eq!(markup::plain_text(&lb_out), "see bold end");
+        assert_eq!(&lb_out[lb_edit.sel.clone()], "https://");
+        assert_eq!(
+            parsed_runs(&lb_out),
+            vec![
+                ("see ".into(), false, false, false, false, None, None),
+                ("bold".into(), true, false, false, false, None, Some("https://".into())),
+                (" end".into(), false, false, false, false, None, None),
+            ]
+        );
+        // Drag-selecting the full `**bold**` (4..12) strips markers and makes a plain link.
+        let lb_full = rich_insert_link(link_bold_raw, 4..12);
+        assert_eq!(lb_full.apply(link_bold_raw), "see [bold](https://) end");
+        assert_eq!(&lb_full.apply(link_bold_raw)[lb_full.sel.clone()], "https://");
+
+        // 5. `see [Docs](https://a.com) end` 0..7 (incl. reversed 7..0) and 6..8: no nested links, URL leak, or split links.
+        let link_raw = "see [Docs](https://a.com) end";
+        for sel in [0..7, Range { start: 7, end: 0 }, 6..8, Range { start: 8, end: 6 }, 7..7, 5..9, 4..25, 0..link_raw.len()] {
+            let norm = sel.start.min(sel.end)..sel.start.max(sel.end);
+            let ins = rich_insert_link(link_raw, sel.clone());
+            assert!(ins.range.is_empty() && ins.insert.is_empty(), "insert link {sel:?} -> {ins:?}");
+            assert_eq!(ins.sel, norm, "insert link sel {sel:?}");
+            assert_eq!(ins.apply(link_raw), link_raw);
+        }
+        for sel in [0..7, Range { start: 7, end: 0 }, 6..8, Range { start: 8, end: 6 }, 7..7] {
+            let norm = sel.start.min(sel.end)..sel.start.max(sel.end);
+            let wrap = rich_toggle_wrap(link_raw, sel.clone(), "**", "**");
+            assert!(wrap.range.is_empty() && wrap.insert.is_empty(), "toggle wrap {sel:?} -> {wrap:?}");
+            assert_eq!(wrap.sel, norm, "toggle wrap sel {sel:?}");
+            assert_eq!(wrap.apply(link_raw), link_raw);
+        }
+        // Normal style formatting on the whole link label (`5..9`) still works, while atomic wraps (`code`/`math`) are refused.
+        let bold_link = rich_toggle_wrap(link_raw, 5..9, "**", "**");
+        let bold_link_out = bold_link.apply(link_raw);
+        assert_eq!(bold_link_out, "see **[Docs](https://a.com)** end");
+        assert_eq!(
+            parsed_runs(&bold_link_out),
+            vec![
+                ("see ".into(), false, false, false, false, None, None),
+                ("Docs".into(), true, false, false, false, None, Some("https://a.com".into())),
+                (" end".into(), false, false, false, false, None, None),
+            ]
+        );
+        let code_link_wrap = rich_toggle_wrap(link_raw, 5..9, "`", "`");
+        assert!(code_link_wrap.range.is_empty() && code_link_wrap.insert.is_empty());
+
+        // 6. Chinese + emoji + partial cross-span selections (forward & reversed).
+        let cjk_raw = "前缀 **加粗🎉测试** 和 *斜体✨文字* 后缀";
+        let cs = cjk_raw.find("测试").unwrap();
+        let ce = cjk_raw.find("文字").unwrap() + "文字".len();
+        // Partial cross-span strike (`~~`) balances left bold and right italic without corrupting UTF-8/emoji.
+        let cjk_strike = rich_toggle_wrap(cjk_raw, ce..cs, "~~", "~~");
+        let cjk_strike_out = cjk_strike.apply(cjk_raw);
+        assert_eq!(cjk_strike_out, "前缀 **加粗🎉**~~**测试** 和 *斜体✨文字*~~ 后缀");
+        assert_eq!(markup::plain_text(&cjk_strike_out), "前缀 加粗🎉测试 和 斜体✨文字 后缀");
+        // Partial cross-span bold (`**`) across `**加粗🎉测试** 和 *斜体✨文字*` merges left bold seam and strips inner `**`.
+        let cjk_bold = rich_toggle_wrap(cjk_raw, cs..ce, "**", "**");
+        let cjk_bold_out = cjk_bold.apply(cjk_raw);
+        assert_eq!(cjk_bold_out, "前缀 **加粗🎉测试 和 *斜体✨文字*** 后缀");
+        assert_eq!(markup::plain_text(&cjk_bold_out), "前缀 加粗🎉测试 和 斜体✨文字 后缀");
+        // Partial cross-span link insertion (`cs..ce`) strips `**` and `*` from label and balances remaining `**`.
+        let cjk_link = rich_insert_link(cjk_raw, cs..ce);
+        let cjk_link_out = cjk_link.apply(cjk_raw);
+        assert_eq!(cjk_link_out, "前缀 **加粗🎉**[测试 和 斜体✨文字](https://) 后缀");
+        assert_eq!(markup::plain_text(&cjk_link_out), "前缀 加粗🎉测试 和 斜体✨文字 后缀");
+        assert_eq!(&cjk_link_out[cjk_link.sel.clone()], "https://");
+
+        // Chinese + emoji inside color + bold, plus partial link overlap with CJK/emoji.
+        let cjk_color = "看 {red}中文🚀内容{/} 完";
+        let emoji_s = cjk_color.find("文🚀").unwrap();
+        let emoji_e = emoji_s + "文🚀".len();
+        let cjk_color_bold = rich_toggle_wrap(cjk_color, emoji_e..emoji_s, "**", "**");
+        let cjk_color_bold_out = cjk_color_bold.apply(cjk_color);
+        assert_eq!(cjk_color_bold_out, "看 {red}中**文🚀**内容{/} 完");
+        assert_eq!(markup::plain_text(&cjk_color_bold_out), "看 中文🚀内容 完");
+
+        let cjk_link_raw = "看 [中文🔗链接](https://a.com/路径) 完";
+        let link_part_s = 0;
+        let link_part_e = cjk_link_raw.find("🔗").unwrap() + "🔗".len();
+        let cjk_link_reject = rich_insert_link(cjk_link_raw, link_part_e..link_part_s);
+        assert!(cjk_link_reject.range.is_empty() && cjk_link_reject.insert.is_empty());
+        assert_eq!(cjk_link_reject.sel, link_part_s..link_part_e);
+        assert_eq!(cjk_link_reject.apply(cjk_link_raw), cjk_link_raw);
     }
 }

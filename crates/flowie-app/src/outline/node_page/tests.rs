@@ -6809,3 +6809,143 @@ fn ime_inline_confirm_and_empty_marked_text_keep_popup_and_caret_consistent(cx: 
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn rich_wrap_and_insert_link_preserve_styles_reject_invalid_nesting_and_undo_cleanly(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, red_row, code_row, bold_row, link_bold_row, link_row) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "Rich Format Guards");
+        let red_row = s.ws.tree.create_at(zoomed, 0, "see {red}hello{/} end");
+        let code_row = s.ws.tree.create_at(zoomed, 1, "see `code` end");
+        let bold_row = s.ws.tree.create_at(zoomed, 2, "see **hello** end");
+        let link_bold_row = s.ws.tree.create_at(zoomed, 3, "see **bold** end");
+        let link_row = s.ws.tree.create_at(zoomed, 4, "see [Docs](https://a.com) end");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, red_row, code_row, bold_row, link_bold_row, link_row)
+    });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    let run = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, id: &str| {
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.handle_command(&CommandId::new(id), &serde_json::json!({}), window, cx).unwrap(), "unhandled command {id}");
+        });
+        cx.run_until_parked();
+    };
+
+    // 1. `see {red}hello{/} end` 10..13 bold keeps `{red}...{/}` intact around `**ell**` and undoes in one step.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(red_row), 10, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 10..13;
+        }
+        p.wrap("**", "**", cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "see {red}h**ell**o{/} end");
+        assert_eq!(p.edit.as_ref().unwrap().sel, 12..15);
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(red_row).text.clone()), "see {red}hello{/} end");
+
+    // 2. `see `code` end` 6..8 bold/link are refused as no-ops without collapsing reversed selection or dirtying tree revision.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(code_row), 6, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 6..8;
+            e.reversed = true;
+        }
+        let rev_before = p.session.read(cx).ws.tree.revision();
+        p.wrap("**", "**", cx);
+        p.insert_markdown_link(cx);
+        p.link_or_edit_capsule(window, cx);
+        assert_eq!(p.session.read(cx).ws.tree.revision(), rev_before);
+        assert!(p.capsule_panel.is_none());
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!(e.sel, 6..8);
+        assert!(e.reversed);
+    });
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(code_row).text.clone()), "see `code` end");
+
+    // 3. `see **hello** end` 7..10 italic and bold both produce clean markers and undo cleanly.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(bold_row), 7, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 7..10;
+        }
+        p.wrap("*", "*", cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "see **h*ell*o** end");
+        assert_eq!(p.edit.as_ref().unwrap().sel, 8..11);
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_row).text.clone()), "see **hello** end");
+
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(bold_row), 7, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 7..10;
+        }
+        p.wrap("**", "**", cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "see **h**ell**o** end");
+        assert_eq!(p.edit.as_ref().unwrap().sel, 9..12);
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_row).text.clone()), "see **hello** end");
+
+    // 4. `see **bold** end` 6..10 insert link keeps bold outside and selects `https://`, undoing in one step.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(link_bold_row), 6, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 6..10;
+        }
+        p.insert_markdown_link(cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let text = p.edit_text(cx);
+        assert_eq!(text, "see **[bold](https://)** end");
+        assert_eq!(&text[p.edit.as_ref().unwrap().sel.clone()], "https://");
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(link_bold_row).text.clone()), "see **bold** end");
+
+    // 5. `see [Docs](https://a.com) end` 0..7 reversed & 6..8 refuse nesting/splitting without losing selection or URL.
+    for (sel, reversed) in [(0..7, true), (6..8, false)] {
+        page.update_in(cx, |p, window, cx| {
+            p.start_edit(Target::Text(link_row), sel.start, window, cx);
+            if let Some(e) = p.edit.as_mut() {
+                e.sel = sel.clone();
+                e.reversed = reversed;
+            }
+            let rev_before = p.session.read(cx).ws.tree.revision();
+            p.insert_markdown_link(cx);
+            p.link_or_edit_capsule(window, cx);
+            p.wrap("**", "**", cx);
+            assert_eq!(p.session.read(cx).ws.tree.revision(), rev_before);
+            assert!(p.capsule_panel.is_none());
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!(e.sel, sel);
+            assert_eq!(e.reversed, reversed);
+        });
+        assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(link_row).text.clone()), "see [Docs](https://a.com) end");
+    }
+}

@@ -2199,6 +2199,35 @@ fn mirror_source_command_follows_the_original_and_gates_stale_or_hidden_targets(
 }
 
 #[gpui::test]
+fn mirror_source_command_requests_the_canonical_leaf_on_another_page(cx: &mut TestAppContext) {
+    use crate::page::PageEvent;
+    use std::{cell::Cell, rc::Rc};
+
+    let h = Harness::new(cx);
+    let (folder, leaf, mirror) = h.session.update(cx, |s, cx| {
+        let folder = s.ws.tree.create_at(ROOT, 1, "Original page");
+        let leaf = s.ws.tree.create_at(folder, 0, "Original leaf");
+        let mirror = s.ws.tree.create_mirror(leaf, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (folder, leaf, mirror)
+    });
+    cx.run_until_parked();
+    let request = Rc::new(Cell::new(None));
+    let sink = request.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&h.page, move |_, event: &PageEvent, _| {
+            if let PageEvent::FocusRestoreAndOpen { parent, focus_node } = event {
+                sink.set(Some((*parent, *focus_node)));
+            }
+        })
+    });
+    h.edit(cx, Target::Text(mirror), 0..0);
+    h.command(cx, "nav.mirror_source");
+    cx.run_until_parked();
+    assert_eq!(request.get(), Some((folder, leaf)));
+}
+
+#[gpui::test]
 fn mirror_source_path_tracks_canonical_ancestors_without_marking_virtual_children(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
     let (folder, original, child, mirror) = h.session.update(cx, |s, cx| {

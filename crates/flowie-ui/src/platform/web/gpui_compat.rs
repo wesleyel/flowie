@@ -884,6 +884,9 @@ fn register_dom_compat_listeners(shared: &Rc<CompatWindowShared>) -> Vec<DomList
             }
             let Some(ref ta) = s.textarea else { return };
             let (old_value, pre_sel) = s.pending_before_input.borrow_mut().take().unwrap_or_else(|| s.last_known_mirror.borrow().clone());
+            // A refill can select exactly the same offsets again before the next
+            // selectionchange. A notification for the previous text cannot cover it.
+            s.notified_selection.set(None);
             let new_value = ta.value();
             if new_value == old_value {
                 s.snapshot_mirror_state();
@@ -1067,6 +1070,9 @@ impl PlatformWindow for CompatWebWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+        // Equal offsets in another field or a repainted mirror are not evidence
+        // that this handler has already imported the selection.
+        self.shared.notified_selection.set(None);
         self.shared.saw_input_handler_in_frame.set(true);
         self.shared.stashed_input_handler.borrow_mut().take();
         self.shared.inner.borrow_mut().set_input_handler(input_handler);

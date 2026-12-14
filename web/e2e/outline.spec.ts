@@ -313,6 +313,30 @@ for (const edit of ["insert", "key", "paste", "composition"]) {
   });
 }
 
+test("system selection can return to the same offsets after a mirror refill", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "uses Chromium's asynchronous selectionchange ordering");
+  await openFreshPage(page);
+  await page.keyboard.insertText("前🦀旧后");
+  await expect.poll(async () => (await inspect(page)).editText).toBe("前🦀旧后");
+  await systemSelection(page, "前🦀旧后", 1, 4);
+  // The OS can select the just-inserted text again. Hold its notification
+  // while the next GPUI paint snapshots the same offsets in a different value.
+  await page.evaluate(() => {
+    window.addEventListener("input", () => {
+      const el = document.activeElement;
+      if (!(el instanceof HTMLTextAreaElement)) throw new Error("Expected the active input mirror");
+      window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
+      el.setSelectionRange(1, 4);
+    }, { once: true });
+  });
+  await page.keyboard.insertText("🦀改");
+  await expect.poll(async () => (await inspect(page)).editText).toBe("前🦀改后");
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await page.keyboard.insertText("新");
+  await expect.poll(async () => (await inspect(page)).editText).toBe("前新后");
+  await expect(page.locator("textarea")).toHaveValue("前新后");
+});
+
 test("system selection in Find deletes only the chosen text and refreshes matches", async ({ page }) => {
   await page.goto("/");
   await waitForCanvasReady(page);

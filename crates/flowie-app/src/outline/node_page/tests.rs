@@ -372,6 +372,71 @@ fn page_depth_step_reads_the_live_page_in_reading_mode_not_a_stale_snapshot(cx: 
 }
 
 #[gpui::test]
+fn page_depth_step_undo_recovers_the_right_mirror_occurrence_not_its_source_page(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (source, child, second) = h.session.update(cx, |s, cx| {
+        let source = s.ws.tree.create_at(ROOT, 1, "external source");
+        let child = s.ws.tree.create_at(source, 0, "shared");
+        s.ws.tree.set_note(child, "abc");
+        s.ws.tree.create_mirror(source, h.zoomed, 2).unwrap();
+        let second = s.ws.tree.create_mirror(source, h.zoomed, 3).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (source, child, second)
+    });
+    cx.run_until_parked();
+    let occurrence = flowie_core::tree::virtual_id(second, child);
+    h.edit(cx, Target::Note(occurrence), 2..2);
+    for (command, expected) in [
+        (LESS_DEPTH, flowie_core::Caret::text(second, "external source".len())),
+        ("edit.undo", flowie_core::Caret::note(occurrence, 2)),
+        ("edit.redo", flowie_core::Caret::text(second, "external source".len())),
+    ] {
+        h.command(cx, command);
+        cx.run_until_parked();
+        h.page.read_with(cx, |p, cx| {
+            assert_eq!(p.model.zoom, h.zoomed, "{command} jumped to the source");
+            assert_eq!(p.caret(), Some(expected), "{command} lost the selected occurrence");
+            assert!(p.model.row_index(expected.node).is_some());
+            assert!(!h.session.read(cx).ws.tree.node(source).collapsed);
+        });
+    }
+}
+
+#[gpui::test]
+fn page_depth_step_keeps_block_direction_and_does_not_fall_back_to_home_on_a_stale_zoom(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (child, outside) = h.session.update(cx, |s, cx| {
+        let child = s.ws.tree.create_at(h.a, 0, "inside");
+        let outside = s.ws.tree.create_at(ROOT, 1, "another page");
+        s.ws.tree.create_at(outside, 0, "outside");
+        s.commit_structure(None, None, None, false, false, cx);
+        (child, outside)
+    });
+    cx.run_until_parked();
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.b, head: child }), cx));
+    h.command(cx, LESS_DEPTH);
+    h.page.read_with(cx, |p, _| {
+        let block = p.model.block.expect("preserve the range on visible rows");
+        assert_eq!((block.anchor, block.head), (h.b, h.a));
+    });
+    h.window
+        .update(cx, |_, window, cx| {
+            h.session.update(cx, |s, cx| {
+                s.ws.tree.trash(h.zoomed);
+                s.commit_structure(None, None, None, false, false, cx);
+            });
+            h.page.update(cx, |p, cx| {
+                let less = CommandId::new(LESS_DEPTH);
+                assert!(!p.command_state(&less, &json!({}), cx).enabled);
+                p.handle_command(&less, &json!({}), window, cx).unwrap();
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.session.read_with(cx, |s, _| assert!(!s.ws.tree.node(outside).collapsed));
+}
+
+#[gpui::test]
 fn folding_selected_subtrees_refreshes_each_page_once(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
     let other = cx.new(|cx| NodePage::new(h.session.clone(), h.page.read(cx).config.clone(), h.zoomed, Default::default(), cx));

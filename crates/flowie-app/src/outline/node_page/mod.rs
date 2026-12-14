@@ -237,6 +237,7 @@ pub struct NodePage {
     pub sidebar_motion_width: Option<f32>,
     /// Current animated visible desktop sidebar width (used by top chrome clearance).
     pub sidebar_visual_width: Option<f32>,
+    pub(crate) calendar_button_bounds: std::rc::Rc<std::cell::Cell<Option<(Bounds<Pixels>, gpui::Size<Pixels>)>>>,
     /// The latest `HistoryApplied` seq this page applied itself (its event is then skipped).
     history_seen: u64,
     /// `targets()` for one state of the tree, rows and selection (`selection::TargetsKey`).
@@ -455,6 +456,7 @@ impl NodePage {
             sidebar_inset_override: None,
             sidebar_motion_width: None,
             sidebar_visual_width: None,
+            calendar_button_bounds: Default::default(),
             history_seen: 0,
             targets_cache: Default::default(),
             block_range_cache: Default::default(),

@@ -6,12 +6,13 @@
 //! Hosts own navigation history, tree paths, search queries, popovers, and
 //! command dispatch; this module renders projections and emits typed intents.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
     canvas, deferred, div, fill, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Bounds, Context, Div, FocusHandle,
-    FontWeight, Hsla, KeyDownEvent, MouseButton, Pixels, Render, SharedString, Stateful, TextRun, Window,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, Pixels, Render, SharedString, Size, Stateful, TextRun, Window,
 };
 
 use super::PAD_X;
@@ -750,6 +751,7 @@ pub struct OutlineTopBar {
     pub sync_button: Option<(&'static str, bool)>,
     pub show_calendar: bool,
     pub calendar_tip: SharedString,
+    pub calendar_bounds: Option<Rc<Cell<Option<(Bounds<Pixels>, Size<Pixels>)>>>>,
     pub show_save_slot: bool,
     pub show_save_button: bool,
     pub saved: bool,
@@ -847,6 +849,12 @@ impl OutlineTopBar {
 
         let star_tip = self.star_tip;
         let calendar_tip = self.calendar_tip;
+        let calendar_bounds = self.calendar_bounds;
+        if !self.show_calendar {
+            if let Some(record) = &calendar_bounds {
+                record.set(None);
+            }
+        }
 
         let bar = chrome_drag_handlers(
             div()
@@ -899,6 +907,7 @@ impl OutlineTopBar {
                     d.child(
                         div()
                             .id("calendar-slot")
+                            .relative()
                             .flex_none()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .when(!calendar_tip.is_empty(), |el| {
@@ -906,6 +915,13 @@ impl OutlineTopBar {
                                     let text = calendar_tip.clone();
                                     cx.new(|_| HistoryTip(text)).into()
                                 })
+                            })
+                            .when_some(calendar_bounds, |el, record| {
+                                el.child(
+                                    canvas(move |bounds, window, _| record.set(Some((bounds, window.viewport_size()))), |_, _, _, _| {})
+                                        .absolute()
+                                        .inset_0(),
+                                )
                             })
                             .child(btn),
                     )

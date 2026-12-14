@@ -3,11 +3,12 @@
 //! Callers project month metadata and per-day journal/mention flags into
 //! [`CalendarProps`] and handle [`CalendarIntent`] callbacks.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, SharedString,
-    Size, Window,
+    anchored, canvas, div, point, prelude::*, px, Anchor, AnyElement, App, Bounds, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, SharedString, Size, Window,
 };
 
 use super::{IconButton, Popover};
@@ -145,15 +146,20 @@ pub struct CalendarLayout {
 }
 
 impl CalendarLayout {
-    pub fn measure(view: Size<Pixels>, scale: f32, menu_bar_h: f32) -> Self {
-        let w = f32::from(view.width);
-        let h = f32::from(view.height);
+    fn grid_geometry(w: f32, scale: f32) -> (f32, f32, f32, f32) {
         let available = (w - 16.).max(0.);
         let ideal = (36. * scale).round().max(if w < 420. { 40. } else { 36. });
         let grid = available - 2. - 6. * CALENDAR_GAP;
         let padding = (12. * scale).round().min(((grid - 7. * ideal) / 2.).floor().max(8.));
         let column = ((grid - padding * 2.) / 7.).floor().clamp(0., ideal);
         let width = (7. * column + 6. * CALENDAR_GAP + 2. * padding + 2.).min(available);
+        (width, padding, column, column.max(36.))
+    }
+
+    pub fn measure(view: Size<Pixels>, scale: f32, menu_bar_h: f32) -> Self {
+        let w = f32::from(view.width);
+        let h = f32::from(view.height);
+        let (width, padding, column, row) = Self::grid_geometry(w, scale);
         let top = menu_bar_h + if h - menu_bar_h < 400. * scale { 8. } else { 46. };
         Self {
             width: px(width),
@@ -162,7 +168,34 @@ impl CalendarLayout {
             max_height: px((h - top - 8.).max(0.)),
             padding: px(padding),
             column: px(column),
-            row: px(column.max(36.)),
+            row: px(row),
+        }
+    }
+
+    /// Position the calendar popover directly below `anchor` (right-aligned with the trigger
+    /// button when room permits) while keeping an 8px viewport gutter on narrow windows.
+    pub fn measure_anchored(view: Size<Pixels>, scale: f32, menu_bar_h: f32, anchor: Option<Bounds<Pixels>>) -> Self {
+        let Some(anchor) = anchor else {
+            return Self::measure(view, scale, menu_bar_h);
+        };
+        let w = f32::from(view.width);
+        let h = f32::from(view.height);
+        let (width, padding, column, row) = Self::grid_geometry(w, scale);
+        let edge = 8.0_f32;
+        let gap = 8.0_f32;
+        let max_right = (w - edge - width).max(edge);
+        let right = (w - f32::from(anchor.right())).clamp(edge, max_right);
+        let min_top = menu_bar_h + edge;
+        let max_top = (h - edge).max(min_top);
+        let top = (f32::from(anchor.bottom()) + gap).clamp(min_top, max_top);
+        Self {
+            width: px(width),
+            right: px(right),
+            top: px(top),
+            max_height: px((h - top - edge).max(0.)),
+            padding: px(padding),
+            column: px(column),
+            row: px(row),
         }
     }
 }
@@ -195,6 +228,8 @@ pub struct CalendarProps {
     /// Number of leading empty weekday cells before day 1 (`0..=6`, Monday-based).
     pub lead: usize,
     pub days: Vec<CalendarDay>,
+    pub anchor_bounds: Option<Bounds<Pixels>>,
+    pub bounds_out: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
 }
 
 impl CalendarProps {
@@ -217,7 +252,16 @@ impl CalendarProps {
         on_intent: impl Fn(&CalendarIntent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = cx.theme();
-        let layout = CalendarLayout::measure(window.viewport_size(), theme.ui_scale, self.menu_bar_h);
+        let viewport = window.viewport_size();
+        let layout = CalendarLayout::measure_anchored(viewport, theme.ui_scale, self.menu_bar_h, self.anchor_bounds);
+        let mut motion = motion;
+        if !motion.is_settled() {
+            let mut clearance = (f32::from(layout.top) - self.menu_bar_h).max(0.);
+            if let Some(anchor) = self.anchor_bounds {
+                clearance = clearance.min((f32::from(layout.top) - f32::from(anchor.bottom())).max(0.));
+            }
+            motion.offset_px = motion.offset_px.min(clearance);
+        }
         let emit = Rc::new(on_intent);
 
         let grid_metrics = MonthGridMetrics { column: layout.column, row: layout.row, gap: px(CALENDAR_GAP), medium_weekdays: true };
@@ -303,43 +347,53 @@ impl CalendarProps {
                 }
             })
             .child(
-                Popover::new("calendar")
-                    .motion(motion, MotionAxis::YDown)
-                    .absolute()
-                    .top(layout.top)
-                    .right(layout.right)
-                    .w(layout.width)
-                    .max_h(layout.max_height)
-                    .p(layout.padding)
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
+                // Anchor positioning lives outside `Popover` because `apply_enter_motion` sets
+                // `.relative().top(-offset_px)` on the popover itself; placing `.absolute()` on
+                // `Popover` would get overwritten during the entrance animation.
+                anchored()
+                    .anchor(Anchor::TopRight)
+                    .position(point(viewport.width - layout.right, layout.top))
+                    .snap_to_window_with_margin(px(8.))
                     .child(
-                        h_flex()
-                            .justify_between()
-                            .flex_none()
-                            .pb_1()
-                            .child(nav("chevron-left", -1))
-                            .child(div().text_size(theme.font_size.heading).font_weight(FontWeight::SEMIBOLD).child(self.title))
-                            .child(nav("chevron-right", 1)),
-                    )
-                    .child(head_row)
-                    .child(
-                        v_flex()
-                            .id(SharedString::from(format!("calendar-grid-{}-{}", self.year, self.month)))
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .gap(px(CALENDAR_GAP))
-                            .children(weeks)
+                        Popover::new("calendar")
+                            .motion(motion, MotionAxis::YDown)
+                            .relative()
+                            .w(layout.width)
+                            .max_h(layout.max_height)
+                            .p(layout.padding)
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
+                            .when_some(self.bounds_out, |el, probe| {
+                                el.child(canvas(move |b, _, _| probe.set(Some(b)), |_, _, _, _| {}).absolute().inset(px(-1.)))
+                            })
                             .child(
-                                div()
+                                h_flex()
+                                    .justify_between()
                                     .flex_none()
-                                    .pt_2()
-                                    .text_size(theme.font_size.xs)
-                                    .line_height(px((16. * theme.ui_scale).round()))
-                                    .text_color(theme.colors.muted)
-                                    .child(self.hint),
+                                    .pb_1()
+                                    .child(nav("chevron-left", -1))
+                                    .child(div().text_size(theme.font_size.heading).font_weight(FontWeight::SEMIBOLD).child(self.title))
+                                    .child(nav("chevron-right", 1)),
+                            )
+                            .child(head_row)
+                            .child(
+                                v_flex()
+                                    .id(SharedString::from(format!("calendar-grid-{}-{}", self.year, self.month)))
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .gap(px(CALENDAR_GAP))
+                                    .children(weeks)
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .pt_2()
+                                            .text_size(theme.font_size.xs)
+                                            .line_height(px((16. * theme.ui_scale).round()))
+                                            .text_color(theme.colors.muted)
+                                            .child(self.hint),
+                                    ),
                             ),
                     ),
             )
@@ -415,6 +469,9 @@ mod tests {
         year: i32,
         month: u32,
         focus: FocusHandle,
+        motion: MotionFrame,
+        anchor_bounds: Option<Bounds<Pixels>>,
+        bounds_out: Rc<Cell<Option<Bounds<Pixels>>>>,
         intents: Vec<CalendarIntent>,
     }
 
@@ -453,8 +510,10 @@ mod tests {
                     hint: "Alt".into(),
                     lead: 1,
                     days,
+                    anchor_bounds: self.anchor_bounds,
+                    bounds_out: Some(self.bounds_out.clone()),
                 }
-                .paint(&self.focus, window, cx, cx.listener(Self::on_intent)),
+                .paint_with_motion(&self.focus, self.motion, window, cx, cx.listener(Self::on_intent)),
             )
         }
     }
@@ -465,7 +524,15 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            StandaloneCalendarHost { year: 2026, month: 12, focus, intents: Vec::new() }
+            StandaloneCalendarHost {
+                year: 2026,
+                month: 12,
+                focus,
+                motion: MotionFrame::SETTLED,
+                anchor_bounds: None,
+                bounds_out: Rc::new(Cell::new(None)),
+                intents: Vec::new(),
+            }
         });
         let win = size(px(800.), px(600.));
         cx.simulate_resize(win);
@@ -529,5 +596,69 @@ mod tests {
                 ]
             );
         });
+    }
+
+    #[test]
+    fn anchored_calendar_stays_aligned_with_button_and_in_viewport_on_narrow_and_wide_windows() {
+        for (win_w, win_h, btn_right, btn_bottom) in [
+            (1280., 800., 1259., 33.), // Wide desktop, sidebar closed
+            (1280., 800., 1015., 33.), // Wide desktop, in-page Find open
+            (800., 600., 786., 33.),   // Desktop with sidebar open
+            (390., 844., 378., 33.),   // Narrow window
+            (320., 568., 308., 33.),   // Very narrow window
+            (320., 300., 308., 33.),   // Short & narrow window
+        ] {
+            for size_px in UI_SIZES {
+                let scale = f32::from(size_px) / DEFAULT_UI_SIZE;
+                let anchor = Bounds::new(point(px(btn_right - 28.), px(btn_bottom - 28.)), size(px(28.), px(28.)));
+                let layout = CalendarLayout::measure_anchored(size(px(win_w), px(win_h)), scale, 0., Some(anchor));
+                let pop_right = px(win_w) - layout.right;
+                let pop_left = pop_right - layout.width;
+                assert!(pop_left >= px(8.), "left margin violated for ({win_w}, {win_h}) scale={scale}: {layout:?}");
+                assert!(layout.right >= px(8.), "right margin violated for ({win_w}, {win_h}) scale={scale}: {layout:?}");
+                assert_eq!(layout.top, px(btn_bottom + 8.));
+                assert!(layout.top + layout.max_height <= px(win_h - 8.));
+                if px(btn_right) - layout.width >= px(8.) {
+                    assert_eq!(pop_right, px(btn_right), "calendar must right-align to button when width fits");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn first_frame_with_active_motion_stays_anchored_not_top_left_and_fades_in(cx: &mut TestAppContext) {
+        cx.update(|app| set_active_theme(Theme::light(), app));
+        let bounds_out = Rc::new(Cell::new(None));
+        let anchor = Bounds::new(point(px(1231.), px(5.)), size(px(28.), px(28.)));
+        let frame0 = MotionFrame { progress: 0.0, opacity: 0.32, offset_px: 8.0, scale: 0.98 };
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            StandaloneCalendarHost {
+                year: 2026,
+                month: 12,
+                focus,
+                motion: frame0,
+                anchor_bounds: Some(anchor),
+                bounds_out: bounds_out.clone(),
+                intents: Vec::new(),
+            }
+        });
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let b0 = bounds_out.get().expect("frame 0 calendar bounds painted");
+        assert_eq!(b0.right(), anchor.right(), "frame 0 must anchor to button right edge, not top-left: {b0:?}");
+        assert_eq!(b0.top(), anchor.bottom(), "frame 0 must start right below button, not clipped at y=-8: {b0:?}");
+        assert!(b0.left() > px(900.), "frame 0 must not render in top-left corner: {b0:?}");
+
+        view.update(cx, |v, cx| {
+            v.motion = MotionFrame::SETTLED;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let b1 = bounds_out.get().expect("settled calendar bounds painted");
+        assert_eq!(b1.right(), b0.right(), "settled frame must not jump horizontally");
+        assert_eq!(b1.top(), anchor.bottom() + px(8.), "settled frame must finish 8px downward settle");
     }
 }

@@ -1046,4 +1046,171 @@ mod tests {
             }
         });
     }
+
+    #[gpui::test]
+    fn clicking_calendar_button_anchors_first_visible_frame_with_fade_across_sidebar_and_narrow_windows(cx: &mut TestAppContext) {
+        use crate::command_schema::SettingsTabId;
+        use crate::page::PageRoute;
+        use gpui::{px, size};
+
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = false;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        let host_plat = platform::create_host();
+        cx.update(|cx| {
+            platform::install_platform(host_plat.clone(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+
+        let mut tree = Tree::new();
+        tree.create_at(ROOT, 0, "Calendar test item");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s = AppShell::new(
+                Workspace::new(tree),
+                None,
+                Vec::new(),
+                std::path::PathBuf::from("/tmp/settings-cal.json"),
+                cfg,
+                None,
+                Some(tx),
+                rx,
+                false,
+                cx,
+            );
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.update(|_, cx| cx.set_reduce_motion(false));
+
+        let check_click_open = |vcx: &mut gpui::VisualTestContext, win_w: f32, win_h: f32, label: &str| {
+            vcx.simulate_resize(size(px(win_w), px(win_h)));
+            vcx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    s.page_host.update(cx, |ph, cx| {
+                        ph.settle_motion(cx);
+                        ph.node_page.update(cx, |np, cx| np.settle_motion(cx));
+                    });
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+
+            let (btn_bounds, painted_view) = shell
+                .read_with(vcx, |s, cx| s.page_host.read(cx).node_page.read(cx).calendar_button_bounds.get())
+                .unwrap_or_else(|| panic!("{label}: calendar button bounds must be recorded"));
+            assert_eq!(painted_view, size(px(win_w), px(win_h)), "{label}: viewport mismatch");
+
+            vcx.simulate_click(btn_bounds.center(), Default::default());
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+
+            let (cal, b0, running) = shell.read_with(vcx, |s, cx| {
+                let cal = s
+                    .overlays
+                    .read(cx)
+                    .active_calendar()
+                    .unwrap_or_else(|| panic!("{label}: calendar overlay open (btn={btn_bounds:?})"))
+                    .clone();
+                let c = cal.read(cx);
+                (cal.clone(), c.popover_bounds.get().expect("frame 0 popover bounds"), c.entrance.is_running())
+            });
+            assert!(running, "{label}: entrance fade-in must be active on first visible frame");
+            let frame0 = cal.read_with(vcx, |c, _| c.entrance.sample_at(0.0, false));
+            assert!(frame0.opacity < 1.0 && frame0.opacity > 0.0, "{label}: expected fade-in opacity, got {}", frame0.opacity);
+
+            assert!(b0.left() >= px(8.), "{label}: frame 0 left clipped: {b0:?}");
+            assert!(b0.right() <= px(win_w - 8.), "{label}: frame 0 right overflow: {b0:?}");
+            assert!(b0.top() >= btn_bounds.bottom(), "{label}: frame 0 overlapped button/top-left: {b0:?} vs {btn_bounds:?}");
+            assert!(b0.bottom() <= px(win_h - 8.), "{label}: frame 0 bottom overflow: {b0:?}");
+            if btn_bounds.right() - b0.size.width >= px(8.) {
+                assert_eq!(b0.right(), btn_bounds.right(), "{label}: frame 0 must anchor to button right edge");
+            }
+
+            vcx.update(|window, cx| {
+                shell.update(cx, |s, cx| s.overlays.update(cx, |ov, cx| ov.settle_motion(cx)));
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+
+            let (b1, still_running) = cal.read_with(vcx, |c, _| (c.popover_bounds.get().unwrap(), c.entrance.is_running()));
+            assert!(!still_running, "{label}: entrance must settle after 260ms");
+            assert_eq!(b1.right(), b0.right(), "{label}: must not jump horizontally between frame 0 and settled");
+            assert_eq!(b1.top(), btn_bounds.bottom() + px(8.), "{label}: settled top must sit 8px below button");
+
+            vcx.simulate_keystrokes("escape");
+            vcx.run_until_parked();
+            assert!(shell.read_with(vcx, |s, cx| s.overlays.read(cx).is_empty()), "{label}: escape closes calendar");
+        };
+
+        // 1. Desktop wide window, sidebar closed.
+        check_click_open(vcx, 1280., 800., "desktop-closed-sidebar");
+
+        // 2. Desktop window with sidebar open (changes column width & right padding).
+        shell.update(vcx, |s, cx| {
+            s.config.update(cx, |store, cx| store.update_mut(cx, |c| c.sidebar_open = true));
+        });
+        check_click_open(vcx, 880., 640., "desktop-open-sidebar");
+
+        // 3. Desktop window with in-page Find open (shifts calendar button left).
+        shell.update_in(vcx, |s, window, cx| {
+            s.page_host.update(cx, |ph, cx| {
+                ph.node_page.update(cx, |np, cx| np.search_for("Calendar", window, cx));
+            });
+        });
+        check_click_open(vcx, 1280., 800., "desktop-search-open");
+        shell.update_in(vcx, |s, window, cx| {
+            s.page_host.update(cx, |ph, cx| {
+                ph.node_page.update(cx, |np, cx| np.clear_search(window, cx));
+            });
+        });
+
+        // 4. Narrow windows (drawer closed -> clicking button anchors cleanly; drawer open + shortcut also stays anchored).
+        shell.update(vcx, |s, cx| {
+            s.config.update(cx, |store, cx| store.update_mut(cx, |c| c.sidebar_open = false));
+        });
+        check_click_open(vcx, 390., 844., "narrow-390");
+        check_click_open(vcx, 320., 568., "narrow-320");
+
+        shell.update(vcx, |s, cx| {
+            s.config.update(cx, |store, cx| store.update_mut(cx, |c| c.sidebar_open = true));
+        });
+        vcx.simulate_resize(size(px(390.), px(844.)));
+        vcx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.page_host.update(cx, |ph, cx| ph.settle_motion(cx));
+                CommandDispatcher::dispatch(&BindingTarget::simple("nav.calendar"), s, window, cx).unwrap();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let b_narrow_drawer = shell.read_with(vcx, |s, cx| {
+            s.overlays.read(cx).active_calendar().expect("calendar open over narrow drawer").read(cx).popover_bounds.get().unwrap()
+        });
+        assert!(b_narrow_drawer.left() >= px(8.) && b_narrow_drawer.right() <= px(382.));
+        assert!(b_narrow_drawer.top() >= px(33.));
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+
+        // 5. Auxiliary page without calendar button falls back cleanly to top-right without clipping.
+        vcx.simulate_resize(size(px(1280.), px(800.)));
+        vcx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.page_host.update(cx, |ph, cx| ph.navigate(PageRoute::Settings(SettingsTabId::General), Some(window), cx));
+                CommandDispatcher::dispatch(&BindingTarget::simple("nav.calendar"), s, window, cx).unwrap();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let b_settings = shell.read_with(vcx, |s, cx| {
+            s.overlays.read(cx).active_calendar().expect("calendar overlay open on Settings").read(cx).popover_bounds.get().unwrap()
+        });
+        assert_eq!(b_settings.right(), px(1280. - 36.), "settings fallback must open on right, not top-left: {b_settings:?}");
+        assert!(b_settings.top() >= px(38.), "settings fallback must stay below top bar: {b_settings:?}");
+    }
 }

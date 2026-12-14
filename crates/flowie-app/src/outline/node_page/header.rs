@@ -280,6 +280,7 @@ impl NodePage {
             sync_button,
             show_calendar,
             calendar_tip,
+            calendar_bounds: Some(self.calendar_button_bounds.clone()),
             show_save_slot: false,
             show_save_button: false,
             saved,

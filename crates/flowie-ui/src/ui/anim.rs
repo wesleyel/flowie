@@ -544,6 +544,12 @@ impl ScrollJourney {
         }
     }
 
+    pub fn take_remaining(&mut self) -> f32 {
+        let rem = self.remaining();
+        self.stop();
+        rem
+    }
+
     /// Add `distance` using the default wheel duration (`SCROLL_MOTION.wheel` = 115ms).
     pub fn push(&mut self, distance: f32) {
         self.push_with(distance, SCROLL_MOTION.wheel);
@@ -552,16 +558,29 @@ impl ScrollJourney {
     /// Add `distance` over `dur`; same-direction triggers extend from the current
     /// rendered position, while opposite-direction triggers replace the old target.
     pub fn push_with(&mut self, distance: f32, dur: Duration) {
+        self.push_at_with(distance, dur, Instant::now());
+    }
+
+    /// Deterministic clock variant of [`Self::push_with`].
+    pub fn push_at_with(&mut self, distance: f32, dur: Duration, now: Instant) {
         if distance.abs() < 1e-3 {
             return;
         }
         let rem = self.remaining();
         let next_total = if rem != 0.0 && (distance > 0.0) == (rem > 0.0) { rem + distance } else { distance };
-        self.set_with(next_total, dur);
+        // Keep the active frame anchor when re-targeting mid-flight so an input
+        // arriving shortly before vsync does not compress the next frame's `dt`.
+        let frame_anchor = self.running().then_some(self.last_frame).flatten().unwrap_or(now);
+        self.set_at_with(next_total, dur, frame_anchor);
     }
 
     /// Replace the active scroll journey with a fresh `distance` over `dur`.
     pub fn set_with(&mut self, distance: f32, dur: Duration) {
+        self.set_at_with(distance, dur, Instant::now());
+    }
+
+    /// Deterministic clock variant of [`Self::set_with`].
+    pub fn set_at_with(&mut self, distance: f32, dur: Duration, now: Instant) {
         if distance.abs() < 1e-3 || dur.is_zero() {
             self.stop();
             return;
@@ -570,16 +589,20 @@ impl ScrollJourney {
         self.delivered = 0.0;
         self.elapsed = 0.0;
         self.duration = dur.as_secs_f32();
-        self.last_frame = Some(Instant::now());
+        self.last_frame = Some(now);
     }
 
     /// Advance using wall-clock frame delta (clamped to 50ms for hitch resilience).
     pub fn step_with(&mut self, apply: impl FnMut(f32) -> bool) {
+        self.step_at_with(Instant::now(), apply);
+    }
+
+    /// Deterministic clock variant of [`Self::step_with`].
+    pub fn step_at_with(&mut self, now: Instant, apply: impl FnMut(f32) -> bool) {
         if !self.running() {
             return;
         }
-        let now = Instant::now();
-        let dt = self.last_frame.map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32()).min(0.05);
+        let dt = self.last_frame.map_or(1.0 / 60.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
         self.last_frame = Some(now);
         self.step_dt_with(dt, apply);
     }
@@ -593,7 +616,8 @@ impl ScrollJourney {
         let t = (self.elapsed / self.duration).clamp(0.0, 1.0);
         let target = if t >= 1.0 { self.total } else { self.total * ScrollMotion::ease(t) };
         let mut step = target - self.delivered;
-        if (self.total - target).abs() < 0.25 {
+        let snap_eps = (self.total.abs() * 0.015).clamp(1e-3, 0.04);
+        if (self.total - target).abs() < snap_eps {
             step = self.total - self.delivered;
         }
         if step == 0.0 {
@@ -838,6 +862,103 @@ mod tests {
         journey.push_with(200.0, SCROLL_MOTION.page);
         journey.push_with(-80.0, SCROLL_MOTION.wheel);
         assert!((journey.remaining() - (-80.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn scroll_journey_resists_input_phase_jitter_at_60_and_120hz_and_smooths_small_increments() {
+        for (label, frame_us, min_step_floor) in [("60Hz", 16_667u64, 8.0_f32), ("120Hz", 8_333u64, 3.5_f32)] {
+            let t0 = Instant::now();
+            // Ticks arrive 2-3ms before vsync frames (31ms, 64ms, 97ms, 130ms).
+            let ticks_us = [0u64, 31_000, 64_000, 97_000, 130_000];
+            let mut next_tick = 0usize;
+            let mut journey = ScrollJourney::default();
+            let mut steps = Vec::new();
+            let mut frame = 0u64;
+            while frame < 45 {
+                let f_us = frame * frame_us;
+                while next_tick < ticks_us.len() && ticks_us[next_tick] <= f_us {
+                    journey.push_at_with(20.0, SCROLL_MOTION.wheel, t0 + Duration::from_micros(ticks_us[next_tick]));
+                    next_tick += 1;
+                }
+                if frame > 0 {
+                    let mut dy = 0.0_f32;
+                    journey.step_at_with(t0 + Duration::from_micros(f_us), |s| {
+                        dy = s;
+                        true
+                    });
+                    if dy != 0.0 {
+                        steps.push((f_us, dy));
+                    }
+                    if next_tick == ticks_us.len() && !journey.running() {
+                        break;
+                    }
+                }
+                frame += 1;
+            }
+            assert!(!journey.running(), "{label}: journey should settle cleanly");
+            let total: f32 = steps.iter().map(|s| s.1).sum();
+            assert!((total - 100.0).abs() < 1e-3, "{label}: expected 100px total, got {total}");
+            // Active tick window (30ms..=150ms) must never dip from input-phase `dt` compression.
+            for &(t_us, dy) in &steps {
+                if (30_000..=150_000).contains(&t_us) {
+                    assert!(dy >= min_step_floor, "{label}: phase-compressed dip at {}ms: {dy}", t_us / 1000);
+                }
+            }
+        }
+
+        // Small increments (0.25px) still ease across multiple frames at 60Hz and 120Hz without snapping on frame 1.
+        for (label, dt, min_frames) in [("60Hz", 1.0 / 60.0, 4usize), ("120Hz", 1.0 / 120.0, 8usize)] {
+            let mut small = ScrollJourney::default();
+            small.push_with(0.25, SCROLL_MOTION.wheel);
+            let mut steps = Vec::new();
+            for _ in 0..32 {
+                if !small.running() {
+                    break;
+                }
+                small.step_dt_with(dt, |d| {
+                    steps.push(d);
+                    true
+                });
+            }
+            assert!(!small.running(), "{label}: small increment should finish");
+            assert!(steps.len() >= min_frames, "{label}: expected >= {min_frames} smooth steps, got {}", steps.len());
+            assert!(steps.iter().all(|&s| s > 0.0), "{label}: all steps must be positive");
+            let total: f32 = steps.iter().sum();
+            assert!((total - 0.25).abs() < 1e-4, "{label}: expected 0.25px total, got {total}");
+        }
+
+        // Reversal mid-flight flips direction on the very next frame with exact net displacement.
+        let t0 = Instant::now();
+        let mut rev = ScrollJourney::default();
+        rev.push_at_with(240.0, SCROLL_MOTION.page, t0);
+        let mut forward = 0.0_f32;
+        for f in 1..=3 {
+            rev.step_at_with(t0 + Duration::from_micros(f * 8_333), |d| {
+                forward += d;
+                true
+            });
+        }
+        assert!(forward > 20.0);
+        // Reversal arrives 1ms before frame 4.
+        rev.push_at_with(-80.0, SCROLL_MOTION.wheel, t0 + Duration::from_micros(4 * 8_333 - 1_000));
+        let mut first_rev = 0.0_f32;
+        rev.step_at_with(t0 + Duration::from_micros(4 * 8_333), |d| {
+            first_rev = d;
+            true
+        });
+        assert!(first_rev < -2.0, "expected immediate negative step without dt collapse, got {first_rev}");
+        let mut backward = first_rev;
+        for f in 5..=30 {
+            if !rev.running() {
+                break;
+            }
+            rev.step_at_with(t0 + Duration::from_micros(f * 8_333), |d| {
+                backward += d;
+                true
+            });
+        }
+        assert!(!rev.running());
+        assert!((backward - (-80.0)).abs() < 1e-3, "expected -80px after reversal, got {backward}");
     }
 
     #[test]

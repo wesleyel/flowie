@@ -77,6 +77,8 @@ Homebrew cask follows the newest version, including candidates.
 - **UI**
   - **Inline capsules stay clear of surrounding text**: dates, links, `@mentions`, `#tags`, and highlights now reserve their horizontal padding and leading icon width in layout, so text immediately before or after a pill (such as `!!` before a date) is never covered in either reading or editing view.
   - **Quick Capture from command palette**: Choosing Quick Capture from the command palette, menu bar, or in-window shortcut now opens the panel reliably instead of crashing.
+- **Outline**
+  - **Steadier, cleaner outline scrolling**: trackpad scrolling follows your fingers directly without trailing or background layout stutter on long pages, discrete mouse wheel ticks settle smoothly across 60Hz and 120Hz displays without losing small steps, reversing direction responds immediately, and scrolling past the top or bottom stops cleanly without idle jitter.
 
 ## [1.2.3] - 2026-12-10
 

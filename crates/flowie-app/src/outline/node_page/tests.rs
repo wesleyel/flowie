@@ -1073,6 +1073,67 @@ fn navigation_zoom_out_near_top_does_not_trigger_title_settle_drift(cx: &mut Tes
 }
 
 #[gpui::test]
+fn zoomed_page_title_settle_defers_during_active_scroll_and_cancels_on_reversal(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let wiki = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Wiki");
+        for i in 0..80 {
+            s.ws.tree.create_at(wiki, i, &format!("row {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        wiki
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Scroll into 0..44px (at 28px), then feed sub-0.5px trackpad tail events past the 180ms
+    // `watch_title_scroll` threshold: title snap must defer instead of fighting live inertia.
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-28.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    for _ in 0..4 {
+        cx.background_executor.advance_clock(Duration::from_millis(55));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-0.3))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let mid_px = page.read_with(cx, |p, cx| {
+        assert!(!p.wheel.running(), "title settle must not hijack active sub-0.5px scroll tail");
+        p.scroll_px(cx)
+    });
+    assert!((mid_px - 29.2).abs() < 0.5, "expected ~29.2px without snap jump, got {mid_px}");
+
+    // Once idle elapses, `settle_title` arms toward 44px; an immediate upward trackpad scroll
+    // stops the settle animation immediately and moves upward with zero lag.
+    cx.background_executor.advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    let before_rev = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(12.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let after_rev = page.read_with(cx, |p, cx| {
+        assert!(!p.wheel.running(), "trackpad reversal must cancel pending title settle animation");
+        p.scroll_px(cx)
+    });
+    assert!(((before_rev - after_rev) - 12.0).abs() < 0.5, "expected immediate -12px reversal, got {} -> {}", before_rev, after_rev);
+}
+
+#[gpui::test]
 fn upward_scroll_across_unmeasured_nonuniform_rows_moves_exact_distance(cx: &mut TestAppContext) {
     use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
 
@@ -1130,6 +1191,289 @@ fn upward_scroll_across_unmeasured_nonuniform_rows_moves_exact_distance(cx: &mut
         }
     }
     assert!(checked >= 5, "expected at least 5 visible upward steps, got {checked}");
+}
+
+#[gpui::test]
+fn downward_scroll_across_unmeasured_nonuniform_rows_and_round_trip_preserve_distance(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (wiki, start_row, tall_watch) = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Wiki");
+        let mut start_row = ROOT;
+        let mut tall_watch = ROOT;
+        for i in 0..22_000 {
+            let text = match i % 4 {
+                0 => format!("short {i}"),
+                1 => format!("medium {i} {}", "word ".repeat(28)),
+                2 => format!("tall {i} {}", "wrapped paragraph ".repeat(55)),
+                _ => format!("two line {i} {}", "token ".repeat(14)),
+            };
+            let id = s.ws.tree.create_at(wiki, i, &text);
+            if i == 5000 {
+                start_row = id;
+            }
+            if i == 5002 {
+                tall_watch = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (wiki, start_row, tall_watch)
+    });
+    let config = cx.new(|_| {
+        let mut cfg = AppConfig::default();
+        cfg.smooth_scroll = false;
+        ConfigStore::new(cfg)
+    });
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Jump straight to row 5000 with a fresh Heights cache and uniform 40px hints,
+    // then scroll down across non-uniform tall wrapped rows (40px hint vs ~200px real height).
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(start_row).unwrap();
+        p.heights = super::heights::Heights::default();
+        p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let start_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+    let mut checked = 0;
+    for step in 0..8 {
+        let before_watch = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(tall_watch).unwrap()).map(|b| b.top()));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after_watch = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(tall_watch).unwrap()).map(|b| b.top()));
+        if let (Some(b), Some(a)) = (before_watch, after_watch) {
+            let moved = b - a;
+            assert!((moved - px(25.)).abs() < px(1.), "down step {step}: expected 25px upward shift, got {moved:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked >= 4, "expected at least 4 visible downward steps across tall row, got {checked}");
+
+    // Reversing back up by the exact same 8 * 25px = 200px returns to the exact starting anchor.
+    for _ in 0..8 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let end_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+    assert_eq!(end_top.item_ix, start_top.item_ix);
+    assert!((end_top.offset_in_item - start_top.offset_in_item).abs() < px(0.5));
+
+    // Crossing completely unrefined rows (> LOCAL_BELOW away from 5000, still holding the coarse seed)
+    // downward must also refine on-demand instead of jumping ~160px on the unrefined estimate.
+    let unrefined_ix = page.read_with(cx, |p, _| {
+        let ix = p.list_item(start_row).unwrap() + 70;
+        let row_ix = ix - super::HEAD;
+        assert!(!p.heights.is_refined(row_ix), "target row must still be unrefined");
+        let span = p.heights.item_span(ix).unwrap().1;
+        assert!(span < 50.0, "target row must still hold coarse seed, got {span}");
+        ix
+    });
+    page.update(cx, |p, _| {
+        p.list.scroll_to(ListOffset { item_ix: unrefined_ix, offset_in_item: px(10.) });
+    });
+    for step in 0..4 {
+        let before = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        assert!(((after - before) - 25.0).abs() < 1.0, "unrefined down step {step}: expected +25px, got {}", after - before);
+    }
+}
+
+#[gpui::test]
+fn boundary_scrolls_do_not_spin_and_scroll_to_end_reverses_cleanly(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent, TouchPhase};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    session.update(cx, |s, cx| {
+        for i in 0..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("row {i} {}", "wrap ".repeat((i % 5) * 8)));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config.clone(), ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let epoch = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |p, _| p.heights.viewport_epoch().0);
+
+    // At top (0, 0): both high-precision pixel events and discrete wheel lines scrolling upward must not spin.
+    let e0 = epoch(cx);
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(20.))),
+            ..Default::default()
+        });
+        page.read_with(cx, |p, _| assert!(!p.wheel.running()));
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), e0, "top precise scroll must not wake scrollbar or spin");
+
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            ..Default::default()
+        });
+        page.read_with(cx, |p, _| assert!(!p.wheel.running(), "top discrete wheel must not arm at edge"));
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), e0, "top discrete wheel must not wake scrollbar or spin");
+
+    // At bottom: both Pixels and Lines scrolling downward must not spin.
+    page.update(cx, |p, cx| p.scroll_to_bottom(cx));
+    cx.run_until_parked();
+    let eb0 = epoch(cx);
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), eb0, "bottom precise scroll must not wake scrollbar or spin");
+
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+        page.read_with(cx, |p, _| assert!(!p.wheel.running(), "bottom discrete wheel must not arm at edge"));
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), eb0, "bottom discrete wheel must not wake scrollbar or spin");
+
+    // Immediate upward scroll right after `scroll_to_end()` (before layout resolves sentinel) moves exact distance.
+    page.update(cx, |p, cx| {
+        p.list.scroll_to_end();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let bottom_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    page.update(cx, |p, _| p.list.scroll_to_end());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(30.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let after_up = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(
+        ((bottom_px - after_up) - 30.0).abs() < 1.0,
+        "expected 30px upward move from scroll_to_end sentinel ({bottom_px} -> {after_up})"
+    );
+
+    // TouchPhase::Started from a trackpad immediately halts any active discrete WheelScroll animation.
+    page.update(cx, |p, _| p.push_wheel(px(-120.)));
+    page.read_with(cx, |p, _| assert!(p.wheel.running()));
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
+        touch_phase: TouchPhase::Started,
+        ..Default::default()
+    });
+    page.read_with(cx, |p, _| assert!(!p.wheel.running(), "trackpad touch start must arrest active wheel momentum"));
+}
+
+#[gpui::test]
+fn long_list_scroll_pauses_offscreen_refinement_preserves_subpixels_and_respects_reduced_motion(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let target_row = session.update(cx, |s, cx| {
+        let mut target = ROOT;
+        for i in 0..25_000 {
+            let id = s.ws.tree.create_at(ROOT, i, &format!("item {i} with sample text"));
+            if i == 20_000 {
+                target = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        target
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(target_row).unwrap();
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Flush one extra frame so the newly scrolled viewport rows complete `measure_drawn_items`
+    // before sampling `ref_before`.
+    page.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    // 1. Sub-pixel precision deep in a 25,000-row list: 50 * 0.1px = 5.0px with zero loss,
+    // and off-screen height refinement stays paused even while timers elapse mid-scroll.
+    let start_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    let ref_before = page.read_with(cx, |p, _| p.heights.refined_count);
+    for step in 0..50 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-0.1))),
+            ..Default::default()
+        });
+        if step % 5 == 0 {
+            cx.background_executor.advance_clock(Duration::from_millis(8));
+        }
+        cx.run_until_parked();
+    }
+    let end_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    let ref_after = page.read_with(cx, |p, _| p.heights.refined_count);
+    assert!(((end_px - start_px) - 5.0).abs() < 0.05, "expected 5.0px sub-pixel total, got {}", end_px - start_px);
+    assert_eq!(ref_after, ref_before, "active trackpad scrolling must pause off-screen height refinement");
+
+    // 2. Background refinement resumes once the scroll cooldown elapses.
+    cx.background_executor.advance_clock(Duration::from_millis(160));
+    cx.run_until_parked();
+    let ref_resumed = page.read_with(cx, |p, _| p.heights.refined_count);
+    assert!(ref_resumed > ref_after, "refinement must resume after idle cooldown ({ref_after} -> {ref_resumed})");
+
+    // 3. Reduced motion snaps active wheel / discrete wheel events immediately with zero animation frames.
+    cx.update(|_, app| app.set_reduce_motion(true));
+    let before_rm = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    cx.simulate_event(ScrollEvent { position: point(px(400.), px(300.)), delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() });
+    page.read_with(cx, |p, _| assert!(!p.wheel.running(), "reduced motion must not arm wheel animation"));
+    cx.run_until_parked();
+    let after_rm = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(((after_rm - before_rm) - 60.0).abs() < 0.5, "expected immediate 60px jump under reduced motion");
+
+    // 4. User scroll cancels pending `follow_edit` so caret follow never fights the scroll.
+    page.update(cx, |p, _| p.follow_edit = 8);
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ..Default::default()
+    });
+    page.read_with(cx, |p, _| assert_eq!(p.follow_edit, 0, "user scroll must clear pending follow_edit"));
 }
 
 #[gpui::test]

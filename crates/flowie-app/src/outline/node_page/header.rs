@@ -404,13 +404,22 @@ impl NodePage {
     pub(super) fn settle_title(&mut self, cx: &mut Context<Self>) {
         self.title_settle = None;
         let s = self.scroll_px(cx);
-        if self.model.zoom == ROOT || self.wheel.running() || s <= 0. || s >= TITLE_COLLAPSE {
+        if self.model.zoom == ROOT || s <= 0. || s >= TITLE_COLLAPSE {
+            return;
+        }
+        // Defer snapping while trackpad inertia tail, wheel animation, or drag auto-scroll
+        // is still active so 0..44px title settling never fights live user scrolling.
+        if self.wheel.running() || self.is_scroll_active() || cx.has_active_drag() {
+            self.title_settle = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+                this.update(cx, |this, cx| this.settle_title(cx)).ok();
+            }));
             return;
         }
         let target = if s < TITLE_COLLAPSE / 2. { 0. } else { TITLE_COLLAPSE };
         if self.config.read(cx).config().smooth_scroll && !flowie_ui::platform::prefers_reduced_motion(cx) {
             self.wheel.push_with(px(target - s), flowie_ui::ui::anim::SCROLL_MOTION.jump);
-        } else {
+        } else if !self.heights.scroll_to_px(&self.list, target) {
             self.list.set_offset_from_scrollbar(gpui::point(gpui::Pixels::ZERO, px(-target)));
         }
         cx.notify();

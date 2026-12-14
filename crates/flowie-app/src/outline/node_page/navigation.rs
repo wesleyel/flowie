@@ -91,6 +91,14 @@ impl WheelScroll {
         self.journey.running()
     }
 
+    pub fn remaining(&self) -> Pixels {
+        px(self.journey.remaining())
+    }
+
+    pub fn take_remaining(&mut self) -> Pixels {
+        px(self.journey.take_remaining())
+    }
+
     pub fn push(&mut self, distance: Pixels) {
         self.journey.push(f32::from(distance));
     }
@@ -367,7 +375,9 @@ impl NodePage {
         self.title_settle_suppressed.set(false);
         self.restored_top = None;
         self.reveal_input_caret = false;
+        self.follow_edit = 0;
         self.follow_row = None;
+        self.title_settle = None;
         self.heights.note_scroll();
     }
 

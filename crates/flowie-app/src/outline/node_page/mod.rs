@@ -216,6 +216,8 @@ pub struct NodePage {
     pub(crate) inline_query_pages: HashMap<NodeId, usize>,
     pub kill_buffer: String,
     pub wheel: WheelScroll,
+    pub(super) scroll_active: bool,
+    pub(super) scroll_idle_task: Option<gpui::Task<()>>,
     pub heights: Heights,
     pub follow_edit: u8,
     /// A row to bring into view over the next frames, and how many frames are left: see
@@ -441,6 +443,8 @@ impl NodePage {
             inline_query_pages: HashMap::new(),
             kill_buffer: String::new(),
             wheel: WheelScroll::default(),
+            scroll_active: false,
+            scroll_idle_task: None,
             heights: Heights::default(),
             follow_edit: 0,
             follow_row: None,
@@ -1437,10 +1441,21 @@ impl Render for NodePage {
         if self.wheel.running() {
             let mut wheel = std::mem::take(&mut self.wheel);
             let mut moved = false;
-            wheel.step_with(|step| {
-                moved = true;
-                self.scroll_by_pixels(step, window, cx)
-            });
+            let before = self.list.logical_scroll_top();
+            if prefers_reduced_motion(cx) {
+                let rem = wheel.take_remaining();
+                wheel.stop();
+                self.scroll_by_pixels(rem, window, cx);
+                moved = self.list.logical_scroll_top() != before;
+            } else {
+                wheel.step_with(|step| {
+                    let can_continue = self.scroll_by_pixels(step, window, cx);
+                    if self.list.logical_scroll_top() != before {
+                        moved = true;
+                    }
+                    can_continue
+                });
+            }
             self.wheel = wheel;
             if moved {
                 drag_scrolled = true;
@@ -1542,16 +1557,56 @@ impl Render for NodePage {
                         return;
                     }
                     let dy = e.delta.pixel_delta(px(20.)).y;
+                    if e.delta.precise() && e.touch_phase == gpui::TouchPhase::Started {
+                        let stopped = wheel_target.update(cx, |this, cx| {
+                            if this.wheel.running() {
+                                this.wheel.stop();
+                                cx.notify();
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if dy == Pixels::ZERO {
+                            if stopped {
+                                cx.stop_propagation();
+                            }
+                            return;
+                        }
+                    }
                     let taken = dy != Pixels::ZERO
                         && wheel_target.update(cx, |this, cx| {
-                            this.on_user_scroll();
-                            if !e.delta.precise() && this.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx) {
-                                this.wheel.push(-dy);
-                            } else {
-                                this.wheel.stop();
-                                if !this.scroll_by_pixels(-dy, window, cx) && this.heights.current_map(this.model.zoom).is_none() {
-                                    return false;
+                            let delta = -dy;
+                            let smooth_wheel =
+                                !e.delta.precise() && this.config.read(cx).config().smooth_scroll && !prefers_reduced_motion(cx);
+                            if smooth_wheel {
+                                if !this.can_scroll_delta(delta, window, cx) {
+                                    let was_running = this.wheel.running();
+                                    this.wheel.stop();
+                                    let closed = this.popover.close() | this.capsule_panel.take().is_some();
+                                    if was_running || closed {
+                                        cx.notify();
+                                    }
+                                    return this.heights.current_map(this.model.zoom).is_some();
                                 }
+                                this.on_user_scroll();
+                                this.mark_scroll_active(cx);
+                                this.wheel.push(delta);
+                            } else {
+                                let was_running = this.wheel.running();
+                                this.wheel.stop();
+                                let before = this.list.logical_scroll_top();
+                                let _ = this.scroll_by_pixels(delta, window, cx);
+                                let moved = this.list.logical_scroll_top() != before;
+                                if !moved {
+                                    let closed = this.popover.close() | this.capsule_panel.take().is_some();
+                                    if was_running || closed {
+                                        cx.notify();
+                                    }
+                                    return this.heights.current_map(this.model.zoom).is_some();
+                                }
+                                this.on_user_scroll();
+                                this.mark_scroll_active(cx);
                             }
                             this.popover.close();
                             this.capsule_panel = None;

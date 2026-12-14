@@ -73,6 +73,7 @@ fn scroll_list_to(map: &HeightMap, list: &ListState, top_px: f64) {
 /// Apply a real pixel delta to the current logical anchor. No absolute coordinate survives
 /// a frame: layout, a scrollbar jump or remeasurement can change the anchor. Returns false
 /// when movement should stop in this direction.
+#[cfg(test)]
 pub(super) fn scroll_by(map: &HeightMap, list: &ListState, delta: Pixels) -> bool {
     scrollmap::gpui::scroll_list_by(map, list, delta)
 }
@@ -179,6 +180,11 @@ impl Heights {
                 self.refined_count += 1;
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_refined(&self, ix: usize) -> bool {
+        self.refined.get(ix).copied().unwrap_or(false)
     }
 
     fn splice_refinement(&mut self, removed: Range<usize>, inserted_len: usize) {
@@ -569,11 +575,27 @@ impl flowie_ui::ui::scrollbar::ScrollModel for MappedScroll {
 }
 
 impl NodePage {
+    pub(super) fn is_scroll_active(&self) -> bool {
+        self.wheel.running() || self.scroll_active
+    }
+
+    pub(super) fn mark_scroll_active(&mut self, cx: &mut Context<Self>) {
+        self.scroll_active = true;
+        self.scroll_idle_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.scroll_active = false;
+                this.scroll_idle_task = None;
+                cx.notify();
+            });
+        }));
+    }
+
     pub(super) fn needs_height_refinement(&self, cx: &App) -> bool {
         self.heights.refined_count < self.model.display.len()
             && !self.heights.map.borrow().is_frozen()
             && !cx.has_active_drag()
-            && !self.wheel.running()
+            && !self.is_scroll_active()
     }
 
     /// Capture both the list item and the actual painted editor. A hidden
@@ -1050,9 +1072,9 @@ impl NodePage {
     }
 
     fn refine_estimates(&mut self, spacing: LineSpacing, window: &Window, cx: &App) {
-        // Scrollbar dragging, bullet dragging, or active smooth wheel scrolling needs crisp frame
+        // Scrollbar dragging, bullet dragging, or active scrolling needs crisp frame
         // pacing; resume off-screen refinement once interaction settles.
-        if self.heights.map.borrow().is_frozen() || cx.has_active_drag() || self.wheel.running() {
+        if self.heights.map.borrow().is_frozen() || cx.has_active_drag() || self.is_scroll_active() {
             return;
         }
         let n = self.model.display.len();
@@ -1174,22 +1196,37 @@ impl NodePage {
 
     fn measured_item_height(&self, ix: usize, cx: &App) -> Option<f64> {
         let count = self.model.display.len() + HEAD + 1;
+        let fresh_bounds_height =
+            || (!self.heights.bounds_stale).then(|| self.list.bounds_for_item(ix).map(|b| f64::from(f32::from(b.size.height)))).flatten();
         if ix == 0 {
-            return self.heights.edges.0;
+            return self.heights.edges.0.or_else(fresh_bounds_height);
         }
         if ix + 1 == count {
-            return self.heights.edges.1;
+            return self.heights.edges.1.or_else(fresh_bounds_height);
         }
         let d = self.model.display.get(ix.checked_sub(HEAD)?)?;
         if d.leaving {
             return Some(0.);
         }
         let (key, _) = self.row_key(d.row.id, d.row.depth, cx)?;
-        self.heights.rows.get(&d.row.id).filter(|c| c.key == key).and_then(|c| c.measured)
+        if let Some(h) = self.heights.rows.get(&d.row.id).filter(|c| c.key == key).and_then(|c| c.measured) {
+            return Some(h);
+        }
+        if self.anims.t(d.row.id, Channel::Enter).is_none_or(|t| t >= 1.) {
+            if let Some(h) = fresh_bounds_height() {
+                return Some(h);
+            }
+        }
+        None
     }
 
     pub(super) fn premeasure_above_viewport(&mut self, viewport_w: f32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.heights.dirty || self.heights.map.borrow().is_frozen() || viewport_w <= 0. || cx.has_active_drag() {
+        if self.heights.dirty
+            || self.heights.map.borrow().is_frozen()
+            || viewport_w <= 0.
+            || cx.has_active_drag()
+            || self.is_scroll_active()
+        {
             return;
         }
         const ABOVE_PREMEASURE: usize = 16;
@@ -1203,13 +1240,13 @@ impl NodePage {
     }
 
     fn default_footer_height(&self, window: &Window, cx: &App) -> f64 {
-        if self.config.read(cx).config().typewriter_mode {
-            let list_h = f32::from(self.list.viewport_bounds().size.height);
-            let viewport_h = if list_h > 0. { list_h } else { f32::from(window.viewport_size().height) };
-            f64::from((0.55 * viewport_h).max(40.))
-        } else {
-            40.
+        if self.compact_capture {
+            return 16.;
         }
+        let list_h = f32::from(self.list.viewport_bounds().size.height);
+        let viewport_h = if list_h > 0. { list_h } else { f32::from(window.viewport_size().height) };
+        let typewriter = self.config.read(cx).config().typewriter_mode;
+        f64::from(super::footer::footer_min_height(viewport_h, self.model.display.is_empty(), typewriter))
     }
 
     fn measured_or_predicted_height(&mut self, ix: usize, window: &Window, cx: &App) -> f64 {
@@ -1234,53 +1271,158 @@ impl NodePage {
         h
     }
 
-    /// Scroll by `delta` pixels, using pre-measured or text-predicted heights when crossing
-    /// row boundaries upward so scrolling never jumps against coarse estimates.
+    fn exact_or_predicted_height(&mut self, ix: usize, window: &Window, cx: &App) -> f64 {
+        self.measured_or_predicted_height(ix, window, cx)
+    }
+
+    fn is_at_bottom_anchor(&mut self, top: ListOffset, count: usize, viewport_h: f64, window: &Window, cx: &App) -> bool {
+        if top.item_ix >= count {
+            return true;
+        }
+        if let Some(map) = self.heights.current_map(self.model.zoom) {
+            let approx_below = map.sums.total() - map.sums.prefix(top.item_ix) - f64::from(top.offset_in_item).max(0.);
+            if approx_below > viewport_h + 512.0 && count.saturating_sub(top.item_ix) > 96 {
+                return false;
+            }
+        }
+        let mut avail = 0.0_f64;
+        let into = f64::from(top.offset_in_item).max(0.);
+        for ix in top.item_ix..count {
+            let h = self.exact_or_predicted_height(ix, window, cx);
+            avail += if ix == top.item_ix { (h - into).max(0.) } else { h };
+            if avail > viewport_h + 1e-2 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// True when `delta` can move from the current scroll anchor without hitting an
+    /// already-reached top or bottom boundary.
+    pub(super) fn can_scroll_delta(&mut self, delta: Pixels, window: &Window, cx: &App) -> bool {
+        let viewport_h = f64::from(self.list.viewport_bounds().size.height);
+        if self.heights.map.borrow().is_frozen() || viewport_h <= 0. || delta == Pixels::ZERO {
+            return false;
+        }
+        let top = self.list.logical_scroll_top();
+        let count = self.model.display.len() + HEAD + 1;
+        if delta < Pixels::ZERO {
+            return top.item_ix > 0 || top.offset_in_item > Pixels::ZERO;
+        }
+        !self.is_at_bottom_anchor(top, count, viewport_h, window, cx)
+    }
+
+    /// Scroll by `delta` pixels, using measured or text-predicted row heights when crossing
+    /// row boundaries in either direction so scrolling never jumps against coarse estimates.
     pub(super) fn scroll_by_pixels(&mut self, delta: Pixels, window: &Window, cx: &App) -> bool {
-        if self.heights.map.borrow().is_frozen() || self.list.viewport_bounds().size.height <= Pixels::ZERO {
+        let viewport_h = f64::from(self.list.viewport_bounds().size.height);
+        if self.heights.map.borrow().is_frozen() || viewport_h <= 0. {
             return false;
         }
         if delta == Pixels::ZERO {
             return true;
         }
+        const MAX_ON_DEMAND: usize = 32;
+        let top = self.list.logical_scroll_top();
+        let count = self.model.display.len() + HEAD + 1;
         if delta < Pixels::ZERO {
-            let top = self.list.logical_scroll_top();
-            let count = self.model.display.len() + HEAD + 1;
-            if top.item_ix < count {
-                let mut ix = top.item_ix;
-                let mut remaining = f64::from(-delta);
-                let into = f64::from(top.offset_in_item);
-                if remaining <= into {
-                    let next_into = (into - remaining).max(0.);
-                    self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(next_into as f32) });
-                    return ix > 0 || next_into > 0.;
-                }
-                remaining -= into;
-                const MAX_ON_DEMAND: usize = 32;
-                let mut measured = 0;
-                while ix > 0 && measured < MAX_ON_DEMAND {
+            let mut remaining = f64::from(-delta);
+            if top.item_ix >= count {
+                // `scroll_to_end()` leaves a past-the-end sentinel before layout resolves it:
+                // walk back `viewport_h + remaining` from the bottom using real/predicted heights.
+                let total_back = viewport_h + remaining;
+                let mut back_sum = 0.0_f64;
+                let mut ix = count;
+                let mut steps = 0usize;
+                while ix > 0 && steps < MAX_ON_DEMAND {
                     ix -= 1;
-                    let h = self.measured_or_predicted_height(ix, window, cx);
-                    measured += 1;
-                    if h >= remaining {
-                        let next_into = (h - remaining).max(0.);
+                    let h = self.exact_or_predicted_height(ix, window, cx);
+                    back_sum += h;
+                    steps += 1;
+                    if back_sum >= total_back {
+                        let next_into = (back_sum - total_back).max(0.);
                         self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(next_into as f32) });
                         return ix > 0 || next_into > 0.;
                     }
-                    remaining -= h;
                 }
                 if ix == 0 {
                     self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: Pixels::ZERO });
                     return false;
                 }
                 let Some(map) = self.heights.current_map(self.model.zoom) else { return false };
-                let target = (map.sums.prefix(ix) - remaining).max(0.);
+                let target = (map.sums.prefix(ix) - (total_back - back_sum)).max(0.);
                 scroll_list_to(&map, &self.list, target);
                 return target > 0.;
             }
+            let mut ix = top.item_ix;
+            let into = f64::from(top.offset_in_item).max(0.);
+            if ix == 0 && into <= 0. {
+                return false;
+            }
+            if remaining <= into {
+                let next_into = (into - remaining).max(0.);
+                self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(next_into as f32) });
+                return ix > 0 || next_into > 0.;
+            }
+            remaining -= into;
+            let mut measured = 0usize;
+            while ix > 0 && measured < MAX_ON_DEMAND {
+                ix -= 1;
+                let h = self.exact_or_predicted_height(ix, window, cx);
+                measured += 1;
+                if h >= remaining {
+                    let next_into = (h - remaining).max(0.);
+                    self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(next_into as f32) });
+                    return ix > 0 || next_into > 0.;
+                }
+                remaining -= h;
+            }
+            if ix == 0 {
+                self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: Pixels::ZERO });
+                return false;
+            }
+            let Some(map) = self.heights.current_map(self.model.zoom) else { return false };
+            let target = (map.sums.prefix(ix) - remaining).max(0.);
+            scroll_list_to(&map, &self.list, target);
+            return target > 0.;
+        }
+
+        if self.is_at_bottom_anchor(top, count, viewport_h, window, cx) {
+            return false;
+        }
+        let mut ix = top.item_ix;
+        let mut into = f64::from(top.offset_in_item).max(0.);
+        let mut remaining = f64::from(delta);
+        let mut steps = 0usize;
+        while ix < count && steps < MAX_ON_DEMAND {
+            let h = self.exact_or_predicted_height(ix, window, cx);
+            steps += 1;
+            if into + remaining < h {
+                let next = ListOffset { item_ix: ix, offset_in_item: px((into + remaining) as f32) };
+                if self.is_at_bottom_anchor(next, count, viewport_h, window, cx) {
+                    self.list.scroll_to_end();
+                    return false;
+                }
+                self.list.scroll_to(next);
+                return true;
+            }
+            remaining -= h - into;
+            ix += 1;
+            into = 0.;
+        }
+        if ix >= count {
+            self.list.scroll_to_end();
+            return false;
         }
         let Some(map) = self.heights.current_map(self.model.zoom) else { return false };
-        scroll_by(&map, &self.list, delta)
+        let target = map.sums.prefix(ix) + remaining;
+        let max = map.max_scroll(viewport_h);
+        if target >= max {
+            self.list.scroll_to_end();
+            return false;
+        }
+        scroll_list_to(&map, &self.list, target);
+        true
     }
 
     /// Recompute only the display rows whose source node was edited, updating the height map in
@@ -1360,7 +1502,7 @@ impl NodePage {
                 self.heights.mark_refined(ix - HEAD);
             }
             let mut map = self.heights.map.borrow_mut();
-            if map.is_frozen() || map.sums.get(ix) != h {
+            if map.is_frozen() || (map.sums.get(ix) - h).abs() >= 0.5 {
                 map.set(ix, h);
                 corrected = true;
             }

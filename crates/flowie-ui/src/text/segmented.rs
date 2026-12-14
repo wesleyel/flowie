@@ -1418,6 +1418,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cjk_punctuation_wraps_with_the_previous_glyph_and_keeps_raw_hits(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        let theme = crate::ui::theme::Theme::light();
+        let font = gpui::font("Inter");
+        let style = rich::Style {
+            theme: &theme,
+            font: font.clone(),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        let raw = "**甲**乙丙丁。戊 $x$ #归档";
+        let dot = raw.find('。').unwrap();
+        let prev = raw.find('丁').unwrap();
+        cx.update(|window, _| {
+            let edit = rich::build_edit(raw, &(dot..dot), &style);
+            for (pieces, map) in [rich::build_display(raw, &style), (edit.pieces, edit.map)] {
+                let pre = build_pre_items(&pieces, &map, &font, px(15.), px(24.), window);
+                let layout =
+                    |width| SegmentedLayout::build(&pre, &map, raw.len(), &font, px(15.), px(24.), MathAlign::Center, width, window);
+                // Force the old break immediately before the stop, independent of font metrics.
+                let width = layout(None).position_for_raw(dot, &map).unwrap().0.x + px(0.25);
+                let wrapped = layout(Some(width));
+                wrapped.bounds.set(Bounds::new(point(px(0.), px(0.)), wrapped.size()));
+                let (p, h) = wrapped.position_for_raw(dot, &map).unwrap();
+                assert_eq!(wrapped.line_index_for_raw(prev), 1);
+                assert_eq!(wrapped.line_index_for_raw(dot), 1);
+                let hit = point(p.x + px(0.5), p.y + h * 0.5);
+                assert_eq!(wrapped.index_for_point(hit, true, &map, raw.len()), dot);
+                assert_eq!(wrapped.display_index_at_point(hit), Some(map.to_display(dot)));
+            }
+        });
+    }
+
+    #[gpui::test]
     fn soft_wrapped_hidden_markers_preserve_contiguous_lines_and_selection_bounds(cx: &mut gpui::TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
         let theme = crate::ui::theme::Theme::light();

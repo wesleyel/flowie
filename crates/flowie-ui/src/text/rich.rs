@@ -1791,6 +1791,21 @@ mod tests {
     }
 
     #[test]
+    fn cjk_punctuation_keeps_its_neighbor_without_absorbing_pills_or_hard_breaks() {
+        fn chunks<'a>(s: &'a str, pills: &[PillSpan]) -> Vec<&'a str> {
+            tokens_preserving_pills(s, pills).into_iter().map(|r| &s[r]).collect()
+        }
+        assert_eq!(chunks("后边标点！甲，乙。《丙丁》？", &[]), ["后", "边", "标", "点！", "甲，", "乙。", "《丙", "丁》？"]);
+        assert_eq!(chunks("甲\n。乙（丙）丁", &[]), ["甲", "\n", "。", "乙", "（丙）", "丁"]);
+        let text = "《标签》尾。";
+        let pill = PillSpan::new("《".len().."《标签".len(), gpui::black());
+        assert_eq!(chunks(text, &[pill]), ["《", "标签", "》", "尾。"]);
+        for s in ["API v2.4.7 (draft)!", "中文正常换行", "🐦🇨🇳 emoji", "한글 かな", "甲 ！乙", "甲\n。"] {
+            assert_eq!(tokens_preserving_pills(s, &[]), tokens(s), "{s}");
+        }
+    }
+
+    #[test]
     fn math_line_preserves_spaced_and_cjk_pills_without_splitting() {
         let theme = Theme::light();
         let style = Style {

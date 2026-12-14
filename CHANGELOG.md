@@ -81,6 +81,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Outline**
   - **Steadier, cleaner outline scrolling**: trackpad scrolling follows your fingers directly without trailing or background layout stutter on long pages, discrete mouse wheel ticks settle smoothly across 60Hz and 120Hz displays without losing small steps, reversing direction responds immediately, and scrolling past the top or bottom stops cleanly without idle jitter.
   - **Quieter scrolling on long pages**: continuous scrolling no longer keeps background layout timers or extra idle redraws running once the visible page has settled.
+  - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.
 
 ## [1.2.3] - 2026-12-10
 

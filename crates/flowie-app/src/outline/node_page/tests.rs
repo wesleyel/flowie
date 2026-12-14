@@ -1571,6 +1571,108 @@ fn scroll_cooldown_uses_single_task_stops_refine_polling_and_skips_idle_refresh_
 }
 
 #[gpui::test]
+fn large_single_delta_round_trip_within_budget_on_25000_varying_rows(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+
+    // Build 25,000 varying-height rows (> FAST_SEED_LIMIT = 20,000), including both
+    // alternating non-uniform rows and clustered short/tall sections.
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (alt_anchor, cluster_anchor) = session.update(cx, |s, cx| {
+        let mut alt_anchor = ROOT;
+        let mut cluster_anchor = ROOT;
+        for i in 0..25_000 {
+            let text = if (10_000..10_120).contains(&i) {
+                if i < 10_040 {
+                    format!("short cluster {i}")
+                } else {
+                    format!("tall cluster {i} {}", "wrapped paragraph ".repeat(55))
+                }
+            } else {
+                match i % 4 {
+                    0 => format!("short {i}"),
+                    1 => format!("medium {i} {}", "word ".repeat(28)),
+                    2 => format!("tall {i} {}", "wrapped paragraph ".repeat(55)),
+                    _ => format!("two line {i} {}", "token ".repeat(14)),
+                }
+            };
+            let id = s.ws.tree.create_at(ROOT, i, &text);
+            if i == 5_000 {
+                alt_anchor = id;
+            }
+            if i == 10_000 {
+                cluster_anchor = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (alt_anchor, cluster_anchor)
+    });
+    let config = cx.new(|_| {
+        let mut cfg = AppConfig::default();
+        cfg.smooth_scroll = false;
+        ConfigStore::new(cfg)
+    });
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    for (label, anchor, delta_px) in
+        [("alt-4500px", alt_anchor, 4500.0_f32), ("alt-8500px", alt_anchor, 8500.0_f32), ("cluster-2400px", cluster_anchor, 2400.0_f32)]
+    {
+        page.update(cx, |p, cx| {
+            let ix = p.list_item(anchor).unwrap();
+            p.heights = super::heights::Heights::default();
+            p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
+            p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let start_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+        let start_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-delta_px))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+
+        let mid_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+        assert!(mid_top.item_ix.saturating_sub(start_top.item_ix) > 32, "{label} must cross >32 rows");
+
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta_px))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+
+        let end_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+        let end_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        assert_eq!(end_top.item_ix, start_top.item_ix, "{label}: row mismatch {start_top:?} -> {end_top:?}");
+        assert!((end_top.offset_in_item - start_top.offset_in_item).abs() < px(0.5), "{label}: offset mismatch");
+        assert!((end_px - start_px).abs() < 0.5, "{label}: px mismatch {start_px} -> {end_px}");
+    }
+
+    // Beyond the 256-row on-demand cap, synchronous measurement remains bounded (no unbounded O(N) scan).
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(alt_anchor).unwrap();
+        p.heights = super::heights::Heights::default();
+        p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let ref_before = page.read_with(cx, |p, _| p.heights.refined_count);
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40_000.0))),
+        ..Default::default()
+    });
+    let ref_after = page.read_with(cx, |p, _| p.heights.refined_count);
+    assert!(ref_after - ref_before <= 260, "on-demand scroll measurement must stay bounded, refined {}", ref_after - ref_before);
+}
+
+#[gpui::test]
 fn local_structural_edits_update_active_search_incrementally_and_keep_new_rows(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
     let (folder, hit, sibling) = h.session.update(cx, |s, cx| {

@@ -1360,7 +1360,7 @@ impl NodePage {
         if delta == Pixels::ZERO {
             return true;
         }
-        const MAX_ON_DEMAND: usize = 32;
+        const MAX_ON_DEMAND: usize = 256;
         let top = self.list.logical_scroll_top();
         let count = self.model.display.len() + HEAD + 1;
         if delta < Pixels::ZERO {

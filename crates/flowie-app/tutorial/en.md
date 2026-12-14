@@ -6,6 +6,7 @@
     - [ ] Press {{key:note}} to add a note under a bullet (Shift-Enter for a new line; {{key:note}} again returns)
       Like this note. Notes hold longer context; pressing Enter on an empty last line starts the next bullet.
     - [ ] Press {{key:complete}} to tick off a to-do; press {{key:collapse}} / {{key:expand}} to fold or unfold ({{key:level-1}}–{{key:level-3}} folds by depth)
+      In Outline, choose “Show one more level” to open the next layer of folded branches or “Show one fewer level” to hide the deepest layer.
     - [ ] Click a bullet's dot (or press {{key:zoom-in}}) to zoom in — every bullet is a page; press {{key:zoom-out}} or click the top path to go back  [id:zoom]
     - [ ] Type / at a bullet's start for headings, to-dos, math, inline search, and templates; press {{key:jump}} to jump (or create a page), {{key:find}} to search, {{key:command-palette}} for all commands
     - Everything saves automatically on this device; undo anything with {{key:undo}} ({{key:today}} opens today's journal, {{key:sidebar}} toggles the sidebar, where clicking Starred or Outline folds that section and the buttons beside Outline expand or collapse every level)

@@ -58,7 +58,7 @@ use structure::DropTarget;
 pub const HEAD: usize = 1;
 
 /// Commands that mutate outline content or structure and are locked during Reading Mode.
-/// Folding (`outline.collapse`/`expand`/`expand_all`/`expand_level`), display toggles,
+/// Folding (including whole-page depth steps), display toggles,
 /// navigation, and search remain enabled.
 pub(crate) fn is_mutating_outline_command(id: &str) -> bool {
     matches!(
@@ -1451,6 +1451,9 @@ impl Page for NodePage {
     }
 
     fn command_state(&self, id: &CommandId, args: &CommandArgs, cx: &App) -> CommandState {
+        if blocks::page_depth_step(id.as_str()).is_some() {
+            return CommandState { enabled: self.can_step_page_depth(cx), ..CommandState::default() };
+        }
         if id.as_str() == "outline.reading_mode" {
             return CommandState { enabled: true, checked: self.reading_mode, label_override: None };
         }
@@ -1506,6 +1509,12 @@ impl Page for NodePage {
     }
 
     fn handle_command(&mut self, id: &CommandId, args: &CommandArgs, window: &mut Window, cx: &mut Context<Self>) -> Result<bool, String> {
+        let depth_step = blocks::page_depth_step(id.as_str());
+        // A removed zoom target must not redirect a page-local fold to Home.
+        // Ignore steps before the generic command path can cancel a preedit.
+        if depth_step.is_some() && (!self.can_step_page_depth(cx) || self.search_field.read(cx).is_focused(window)) {
+            return Ok(true);
+        }
         // A command can run before the session's event for the last outside change arrives
         // (a key in the same frame, the next step of a macro).
         if self.reconcile_with_tree(cx) {
@@ -1513,6 +1522,10 @@ impl Page for NodePage {
         }
         if std::mem::take(&mut self.pending_text_input_sync) {
             window.notify_text_input_changed(&self.focus);
+        }
+        if let Some(step) = depth_step {
+            self.step_page_depth(step, cx);
+            return Ok(true);
         }
         if id.as_str() == "outline.reading_mode" {
             let next = !self.reading_mode;

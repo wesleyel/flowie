@@ -1,7 +1,8 @@
 //! Block kinds, completion checkboxes, fold animations, and text colors.
 
 use flowie_core::{markup, BlockKind, NodeId, NodeIdSet};
-use gpui::{Context, Window};
+use flowie_editor::page_model::PageDepthStep;
+use gpui::{App, Context, Window};
 
 use flowie_ui::platform::prefers_reduced_motion;
 use flowie_ui::ui::anim::{self, Channel};
@@ -12,7 +13,41 @@ fn is_inline_query_node(tree: &flowie_core::Tree, id: NodeId) -> bool {
     tree.is_inline_query(id)
 }
 
+pub(super) fn page_depth_step(id: &str) -> Option<PageDepthStep> {
+    match id {
+        "outline.expand_one_level" => Some(PageDepthStep::More),
+        "outline.collapse_one_level" => Some(PageDepthStep::Less),
+        _ => None,
+    }
+}
+
 impl NodePage {
+    pub(super) fn can_step_page_depth(&self, cx: &App) -> bool {
+        !self.is_composing()
+            && !self.is_transient_popup_open()
+            && self.search_task.is_none()
+            && self.drag_state.is_none()
+            && self.model.can_step_depth(&self.session.read(cx).ws.tree)
+    }
+
+    pub(super) fn step_page_depth(&mut self, step: PageDepthStep, cx: &mut Context<Self>) {
+        let before = self.caret();
+        if !self.session.update(cx, |s, _| self.model.step_depth(&mut s.ws.tree, step, s.hide_completed)) {
+            return;
+        }
+        if step == PageDepthStep::Less {
+            let tree = &self.session.read(cx).ws.tree;
+            if let Some(parent) = self.editing_node().and_then(|id| self.model.folded_parent(id, tree)) {
+                let end = tree.content(parent).text.len();
+                self.set_edit_only(Some(Edit::new(Target::Text(parent), end)), cx);
+            } else if let Some(block) = self.model.block {
+                let visible = |id| self.model.folded_parent(id, tree).unwrap_or(id);
+                self.model.block = Some(BlockSel { anchor: visible(block.anchor), head: visible(block.head) });
+            }
+        }
+        self.commit_structure(before, false, cx);
+    }
+
     pub fn show_levels(&mut self, levels: usize, cx: &mut Context<Self>) {
         let before = self.caret();
         let zoom = self.model.zoom;

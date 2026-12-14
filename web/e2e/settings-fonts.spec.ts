@@ -42,16 +42,16 @@ test("the open settings picker refreshes after a bundled font arrives", async ({
     await expect.poll(() => mirror(page)).toBe("Code font");
     await page.keyboard.press("Enter");
 
-    // At this fixed viewport with the Appearance form scrolled to its end,
-    // Code font is the last row. Assert the real search field takes focus.
+    // Code font is the last row of the Appearance form at this viewport.
+    // A blank GPUI textarea can exist with no open menu: always click the
+    // trigger, then prove that typing reaches the font search below.
+    const codeFontTrigger = { x: 1030, y: 574 };
     const box = (await canvas.boundingBox())!;
     await page.mouse.move(box.x + 660, box.y + 460);
     await page.mouse.wheel(0, 2000);
-    await expect.poll(async () => {
-      if (await mirror(page) === "") return "";
-      await canvas.click({ position: { x: 906, y: 574 } });
-      return mirror(page);
-    }, { timeout: 5_000, message: "open the Code font dropdown" }).toBe("");
+    await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    await canvas.click({ position: codeFontTrigger });
+    await expect.poll(() => mirror(page), { message: "open the Code font dropdown" }).toBe("");
     await page.keyboard.insertText("plex");
     await expect.poll(() => mirror(page)).toBe("plex");
     await page.keyboard.press("ArrowDown");
@@ -71,7 +71,7 @@ test("the open settings picker refreshes after a bundled font arrives", async ({
 
     // Reopening the control keeps the same SettingsPage and its family cache;
     // keyboard selection must see the newly registered face in that cache.
-    await canvas.click({ position: { x: 906, y: 574 } });
+    await canvas.click({ position: codeFontTrigger });
     await expect.poll(() => mirror(page)).toBe("");
     await page.keyboard.insertText("liberation mono");
     await expect.poll(() => mirror(page)).toBe("liberation mono");

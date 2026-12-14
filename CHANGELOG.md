@@ -67,6 +67,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Fixed
 
 - **macOS**
+  - **Clean IME reset on cancel**: Canceling Chinese IME composition via external updates or shortcuts while staying in the same field now reliably clears the macOS input-method candidate state without interrupting active composition or leaking into the next keystroke or field.
   - **Quit on first ⌘Q**: Pressing `⌘Q` (or choosing Quit from the menu or command palette, including from Quick Capture) now quits Flowie immediately instead of only closing the main window, while still prompting if saving fails.
   - **Crisper small app icon**: Removed a light-gray outer rim around the app icon on standard-resolution Mac displays.
 - **Updates**

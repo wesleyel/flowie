@@ -650,7 +650,7 @@ struct MacWindowState {
     close_callback: Option<Box<dyn FnOnce()>>,
     appearance_changed_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
-    last_input_focus_id: Option<FocusId>,
+    ime_sync: ImeSyncState<FocusId>,
     last_key_equivalent: Option<KeyDownEvent>,
     last_left_mouse_down_event: Option<Retained<AnyObject>>,
     synthetic_drag_counter: usize,
@@ -1162,7 +1162,7 @@ impl MacWindow {
                     close_callback: None,
                     appearance_changed_callback: None,
                     input_handler: None,
-                    last_input_focus_id: None,
+                    ime_sync: ImeSyncState::default(),
                     last_key_equivalent: None,
                     last_left_mouse_down_event: None,
                     synthetic_drag_counter: 0,
@@ -1449,6 +1449,7 @@ impl Drop for MacWindow {
             let _: () = msg_send![this.native_window, setDelegate: ptr::null_mut::<AnyObject>()];
         }
         this.input_handler.take();
+        this.ime_sync.on_close();
         // A delivery task queued by `report_visibility` may still run after the
         // GPUI window is gone; without a callback it has nothing to notify.
         this.visibility_callback.take();
@@ -1760,21 +1761,24 @@ impl PlatformWindow for MacWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+        let state = &self.0;
+        let native_view = state.lock().native_view;
         let new_focus_id = input_handler.focus_id();
-        let (discard_view, prev_handler) = {
-            let mut lock = self.0.as_ref().lock();
-            let prev_focus_id = lock.last_input_focus_id;
-            lock.last_input_focus_id = new_focus_id;
-            let discard = should_discard_on_handler_switch(prev_focus_id, new_focus_id)
-                && !lock.closed.load(Ordering::Acquire);
-            let prev_handler = if discard { lock.input_handler.take() } else { None };
-            (discard.then_some(lock.native_view), prev_handler)
-        };
-        drop(prev_handler);
-        if let Some(native_view) = discard_view {
-            unsafe { discard_marked_text_for_view(native_view) };
-        }
-        self.0.as_ref().lock().input_handler = Some(input_handler);
+        set_input_handler_with(
+            state.as_ref(),
+            |lock| ImeSyncParts {
+                input_handler: &mut lock.input_handler,
+                ime_sync: &mut lock.ime_sync,
+                closed: lock.closed.load(Ordering::Acquire),
+            },
+            input_handler,
+            new_focus_id,
+            || unsafe { discard_marked_text_for_view(native_view) },
+            |token| {
+                let executor = state.lock().foreground_executor.clone();
+                schedule_deferred_ime_sync(state, executor, token);
+            },
+        );
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -1782,42 +1786,22 @@ impl PlatformWindow for MacWindow {
     }
 
     fn text_input_state_changed(&self, change: TextInputStateChange) {
-        let (native_view, closed, handler) = {
-            let mut lock = self.0.as_ref().lock();
-            if matches!(change, TextInputStateChange::FocusLost) {
-                lock.last_input_focus_id = None;
-            }
-            let closed = lock.closed.load(Ordering::Acquire);
-            let handler = if matches!(change, TextInputStateChange::ContentChanged) && !closed {
-                lock.input_handler.take()
-            } else {
-                None
-            };
-            (lock.native_view, closed, handler)
-        };
-        if closed {
-            if let Some(handler) = handler {
-                let mut lock = self.0.as_ref().lock();
-                if lock.input_handler.is_none() {
-                    lock.input_handler = Some(handler);
-                }
-            }
-            return;
-        }
-        let has_handler = handler.is_some();
-        let has_marked = if let Some(mut handler) = handler {
-            let has_marked = handler.marked_text_range().is_some();
-            let mut lock = self.0.as_ref().lock();
-            if lock.input_handler.is_none() {
-                lock.input_handler = Some(handler);
-            }
-            has_marked
-        } else {
-            false
-        };
-        if should_discard_on_state_change(change, has_handler, has_marked) {
-            unsafe { discard_marked_text_for_view(native_view) };
-        }
+        let state = &self.0;
+        let native_view = state.lock().native_view;
+        text_input_state_changed_with(
+            state.as_ref(),
+            |lock| ImeSyncParts {
+                input_handler: &mut lock.input_handler,
+                ime_sync: &mut lock.ime_sync,
+                closed: lock.closed.load(Ordering::Acquire),
+            },
+            change,
+            || unsafe { discard_marked_text_for_view(native_view) },
+            |token| {
+                let executor = state.lock().foreground_executor.clone();
+                schedule_deferred_ime_sync(state, executor, token);
+            },
+        );
     }
 
     fn prompt(
@@ -3023,6 +3007,8 @@ extern "C" fn handle_key_event(
 
             drop(lock);
 
+            flush_pending_ime_sync(&window_state, None);
+
             let is_composing =
                 with_input_handler(this, |input_handler| input_handler.marked_text_range())
                     .flatten()
@@ -3901,6 +3887,7 @@ extern "C" fn insert_text(
 
         let text = text.to_str();
         let replacement_range = replacement_range.to_range();
+        get_window_state(this).lock().ime_sync.on_native_ime_input();
         with_input_handler(this, |input_handler| {
             input_handler.replace_text_in_range(replacement_range, text)
         });
@@ -3924,12 +3911,17 @@ extern "C" fn set_marked_text(
         let selected_range = selected_range.to_range();
         let replacement_range = replacement_range.to_range();
         let text = text.to_str();
+        get_window_state(this).lock().ime_sync.on_native_ime_input();
         with_input_handler(this, |input_handler| {
             input_handler.replace_and_mark_text_in_range(replacement_range, text, selected_range)
         });
     }
 }
 extern "C" fn unmark_text(this: &AnyObject, _: Sel) {
+    unsafe { get_window_state(this) }
+        .lock()
+        .ime_sync
+        .on_native_ime_input();
     with_input_handler(this, |input_handler| input_handler.unmark_text());
 }
 
@@ -4231,20 +4223,365 @@ fn drag_event_position(
     convert_mouse_position(drag_location, window_state.lock().content_size().height)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingContentSync<F> {
+    epoch: u64,
+    focus_id: F,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImeStateChangeAction<F> {
+    None,
+    DiscardNow,
+    ScheduleDeferredSync(PendingContentSync<F>),
+}
+
+#[derive(Debug)]
+struct ImeSyncState<F> {
+    last_focus_id: Option<F>,
+    epoch: u64,
+    pending_content_sync: Option<PendingContentSync<F>>,
+    scheduled_token: Option<PendingContentSync<F>>,
+}
+
+impl<F> Default for ImeSyncState<F> {
+    fn default() -> Self {
+        Self {
+            last_focus_id: None,
+            epoch: 0,
+            pending_content_sync: None,
+            scheduled_token: None,
+        }
+    }
+}
+
+impl<F: Copy + PartialEq + Eq> ImeSyncState<F> {
+    fn on_set_input_handler(
+        &mut self,
+        new_focus_id: Option<F>,
+        closed: bool,
+    ) -> (bool, Option<PendingContentSync<F>>) {
+        let prev_focus_id = self.last_focus_id;
+        self.last_focus_id = new_focus_id;
+        if prev_focus_id != new_focus_id {
+            self.epoch = self.epoch.wrapping_add(1);
+            self.pending_content_sync = None;
+            self.scheduled_token = None;
+        }
+        let discard_now = !closed && should_discard_on_handler_switch(prev_focus_id, new_focus_id);
+        let reschedule = if !closed && !discard_now {
+            self.take_reschedule_token()
+        } else {
+            None
+        };
+        (discard_now, reschedule)
+    }
+
+    fn on_text_input_state_changed(
+        &mut self,
+        change: TextInputStateChange,
+        closed: bool,
+    ) -> ImeStateChangeAction<F> {
+        match change {
+            TextInputStateChange::FocusLost => {
+                self.last_focus_id = None;
+                self.epoch = self.epoch.wrapping_add(1);
+                self.pending_content_sync = None;
+                self.scheduled_token = None;
+                if closed {
+                    ImeStateChangeAction::None
+                } else {
+                    ImeStateChangeAction::DiscardNow
+                }
+            }
+            TextInputStateChange::ContentChanged => {
+                if closed {
+                    return ImeStateChangeAction::None;
+                }
+                let Some(focus_id) = self.last_focus_id else {
+                    return ImeStateChangeAction::None;
+                };
+                let token = PendingContentSync {
+                    epoch: self.epoch,
+                    focus_id,
+                };
+                self.pending_content_sync = Some(token);
+                if self.scheduled_token == Some(token) {
+                    return ImeStateChangeAction::None;
+                }
+                self.scheduled_token = Some(token);
+                ImeStateChangeAction::ScheduleDeferredSync(token)
+            }
+            TextInputStateChange::FocusGained | TextInputStateChange::SelectionChanged => {
+                ImeStateChangeAction::None
+            }
+        }
+    }
+
+    fn on_native_ime_input(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pending_content_sync = None;
+        self.scheduled_token = None;
+    }
+
+    fn on_close(&mut self) {
+        self.last_focus_id = None;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pending_content_sync = None;
+        self.scheduled_token = None;
+    }
+
+    fn take_reschedule_token(&mut self) -> Option<PendingContentSync<F>> {
+        let token = self.pending_content_sync?;
+        if self.epoch == token.epoch && self.last_focus_id == Some(token.focus_id) {
+            if self.scheduled_token == Some(token) {
+                None
+            } else {
+                self.scheduled_token = Some(token);
+                Some(token)
+            }
+        } else {
+            self.pending_content_sync = None;
+            None
+        }
+    }
+
+    fn begin_deferred_sync(
+        &mut self,
+        expected: Option<PendingContentSync<F>>,
+        closed: bool,
+    ) -> Option<PendingContentSync<F>> {
+        if let Some(exp) = expected
+            && self.scheduled_token == Some(exp)
+        {
+            self.scheduled_token = None;
+        }
+        if closed {
+            self.pending_content_sync = None;
+            self.scheduled_token = None;
+            return None;
+        }
+        let token = self.pending_content_sync?;
+        if expected.is_some_and(|exp| exp != token) {
+            return None;
+        }
+        if self.epoch != token.epoch || self.last_focus_id != Some(token.focus_id) {
+            self.pending_content_sync = None;
+            return None;
+        }
+        Some(token)
+    }
+
+    fn finish_deferred_sync(
+        &mut self,
+        token: PendingContentSync<F>,
+        accepts_focused: bool,
+        has_marked: bool,
+        closed: bool,
+    ) -> bool {
+        if closed
+            || self.pending_content_sync != Some(token)
+            || self.epoch != token.epoch
+            || self.last_focus_id != Some(token.focus_id)
+        {
+            return false;
+        }
+        self.pending_content_sync = None;
+        if self.scheduled_token == Some(token) {
+            self.scheduled_token = None;
+        }
+        if accepts_focused && !has_marked {
+            self.epoch = self.epoch.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct ImeSyncParts<'a, H, F> {
+    input_handler: &'a mut Option<H>,
+    ime_sync: &'a mut ImeSyncState<F>,
+    closed: bool,
+}
+
 fn should_discard_on_handler_switch<T: PartialEq>(prev: Option<T>, next: Option<T>) -> bool {
     prev.is_some() && prev != next
 }
 
-fn should_discard_on_state_change(
-    change: TextInputStateChange,
-    has_handler: bool,
-    has_marked: bool,
-) -> bool {
-    match change {
-        TextInputStateChange::FocusLost => true,
-        TextInputStateChange::ContentChanged => has_handler && !has_marked,
-        TextInputStateChange::FocusGained | TextInputStateChange::SelectionChanged => false,
+fn set_input_handler_with<S, H, F>(
+    mutex: &Mutex<S>,
+    parts: impl Fn(&mut S) -> ImeSyncParts<'_, H, F>,
+    input_handler: H,
+    new_focus_id: Option<F>,
+    discard: impl FnOnce(),
+    schedule: impl FnOnce(PendingContentSync<F>),
+) where
+    F: Copy + PartialEq + Eq,
+{
+    let (discard_now, prev_handler, reschedule, deferred_install) = {
+        let mut lock = mutex.lock();
+        let sync_parts = parts(&mut lock);
+        let (discard_now, reschedule) = sync_parts
+            .ime_sync
+            .on_set_input_handler(new_focus_id, sync_parts.closed);
+        if discard_now {
+            let prev_handler = sync_parts.input_handler.take();
+            (true, prev_handler, None, Some(input_handler))
+        } else {
+            *sync_parts.input_handler = Some(input_handler);
+            (false, None, reschedule, None)
+        }
+    };
+    drop(prev_handler);
+    if discard_now {
+        discard();
+        if let Some(input_handler) = deferred_install {
+            let mut lock = mutex.lock();
+            let sync_parts = parts(&mut lock);
+            if !sync_parts.closed {
+                *sync_parts.input_handler = Some(input_handler);
+            }
+        }
+    } else if let Some(token) = reschedule {
+        schedule(token);
     }
+}
+
+fn text_input_state_changed_with<S, H, F>(
+    mutex: &Mutex<S>,
+    parts: impl Fn(&mut S) -> ImeSyncParts<'_, H, F>,
+    change: TextInputStateChange,
+    discard: impl FnOnce(),
+    schedule: impl FnOnce(PendingContentSync<F>),
+) where
+    F: Copy + PartialEq + Eq,
+{
+    let (action, hidden_handler) = {
+        let mut lock = mutex.lock();
+        let sync_parts = parts(&mut lock);
+        let action = sync_parts
+            .ime_sync
+            .on_text_input_state_changed(change, sync_parts.closed);
+        // Temporarily detach any installed handler while invoking AppKit so synchronous
+        // queries cannot re-enter GPUI while AppCell is borrowed by Window::draw.
+        let hidden_handler = if matches!(action, ImeStateChangeAction::DiscardNow) {
+            sync_parts.input_handler.take()
+        } else {
+            None
+        };
+        (action, hidden_handler)
+    };
+    match action {
+        ImeStateChangeAction::None => {
+            drop(hidden_handler);
+        }
+        ImeStateChangeAction::DiscardNow => {
+            discard();
+            if let Some(handler) = hidden_handler {
+                let mut lock = mutex.lock();
+                let sync_parts = parts(&mut lock);
+                if !sync_parts.closed && sync_parts.input_handler.is_none() {
+                    *sync_parts.input_handler = Some(handler);
+                }
+            }
+        }
+        ImeStateChangeAction::ScheduleDeferredSync(token) => {
+            drop(hidden_handler);
+            schedule(token);
+        }
+    }
+}
+
+fn flush_pending_ime_sync_with<S, H, F>(
+    mutex: &Mutex<S>,
+    parts: impl Fn(&mut S) -> ImeSyncParts<'_, H, F>,
+    expected: Option<PendingContentSync<F>>,
+    probe: impl FnOnce(&mut H) -> (bool, bool),
+    discard: impl FnOnce(),
+) -> bool
+where
+    F: Copy + PartialEq + Eq,
+{
+    let (token, mut handler) = {
+        let mut lock = mutex.lock();
+        let sync_parts = parts(&mut lock);
+        let Some(token) = sync_parts
+            .ime_sync
+            .begin_deferred_sync(expected, sync_parts.closed)
+        else {
+            return false;
+        };
+        let Some(handler) = sync_parts.input_handler.take() else {
+            return false;
+        };
+        (token, handler)
+    };
+
+    let (accepts_focused, has_marked) = probe(&mut handler);
+
+    let should_discard = {
+        let mut lock = mutex.lock();
+        let sync_parts = parts(&mut lock);
+        if !sync_parts.closed && sync_parts.input_handler.is_none() {
+            *sync_parts.input_handler = Some(handler);
+        }
+        sync_parts
+            .ime_sync
+            .finish_deferred_sync(token, accepts_focused, has_marked, sync_parts.closed)
+    };
+
+    if should_discard {
+        discard();
+        true
+    } else {
+        false
+    }
+}
+
+fn schedule_deferred_ime_sync(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    executor: ForegroundExecutor,
+    token: PendingContentSync<FocusId>,
+) {
+    let weak_state = Rc::downgrade(window_state);
+    executor
+        .spawn(async move {
+            if let Some(window_state) = weak_state.upgrade() {
+                flush_pending_ime_sync(&window_state, Some(token));
+            }
+        })
+        .detach();
+}
+
+fn flush_pending_ime_sync(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    expected: Option<PendingContentSync<FocusId>>,
+) -> bool {
+    let native_view = {
+        let lock = window_state.lock();
+        if lock.ime_sync.pending_content_sync.is_none() {
+            return false;
+        }
+        lock.native_view
+    };
+    flush_pending_ime_sync_with(
+        window_state.as_ref(),
+        |lock| ImeSyncParts {
+            input_handler: &mut lock.input_handler,
+            ime_sync: &mut lock.ime_sync,
+            closed: lock.closed.load(Ordering::Acquire),
+        },
+        expected,
+        |handler| {
+            if handler.query_accepts_focused_text_input() {
+                (true, handler.marked_text_range().is_some())
+            } else {
+                (false, false)
+            }
+        },
+        || unsafe { discard_marked_text_for_view(native_view) },
+    )
 }
 
 unsafe fn discard_marked_text_for_view(native_view: NonNull<AnyObject>) {
@@ -4265,7 +4602,23 @@ where
     if let Some(mut input_handler) = lock.input_handler.take() {
         drop(lock);
         let result = f(&mut input_handler);
-        window_state.lock().input_handler = Some(input_handler);
+        let reschedule = {
+            let mut lock = window_state.lock();
+            let closed = lock.closed.load(Ordering::Acquire);
+            if !closed && lock.input_handler.is_none() {
+                lock.input_handler = Some(input_handler);
+            }
+            if !closed {
+                lock.ime_sync
+                    .take_reschedule_token()
+                    .map(|token| (lock.foreground_executor.clone(), token))
+            } else {
+                None
+            }
+        };
+        if let Some((executor, token)) = reschedule {
+            schedule_deferred_ime_sync(&window_state, executor, token);
+        }
         Some(result)
     } else {
         None
@@ -4455,6 +4808,9 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+
     use super::*;
 
     #[test]
@@ -4505,6 +4861,288 @@ mod tests {
         }
     }
 
+    struct TestHandler {
+        focus_id: usize,
+        accepts_focused: Rc<Cell<bool>>,
+        has_marked: Rc<Cell<bool>>,
+        probed: Rc<Cell<usize>>,
+    }
+
+    struct TestWindowState {
+        input_handler: Option<TestHandler>,
+        ime_sync: ImeSyncState<usize>,
+        closed: bool,
+    }
+
+    struct TestImeHarness {
+        state: Mutex<TestWindowState>,
+        app_cell_borrowed: Cell<bool>,
+        discard_count: Cell<usize>,
+        scheduled: RefCell<VecDeque<PendingContentSync<usize>>>,
+    }
+
+    impl TestImeHarness {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(TestWindowState {
+                    input_handler: None,
+                    ime_sync: ImeSyncState::default(),
+                    closed: false,
+                }),
+                app_cell_borrowed: Cell::new(false),
+                discard_count: Cell::new(0),
+                scheduled: RefCell::new(VecDeque::new()),
+            }
+        }
+
+        fn parts(lock: &mut TestWindowState) -> ImeSyncParts<'_, TestHandler, usize> {
+            ImeSyncParts {
+                input_handler: &mut lock.input_handler,
+                ime_sync: &mut lock.ime_sync,
+                closed: lock.closed,
+            }
+        }
+
+        fn record_discard(&self) {
+            assert!(
+                self.state.try_lock().is_some(),
+                "must never invoke AppKit discardMarkedText while holding window mutex"
+            );
+            self.discard_count.set(self.discard_count.get() + 1);
+        }
+
+        fn set_input_handler(&self, handler: TestHandler) {
+            let focus_id = Some(handler.focus_id);
+            set_input_handler_with(
+                &self.state,
+                Self::parts,
+                handler,
+                focus_id,
+                || self.record_discard(),
+                |token| self.scheduled.borrow_mut().push_back(token),
+            );
+        }
+
+        fn take_input_handler(&self) -> Option<TestHandler> {
+            self.state.lock().input_handler.take()
+        }
+
+        fn text_input_state_changed(&self, change: TextInputStateChange) {
+            text_input_state_changed_with(
+                &self.state,
+                Self::parts,
+                change,
+                || self.record_discard(),
+                |token| self.scheduled.borrow_mut().push_back(token),
+            );
+        }
+
+        fn native_ime_callback(&self, f: impl FnOnce(&TestImeHarness)) {
+            self.state.lock().ime_sync.on_native_ime_input();
+            let taken = self.state.lock().input_handler.take();
+            assert!(taken.is_some(), "expected installed handler for IME callback");
+            let prev_borrowed = self.app_cell_borrowed.replace(true);
+            f(self);
+            self.app_cell_borrowed.set(prev_borrowed);
+            let reschedule = {
+                let mut lock = self.state.lock();
+                if !lock.closed && lock.input_handler.is_none() {
+                    lock.input_handler = taken;
+                }
+                if !lock.closed {
+                    lock.ime_sync.take_reschedule_token()
+                } else {
+                    None
+                }
+            };
+            if let Some(token) = reschedule {
+                self.scheduled.borrow_mut().push_back(token);
+            }
+        }
+
+        fn run_next_scheduled(&self) -> bool {
+            let Some(token) = self.scheduled.borrow_mut().pop_front() else {
+                return false;
+            };
+            self.flush(Some(token))
+        }
+
+        fn flush(&self, expected: Option<PendingContentSync<usize>>) -> bool {
+            flush_pending_ime_sync_with(
+                &self.state,
+                Self::parts,
+                expected,
+                |handler| {
+                    assert!(
+                        self.state.try_lock().is_some(),
+                        "must never probe handler while holding window mutex"
+                    );
+                    if self.app_cell_borrowed.get() {
+                        // Simulates GPUI AsyncWindowContext::update failing try_borrow_mut()
+                        // while AppCell is already borrowed.
+                        return (false, false);
+                    }
+                    handler.probed.set(handler.probed.get() + 1);
+                    if handler.accepts_focused.get() {
+                        (true, handler.has_marked.get())
+                    } else {
+                        (false, false)
+                    }
+                },
+                || self.record_discard(),
+            )
+        }
+    }
+
+    fn make_handler(focus_id: usize, has_marked: bool) -> (TestHandler, Rc<Cell<bool>>, Rc<Cell<usize>>) {
+        let marked = Rc::new(Cell::new(has_marked));
+        let probed = Rc::new(Cell::new(0));
+        let handler = TestHandler {
+            focus_id,
+            accepts_focused: Rc::new(Cell::new(true)),
+            has_marked: marked.clone(),
+            probed: probed.clone(),
+        };
+        (handler, marked, probed)
+    }
+
+    #[test]
+    fn ime_draw_handler_absence_same_focus_restore_and_active_composition_timing() {
+        // 1. Window::draw:4211 (take_input_handler) -> 4242 (render sends ContentChanged while
+        // AppCell is borrowed and handler is absent) -> 4270 (same focus restored) -> deferred
+        // sync runs once AppCell is released and discards cleared composition.
+        let harness = TestImeHarness::new();
+        let (h1, h1_marked, h1_probed) = make_handler(1, true);
+        harness.set_input_handler(h1);
+        assert_eq!(harness.discard_count.get(), 0);
+
+        harness.app_cell_borrowed.set(true);
+        let taken = harness.take_input_handler().expect("taken at draw:4211");
+        h1_marked.set(false); // composition was canceled before render
+        harness.text_input_state_changed(TextInputStateChange::ContentChanged);
+        assert_eq!(
+            h1_probed.get(),
+            0,
+            "ContentChanged must not re-entrantly probe handler while AppCell is borrowed"
+        );
+        assert_eq!(harness.discard_count.get(), 0);
+        assert_eq!(harness.scheduled.borrow().len(), 1);
+
+        harness.set_input_handler(taken); // same focus restored at draw:4270
+        assert_eq!(harness.discard_count.get(), 0);
+        harness.app_cell_borrowed.set(false);
+
+        assert!(harness.run_next_scheduled());
+        assert_eq!(h1_probed.get(), 1);
+        assert_eq!(harness.discard_count.get(), 1);
+
+        // 2. ContentChanged while composition is STILL active must NOT discard marked text.
+        h1_marked.set(true);
+        harness.app_cell_borrowed.set(true);
+        let taken = harness.take_input_handler().unwrap();
+        harness.text_input_state_changed(TextInputStateChange::ContentChanged);
+        harness.set_input_handler(taken);
+        harness.app_cell_borrowed.set(false);
+        assert!(!harness.run_next_scheduled());
+        assert_eq!(h1_probed.get(), 2);
+        assert_eq!(harness.discard_count.get(), 1);
+
+        // 3. Re-entrant AppCell borrow during deferred flush fails closed without discarding.
+        h1_marked.set(false);
+        harness.app_cell_borrowed.set(true);
+        harness.text_input_state_changed(TextInputStateChange::ContentChanged);
+        assert!(!harness.run_next_scheduled());
+        assert_eq!(h1_probed.get(), 2);
+        assert_eq!(harness.discard_count.get(), 1);
+        harness.app_cell_borrowed.set(false);
+
+        // 4. Nested runloop: deferred task fires while handler is still taken away, then
+        // same-focus restore reschedules and completes discard cleanly.
+        let taken = harness.take_input_handler().unwrap();
+        harness.text_input_state_changed(TextInputStateChange::ContentChanged);
+        assert!(!harness.run_next_scheduled());
+        assert_eq!(harness.discard_count.get(), 1);
+        harness.set_input_handler(taken);
+        assert_eq!(harness.scheduled.borrow().len(), 1);
+        assert!(harness.run_next_scheduled());
+        assert_eq!(harness.discard_count.get(), 2);
+    }
+
+    #[test]
+    fn ime_callback_internal_cancel_and_stale_deferred_cleanup_isolation() {
+        let harness = TestImeHarness::new();
+        let (h1, h1_marked, h1_probed) = make_handler(1, true);
+        harness.set_input_handler(h1);
+
+        // 1. Cancellation inside an NSTextInputClient callback (e.g. setMarkedText/paste while
+        // with_input_handler holds the handler and AppCell is borrowed) still discards once
+        // the callback finishes and restores the handler.
+        harness.native_ime_callback(|h| {
+            h1_marked.set(false);
+            h.text_input_state_changed(TextInputStateChange::ContentChanged);
+            assert_eq!(h.discard_count.get(), 0);
+            assert_eq!(h1_probed.get(), 0);
+        });
+        assert_eq!(harness.scheduled.borrow().len(), 1);
+        assert!(harness.run_next_scheduled());
+        assert_eq!(h1_probed.get(), 1);
+        assert_eq!(harness.discard_count.get(), 1);
+
+        // 2. New composition on the same focus invalidates an older pending deferred sync.
+        harness.app_cell_borrowed.set(true);
+        harness.text_input_state_changed(TextInputStateChange::ContentChanged);
+        harness.app_cell_borrowed.set(false);
+        assert_eq!(harness.scheduled.borrow().len(), 1);
+        harness.native_ime_callback(|_| {
+            h1_marked.set(true);
+        });
+        assert!(!harness.run_next_scheduled());
+        assert_eq!(h1_probed.get(), 1);
+        assert_eq!(harness.discard_count.get(), 1);
+
+        // 3. Focus switch (F1 -> F2) discards F1 synchronously and invalidates F1's pending sync
+        // so the stale task neither probes F2 nor discards F2's composition.
+        h1_marked.set(false);
+        harness.text_input_state_changed(TextInputStateChange::ContentChanged);
+        assert_eq!(harness.scheduled.borrow().len(), 1);
+        let (h2, _h2_marked, h2_probed) = make_handler(2, false);
+        harness.set_input_handler(h2);
+        assert_eq!(harness.discard_count.get(), 2);
+        assert!(!harness.run_next_scheduled());
+        assert_eq!(h2_probed.get(), 0);
+        assert_eq!(harness.discard_count.get(), 2);
+
+        // 4. FocusLost discards once synchronously (detaching handler during AppKit call) and
+        // invalidates any queued deferred sync.
+        harness.text_input_state_changed(TextInputStateChange::ContentChanged);
+        assert_eq!(harness.scheduled.borrow().len(), 1);
+        harness.text_input_state_changed(TextInputStateChange::FocusLost);
+        assert_eq!(harness.discard_count.get(), 3);
+        assert!(!harness.run_next_scheduled());
+        assert_eq!(harness.discard_count.get(), 3);
+
+        // 5. Pre-key flush (expected = None) discards immediately and makes the scheduled task a no-op.
+        let (h3, _h3_marked, h3_probed) = make_handler(3, false);
+        harness.set_input_handler(h3);
+        harness.text_input_state_changed(TextInputStateChange::ContentChanged);
+        assert!(harness.flush(None));
+        assert_eq!(h3_probed.get(), 1);
+        assert_eq!(harness.discard_count.get(), 4);
+        assert!(!harness.run_next_scheduled());
+        assert_eq!(harness.discard_count.get(), 4);
+
+        // 6. Window close prevents any pending sync from probing or calling AppKit.
+        harness.text_input_state_changed(TextInputStateChange::ContentChanged);
+        {
+            let mut lock = harness.state.lock();
+            lock.closed = true;
+            lock.ime_sync.on_close();
+        }
+        assert!(!harness.run_next_scheduled());
+        assert_eq!(h3_probed.get(), 1);
+        assert_eq!(harness.discard_count.get(), 4);
+    }
+
     #[test]
     fn ime_discard_decisions_and_view_input_context_discard_work() {
         assert!(!should_discard_on_handler_switch(None, Some(1usize)));
@@ -4512,36 +5150,24 @@ mod tests {
         assert!(should_discard_on_handler_switch(Some(1usize), Some(2usize)));
         assert!(should_discard_on_handler_switch(Some(1usize), None::<usize>));
 
-        assert!(should_discard_on_state_change(
-            TextInputStateChange::FocusLost,
-            false,
-            false
+        let mut state = ImeSyncState::<usize>::default();
+        assert_eq!(state.on_set_input_handler(Some(1), false), (false, None));
+        assert_eq!(
+            state.on_text_input_state_changed(TextInputStateChange::FocusGained, false),
+            ImeStateChangeAction::None
+        );
+        assert_eq!(
+            state.on_text_input_state_changed(TextInputStateChange::SelectionChanged, false),
+            ImeStateChangeAction::None
+        );
+        assert!(matches!(
+            state.on_text_input_state_changed(TextInputStateChange::ContentChanged, false),
+            ImeStateChangeAction::ScheduleDeferredSync(PendingContentSync { focus_id: 1, .. })
         ));
-        assert!(should_discard_on_state_change(
-            TextInputStateChange::ContentChanged,
-            true,
-            false
-        ));
-        assert!(!should_discard_on_state_change(
-            TextInputStateChange::ContentChanged,
-            true,
-            true
-        ));
-        assert!(!should_discard_on_state_change(
-            TextInputStateChange::ContentChanged,
-            false,
-            false
-        ));
-        assert!(!should_discard_on_state_change(
-            TextInputStateChange::FocusGained,
-            true,
-            false
-        ));
-        assert!(!should_discard_on_state_change(
-            TextInputStateChange::SelectionChanged,
-            true,
-            false
-        ));
+        assert_eq!(
+            state.on_text_input_state_changed(TextInputStateChange::FocusLost, false),
+            ImeStateChangeAction::DiscardNow
+        );
 
         autoreleasepool(|_| unsafe {
             let view: Retained<AnyObject> = msg_send![VIEW_CLASS, new];

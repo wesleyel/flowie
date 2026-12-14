@@ -441,7 +441,20 @@ pub struct OutlineDisclosureProps {
 
 /// Gutter fold chevron button.
 pub fn outline_disclosure(theme: &Theme, props: OutlineDisclosureProps) -> Stateful<Div> {
-    let glyph = svg().path(icon_path("chevron-right")).size(px(props.glyph_size)).text_color(theme.colors.muted);
+    // Keep the full first-line hit area even when the circular face is hidden.
+    let diameter = props.width.min(props.height);
+    let glyph = svg().path(icon_path("chevron-right")).size(px(props.glyph_size.min(diameter - 2.))).text_color(theme.colors.muted);
+    let face = div()
+        .size(px(diameter))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(theme.colors.muted.opacity(0.55))
+        .hover(|s| s.bg(theme.colors.hover).border_color(theme.colors.muted))
+        .child(glyph.with_transformation(Transformation::rotate(radians(props.angle_deg.to_radians()))));
     div()
         .id(props.id)
         .role(gpui::Role::Button)
@@ -455,10 +468,10 @@ pub fn outline_disclosure(theme: &Theme, props: OutlineDisclosureProps) -> State
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme.radius.sm)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.colors.hover))
-        .child(glyph.with_transformation(Transformation::rotate(radians(props.angle_deg.to_radians()))))
+        .opacity(0.)
+        .group_hover("row", |s| s.opacity(1.))
+        .child(face)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

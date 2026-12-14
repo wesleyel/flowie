@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Added
 
 - **Outline**
+  - **Fold controls**: Hover over a row with children to reveal a circled arrow for expanding or collapsing it.
   - **Markers keep pace with text**: bullets, checkboxes and the marker column scale with the outline font without changing indentation. Fold arrows stay clear of checkboxes at every size.
 - **Editor**
   - **Nested tags**: organize tags into hierarchies with `/` (such as `#work/design` or `#项目/设计`). Searching or clicking a parent tag also finds its subtags, tag completion displays the tree with indented children, and renaming a parent tag updates all of its subtags together.

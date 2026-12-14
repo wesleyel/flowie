@@ -903,8 +903,7 @@ impl NodePage {
         let can_fold = if searching { has_kids } else { foldable };
         let expanded = if searching { is_expanded_in_search } else { !collapsed };
         let gap = can_fold.then(|| disclosure_gap(top_pad + gutter_offset, line_h, glyph_size));
-        // A real branch must be discoverable without hover. Leaves neither
-        // draw a chevron nor intercept clicks in the parent guide.
+        // Only branches reserve a hover target. Leaves pass clicks through to the guide.
         let chevron = can_fold.then(|| {
             let angle = match (searching, expanded) {
                 (true, true) => 90.,

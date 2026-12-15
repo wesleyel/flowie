@@ -37,6 +37,8 @@ Homebrew cask follows the newest version, including candidates.
 ### Changed
 
 - **UI**
+  - **Paper Trash**: A clear title and empty state explain where deleted bullets go. Hovering over Restore or Delete highlights that bullet’s entire row.
+  - **Steady Home label**: The Home label stays aligned when you switch between an outline and built-in pages such as Trash.
   - **Gentler page changes**: Only the new content fades in when you open Trash, What's New or Settings. Back and Forward restore your place immediately. With Reduce Motion on, all three pages appear instantly.
   - **Shared outline sidebar across Trash and What's New**: opening Trash or What's New now keeps your outline sidebar right where it was—preserving its open or collapsed state, width, expanded folders, and scroll position—so you can toggle or resize it, use the narrow-window drawer, or click Home, a starred page, or any outline page to jump straight back.
   - **Smooth Paper motion**: Opening and closing the sidebar glides smoothly without shifting or rewrapping outline text, narrow windows slide the sidebar drawer with a fading backdrop, and menus, popovers, the command palette, dialogs, folds, checkboxes, page zooms, and scrolling settle gently while staying immediately responsive to typing and clicks and snapping instantly when Reduce Motion is enabled.
@@ -66,6 +68,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Clearer tab and section organization**: opening Settings now lands on General with Language right at the top, moves Data and the settings file into General, groups Editor options into Writing and Layout, and places About at the bottom of the sidebar.
   - **More room on narrow screens**: use the section picker to give forms the full width. In settings search, use the arrow keys to move through matching sections and Enter to open your choice.
 - **Search**
+  - **See why a command or template matched**: The command palette highlights the match and shows an English command name if that is what matched in a different display language. Template results show the matching text or path.
   - **See the match in context**: Search & Jump shows the matching line of a multiline bullet. Long lines shift to show the hit without splitting accented letters or emoji. Opening the result still takes you to the original bullet.
   - **Page through visible results**: In Search & Jump and the command palette, Page Up and Page Down move by the number of full rows that fit, even after you resize the window or change the text size.
   - **A gentler command palette entrance**: the backdrop fades in briefly without moving the panel or delaying typing, and stays still with reduced motion.

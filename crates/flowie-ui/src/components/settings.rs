@@ -335,6 +335,17 @@ impl<'a> ShortcutList<'a> {
         row: ShortcutBindingRow,
         on_intent: impl Fn(ShortcutRowIntent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
+        self.binding_row_with_conflicts(row, &[], on_intent)
+    }
+
+    /// Mark individual keycaps without changing their hit areas or the existing
+    /// whole-row warning mode. Indices are the same ones emitted by SelectSlot.
+    pub fn binding_row_with_conflicts(
+        &self,
+        row: ShortcutBindingRow,
+        conflicts: &[usize],
+        on_intent: impl Fn(ShortcutRowIntent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let theme = self.theme;
         let touch = theme.control.medium.max(px(if self.compact { 36. } else { 24. }));
         let press_keys = row.press_keys_label;
@@ -375,7 +386,8 @@ impl<'a> ShortcutList<'a> {
                         let chip: AnyElement = if slot.recording {
                             recording_chip()
                         } else {
-                            Keycap::new(slot.stroke).border_color(danger.then(|| theme.colors.danger.opacity(0.6))).into_any_element()
+                            let warn = danger || conflicts.contains(&slot.index);
+                            Keycap::new(slot.stroke).border_color(warn.then(|| theme.colors.danger.opacity(0.6))).into_any_element()
                         };
                         let handler = on_intent.clone();
                         let index = slot.index;
@@ -405,11 +417,15 @@ impl<'a> ShortcutList<'a> {
                         })
                         .into_any_element(),
                 );
+                let controls_width = gpui::relative(0.6);
                 h_flex()
                     .min_w_0()
                     .flex_wrap()
-                    .when(!self.compact, |d| d.justify_end().max_w(gpui::relative(0.6)))
+                    .when(!self.compact, |d| d.justify_end().max_w(controls_width))
                     .when(self.compact, |d| d.flex_1())
+                    // A two-line label can otherwise share the first line with
+                    // a zero-width key group. Wrap the keys and reset together.
+                    .when(self.compact && !conflicts.is_empty(), |d| d.min_w(controls_width))
                     .gap_1()
                     .children(chips)
                     .into_any_element()

@@ -2,7 +2,7 @@
 //! `KeybindingRule` overlays (including multi-key sequences, macros, and script bindings),
 //! layered `WhenExpr` precedence, conflict detection, and shared application menu trees.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SharedString};
@@ -201,16 +201,34 @@ pub fn conflicts(config: &AppConfig) -> HashSet<&'static str> {
 }
 
 pub fn conflicts_on(os: Os, config: &AppConfig) -> HashSet<&'static str> {
+    binding_conflicts_on(os, config).into_keys().collect()
+}
+
+/// One row may have several triggers, and the same trigger can be active in
+/// more than one context. Only expose peers that are themselves Settings rows.
+#[derive(Default)]
+pub(crate) struct BindingConflicts {
+    pub chords: HashSet<TriggerChord>,
+    /// Peer id plus its gesture only when it differs (sequence prefix).
+    pub peers: Vec<(&'static str, Option<TriggerChord>)>,
+}
+
+pub(crate) fn binding_conflicts_on(os: Os, config: &AppConfig) -> HashMap<&'static str, BindingConflicts> {
     let entries = effective_entries(os, config);
-    let mut out = HashSet::new();
+    let mut out: HashMap<_, BindingConflicts> = HashMap::new();
     for (i, a) in entries.iter().enumerate() {
         for b in &entries[i + 1..] {
             if a.rule_id != b.rule_id && chords_collide(&a.chord, &b.chord) && contexts_overlap(a.when.as_deref(), b.when.as_deref()) {
-                if let Some(id) = a.shortcut_id {
-                    out.insert(id);
-                }
-                if let Some(id) = b.shortcut_id {
-                    out.insert(id);
+                for (own, other) in [(a, b), (b, a)] {
+                    let Some(id) = own.shortcut_id else { continue };
+                    let row = out.entry(id).or_default();
+                    row.chords.insert(own.chord.clone());
+                    let Some(peer) = other.shortcut_id else { continue };
+                    let prefix = (own.chord != other.chord).then(|| other.chord.clone());
+                    let detail = (peer, prefix);
+                    if !row.peers.contains(&detail) {
+                        row.peers.push(detail);
+                    }
                 }
             }
         }

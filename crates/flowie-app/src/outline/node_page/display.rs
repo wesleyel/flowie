@@ -39,6 +39,7 @@ impl NodePage {
             self.full_refreshes += 1;
         }
         self.search_task = None;
+        self.pending_find = None;
         let zoom_missing = {
             let s = self.session.read(cx);
             self.model.zoom != ROOT && !s.ws.tree.contains(self.model.zoom)

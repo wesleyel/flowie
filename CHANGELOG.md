@@ -74,7 +74,7 @@ Homebrew cask follows the newest version, including candidates.
   - **A gentler command palette entrance**: the backdrop fades in briefly without moving the panel or delaying typing, and stays still with reduced motion.
   - **A steadier command palette**: switch between bullets and commands without the search box shifting sideways. On narrow windows, results give the label and shortcut priority.
   - **Match count at a glance**: the in-page search box shows how many bullets match, and tells you when it is still searching.
-  - **Refine page searches in large outlines**: Adding to a search updates the existing matches in batches, leaving time for typing and painting between batches. Pressing Enter waits for the updated results.
+  - **Refine page searches in large outlines**: Adding to a search updates the existing matches in batches, leaving time for typing and painting between batches. Enter, Next and Previous wait for the updated results. If you press several keys, Flowie goes straight to the final match.
 - **Outline**
   - **Less work for backlink lists**: Edits that do not affect the links or their order no longer make Flowie sort the list again. Titles and paths still update as you edit.
 - **iOS**
@@ -125,7 +125,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Recording and typing with custom shortcuts**: Pressing an active global shortcut such as `⌘⇧L` while recording in Settings → Shortcuts now captures the key instead of running the command, and binding a plain or shifted character key no longer swallows typing in bullets or text fields.
 - **Outline**
   - **Trackpad and wheel scrolling**: Trackpad motion follows your fingers. Mouse wheel scrolling keeps small steps on 60 Hz and 120 Hz displays, changes direction without trailing and stops at the top or bottom. Flowie respects Reduce Motion.
-  - **Page find**: Enter goes to the first matching bullet, not its parent. In Reading Mode, Next and Previous cycle through matches and keep the current row highlighted.
+  - **Page find**: Enter goes to the first matching bullet, not its parent. In Reading Mode, Next and Previous cycle through matches and keep the current row highlighted. Jumping to a distant match now brings it into view even when nearby bullets wrap across several lines.
   - **Smoother scrolling through rich text**: Long Chinese paragraphs with tags or formulas scroll more smoothly without changing where the lines wrap.
   - **Long outlines**: Once the visible rows are laid out, Flowie stops polling for more layout work and redrawing idle pages. The CJK scroll benchmark covers long Chinese text, the same layout with a tag or a formula, and both sidebar states.
   - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.

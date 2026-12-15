@@ -86,7 +86,7 @@ fn search_latest_input_and_submit_share_the_same_results(cx: &mut TestAppContext
         p.submit_search(cx);
         p.set_query("item 4096".into(), cx);
         assert!(p.search_task.is_some());
-        assert!(!p.submit_search_when_ready);
+        assert!(p.pending_find.is_none());
         p.submit_search(cx);
     });
     // A mutation between dispatch and completion invalidates even a partially scanned subtree.
@@ -120,9 +120,9 @@ fn page_find_refinement_discards_stale_results_before_submitting(cx: &mut TestAp
             p.set_query("item missing".into(), cx);
             p.submit_search(cx);
             p.set_query("item needle".into(), cx);
-            assert!(!p.submit_search_when_ready);
+            assert!(p.pending_find.is_none());
             p.submit_search(cx);
-            assert!(p.search_task.is_some() && p.submit_search_when_ready);
+            assert!(p.search_task.is_some() && p.pending_find.is_some());
             assert_eq!(p.editing_node(), None);
             assert_eq!(p.model.rows.len(), LARGE_OUTLINE - 1);
 
@@ -151,9 +151,18 @@ fn page_find_refinement_discards_stale_results_before_submitting(cx: &mut TestAp
             let expected = flatten(&session.read(cx).ws.tree, ROOT, &p.view_options(cx));
             assert_eq!(p.model.rows, expected, "{change}");
             assert_eq!(p.editing_node(), Some(if change == "rows" { last } else { NodeId(1) }), "{change}");
-            assert!(p.search_task.is_none() && !p.submit_search_when_ready);
+            assert!(p.search_task.is_none() && p.pending_find.is_none());
         });
     }
+}
+
+fn active_find_window(cx: &mut TestAppContext) -> gpui::WindowHandle<Root> {
+    // Focus in a headless GPUI field does not imply OS window activation.
+    let window = cx.add_window(|_, _| Root);
+    window.update(cx, |_, window, _| window.activate_window()).unwrap();
+    cx.run_until_parked();
+    assert!(window.update(cx, |_, window, _| window.is_window_active()).unwrap());
+    window
 }
 
 // Opt into a 65,536-row sample with FLOWIE_MEASURE_FIND=1 and --nocapture.
@@ -180,7 +189,7 @@ fn page_find_broad_refinement_and_early_next_match_use_current_results(cx: &mut 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
     let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
     let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
-    let window = cx.add_window(|_, _| Root);
+    let window = active_find_window(cx);
 
     page.update(cx, |p, cx| p.set_query("计划".into(), cx));
     cx.run_until_parked();
@@ -222,6 +231,9 @@ fn page_find_broad_refinement_and_early_next_match_use_current_results(cx: &mut 
                         p.full_refreshes - before
                     );
                 }
+                assert_eq!(p.full_refreshes, before, "next must not force a synchronous scan");
+                assert!(p.search_task.is_some() && p.editing_node().is_none());
+                assert!(p.search_field.read(cx).is_focused(window));
             })
         })
         .unwrap();
@@ -235,6 +247,368 @@ fn page_find_broad_refinement_and_early_next_match_use_current_results(cx: &mut 
         assert_eq!(p.editing_node(), Some(first));
         assert_eq!(p.edit.as_ref().unwrap().sel, len..len);
     });
+}
+
+#[gpui::test]
+fn page_find_reading_previous_paints_the_far_last_match_and_escape_restores_the_anchor(cx: &mut TestAppContext) {
+    use crate::outline::search_work::{large_test_tree, LARGE_OUTLINE};
+    use flowie_ui::ui::theme::ActiveTheme;
+    use gpui::{px, size, Background, ListOffset};
+
+    let mut tree = large_test_tree();
+    let long = "item 这是一行在窗口中换行的大纲条目。".repeat(16);
+    for i in (1..LARGE_OUTLINE).step_by(5) {
+        tree.set_text(NodeId(i as u128), &long);
+    }
+    tree.take_journal();
+    let last = NodeId(LARGE_OUTLINE as u128);
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.update(|_, app| app.set_reduce_motion(true));
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+    page.update(cx, |p, cx| {
+        p.set_reading_mode(true, cx);
+        p.list.scroll_to(ListOffset { item_ix: super::HEAD + 177, offset_in_item: px(7.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let before = page.read_with(cx, |p, _| p.scroll_anchor());
+    assert_eq!(before.offset, px(7.));
+    page.update_in(cx, |p, window, cx| p.search_for("item", window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert_eq!(p.model.rows.len(), LARGE_OUTLINE);
+        assert!(!p.row_on_screen(last));
+        assert!(p.handle_command(&CommandId::new("search.prev_match"), &json!({}), window, cx).unwrap());
+    });
+    // Headless windows only draw when notified. Allow the same settling budget as followed rows.
+    for _ in 0..8 {
+        page.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    cx.update(|window, app| {
+        window.draw(app).clear(app);
+        let p = page.read(app);
+        assert!(p.edit.is_none() && p.model.block.is_none());
+        assert!(p.follow_row.is_none(), "following stops once the row is visible");
+        let row = p.row_bounds(last, app).expect("the last match must be laid out");
+        let view = p.list.viewport_bounds();
+        assert!(row.top() >= view.top() && row.bottom() <= view.bottom(), "last match: {row:?}, viewport: {view:?}");
+        let scale = window.scale_factor();
+        let y = row.center().y.scale(scale);
+        let wash = Background::from(app.theme().colors.editing_bg);
+        assert!(window.painted_quads().iter().any(|q| {
+            q.background == wash
+                && q.bounds.top() <= y
+                && q.bounds.bottom() > y
+                && q.bounds.size.width >= (row.size.width * 0.9).scale(scale)
+        }));
+    });
+    page.update_in(cx, |p, window, cx| {
+        p.jump_match(1, window, cx);
+        p.on_user_scroll();
+        assert!(p.follow_row.is_none());
+        p.jump_match(-1, window, cx);
+        p.on_deactivate(window, cx);
+        assert!(p.follow_row.is_none());
+        p.jump_match(1, window, cx);
+        assert!(p.handle_command(&CommandId::new("search.escape"), &json!({}), window, cx).unwrap());
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, app| {
+        assert!(p.model.query.is_empty() && p.edit.is_none() && p.model.block.is_none());
+        assert_eq!(p.scroll_anchor(), before);
+        assert!(!session.read(app).ws.history.can_undo());
+    });
+}
+
+fn page_find_fixture(cx: &mut TestAppContext) -> (Entity<NodePage>, gpui::WindowHandle<Root>) {
+    let mut tree = crate::outline::search_work::large_test_tree();
+    for id in [3, 7, 9] {
+        tree.set_text(NodeId(id), &format!("item needle {id}"));
+    }
+    tree.take_journal();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    let window = active_find_window(cx);
+    (page, window)
+}
+
+#[gpui::test]
+fn page_find_pending_steps_do_not_resume_when_the_window_reactivates(cx: &mut TestAppContext) {
+    let tree = crate::outline::search_work::large_test_tree();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    page.update_in(cx, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        assert!(window.is_window_active());
+        p.search_for("item 3", window, cx);
+        p.jump_match(1, window, cx);
+        // Simulate a discarded scan. Deactivating a test window can itself
+        // drain idle work; retry the same query only after focus comes back.
+        drop(p.search_task.take().unwrap());
+        assert!(p.pending_find.is_some());
+    });
+    cx.deactivate_window();
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, _| {
+        assert!(!window.is_window_active() && p.pending_find.is_none());
+        window.activate_window();
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(window.is_window_active() && p.search_field.read(cx).is_focused(window));
+        p.filter_rows(cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(!p.model.rows.is_empty() && p.edit.is_none() && p.search_field.read(cx).is_focused(window));
+        // A fresh key in this same window must still work.
+        p.search_for("item 3000", window, cx);
+        p.jump_match(1, window, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, _| {
+        assert_eq!(p.editing_node(), Some(NodeId(3000)));
+        assert!(p.focus.is_focused(window));
+    });
+}
+
+#[gpui::test]
+fn page_find_pending_shortcuts_preserve_order_in_full_and_narrowed_results(cx: &mut TestAppContext) {
+    let (page, window) = page_find_fixture(cx);
+    // With no current match, the first direction chooses an endpoint. A net step count is not enough.
+    for (base, keys, expected) in
+        [("item", "+-", 9), ("absent", "-+", 3), ("item", "++", 7), ("absent", "E+", 7), ("item", "E-", 9), ("absent", "++E", 3)]
+    {
+        page.update(cx, |p, cx| {
+            p.set_edit_only(None, cx);
+            p.set_query(base.into(), cx);
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |p, cx| {
+                    p.find(window, cx);
+                    p.set_query("item needle".into(), cx);
+                    assert!(p.search_task.is_some());
+                    for key in keys.chars() {
+                        if key == 'E' {
+                            // TextField's on_submit focuses the page before emitting Submitted.
+                            window.focus(&p.focus, cx);
+                            p.submit_search(cx);
+                        } else {
+                            let cmd = if key == '+' { "search.next_match" } else { "search.prev_match" };
+                            assert!(p.handle_command(&CommandId::new(cmd), &json!({}), window, cx).unwrap());
+                        }
+                    }
+                    assert_eq!(p.editing_node(), None, "do not act on partial results: {keys}");
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                let p = page.read(cx);
+                assert_eq!(p.editing_node(), Some(NodeId(expected)), "{keys}");
+                assert!(p.focus.is_focused(window), "{keys}");
+                assert!(!p.session.read(cx).ws.history.can_undo());
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn page_find_pending_shortcuts_cannot_take_focus_or_edit_after_cancellation(cx: &mut TestAppContext) {
+    let (page, window) = page_find_fixture(cx);
+    let modal = cx.update(|cx| cx.focus_handle());
+    for (change, count) in [("no results", 0), ("new query", 1), ("focus", 3)] {
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |p, cx| {
+                    p.find(window, cx);
+                    p.set_query(if change == "no results" { "absent" } else { "needle" }.into(), cx);
+                    assert!(p.search_task.is_some());
+                    p.jump_match(1, window, cx);
+                    match change {
+                        "new query" => p.set_query("needle 3".into(), cx),
+                        "focus" => window.focus(&modal, cx),
+                        _ => {}
+                    }
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                let p = page.read(cx);
+                assert_eq!(p.model.rows.len(), count, "{change}");
+                assert_eq!(p.editing_node(), None, "{change}");
+                let retained = if change == "focus" { modal.is_focused(window) } else { p.search_field.read(cx).is_focused(window) };
+                assert!(retained, "{change}");
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn page_find_pending_next_does_not_cross_a_tree_replacement_with_the_same_revision(cx: &mut TestAppContext) {
+    let (page, window) = page_find_fixture(cx);
+    let mut replacement = crate::outline::search_work::large_test_tree();
+    for id in [4, 6, 8] {
+        replacement.set_text(NodeId(id), "item needle");
+    }
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.find(window, cx);
+                p.set_query("needle".into(), cx);
+                p.jump_match(1, window, cx);
+                // No WorkspaceChanged event. Rescan as for Enter, but don't carry a relative step into a different tree.
+                p.session.update(cx, |s, _| {
+                    assert_eq!(replacement.revision(), s.ws.tree.revision());
+                    assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+                    s.ws.tree = replacement;
+                });
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [NodeId(4), NodeId(6), NodeId(8)]);
+        assert_eq!(p.editing_node(), None);
+    });
+}
+
+#[gpui::test]
+fn page_find_pending_reading_next_twice_visits_only_the_second_match(cx: &mut TestAppContext) {
+    use flowie_ui::ui::anim::Channel;
+
+    let (page, window) = page_find_fixture(cx);
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.set_reading_mode(true, cx);
+                p.search_for("needle", window, cx);
+                let before = p.full_refreshes;
+                for _ in 0..2 {
+                    assert!(p.handle_command(&CommandId::new("search.next_match"), &json!({}), window, cx).unwrap());
+                }
+                assert_eq!(p.full_refreshes, before);
+                assert!(p.search_task.is_some() && p.search_field.read(cx).is_focused(window));
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(p.edit.is_none() && p.model.block.is_none());
+        let flashes = [3, 7, 9].map(|id| p.anims.t(NodeId(id), Channel::Flash).is_some());
+        assert_eq!(flashes, [false, true, false]);
+    });
+}
+
+#[gpui::test]
+fn page_find_pending_steps_do_not_override_a_new_selection_or_page(cx: &mut TestAppContext) {
+    let (page, window) = page_find_fixture(cx);
+    for change in ["field", "editor", "reading", "leave", "repeat query", "zoom"] {
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |p, cx| {
+                    p.set_edit_only(None, cx);
+                    p.set_query(String::new(), cx);
+                    p.search_for("needle", window, cx);
+                    assert!(p.search_task.is_some());
+                    p.jump_match(1, window, cx);
+                    match change {
+                        "field" => p.search_field.update(cx, |f, cx| f.select_all_text(cx)),
+                        "editor" => {
+                            window.focus(&p.focus, cx);
+                            p.submit_search(cx);
+                            p.jump_match(1, window, cx);
+                            p.begin_edit(Target::Text(NodeId(9)), 1, false, cx);
+                        }
+                        "reading" => {
+                            p.set_reading_mode(true, cx);
+                            p.set_reading_mode(false, cx);
+                        }
+                        "leave" => p.on_deactivate(window, cx),
+                        "repeat query" => {
+                            p.set_query("needle 7".into(), cx);
+                            p.set_query("needle".into(), cx);
+                        }
+                        _ => p.prepare_zoom(NodeId(7), cx),
+                    }
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            if change == "editor" {
+                assert_eq!(p.editing_node(), Some(NodeId(9)));
+                assert_eq!(p.edit.as_ref().unwrap().sel, 1..1);
+            } else {
+                assert_eq!(p.editing_node(), None, "{change}");
+            }
+            if change == "field" {
+                assert_eq!(p.search_field.read(cx).selection(), 0..6);
+            }
+            assert!(!p.session.read(cx).ws.history.can_undo());
+        });
+    }
+}
+
+#[test]
+fn page_find_pending_compression_agrees_with_each_key_even_when_enter_has_no_target() {
+    use super::navigation::FindKeys;
+
+    let id = |index: usize| NodeId(index as u128);
+    // A cursor equal to n is present but outside the live set. The displayed
+    // first Match and the editor's live source-text matches can differ.
+    for len in 1..=4 {
+        for word in 0..3_usize.pow(len) {
+            let keys: Vec<_> = (0..len).map(|i| b"+-E"[word / 3_usize.pow(i) % 3]).collect();
+            let mut pending = FindKeys::default();
+            for &key in &keys {
+                if key == b'E' {
+                    pending.submit();
+                } else {
+                    pending.step(key == b'+');
+                }
+            }
+            for n in 0..=8 {
+                let cases = std::iter::once(None).chain((0..=n).map(Some));
+                for current in cases.clone() {
+                    for enter in cases.clone() {
+                        let mut expected = current;
+                        let mut position = None;
+                        for &key in &keys {
+                            expected = match key {
+                                b'E' => enter.or(expected),
+                                _ if n == 0 => expected,
+                                b'+' => Some(expected.filter(|&i| i < n).map_or(0, |i| (i + 1) % n)),
+                                _ => Some(expected.filter(|&i| i < n).map_or(n - 1, |i| (i + n - 1) % n)),
+                            };
+                            if key == b'E' && enter.is_some() {
+                                position = None;
+                            } else if key != b'E' && n > 0 {
+                                position = expected.map(|i| (i + 1, n));
+                            }
+                        }
+                        let target = pending.resolve(current.map(id), enter.map(id), || (0..n).map(id));
+                        let got = target.as_ref().map(|hit| hit.id.0 as usize).or(current);
+                        assert_eq!(target.and_then(|hit| hit.position), position);
+                        assert_eq!(got, expected, "keys={keys:?} n={n} current={current:?} enter={enter:?}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The 1.1.5 crash: undo the step that created the page you are zoomed into and editing in.

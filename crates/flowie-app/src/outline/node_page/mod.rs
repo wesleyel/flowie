@@ -232,7 +232,7 @@ pub struct NodePage {
     search_count: navigation::SearchCountCache,
     /// The reading-mode find cursor belongs to the displayed occurrence, not the editor.
     reading_match: Option<NodeId>,
-    submit_search_when_ready: bool,
+    pending_find: Option<navigation::PendingFind>,
     /// A breadcrumb asked to keep the search when the page zooms to this node.
     keep_search_for: Option<NodeId>,
     pub search_open: bool,
@@ -433,7 +433,7 @@ impl NodePage {
                 this.close_inline();
                 this.inline_cache.borrow_mut().clear();
                 this.inline_query_cache.borrow_mut().clear();
-                this.reading_match = None;
+                this.clear_reading_match();
                 this.model.query.clear();
                 this.model.search_expanded.clear();
                 this.model.search_sticky_nodes.clear();
@@ -495,7 +495,7 @@ impl NodePage {
             last_completed_search: None,
             search_count: navigation::SearchCountCache::default(),
             reading_match: None,
-            submit_search_when_ready: false,
+            pending_find: None,
             keep_search_for: None,
             search_open: false,
             search_tween: None,
@@ -696,8 +696,9 @@ impl NodePage {
         if enabled {
             self.cancel_composition(None, cx);
         }
+        self.pending_find = None;
         self.reading_mode = enabled;
-        self.reading_match = None;
+        self.clear_reading_match();
         if enabled {
             self.set_edit_only(None, cx);
             self.model.block = None;
@@ -733,6 +734,7 @@ impl NodePage {
     }
 
     pub fn set_edit_only(&mut self, edit: Option<Edit>, cx: &mut App) {
+        self.pending_find = None;
         // Any explicit selection, zoom, workspace reset or switch to reading
         // mode supersedes the editor suspended by a previous filter.
         self.filtered_selection = None;
@@ -799,6 +801,7 @@ impl NodePage {
         let block = if self.reading_mode { None } else { block };
         self.model.block = block;
         if self.model.block.is_some() {
+            self.pending_find = None;
             self.filtered_selection = None;
             if let Some(e) = self.edit.as_mut() {
                 e.marked = None;
@@ -1038,7 +1041,7 @@ impl NodePage {
         {
             let tree = &session.read(cx).ws.tree;
             if out.zoom_gone || self.reading_match.is_some_and(|id| !tree.contains(id)) {
-                self.reading_match = None;
+                self.clear_reading_match();
             }
             if out.zoom_gone || self.menu_target.is_some_and(|id| !tree.contains(id)) {
                 self.menu_target = None;
@@ -1110,7 +1113,7 @@ impl NodePage {
             && !focus_needs_refresh;
 
         if zoom_gone || self.model.zoom != old_zoom {
-            self.reading_match = None;
+            self.clear_reading_match();
             self.model.search_expanded.clear();
             self.model.search_sticky_nodes.clear();
             self.refresh_reset(cx);
@@ -1223,7 +1226,7 @@ impl NodePage {
             && !(hide_completed && outcome.completed_changed);
 
         if self.model.zoom != old_zoom || zoom_gone {
-            self.reading_match = None;
+            self.clear_reading_match();
             self.model.search_expanded.clear();
             self.model.search_sticky_nodes.clear();
             self.refresh_reset(cx);
@@ -1483,6 +1486,8 @@ impl Page for NodePage {
     }
 
     fn on_deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_find = None;
+        self.stop_reading_reveal();
         self.cancel_composition(Some(window), cx);
         self.filtered_selection = None;
         self.menu_target = None;
@@ -1733,10 +1738,12 @@ impl Render for NodePage {
             self.focus_subs_window = Some(window.window_handle());
             self._focus_subscriptions = vec![
                 cx.on_focus_out(&self.focus, window, |this, _ev, window, cx| {
+                    this.pending_find = None;
                     this.cancel_composition(Some(window), cx);
                 }),
                 cx.observe_window_activation(window, |this, window, cx| {
                     if !window.is_window_active() {
+                        this.pending_find = None;
                         this.cancel_composition(Some(window), cx);
                     }
                 }),
@@ -1998,6 +2005,9 @@ impl Render for NodePage {
             .when(!self.compact_capture, |d| d.bg(theme.colors.bg))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                // The scrollbar is a child too; dragging it bypasses the wheel handler.
+                this.pending_find = None;
+                this.stop_reading_reveal();
                 if ev.button == MouseButton::Right && cx.has_active_drag() {
                     cx.stop_active_drag(window);
                     this.clear_active_drag_state(cx);

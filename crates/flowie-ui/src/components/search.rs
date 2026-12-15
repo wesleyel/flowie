@@ -500,6 +500,17 @@ fn paint_compact_path(compact: CompactPath, ink: RowInk) -> AnyElement {
     }
 }
 
+/// Common text lane for search hits and command matches. Ranges refer to
+/// grapheme boundaries in the displayed excerpt, not the full source string.
+pub(super) fn match_line(text: String, hits: Vec<Range<usize>>, style: HighlightStyle) -> gpui::Div {
+    let line = div().truncate_line();
+    if hits.is_empty() {
+        line.child(text)
+    } else {
+        line.child(StyledText::new(text).with_highlights(hits.into_iter().map(|r| (r, style))))
+    }
+}
+
 impl SearchResultRow<'_> {
     pub fn paint(self, layout: PaletteLayout, cx: &App, on_intent: impl Fn(&PaletteIntent, &mut Window, &mut App) + 'static) -> AnyElement {
         let Self {
@@ -526,20 +537,13 @@ impl SearchResultRow<'_> {
         let title_columns = (budget * 3 / 4).saturating_sub(usize::from(save_star.is_some() || checked) * 4).max(8);
         let (title_text, title_hits) = title_excerpt(label, terms, title_columns);
 
-        let title_el: AnyElement = if title_hits.is_empty() {
-            div().truncate_line().child(title_text).into_any_element()
-        } else {
-            let styled = StyledText::new(title_text).with_highlights(title_hits.into_iter().map(|r| (r, ink.hit)));
-            div().truncate_line().child(styled).into_any_element()
-        };
-
         let title = h_flex()
             .min_w_0()
             .gap_1()
             .font_weight(ink.title_weight)
             .text_color(ink.title)
             .line_height(px((19. * theme.ui_scale).round()))
-            .child(title_el)
+            .child(match_line(title_text, title_hits, ink.hit))
             .when(checked, |line| line.child(Icon::new("check").size(SM).color(ink.icon)));
 
         let stacked = layout.is_stacked();

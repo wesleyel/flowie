@@ -417,11 +417,15 @@ impl<'a> ShortcutList<'a> {
                         })
                         .into_any_element(),
                 );
+                let controls_width = gpui::relative(0.6);
                 h_flex()
                     .min_w_0()
                     .flex_wrap()
-                    .when(!self.compact, |d| d.justify_end().max_w(gpui::relative(0.6)))
+                    .when(!self.compact, |d| d.justify_end().max_w(controls_width))
                     .when(self.compact, |d| d.flex_1())
+                    // A two-line label can otherwise share the first line with
+                    // a zero-width key group. Wrap the keys and reset together.
+                    .when(self.compact && !conflicts.is_empty(), |d| d.min_w(controls_width))
                     .gap_1()
                     .children(chips)
                     .into_any_element()

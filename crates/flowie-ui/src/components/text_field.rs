@@ -732,7 +732,12 @@ impl TextField {
                             }
                             // Consecutive reads at the same target advance the caret
                             // in delivery order without canceling each other.
+                            // Even pasting the same text collapses a nonempty selection.
+                            let changes_input = !text.is_empty() || !this.sel.is_empty();
                             this.apply_replacement(this.sel.clone(), &text, false, window, cx);
+                            if changes_input && crate::platform::OS == crate::platform::Os::Web {
+                                window.notify_text_input_changed(&this.focus);
+                            }
                         });
                     }
                 })

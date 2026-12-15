@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 declare global {
   interface Window {
     __flowieInspect?: () => string;
+    __paperPaste?: { reads: () => number; reply: (text: string) => void };
   }
 }
 
@@ -77,6 +78,67 @@ for (const [width, height] of [[320, 640], [390, 844]]) {
     }
   });
 }
+
+test("system Select All replaces a command pasted with a custom shortcut", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "uses the Chromium clipboard and system selection paths");
+  await page.addInitScript(() => {
+    localStorage.setItem("flowie.config", JSON.stringify({
+      language: "en",
+      bindings: [{ chord: "alt-v", shortcut_id: "paste", target: { kind: "command", id: "paste" } }],
+    }));
+    let reads = 0;
+    let deliver!: (items: ClipboardItem[]) => void;
+    const unexpected = () => Promise.reject(new Error("unexpected clipboard operation"));
+    const clipboard = Object.freeze({
+      read() {
+        ++reads;
+        return new Promise<ClipboardItem[]>((resolve) => { deliver = resolve; });
+      },
+      readText: unexpected,
+      write: unexpected,
+      writeText: unexpected,
+    });
+    Object.defineProperty(navigator, "clipboard", { value: clipboard });
+    window.__paperPaste = {
+      reads: () => Object.is(navigator.clipboard, clipboard) ? reads : -1,
+      // Let the original keydown's queued mirror sync finish before the paste arrives.
+      reply: (text) => setTimeout(() => deliver([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }) })]), 0),
+    };
+  });
+  await page.goto("/");
+  await page.waitForFunction(() => window.__flowieInspect && JSON.parse(window.__flowieInspect()).rows.length > 1);
+  const home = await inspect(page);
+  const mod = home.macLike ? "Meta" : "Control";
+  const quick = home.rows.find((row) => row.text === "Quick start")!;
+  await choose(page, mod, "k", false, quick.text, quick.id);
+  await page.keyboard.press(mod + "+Shift+k");
+  await expect.poll(() => mirror(page)).toEqual(["", 0, 0]);
+
+  const reads = () => page.evaluate(() => window.__paperPaste?.reads());
+  const missing = "no_such_command_4701";
+  // First insert the query, then replace it with itself. Even when the text
+  // doesn't change, the second paste must collapse the selection to a caret.
+  for (const prior of [0, 1]) {
+    expect(await reads()).toBe(prior);
+    await page.keyboard.press("Alt+v");
+    await expect.poll(reads).toBe(prior + 1);
+    await page.evaluate((text) => window.__paperPaste!.reply(text), missing);
+    await expect.poll(() => mirror(page)).toEqual([missing, missing.length, missing.length]);
+
+    // A keyboard shortcut here would repair a stale mirror before the next edit.
+    await page.evaluate(() => {
+      const field = document.activeElement;
+      if (!(field instanceof HTMLTextAreaElement)) throw new Error("command field is not focused");
+      field.select();
+    });
+    expect(await mirror(page)).toEqual([missing, 0, missing.length]);
+  }
+  await page.keyboard.insertText("Go home");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await inspect(page)).zoomId).toBe(home.zoomId);
+  expect((await inspect(page)).nodeCount).toBe(home.nodeCount);
+  expect(await reads()).toBe(2);
+});
 
 test.describe("Paper link editor", () => {
   test.use({ viewport: { width: 390, height: 844 }, locale: "en-US", colorScheme: "dark" });

@@ -98,6 +98,7 @@ Homebrew cask follows the newest version, including candidates.
 - **Browser**
   - **Browser navigation**: The web app leaves `⌘⌥←/→` on Mac and `Alt+←/→` on Windows and Linux to the browser. Use the page arrows or command palette to go back and forward in Flowie, or set your own shortcuts in Settings.
   - **Follow the system selection**: Type, paste or start composing immediately after selecting text in the outline or Find. The edit now replaces the selected text, even next to emoji, instead of landing at the previous caret.
+  - **Select All after pasting**: After pasting with a custom shortcut, you can use the system’s Select All and type to replace the entire field.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
   - **Inserting images**: If you switch bullets or the insertion point moves while you choose images, Flowie cancels the insertion instead of adding the images in the wrong place.

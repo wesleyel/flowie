@@ -82,7 +82,9 @@ fn apply_rich_edit_with_reopened(old: &str, range: Range<usize>, new: &str, code
     let mut s = old.floor_char_boundary(range.start.min(old.len()));
     let mut e = old.floor_char_boundary(range.end.min(old.len())).max(s);
 
-    if code || !has_potential_markup(old) {
+    // An insertion at either raw edge cannot be inside a marker or atom.
+    // Even a hidden escape opener must have a literal character after it.
+    if code || (s == e && (s == 0 || s == old.len())) || !has_potential_markup(old) {
         let mut text = String::with_capacity(old.len() - (e - s) + new.len());
         text.push_str(&old[..s]);
         let ins_start = text.len();
@@ -842,6 +844,84 @@ pub fn prepare_rich_split(raw: &str, sel: Range<usize>) -> RichSplit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rich_edge_insertions_preserve_raw_bytes_and_caret_offsets() {
+        let long = "第一句。**{red}中文{/}** 与 $x^2$；下一句。".repeat(256);
+        for raw in [
+            "",
+            "末尾\\",
+            "\\$",
+            "末尾\\\\",
+            "$x^2$",
+            "$$a+b$$",
+            "**{red}标题{/}**",
+            "[页面](flowie:0123456789abcdef0123456789abcdef)",
+            "前一句。\n后一句。$unclosed",
+            &long,
+        ] {
+            for at in [0, raw.len()] {
+                for new in ["中😀", "zhong", "$", ""] {
+                    let mut expected = raw.to_owned();
+                    expected.insert_str(at, new);
+                    let (edit, reopened) = apply_rich_edit_with_reopened(raw, at..at, new, false);
+                    assert_eq!(edit.text, expected);
+                    assert_eq!(edit.inserted_range, at..at + new.len());
+                    assert_eq!(reopened, 0);
+                }
+            }
+        }
+
+        // Normalize byte offsets before deciding whether this is a boundary.
+        let raw = "中$x$";
+        assert_eq!(apply_rich_edit(raw, 1..2, "a", false).text, "a中$x$");
+        assert_eq!(apply_rich_edit(raw, 99..99, "b", false).inserted_range, raw.len()..raw.len() + 1);
+    }
+
+    #[test]
+    fn rich_edge_insertions_still_snap_interior_points_and_expand_nonempty_ranges() {
+        // The end of the label is still in the first half of the raw internal link.
+        let link = "[页面](flowie:0123456789abcdef0123456789abcdef)";
+        for (raw, pos, snapped) in [
+            (link, "[页面".len(), 0),
+            (link, link.len() - 1, link.len()),
+            ("**{red}标题{/}**", 1, 0),
+            ("前\\$", "前\\".len(), "前".len()),
+            ("$x^2$", 3, 5),
+        ] {
+            let mut expected = raw.to_owned();
+            expected.insert(snapped, '字');
+            let edit = apply_rich_edit(raw, pos..pos, "字", false);
+            assert_eq!(edit.text, expected);
+            assert_eq!(edit.inserted_range, snapped..snapped + "字".len());
+        }
+        assert_eq!(apply_rich_edit("$x^2$。后句", 0..2, "新", false).text, "新。后句");
+        assert_eq!(apply_rich_edit(link, 2..link.len(), "改", false).text, "改");
+    }
+
+    #[test]
+    #[ignore = "timing, run with --release --ignored --nocapture"]
+    fn rich_edge_insertions_measure_same_row_against_middle_and_code() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let raw = "第一句。**{red}中文{/}** 与 $x^2$；下一句。".repeat(256);
+        let len = raw.len();
+        for (label, at, code) in [("head", 0, false), ("tail", len, false), ("middle", len / 2, false), ("code", len, true)] {
+            let insert = || apply_rich_edit(black_box(raw.as_str()), at..at, "字", code);
+            assert_eq!(insert().inserted_range, at..at + "字".len());
+            let mut samples = [std::time::Duration::ZERO; 5];
+            for sample in &mut samples {
+                let start = Instant::now();
+                for _ in 0..32 {
+                    black_box(insert());
+                }
+                *sample = start.elapsed();
+            }
+            samples.sort_unstable();
+            eprintln!("rich insert {label}: {len} bytes, median of five batches of 32: {:?}", samples[2]);
+        }
+    }
 
     #[test]
     fn deleting_inside_and_across_hidden_spans_keeps_markup_balanced_and_cleans_empties() {

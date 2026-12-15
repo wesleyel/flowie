@@ -9619,6 +9619,138 @@ fn paper_math_bar_covers_click_drag_arrows_preview_errors_ime_and_undo(cx: &mut 
 }
 
 #[gpui::test]
+fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut TestAppContext) {
+    use super::math_bar::MathMenuAction;
+    use flowie_core::tree::Remote;
+    use gpui::{point, px, size, Modifiers, MouseButton};
+
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+    });
+    let raw = "ab $x$";
+    let mut tree = Tree::new();
+    let a = tree.create_at(ROOT, 0, raw);
+    let b = tree.create_at(ROOT, 1, raw);
+    tree.set_note(a, raw);
+    tree.set_note(b, raw);
+    let mirror = tree.create_mirror(a, ROOT, 2).unwrap();
+    let _ = tree.take_journal();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    for (target, source, other) in [(Target::Text(mirror), a, b), (Target::Note(mirror), b, a)] {
+        page.update_in(cx, |p, window, cx| p.start_edit(target, 0, window, cx));
+        cx.run_until_parked();
+        let pos = page.read_with(cx, |p, cx| {
+            let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+            let map = p.edit_map(cx);
+            let (left, height) = layout.position_for_raw(3, &map).unwrap();
+            let (right, _) = layout.position_for_raw(raw.len(), &map).unwrap();
+            point((left.x + right.x) * 0.5, left.y + height * 0.5)
+        });
+        cx.simulate_mouse_down(pos, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(pos, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.math_bar.is_none());
+            let cap = p.math_menu.as_ref().unwrap().capsule.clone();
+            assert_eq!(cap.target, target);
+
+            // The formula, byte range and occurrence still match, but not the source.
+            session.update(cx, |s, _| {
+                let mut changed = s.ws.tree.node(mirror).clone();
+                assert_eq!(changed.mirror, source);
+                changed.mirror = other;
+                s.ws.tree.apply_remote([Remote::Put(changed)]);
+                assert_eq!(s.ws.tree.source(mirror), other);
+            });
+            p.run_math_menu_action(MathMenuAction::Unwrap, window, cx);
+            assert!(p.math_menu.is_none());
+            for id in [a, b] {
+                let node = session.read(cx).ws.tree.node(id);
+                assert_eq!(node.text, raw, "do not unwrap another source's text");
+                assert_eq!(node.note, raw, "do not unwrap another source's note");
+            }
+            assert!(!session.read(cx).ws.history.can_undo());
+        });
+        cx.run_until_parked();
+    }
+
+    // A fresh menu may still edit its own note after the title changes.
+    page.update_in(cx, |p, window, cx| {
+        let cap = p.capsule_for_raw(Target::Note(mirror), 3, cx).unwrap();
+        p.open_math_context_menu(cap, point(px(40.), px(40.)), false, cx);
+        session.update(cx, |s, _| {
+            let mut changed = s.ws.tree.node(a).clone();
+            changed.text = "new title".into();
+            s.ws.tree.apply_remote([Remote::Put(changed)]);
+        });
+        p.run_math_menu_action(MathMenuAction::Unwrap, window, cx);
+        assert_eq!(p.edit_text(cx), "ab x");
+    });
+    session.update(cx, |s, cx| s.undo(cx));
+    session.read_with(cx, |s, _| {
+        assert!(!s.ws.history.can_undo());
+        let node = s.ws.tree.node(a);
+        assert_eq!((node.text.as_str(), node.note.as_str()), ("new title", raw));
+    });
+}
+
+#[gpui::test]
+fn math_menu_keeps_bar_drafts_when_the_mirror_source_changes(cx: &mut TestAppContext) {
+    use super::math_bar::MathMenuAction;
+    use flowie_core::tree::Remote;
+    use gpui::EntityInputHandler as _;
+
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    let raw = "ab $x$";
+    let mirror = h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.a, raw);
+        s.ws.tree.set_note(h.b, raw);
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        mirror
+    });
+    cx.run_until_parked();
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                let target = Target::Note(mirror);
+                for (action, other) in [(MathMenuAction::Unwrap, h.b), (MathMenuAction::KeepLiteralDollar, h.a)] {
+                    p.start_edit(target, 0, window, cx);
+                    if action == MathMenuAction::Unwrap {
+                        p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
+                    } else {
+                        p.replace_text_in_range(None, "$", window, cx);
+                    }
+                    p.replace_text_in_range(None, "9", window, cx);
+                    let cap = p.math_bar.as_ref().unwrap().capsule.clone();
+                    p.open_math_context_menu(cap, Default::default(), true, cx);
+                    h.session.update(cx, |s, _| {
+                        let mut changed = s.ws.tree.node(mirror).clone();
+                        changed.mirror = other;
+                        s.ws.tree.apply_remote([Remote::Put(changed)]);
+                    });
+                    p.run_math_menu_action(action, window, cx);
+                    for id in [h.a, h.b] {
+                        assert_eq!(h.session.read(cx).ws.tree.node(id).note, raw);
+                    }
+                    assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), "9");
+                    p.cancel_math_bar(window, cx);
+                }
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn stale_math_bar_refuses_changed_text_but_preserves_the_draft(cx: &mut TestAppContext) {
     use gpui::{px, size, EntityInputHandler};
     let host = flowie_ui::platform::create_host();

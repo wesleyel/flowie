@@ -18,6 +18,46 @@ pub struct PreviewTargetNode(pub Option<NodeId>);
 
 impl gpui::Global for PreviewTargetNode {}
 
+#[derive(PartialEq)]
+struct ImagePickTarget {
+    tree_id: u64,
+    zoom: NodeId,
+    zoom_source: NodeId,
+    edit: Option<Target>,
+    block: Option<BlockSel>,
+    anchor_source: Option<NodeId>,
+    source: NodeId,
+    parent_source: NodeId,
+    slot: (NodeId, usize, Option<NodeId>),
+}
+
+// Replace only the two I/O boundaries. Even a ready picker result resumes
+// through the same asynchronous page callback as a browser file choice.
+#[cfg(test)]
+pub(super) struct MemoryImages;
+
+#[cfg(test)]
+impl gpui::Global for MemoryImages {}
+
+pub(super) fn pick_image_files(multiple: bool, cx: &mut App) -> gpui::Task<Result<Option<Vec<PickedFile>>, platform::PlatformError>> {
+    #[cfg(test)]
+    if cx.try_global::<MemoryImages>().is_some() {
+        let mut files = MemoryImages::files();
+        if !multiple {
+            files.truncate(1);
+        }
+        return gpui::Task::ready(Ok(Some(files)));
+    }
+    platform::host(cx).pick_files(
+        OpenSpec {
+            accept: "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,.png,.jpg,.jpeg,.gif,.webp,.svg",
+            prompt: t!("image.prompt"),
+            multiple,
+        },
+        cx,
+    )
+}
+
 pub(super) fn image_dimensions(info: Option<&BlobInfo>) -> Option<(u32, u32)> {
     info.map(|b| (b.width, b.height))
 }
@@ -82,9 +122,20 @@ impl NodePage {
     }
     fn image_slot(&self, cx: &App) -> (NodeId, usize, Option<NodeId>) {
         let editing = self.editing_node().filter(|id| *id != self.model.zoom && !id.is_virtual());
-        let last_selected = self.block_ids().last().copied();
+        let last_selected = self.last_block_id();
         let s = self.session.read(cx);
         image_slot_for(&s.ws.tree, editing, last_selected, self.model.zoom)
+    }
+
+    pub(super) fn store_bullet_image(&self, bytes: &[u8], cx: &mut App) -> Result<String, String> {
+        #[cfg(test)]
+        if cx.try_global::<MemoryImages>().is_some() {
+            let info = images::info(bytes).unwrap();
+            let name = info.name.clone();
+            self.session.update(cx, |s, _| s.ws.record_blob(info));
+            return Ok(name);
+        }
+        self.session.update(cx, |s, _| s.store_image_bytes(bytes))
     }
 
     pub fn insert_images(
@@ -104,8 +155,7 @@ impl NodePage {
         let mut names = Vec::with_capacity(files.len());
         let mut error = None;
         for bytes in files {
-            let res = self.session.update(cx, |s, _| s.store_image_bytes(&bytes));
-            match res {
+            match self.store_bullet_image(&bytes, cx) {
                 Ok(n) => names.push(n),
                 Err(e) => error = Some(e),
             }
@@ -154,19 +204,64 @@ impl NodePage {
         }
     }
 
+    pub(super) fn picker_row_source(&self, id: NodeId, tree: &Tree) -> Option<NodeId> {
+        if !tree.contains(id) {
+            return None;
+        }
+        if id.is_virtual() && id != self.model.zoom {
+            // Virtual IDs stay resolvable after their mirror disappears. Also
+            // check the projected path if the page has not refreshed yet.
+            let ix = self.model.row_index(id)?;
+            let mut depth = self.model.rows[ix].depth;
+            let mut rows = self.model.rows[..ix].iter().rev();
+            let mut child = id;
+            while child.is_virtual() && child != self.model.zoom {
+                let parent = if depth == 0 {
+                    self.model.zoom
+                } else {
+                    depth -= 1;
+                    rows.find(|r| r.depth == depth)?.id
+                };
+                if !tree.contains(parent) || tree.parent(child) != tree.source(parent) {
+                    return None;
+                }
+                child = parent;
+            }
+        }
+        Some(tree.source(id))
+    }
+
+    // The picker can take focus. Compare the row and its actual insertion
+    // position instead, including the empty bullet that would be reused.
+    fn image_pick_target(&self, requested: Option<(NodeId, usize)>, cx: &App) -> Option<ImagePickTarget> {
+        let tree = &self.session.read(cx).ws.tree;
+        let zoom = self.model.zoom;
+        let edit = self.edit_target();
+        let block = self.model.block;
+        if self.reading_mode || self.is_composing() || !tree.contains(zoom) {
+            return None;
+        }
+        let row = edit.map(Target::node).or_else(|| block.map(|b| b.head)).unwrap_or(zoom);
+        let source = self.picker_row_source(row, tree)?;
+        // A backward block selection inserts after its anchor, not its head.
+        let anchor_source = match block {
+            Some(b) if b.anchor != row => Some(self.picker_row_source(b.anchor, tree)?),
+            Some(_) => Some(source),
+            None => None,
+        };
+        let slot = match requested {
+            Some((parent, index)) => (parent, index, None),
+            None => self.image_slot(cx),
+        };
+        let parent_source = tree.get(tree.source(slot.0))?.id;
+        let zoom_source = tree.source(zoom);
+        let tree_id = tree.instance_id();
+        Some(ImagePickTarget { tree_id, zoom, zoom_source, edit, block, anchor_source, source, parent_source, slot })
+    }
+
     pub fn pick_and_insert_images(&mut self, slot: Option<(NodeId, usize)>, cx: &mut Context<Self>) {
-        let slot = slot.or_else(|| {
-            let (p, i, reuse) = self.image_slot(cx);
-            reuse.is_none().then_some((p, i))
-        });
-        let task = platform::host(cx).pick_files(
-            OpenSpec {
-                accept: "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,.png,.jpg,.jpeg,.gif,.webp,.svg",
-                prompt: t!("image.prompt"),
-                multiple: true,
-            },
-            cx,
-        );
+        let Some(origin) = self.image_pick_target(slot, cx) else { return };
+        let task = pick_image_files(true, cx);
         cx.spawn(async move |page, cx| match task.await {
             Ok(Some(files)) => {
                 let mut paths = Vec::new();
@@ -178,6 +273,12 @@ impl NodePage {
                     }
                 }
                 let _ = page.update(cx, |this, cx| {
+                    // Reject a stale result before reading paths or storing any image.
+                    if this.image_pick_target(slot, cx).as_ref() != Some(&origin) {
+                        return;
+                    }
+                    let (parent, index, reuse) = origin.slot;
+                    let slot = reuse.is_none().then_some((parent, index));
                     if !paths.is_empty() {
                         this.insert_image_files(&paths, slot, cx);
                     }
@@ -343,6 +444,173 @@ impl NodePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::AppConfig;
+    use crate::services::config_store::ConfigStore;
+    use crate::services::session::DocumentSession;
+    use flowie_doc::Workspace;
+    use gpui::TestAppContext;
+
+    impl MemoryImages {
+        pub(super) fn files() -> Vec<PickedFile> {
+            ["<svg/>", "<svg width='2' height='3'/>"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, svg)| PickedFile::Bytes { name: format!("{i}.svg"), bytes: svg.as_bytes().to_vec() })
+                .collect()
+        }
+    }
+
+    #[gpui::test]
+    fn image_picker_keeps_the_original_slot_or_skips_storage(cx: &mut TestAppContext) {
+        use flowie_core::tree::Remote;
+
+        cx.update(|cx| cx.set_global(MemoryImages));
+        let mut misdirected = Vec::new();
+        for action in ["switch", "note", "blocks", "mirror", "backward", "typed", "prepend", "workspace", "normal"] {
+            let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+            let (a, b, row) = session.update(cx, |s, cx| {
+                let mirrored = matches!(action, "mirror" | "backward");
+                let text = if matches!(action, "switch" | "typed" | "normal") { "" } else { "A" };
+                let a = s.ws.tree.create_at(ROOT, 0, text);
+                let b = s.ws.tree.create_at(ROOT, 1, if mirrored { text } else { "" });
+                let row = if mirrored { s.ws.tree.create_mirror(a, ROOT, 2).unwrap() } else { a };
+                s.commit_structure(None, None, None, false, false, cx);
+                (a, b, row)
+            });
+            let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+            let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+            page.update(cx, |p, cx| {
+                if action == "backward" {
+                    p.set_block_only(Some(BlockSel { anchor: row, head: a }), cx);
+                    assert_eq!(p.block_ids().last(), Some(&row));
+                } else if action == "blocks" {
+                    p.set_block_only(Some(BlockSel { anchor: a, head: b }), cx);
+                } else {
+                    p.set_edit_only(Some(Edit::new(Target::Text(row), 0)), cx);
+                }
+                p.pick_and_insert_images(None, cx);
+                match action {
+                    "switch" => p.set_edit_only(Some(Edit::new(Target::Text(b), 0)), cx),
+                    "note" => p.set_edit_only(Some(Edit::new(Target::Note(a), 0)), cx),
+                    "blocks" => p.set_block_only(Some(BlockSel { anchor: b, head: b }), cx),
+                    "typed" => p.replace_edit_text(0..0, "先写", false, cx),
+                    "mirror" | "backward" => session.update(cx, |s, _| {
+                        let mut changed = s.ws.tree.node(row).clone();
+                        changed.mirror = b;
+                        s.ws.tree.apply_remote([Remote::Put(changed)]);
+                    }),
+                    "prepend" => session.update(cx, |s, _| {
+                        s.ws.tree.create_at(ROOT, 0, "before A");
+                    }),
+                    "workspace" => session.update(cx, |s, _| {
+                        let replacement = Tree::from_nodes(s.ws.tree.nodes().cloned());
+                        assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+                        s.ws = Workspace::new(replacement);
+                    }),
+                    _ => session.update(cx, |s, _| {
+                        let mut other = s.ws.tree.node(b).clone();
+                        other.note = "别处备注".into();
+                        s.ws.tree.apply_remote([Remote::Put(other)]);
+                    }),
+                }
+            });
+            cx.run_until_parked();
+            session.read_with(cx, |s, _| {
+                let tree = &s.ws.tree;
+                if action == "typed" {
+                    assert_eq!(tree.node(a).text, "先写");
+                }
+                let slots: Vec<_> = tree
+                    .children(ROOT)
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &id)| (tree.kind(id) == BlockKind::Image).then_some(i))
+                    .collect();
+                if action == "normal" {
+                    assert_eq!(slots, [0, 1]);
+                    assert_eq!(s.ws.blobs.len(), 2);
+                    assert_eq!(tree.children(ROOT)[0], a);
+                    assert_eq!(tree.children(ROOT)[2], b);
+                } else if !slots.is_empty() || !s.ws.blobs.is_empty() {
+                    misdirected.push((action, slots, tree.kind(a), tree.kind(b), s.ws.blobs.len()));
+                }
+            });
+            if action == "normal" {
+                session.update(cx, |s, cx| {
+                    assert!(s.undo(cx).is_some());
+                    assert_eq!(s.ws.tree.children(ROOT), &[a, b]);
+                    assert_eq!(s.ws.tree.kind(a), BlockKind::Bullet);
+                    assert!(s.ws.tree.node(a).image.is_empty());
+                    assert_eq!(s.ws.tree.node(b).note, "别处备注");
+                });
+            }
+        }
+        assert!(misdirected.is_empty(), "{misdirected:?}");
+    }
+
+    #[gpui::test]
+    fn image_picker_checks_the_selected_projection_before_refresh(cx: &mut TestAppContext) {
+        use flowie_core::tree::virtual_id;
+
+        cx.update(|cx| cx.set_global(MemoryImages));
+        for keep in [true, false] {
+            let mut tree = Tree::new();
+            let folder = tree.create_at(ROOT, 0, "文件夹");
+            let child = tree.create_at(folder, 0, "子项");
+            let first = tree.create_mirror(folder, ROOT, 1).unwrap();
+            let second = tree.create_mirror(folder, ROOT, 2).unwrap();
+            let row = virtual_id(first, child);
+            let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+            let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+            let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+            page.update(cx, |p, cx| {
+                p.set_block_only(Some(BlockSel { anchor: row, head: row }), cx);
+                assert_eq!(p.image_slot(cx), (folder, 1, None));
+                p.pick_and_insert_images(None, cx);
+                session.update(cx, |s, _| {
+                    s.ws.tree.trash(if keep { second } else { first });
+                    assert!(s.ws.tree.contains(row));
+                });
+                assert_eq!(p.image_slot(cx), (folder, 1, None));
+            });
+            cx.run_until_parked();
+            session.read_with(cx, |s, _| {
+                let count = if keep { 2 } else { 0 };
+                assert_eq!(s.ws.blobs.len(), count);
+                assert_eq!(s.ws.tree.children(folder).len(), 1 + count);
+                assert_eq!(s.ws.tree.children(folder)[0], child);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn image_picker_accepts_dialog_focus_and_inserts_after_the_edited_row(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(MemoryImages));
+        let dialog = cx.update(|cx| cx.focus_handle());
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let row = session.update(cx, |s, cx| {
+            let row = s.ws.tree.create_at(ROOT, 0, "原文");
+            s.commit_structure(None, None, None, false, false, cx);
+            row
+        });
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        page.update_in(cx, |p, window, cx| {
+            p.start_edit(Target::Text(row), 0, window, cx);
+            p.pick_and_insert_images(None, cx);
+            window.focus(&dialog, cx);
+            assert!(!p.focus.is_focused(window));
+        });
+        cx.run_until_parked();
+        session.read_with(cx, |s, _| {
+            let tree = &s.ws.tree;
+            let &[original, first, second] = tree.children(ROOT) else { panic!("expected two images after the row") };
+            assert_eq!(original, row);
+            assert_eq!(tree.node(row).text, "原文");
+            assert_eq!((tree.kind(first), tree.kind(second)), (BlockKind::Image, BlockKind::Image));
+            assert_ne!(tree.node(first).image, tree.node(second).image);
+        });
+    }
 
     #[test]
     fn empty_non_mirror_bullet_becomes_the_image_next_bullet_stays_below() {

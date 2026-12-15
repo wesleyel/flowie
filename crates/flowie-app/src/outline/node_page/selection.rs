@@ -418,19 +418,26 @@ impl NodePage {
         a.min(h) <= i && i <= a.max(h)
     }
 
-    pub fn block_ids(&self) -> Vec<NodeId> {
-        let Some(b) = self.model.block else { return Vec::new() };
+    fn block_rows(&self) -> &[flowie_core::Row] {
+        let Some(b) = self.model.block else { return &[] };
         let key = BlockRangeKey { rows_gen: self.model.rows_gen, display_gen: self.model.display_gen, block: b };
         if let Some((k, Some(row_r), _)) = &self.block_range_cache.borrow().memo {
             if *k == key {
-                return self.model.rows[row_r.clone()].iter().map(|r| r.id).collect();
+                return &self.model.rows[row_r.clone()];
             }
         }
         let (Some(a), Some(h)) = (self.model.row_index(b.anchor), self.model.row_index(b.head)) else {
-            return Vec::new();
+            return &[];
         };
-        let (lo, hi) = (a.min(h), a.max(h));
-        self.model.rows[lo..=hi].iter().map(|r| r.id).collect()
+        &self.model.rows[a.min(h)..=a.max(h)]
+    }
+
+    pub(super) fn last_block_id(&self) -> Option<NodeId> {
+        self.block_rows().last().map(|r| r.id)
+    }
+
+    pub fn block_ids(&self) -> Vec<NodeId> {
+        self.block_rows().iter().map(|r| r.id).collect()
     }
 
     pub fn block_roots(&self, cx: &App) -> Option<Vec<NodeId>> {
@@ -507,5 +514,51 @@ impl NodePage {
             return self.block_roots_in_tree(tree);
         }
         self.editing_node().filter(|id| *id != self.model.zoom && tree.contains(*id)).into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::services::config_store::ConfigStore;
+    use crate::services::session::DocumentSession;
+    use flowie_doc::Workspace;
+    use gpui::{AppContext as _, TestAppContext};
+
+    #[gpui::test]
+    fn image_picker_last_block_keeps_visible_order_and_virtual_ids_with_or_without_cache(cx: &mut TestAppContext) {
+        let mut tree = Tree::new();
+        let source = tree.create_at(ROOT, 0, "source");
+        let child = tree.create_at(source, 0, "child");
+        let mirror = tree.create_mirror(source, ROOT, 1).unwrap();
+        let collapsed = tree.create_at(ROOT, 2, "collapsed");
+        let hidden = tree.create_at(collapsed, 0, "hidden");
+        tree.set_collapsed(collapsed, true);
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        page.update(cx, |p, cx| {
+            let tree = &session.read(cx).ws.tree;
+            let projected = p.model.rows.iter().find(|r| r.id.is_virtual() && tree.resolve(r.id) == child).unwrap().id;
+            let check = |p: &NodePage, expected| {
+                assert_eq!(p.last_block_id(), expected);
+                assert_eq!(p.last_block_id(), p.block_ids().last().copied());
+            };
+            check(p, None);
+            for (anchor, head, expected) in [
+                (source, child, Some(child)),
+                (mirror, projected, Some(projected)),
+                (projected, mirror, Some(projected)),
+                (projected, projected, Some(projected)),
+                (hidden, source, None),
+                (source, hidden, None),
+            ] {
+                p.set_block_only(Some(BlockSel { anchor, head }), cx);
+                check(p, expected);
+                p.warm_block_selection(cx);
+                check(p, expected);
+            }
+        });
     }
 }

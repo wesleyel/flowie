@@ -21,7 +21,7 @@ use flowie_ui::components::outline::capsule::{
 };
 use flowie_ui::components::{TextField, TextFieldEvent};
 use flowie_ui::i18n::t;
-use flowie_ui::platform::{self, OpenSpec, PickedFile};
+use flowie_ui::platform::{self, PickedFile};
 use flowie_ui::ui::anim::EnterAnim;
 use flowie_ui::ui::theme::ActiveTheme;
 
@@ -1034,31 +1034,39 @@ impl NodePage {
         self.close_capsule_panel(false, window, cx);
     }
 
+    // A replacement belongs to a specific picture, not its editable caption.
+    fn replacement_image<'a>(&self, id: NodeId, cx: &'a App) -> Option<(u64, NodeId, &'a str)> {
+        let tree = &self.session.read(cx).ws.tree;
+        if self.reading_mode {
+            return None;
+        }
+        let node = tree.get(self.picker_row_source(id, tree)?)?;
+        (node.kind == BlockKind::Image && !node.image.is_empty()).then_some((tree.instance_id(), node.id, node.image.as_str()))
+    }
+
     fn pick_replacement_image(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        let task = platform::host(cx).pick_files(
-            OpenSpec {
-                accept: "image/png,image/jpeg,image/gif,image/webp,image/svg+xml,.png,.jpg,.jpeg,.gif,.webp,.svg",
-                prompt: t!("image.prompt"),
-                multiple: false,
-            },
-            cx,
-        );
+        let Some((tree_id, source, original)) = self.replacement_image(id, cx) else { return };
+        let original = original.to_owned();
+        let task = super::images::pick_image_files(false, cx);
         cx.spawn(async move |page, cx| match task.await {
             Ok(Some(files)) => {
                 let Some(file) = files.into_iter().next() else { return };
-                let bytes = match file {
-                    PickedFile::Path(p) => match std::fs::read(&p) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            let _ = page.update(cx, |_, cx| {
+                let _ = page.update(cx, |this, cx| {
+                    if this.replacement_image(id, cx) != Some((tree_id, source, original.as_str())) {
+                        return;
+                    }
+                    let bytes = match file {
+                        PickedFile::Path(p) => match std::fs::read(&p) {
+                            Ok(b) => b,
+                            Err(e) => {
                                 cx.emit(PageEvent::Toast(t!("package.import.unreadable", path = p.display(), error = e)));
-                            });
-                            return;
-                        }
-                    },
-                    PickedFile::Bytes { bytes, .. } => bytes,
-                };
-                let _ = page.update(cx, |this, cx| this.replace_image(id, &bytes, cx));
+                                return;
+                            }
+                        },
+                        PickedFile::Bytes { bytes, .. } => bytes,
+                    };
+                    this.replace_image(id, &bytes, cx);
+                });
             }
             Ok(None) => {}
             Err(err) => {
@@ -1070,7 +1078,9 @@ impl NodePage {
 
     /// Store `bytes` and show them in image bullet `id` instead, as one undo step.
     pub fn replace_image(&mut self, id: NodeId, bytes: &[u8], cx: &mut Context<Self>) {
-        let name = match self.session.update(cx, |s, _| s.store_image_bytes(bytes)) {
+        let tree = &self.session.read(cx).ws.tree;
+        let Some(mut node) = tree.get(tree.source(id)).filter(|n| n.kind == BlockKind::Image).cloned() else { return };
+        let name = match self.store_bullet_image(bytes, cx) {
             Ok(name) => name,
             Err(e) => {
                 cx.emit(PageEvent::Toast(e));
@@ -1078,12 +1088,8 @@ impl NodePage {
             }
         };
         let before = self.caret();
-        self.session.update(cx, |s, _| {
-            let src = s.ws.tree.source(id);
-            let mut node = s.ws.tree.node(src).clone();
-            node.image = name;
-            s.ws.tree.put(node);
-        });
+        node.image = name;
+        self.session.update(cx, |s, _| s.ws.tree.put(node));
         self.heights.invalidate_row(id);
         self.commit_structure(before, false, cx);
         cx.notify();
@@ -1314,5 +1320,161 @@ impl NodePage {
             return None;
         }
         Some(t!("capsule.reset_title").into())
+    }
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::super::images::MemoryImages;
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::services::config_store::ConfigStore;
+    use flowie_core::{Tree, ROOT};
+    use flowie_doc::Workspace;
+    use flowie_editor::BlockSel;
+    use gpui::TestAppContext;
+
+    // Run the real context-menu action. Only the chooser and blob store are in memory.
+    // Change the document before the picker task can deliver its result.
+    fn replace_while(cx: &mut TestAppContext, action: &str) -> (Entity<DocumentSession>, NodeId, NodeId, NodeId) {
+        cx.update(|cx| cx.set_global(MemoryImages));
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let (a, b, row) = session.update(cx, |s, cx| {
+            let tree = &mut s.ws.tree;
+            let a = tree.create_at(ROOT, 0, "图");
+            let b = tree.create_at(ROOT, 1, "图");
+            for id in [a, b] {
+                let mut image = tree.node(id).clone();
+                image.kind = BlockKind::Image;
+                image.image = "old.svg".into();
+                tree.put(image);
+            }
+            let row = if matches!(action, "mirror" | "caption") { tree.create_mirror(a, ROOT, 2).unwrap() } else { a };
+            s.commit_structure(None, None, None, false, false, cx);
+            (a, b, row)
+        });
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        page.update_in(cx, |p, window, cx| {
+            let cap = p.image_capsule(row, cx).expect("image bullet");
+            p.set_block_only(Some(BlockSel { anchor: row, head: row }), cx);
+            p.open_capsule_panel(cap, point(px(10.), px(10.)), window, cx);
+            assert!(p.capsule_panel.is_some());
+            p.run_capsule_action(CapsuleAction::ReplaceImage, window, cx);
+            assert!(p.capsule_panel.is_none());
+            session.update(cx, |s, cx| {
+                let tree = &mut s.ws.tree;
+                match action {
+                    "delete" => tree.delete(row),
+                    "trash" => tree.trash(row),
+                    "mirror" => {
+                        let mut mirror = tree.node(row).clone();
+                        mirror.mirror = b;
+                        tree.put(mirror);
+                        assert_eq!(tree.source(row), b);
+                    }
+                    "workspace" => {
+                        let replacement = Tree::from_nodes(tree.nodes().cloned());
+                        assert_ne!(replacement.instance_id(), tree.instance_id());
+                        s.ws = Workspace::new(replacement);
+                    }
+                    "kind" => tree.set_kind(a, BlockKind::Bullet),
+                    "newer" => {
+                        let mut image = tree.node(a).clone();
+                        image.image = "newer.svg".into();
+                        tree.put(image);
+                    }
+                    "caption" => tree.set_text(a, "新标题"),
+                    _ => unreachable!(),
+                }
+                s.commit_structure(None, None, None, false, false, cx);
+            });
+        });
+        cx.run_until_parked();
+        (session, a, b, row)
+    }
+
+    #[gpui::test]
+    fn image_replacement_skips_a_deleted_row(cx: &mut TestAppContext) {
+        let (session, _, _, row) = replace_while(cx, "delete");
+        session.read_with(cx, |s, _| {
+            assert!(s.ws.tree.record(row).is_none());
+            assert!(s.ws.blobs.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn image_replacement_rejects_a_changed_target_before_storage(cx: &mut TestAppContext) {
+        let mut unexpected = Vec::new();
+        for action in ["trash", "mirror", "workspace", "kind", "newer"] {
+            let (session, a, b, _) = replace_while(cx, action);
+            session.read_with(cx, |s, _| {
+                let tree = &s.ws.tree;
+                let first = &tree.node(a).image;
+                let second = &tree.node(b).image;
+                let expected = if action == "newer" { "newer.svg" } else { "old.svg" };
+                if first != expected || second != "old.svg" || !s.ws.blobs.is_empty() {
+                    unexpected.push((action, first.clone(), second.clone(), s.ws.blobs.len()));
+                }
+            });
+        }
+        assert!(unexpected.is_empty(), "{unexpected:?}");
+    }
+
+    #[gpui::test]
+    fn image_replacement_preserves_a_new_caption_through_one_undo(cx: &mut TestAppContext) {
+        let (session, a, b, row) = replace_while(cx, "caption");
+        session.update(cx, |s, cx| {
+            let tree = &s.ws.tree;
+            assert_eq!(tree.source(row), a);
+            assert_eq!(tree.node(a).text, "新标题");
+            assert_eq!(s.ws.blobs.len(), 1);
+            assert!(s.ws.blobs.contains_key(&tree.node(a).image));
+            assert_eq!(tree.node(b).image, "old.svg");
+            assert!(s.undo(cx).is_some());
+            assert_eq!(s.ws.tree.content(row).image, "old.svg");
+            assert_eq!(s.ws.tree.content(row).text, "新标题");
+        });
+    }
+
+    #[gpui::test]
+    fn image_replacement_checks_the_exact_projection_before_refresh(cx: &mut TestAppContext) {
+        use flowie_core::tree::virtual_id;
+
+        cx.update(|cx| cx.set_global(MemoryImages));
+        for keep in [true, false] {
+            let mut tree = Tree::new();
+            let folder = tree.create_at(ROOT, 0, "文件夹");
+            let child = tree.create_at(folder, 0, "图");
+            let mut image = tree.node(child).clone();
+            image.kind = BlockKind::Image;
+            image.image = "old.svg".into();
+            tree.put(image);
+            let first = tree.create_mirror(folder, ROOT, 1).unwrap();
+            let second = tree.create_mirror(folder, ROOT, 2).unwrap();
+            let row = virtual_id(first, child);
+            let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+            let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+            let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+            page.update_in(cx, |p, window, cx| {
+                let cap = p.image_capsule(row, cx).unwrap();
+                p.set_block_only(Some(BlockSel { anchor: row, head: row }), cx);
+                p.open_capsule_panel(cap, point(px(10.), px(10.)), window, cx);
+                p.run_capsule_action(CapsuleAction::ReplaceImage, window, cx);
+                session.update(cx, |s, _| {
+                    // The page has not received the change yet. Even a stale projection
+                    // still resolves to a real, reachable image in the source folder.
+                    s.ws.tree.trash(if keep { second } else { first });
+                    assert!(s.ws.tree.contains(row));
+                    assert_eq!(s.ws.tree.source(row), child);
+                });
+                assert!(p.model.row_index(row).is_some());
+            });
+            cx.run_until_parked();
+            session.read_with(cx, |s, _| {
+                assert_eq!(s.ws.blobs.len(), usize::from(keep));
+                assert_eq!(s.ws.tree.node(child).image != "old.svg", keep);
+            });
+        }
     }
 }

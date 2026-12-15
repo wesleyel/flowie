@@ -84,11 +84,15 @@ fn window_snippet(plain: String, span: Option<Range<usize>>, max_chars: usize) -
     let label = &plain[focus.clone()];
     let n = label.chars().count();
     let (slice_start, slice_end) = if n > max_chars {
-        // Both edges lie inside the label. The first nth consumes one character.
-        let mut indices = label.char_indices();
-        let start = indices.nth(n / 2 - max_chars / 2).expect("window starts inside label").0;
-        let end = indices.nth(max_chars - 1).map_or(label.len(), |(byte, _)| byte);
-        (focus.start + start, focus.start + end)
+        // Skip scalars in bulk; the remaining slice gives each UTF-8 byte boundary.
+        let mut chars = label.chars();
+        let skip = n / 2 - max_chars / 2;
+        if skip > 0 {
+            chars.nth(skip - 1).expect("window starts inside label");
+        }
+        let start = focus.end - chars.as_str().len();
+        chars.nth(max_chars - 1).expect("window fits inside label");
+        (start, focus.end - chars.as_str().len())
     } else {
         // Keep the full label. Fill to its left, then right; borrow any remaining
         // space back on the left. Visit at most max_chars scalars including the label.

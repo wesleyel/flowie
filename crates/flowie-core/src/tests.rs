@@ -961,6 +961,50 @@ fn mirrors_show_and_edit_source() {
 }
 
 #[test]
+fn rename_default_links_preserves_uuid_spelling_aliases_and_history() {
+    let target = NodeId(0xc239_e043_175d_4aa2_8788_a118_eaf4_eb92);
+    let (body, note, alias) = (NodeId(10), NodeId(11), NodeId(12));
+    let dashed = uuid::Uuid::from_u128(target.0).hyphenated().to_string();
+    let upper = target.to_string().to_ascii_uppercase();
+    let upper_dashed = dashed.to_ascii_uppercase();
+    let body_text = |stem: &str, full: &str| {
+        format!("[{stem}](flowie:{target}) [{full}](flowie:{dashed}) [Alias](flowie:{upper}) [Alpha](flowie:{alias})")
+    };
+    let note_text =
+        |stem: &str, full: &str| format!("[{stem}](flowie:{upper}) [{full}](flowie:{upper_dashed}) [Alpha](https://example.org/{upper})");
+    let fixed = format!("[Custom](flowie:{dashed}) `[Alpha](flowie:{upper})` [Alpha](flowie:123)");
+    let (old, new) = ("Alpha: details", "Beta: revised");
+    let mut root = Node::new(target, ROOT, "a0".into());
+    root.text = old.into();
+    let mut a = Node::new(body, ROOT, "a1".into());
+    a.text = body_text("Alpha", old);
+    let mut b = Node::new(note, ROOT, "a2".into());
+    b.note = note_text("Alpha", old);
+    let mut c = Node::new(alias, ROOT, "a3".into());
+    c.text = fixed.clone();
+    let mut tree = Tree::from_nodes([root, a, b, c]);
+    let check = |t: &Tree, stem: &str, full: &str| {
+        assert_eq!(t.backlinks(target), [body, note, alias]);
+        assert_eq!(t.node(target).text, full);
+        assert_eq!(t.node(body).text, body_text(stem, full));
+        assert_eq!(t.node(note).note, note_text(stem, full));
+        assert_eq!(t.node(alias).text, fixed);
+    };
+    check(&tree, "Alpha", old);
+    let (old_stem, old_full) = markup::default_link_labels_for_text(old);
+    let (new_stem, new_full) = markup::default_link_labels_for_text(new);
+    tree.set_text(target, new);
+    let changed = tree.sync_default_link_labels(target, &old_stem, &old_full, &new_stem, &new_full);
+    check(&tree, "Beta", new);
+    assert_eq!(changed, [body, note]);
+    let changes = tree.take_journal();
+    let redo = tree.revert(&changes);
+    check(&tree, "Alpha", old);
+    tree.revert(&redo);
+    check(&tree, "Beta", new);
+}
+
+#[test]
 fn link_and_mirror_index_follow_every_mutation() {
     let (mut t, [a, b, c, _d]) = sample();
     // text and note both count, once per source node; code spans don't

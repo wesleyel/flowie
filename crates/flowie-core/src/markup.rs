@@ -402,15 +402,30 @@ pub fn rewrite_tags(s: &str, tag: &str, new: &str) -> Option<String> {
 /// Rewrite the display label of any `[label](target_url)` link in `s` for which `f(label)`
 /// returns `Some(new_label)`. Returns `None` when nothing in `s` changed.
 pub fn rewrite_link_labels(s: &str, target_url: &str, mut f: impl FnMut(&str) -> Option<String>) -> Option<String> {
-    if !s.contains(target_url) {
+    fn digits(id: &str) -> impl Iterator<Item = u8> + '_ {
+        id.bytes().filter(|&b| b != b'-').map(|b| b.to_ascii_lowercase())
+    }
+
+    // Only internal links have equivalent URL spellings. Keep the prefilter selective:
+    // the other field (text or note) can be long and link to unrelated pages.
+    let target_id = internal_link_id(target_url);
+    let possible = match target_id {
+        Some(id) => s.match_indices("flowie:").any(|(at, prefix)| {
+            let tail = &s[at + prefix.len()..];
+            tail.starts_with(id) || digits(tail).take(32).eq(digits(id))
+        }),
+        None => s.contains(target_url),
+    };
+    if !possible {
         return None;
     }
+    let same_id = |url: &str| target_id.zip(internal_link_id(url)).is_some_and(|(a, b)| digits(a).eq(digits(b)));
     let runs = parse(s);
     let mut out: Option<String> = None;
     let mut copied = 0;
     for (k, run) in runs.iter().enumerate() {
         let Kind::Link { url } = &run.kind else { continue };
-        if url != target_url {
+        if url != target_url && !same_id(url) {
             continue;
         }
         let open = run.range.start.checked_sub(1).filter(|&o| k > 0 && runs[k - 1].range == (o..run.range.start));

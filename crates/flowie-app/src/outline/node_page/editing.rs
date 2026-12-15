@@ -11,7 +11,7 @@ use crate::page::PageEvent;
 use flowie_ui::text::editor::EditLayout;
 use flowie_ui::text::rich::EditMap;
 
-use super::{BlockSel, Edit, NodePage, Target};
+use super::{BlockSel, Edit, ImeReset, NodePage, Target};
 
 impl NodePage {
     pub fn edit_text(&self, cx: &App) -> String {
@@ -267,7 +267,34 @@ impl NodePage {
         }
     }
 
+    pub(super) fn sync_pending_text_input(&mut self, window: &mut Window) {
+        if std::mem::take(&mut self.pending_text_input_sync) {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.ime_reset = None;
+            }
+            window.notify_text_input_changed(&self.focus);
+        }
+    }
+
+    // A platform callback can beat the session event. Use the same cancellation,
+    // caret and marked-range rules in either order. Ordinary typing has no preedit.
+    fn reconcile_stale_preedit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(edit) = self.edit.as_ref() else { return false };
+        let Some(preedit) = &edit.preedit else { return false };
+        if preedit.matches(edit.target, &self.session.read(cx).ws.tree) {
+            return false;
+        }
+        if self.reconcile_with_tree(cx) {
+            self.refresh_reset(cx);
+        }
+        cx.notify();
+        true
+    }
+
     pub(super) fn commit_composition(&mut self, cx: &mut Context<Self>) {
+        if self.reconcile_stale_preedit(cx) {
+            return;
+        }
         let Some((target, marked, preedit)) = self.edit.as_mut().and_then(|e| {
             if e.marked.is_none() && e.preedit.is_none() {
                 return None;
@@ -305,6 +332,12 @@ impl NodePage {
     }
 
     pub fn cancel_composition(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.reconcile_stale_preedit(cx) {
+            if let Some(window) = window {
+                self.sync_pending_text_input(window);
+            }
+            return;
+        }
         let Some((target, preedit, had_marked)) = self.edit.as_mut().and_then(|e| {
             if e.marked.is_none() && e.preedit.is_none() {
                 return None;
@@ -350,7 +383,16 @@ impl NodePage {
         if self.reading_mode {
             return;
         }
-        let Some(target) = self.edit.as_ref().map(|e| e.target) else { return };
+        let stale = self.reconcile_stale_preedit(cx);
+        let Some(edit) = self.edit.as_mut() else { return };
+        if matches!(edit.ime_reset, Some(ImeReset::Retargeted)) || (stale && (mark || seal || new.is_empty())) {
+            return;
+        }
+        edit.ime_reset = None;
+        // A confirmed insert still belongs to this field, but its old UTF-16 range
+        // does not. Never replay that range against another writer's replacement.
+        let range = if stale { edit.sel.clone() } else { range };
+        let target = edit.target;
         if seal {
             self.commit_composition(cx);
             self.seal_history(cx);
@@ -411,6 +453,7 @@ impl NodePage {
                 }
                 return;
             }
+            let src = self.session.read(cx).ws.tree.source(target.node());
             if let Some(e) = self.edit.as_mut() {
                 let prev_sel = e.sel.clone();
                 let prev_reversed = e.reversed;
@@ -427,6 +470,7 @@ impl NodePage {
                         e.preedit = Some(super::Preedit {
                             text,
                             before_caret: before,
+                            base_source: src,
                             base_text: old,
                             base_sel: prev_sel,
                             base_reversed: prev_reversed,
@@ -435,7 +479,6 @@ impl NodePage {
                     }
                 }
             }
-            let src = self.session.read(cx).ws.tree.source(target.node());
             self.heights.invalidate_row(src);
             self.reveal_input_caret = true;
             cx.notify();
@@ -512,6 +555,7 @@ impl NodePage {
                 prev.sel = off..off;
                 prev.reversed = false;
                 prev.marked = None;
+                prev.ime_reset = None;
                 prev
             }
             _ => Edit::new(target, off),
@@ -548,9 +592,10 @@ impl NodePage {
         }
         self.commit_composition(cx);
         let len = self.edit_text(cx).len();
-        let caret = self.edit.as_ref().expect("checked above").caret();
+        let Some(caret) = self.edit.as_ref().map(Edit::caret) else { return };
         let offset = self.ensure_edit_map(cx).snap(offset.min(len), offset >= caret);
         let Some(e) = self.edit.as_mut() else { return };
+        e.ime_reset = None;
         if select {
             let anchor = if e.reversed { e.sel.end } else { e.sel.start };
             e.reversed = offset < anchor;

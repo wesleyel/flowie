@@ -11,7 +11,7 @@ use gpui::{div, prelude::*, px, AnyElement, App, FontWeight, HighlightStyle, Hsl
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::outline::header::HistoryTip;
-use super::palette::{PaletteIntent, PaletteLayout, SaveSearchAction};
+use super::palette::{PaletteIntent, PaletteLayout, PaletteShortcut, SaveSearchAction};
 use super::{Icon, IconButton, PaperRow, VisualIcon, VisualIconSlot};
 use crate::ui::icons::{MD, SM};
 use crate::ui::styled::{h_flex, StyledExt};
@@ -394,6 +394,11 @@ pub(crate) fn path_column_budget(layout: PaletteLayout, theme: &Theme, reserve_s
     ((avail_px / col_px).floor() as usize).clamp(18, 72)
 }
 
+pub(super) fn title_column_budget(layout: PaletteLayout, theme: &Theme, keys: &PaletteShortcut, reserve_icon: bool) -> usize {
+    let budget = path_column_budget(layout, theme, keys.trailing.is_some());
+    (budget * 3 / 4).saturating_sub(usize::from(reserve_icon) * 4).max(8)
+}
+
 fn folded_cluster_len(cluster: &str) -> usize {
     cluster.chars().flat_map(char::to_lowercase).map(char::len_utf8).sum()
 }
@@ -440,10 +445,18 @@ pub(crate) fn find_match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize
     merged
 }
 
+// Command names can differ immediately after a shared match. Keep that
+// next cluster through both the shaping cap and the narrower title lane.
+#[derive(Clone, Copy)]
+enum TitleContext {
+    Result,
+    Command,
+}
+
 // Translate the leading hit in folded bytes back to the original clusters.
 // Do not build a byte map for an entire pasted paragraph. Leave room for
 // the continuation marker when a row renders this preview a second time.
-fn preview_start(line: &str, hit: Range<usize>, continuation: bool) -> usize {
+fn preview_start(line: &str, hit: Range<usize>, continuation: bool, context: TitleContext) -> usize {
     let mut folded = 0;
     let mut start = None;
     for (i, (byte, cluster)) in line.grapheme_indices(true).enumerate() {
@@ -453,10 +466,11 @@ fn preview_start(line: &str, hit: Range<usize>, continuation: bool) -> usize {
         }
         let (first, at) = *start.get_or_insert((i, byte));
         if folded >= hit.end {
-            if i + usize::from(continuation) < MAX_TITLE_GRAPHEMES {
+            let after = usize::from(matches!(context, TitleContext::Command) && byte + cluster.len() < line.len());
+            if i + usize::from(continuation) + after < MAX_TITLE_GRAPHEMES {
                 return 0;
             }
-            let lead = EXCERPT_LEAD_GRAPHEMES.min(MAX_TITLE_GRAPHEMES.saturating_sub(i - first + 2));
+            let lead = EXCERPT_LEAD_GRAPHEMES.min(MAX_TITLE_GRAPHEMES.saturating_sub(i - first + 2 + after));
             return line[..at].grapheme_indices(true).rev().take(lead).last().map_or(at, |(idx, _)| idx);
         }
     }
@@ -468,6 +482,15 @@ fn preview_start(line: &str, hit: Range<usize>, continuation: bool) -> usize {
 /// ties in reading order. A leading ellipsis marks a Shift-Enter continuation.
 /// The supplied terms are already lowercased and deduplicated by the owner.
 pub fn result_label(plain: &str, terms: &[String]) -> String {
+    project_label(plain, terms, TitleContext::Result)
+}
+
+/// Project a filtered command title once, without changing its catalog name.
+pub fn command_result_label(plain: &str, terms: &[String]) -> String {
+    project_label(plain, terms, TitleContext::Command)
+}
+
+fn project_label(plain: &str, terms: &[String], context: TitleContext) -> String {
     // Ordinary titles and previously projected short labels need no scan.
     if plain.len() <= MAX_TITLE_GRAPHEMES && !plain.contains('\n') {
         return plain.trim().to_string();
@@ -500,7 +523,7 @@ pub fn result_label(plain: &str, terms: &[String]) -> String {
     let (line, _, hit, continuation) = best;
     let start = hit
         .filter(|_| line.len() + usize::from(continuation) > MAX_TITLE_GRAPHEMES)
-        .map_or(0, |range| preview_start(line, range, continuation));
+        .map_or(0, |range| preview_start(line, range, continuation, context));
     let text = preview_line(&line[start..]);
     if continuation || start > 0 {
         format!("{ELLIPSIS}{text}")
@@ -512,9 +535,23 @@ pub fn result_label(plain: &str, terms: &[String]) -> String {
 /// Keep the first hit inside the actual title lane, not just somewhere in
 /// the 120-grapheme shaping cap. Wide glyphs consume two display columns.
 pub(super) fn title_excerpt(label: &str, terms: &[String], columns: usize) -> (String, Vec<Range<usize>>) {
-    let mut text = result_label(label, terms);
+    fit_title(result_label(label, terms), terms, columns, TitleContext::Result)
+}
+
+/// The command list already holds a bounded preview. Fit it without
+/// searching the original name again on each frame.
+pub(super) fn command_title_excerpt(text: String, terms: &[String], columns: usize) -> (String, Vec<Range<usize>>) {
+    fit_title(text, terms, columns, TitleContext::Command)
+}
+
+fn fit_title(mut text: String, terms: &[String], columns: usize, context: TitleContext) -> (String, Vec<Range<usize>>) {
     let mut hits = find_match_ranges(&text, terms);
     if let Some(hit) = hits.first() {
+        let after = match context {
+            TitleContext::Result => 0,
+            TitleContext::Command => text[hit.end..].graphemes(true).next().map_or(0, grapheme_columns),
+        };
+        let columns = columns.saturating_sub(after);
         if display_columns(&text[..hit.end]) > columns {
             let lead = EXCERPT_LEAD_GRAPHEMES.min(columns / 4).min(columns.saturating_sub(display_columns(&text[hit.clone()]) + 1) / 2);
             let start = text[..hit.start].grapheme_indices(true).rev().take(lead).last().map_or(hit.start, |(i, _)| i);
@@ -586,8 +623,7 @@ impl SearchResultRow<'_> {
         let apply_highlights = !disabled && !matches!(kind, SearchResultKind::Action) && !highlight_terms.is_empty();
         let terms = if apply_highlights { highlight_terms } else { &[] };
         let keys = layout.shortcut(shortcut, ink.shortcut, &theme);
-        let budget = path_column_budget(layout, &theme, keys.trailing.is_some());
-        let title_columns = (budget * 3 / 4).saturating_sub(usize::from(save_star.is_some() || checked) * 4).max(8);
+        let title_columns = title_column_budget(layout, &theme, &keys, save_star.is_some() || checked);
         let (title_text, title_hits) = title_excerpt(label, terms, title_columns);
 
         let title = h_flex()
@@ -787,6 +823,33 @@ mod tests {
                 assert!(display_columns(&text[..hits[0].end]) <= 48);
             }
         }
+    }
+
+    #[test]
+    fn command_deep_hit_keeps_one_cluster_at_the_preview_boundary_only_when_present() {
+        let terms = segs(&["归档"]);
+        for (heading, marker) in [("", ""), ("标题\n", "…")] {
+            for count in [117, 118, 119] {
+                for (cluster, tail) in [("文", "甲"), ("e\u{301}", "👨‍👩‍👧‍👦"), ("👨‍👩‍👧‍👦", "e\u{301}"), ("文", "")]
+                {
+                    let prefix = cluster.repeat(count);
+                    let raw = format!("{heading}{prefix}归档{tail}");
+                    let label = command_result_label(&raw, &terms);
+                    let fits = count + 2 + usize::from(!marker.is_empty()) + usize::from(!tail.is_empty()) <= 120;
+                    let expected =
+                        if fits { format!("{marker}{prefix}归档{tail}") } else { format!("…{}归档{tail}", cluster.repeat(8)) };
+                    assert_eq!(label, expected);
+                    if tail.is_empty() {
+                        assert_eq!(label, result_label(&raw, &terms));
+                    }
+                    let (text, hits) = command_title_excerpt(label, &terms, 12);
+                    assert_eq!(&text[hits[0].end..], tail);
+                    assert!(display_columns(&text) <= 12);
+                }
+            }
+        }
+        let prefix = "文".repeat(118);
+        assert_eq!(result_label(&format!("{prefix}归档甲"), &terms), format!("{prefix}归档…"));
     }
 
     #[test]

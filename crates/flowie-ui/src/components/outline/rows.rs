@@ -1,7 +1,7 @@
 //! Display-only outline row-ancillary chrome: [`DragPreview`],
 //! [`outline_drop_indicator`], [`outline_ghost_row`], inline-query
 //! [`QuerySourceTip`] / [`outline_query_source_margin`], and
-//! [`outline_query_pagination`].
+//! [`outline_query_pagination`] and the complete [`QueryResults`] card.
 
 use std::rc::Rc;
 
@@ -271,6 +271,7 @@ pub fn outline_query_pagination(
         let on_click = Rc::clone(&on_intent);
         div()
             .id((name, props.id_salt))
+            .debug_selector(move || format!("{name}-{}", props.id_salt))
             .flex_none()
             .flex()
             .items_center()
@@ -324,6 +325,102 @@ pub fn outline_query_pagination(
         })
         .child(show_all_btn)
         .into_any_element()
+}
+
+/// One hit projected by the host. The opaque target passes through unchanged;
+/// the slot on this page is never used to resolve an action.
+pub struct QueryHit<K> {
+    pub target: K,
+    pub id_salt: usize,
+    pub todo: bool,
+    pub completed: bool,
+    pub snippet: SharedString,
+    pub source: QuerySourceProps,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryResultIntent<K> {
+    Locate(K),
+    Toggle(K),
+    Page(QueryPaginationIntent),
+}
+
+pub struct QueryResults {
+    pub id_salt: usize,
+    pub line_h: f32,
+    pub empty_label: &'static str,
+    pub pagination: Option<QueryPaginationProps>,
+}
+
+impl QueryResults {
+    const TOP: f32 = 4.;
+    const GAP: f32 = 2.;
+    pub const ROW_PAD: f32 = 2.;
+
+    /// The empty hint and the optional pagination strip each occupy one row.
+    pub fn height(result_count: usize, has_footer: bool, line_h: f32) -> f32 {
+        let rows = result_count.max(1) + usize::from(has_footer);
+        Self::TOP + rows as f32 * (line_h + 2. * Self::ROW_PAD) + (rows - 1) as f32 * Self::GAP
+    }
+
+    /// Consume only this page's hits in one pass. The margin belongs to
+    /// the row's click target; only the checkbox consumes its own click.
+    pub fn paint<K: Copy + 'static>(
+        self,
+        theme: &Theme,
+        hits: impl ExactSizeIterator<Item = QueryHit<K>>,
+        on_intent: impl Fn(&QueryResultIntent<K>, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let mut rows = Vec::with_capacity(hits.len().max(1));
+        let on_intent = Rc::new(on_intent);
+        let card = self.id_salt;
+        for (slot, hit) in hits.enumerate() {
+            let target = hit.target;
+            let key = card ^ hit.id_salt;
+            let marker_id = ("query-hit-cb", key).into();
+            let marker = super::outline_query_hit_marker(theme, marker_id, hit.todo, hit.completed, self.line_h, hit.snippet.clone());
+            let marker = if hit.todo {
+                let toggle = Rc::clone(&on_intent);
+                marker
+                    .debug_selector(move || format!("query-box-{card}-{slot}"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        toggle(&QueryResultIntent::Toggle(target), window, cx);
+                    })
+            } else {
+                marker
+            };
+            let source = outline_query_source_margin(*theme, hit.source);
+            let locate = Rc::clone(&on_intent);
+            rows.push(
+                super::outline_query_hit_row(
+                    theme,
+                    ("query-hit", key).into(),
+                    hit.completed,
+                    self.line_h,
+                    Self::ROW_PAD,
+                    marker.into_any_element(),
+                    hit.snippet,
+                    source,
+                )
+                .debug_selector(move || format!("query-row-{card}-{slot}"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    locate(&QueryResultIntent::Locate(target), window, cx);
+                })
+                .into_any_element(),
+            );
+        }
+        if rows.is_empty() {
+            rows.push(super::outline_query_empty(theme, self.line_h, Self::ROW_PAD, self.empty_label));
+        }
+        let footer = self.pagination.map(|props| {
+            outline_query_pagination(theme, props, move |intent, window, cx| on_intent(&QueryResultIntent::Page(*intent), window, cx))
+        });
+        super::outline_query_results_container(theme, Self::TOP, Self::GAP, rows, footer)
+    }
 }
 
 #[cfg(test)]

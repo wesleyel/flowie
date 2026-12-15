@@ -8,13 +8,12 @@ use flowie_core::{markup, search::OutlineCursor, BlockKind, NodeId, NodeIdSet, S
 use gpui::{div, prelude::*, AnyElement, App, Context, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString, Window};
 
 use crate::page::{row_metrics_with, section_gap, OutlineGrid, PageEvent};
+use flowie_ui::components::outline::rows::{QueryHit, QueryResultIntent, QueryResults};
 use flowie_ui::components::outline::{
     disclosure_gap, fold_chevron_geometry, outline_checkbox_glyph_with_progress, outline_disclosure, outline_dot, outline_ghost_row,
-    outline_hover_dot_glyph, outline_marker, outline_note_slot, outline_number_glyph, outline_query_chip, outline_query_empty,
-    outline_query_hit_marker, outline_query_hit_row, outline_query_pagination, outline_query_results_container,
-    outline_query_source_margin, outline_row_content, outline_row_with_motion, outline_text_row, DragPreview, OutlineContentStyle,
-    OutlineDisclosureProps, OutlineDotStyle, OutlineMarkerProps, OutlineRowProps, QueryPaginationIntent, QueryPaginationProps,
-    QuerySourceProps,
+    outline_hover_dot_glyph, outline_marker, outline_note_slot, outline_number_glyph, outline_query_chip, outline_row_content,
+    outline_row_with_motion, outline_text_row, DragPreview, OutlineContentStyle, OutlineDisclosureProps, OutlineDotStyle,
+    OutlineMarkerProps, OutlineRowProps, QueryPaginationIntent, QueryPaginationProps, QuerySourceProps,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::platform::prefers_reduced_motion;
@@ -26,12 +25,6 @@ use super::{BlockSel, NodePage, Target, HEAD};
 
 pub(super) const INLINE_QUERY_LIMIT: usize = 20;
 const INLINE_QUERY_CACHE_CAP: usize = 64;
-
-// These are physical row metrics, shared by prediction and rendering.
-// They follow note typography rather than the surrounding heading.
-const QUERY_TOP: f32 = 4.;
-const QUERY_GAP: f32 = 2.;
-const QUERY_ROW_PAD: f32 = 2.;
 
 pub(super) fn query_chip_height(body_h: f32, note_h: f32) -> f32 {
     // One line of note text with the same 2px inset above and below.
@@ -254,6 +247,15 @@ pub(super) struct InlineQueryMetrics {
     pub has_more: bool,
 }
 
+/// Only what a checkbox click depends on. Unrelated edits need not cancel it.
+#[derive(Clone, Copy)]
+struct PaintedRow {
+    tree_id: u64,
+    row: NodeId,
+    source: NodeId,
+    completed: bool,
+}
+
 pub struct InlineQueryPageView {
     pub all: Rc<Vec<NodeId>>,
     pub page: usize,
@@ -469,8 +471,7 @@ impl NodePage {
         if !m.expanded {
             return 0.0;
         }
-        let rows = m.result_count.max(1) + usize::from(m.has_more);
-        QUERY_TOP + rows as f32 * (note_line_h + 2. * QUERY_ROW_PAD) + (rows - 1) as f32 * QUERY_GAP
+        QueryResults::height(m.result_count, m.has_more, note_line_h)
     }
 
     pub(super) fn locate_query_match(&mut self, hit_id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -562,116 +563,104 @@ impl NodePage {
         .into_any_element()
     }
 
+    pub(super) fn live_row_source(&self, id: NodeId, tree: &flowie_core::Tree) -> Option<NodeId> {
+        if !tree.contains(id) {
+            return None;
+        }
+        if id.is_virtual() && id != self.model.zoom {
+            // Virtual IDs stay resolvable after their mirror disappears. Also
+            // check the projected path if the page has not refreshed yet.
+            let ix = self.model.row_index(id)?;
+            let mut depth = self.model.rows[ix].depth;
+            let mut rows = self.model.rows[..ix].iter().rev();
+            let mut child = id;
+            while child.is_virtual() && child != self.model.zoom {
+                let parent = if depth == 0 {
+                    self.model.zoom
+                } else {
+                    depth -= 1;
+                    rows.find(|r| r.depth == depth)?.id
+                };
+                if !tree.contains(parent) || tree.parent(child) != tree.source(parent) {
+                    return None;
+                }
+                child = parent;
+            }
+        }
+        Some(tree.source(id))
+    }
+
+    fn toggle_painted_checkbox(&mut self, hit: PaintedRow, cx: &mut Context<Self>) {
+        // A sync or workspace switch can land before the painted row is refreshed.
+        let tree = &self.session.read(cx).ws.tree;
+        if tree.instance_id() == hit.tree_id
+            && self.live_row_source(hit.row, tree) == Some(hit.source)
+            && tree.get(hit.source).is_some_and(|src| src.kind == BlockKind::Todo && src.completed == hit.completed)
+        {
+            self.toggle_checkbox(hit.row, cx);
+        }
+    }
+
     fn render_inline_query_results(
         &self,
         id: NodeId,
-        expr: &str,
+        expr: String,
         view: &InlineQueryPageView,
         width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let res_line_h = self.config.read(cx).config().line_spacing.scale_line_h(theme.content.note.line_height);
-        let matches = &view.all[view.start..view.end];
-        let total = view.all.len();
-        let has_footer = total > INLINE_QUERY_LIMIT;
-        let rows: Vec<AnyElement> = if matches.is_empty() {
-            vec![outline_query_empty(&theme, res_line_h, QUERY_ROW_PAD, t!("outline.query_no_matches"))]
-        } else {
-            let session = self.session.read(cx);
-            let tree = &session.ws.tree;
-            let tips = QueryTipScope::new(tree, self.heights.viewport_epoch(), view.page, width, res_line_h, theme.ui_scale);
-            // Adjacent hits often share a parent. Reuse just this pass's
-            // label; a rename must be visible on the very next paint.
-            let mut last_parent: Option<(NodeId, SharedString)> = None;
-            matches
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(slot, hit_id)| {
-                    let src = tree.content(hit_id);
-                    let hit_kind = src.kind;
-                    let hit_done = src.completed;
-                    let snippet = query_hit_label(&src.text, &src.note);
-                    let parent = tree.parent(hit_id);
-                    let (source, continued) = query_source(&mut last_parent, parent, |id| session.crumb_label(id));
-                    let marker_el = outline_query_hit_marker(
-                        &theme,
-                        ("query-hit-cb", id.as_usize() ^ hit_id.as_usize()).into(),
-                        hit_kind == BlockKind::Todo,
-                        hit_done,
-                        res_line_h,
-                        snippet.clone(),
-                    );
-                    let marker = if hit_kind == BlockKind::Todo {
-                        marker_el
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_checkbox(hit_id, cx);
-                            }))
-                            .into_any_element()
-                    } else {
-                        marker_el.into_any_element()
-                    };
-                    // Reveal the full source only from the margin. Neither
-                    // hovering nor scrolling should reflow a hit or steal its click.
-                    let source_el = outline_query_source_margin(
-                        theme,
-                        QuerySourceProps {
-                            owner_id: tips.owner(hit_id, parent, slot, continued),
-                            label: source,
-                            continued,
-                            line_h: res_line_h,
-                        },
-                    );
-                    outline_query_hit_row(
-                        &theme,
-                        ("query-hit", id.as_usize() ^ hit_id.as_usize()).into(),
-                        hit_done,
-                        res_line_h,
-                        QUERY_ROW_PAD,
-                        marker,
-                        snippet,
-                        source_el,
-                    )
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.locate_query_match(hit_id, window, cx);
-                    }))
-                    .into_any_element()
-                })
-                .collect()
-        };
-
-        let more_btn = has_footer.then(|| {
-            let expr_owned = expr.to_string();
-            let cur_page = view.page;
-            let range_label = t!("outline.query_page_range", start = view.start + 1, end = view.end, total = total);
-            outline_query_pagination(
-                &theme,
-                QueryPaginationProps {
-                    id_salt: id.as_usize(),
-                    page: cur_page,
-                    page_count: view.page_count,
-                    range_label: range_label.into(),
-                    prev_label: t!("outline.query_prev"),
-                    next_label: t!("outline.query_next"),
-                    show_all_label: t!("outline.query_show_all"),
-                    width,
-                    line_h: res_line_h,
-                    row_pad: QUERY_ROW_PAD,
-                },
-                cx.listener(move |this, intent: &QueryPaginationIntent, window, cx| match intent {
-                    QueryPaginationIntent::Prev => this.set_inline_query_page(id, cur_page.saturating_sub(1), cx),
-                    QueryPaginationIntent::Next => this.set_inline_query_page(id, cur_page + 1, cx),
-                    QueryPaginationIntent::ShowAll => this.search_for(&expr_owned, window, cx),
-                }),
-            )
+        let line_h = self.config.read(cx).config().line_spacing.scale_line_h(theme.content.note.line_height);
+        let session = self.session.read(cx);
+        let tree = &session.ws.tree;
+        let page = view.page;
+        let tips = QueryTipScope::new(tree, self.heights.viewport_epoch(), page, width, line_h, theme.ui_scale);
+        // Cache one parent label for this paint, never a whole hit list. Renames
+        // and the first source on the next page need a fresh label.
+        let mut previous = None;
+        let hits = view.all[view.start..view.end].iter().copied().enumerate().map(|(slot, hit_id)| {
+            let src = tree.content(hit_id);
+            let parent = tree.parent(hit_id);
+            let (label, continued) = query_source(&mut previous, parent, |id| session.crumb_label(id));
+            QueryHit {
+                target: PaintedRow { tree_id: tree.instance_id(), row: hit_id, source: src.id, completed: src.completed },
+                id_salt: hit_id.as_usize(),
+                todo: src.kind == BlockKind::Todo,
+                completed: src.completed,
+                snippet: query_hit_label(&src.text, &src.note),
+                source: QuerySourceProps { owner_id: tips.owner(hit_id, parent, slot, continued), label, continued, line_h },
+            }
         });
-
-        outline_query_results_container(&theme, QUERY_TOP, QUERY_GAP, rows, more_btn)
+        let total = view.all.len();
+        let pagination = (total > INLINE_QUERY_LIMIT).then(|| QueryPaginationProps {
+            id_salt: id.as_usize(),
+            page,
+            page_count: view.page_count,
+            range_label: t!("outline.query_page_range", start = view.start + 1, end = view.end, total = total).into(),
+            prev_label: t!("outline.query_prev"),
+            next_label: t!("outline.query_next"),
+            show_all_label: t!("outline.query_show_all"),
+            width,
+            line_h,
+            row_pad: QueryResults::ROW_PAD,
+        });
+        let show_all = pagination.is_some().then_some(expr);
+        let results = QueryResults { id_salt: id.as_usize(), line_h, empty_label: t!("outline.query_no_matches"), pagination };
+        results.paint(
+            &theme,
+            hits,
+            cx.listener(move |this, intent: &QueryResultIntent<PaintedRow>, window, cx| match *intent {
+                QueryResultIntent::Locate(hit) => this.locate_query_match(hit.row, window, cx),
+                QueryResultIntent::Toggle(hit) => this.toggle_painted_checkbox(hit, cx),
+                QueryResultIntent::Page(QueryPaginationIntent::Prev) => this.set_inline_query_page(id, page.saturating_sub(1), cx),
+                QueryResultIntent::Page(QueryPaginationIntent::Next) => this.set_inline_query_page(id, page + 1, cx),
+                QueryResultIntent::Page(QueryPaginationIntent::ShowAll) => {
+                    if let Some(expr) = &show_all {
+                        this.search_for(expr, window, cx);
+                    }
+                }
+            }),
+        )
     }
 
     fn render_marker(
@@ -688,7 +677,7 @@ impl NodePage {
         let searching = !self.model.query.is_empty();
         let can_drag = !self.reading_mode && self.model.query.is_empty() && self.search_task.is_none() && !leaving;
         let ancestor = role == SearchRole::Ancestor;
-        let (kind, is_mirror, completed, has_kids, collapsed, number, unread) = {
+        let (kind, is_mirror, hit, has_kids, collapsed, number, unread) = {
             let s = self.session.read(cx);
             let node = s.ws.tree.node(id);
             let src_id = s.ws.tree.source(id);
@@ -696,8 +685,10 @@ impl NodePage {
             let kind = src.kind;
             let number =
                 if kind == BlockKind::Numbered { Some(self.numbering.number(&s.ws.tree, id, s.hide_completed) as usize) } else { None };
-            (kind, node.mirror != ROOT, src.completed, s.ws.tree.has_children(src_id), node.collapsed, number, s.unread(id).is_some())
+            let hit = PaintedRow { tree_id: s.ws.tree.instance_id(), row: id, source: src_id, completed: src.completed };
+            (kind, node.mirror != ROOT, hit, s.ws.tree.has_children(src_id), node.collapsed, number, s.unread(id).is_some())
         };
+        let completed = hit.completed;
         let folded_dot = !searching && collapsed && has_kids;
         let dot_completed = completed || ancestor;
         let side_mirror_color =
@@ -727,7 +718,8 @@ impl NodePage {
             },
         );
         if kind == BlockKind::Todo {
-            let todo = marker.on_click(cx.listener(move |this, _, _, cx| this.toggle_checkbox(id, cx))).on_mouse_down(
+            let marker = marker.debug_selector(move || format!("outline-box-{}", id.as_usize()));
+            let todo = marker.on_click(cx.listener(move |this, _, _, cx| this.toggle_painted_checkbox(hit, cx))).on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -902,17 +894,18 @@ impl NodePage {
         let foldable = has_kids || inline_query.is_some();
         let picture = self.render_row_image(id, d.row.depth, window, cx);
         let has_picture = picture.is_some();
-        let hide_empty_caption = has_picture && inline_query.is_none() && text_len == 0 && !editing_text;
-        let (text_el, query_results_el) = if let (Some(expr), false) = (inline_query.as_deref(), editing_text) {
+        let is_query = inline_query.is_some();
+        let hide_empty_caption = has_picture && !is_query && text_len == 0 && !editing_text;
+        let (text_el, query_results_el) = if let (Some(expr), false) = (inline_query, editing_text) {
             if !collapsed && !expr.is_empty() {
-                let view = self.eval_inline_query_page(id, expr, cx);
+                let view = self.eval_inline_query_page(id, &expr, cx);
                 let count = view.all.len().to_string();
-                let chip = self.render_inline_query_chip(id, expr, text_len, line_h, Some(count), cx);
+                let chip = self.render_inline_query_chip(id, &expr, text_len, line_h, Some(count), cx);
                 let width = super::heights::row_text_width(column, d.row.depth, kind, &theme.content);
                 let results = self.render_inline_query_results(id, expr, &view, width, cx);
                 (Some(chip), Some(results))
             } else {
-                let chip = self.render_inline_query_chip(id, expr, text_len, line_h, None, cx);
+                let chip = self.render_inline_query_chip(id, &expr, text_len, line_h, None, cx);
                 (Some(chip), None)
             }
         } else if hide_empty_caption {
@@ -930,7 +923,7 @@ impl NodePage {
         let marker = self.render_marker(id, d.row.role, d.leaving, selected, active, line_h, cx);
         let marks = self.row_marks(id, cx);
         let width = super::heights::row_text_width(column, d.row.depth, kind, &theme.content);
-        let layout = marks.layout(width, &theme, line_h, has_picture || (inline_query.is_some() && !editing_text));
+        let layout = marks.layout(width, &theme, line_h, has_picture || (is_query && !editing_text));
         let mut rail = self.render_row_marks(id, marks, layout, cx);
 
         let drop_indicator = (!d.leaving).then(|| self.drop.filter(|t| t.node == id)).flatten().map(|t| {
@@ -987,7 +980,7 @@ impl NodePage {
             .into_any_element()
         });
 
-        let is_caption_style = has_picture && inline_query.is_none();
+        let is_caption_style = has_picture && !is_query;
         let text_row = text_el.map(|text_el| {
             outline_text_row(&theme, is_caption_style, note_line_h, text_el, (!layout.below).then(|| rail.take()).flatten())
         });
@@ -1082,6 +1075,231 @@ impl NodePage {
             }
         }))
         .into_any_element()
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod query_card_tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::services::config_store::ConfigStore;
+    use crate::services::session::DocumentSession;
+    use flowie_core::{Node, Tree};
+    use flowie_doc::Workspace;
+    use gpui::{point, px, size, Entity, Modifiers, TestAppContext};
+    use std::cell::RefCell;
+
+    struct Board {
+        session: Entity<DocumentSession>,
+        page_id: NodeId,
+        cards: [NodeId; 2],
+        folder: NodeId,
+        tasks: Vec<NodeId>,
+    }
+
+    fn board(cx: &mut TestAppContext, count: usize) -> Board {
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let (page_id, cards, folder, tasks) = session.update(cx, |s, cx| {
+            let tree = &mut s.ws.tree;
+            // Stable IDs let the GPUI probe use literal debug selectors.
+            let mut add = |id: usize, parent, index, text: &str, kind| {
+                let id = NodeId(id as u128);
+                let mut node = Node::new(id, parent, tree.rank_at(parent, index));
+                node.text = text.into();
+                node.kind = kind;
+                tree.put(node);
+                id
+            };
+            let page_id = add(3, ROOT, 0, "Queries", BlockKind::Bullet);
+            let cards = [0, 1].map(|i| add(i + 1, page_id, i, "{{query is:todo}}", BlockKind::Bullet));
+            let folder = add(4, ROOT, 1, "Shared list", BlockKind::Bullet);
+            let tasks = (0..count).map(|i| add(i + 101, folder, i, "同名任务", BlockKind::Todo)).collect();
+            s.commit_structure(None, None, None, false, false, cx);
+            (page_id, cards, folder, tasks)
+        });
+        Board { session, page_id, cards, folder, tasks }
+    }
+
+    #[gpui::test]
+    fn inline_query_card_clicks_follow_the_second_page_not_the_first_card(cx: &mut TestAppContext) {
+        let Board { session, page_id, cards, folder, tasks } = board(cx, 22);
+        let [first, second] = cards;
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, page_id, Default::default(), cx));
+        cx.simulate_resize(size(px(1000.), px(820.)));
+        cx.run_until_parked();
+        let visits = Rc::new(RefCell::new(Vec::new()));
+        let seen = visits.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&page, move |_, ev: &PageEvent, _| {
+                if matches!(ev, PageEvent::FocusRestoreAndOpen { .. } | PageEvent::Navigate(_)) {
+                    seen.borrow_mut().push(ev.clone());
+                }
+            })
+        });
+        page.update(cx, |p, cx| {
+            p.set_reading_mode(true, cx);
+            p.scroll_to_ratio(1., None, cx);
+        });
+        cx.run_until_parked();
+        assert!(page.read_with(cx, |p, cx| p.scroll_px(cx) > 0.));
+        let next = cx.debug_bounds("query-next-2").expect("second card footer");
+        cx.simulate_click(next.center(), Modifiers::none());
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            assert_eq!(p.eval_inline_query_page(first, "is:todo", cx).page, 0);
+            assert_eq!(p.eval_inline_query_page(second, "is:todo", cx).page, 1);
+        });
+
+        let checkbox = cx.debug_bounds("query-box-2-0").expect("task 21");
+        cx.simulate_click(checkbox.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(visits.borrow().is_empty(), "checking a result must not open it");
+        assert!(page.read_with(cx, |p, _| p.reading_mode && p.edit.is_none() && p.model.zoom == page_id));
+        session.read_with(cx, |s, _| {
+            for (i, &id) in tasks.iter().enumerate() {
+                assert_eq!(s.ws.tree.node(id).completed, i == 20, "task {i}");
+            }
+        });
+        page.update(cx, |p, cx| p.set_reading_mode(false, cx));
+        session.update(cx, |s, cx| assert!(s.undo(cx).is_some()));
+        cx.run_until_parked();
+        assert!(session.read_with(cx, |s, _| tasks.iter().all(|&id| !s.ws.tree.node(id).completed)));
+
+        // One-pixel continuation stroke, inset by 3px plus 4px row padding.
+        let row = cx.debug_bounds("query-row-2-1").expect("task 22");
+        cx.simulate_click(point(row.right() - px(7.5), row.center().y), Modifiers::none());
+        cx.run_until_parked();
+        assert!(matches!(
+            visits.borrow().as_slice(),
+            [PageEvent::FocusRestoreAndOpen { parent, focus_node }] if *parent == folder && *focus_node == tasks[21]
+        ));
+        assert!(session.read_with(cx, |s, _| tasks.iter().all(|&id| !s.ws.tree.node(id).completed)));
+    }
+
+    // Deliver a document change after the press, before the page receives its refresh event.
+    fn click_across_change(cx: &mut TestAppContext, change: &str, query: bool) -> (Option<bool>, bool) {
+        let Board { session, page_id, folder, tasks, .. } = board(cx, 2);
+        let (hit, other) = (tasks[0], tasks[1]);
+        let (root, selector) = if query { (page_id, "query-box-1-0") } else { (folder, "outline-box-101") };
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, root, Default::default(), cx));
+        cx.simulate_resize(size(px(960.), px(600.)));
+        cx.run_until_parked();
+        let at = cx.debug_bounds(selector).expect("first task").center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        session.update(cx, |s, _| {
+            let tree = &mut s.ws.tree;
+            match change {
+                "delete" => tree.delete(hit),
+                "mirror" => {
+                    let mut row = tree.node(hit).clone();
+                    row.mirror = other;
+                    tree.put(row);
+                }
+                "workspace" => {
+                    let next = Tree::from_nodes(tree.nodes().cloned());
+                    s.ws = Workspace::new(next);
+                }
+                "kind" => tree.set_kind(hit, BlockKind::Bullet),
+                "checked" => tree.set_completed(hit, true),
+                "unrelated" => tree.set_note(other, "new note"),
+                _ => unreachable!(),
+            }
+        });
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        session.read_with(cx, |s, _| (s.ws.tree.get(hit).map(|n| n.completed), s.ws.tree.node(other).completed))
+    }
+
+    #[gpui::test]
+    fn inline_query_card_drops_a_click_on_a_deleted_task(cx: &mut TestAppContext) {
+        assert_eq!(click_across_change(cx, "delete", true), (None, false));
+    }
+
+    #[gpui::test]
+    fn outline_checkbox_drops_a_click_on_a_deleted_task(cx: &mut TestAppContext) {
+        assert_eq!(click_across_change(cx, "delete", false), (None, false));
+    }
+
+    fn check_task_changes(cx: &mut TestAppContext, query: bool) {
+        let mut unexpected = Vec::new();
+        for change in ["mirror", "workspace", "kind", "checked", "unrelated"] {
+            let actual = click_across_change(cx, change, query);
+            if actual != (Some(matches!(change, "checked" | "unrelated")), false) {
+                unexpected.push((change, actual));
+            }
+        }
+        assert!(unexpected.is_empty(), "{unexpected:?}");
+    }
+
+    #[gpui::test]
+    fn inline_query_card_does_not_redirect_or_reverse_a_stale_check(cx: &mut TestAppContext) {
+        check_task_changes(cx, true);
+    }
+
+    #[gpui::test]
+    fn outline_checkbox_does_not_redirect_or_reverse_a_stale_check(cx: &mut TestAppContext) {
+        check_task_changes(cx, false);
+    }
+
+    #[gpui::test]
+    fn outline_checkbox_toggles_the_same_mirror_again_after_repaint(cx: &mut TestAppContext) {
+        let Board { session, folder, tasks, .. } = board(cx, 2);
+        let (mirror, source) = (tasks[0], tasks[1]);
+        session.update(cx, |s, cx| {
+            assert!(s.ws.tree.set_mirror(mirror, source));
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, folder, Default::default(), cx));
+        cx.simulate_resize(size(px(960.), px(600.)));
+        cx.run_until_parked();
+        for checked in [true, false] {
+            let marker = cx.debug_bounds("outline-box-101").expect("mirror checkbox");
+            cx.simulate_click(marker.center(), Modifiers::none());
+            cx.run_until_parked();
+            session.read_with(cx, |s, _| {
+                assert_eq!(s.ws.tree.node(source).completed, checked);
+                assert!(!s.ws.tree.node(mirror).completed);
+            });
+        }
+        session.update(cx, |s, cx| assert!(s.undo(cx).is_some()));
+        cx.run_until_parked();
+        assert!(session.read_with(cx, |s, _| s.ws.tree.node(source).completed));
+    }
+
+    #[gpui::test]
+    fn outline_checkbox_requires_the_clicked_projection_before_refresh(cx: &mut TestAppContext) {
+        for keep in [true, false] {
+            let Board { session, folder, tasks, .. } = board(cx, 1);
+            let source = tasks[0];
+            let (first, second) = session.update(cx, |s, cx| {
+                let first = s.ws.tree.create_mirror(folder, ROOT, 2).unwrap();
+                let second = s.ws.tree.create_mirror(folder, ROOT, 3).unwrap();
+                s.commit_structure(None, None, None, false, false, cx);
+                (first, second)
+            });
+            let row = flowie_core::tree::virtual_id(first, source);
+            let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+            let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+            cx.simulate_resize(size(px(960.), px(960.)));
+            cx.run_until_parked();
+            // The source and both projected tasks share the same indentation.
+            let x = cx.debug_bounds("outline-box-101").expect("source checkbox").center().x;
+            let bounds = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(row).unwrap()).unwrap());
+            let at = point(x, bounds.center().y);
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            session.update(cx, |s, _| {
+                s.ws.tree.trash(if keep { second } else { first });
+                assert!(s.ws.tree.contains(row));
+            });
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(source).completed), keep);
+        }
     }
 }
 

@@ -4,19 +4,20 @@
 //! The host owns `DocumentSession`, `TextField` entities, selection, and
 //! filtering, projects `TemplateItemView` rows, and handles `TemplateIntent`.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
     div, prelude::*, px, AnyElement, App, Entity, FocusHandle, FontWeight, MouseButton, Pixels, ScrollHandle, SharedString, Size, Window,
 };
 
-use super::search::{match_line, title_excerpt, RowInk, SearchResultKind};
+use super::search::{command_title_excerpt, display_columns, match_line, title_excerpt, RowInk, SearchResultKind};
 use super::{Button, IconButton, Overline, PaperRow, Scrim, ScrollArea, Sheet, TextField, VisualIcon, VisualIconSlot};
 use crate::i18n::t;
 use crate::ui::anim::MotionFrame;
 use crate::ui::icons::MD;
 use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, ControlSize, DEFAULT_UI_SIZE};
+use crate::ui::theme::{ActiveTheme, ControlSize, Theme, DEFAULT_UI_SIZE};
 
 /// A template abbreviation can be typed with or without its trigger.
 pub fn template_query(raw: &str) -> String {
@@ -75,6 +76,20 @@ impl TemplateLayout {
             lane -= MD + 7. + 4. + f32::from(self.width) * META_FRACTION / self.scale;
         }
         (lane / (DEFAULT_UI_SIZE * 0.65)).floor().max(8.) as usize
+    }
+
+    fn abbreviation_columns(self, theme: &Theme, warning: Option<&str>) -> usize {
+        let k = self.scale;
+        let lane = if self.stacked {
+            f32::from(self.width - self.inset * 2.) - 2. - 18. * k // sheet border and row padding
+        } else {
+            f32::from(self.width) * META_FRACTION
+        };
+        let actions = 3. * f32::from(theme.control.height(ControlSize::Large)) + 4. * k;
+        let gaps = (1 + usize::from(self.stacked) + usize::from(warning.is_some())) as f32 * 5. * k;
+        let column_px = f32::from(theme.font_size.xs) * 0.62; // same column estimate as search metadata
+        let columns = ((lane - actions - gaps) / column_px).floor() as usize;
+        columns.saturating_sub(warning.map_or(0, display_columns))
     }
 
     pub fn editor_height(self, conflict: bool) -> Pixels {
@@ -244,6 +259,20 @@ fn paint_header(
     v_flex().flex_none().child(bar).child(search).child(div().h(px(1.)).mx(layout.inset).mb(px(4.)).bg(theme.colors.divider))
 }
 
+fn abbreviation_label(abbr: &str, terms: &[String], columns: usize) -> (String, Vec<Range<usize>>) {
+    if terms.is_empty() {
+        return (format!("/{abbr}"), Vec::new());
+    }
+    // Fit the bounded preview first so a leading ellipsis cannot replace the slash.
+    let (mut text, mut hits) = command_title_excerpt(abbr.to_owned(), terms, columns.saturating_sub(1));
+    text.insert(0, '/');
+    for hit in &mut hits {
+        hit.start += 1;
+        hit.end += 1;
+    }
+    (text, hits)
+}
+
 fn paint_line(
     item: &TemplateItemView,
     ix: usize,
@@ -292,6 +321,7 @@ fn paint_line(
             emit_remove(&TemplateIntent::Remove(ix), window, cx);
         }));
 
+    let warning = item.duplicate.then(|| t!("templates.abbr_duplicate"));
     let meta = h_flex()
         .min_w_0()
         .gap(px(5. * k))
@@ -299,15 +329,11 @@ fn paint_line(
         .text_size(theme.font_size.xs)
         .when(!layout.stacked, |d| d.max_w(layout.width * META_FRACTION))
         .when(!item.abbr.is_empty(), |d| {
-            d.child(
-                div()
-                    .truncate_line()
-                    .font_family(theme.fonts.mono)
-                    .text_color(if item.duplicate { theme.colors.danger } else { theme.colors.accent })
-                    .child(format!("/{}", item.abbr)),
-            )
+            let (text, hits) = abbreviation_label(&item.abbr, terms, layout.abbreviation_columns(&theme, warning));
+            let color = if item.duplicate { theme.colors.danger } else { theme.colors.accent };
+            d.child(match_line(text, hits, ink.hit).min_w_0().font_family(theme.fonts.mono).text_color(color))
         })
-        .when(item.duplicate, |d| d.child(div().flex_none().text_color(theme.colors.danger).child(t!("templates.abbr_duplicate"))))
+        .when_some(warning, |d, message| d.child(div().flex_none().text_color(theme.colors.danger).child(message)))
         .when(layout.stacked, |d| d.child(div().flex_1()))
         .child(actions);
 
@@ -466,6 +492,66 @@ fn paint_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_abbr_hit_marks_only_the_matching_clusters_after_the_slash() {
+        for (abbr, query, expected) in [
+            ("weekly", "、WEEKLY", "weekly"),
+            ("weekly", "/EeK", "eek"),
+            ("纪要", "纪", "纪"),
+            ("e\u{301}lan", "e", "e\u{301}"),
+            ("👨‍👩‍👧‍👦", "/👨", "👨‍👩‍👧‍👦"),
+        ] {
+            let (text, hits) = abbreviation_label(abbr, &[template_query(query)], 20);
+            assert_eq!(text, format!("/{abbr}"));
+            assert_eq!(hits.len(), 1, "{query}: {text}");
+            assert_eq!(&text[hits[0].clone()], expected);
+        }
+        for query in ["", "/", "、", "纪要"] {
+            let (text, hits) = abbreviation_label("weekly", &[template_query(query)], 20);
+            assert_eq!(text, "/weekly");
+            assert!(hits.is_empty());
+        }
+    }
+
+    #[test]
+    fn template_abbr_hit_keeps_the_tail_in_the_shortcut_lane() {
+        use super::super::search::command_result_label;
+
+        let terms = [template_query("/归档")];
+        for lead in [117, 118, 119, 132] {
+            for tail in ["甲", "乙", "👨‍👩‍👧‍👦", "e\u{301}"] {
+                let raw = format!("{}归档{tail}", "文".repeat(lead));
+                let preview = command_result_label(&raw, &terms);
+                let (text, hits) = abbreviation_label(&preview, &terms, 12);
+                assert!(text.starts_with("/…") && text.ends_with(tail), "{text}");
+                assert!(display_columns(&text) <= 12, "{text}");
+                assert_eq!(&text[hits[0].clone()], "归档");
+            }
+        }
+    }
+
+    #[test]
+    fn template_abbr_hit_leaves_room_for_duplicate_warnings_and_all_three_actions() {
+        use crate::ui::theme::{ThemeOptions, ThemeRegistry};
+
+        let terms = [template_query("、归档")];
+        let abbr = format!("{}归档甲", "文👨‍👩‍👧‍👦".repeat(16));
+        for (width, ui_size) in [(1280., 13), (480., 13), (360., 16)] {
+            let theme = ThemeRegistry::builtin().resolve(&ThemeOptions { ui_size, ..Default::default() });
+            let layout = TemplateLayout::measure(gpui::size(px(width), px(800.)), theme.ui_scale);
+            for warning in [None, Some("重复"), Some("duplicate")] {
+                let columns = layout.abbreviation_columns(&theme, warning);
+                let (text, hits) = abbreviation_label(&abbr, &terms, columns);
+                assert!(display_columns(&text) <= columns, "{width}px: {text} exceeds {columns} columns");
+                assert_eq!(&text[hits[0].clone()], "归档");
+                assert!(text.ends_with('甲'));
+                if warning.is_some() {
+                    assert!(columns < layout.abbreviation_columns(&theme, None));
+                }
+            }
+        }
+    }
 
     #[test]
     fn template_excerpt_keeps_the_matching_source_or_ancestor_before_the_actions() {

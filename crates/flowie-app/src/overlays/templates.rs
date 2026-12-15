@@ -9,7 +9,7 @@ use flowie_core::{markup, template::sanitize_template_abbr, NodeId};
 use gpui::{prelude::*, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, SharedString, Window};
 
 use crate::services::session::{DocumentSession, SessionEvent};
-use flowie_ui::components::search::result_label;
+use flowie_ui::components::search::{command_result_label, result_label};
 use flowie_ui::components::templates_modal::{
     template_query, TemplateEditorConflict, TemplateEditorView, TemplateIntent, TemplateItemView, TemplateLayout, TemplatesSheet,
 };
@@ -43,6 +43,13 @@ impl TemplateRowItem {
     }
 }
 
+#[derive(Clone)]
+struct TemplatePreview {
+    title: SharedString,
+    source: SharedString,
+    abbr: SharedString,
+}
+
 pub struct TemplatesModal {
     session: Entity<DocumentSession>,
     pub query_field: Entity<TextField>,
@@ -52,7 +59,7 @@ pub struct TemplatesModal {
     pub selected: usize,
     pub items: Vec<TemplateRowItem>,
     // Only while filtering. A long source line is scanned once per refresh, not on every paint.
-    previews: HashMap<NodeId, (SharedString, SharedString)>,
+    previews: HashMap<NodeId, TemplatePreview>,
     pub total_count: usize,
     pub editing_id: Option<NodeId>,
     pub scroll: ScrollHandle,
@@ -304,7 +311,9 @@ impl TemplatesModal {
                     } else {
                         result_label(&format!("{} · {}", it.node_label, it.path), terms)
                     };
-                    self.previews.insert(it.id, (title.into(), source.into()));
+                    // Like commands, two abbreviations may differ just after the matching word.
+                    let abbr = command_result_label(&it.abbr, terms);
+                    self.previews.insert(it.id, TemplatePreview { title: title.into(), source: source.into(), abbr: abbr.into() });
                 })
                 .collect()
         };
@@ -496,13 +505,13 @@ impl Render for TemplatesModal {
                     editing =
                         Some(TemplateEditorView { index: ix, source: format!("{} · {}", item.node_label, item.path).into(), conflict });
                 }
-                let (title, source) = self.previews.get(&item.id).cloned().unwrap_or_else(|| {
+                let TemplatePreview { title, source, abbr } = self.previews.get(&item.id).cloned().unwrap_or_else(|| {
                     let path = if layout.stacked { item.path.rsplit(" › ").next().unwrap_or(&item.path) } else { &item.path };
                     let source = if item.custom_name.is_empty() { path.to_owned() } else { format!("{} · {path}", item.node_label) };
-                    (item.display_title().to_owned().into(), source.into())
+                    TemplatePreview { title: item.display_title().to_owned().into(), source: source.into(), abbr: item.abbr.clone().into() }
                 });
                 let duplicate = !item.abbr.is_empty() && duplicates.contains(&item.abbr.to_lowercase());
-                TemplateItemView { key: item.id.as_usize(), title, source, abbr: item.abbr.clone().into(), duplicate }
+                TemplateItemView { key: item.id.as_usize(), title, source, abbr, duplicate }
             })
             .collect();
 
@@ -671,6 +680,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn template_abbr_hit_edits_and_opens_the_original_template(cx: &mut TestAppContext) {
+        let (modal, cx) = open_many_templates(cx);
+        let (session, first, second) = modal.read_with(cx, |m, _| (m.session.clone(), m.items[0].id, m.items[1].id));
+        let prefix = "文👨‍👩‍👧‍👦".repeat(66);
+        let target = format!("{prefix}归档乙");
+        session.update(cx, |s, cx| {
+            s.set_template_meta(first, "本周纪要", &format!("{prefix}归档甲"), cx);
+            s.set_template_meta(second, "本周纪要", &target, cx);
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, ev: &TemplatesEvent, _| observed.borrow_mut().push(ev.clone())));
+        cx.simulate_input("、归档");
+        cx.run_until_parked();
+        modal.read_with(cx, |m, _| {
+            assert_eq!(m.items.len(), 2);
+            assert_eq!(m.items[1].id, second);
+            assert_eq!(m.items[1].abbr, target);
+            let preview = &m.previews[&second].abbr;
+            assert!(preview.starts_with('…') && preview.ends_with("归档乙") && preview.len() < target.len());
+        });
+        cx.simulate_keystrokes("down f2 tab");
+        cx.run_until_parked();
+        modal.read_with(cx, |m, cx| {
+            assert_eq!(m.editing_id, Some(second));
+            assert_eq!(m.abbr_field.read(cx).text(), target);
+        });
+        cx.simulate_keystrokes("escape enter");
+        cx.run_until_parked();
+        assert_eq!(events.borrow().as_slice(), &[TemplatesEvent::Jump(second)]);
+        session.read_with(cx, |s, _| assert_eq!(s.template_entry(second).unwrap().abbr, target));
+    }
+
+    #[gpui::test]
     fn template_filter_keeps_deep_source_hits_and_identity_after_rename(cx: &mut TestAppContext) {
         let mut tree = Tree::new();
         let root = tree.create_at(ROOT, 0, "冬季计划");
@@ -691,7 +734,7 @@ mod tests {
                 assert_eq!(m.items[0].id, leaf);
                 assert_eq!(m.items[0].node_label, source);
                 assert_eq!(m.items[0].display_title(), "本周纪要");
-                let (_, detail) = &m.previews[&leaf];
+                let detail = &m.previews[&leaf].source;
                 if ["帆影", "橘灯", "冬季"].contains(&query) {
                     assert!(detail.contains(query), "{query}: {detail}");
                 }

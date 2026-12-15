@@ -89,6 +89,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Keep your place in Jump**: After you star or unstar a search, Enter still opens the page you highlighted.
   - **Time filters**: Adding a word to `changed:1m` now drops bullets that have just passed the one-minute mark. With `-changed:1m`, those bullets now appear.
   - **Clearer matches**: Highlighted words and command descriptions are easier to read in dark themes, even on the selected row.
+  - **Template abbreviations**: The template list now highlights matching text in abbreviations like `/weekly`, even near the end of a long one.
 - **macOS**
   - **Clean IME reset on cancel**: Canceling Chinese IME composition via external updates or shortcuts while staying in the same field now reliably clears the macOS input-method candidate state without interrupting active composition or leaking into the next keystroke or field.
   - **Quit on first ⌘Q**: Pressing `⌘Q` (or choosing Quit from the menu or command palette, including from Quick Capture) now quits Flowie immediately instead of only closing the main window, while still prompting if saving fails.

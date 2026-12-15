@@ -59,6 +59,8 @@ pub(super) enum MathMenuAction {
 pub struct MathContextMenu {
     pub at: Point<Pixels>,
     pub capsule: CapsuleSpan,
+    // A mirror can display the very same formula at the same offset after a retarget.
+    original_source: flowie_core::NodeId,
     pub from_bar: bool,
     pub cursor: MenuCursor,
     pub scroll: ScrollHandle,
@@ -526,6 +528,7 @@ impl NodePage {
         self.popover.close();
         self.capsule_panel = None;
         self.math_menu = Some(MathContextMenu {
+            original_source: self.session.read(cx).ws.tree.source(cap.target.node()),
             at,
             capsule: cap,
             from_bar,
@@ -543,7 +546,11 @@ impl NodePage {
         if matches!(action, MathMenuAction::Unwrap | MathMenuAction::KeepLiteralDollar) {
             let valid = match bar {
                 Some(b) => self.math_anchor_matches(b, cx),
-                None => !menu.from_bar && self.capsule_for_raw(cap.target, cap.raw_range.start, cx).as_ref() == Some(&cap),
+                None => {
+                    !menu.from_bar
+                        && self.session.read(cx).ws.tree.source(cap.target.node()) == menu.original_source
+                        && self.capsule_for_raw(cap.target, cap.raw_range.start, cx).as_ref() == Some(&cap)
+                }
             };
             if !valid {
                 cx.notify();

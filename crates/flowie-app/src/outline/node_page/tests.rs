@@ -250,6 +250,127 @@ fn page_find_broad_refinement_and_early_next_match_use_current_results(cx: &mut 
 }
 
 #[gpui::test]
+fn page_find_editing_jumps_use_live_sources_and_query_state(cx: &mut TestAppContext) {
+    use crate::outline::search_work::LARGE_OUTLINE;
+    use flowie_core::{Node, SearchRole, TemplateEntry};
+    use flowie_ui::i18n::t;
+
+    fn plans(first_has_note: bool) -> Tree {
+        Tree::from_nodes((1..=LARGE_OUTLINE).map(|i| {
+            let mut node = Node::new(NodeId(i as u128), ROOT, format!("{i:05}"));
+            node.text = format!("复习计划 {i}");
+            if i % 4 == 0 {
+                node.note = "专项附记".into();
+            } else if i == 2 || (first_has_note && i == 1) {
+                node.note = "时效".into();
+                node.modified = if i == 1 { 0 } else { flowie_core::tree::now_millis() };
+            }
+            node
+        }))
+    }
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(plans(true)), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    let window = active_find_window(cx);
+    let toast = std::rc::Rc::new(std::cell::Cell::new(None));
+    let observed = toast.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&page, move |_, event: &crate::page::PageEvent, _| {
+            if let crate::page::PageEvent::Toast(text) = event {
+                observed.set(Some(text.clone()));
+            }
+        })
+    });
+    let search = |cx: &mut TestAppContext, query: &str, edited: Option<NodeId>| {
+        page.update(cx, |p, cx| {
+            p.set_edit_only(edited.map(|id| Edit::new(Target::Text(id), 0)), cx);
+            p.set_query(query.into(), cx);
+            assert!(p.search_task.is_some());
+        });
+        cx.run_until_parked();
+    };
+    let jump = |cx: &mut TestAppContext, early: bool, id: u128, index: usize, total: usize| {
+        let revision = session.read_with(cx, |s, _| s.ws.tree.revision());
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |p, cx| {
+                    if early {
+                        p.search_for("计划", window, cx);
+                    }
+                    assert_eq!(p.search_task.is_some(), early);
+                    assert!(p.handle_command(&CommandId::new("search.next_match"), &json!({}), window, cx).unwrap());
+                    if early {
+                        assert!(p.edit.is_none() && p.search_task.is_some());
+                    }
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(toast.take(), Some(t!("toast.match", index = index, total = total)));
+        page.read_with(cx, |p, cx| {
+            assert_eq!(p.editing_node(), Some(NodeId(id)));
+            let ws = &p.session.read(cx).ws;
+            assert_eq!(ws.tree.revision(), revision);
+            assert!(!ws.history.can_undo() && !ws.history.can_redo());
+        });
+    };
+
+    jump(cx, true, 1, 1, LARGE_OUTLINE);
+    jump(cx, false, 2, 2, LARGE_OUTLINE);
+    search(cx, "计划 附记", None);
+    jump(cx, false, 4, 1, LARGE_OUTLINE / 4);
+    search(cx, "时效 changed:1w", None);
+    jump(cx, false, 2, 1, 1);
+    search(cx, "时效 -changed:1w", None);
+    jump(cx, false, 1, 1, 1);
+
+    // Between a mutation and its session event, the installed roles can be stale.
+    search(cx, "时效", None);
+    session.update(cx, |s, _| {
+        let replacement = plans(false);
+        assert_eq!(replacement.content_rev(), s.ws.tree.content_rev());
+        assert_eq!(replacement.revision(), s.ws.tree.revision());
+        assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+        s.ws.tree = replacement;
+    });
+    jump(cx, false, 2, 1, 1);
+    search(cx, "计划 附记", None);
+    session.update(cx, |s, _| {
+        s.ws.tree.set_note(NodeId(4), "");
+        s.ws.tree.take_journal();
+    });
+    jump(cx, false, 8, 1, LARGE_OUTLINE / 4 - 1);
+
+    // Preferences can change the parsed query without touching the tree.
+    session.update(cx, |s, _| s.templates = vec![TemplateEntry::new(NodeId(3)), TemplateEntry::new(NodeId(9))]);
+    search(cx, "is:template", None);
+    session.update(cx, |s, _| s.templates.retain(|t| t.id != NodeId(3)));
+    jump(cx, false, 9, 1, 1);
+
+    // The mirror's own empty text matches the exclusion; its source does not.
+    session.update(cx, |s, _| {
+        assert!(s.ws.tree.set_mirror(NodeId(7), NodeId(1)));
+        s.ws.tree.set_text(NodeId(9), "目标");
+        s.ws.tree.take_journal();
+    });
+    search(cx, "-计划", None);
+    page.read_with(cx, |p, _| assert_eq!(p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [NodeId(7), NodeId(9)]));
+    jump(cx, false, 9, 1, 1);
+
+    // A kept editor may match even when the filter hides completed rows.
+    session.update(cx, |s, _| {
+        s.hide_completed = true;
+        s.ws.tree.set_text(NodeId(3), "目标");
+        s.ws.tree.set_completed(NodeId(3), true);
+        s.ws.tree.take_journal();
+    });
+    search(cx, "目标", Some(NodeId(3)));
+    page.read_with(cx, |p, _| assert_eq!(p.model.rows[0].role, SearchRole::None));
+    jump(cx, false, 9, 2, 2);
+}
+
+#[gpui::test]
 fn page_find_reading_previous_paints_the_far_last_match_and_escape_restores_the_anchor(cx: &mut TestAppContext) {
     use crate::outline::search_work::{large_test_tree, LARGE_OUTLINE};
     use flowie_ui::ui::theme::ActiveTheme;

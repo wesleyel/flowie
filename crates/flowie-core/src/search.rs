@@ -597,6 +597,11 @@ impl Query {
         Query { terms, raw: input.to_string(), new: Default::default(), templates: Default::default() }
     }
 
+    /// Whether a positive or negated `changed:` term can change matches as time passes.
+    pub fn has_changed_filter(&self) -> bool {
+        self.terms.iter().any(|(_, term)| matches!(term, Term::Changed(_)))
+    }
+
     /// Whether any positive or negated term tests `is:new`.
     pub fn needs_new(&self) -> bool {
         self.terms.iter().any(|(_, t)| matches!(t, Term::New))
@@ -652,7 +657,7 @@ impl Query {
         }
         // Time can change membership without a tree edit: changed: loses rows,
         // while -changed: gains rows that the previous results never contained.
-        if prev.terms.iter().any(|(_, term)| matches!(term, Term::Changed(_))) {
+        if prev.has_changed_filter() {
             return false;
         }
         let prev_hide = hide_completed && !prev.wants_completed();
@@ -1023,6 +1028,14 @@ mod tests {
             assert_eq!(m.contains_in(hay, &mut scratch, &mut folded), expect, "contains({hay:?}, {needle:?})");
             assert_eq!(fold(hay).contains(&fold(needle)), expect, "std lowercase sanity({hay:?}, {needle:?})");
         }
+    }
+
+    #[test]
+    fn changed_filter_recognizes_both_signs_but_not_literal_text() {
+        assert!(Query::parse("计划 changed:1m").has_changed_filter());
+        assert!(Query::parse("计划 -changed:1w").has_changed_filter());
+        assert!(!Query::parse("计划 changed:soon").has_changed_filter());
+        assert!(!Query::parse("is:new is:template").has_changed_filter());
     }
 
     #[test]

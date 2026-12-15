@@ -1208,15 +1208,31 @@ impl NodePage {
             }
             return target;
         }
+        // Validate the completed scan once per jump, not per row or pass.
+        // Enter alone uses the displayed result and needs no source checks.
+        let reuse_matches = keys.all.first.is_some()
+            && !rows.is_empty()
+            && self.last_completed_search.as_ref().is_some_and(|prev| {
+                prev.rows_gen == self.model.rows_gen
+                    && prev.zoom == self.model.zoom
+                    && prev.tree_id == tree.instance_id()
+                    && prev.content_rev == tree.content_rev()
+                    && prev.hide_completed == self.session.read(cx).hide_completed
+                    && !q.has_changed_filter()
+                    && prev.query == q
+            });
         // A retained editor row can change. Both passes must see the same
         // instant for changed: queries, even if a burst wraps around.
         let now = flowie_core::tree::now_millis();
         keys.resolve(self.editing_node(), enter, || {
             let mut scratch = flowie_core::search::SearchScratch::default();
             let q = &q;
-            rows.iter()
-                .map(|r| r.id)
-                .filter(move |&id| tree.get(tree.source(id)).is_some_and(|node| q.matches_with(node, now, &mut scratch)))
+            rows.iter().filter_map(move |row| {
+                let node = tree.get(tree.source(row.id))?;
+                // Filtering tests the row itself, but editing follows a mirror to its source.
+                let known = reuse_matches && row.role == SearchRole::Match && node.id == row.id;
+                (known || q.matches_with(node, now, &mut scratch)).then_some(row.id)
+            })
         })
     }
 

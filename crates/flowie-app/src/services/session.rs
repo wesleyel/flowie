@@ -776,18 +776,7 @@ impl DocumentSession {
     }
 
     pub fn crumb_label(&self, id: NodeId) -> String {
-        if id == ROOT {
-            return t!("common.home").into();
-        }
-        let Some(src) = self.ws.tree.record(self.ws.tree.source(id)) else {
-            return t!("common.untitled").into();
-        };
-        let text = first_line(&markup::plain_text(&src.text));
-        if text.trim().is_empty() {
-            t!("common.untitled").into()
-        } else {
-            text
-        }
+        self.node_label(id)
     }
 
     pub fn node_label(&self, id: NodeId) -> String {
@@ -797,7 +786,7 @@ impl DocumentSession {
         let Some(src) = self.ws.tree.record(self.ws.tree.source(id)) else {
             return t!("common.untitled").into();
         };
-        let txt = first_line(&markup::plain_text(&src.text));
+        let txt = first_line(&markup::plain_text_cow(&src.text));
         if txt.trim().is_empty() {
             t!("common.untitled").into()
         } else {
@@ -882,6 +871,31 @@ mod tests {
         let session = super::DocumentSession::new(flowie_doc::Workspace::new(tree), None, &[], None);
         assert_eq!(session.node_label(a), "Plan");
         assert_eq!(session.crumb_label(a), "Plan");
+    }
+
+    #[test]
+    fn labels_keep_the_first_visible_line_of_the_source() {
+        use flowie_core::{Tree, ROOT};
+        use flowie_ui::i18n::t;
+
+        let mut tree = Tree::new();
+        let plain = tree.create_at(ROOT, 0, &format!(" \r\n  计划🎈  \r\n{}", "文".repeat(8192)));
+        let link = tree.create_at(ROOT, 1, "[甲\n乙](url)");
+        let mirror = tree.create_mirror(link, ROOT, 2).unwrap();
+        let blank = tree.create_at(ROOT, 3, " \r\n\u{3000}");
+        tree.take_journal();
+        let session = super::DocumentSession::new(flowie_doc::Workspace::new(tree), None, &[], None);
+        for (id, expected) in [
+            (plain, "  计划🎈  "),
+            // The label's closing marker is on the second line.
+            (link, "甲"),
+            (mirror, "甲"),
+            (blank, t!("common.untitled")),
+            (ROOT, t!("common.home")),
+        ] {
+            assert_eq!(session.node_label(id), expected);
+            assert_eq!(session.crumb_label(id), expected);
+        }
     }
 
     #[gpui::test]

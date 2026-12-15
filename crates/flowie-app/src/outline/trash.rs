@@ -270,9 +270,9 @@ impl Render for TrashPage {
             spacing,
             max_width,
         }
-        .paint_in_width(
+        .paint_page(
             avail_w,
-            window,
+            Some(t!("trash.title").into()),
             &self.scroll,
             &self.focus,
             cx,

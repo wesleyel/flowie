@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, App, FocusHandle, ScrollHandle, SharedString, Window};
 
-use super::page_chrome::in_content_column;
+use super::page_chrome::{in_content_column, render_auxiliary_title};
 use super::{Button, ScrollArea};
 use crate::config::LineSpacing;
 use crate::ui::styled::{h_flex, v_flex};
@@ -85,6 +85,20 @@ impl TrashList<'_> {
         cx: &App,
         on_intent: impl Fn(&TrashIntent, &mut Window, &mut App) + 'static,
     ) -> ScrollArea {
+        self.paint_page(available_width, None, scroll, focus, cx, on_intent)
+    }
+
+    /// A host that already labels its list can omit the page title. When there
+    /// are no entries, lead with the empty state instead of repeating the title.
+    pub fn paint_page(
+        self,
+        available_width: f32,
+        title: Option<SharedString>,
+        scroll: &ScrollHandle,
+        focus: &FocusHandle,
+        cx: &App,
+        on_intent: impl Fn(&TrashIntent, &mut Window, &mut App) + 'static,
+    ) -> ScrollArea {
         let theme = cx.theme();
         let col = theme.content_column(available_width, self.max_width);
         let body = theme.content.body;
@@ -149,13 +163,23 @@ impl TrashList<'_> {
                 );
 
             let row = if layout.stacked { v_flex().gap(px(8.)) } else { h_flex().gap(px(TrashLayout::GAP)) };
-            row.w_full().flex_none().py(px(row_pad_y)).border_t_1().border_color(theme.colors.divider).child(description).child(actions)
+            // Tie the distant controls to their label without making the row a button.
+            row.w_full()
+                .flex_none()
+                .py(px(row_pad_y))
+                .border_t_1()
+                .border_color(theme.colors.divider)
+                .hover(|s| s.bg(theme.colors.hover))
+                .child(description)
+                .child(actions)
         });
 
+        let heading = if self.rows.is_empty() { Some(self.copy.empty) } else { title };
         let column = v_flex()
             .w_full()
             .pt_4()
             .pb_8()
+            .when_some(heading, |d, title| d.child(render_auxiliary_title(title, &theme)))
             .child(
                 div()
                     .text_size(theme.font_size.caption)
@@ -165,18 +189,6 @@ impl TrashList<'_> {
                     .pb_3()
                     .child(self.copy.retention),
             )
-            .when(self.rows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .border_t_1()
-                        .border_color(theme.colors.divider)
-                        .py_4()
-                        .font_family(theme.fonts.content)
-                        .text_size(px(body.size))
-                        .line_height(px(row_line_h))
-                        .child(self.copy.empty),
-                )
-            })
             .children(rows);
 
         let page = div().id("trash").track_focus(focus).size_full().overflow_y_scroll().track_scroll(scroll).child(in_content_column(

@@ -99,6 +99,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Follow the system selection**: Type, paste or start composing immediately after selecting text in the outline or Find. The edit now replaces the selected text, even next to emoji, instead of landing at the previous caret.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
+  - **Inserting images**: If you switch bullets or the insertion point moves while you choose images, Flowie cancels the insertion instead of adding the images in the wrong place.
+  - **Replacing images**: If the original picture is removed or replaced while you choose a file, Flowie leaves the newer changes alone. You can still change the caption without interrupting the replacement.
   - **Keep the link selected**: Press Esc after opening a link with F2 to discard changes and keep the whole link selected. Enter still saves and leaves the caret after the link.
   - **Chinese punctuation**: In entries with tags or formulas, sentence-ending punctuation stays with the preceding Chinese character, and opening brackets wrap with the following one. Clicking just before a full stop keeps the caret outside a preceding bold span.
   - **Keep a stale formula draft from overwriting edits**: If the original text changes or a mirror points elsewhere while the LaTeX bar is open, Flowie blocks the save and keeps the draft available to copy.

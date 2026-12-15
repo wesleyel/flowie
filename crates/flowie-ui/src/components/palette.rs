@@ -10,7 +10,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::outline::header::HistoryTip;
-use super::search::{find_match_ranges, match_line, MatchInk, SearchResultRow};
+use super::search::{command_title_excerpt, find_match_ranges, match_line, title_column_budget, MatchInk, SearchResultRow};
 use super::{Button, Icon, IconButton, Overline, PaperRow, ScrollArea, Sheet, Shortcut, TextField, VisualIcon, VisualIconSlot};
 use crate::platform;
 use crate::ui::icons::{MD, SM};
@@ -299,10 +299,6 @@ impl CommandLine<'_> {
         let theme = cx.theme();
         let terms: &[String] = if self.disabled { &[] } else { terms };
         let paint = MatchInk::resolve(theme, active, self.disabled);
-        let matched = |text: String| {
-            let hits = find_match_ranges(&text, terms);
-            match_line(text, hits, paint.hit)
-        };
         let colors = theme.colors;
         let quiet = paint.quiet;
         let ink = match (self.disabled, active, self.kind) {
@@ -311,19 +307,22 @@ impl CommandLine<'_> {
             (_, _, LineKind::Path { starred: true }) => colors.star,
             _ => colors.muted,
         };
+        let keys = layout.shortcut(self.shortcut, quiet, &theme);
+        let columns = title_column_budget(layout, &theme, &keys, self.checked);
+        let (title_text, title_hits) = command_title_excerpt(preview(self.label), terms, columns);
         let title = h_flex()
             .min_w_0()
             .gap_1()
             .line_height(px((19. * theme.ui_scale).round()))
-            .child(matched(preview(self.label)))
+            .child(match_line(title_text, title_hits, paint.hit))
             .when(self.checked, |line| line.child(Icon::new("check").size(SM).color(ink)));
 
-        let keys = layout.shortcut(self.shortcut, quiet, &theme);
         let label = div().v_flex().flex_1().min_w_0().child(title).when(!self.detail.is_empty() || keys.second_line.is_some(), |body| {
             let detail = match self.kind {
                 LineKind::Path { .. } => trail(self.detail, layout.stacked),
                 _ => preview(self.detail),
             };
+            let hits = find_match_ranges(&detail, terms);
             body.child(
                 h_flex()
                     .min_w_0()
@@ -332,7 +331,7 @@ impl CommandLine<'_> {
                     .font_weight(FontWeight::NORMAL)
                     .line_height(px((16. * theme.ui_scale).round()))
                     .text_color(quiet)
-                    .child(matched(detail).flex_1())
+                    .child(match_line(detail, hits, paint.hit).flex_1())
                     .children(keys.second_line),
             )
         });
@@ -405,6 +404,36 @@ fn trail(path: &str, narrow: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_deep_hit_keeps_the_match_and_the_next_wide_cluster_in_the_title_lane() {
+        use crate::components::search::{command_result_label, display_columns, path_column_budget};
+        use crate::ui::theme::{ThemeOptions, ThemeRegistry};
+
+        let terms = ["归档".to_owned()];
+        for (width, ui_size) in [(1280., 13), (360., 16), (320., 18)] {
+            let theme = ThemeRegistry::builtin().resolve(&ThemeOptions { ui_size, ..Default::default() });
+            let layout = PaletteLayout::measure(gpui::size(px(width), px(640.)), theme.ui_scale);
+            let keys = layout.shortcut(Some("cmd-alt-8"), theme.colors.muted, &theme);
+            let columns = title_column_budget(layout, &theme, &keys, false);
+            assert_eq!(columns, path_column_budget(layout, &theme, keys.trailing.is_some()) * 3 / 4);
+            for cluster in ["文", "👨‍👩‍👧‍👦"] {
+                for tail in ["甲", "乙"] {
+                    // Isolate the title lane: even a query-centered app projection can be too long.
+                    let raw = format!("{}季度归档{tail}", cluster.repeat(132));
+                    let label = command_result_label(&raw, &terms);
+                    let (text, hits) = command_title_excerpt(preview(&label), &terms, columns);
+                    assert_eq!(hits.len(), 1);
+                    let hit = hits[0].clone();
+                    assert_eq!(&text[hit.clone()], "归档");
+                    assert_eq!(&text[hit.end..], tail);
+                    assert!(display_columns(&text) <= columns, "{width}px at {ui_size}: {text} does not fit {columns} columns");
+                    let prefix = text[..hit.start].trim_start_matches('…').trim_end_matches("季度");
+                    assert!(prefix.graphemes(true).all(|g| g == cluster));
+                }
+            }
+        }
+    }
 
     #[test]
     fn shortcut_reserves_exactly_one_lane_at_the_scaled_breakpoint() {

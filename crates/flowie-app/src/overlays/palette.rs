@@ -445,7 +445,11 @@ impl PaletteModal {
                 .map(|ix| {
                     let item = &self.commands[ix];
                     PaletteEntry {
-                        label: item.label.clone(),
+                        label: if item.enabled && !self.command_terms.is_empty() {
+                            flowie_ui::components::search::command_result_label(&item.label, &self.command_terms)
+                        } else {
+                            item.label.clone()
+                        },
                         detail: command_detail(item, &self.command_terms),
                         ancestors: Vec::new(),
                         icon: item.icon,
@@ -941,6 +945,72 @@ mod tests {
             assert_eq!(m.scroll.bounds().size.height, px(2. * ROW_HEIGHT));
             assert_eq!(m.scroll.max_offset().y, px(0.));
         });
+    }
+
+    #[gpui::test]
+    fn command_deep_hit_exposes_both_macro_names_and_enter_keeps_the_full_targets(cx: &mut TestAppContext) {
+        use crate::actions::keymap::KeymapEngine;
+        use crate::command_schema::{CommandId, KeybindingRule, MacroSpec, MacroStep, TriggerChord};
+        use crate::commands::catalog::build_command_catalog;
+        use crate::config::AppConfig;
+        use flowie_ui::components::palette::PaletteRow;
+        use flowie_ui::platform::{self, Os};
+
+        let prefix = "文👨‍👩‍👧‍👦".repeat(66);
+        let targets = [("甲", "nav.today"), ("乙", "nav.toggle_sidebar")].map(|(suffix, id)| {
+            BindingTarget::Macro(MacroSpec {
+                name: Some(format!("{prefix}季度归档{suffix}")),
+                steps: vec![MacroStep { id: CommandId::new(id), args: serde_json::Value::Null, bind_output: None }],
+                on_error: Default::default(),
+                undo_group: Default::default(),
+            })
+        });
+        let mut cfg = AppConfig::default();
+        for (keys, target) in ["cmd-alt-8", "cmd-alt-9"].into_iter().zip(&targets) {
+            cfg.bindings.push(KeybindingRule {
+                shortcut_id: None,
+                chord: TriggerChord::Keys(keys.into()),
+                when: None,
+                target: Some(target.clone()),
+            });
+        }
+        let mut catalog = build_command_catalog(Os::Mac, &cfg, |_| Default::default());
+        catalog.retain(|item| matches!(item.target, BindingTarget::Macro(_)));
+        cx.update(|app| {
+            let host = platform::create_host();
+            platform::install_platform(host.clone(), app);
+            KeymapEngine::install(&cfg, host.as_ref(), app);
+            app.set_reduce_motion(true);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let (modal, cx) =
+            cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Commands, session, window, cx).with_commands(catalog, cx));
+        let submitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = submitted.clone();
+        let _sub = cx.update(|_, app| {
+            app.subscribe(&modal, move |_, event: &PaletteEvent, _| {
+                if let PaletteEvent::Selected { mode: PaletteMode::Commands, choice: PaletteChoice::Command(target) } = event {
+                    observed.borrow_mut().push(target.clone());
+                }
+            })
+        });
+        cx.simulate_resize(size(px(360.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_input("归档");
+        cx.run_until_parked();
+        let labels = modal.read_with(cx, |m, app| {
+            assert_eq!(m.entries.len(), 2);
+            [0, 1].map(|position| {
+                let Some(PaletteRow::Command(line)) = m.project_row(position, true, app) else { panic!("expected command row") };
+                line.label.to_owned()
+            })
+        });
+        cx.simulate_keystrokes("enter down enter");
+        cx.run_until_parked();
+        assert_eq!(submitted.borrow().as_slice(), targets.as_slice());
+        for (label, tail) in labels.iter().zip(["归档甲", "归档乙"]) {
+            assert!(label.starts_with('…') && label.ends_with(tail), "expected a bounded title around {tail}: {label}");
+        }
     }
 
     #[gpui::test]

@@ -43,20 +43,35 @@ def stats(values, warmup):
     return {"first_ms": values[0] / 1e6, "p50_ms": p50 / 1e6, "p95_ms": p95 / 1e6, "n": len(samples)}
 
 
+def _unique_fields(pairs):
+    # json.loads normally drops earlier occurrences before phase/total validation.
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field in benchmark trace")
+    return fields
+
+
 def read_trace(path, focus, articles, warmup, runs):
-    header, *rounds = [json.loads(line) for line in path.read_text().splitlines()]
-    f = header["fixture"]
-    if (header["focus"] != focus or len(rounds) != runs + warmup + 1 or f["articles"] != articles
-            or f["nodes"] != 13 * articles + 1 or f["depth"] != 4
-            or not 0 < f["codepoints"] <= f["utf8_bytes"] or not re.fullmatch("[0-9a-f]{64}", f["sha256"])):
-        raise ValueError(f"invalid {focus} fixture or sample count")
+    header, *rounds = [json.loads(line, object_pairs_hook=_unique_fields) for line in path.read_text().splitlines()]
+    if (not isinstance(header, dict) or header.get("focus") != focus or type(header.get("debug_assertions")) is not bool
+            or len(rounds) != runs + warmup + 1):
+        raise ValueError(f"invalid {focus} header or sample count")
+    f = header.get("fixture")
+    counts = ("articles", "nodes", "depth", "codepoints", "utf8_bytes")
+    if (not isinstance(f, dict) or any(type(f.get(key)) is not int for key in counts)
+            or f["articles"] != articles or f["nodes"] != 13 * articles + 1 or f["depth"] != 4
+            or not 0 < f["codepoints"] <= f["utf8_bytes"] <= 4 * f["codepoints"]
+            or not isinstance(f.get("sha256"), str) or not re.fullmatch("[0-9a-f]{64}", f["sha256"])):
+        raise ValueError(f"invalid {focus} fixture")
     actions = GROUPS[focus][1]
     for i, batch in enumerate(rounds):
-        if [sample["action"] for sample in batch] != list(actions):
+        if (not isinstance(batch, list) or not all(isinstance(r, dict) for r in batch)
+                or [sample.get("action") for sample in batch] != list(actions)):
             raise ValueError(f"{focus} round {i}: unexpected action sequence")
         for sample in batch:
-            phases, total = sample["phases_ns"], sample["total_ns"]
-            if (set(phases) != set(ACTIONS[sample["action"]][1]) or type(total) is not int or total <= 0
+            phases, total = sample.get("phases_ns"), sample.get("total_ns")
+            if (not isinstance(phases, dict) or set(phases) != set(ACTIONS[sample["action"]][1])
+                    or type(total) is not int or total <= 0
                     or not all(type(t) is int and t >= 0 for t in phases.values()) or sum(phases.values()) != total):
                 raise ValueError(f"{focus} round {i}: invalid timing for {sample['action']}")
     summary = {}

@@ -30,6 +30,7 @@
         - Blockers #standup
     - ## Lab 3: Links, backlinks & live mirrors  [collapsed]
       - Click [Quick start: zooming](flowie:@zoom) from view mode to jump there — this bullet appears at the bottom of that page under Backlinks
+      - Open a flowie://node/ link on desktop to jump to a bullet. Add ?expand=all for the whole branch or ?expand=none for direct children. Your saved folds stay the same.
       - Type `[[` (or /link) to link to any bullet
         - Inline capsules (links, #tags, @mentions, dates, and ==highlights==) stay styled while editing — click one (or press F2 / Enter inside it) to edit it in the popover below ({{mod:alt}}-click selects it instead)
         - Renaming a #tag in the popover renames it everywhere (including nested #parent/child subtags)

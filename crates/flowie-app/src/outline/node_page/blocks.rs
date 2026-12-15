@@ -30,7 +30,21 @@ impl NodePage {
             && self.model.can_step_depth(&self.session.read(cx).ws.tree)
     }
 
+    // Resume the stored outline before a user fold so the normal incremental
+    // splices and undo operate on real rows, not a link's temporary projection.
+    fn resume_saved_folds(&mut self, cx: &mut Context<Self>) -> Option<bool> {
+        let collapsed = self.link_fold_override()?;
+        self.link_folds = None;
+        self.refresh(false, cx);
+        if self.editing_node().is_some_and(|id| id != self.model.zoom && self.model.row_index(id).is_none()) {
+            self.set_edit_only(None, cx);
+        }
+        cx.notify();
+        Some(collapsed)
+    }
+
     pub(super) fn step_page_depth(&mut self, step: PageDepthStep, cx: &mut Context<Self>) {
+        self.resume_saved_folds(cx);
         let before = self.caret();
         if !self.session.update(cx, |s, _| self.model.step_depth(&mut s.ws.tree, step, s.hide_completed)) {
             return;
@@ -59,6 +73,7 @@ impl NodePage {
     }
 
     pub fn show_levels(&mut self, levels: usize, cx: &mut Context<Self>) {
+        self.resume_saved_folds(cx);
         let before = self.caret();
         let zoom = self.model.zoom;
         if self.session.update(cx, |s, _| s.ws.tree.expand_to_level(zoom, levels)) {
@@ -70,6 +85,7 @@ impl NodePage {
     }
 
     pub fn show_subtree_levels(&mut self, roots: &[NodeId], levels: usize, cx: &mut Context<Self>) {
+        self.resume_saved_folds(cx);
         let before = self.caret();
         if self.session.update(cx, |s, _| s.ws.tree.expand_subtrees_to_level(roots, levels)) {
             // A bulk fold changes the view around the reader. Keep the reading anchor even
@@ -108,6 +124,7 @@ impl NodePage {
             }
             return;
         }
+        self.resume_saved_folds(cx);
         let before = self.caret();
         let changed: Vec<NodeId> = self.session.update(cx, |s, _| {
             let mut changed = Vec::new();
@@ -156,6 +173,7 @@ impl NodePage {
             cx.notify();
             return;
         }
+        let visible_fold = self.resume_saved_folds(cx);
         let before = self.caret();
         let editing = self.editing_node();
         let toggled = self.session.update(cx, |s, _| {
@@ -163,7 +181,11 @@ impl NodePage {
             if !foldable {
                 return None;
             }
-            let collapsed = !s.ws.tree.node(id).collapsed;
+            let saved = s.ws.tree.node(id).collapsed;
+            let collapsed = !visible_fold.unwrap_or(saved);
+            if collapsed == saved {
+                return None;
+            }
             s.ws.tree.set_collapsed(id, collapsed);
             let reset_edit_len =
                 (collapsed && editing.is_some_and(|eid| s.ws.tree.is_ancestor(id, eid))).then(|| s.ws.tree.content(id).text.len());

@@ -78,6 +78,8 @@
     "import_package_alone": "请一次只导入一个 Flowie 分享包，不要同时选择其他文件。",
     "nothing_to_export": "没有可导出的内容",
     "bullet_deleted": "该条目已删除（见废纸篓）",
+    "node_link_missing": "当前大纲中找不到这个条目。",
+    "node_link_busy": "请先完成编辑或关闭对话框，再打开链接。",
     "cut_kept_in_trash": "已剪切，废纸篓中也保留了一份",
     "content_width": "内容宽度：{width}",
     "deleted_hidden": "搜索隐藏的 {count} 个条目也一并移到了废纸篓",

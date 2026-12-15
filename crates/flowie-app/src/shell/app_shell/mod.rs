@@ -353,6 +353,28 @@ impl AppShell {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub fn open_node_link(
+        &mut self,
+        id: NodeId,
+        expand: crate::page::NodeLinkExpansion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.overlays.read(cx).is_empty() || cx.has_active_drag() {
+            self.show_toast(t!("toast.node_link_busy").to_string(), cx);
+            return false;
+        }
+        if !self.page_host.update(cx, |host, cx| host.open_node_link(id, expand, window, cx)) {
+            return false;
+        }
+        // An explicit cold-start destination wins over the automatic release notes.
+        self.pending_ops.retain(|op| !matches!(op, PendingWindowOp::Navigate(ShellRoute::WhatsNew)));
+        self.sync_cached_page_state(cx);
+        cx.notify();
+        true
+    }
+
     pub fn reveal_captured_node(&mut self, parent: NodeId, node: NodeId, cx: &mut Context<Self>) {
         self.page_host.update(cx, |ph, cx| {
             ph.focus_restore_and_open(parent, node, None, cx);
@@ -457,4 +479,76 @@ impl Render for AppShell {
         flowie_ui::ui::probe::drew();
         plat.wrap_window_frame(content, frame_style, window)
     }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[gpui::test]
+fn node_link_wins_at_startup_but_never_discards_an_open_draft(cx: &mut gpui::TestAppContext) {
+    use crate::actions::keymap::KeymapEngine;
+    use crate::command_schema::SettingsTabId;
+    use crate::commands::builtin::register_builtins;
+    use crate::commands::{install_commands, CommandRegistry};
+    use crate::config::AppConfig;
+    use crate::page::NodeLinkExpansion::Keep;
+    use flowie_editor::Target;
+    use gpui::EntityInputHandler as _;
+
+    let mut config = AppConfig::default();
+    config.seen_version = Some(flowie_ui::build_info::running_version().into());
+    config.auto_check_updates = false;
+    cx.update(|cx| {
+        let host = platform::create_host();
+        platform::install_platform(host.clone(), cx);
+        let mut registry = CommandRegistry::new();
+        register_builtins(&mut registry);
+        install_commands(registry, cx);
+        KeymapEngine::install(&config, host.as_ref(), cx);
+    });
+    let mut tree = flowie_core::Tree::new();
+    let page = tree.create_at(ROOT, 0, "目标页");
+    let other = tree.create_at(ROOT, 1, "另一页");
+    let raw = "[原文](https://example.invalid)";
+    let row = tree.create_at(page, 0, raw);
+    tree.take_journal();
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        let mut s = AppShell::new(Workspace::new(tree), None, Vec::new(), PathBuf::new(), config, None, Some(tx), rx, false, cx);
+        s.attach_window(window, cx);
+        s.pending_ops.push(PendingWindowOp::Navigate(ShellRoute::WhatsNew));
+        assert!(s.open_node_link(page, Keep, window, cx));
+        s
+    });
+    cx.run_until_parked();
+    let host = shell.read_with(cx, |s, _| s.page_host.clone());
+    let outline = host.read_with(cx, |h, cx| {
+        assert_eq!(h.active_route(cx), PageRoute::Node(page));
+        h.node_page.clone()
+    });
+    cx.update(|w, cx| outline.update(cx, |p, cx| p.start_edit(Target::Text(row), raw.len(), w, cx)));
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    let label = outline.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
+    label.update(cx, |field, cx| field.set_text("未提交", false, cx));
+    shell.update_in(cx, |s, w, cx| assert!(!s.open_node_link(other, Keep, w, cx)));
+    outline.read_with(cx, |p, cx| {
+        assert!(p.capsule_panel.is_some());
+        assert_eq!(label.read(cx).text(), "未提交");
+        assert_eq!(p.session.read(cx).ws.tree.node(row).text, raw);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|w, cx| host.update(cx, |h, cx| h.navigate(PageRoute::Settings(SettingsTabId::General), Some(w), cx)));
+    cx.run_until_parked();
+    let search = host.read_with(cx, |h, cx| h.active_settings_page().unwrap().read(cx).search_field.clone());
+    cx.update(|w, cx| {
+        search.update(cx, |f, cx| {
+            f.focus(w, cx);
+            f.replace_and_mark_text_in_range(None, "pin", None, w, cx);
+        });
+    });
+    shell.update_in(cx, |s, w, cx| assert!(!s.open_node_link(other, Keep, w, cx)));
+    cx.update(|w, cx| search.update(cx, |f, cx| assert!(f.cancel_composition(Some(w), cx))));
+    shell.update_in(cx, |s, w, cx| assert!(s.open_node_link(other, Keep, w, cx)));
+    cx.run_until_parked();
+    host.read_with(cx, |h, cx| assert_eq!(h.active_route(cx), PageRoute::Node(other)));
 }

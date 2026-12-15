@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
-use flowie_core::{images::ImageDir, Tree, ROOT};
+use flowie_core::{images::ImageDir, NodeId, Tree, ROOT};
 use flowie_doc::Workspace;
 use gpui::{
     point, px, size, App, AppContext, Bounds, Entity, Pixels, QuitMode, Size, Subscription, TitlebarOptions, WindowBackgroundAppearance,
@@ -18,6 +18,7 @@ use crate::agent;
 use crate::commands::{builtin::register_builtins, install_commands, CommandRegistry};
 use crate::debug_hooks::{self, HeadlessStart};
 use crate::overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel, PANEL_H, PANEL_W};
+use crate::page::NodeLinkExpansion;
 use crate::services::config_store::ConfigEvent;
 use crate::services::file_service::FileService;
 use crate::share::{is_package, path_from_url};
@@ -31,6 +32,50 @@ use flowie_ui::platform::desktop::hotkey::{active_display_id, CaptureOrigin, Glo
 use flowie_ui::platform::desktop::tray::{Tray, TrayEvent, TrayLabels};
 use flowie_ui::platform::{self, desktop, Os};
 use flowie_ui::ui::theme::ActiveTheme;
+
+#[derive(Debug, PartialEq, Eq)]
+enum OpenRequest {
+    Package(PathBuf),
+    Node(NodeId, NodeLinkExpansion),
+}
+
+impl OpenRequest {
+    fn from_url(url: &str) -> Option<Self> {
+        if let Some(path) = path_from_url(url) {
+            return is_package(&path).then_some(Self::Package(path));
+        }
+        let (scheme, rest) = url.split_once(':')?;
+        if !scheme.eq_ignore_ascii_case("flowie") {
+            return None;
+        }
+
+        // Match the complete spelling before any decoding or path normalization.
+        let (raw, expand) = if let Some(authority) = rest.strip_prefix("//") {
+            let (host, path) = authority.split_once('/')?;
+            if !host.eq_ignore_ascii_case("node") {
+                return None;
+            }
+            match path.split_once('?') {
+                None => (path, NodeLinkExpansion::Keep),
+                Some((id, "expand=keep")) => (id, NodeLinkExpansion::Keep),
+                Some((id, "expand=all")) => (id, NodeLinkExpansion::All),
+                Some((id, "expand=none")) => (id, NodeLinkExpansion::None),
+                _ => return None,
+            }
+        } else {
+            // Existing internal links use flowie:<full id> without parameters.
+            (rest, NodeLinkExpansion::Keep)
+        };
+
+        // NodeId::from_str strips arbitrary hyphens. Accept only standard UUID positions here.
+        let dashed = raw.len() == 36 && [8, 13, 18, 23].iter().all(|&i| raw.as_bytes()[i] == b'-');
+        if raw.len() != 32 && !dashed {
+            return None;
+        }
+        let id: NodeId = raw.parse().ok()?;
+        (id != ROOT && !id.is_virtual()).then_some(Self::Node(id, expand))
+    }
+}
 
 type OpenWaiter = Box<dyn FnOnce(Option<WindowHandle<AppShell>>, &mut App)>;
 
@@ -72,6 +117,17 @@ impl WindowHost {
 
     fn open(&self, focus: bool, cx: &mut App) {
         self.open_then(focus, cx, |_, _| {});
+    }
+
+    fn open_request(&self, request: OpenRequest, cx: &mut App) {
+        match request {
+            OpenRequest::Package(path) => self.open_package(path, cx),
+            OpenRequest::Node(id, expand) => self.open_then(true, cx, move |handle, cx| {
+                if let Some(handle) = handle {
+                    let _ = handle.update(cx, |shell, window, cx| shell.open_node_link(id, expand, window, cx));
+                }
+            }),
+        }
     }
 
     fn open_package(&self, path: PathBuf, cx: &mut App) {
@@ -772,15 +828,15 @@ pub fn run_desktop() {
     }
 
     let has_initial_open_path = open_path.is_some();
-    let (open_tx, mut open_rx) = futures::channel::mpsc::unbounded::<PathBuf>();
+    let (open_tx, mut open_rx) = futures::channel::mpsc::unbounded::<OpenRequest>();
     if let Some(p) = open_path {
-        let _ = open_tx.unbounded_send(p);
+        let _ = open_tx.unbounded_send(OpenRequest::Package(p));
     }
     let app = desktop::choose_display(gpui_platform::application()).with_assets(Assets);
     let url_tx = open_tx.clone();
     app.on_open_urls(move |urls| {
-        for p in urls.iter().filter_map(|u| path_from_url(u)).filter(|p| is_package(p)) {
-            let _ = url_tx.unbounded_send(p);
+        for request in urls.iter().filter_map(|url| OpenRequest::from_url(url)) {
+            let _ = url_tx.unbounded_send(request);
         }
     });
     let reopen_slot: Rc<RefCell<Option<WindowHost>>> = Rc::new(RefCell::new(None));
@@ -956,8 +1012,8 @@ pub fn run_desktop() {
             let host = host.clone();
             cx.spawn(async move |cx| {
                 use futures::StreamExt;
-                while let Some(path) = open_rx.next().await {
-                    cx.update(|cx| host.open_package(path, cx));
+                while let Some(request) = open_rx.next().await {
+                    cx.update(|cx| host.open_request(request, cx));
                 }
             })
             .detach();
@@ -1043,6 +1099,118 @@ mod tests {
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn node_urls_accept_only_full_ids_and_known_expansion_modes() {
+        let id: NodeId = "c239e043175d4aa28788a118eaf4eb92".parse().unwrap();
+        let dashed = "C239E043-175D-4AA2-8788-A118EAF4EB92";
+        for (url, expand) in [
+            (format!("flowie://node/{id}"), NodeLinkExpansion::Keep),
+            (format!("flowie://node/{id}?expand=keep"), NodeLinkExpansion::Keep),
+            (format!("FLOWIE://NODE/{dashed}?expand=all"), NodeLinkExpansion::All),
+            (format!("flowie://node/{id}?expand=none"), NodeLinkExpansion::None),
+            (format!("flowie:{id}"), NodeLinkExpansion::Keep),
+            (format!("flowie:{dashed}"), NodeLinkExpansion::Keep),
+        ] {
+            assert_eq!(OpenRequest::from_url(&url), Some(OpenRequest::Node(id, expand)));
+        }
+        for url in [
+            "flowie://node/1234",
+            "flowie:1234",
+            "flowie://node/00000000000000000000000000000000",
+            "flowie://node/c239e043175d8aa28788a118eaf4eb92",
+            "flowie://node/c239e043175d4aa28788a118eaf4eb9z",
+            "flowie://node/c239-e043175d-4aa2-8788-a118eaf4eb92",
+            "flowie://node/file.flowie",
+            "flowie://file/notes.flowie",
+        ] {
+            assert_eq!(OpenRequest::from_url(url), None, "{url}");
+        }
+        for url in [
+            format!("other://node/{id}"),
+            format!("flowie://user@node/{id}"),
+            format!("flowie://node:80/{id}"),
+            format!("flowie://node/../{id}"),
+            format!("flowie://node/{id}/"),
+            format!("flowie://node/{id}%2F"),
+            format!("flowie://node/{id}#fragment"),
+            format!("flowie://node/{id}?"),
+            format!("flowie://node/{id}?expand=unknown"),
+            format!("flowie://node/{id}?expand=all&expand=none"),
+            format!("flowie://node/{id}?expand=keep#x"),
+            format!("flowie://node/{id}?action=delete"),
+            format!("flowie:{id}?action=delete"),
+        ] {
+            assert_eq!(OpenRequest::from_url(&url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn node_urls_leave_file_imports_in_order() {
+        let urls = [
+            "file://localhost/tmp/A%20B.flowie",
+            "file:///tmp/text.txt",
+            "flowie:bad",
+            "flowie://node/00000000000000000000000000000001",
+            "file:///tmp/C.FLOWIE",
+        ];
+        let requests: Vec<_> = urls.into_iter().filter_map(OpenRequest::from_url).collect();
+        assert_eq!(
+            requests,
+            [
+                OpenRequest::Package("/tmp/A B.flowie".into()),
+                OpenRequest::Node(NodeId(1), NodeLinkExpansion::Keep),
+                OpenRequest::Package("/tmp/C.FLOWIE".into()),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn node_urls_wait_for_attach_then_reuse_the_main_window(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = Tree::new();
+        let first = tree.create_at(ROOT, 0, "First");
+        let second = tree.create_at(ROOT, 1, "Second");
+        tree.create_at(first, 0, "One");
+        tree.create_at(second, 0, "Two");
+        tree.take_journal();
+        let revision = tree.revision();
+        let mut config = crate::config::AppConfig::default();
+        config.seen_version = Some(flowie_ui::build_info::running_version().to_string());
+        config.auto_check_updates = false;
+        let path = dir.path().join("settings.json");
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let shell = cx.new(|cx| AppShell::new(Workspace::new(tree), None, Vec::new(), path, config, None, Some(tx), rx, false, cx));
+        let host = WindowHost::new(shell.clone(), size(px(920.), px(760.)), size(px(420.), px(300.)));
+
+        let queued = OpenRequest::from_url(&format!("flowie://node/{first}?expand=all")).unwrap();
+        cx.update(|cx| {
+            host.open(false, cx);
+            host.open_request(queued, cx);
+        });
+        cx.run_until_parked();
+        let attached = shell.read_with(cx, |s, cx| {
+            assert_eq!(s.page_host.read(cx).active_zoom(cx), first);
+            s.window_handle.expect("the main window must be attached")
+        });
+
+        let warm = OpenRequest::from_url(&format!("flowie:{second}")).unwrap();
+        cx.update(|cx| host.open_request(warm, cx));
+        cx.run_until_parked();
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.window_handle, Some(attached));
+            assert_eq!(s.page_host.read(cx).active_zoom(cx), second);
+            let ws = &s.session.read(cx).ws;
+            assert_eq!(ws.tree.revision(), revision);
+            assert!(!ws.history.can_undo() && !ws.history.can_redo());
+        });
     }
 
     #[test]

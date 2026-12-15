@@ -25,6 +25,10 @@ const HINT_SAMPLE: usize = 64;
 pub(super) const MAX_SPLICED_CHANGES: usize = 4096;
 
 impl NodePage {
+    pub(super) fn link_fold_override(&self) -> Option<bool> {
+        self.link_folds.filter(|(root, _)| *root == self.model.zoom && self.model.query.is_empty()).map(|(_, collapsed)| collapsed)
+    }
+
     pub fn refresh(&mut self, animate: bool, cx: &mut App) {
         self.refresh_with(animate, false, cx);
     }
@@ -67,7 +71,7 @@ impl NodePage {
                     scan.advance(&s.ws.tree, usize::MAX);
                     scan.finish()
                 }
-                _ => flowie_core::flatten_mapped(&s.ws.tree, self.model.zoom, &opts),
+                _ => flowie_core::flatten::flatten_outline(&s.ws.tree, self.model.zoom, opts.hide_completed, self.link_fold_override()),
             };
             s.ws.tree.add_virtuals(virtuals);
             rows
@@ -126,6 +130,7 @@ impl NodePage {
     /// rows the edit brings in could show.
     pub(super) fn try_incremental_outline_refresh(&mut self, changes: &[Change], animate: bool, cx: &mut App) -> bool {
         if !self.model.query.is_empty()
+            || self.link_fold_override().is_some()
             || self.search_task.is_some()
             || !self.model.virtual_rows.is_empty()
             || self.model.zoom.is_virtual()

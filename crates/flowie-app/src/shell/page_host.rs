@@ -530,6 +530,54 @@ impl PageHost {
         }
     }
 
+    /// External links name an exact stored row. Never substitute its parent or Home.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn open_node_link(
+        &mut self,
+        id: NodeId,
+        expand: crate::page::NodeLinkExpansion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use flowie_ui::i18n::t;
+
+        if id == ROOT || id.is_virtual() || !self.session.read(cx).ws.tree.contains(id) {
+            cx.emit(PageEvent::Toast(t!("toast.node_link_missing").to_string()));
+            return false;
+        }
+        // Windowless navigation can leave an editor suspended behind an auxiliary page.
+        let busy =
+            |p: &NodePage| p.is_composing() || p.search_field.read(cx).is_composing() || p.capsule_panel.is_some() || p.math_bar.is_some();
+        if busy(self.node_page.read(cx))
+            || self.active_whats_new().is_some_and(|notes| busy(notes.read(cx).node_page.read(cx)))
+            || self.active_settings().is_some_and(|settings| settings.read(cx).has_pending_input(window, cx))
+        {
+            cx.emit(PageEvent::Toast(t!("toast.node_link_busy").to_string()));
+            return false;
+        }
+
+        let current = self.active.route(cx);
+        if current != PageRoute::Node(id) {
+            self.history.push(current, self.active.capture_view_state(cx));
+        }
+        self.dismiss_active_drawer(window, cx);
+        if !self.is_node_active(cx) {
+            self.active.on_deactivate(window, cx);
+        }
+        self.pending_restore = None;
+        self.aux_sub = None;
+        self.activate_node(id, cx);
+        self.node_page.update(cx, |np, cx| np.open_node_link(id, expand, window, cx));
+        cx.emit(PageEvent::StateInvalidated);
+        cx.notify();
+        true
+    }
+
+    fn activate_node(&mut self, id: NodeId, cx: &App) {
+        self.sidebar.reveal_ancestors(&self.session.read(cx).ws.tree, id);
+        self.active = Box::new(self.node_page.clone());
+    }
+
     pub fn navigate(&mut self, route: PageRoute, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let resolved = self.resolve_route(route, cx);
         let current = self.active.route(cx);
@@ -654,8 +702,7 @@ impl PageHost {
 
         match route {
             PageRoute::Node(id) => {
-                self.sidebar.reveal_ancestors(&self.session.read(cx).ws.tree, id);
-                self.active = Box::new(self.node_page.clone());
+                self.activate_node(id, cx);
                 if let Some(w) = window {
                     if let Some(st) = restore_state {
                         self.node_page.update(cx, |np, cx| {
@@ -1258,6 +1305,113 @@ mod tests {
             assert!(h.sidebar.is_expanded(proj));
             assert!(h.sidebar.is_expanded(sub));
         });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn node_link_targets_exact_pages_and_projects_folds_without_editing(cx: &mut gpui::TestAppContext) {
+        use crate::config::AppConfig;
+        use crate::page::NodeLinkExpansion::{All, Keep, None as Closed};
+        use flowie_core::tree::virtual_id;
+        use flowie_doc::Workspace;
+        use flowie_editor::Target;
+        use flowie_ui::platform;
+        use gpui::{px, size, EntityInputHandler as _};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+        let mut tree = Tree::new();
+        let parent = tree.create_at(ROOT, 0, "父项");
+        let page = tree.create_at(parent, 0, "页面");
+        let child = tree.create_at(page, 0, "子项");
+        let grandchild = tree.create_at(child, 0, "孙项");
+        let leaf = tree.create_at(grandchild, 0, "末项");
+        let done = tree.create_at(page, 1, "已完成");
+        tree.set_completed(done, true);
+        tree.set_collapsed(parent, true);
+        tree.set_collapsed(grandchild, true);
+        let mirror = tree.create_mirror(page, ROOT, 1).unwrap();
+        let trash = tree.create_at(ROOT, 2, "废纸篓");
+        let gone = tree.create_at(trash, 0, "不可达");
+        tree.trash(trash);
+        tree.take_journal();
+        let revision = tree.revision();
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        session.update(cx, |s, _| s.hide_completed = true);
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(Default::default(), None, config.clone(), rx, cx));
+        let (host, cx) = cx.add_window_view(|_, cx| PageHost::new(session.clone(), config, files, ROOT, HashMap::new(), false, None, cx));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        let outline = host.read_with(cx, |h, _| h.node_page.clone());
+        let open = |cx: &mut gpui::VisualTestContext, id, expand, expected: &[NodeId]| {
+            host.update_in(cx, |h, w, cx| assert!(h.open_node_link(id, expand, w, cx)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let h = host.read(cx);
+                assert_eq!(h.active_route(cx), PageRoute::Node(id));
+                let np = outline.read(cx);
+                assert!(np.focus.is_focused(window));
+                assert!(np.model.query.is_empty());
+                assert_eq!(np.list.logical_scroll_top().item_ix, 0);
+                assert_eq!(np.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), expected);
+                let ws = &session.read(cx).ws;
+                assert_eq!(ws.tree.revision(), revision);
+                assert!(ws.tree.journal().is_empty() && !ws.history.can_undo());
+                assert!(ws.tree.node(parent).collapsed && ws.tree.node(grandchild).collapsed);
+                assert!(!ws.tree.node(child).collapsed);
+            });
+        };
+
+        open(cx, page, Keep, &[child, grandchild]);
+        outline.update(cx, |p, cx| p.set_query("不存在".into(), cx));
+        open(cx, page, All, &[child, grandchild, leaf]);
+        open(cx, page, Closed, &[child]);
+        open(cx, page, Keep, &[child, grandchild]);
+        let a = virtual_id(mirror, child);
+        let b = virtual_id(a, grandchild);
+        let c = virtual_id(b, leaf);
+        open(cx, mirror, All, &[a, b, c]);
+        for invalid in [ROOT, NodeId::random(), trash, gone, a] {
+            host.update_in(cx, |h, w, cx| {
+                assert!(!h.open_node_link(invalid, Closed, w, cx));
+                assert_eq!(h.active_route(cx), PageRoute::Node(mirror));
+                assert_eq!(outline.read(cx).model.rows.len(), 3);
+            });
+        }
+        open(cx, mirror, Closed, &[a]);
+        open(cx, leaf, Keep, &[]);
+        outline.update_in(cx, |p, window, cx| {
+            p.start_edit(Target::Text(leaf), 0, window, cx);
+            p.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+        });
+        host.update_in(cx, |h, w, cx| {
+            assert!(!h.open_node_link(page, All, w, cx));
+            assert_eq!(h.active_route(cx), PageRoute::Node(leaf));
+            assert!(outline.read(cx).is_composing());
+            assert_eq!(session.read(cx).ws.tree.node(leaf).text, "末项");
+        });
+        outline.update_in(cx, |p, window, cx| p.cancel_composition(Some(window), cx));
+        host.update_in(cx, |h, w, cx| {
+            assert!(h.go_back(Some(w), cx));
+            assert_eq!(h.active_route(cx), PageRoute::Node(mirror));
+            assert_eq!(outline.read(cx).model.rows.len(), 2);
+        });
+        open(cx, page, All, &[child, grandchild, leaf]);
+        // Collapse what looked open: if already saved folded, there is no new edit to undo.
+        outline.update_in(cx, |p, w, cx| p.click_fold_arrow(grandchild, w, cx));
+        assert_eq!(outline.read_with(cx, |p, _| p.model.rows.len()), 2);
+        assert!(!session.read_with(cx, |s, _| s.ws.history.can_undo()));
+        open(cx, page, All, &[child, grandchild, leaf]);
+        outline.update_in(cx, |p, w, cx| p.click_fold_arrow(child, w, cx));
+        assert_eq!(outline.read_with(cx, |p, _| p.model.rows.len()), 1);
+        session.update(cx, |s, cx| assert!(s.undo(cx).is_some()));
+        cx.run_until_parked();
+        assert_eq!(outline.read_with(cx, |p, _| p.model.rows.len()), 2);
+        assert!(!session.read_with(cx, |s, _| s.ws.tree.node(child).collapsed || s.ws.history.can_undo()));
     }
 
     #[gpui::test]

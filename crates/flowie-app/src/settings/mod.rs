@@ -86,6 +86,25 @@ pub struct SettingsPage {
 }
 
 impl SettingsPage {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn has_pending_input(&self, window: &Window, cx: &App) -> bool {
+        let port = self.agent_http_port_field.read(cx);
+        self.recording.is_some()
+            || (port.is_focused(window) && crate::config::parse_mcp_http_port(port.text()).is_none())
+            || [
+                &self.author_name_field,
+                &self.sync_server_field,
+                &self.sync_token_field,
+                &self.agent_instructions_field,
+                &self.agent_http_port_field,
+                &self.shortcut_search_field,
+                &self.search_field,
+                &self.font_search_field,
+            ]
+            .iter()
+            .any(|field| field.read(cx).is_composing())
+    }
+
     pub fn new(
         tab: SettingsTabId,
         session: Entity<DocumentSession>,

@@ -45,20 +45,13 @@ pub fn flatten(tree: &Tree, root: NodeId, opts: &ViewOptions) -> Vec<Row> {
 /// Like `flatten`, also returning (virtual row id, real node) pairs for rows
 /// shown inside mirrors; register them with `Tree::add_virtuals`.
 pub fn flatten_mapped(tree: &Tree, root: NodeId, opts: &ViewOptions) -> (Vec<Row>, Vec<(NodeId, NodeId)>) {
-    let mut rows = Vec::new();
-    let mut map = Vec::new();
-    match &opts.query {
-        Some(q) if !q.is_empty() => {
-            let mut scan =
-                FilterRows::new(tree, root, q.clone(), opts.hide_completed).with_expansion(opts.search_expanded.clone(), opts.keep_visible);
-            scan.advance(tree, usize::MAX);
-            return scan.finish();
-        }
-        _ => {
-            walk(tree, root, opts.hide_completed, &mut rows, &mut map);
-        }
+    if let Some(q) = opts.query.as_ref().filter(|q| !q.is_empty()) {
+        let mut scan =
+            FilterRows::new(tree, root, q.clone(), opts.hide_completed).with_expansion(opts.search_expanded.clone(), opts.keep_visible);
+        scan.advance(tree, usize::MAX);
+        return scan.finish();
     }
-    (rows, map)
+    flatten_outline(tree, root, opts.hide_completed, None)
 }
 
 enum WalkFrame {
@@ -66,14 +59,20 @@ enum WalkFrame {
     PopMirror,
 }
 
-fn walk(tree: &Tree, parent: NodeId, hide_completed: bool, rows: &mut Vec<Row>, map: &mut Vec<(NodeId, NodeId)>) {
+/// Project an unfiltered outline. A temporary fold override applies only to this walk:
+/// `Some(true)` shows direct children, `Some(false)` follows every branch, and `None` uses saved folds.
+pub fn flatten_outline(tree: &Tree, parent: NodeId, hide_completed: bool, collapsed: Option<bool>) -> (Vec<Row>, Vec<(NodeId, NodeId)>) {
+    let mut rows = Vec::new();
+    let mut map = Vec::new();
     let top_virtual = parent.is_virtual() || tree.node(parent).mirror != ROOT;
     let parent_src = tree.source(parent);
     let kids = tree.children(parent_src);
     if kids.is_empty() {
-        return;
+        return (rows, map);
     }
-    if parent == ROOT && kids.iter().any(|&c| !tree.node_real(c).collapsed && tree.has_children_unchecked(c)) {
+    if collapsed == Some(true) {
+        rows.reserve(kids.len());
+    } else if parent == ROOT && kids.iter().any(|&c| !tree.node_real(c).collapsed && tree.has_children_unchecked(c)) {
         rows.reserve(tree.len());
     } else if kids.len() >= 1024 {
         let step = (kids.len() / 64).max(1);
@@ -116,7 +115,7 @@ fn walk(tree: &Tree, parent: NodeId, hide_completed: bool, rows: &mut Vec<Row>, 
         if key != real {
             map.push((key, real));
         }
-        if node.collapsed {
+        if collapsed.unwrap_or(node.collapsed) || d == u16::MAX {
             continue;
         }
         // A mirror whose source is already being expanded above would loop.
@@ -138,6 +137,7 @@ fn walk(tree: &Tree, parent: NodeId, hide_completed: bool, rows: &mut Vec<Row>, 
             stack.push(WalkFrame::Visit { key: ckey, real: c, depth: next_d, virt: child_virtual });
         }
     }
+    (rows, map)
 }
 
 struct PathFrame {

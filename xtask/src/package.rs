@@ -175,6 +175,11 @@ fn render_info_plist(name: &str, bundle_id: &str, version: &str, extra: Option<M
     <key>LSHandlerRank</key><string>Owner</string>
     <key>LSItemContentTypes</key><array><string>cn.spokey.flowie.package</string></array>
   </dict></array>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>cn.spokey.flowie.node</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>CFBundleURLSchemes</key><array><string>flowie</string></array>
+  </dict></array>
   <key>UTExportedTypeDeclarations</key><array><dict>
     <key>UTTypeIdentifier</key><string>cn.spokey.flowie.package</string>
     <key>UTTypeDescription</key><string>Flowie Package</string>
@@ -954,6 +959,18 @@ mod tests {
         assert!(release.contains("<key>CFBundleVersion</key><string>912</string>"));
         assert!(release.contains("public.app-category.productivity"));
         assert!(release.contains("<string>zh-Hans</string>"));
+    }
+
+    #[test]
+    fn registers_node_urls_only_in_the_flowie_mac_app() {
+        for extra in [None, Some(MacExtraPlist { build_number: "912" })] {
+            let plist = render_info_plist("Flowie", APP_ID, "1.2.4", extra);
+            assert_eq!(plist.matches("<key>CFBundleURLTypes</key>").count(), 1);
+            assert!(plist.contains("<key>CFBundleURLSchemes</key><array><string>flowie</string></array>"));
+            assert!(plist.contains("<key>CFBundleDocumentTypes</key>"));
+            assert!(plist.contains("<key>public.filename-extension</key><array><string>flowie</string></array>"));
+        }
+        assert!(!render_info_plist("Helper", APP_ID, "1.2.4", None).contains("CFBundleURLTypes"));
     }
 
     #[test]

@@ -81,6 +81,8 @@
     "import_package_alone": "Import Flowie share packages one at a time, separately from other files.",
     "nothing_to_export": "Nothing to export",
     "bullet_deleted": "That bullet was deleted (see Trash)",
+    "node_link_missing": "This bullet isn't available in the current outline.",
+    "node_link_busy": "Finish editing or close the dialog, then open the link again.",
     "cut_kept_in_trash": "Cut — also kept in Trash",
     "content_width": "Content width: {width}",
     "deleted_hidden": {

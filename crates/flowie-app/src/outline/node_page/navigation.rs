@@ -4,7 +4,7 @@ use flowie_core::{NodeId, Query, Row, SearchRole, ViewOptions, ROOT};
 use gpui::{prelude::*, px, AnyElement, App, Context, Pixels, Window};
 
 use crate::outline::search_work;
-use crate::page::{PageEvent, PageRoute, PageScroll, ScrollRow, ZoomOrigin};
+use crate::page::{NodeLinkExpansion, PageEvent, PageRoute, PageScroll, ScrollRow, ZoomOrigin};
 use flowie_ui::components::outline::header::{OutlineFindBar, OutlineFindIntent};
 use flowie_ui::i18n::t;
 use flowie_ui::platform::prefers_reduced_motion;
@@ -617,14 +617,30 @@ impl NodePage {
         None
     }
 
-    fn switch_zoom(&mut self, id: NodeId, cx: &mut Context<Self>) -> PreparedZoom {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn open_node_link(&mut self, id: NodeId, expand: NodeLinkExpansion, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepared_zoom = None;
+        self.zoom_tween = None;
+        self.menu_target = None;
+        self.math_menu = None;
+        self.popover.close();
+        self.drop = None;
+        self.drag_state = None;
+        self.switch_zoom(id, Some(expand), cx);
+        self.scroll_to_top(cx);
+        window.focus(&self.focus, cx);
+    }
+
+    fn switch_zoom(&mut self, id: NodeId, link: Option<NodeLinkExpansion>, cx: &mut Context<Self>) -> PreparedZoom {
         self.remember_scroll();
         let from = self.model.zoom;
         let origin = self.zoom_origin.clone();
         let mut returning = false;
         let mut return_child = None;
         let mut child_y = None;
-        if id == from {
+        if link.is_some() {
+            self.zoom_origin = None;
+        } else if id == from {
             self.zoom_origin = origin;
         } else if let Some(matched) = find_origin(&origin, id) {
             self.zoom_origin = matched.outer.clone();
@@ -661,8 +677,13 @@ impl NodePage {
         self.follow_row = None;
         self.wheel.stop();
         self.model.zoom = id;
-        let keep_search = self.keep_search_for.take() == Some(id);
-        if id != from {
+        self.link_folds = match link {
+            Some(NodeLinkExpansion::All) => Some((id, false)),
+            Some(NodeLinkExpansion::None) => Some((id, true)),
+            _ => None,
+        };
+        let keep_search = self.keep_search_for.take() == Some(id) && link.is_none();
+        if id != from || link.is_some() {
             self.clear_reading_match();
             self.expanded_backlinks.clear();
             self.footer_shown = super::footer::FooterPages::default();
@@ -692,11 +713,13 @@ impl NodePage {
         self.close_inline();
         self.capsule_panel = None;
         self.anims.clear();
-        self.session.update(cx, |s, _| {
-            s.see_around(id);
-            s.ws.history.seal_all();
-            s.ws.set_meta("zoom", &id.to_string());
-        });
+        if link.is_none() {
+            self.session.update(cx, |s, _| {
+                s.see_around(id);
+                s.ws.history.seal_all();
+                s.ws.set_meta("zoom", &id.to_string());
+            });
+        }
         self.refresh_reset(cx);
         PreparedZoom { from, id, revision: self.session.read(cx).ws.tree.revision(), returning, return_child, child_y }
     }
@@ -705,7 +728,7 @@ impl NodePage {
     /// in open_zoom once the window is available.
     pub fn prepare_zoom(&mut self, id: NodeId, cx: &mut Context<Self>) {
         if id != self.model.zoom {
-            self.prepared_zoom = Some(self.switch_zoom(id, cx));
+            self.prepared_zoom = Some(self.switch_zoom(id, None, cx));
         }
     }
 
@@ -720,7 +743,7 @@ impl NodePage {
                 }
                 p
             }
-            None => self.switch_zoom(id, cx),
+            None => self.switch_zoom(id, None, cx),
         };
         self.zoom_direction = if transition.returning { -1 } else { 1 };
         self.zoom_tween = (transition.from != transition.id && !prefers_reduced_motion(cx)).then(|| Tween::new(anim::ZOOM));
@@ -869,6 +892,7 @@ impl NodePage {
         self.cancel_composition(None, cx);
         self.set_block_only(None, cx);
         self.clear_reading_match();
+        self.link_folds = None;
         self.model.query = q.clone();
         self.model.search_sticky_nodes.clear();
         // A new query shows what matches it. The bullet being edited stays only if it matches:

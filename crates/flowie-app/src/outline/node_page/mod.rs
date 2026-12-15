@@ -211,6 +211,8 @@ pub struct NodePage {
     pub focus: FocusHandle,
     /// What the page shows, apart from how it draws it.
     pub model: PageModel,
+    /// A link may override saved folds for this visit only, never for a different page.
+    link_folds: Option<(NodeId, bool)>,
     pub page_scrolls: HashMap<NodeId, PageScroll>,
     pub(crate) edit_trace: edit_trace::EditTrace,
     prepared_zoom: Option<navigation::PreparedZoom>,
@@ -412,6 +414,7 @@ impl NodePage {
                 this.menu_target = None;
                 this.drag_state = None;
                 this.model.zoom = ROOT;
+                this.link_folds = None;
                 this.prepared_zoom = None;
                 this.zoom_origin = None;
                 this.child_placement = None;
@@ -480,6 +483,7 @@ impl NodePage {
             config,
             focus,
             model: PageModel::new(initial_zoom),
+            link_folds: None,
             page_scrolls: initial_scrolls,
             edit_trace: Default::default(),
             prepared_zoom: None,

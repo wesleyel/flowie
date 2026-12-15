@@ -458,7 +458,7 @@ impl NodePage {
             return None;
         }
         let expr = markup::parse_inline_query(&src.text)?;
-        if node.collapsed || expr.is_empty() {
+        if self.link_fold_override().unwrap_or(node.collapsed) || expr.is_empty() {
             return Some(InlineQueryMetrics { expanded: false, result_count: 0, has_more: false });
         }
         let view = self.eval_inline_query_page(id, expr, cx);
@@ -689,7 +689,7 @@ impl NodePage {
             (kind, node.mirror != ROOT, hit, s.ws.tree.has_children(src_id), node.collapsed, number, s.unread(id).is_some())
         };
         let completed = hit.completed;
-        let folded_dot = !searching && collapsed && has_kids;
+        let folded_dot = !searching && self.link_fold_override().unwrap_or(collapsed) && has_kids;
         let dot_completed = completed || ancestor;
         let side_mirror_color =
             shows_side_mirror(kind, is_mirror).then_some(if dot_completed { theme.colors.muted } else { theme.colors.accent });
@@ -887,6 +887,7 @@ impl NodePage {
         let est_h = line_h * est_lines + top_pad + bottom_pad + if has_note { note_line_h + 2.0 } else { 0.0 } + image_h;
 
         let fold_p = self.anims.t(id, Channel::Fold).map(|t| PRESET.curve.sample(t)).unwrap_or(1.0);
+        let collapsed = self.link_fold_override().unwrap_or(collapsed);
         let angle = if collapsed { 90.0 * (1.0 - fold_p) } else { 90.0 * fold_p };
 
         let searching = !self.model.query.is_empty();

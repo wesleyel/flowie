@@ -13,6 +13,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Added
 
 - **Outline**
+  - **Open a bullet by link**: In a desktop app that supports `flowie://node/` links, open a bullet by its full 32-digit hex ID. Add `?expand=all` to show the whole branch or `?expand=none` to see only direct children. Omit the option or use `?expand=keep` to use saved folds. Opening a link never changes those folds.
   - **Mirror source paths**: Click the path on the right of a mirror to return to the original bullet, or choose Go to mirror source in the command palette. Hover to see the full path.
   - **Fold controls**: Hover over a row with children to reveal a circled arrow for expanding or collapsing it. Indent guides stay continuous when the arrow is hidden.
   - **One level at a time**: In Outline or the command palette, choose “Show one more level” to open folded branches one level at a time or “Show one fewer level” to hide the deepest layer. Undo each step separately. In a mirror, the cursor stays in the same copy. Assign your own shortcuts in Settings.

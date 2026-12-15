@@ -1608,7 +1608,7 @@ impl Page for NodePage {
             "edit.copy" => self.copy(cx),
             "edit.copy_plain" => self.copy_plain(cx),
             "edit.cut" => self.cut(cx),
-            "edit.paste" => self.paste(cx),
+            "edit.paste" => self.paste(window, cx),
             "edit.undo" => {
                 if let Some((caret, outcome)) = self.session.update(cx, |s, cx| s.undo(cx)) {
                     let applied = {

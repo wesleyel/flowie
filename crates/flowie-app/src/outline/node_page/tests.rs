@@ -4234,6 +4234,176 @@ fn inline_query_in_place_pagination_slices_clamps_and_updates_row_metrics_withou
 }
 
 #[gpui::test]
+fn async_paste_guard_does_not_follow_a_new_selection_or_mirror_source(cx: &mut TestAppContext) {
+    use flowie_core::tree::Remote;
+    use gpui::{ClipboardItem, EntityInputHandler};
+
+    // GPUI's test platform owns this in-memory clipboard. The command schedules
+    // its completion even when the native read returns a ready task.
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("中文".into()));
+    });
+    let original = "前旧后";
+    let mut overwritten = Vec::new();
+    for action in ["note", "selection", "retarget", "rewrite", "workspace", "focus", "composition", "menu", "normal"] {
+        let h = Harness::new(cx);
+        let mirror = h.session.update(cx, |s, cx| {
+            for id in [h.a, h.b] {
+                s.ws.tree.set_text(id, original);
+                s.ws.tree.set_note(id, original);
+            }
+            let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+            s.commit_structure(None, None, None, false, false, cx);
+            mirror
+        });
+        cx.run_until_parked();
+        let span = "前".len().."前旧".len();
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.start_edit(Target::Text(mirror), span.start, window, cx);
+                    p.edit.as_mut().unwrap().sel = span.clone();
+                    // A menu can briefly own focus while it dispatches the command.
+                    let menu_focus = cx.focus_handle();
+                    if action == "menu" {
+                        window.focus(&menu_focus, cx);
+                    }
+                    assert!(p.handle_command(&CommandId::new("edit.paste"), &json!({}), window, cx).unwrap());
+                    match action {
+                        "note" => {
+                            p.start_edit(Target::Note(mirror), span.start, window, cx);
+                            p.edit.as_mut().unwrap().sel = span.clone();
+                        }
+                        "selection" => p.set_selected_text_range(2..3, window, cx),
+                        "focus" => p.search_field.update(cx, |field, cx| field.focus(window, cx)),
+                        "menu" => window.focus(&p.focus, cx),
+                        "workspace" => h.session.update(cx, |s, _| {
+                            let replacement = Tree::from_nodes(s.ws.tree.nodes().cloned());
+                            assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+                            s.ws.tree = replacement;
+                        }),
+                        "composition" => p.replace_and_mark_text_in_range(None, "pin", None, window, cx),
+                        _ => h.session.update(cx, |s, _| {
+                            let mut changed = s.ws.tree.node(if action == "retarget" { mirror } else { h.a }).clone();
+                            match action {
+                                "retarget" => changed.mirror = h.b,
+                                "rewrite" => changed.text = "前新后".into(),
+                                _ => changed.note = "新备注".into(),
+                            }
+                            s.ws.tree.apply_remote([Remote::Put(changed)]);
+                        }),
+                    }
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        h.session.read_with(cx, |s, _| {
+            let a = s.ws.tree.node(h.a);
+            let b = s.ws.tree.node(h.b);
+            let expected = match action {
+                "menu" => ("前中文后", original),
+                "normal" => ("前中文后", "新备注"),
+                "rewrite" => ("前新后", original),
+                _ => (original, original),
+            };
+            if (a.text.as_str(), a.note.as_str()) != expected || b.text != original || b.note != original {
+                overwritten.push((action, a.text.clone(), a.note.clone(), b.text.clone(), b.note.clone()));
+            }
+        });
+        if action == "normal" {
+            h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(h.a).text, "前中文后", "paste before undo"));
+            h.command(cx, "edit.undo");
+            h.session.read_with(cx, |s, _| {
+                let a = s.ws.tree.node(h.a);
+                assert_eq!((a.text.as_str(), a.note.as_str()), (original, "新备注"));
+            });
+        }
+    }
+    assert!(overwritten.is_empty(), "{overwritten:?}");
+}
+
+#[gpui::test]
+fn async_paste_guard_keeps_internal_block_pastes_without_a_text_editor(cx: &mut TestAppContext) {
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.a, head: h.b }), cx));
+    h.command(cx, "edit.copy");
+    h.command(cx, "edit.paste");
+    cx.run_until_parked();
+    h.session.read_with(cx, |s, _| {
+        let tree = &s.ws.tree;
+        let &[a, b, copy_a, copy_b] = tree.children(h.zoomed) else { panic!("expected both copied bullets") };
+        assert_eq!((a, b), (h.a, h.b));
+        assert_ne!(copy_a, a);
+        assert_ne!(copy_b, b);
+        assert_eq!(tree.node(copy_a).text, tree.node(a).text);
+        assert_eq!(tree.node(copy_b).text, tree.node(b).text);
+    });
+    h.command(cx, "edit.undo");
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.children(h.zoomed), &[h.a, h.b]));
+}
+
+// Test reads normally resolve immediately. A window deactivation can itself
+// drain ready tasks, so hold only the second Home paste until blur completes.
+struct PasteReadGate(std::cell::Cell<Option<futures::channel::oneshot::Receiver<()>>>);
+
+impl gpui::Global for PasteReadGate {}
+
+pub(super) fn hold_paste(task: gpui::Task<Option<gpui::ClipboardItem>>, cx: &mut gpui::App) -> gpui::Task<Option<gpui::ClipboardItem>> {
+    let Some(wait) = cx.try_global::<PasteReadGate>().and_then(|gate| gate.0.take()) else { return task };
+    cx.spawn(async move |_| {
+        wait.await.unwrap();
+        task.await
+    })
+}
+
+#[gpui::test]
+fn async_paste_guard_on_home_drops_a_pending_paste_when_the_window_deactivates(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("中文".into()));
+    });
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let row = session.update(cx, |s, cx| {
+        let row = s.ws.tree.create_at(ROOT, 0, "前后");
+        s.commit_structure(None, None, None, false, false, cx);
+        row
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    page.update_in(cx, |p, window, cx| {
+        window.activate_window();
+        p.start_edit(Target::Text(row), "前".len(), window, cx);
+    });
+    cx.run_until_parked();
+    for deactivate in [false, true] {
+        let (release, wait) = futures::channel::oneshot::channel();
+        page.update_in(cx, |p, window, cx| {
+            if deactivate {
+                cx.set_global(PasteReadGate(std::cell::Cell::new(Some(wait))));
+            }
+            assert!(window.is_window_active() && p.focus.is_focused(window));
+            assert!(p.handle_command(&CommandId::new("edit.paste"), &json!({}), window, cx).unwrap());
+        });
+        if deactivate {
+            cx.deactivate_window();
+            cx.run_until_parked();
+            page.update_in(cx, |_, window, cx| {
+                assert!(!window.is_window_active());
+                assert_eq!(session.read(cx).ws.tree.node(row).text, "前中文后");
+            });
+            release.send(()).unwrap();
+        }
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert_eq!(window.is_window_active(), !deactivate);
+            assert_eq!(session.read(cx).ws.tree.node(row).text, "前中文后", "page focus retained: {}", p.focus.is_focused(window));
+        });
+    }
+}
+
+#[gpui::test]
 fn multiline_paste_preserves_quotes_paragraphs_and_display_math_while_lists_still_split(cx: &mut TestAppContext) {
     use flowie_core::BlockKind;
     use gpui::ClipboardItem;

@@ -84,6 +84,83 @@ fn adjacent_match(hits: impl Iterator<Item = NodeId>, current: Option<NodeId>, f
     Some((id, index + 1, last.0 + 1))
 }
 
+// For an absent cursor the first direction picks an endpoint. Only later
+// steps can be added together, including before we know the hit count.
+#[derive(Clone, Copy, Default)]
+struct FindSteps {
+    first: Option<bool>,
+    extra: isize,
+}
+
+impl FindSteps {
+    fn push(&mut self, forward: bool) {
+        if self.first.is_some() {
+            self.extra += if forward { 1 } else { -1 };
+        } else {
+            self.first = Some(forward);
+        }
+    }
+}
+
+// Enter starts over at the first displayed match. Keep the unsplit sequence
+// too: a live editor row may match even when Enter has no displayed target.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FindKeys {
+    all: FindSteps,
+    after_enter: Option<FindSteps>,
+}
+
+pub(super) struct FindTarget {
+    pub(super) id: NodeId,
+    pub(super) position: Option<(usize, usize)>,
+}
+
+impl FindKeys {
+    pub(super) fn step(&mut self, forward: bool) {
+        self.all.push(forward);
+        if let Some(steps) = &mut self.after_enter {
+            steps.push(forward);
+        }
+    }
+
+    pub(super) fn submit(&mut self) {
+        self.after_enter = Some(FindSteps::default());
+    }
+
+    pub(super) fn resolve<I: Iterator<Item = NodeId>>(
+        self,
+        current: Option<NodeId>,
+        enter: Option<NodeId>,
+        hits: impl Fn() -> I,
+    ) -> Option<FindTarget> {
+        let (submitted, steps) = match (self.after_enter, enter) {
+            (Some(steps), Some(id)) => (Some(id), steps),
+            _ => (None, self.all),
+        };
+        let first = steps.first.and_then(|forward| adjacent_match(hits(), submitted.or(current), forward));
+        let Some((id, index, total)) = first else {
+            return submitted.map(|id| FindTarget { id, position: None });
+        };
+        let offset = ((index - 1) as isize + steps.extra).rem_euclid(total as isize) as usize;
+        let id = if offset == index - 1 { id } else { hits().nth(offset)? };
+        Some(FindTarget { id, position: Some((offset + 1, total)) })
+    }
+}
+
+#[derive(PartialEq)]
+struct FindOrigin {
+    tree_id: u64,
+    window: Option<gpui::AnyWindowHandle>,
+    field: Option<(std::ops::Range<usize>, usize)>,
+    edit: Option<super::SavedEdit>,
+    block: Option<super::BlockSel>,
+}
+
+pub(super) struct PendingFind {
+    keys: FindKeys,
+    origin: FindOrigin,
+}
+
 /// Cache counts by the installed row generation. Context, expansion and sticky
 /// rows do not count as matches, and drawing another frame is O(1).
 #[derive(Default)]
@@ -424,6 +501,7 @@ impl NodePage {
     }
 
     pub(super) fn on_user_scroll(&mut self) {
+        self.pending_find = None;
         self.title_settle_suppressed.set(false);
         self.restored_top = None;
         self.reveal_input_caret = false;
@@ -585,7 +663,7 @@ impl NodePage {
         self.model.zoom = id;
         let keep_search = self.keep_search_for.take() == Some(id);
         if id != from {
-            self.reading_match = None;
+            self.clear_reading_match();
             self.expanded_backlinks.clear();
             self.footer_shown = super::footer::FooterPages::default();
             self.expanded_backlink_texts.clear();
@@ -604,7 +682,7 @@ impl NodePage {
                 self.model.highlight_terms.clear();
             }
             self.search_task = None;
-            self.submit_search_when_ready = false;
+            self.pending_find = None;
             self.model.search_expanded.clear();
             self.model.search_sticky_nodes.clear();
         }
@@ -770,6 +848,7 @@ impl NodePage {
     }
 
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_find = None;
         if self.compact_capture {
             return;
         }
@@ -789,7 +868,7 @@ impl NodePage {
         }
         self.cancel_composition(None, cx);
         self.set_block_only(None, cx);
-        self.reading_match = None;
+        self.clear_reading_match();
         self.model.query = q.clone();
         self.model.search_sticky_nodes.clear();
         // A new query shows what matches it. The bullet being edited stays only if it matches:
@@ -817,7 +896,7 @@ impl NodePage {
                 f.set_text(q, false, cx);
             }
         });
-        self.submit_search_when_ready = false;
+        self.pending_find = None;
         self.filter_rows(cx);
         cx.notify();
     }
@@ -886,11 +965,7 @@ impl NodePage {
                             keep_visible,
                             query: completed_query.clone(),
                         });
-                        this.search_task = None;
-                        if std::mem::take(&mut this.submit_search_when_ready) {
-                            this.submit_search(cx);
-                        }
-                        cx.notify();
+                        this.finish_search(cx);
                         true
                     }));
                     return;
@@ -910,7 +985,7 @@ impl NodePage {
             );
             self.search_task = Some(search_work::schedule(cx, move |this, cx| {
                 let tree = &this.session.read(cx).ws.tree;
-                if tree.revision() != revision {
+                if tree.instance_id() != tree_id || tree.revision() != revision {
                     this.filter_rows_keeping(reset_list, cx);
                     return true;
                 }
@@ -930,11 +1005,7 @@ impl NodePage {
                     keep_visible,
                     query: completed_query.clone(),
                 });
-                this.search_task = None;
-                if std::mem::take(&mut this.submit_search_when_ready) {
-                    this.submit_search(cx);
-                }
-                cx.notify();
+                this.finish_search(cx);
                 true
             }));
         } else {
@@ -960,10 +1031,90 @@ impl NodePage {
         cx.notify();
     }
 
+    fn queue_find(&mut self, step: Option<(bool, &Window)>, cx: &App) {
+        let previous = self.pending_find.take();
+        let field = self.search_field.read(cx);
+        if field.is_composing() || self.is_composing() {
+            return;
+        }
+        let window = step.map(|(_, w)| w.window_handle()).or(self.focus_subs_window).or_else(|| previous.as_ref()?.origin.window);
+        let in_field = step.is_some_and(|(_, w)| field.is_focused(w));
+        if !in_field && step.is_some_and(|(_, w)| !self.focus.is_focused(w)) {
+            return;
+        }
+        let origin = FindOrigin {
+            tree_id: self.session.read(cx).ws.tree.instance_id(),
+            window,
+            field: in_field.then(|| (field.selection(), field.caret_offset())),
+            edit: self.edit.as_ref().map(Edit::bookmark),
+            block: self.model.block,
+        };
+        let mut keys = FindKeys::default();
+        if let Some(mut previous) = previous {
+            // The field focuses the page just before it emits Submitted.
+            if step.is_none() {
+                previous.origin.field = None;
+            }
+            previous.origin.window = previous.origin.window.or(window);
+            if previous.origin == origin {
+                keys = previous.keys;
+            }
+        }
+        match step {
+            Some((forward, _)) => keys.step(forward),
+            None => keys.submit(),
+        }
+        self.pending_find = Some(PendingFind { keys, origin });
+    }
+
+    // Both the full and refinement scans install their rows before consuming
+    // the intent. Do not enqueue another callback that might outlive the query.
+    fn finish_search(&mut self, cx: &mut Context<Self>) {
+        self.search_task = None;
+        cx.notify();
+        let Some(PendingFind { mut keys, origin }) = self.pending_find.take() else { return };
+        if self.session.read(cx).ws.tree.instance_id() != origin.tree_id {
+            // A silent tree replacement can be rescanned for Enter. Relative
+            // movement belongs to the previous document, even for equal IDs.
+            if keys.after_enter.is_none() {
+                return;
+            }
+            keys = FindKeys::default();
+            keys.submit();
+        }
+        let field = self.search_field.read(cx);
+        if self.is_composing()
+            || field.is_composing()
+            || self.edit.as_ref().map(Edit::bookmark) != origin.edit
+            || self.model.block != origin.block
+            || origin.field.as_ref().is_some_and(|s| *s != (field.selection(), field.caret_offset()))
+        {
+            return;
+        }
+        let Some(target) = self.find_target(keys, cx) else { return };
+        if let Some(handle) = origin.window {
+            let focused = handle.update(cx, |_, window, app| {
+                if !window.is_window_active() {
+                    return false;
+                }
+                if origin.field.is_some() && self.search_field.read(app).is_focused(window) {
+                    window.focus(&self.focus, app);
+                    true
+                } else {
+                    origin.field.is_none() && self.focus.is_focused(window)
+                }
+            });
+            if !focused.unwrap_or(false) {
+                return;
+            }
+        }
+        self.visit_match(target, false, cx);
+    }
+
     pub(super) fn submit_search(&mut self, cx: &mut Context<Self>) {
         self.filtered_selection = None;
         if self.search_task.is_some() {
-            self.submit_search_when_ready = true;
+            self.queue_find(None, cx);
             return;
         }
         let empty = self.parse_query(&self.model.query, cx).is_empty();
@@ -973,15 +1124,9 @@ impl NodePage {
         } else {
             search_hits(&self.model.rows).find(|&id| tree.contains(id))
         };
-        let Some(first) = first else { return };
-        if self.reading_mode {
-            self.reading_match = (!empty).then_some(first);
-            self.reveal_reading_row(first, cx);
-        } else {
-            let len = tree.content(first).text.len();
-            self.begin_edit(Target::Text(first), len, true, cx);
+        if let Some(id) = first {
+            self.visit_match(FindTarget { id, position: None }, empty, cx);
         }
-        cx.notify();
     }
 
     pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1011,45 +1156,83 @@ impl NodePage {
         cx.notify();
     }
 
+    pub(super) fn stop_reading_reveal(&mut self) {
+        if self.follow_row.is_some_and(|(id, _)| self.reading_match == Some(id)) {
+            self.follow_row = None;
+        }
+    }
+
+    pub(super) fn clear_reading_match(&mut self) {
+        self.stop_reading_reveal();
+        self.reading_match = None;
+    }
+
     fn reveal_reading_row(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        self.reveal(id);
+        if self.reading_match.is_some() {
+            // A distant row can still be off screen after the list measures its neighbors.
+            self.reveal_followed(id);
+        } else {
+            self.reveal(id);
+        }
         if !prefers_reduced_motion(cx) {
             self.flash_nodes([id], cx);
         }
     }
 
     pub fn jump_match(&mut self, dir: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_task.is_some() {
+            self.queue_find(Some((dir > 0, window)), cx);
+            return;
+        }
+        let mut keys = FindKeys::default();
+        keys.step(dir > 0);
+        if let Some(target) = self.find_target(keys, cx) {
+            self.visit_match(target, false, cx);
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    fn find_target(&mut self, keys: FindKeys, cx: &App) -> Option<FindTarget> {
         let q = self.parse_query(&self.model.query, cx);
         if q.is_empty() {
-            return;
-        }
-        // A deliberate Next/Previous must use the current results even when it races typing.
-        if self.search_task.is_some() {
-            self.refresh_reset(cx);
+            return None;
         }
         let tree = &self.session.read(cx).ws.tree;
-        let target = if self.reading_mode {
-            let hits = search_hits(&self.model.rows).filter(|&id| tree.contains(id));
-            adjacent_match(hits, self.reading_match, dir > 0)
-        } else {
-            // Keep testing live content: the editor may retain a row after its text changes.
-            let hits = self.model.rows.iter().map(|r| r.id).filter(|&id| tree.get(tree.source(id)).is_some_and(|node| q.matches(node)));
-            adjacent_match(hits, self.editing_node(), dir > 0)
-        };
-        let Some((id, index, total)) = target else {
-            self.reading_match = None;
-            return;
-        };
+        let rows = &self.model.rows;
+        let displayed = || search_hits(rows).filter(move |&id| tree.contains(id));
+        let enter = keys.after_enter.and_then(|_| displayed().next());
         if self.reading_mode {
-            self.reading_match = Some(id);
-            self.reveal_reading_row(id, cx);
-            window.focus(&self.focus, cx);
-            cx.notify();
-        } else {
-            let len = tree.content(id).text.len();
-            self.start_edit(Target::Text(id), len, window, cx);
+            let target = keys.resolve(self.reading_match, enter, displayed);
+            if target.is_none() {
+                self.clear_reading_match();
+            }
+            return target;
         }
-        cx.emit(PageEvent::Toast(t!("toast.match", index = index, total = total)));
+        // A retained editor row can change. Both passes must see the same
+        // instant for changed: queries, even if a burst wraps around.
+        let now = flowie_core::tree::now_millis();
+        keys.resolve(self.editing_node(), enter, || {
+            let mut scratch = flowie_core::search::SearchScratch::default();
+            let q = &q;
+            rows.iter()
+                .map(|r| r.id)
+                .filter(move |&id| tree.get(tree.source(id)).is_some_and(|node| q.matches_with(node, now, &mut scratch)))
+        })
+    }
+
+    fn visit_match(&mut self, target: FindTarget, empty: bool, cx: &mut Context<Self>) {
+        let id = target.id;
+        if self.reading_mode {
+            self.reading_match = (!empty).then_some(id);
+            self.reveal_reading_row(id, cx);
+        } else {
+            let len = self.session.read(cx).ws.tree.content(id).text.len();
+            self.begin_edit(Target::Text(id), len, true, cx);
+        }
+        if let Some((index, total)) = target.position {
+            cx.emit(PageEvent::Toast(t!("toast.match", index = index, total = total)));
+        }
+        cx.notify();
     }
 
     pub(super) fn search_openness(&mut self, window: &Window, cx: &App) -> f32 {

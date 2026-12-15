@@ -159,7 +159,7 @@ impl DocumentSession {
         if src == ROOT || !self.ws.tree.contains(src) {
             return false;
         }
-        let name = self.template_display_name(src);
+        let name = flowie_ui::components::toast::confirmation_title(&self.template_display_name(src));
         let added = if let Some(pos) = self.templates.iter().position(|t| t.id == src) {
             self.templates.remove(pos);
             cx.emit(SessionEvent::Toast(t!("toast.template_removed", name = name)));

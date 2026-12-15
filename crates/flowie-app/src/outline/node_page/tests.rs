@@ -3931,6 +3931,68 @@ fn templates_toggle_command_persists_in_prefs_and_filters_deleted(cx: &mut TestA
 }
 
 #[gpui::test]
+fn template_notice_shortens_only_the_confirmation_not_the_slash_result(cx: &mut TestAppContext) {
+    use crate::services::session::SessionEvent;
+    use flowie_ui::i18n::t;
+
+    let original = format!("{}帆影", "雨落在檐下，远处的灯光映着书页。".repeat(24));
+    let name = "Project Overview 2026 Review";
+    let mut tree = Tree::new();
+    let source = tree.create_at(ROOT, 0, &original);
+    let target = tree.create_at(ROOT, 1, "");
+    let short = tree.create_at(ROOT, 2, "周报");
+    let family = "👨‍👩‍👧‍👦";
+    let prefix = format!("{}e\u{301}", family.repeat(8));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let notices = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = notices.clone();
+    let _sub = cx.update(|app| {
+        app.subscribe(&session, move |_, event: &SessionEvent, _| {
+            if let SessionEvent::Toast(message) = event {
+                observed.borrow_mut().push(message.clone());
+            }
+        })
+    });
+    session.update(cx, |s, cx| {
+        assert!(s.toggle_template(source, cx));
+        assert_eq!(s.template_display_name(source), original);
+        assert!(s.set_template_meta(source, name, "weekly", cx));
+        assert_eq!(DocumentSession::templates_in(&s.ws)[0].name, name);
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(target), 0, window, cx);
+        p.replace_edit_text(0..0, "/", false, cx);
+        p.replace_edit_text(1..1, "帆影", false, cx);
+        let entries = p.inline_entries(cx);
+        assert_eq!(entries[0].label, name);
+        assert!(entries[0].detail.starts_with("/weekly"));
+        assert!(p.inline_confirm(None, window, cx));
+    });
+    session.update(cx, |s, cx| {
+        assert_eq!(s.ws.tree.node(target).text, original);
+        assert!(!s.toggle_template(source, cx));
+        assert_eq!(s.ws.tree.node(source).text, original);
+        assert!(!s.is_template(source));
+        assert!(s.toggle_template(short, cx));
+        assert!(s.set_template_meta(short, &format!("{prefix}{family}"), "", cx));
+        assert!(!s.toggle_template(short, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        notices.borrow().as_slice(),
+        [
+            t!("toast.template_saved", name = "雨落在檐下，远处…"),
+            t!("toast.template_removed", name = "Project Overview…"),
+            t!("toast.template_saved", name = "周报"),
+            t!("toast.template_removed", name = format!("{prefix}…")),
+        ]
+    );
+}
+
+#[gpui::test]
 fn slash_menu_lists_and_ranks_templates_and_inserts_in_single_undo_step(cx: &mut TestAppContext) {
     use super::inline::InlineExec;
 

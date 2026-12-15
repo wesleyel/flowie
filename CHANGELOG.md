@@ -115,6 +115,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Delayed pastes**: If you change the selection, start composing text, or switch to another field while Flowie reads the clipboard, the paste is canceled. It also stops if the original text or mirror source changes.
   - **Capsule drafts survive scrolling**: Scrolling past the top, bottom, or on a short page no longer closes an open link or capsule editor, and scrolling a longer page safely saves valid changes without snapping back while preserving invalid drafts, active IME composition, and focus.
 - **UI**
+  - **Template confirmations**: Saving or removing a template with a long name now shows a short preview instead of repeating the whole first line.
   - **Template list paging**: Page Up and Page Down now move by the number of templates that fit on screen. Resizing keeps your selection visible, and filtering brings the first match back into view.
   - **Clearer search prompts**: The hints in Search & Jump, Commands, and Templates are easier to read before you start typing.
   - **Text fields keep confirmed text on IME blur**: Unfinished input-method composition in search, settings, and dialog text fields no longer overwrites the existing value or leaks stray pinyin when focus moves away; canceling restores the previous text and selection, while committing updates the field once.

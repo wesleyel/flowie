@@ -23,6 +23,12 @@ impl Toast {
     }
 }
 
+/// Keep room for the action and its shortcut around an item name.
+/// Full notices, particularly errors, retain their original copy.
+pub fn confirmation_title(name: &str) -> String {
+    super::search::clip_columns(name, 18)
+}
+
 fn toast_width(view: Pixels, edge: Pixels, body: Pixels) -> Pixels {
     (view - edge * 2.).max(px(0.)).min(body * 30.)
 }

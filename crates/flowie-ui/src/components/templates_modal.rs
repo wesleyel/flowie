@@ -10,12 +10,20 @@ use gpui::{
     div, prelude::*, px, AnyElement, App, Entity, FocusHandle, FontWeight, MouseButton, Pixels, ScrollHandle, SharedString, Size, Window,
 };
 
+use super::search::{match_line, title_excerpt, RowInk, SearchResultKind};
 use super::{Button, IconButton, Overline, PaperRow, Scrim, ScrollArea, Sheet, TextField, VisualIcon, VisualIconSlot};
 use crate::i18n::t;
 use crate::ui::anim::MotionFrame;
 use crate::ui::icons::MD;
 use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, ControlSize};
+use crate::ui::theme::{ActiveTheme, ControlSize, DEFAULT_UI_SIZE};
+
+/// A template abbreviation can be typed with or without its trigger.
+pub fn template_query(raw: &str) -> String {
+    raw.trim().trim_start_matches(['/', '、']).to_lowercase()
+}
+
+const META_FRACTION: f32 = 0.48;
 
 /// The list and its in-place editor share one width budget. The input
 /// fields and source actions must never compete for the same last column.
@@ -58,6 +66,15 @@ impl TemplateLayout {
             stacked,
             scale,
         }
+    }
+
+    fn text_columns(self) -> usize {
+        // Keep the match ahead of the shortcut and the three actions. Stacked rows put those below.
+        let mut lane = f32::from(self.width - self.inset * 2.) / self.scale - 18.; // PaperRow padding
+        if !self.stacked {
+            lane -= MD + 7. + 4. + f32::from(self.width) * META_FRACTION / self.scale;
+        }
+        (lane / (DEFAULT_UI_SIZE * 0.65)).floor().max(8.) as usize
     }
 
     pub fn editor_height(self, conflict: bool) -> Pixels {
@@ -120,9 +137,22 @@ impl TemplatesSheet {
         on_intent: impl Fn(&TemplateIntent, &mut Window, &mut App) + 'static,
     ) -> Sheet {
         let emit = Rc::new(on_intent);
+        let term = template_query(query_field.read(cx).text());
+        let terms: &[String] = if term.is_empty() { &[] } else { std::slice::from_ref(&term) };
         let header = paint_header(self.items.len(), self.selected, self.editing.is_some(), layout, query_field, cx, &emit);
-        let body =
-            paint_list(&self.items, self.total_count, self.selected, self.editing, layout, name_field, abbr_field, scroll, cx, &emit);
+        let body = paint_list(
+            &self.items,
+            self.total_count,
+            self.selected,
+            self.editing,
+            terms,
+            layout,
+            name_field,
+            abbr_field,
+            scroll,
+            cx,
+            &emit,
+        );
         Sheet::new("templates-card").v_flex().mt(layout.top).w(layout.width).p(layout.inset).child(header).child(body)
     }
 
@@ -218,6 +248,7 @@ fn paint_line(
     item: &TemplateItemView,
     ix: usize,
     selected: bool,
+    terms: &[String],
     layout: TemplateLayout,
     cx: &App,
     emit: &Rc<impl Fn(&TemplateIntent, &mut Window, &mut App) + 'static>,
@@ -225,19 +256,21 @@ fn paint_line(
     let theme = cx.theme();
     let k = layout.scale;
     let key = item.key;
-    let title = v_flex()
-        .min_w_0()
-        .when(!layout.stacked, |d| d.flex_1())
-        .child(div().truncate_line().line_height(px(19. * k)).child(item.title.clone()))
-        .child(
-            div()
-                .truncate_line()
-                .line_height(px(16. * k))
-                .text_size(theme.font_size.caption)
-                .font_weight(FontWeight::NORMAL)
-                .text_color(theme.colors.muted)
-                .child(item.source.clone()),
-        );
+    let ink = RowInk::resolve(theme, SearchResultKind::Node { starred: false }, selected, false);
+    let line = |label: &SharedString| {
+        if terms.is_empty() {
+            return div().truncate_line().child(label.clone());
+        }
+        let (text, hits) = title_excerpt(label, terms, layout.text_columns());
+        match_line(text, hits, ink.hit)
+    };
+    let title = v_flex().min_w_0().when(!layout.stacked, |d| d.flex_1()).child(line(&item.title).line_height(px(19. * k))).child(
+        line(&item.source)
+            .line_height(px(16. * k))
+            .text_size(theme.font_size.caption)
+            .font_weight(FontWeight::NORMAL)
+            .text_color(theme.colors.muted),
+    );
 
     let emit_edit = Rc::clone(emit);
     let emit_jump = Rc::clone(emit);
@@ -264,7 +297,7 @@ fn paint_line(
         .gap(px(5. * k))
         .font_weight(FontWeight::NORMAL)
         .text_size(theme.font_size.xs)
-        .when(!layout.stacked, |d| d.max_w(layout.width * 0.48))
+        .when(!layout.stacked, |d| d.max_w(layout.width * META_FRACTION))
         .when(!item.abbr.is_empty(), |d| {
             d.child(
                 div()
@@ -378,6 +411,7 @@ fn paint_list(
     total_count: usize,
     selected: usize,
     editing: Option<TemplateEditorView>,
+    terms: &[String],
     layout: TemplateLayout,
     name_field: Entity<TextField>,
     abbr_field: Entity<TextField>,
@@ -420,7 +454,7 @@ fn paint_list(
                 paint_editor(item.key, ed, layout, name_field.clone(), abbr_field.clone(), cx, emit)
             } else {
                 height += layout.row;
-                paint_line(item, ix, ix == selected, layout, cx, emit)
+                paint_line(item, ix, ix == selected, terms, layout, cx, emit)
             }
         })
         .collect();
@@ -432,6 +466,20 @@ fn paint_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_excerpt_keeps_the_matching_source_or_ancestor_before_the_actions() {
+        let source = format!("{}帆影 · 冬季计划 › 橘灯书屋 › 周三校读", "雨落在檐下".repeat(16));
+        for width in [360., 480., 1280.] {
+            let layout = TemplateLayout::measure(gpui::size(px(width), px(800.)), 1.);
+            let budget = layout.text_columns();
+            for query in ["帆影", "冬季", "橘灯"] {
+                let (text, hits) = title_excerpt(&source, &[query.to_owned()], budget);
+                assert_eq!(&text[hits[0].clone()], query);
+                assert!(super::super::search::display_columns(&text[..hits[0].end]) <= budget);
+            }
+        }
+    }
 
     #[test]
     fn template_layout_preserves_an_editable_row_in_narrow_portrait() {

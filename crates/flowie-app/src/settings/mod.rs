@@ -811,10 +811,36 @@ impl SettingsPage {
 
     pub(crate) fn select_nav_tab(&mut self, tab_id: SettingsTabId, window: &mut Window, cx: &mut Context<Self>) {
         self.set_tab(tab_id, cx);
+        // Only Enter or a click accepts the sidebar result. Typing and arrow keys merely preview it.
+        if tab_id == SettingsTabId::Shortcuts && self.recording.is_none() {
+            self.seed_shortcut_filter(cx);
+        }
         if self.is_compact(window, cx) {
             self.close_compact_navigation(true, window, cx);
         } else {
             window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn seed_shortcut_filter(&mut self, cx: &mut Context<Self>) {
+        let sidebar = self.search_field.read(cx);
+        let local = self.shortcut_search_field.read(cx);
+        let query = sidebar.text().trim();
+        if query.is_empty() || !local.text().is_empty() || sidebar.is_composing() || local.is_composing() {
+            return;
+        }
+        // The sidebar also matches section titles, hints and platform-specific strings.
+        // Only seed the inner field if the current platform actually renders a matching binding.
+        if query.eq_ignore_ascii_case(t!("settings.tab.shortcuts")) {
+            return;
+        }
+        let cfg = self.config.read(cx).config();
+        let global = platform::host(cx).capabilities().supports_global_hotkey && shortcuts::matches_global_query(query, cfg);
+        if global || keymap::rows().iter().any(|row| shortcuts::matches_query(row, query, cfg)) {
+            let query = query.to_owned();
+            self.shortcut_search_field.update(cx, |field, cx| field.set_text(query, false, cx));
+            scroll_handle_edge(&self.scroll, false);
         }
     }
 
@@ -908,12 +934,7 @@ impl SettingsPage {
                 self.set_tab(tab, cx);
             }
         } else if matches.contains(&self.tab) {
-            if self.is_compact(window, cx) {
-                self.close_compact_navigation(true, window, cx);
-            } else {
-                window.focus(&self.focus, cx);
-                cx.notify();
-            }
+            self.select_nav_tab(self.tab, window, cx);
         }
     }
 
@@ -1167,6 +1188,61 @@ mod tests {
             p.handle_command(&CommandId::new("search.escape"), &CommandArgs::default(), window, cx).unwrap();
             assert_eq!(p.tab, SettingsTabId::Appearance);
             assert!(!p.compact_navigation_open);
+            assert!(p.focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn settings_shortcut_filter_follows_confirmed_rows_not_previews_or_section_names(cx: &mut TestAppContext) {
+        use SettingsTabId::{General, Shortcuts};
+        cx.update(|cx| platform::install_platform(platform::create_host(), cx));
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, config.clone(), rx, cx));
+        let (page, vcx) = cx.add_window_view(|_, cx| SettingsPage::new(General, session, config, files, false, cx));
+        vcx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        vcx.run_until_parked();
+        page.update_in(vcx, |p, window, cx| {
+            p.handle_command(&CommandId::new("search.find"), &CommandArgs::default(), window, cx).unwrap();
+        });
+        vcx.simulate_input("bold");
+        vcx.run_until_parked();
+        page.update_in(vcx, |p, window, cx| {
+            assert_eq!(p.tab, Shortcuts);
+            assert!(p.search_field.read(cx).is_focused(window));
+            assert_eq!(p.shortcut_search_field.read(cx).text(), "");
+        });
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        page.update_in(vcx, |p, window, cx| {
+            assert!(p.focus.is_focused(window));
+            assert_eq!(p.shortcut_search_field.read(cx).text(), "bold");
+            p.handle_command(&CommandId::new("search.escape"), &CommandArgs::default(), window, cx).unwrap();
+            assert_eq!(p.shortcut_search_field.read(cx).text(), "");
+            assert_eq!(p.search_field.read(cx).text(), "bold");
+
+            p.search_field.update(cx, |f, cx| f.set_text(t!("settings.tab.shortcuts"), false, cx));
+            p.select_nav_tab(Shortcuts, window, cx);
+            assert_eq!(p.shortcut_search_field.read(cx).text(), "");
+            p.search_field.update(cx, |f, cx| f.set_text("strong", false, cx));
+            p.select_nav_tab(Shortcuts, window, cx);
+            assert_eq!(p.shortcut_search_field.read(cx).text(), "strong");
+            p.shortcut_search_field.update(cx, |f, cx| f.set_text("italic", false, cx));
+            p.select_nav_tab(Shortcuts, window, cx);
+            assert_eq!(p.shortcut_search_field.read(cx).text(), "italic");
+            p.set_tab(General, cx);
+        });
+
+        vcx.simulate_resize(gpui::size(px(390.), px(720.)));
+        vcx.run_until_parked();
+        page.update_in(vcx, |p, window, cx| {
+            p.handle_command(&CommandId::new("search.find"), &CommandArgs::default(), window, cx).unwrap();
+            p.navigate_search_results(Some(false), window, cx);
+            assert_eq!(p.tab, Shortcuts);
+            assert!(p.dismiss_drawer(window, cx));
+            assert_eq!(p.tab, General);
+            assert_eq!(p.shortcut_search_field.read(cx).text(), "italic");
             assert!(p.focus.is_focused(window));
         });
     }

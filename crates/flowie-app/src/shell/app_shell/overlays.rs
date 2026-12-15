@@ -451,6 +451,97 @@ mod tests {
     }
 
     #[gpui::test]
+    fn reading_find_keys_visit_matches_not_ancestors_and_wrap_without_editing(cx: &mut TestAppContext) {
+        use flowie_ui::ui::anim::Channel;
+
+        let (shell, vcx, parent) = editing_outline(cx, 1);
+        let (page, session) = shell.read_with(vcx, |s, cx| (s.page_host.read(cx).node_page.clone(), s.session.clone()));
+        let (a, b, c, revision) = session.update(vcx, |s, _| {
+            let tree = &mut s.ws.tree;
+            let a = tree.create_at(parent, 0, "hit red");
+            let b = tree.create_at(parent, 1, "hit blue");
+            let c = tree.create_at(parent, 2, "hit blue");
+            tree.take_journal();
+            (a, b, c, tree.revision())
+        });
+        page.update(vcx, |p, cx| p.refresh_reset(cx));
+        shell.update_in(vcx, |s, window, cx| {
+            CommandDispatcher::dispatch(&BindingTarget::simple("outline.reading_mode"), s, window, cx).unwrap();
+        });
+        vcx.run_until_parked();
+        let (find, next, prev) =
+            if platform::is_mac_like() { ("cmd-f", "cmd-g", "cmd-shift-g") } else { ("ctrl-f", "ctrl-g", "ctrl-shift-g") };
+        let search = |vcx: &mut gpui::VisualTestContext, term: &str| {
+            vcx.simulate_keystrokes(find);
+            vcx.run_until_parked();
+            vcx.simulate_input(term);
+            vcx.run_until_parked();
+            page.read_with(vcx, |p, _| assert_eq!(p.model.query, term));
+        };
+        let visit = |vcx: &mut gpui::VisualTestContext, key: &str| {
+            // A previous flash can still be animating when the next shortcut arrives.
+            page.update(vcx, |p, _| p.anims.clear());
+            vcx.simulate_keystrokes(key);
+            vcx.run_until_parked();
+            shell.read_with(vcx, |s, cx| {
+                let p = page.read(cx);
+                assert!(p.reading_mode && p.edit.is_none() && p.model.block.is_none());
+                let ws = &session.read(cx).ws;
+                assert_eq!(ws.tree.revision(), revision);
+                assert!(!ws.history.can_undo() && !ws.history.can_redo());
+                let flashed = [parent, a, b, c].into_iter().filter(|&id| p.anims.t(id, Channel::Flash).is_some()).collect::<Vec<_>>();
+                (flashed, s.toast.clone())
+            })
+        };
+
+        search(vcx, "hit");
+        page.read_with(vcx, |p, _| assert_eq!(p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [parent, a, b, c]));
+        let first = visit(vcx, "enter").0;
+        let steps = [next, next, next, prev].map(|key| visit(vcx, key));
+        let expected = [(b, 2), (c, 3), (a, 1), (c, 3)].map(|(id, index)| (vec![id], Some(t!("toast.match", index = index, total = 3))));
+        assert_eq!((first, steps), (vec![a], expected));
+
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        page.read_with(vcx, |p, _| assert!(p.model.query.is_empty()));
+        search(vcx, "blue");
+        // Leave the field without submitting. Previous starts at the last new hit, not before the old cursor.
+        page.update_in(vcx, |p, window, cx| window.focus(&p.focus, cx));
+        vcx.run_until_parked();
+        assert_eq!(visit(vcx, prev), (vec![c], Some(t!("toast.match", index = 2, total = 2))));
+    }
+
+    #[gpui::test]
+    fn editing_find_keys_visit_first_hit_but_keep_empty_enter_on_first_row(cx: &mut TestAppContext) {
+        let (shell, vcx, parent) = editing_outline(cx, 1);
+        let (page, session) = shell.read_with(vcx, |s, cx| (s.page_host.read(cx).node_page.clone(), s.session.clone()));
+        let hit = session.update(vcx, |s, _| {
+            let hit = s.ws.tree.create_at(parent, 0, "child needle");
+            s.ws.tree.take_journal();
+            hit
+        });
+        page.update(vcx, |p, cx| p.refresh_reset(cx));
+        let find = if platform::is_mac_like() { "cmd-f" } else { "ctrl-f" };
+        for (term, expected) in [("", parent), ("needle", hit)] {
+            vcx.simulate_keystrokes(find);
+            vcx.run_until_parked();
+            if !term.is_empty() {
+                vcx.simulate_input(term);
+                vcx.run_until_parked();
+            }
+            vcx.simulate_keystrokes("enter");
+            vcx.run_until_parked();
+            page.read_with(vcx, |p, cx| {
+                assert_eq!(p.model.query, term);
+                assert_eq!(p.editing_node(), Some(expected));
+                let end = session.read(cx).ws.tree.node(expected).text.len();
+                assert_eq!(p.edit.as_ref().unwrap().sel, end..end);
+                assert_eq!(session.read(cx).ws.tree.len(), 2);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn enter_and_escape_keystrokes_in_palette_jump_search_and_settings_never_leak_to_outline(cx: &mut TestAppContext) {
         use crate::actions::keymap::KeymapEngine;
         use crate::command_schema::SettingsTabId;
@@ -912,6 +1003,63 @@ mod tests {
         });
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn reading_find_keys_visit_note_hit_not_expanded_mirror_with_reduced_motion(cx: &mut TestAppContext) {
+        use flowie_core::SearchRole;
+        use flowie_ui::ui::anim::Channel;
+        use flowie_ui::ui::theme::ActiveTheme;
+        use gpui::Background;
+
+        let (shell, vcx, parent) = editing_outline(cx, 1);
+        vcx.update(|_, cx| cx.set_reduce_motion(true));
+        let (page, session) = shell.read_with(vcx, |s, cx| (s.page_host.read(cx).node_page.clone(), s.session.clone()));
+        let (source, mirror) = session.update(vcx, |s, _| {
+            let tree = &mut s.ws.tree;
+            let source = tree.create_at(parent, 0, "source");
+            tree.set_note(source, "needle");
+            let mirror = tree.create_mirror(source, parent, 1).unwrap();
+            tree.take_journal();
+            (source, mirror)
+        });
+        page.update_in(vcx, |p, window, cx| {
+            p.set_reading_mode(true, cx);
+            p.model.search_expanded.insert(parent);
+            p.set_query("needle".into(), cx);
+            window.focus(&p.focus, cx);
+            p.anims.clear();
+        });
+        vcx.run_until_parked();
+        page.read_with(vcx, |p, _| {
+            assert_eq!(
+                p.model.rows.iter().map(|r| (r.id, r.role)).collect::<Vec<_>>(),
+                [(parent, SearchRole::Ancestor), (source, SearchRole::Match), (mirror, SearchRole::ExpandedDescendant)]
+            );
+        });
+        vcx.simulate_keystrokes(if platform::is_mac_like() { "cmd-g" } else { "ctrl-g" });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(shell.read(cx).toast, Some(t!("toast.match", index = 1, total = 1)));
+            let p = page.read(cx);
+            assert!(p.edit.is_none() && p.model.block.is_none());
+            assert!(p.anims.t(source, Channel::Flash).is_none());
+            let scale = window.scale_factor();
+            let wash = Background::from(cx.theme().colors.editing_bg);
+            let quads = window.painted_quads();
+            let highlighted = |id| {
+                let row = p.row_bounds(id, cx).unwrap();
+                let y = row.center().y.scale(scale);
+                quads.iter().any(|q| {
+                    q.background == wash
+                        && q.bounds.top() <= y
+                        && q.bounds.bottom() > y
+                        && q.bounds.size.width >= (row.size.width * 0.9).scale(scale)
+                })
+            };
+            assert!(highlighted(source) && !highlighted(parent) && !highlighted(mirror));
+        });
     }
 
     #[gpui::test]

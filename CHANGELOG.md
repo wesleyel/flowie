@@ -77,6 +77,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Refine page searches in large outlines**: Adding to a search updates the existing matches in batches, leaving time for typing and painting between batches. Enter, Next and Previous wait for the updated results. If you press several keys, Flowie goes straight to the final match.
 - **Outline**
   - **Less work for backlink lists**: Edits that do not affect the links or their order no longer make Flowie sort the list again. Titles and paths still update as you edit.
+  - **Inline query sources**: A fine line below a source name connects consecutive results from the same parent. Hover over the line to see the name.
 - **iOS**
   - **Paper colors**: The default light and dark themes use the desktop Paper palette. Selected dates and Quick Capture buttons use contrasting text and icons.
   - **Theme picker**: Settings scrolls the current theme into view. Cards preview a miniature outline, make room for larger text and show the Eye-Care label only once.

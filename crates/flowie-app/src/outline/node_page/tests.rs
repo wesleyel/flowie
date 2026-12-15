@@ -4992,6 +4992,92 @@ fn async_paste_guard_does_not_follow_a_new_selection_or_mirror_source(cx: &mut T
     assert!(overwritten.is_empty(), "{overwritten:?}");
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ProjectedPaste {
+    Body,
+    Note,
+    BlockHead,
+    BlockAnchor,
+}
+
+fn check_projected_pastes(cx: &mut TestAppContext, targets: [ProjectedPaste; 2]) {
+    use flowie_core::tree::virtual_id;
+    use ProjectedPaste::{BlockAnchor, BlockHead, Body, Note};
+
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("中文".into()));
+    });
+    let mut unexpected = Vec::new();
+    for target in targets {
+        for keep in [true, false] {
+            let h = Harness::new(cx);
+            let (folder, source, first, second) = h.session.update(cx, |s, cx| {
+                let tree = &mut s.ws.tree;
+                let folder = tree.create_at(ROOT, 1, "文件夹");
+                let source = tree.create_at(folder, 0, "前旧后");
+                tree.set_note(source, "前旧后");
+                let first = tree.create_mirror(folder, h.zoomed, 2).unwrap();
+                let second = tree.create_mirror(folder, h.zoomed, 3).unwrap();
+                s.commit_structure(None, None, None, false, false, cx);
+                (folder, source, first, second)
+            });
+            cx.run_until_parked();
+            let row = virtual_id(first, source);
+            h.window
+                .update(cx, |_, window, cx| {
+                    h.page.update(cx, |p, cx| {
+                        assert!(p.model.row_index(row).is_some());
+                        match target {
+                            Body | Note => {
+                                let field = if matches!(target, Note) { Target::Note(row) } else { Target::Text(row) };
+                                p.start_edit(field, "前".len(), window, cx);
+                                p.edit.as_mut().unwrap().sel = "前".len().."前旧".len();
+                            }
+                            BlockHead | BlockAnchor => {
+                                let (anchor, head) = if matches!(target, BlockHead) { (h.b, row) } else { (row, h.b) };
+                                p.set_block_only(Some(BlockSel { anchor, head }), cx);
+                                window.focus(&p.focus, cx);
+                            }
+                        }
+                        assert!(p.handle_command(&CommandId::new("edit.paste"), &json!({}), window, cx).unwrap());
+                        // Before refresh, the cached projection can still resolve to a live source.
+                        h.session.update(cx, |s, _| {
+                            s.ws.tree.trash(if keep { second } else { first });
+                            assert!(s.ws.tree.contains(row));
+                            assert_eq!(s.ws.tree.source(row), source);
+                        });
+                    });
+                })
+                .unwrap();
+            cx.run_until_parked();
+            h.session.read_with(cx, |s, _| {
+                let tree = &s.ws.tree;
+                let node = tree.node(source);
+                let body = if keep && matches!(target, Body) { "前中文后" } else { "前旧后" };
+                let note = if keep && matches!(target, Note) { "前中文后" } else { "前旧后" };
+                let parent = if matches!(target, BlockAnchor) { h.zoomed } else { folder };
+                let inserted: Vec<_> = tree.nodes().filter(|n| n.text == "中文").map(|n| n.parent).collect();
+                let expected = (keep && matches!(target, BlockHead | BlockAnchor)).then_some(parent);
+                if node.text != body || node.note != note || inserted.as_slice() != expected.as_slice() {
+                    unexpected.push((target, keep, node.text.clone(), node.note.clone(), inserted));
+                }
+            });
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+#[gpui::test]
+fn async_paste_guard_checks_the_exact_projected_body_or_note(cx: &mut TestAppContext) {
+    check_projected_pastes(cx, [ProjectedPaste::Body, ProjectedPaste::Note]);
+}
+
+#[gpui::test]
+fn async_paste_guard_checks_both_projected_block_endpoints(cx: &mut TestAppContext) {
+    check_projected_pastes(cx, [ProjectedPaste::BlockHead, ProjectedPaste::BlockAnchor]);
+}
+
 #[gpui::test]
 fn async_paste_guard_keeps_internal_block_pastes_without_a_text_editor(cx: &mut TestAppContext) {
     cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));

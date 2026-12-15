@@ -151,12 +151,13 @@ impl NodePage {
         let tree = &self.session.read(cx).ws.tree;
         let zoom = self.model.zoom;
         let block = self.model.block;
-        if !tree.contains(zoom) || block.is_some_and(|b| !tree.contains(b.anchor)) {
-            return None;
-        }
         let field = self.edit_target();
         let id = field.map(Target::node).or_else(|| block.map(|b| b.head)).unwrap_or(zoom);
-        let node = tree.get(tree.source(id))?;
+        // A removed mirror can still resolve to its source at either end of a selection.
+        if !tree.contains(zoom) || block.is_some_and(|b| b.anchor != id && self.live_row_source(b.anchor, tree).is_none()) {
+            return None;
+        }
+        let node = tree.get(self.live_row_source(id, tree)?)?;
         let text = match field {
             Some(Target::Text(_)) => node.text.as_str(),
             Some(Target::Note(_)) => node.note.as_str(),
